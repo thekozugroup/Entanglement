@@ -46,7 +46,7 @@ class PromotionMatrix(unittest.TestCase):
             with (
                 patch("subprocess.check_output", return_value=public_der),
                 patch("subprocess.run"),
-                patch.dict(verify.__globals__, verify_archive_layout=layout),
+                patch.dict(verify.__globals__, verify_official_archive=layout),
                 self.assertRaisesRegex(ValueError, "invalid final archive layout"),
             ):
                 verify(directory, tag, signatures, "fixture publisher")

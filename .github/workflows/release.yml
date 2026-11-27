@@ -38,9 +38,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
           - os: macos-15
             target: aarch64-apple-darwin
@@ -80,12 +80,21 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
-          toolchain: "1.91"
+          toolchain: ${{ runner.os == 'Linux' && '1.91.1' || '1.91' }}
           targets: wasm32-wasip2, ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
-          key: ${{ matrix.target }}
+          key: ${{ matrix.os }}-${{ matrix.target }}
+
+      - name: Check the native GNU/Linux release builder
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          getconf GNU_LIBC_VERSION
+          test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.35"
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
 
       - name: Install b3sum (for the BLAKE3 sidecar)
         shell: bash
@@ -126,11 +135,13 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           python3 scripts/tests/test_package_native_release.py
+          python3 scripts/tests/test_official_native_release.py
           # Use the checked-out tag's commit time for the tar and gzip headers.
           SOURCE_DATE_EPOCH="$(git log -1 --no-show-signature --format=%ct HEAD)"
           TARBALL="$(python3 scripts/package-native-release.py --version "${VERSION}" \
             --target "${TARGET}" --bin-dir "target/${TARGET}/release" \
             --source-date-epoch "${SOURCE_DATE_EPOCH}")"
+          python3 scripts/official_native_release.py "$TARGET" "$TARBALL"
           echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
 
       - name: Smoke test unpacked native binaries

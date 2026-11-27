@@ -131,11 +131,11 @@ def is_macos_executable(stream, size, machine):
     return found
 
 
-def verify_archive_layout(artifact: Path, target: str) -> None:
+def verify_archive_layout(artifact: Path, target: str, *, check_elf=is_elf_executable) -> None:
     """Match the signed archive members to the release filename."""
     root = artifact.name.removesuffix(".tar.gz")
     format_name, machine = RELEASE_TARGETS[target]
-    is_expected_executable = is_elf_executable if format_name == "ELF64" else is_macos_executable
+    is_expected_executable = check_elf if format_name == "ELF64" else is_macos_executable
     remaining = {root: (True, DIRECTORY_MODE)}
     remaining.update({
         f"{root}/{Path(path).name}": (False, mode) for path, mode in RELEASE_FILES
@@ -154,7 +154,11 @@ def verify_archive_layout(artifact: Path, target: str) -> None:
                     raise ValueError(f"{artifact.name} member {member.name!r} has an incorrect type or mode")
                 if not directory and mode & 0o111:
                     with archive.extractfile(member) as executable:
-                        if not is_expected_executable(executable, member.size, machine):
+                        try:
+                            valid = is_expected_executable(executable, member.size, machine)
+                        except ValueError as error:
+                            raise ValueError(f"{artifact.name} member {member.name!r}: {error}") from error
+                        if not valid:
                             raise ValueError(
                                 f"{artifact.name} member {member.name!r} is not a {target} native executable"
                             )

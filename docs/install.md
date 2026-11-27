@@ -52,20 +52,20 @@ end-to-end". Method 1 *was* run end to end.
 
 ### Supported platforms
 
-Building from source works anywhere the Rust toolchain and Wasmtime do. The
-**release** pipeline targets exactly four triples, which is what methods 5 and 6
-will consume:
+Source builds require the project’s Rust toolchain and native build dependencies.
+The install script and Homebrew formula use archives for the following release targets.
 
 | OS | Architecture | Release target triple |
 |----|--------------|-----------------------|
-| Linux (glibc) | x86_64 | `x86_64-unknown-linux-gnu` |
-| Linux (glibc) | aarch64 | `aarch64-unknown-linux-gnu` |
+| GNU/Linux (glibc 2.35 or newer) | x86_64 | `x86_64-unknown-linux-gnu` |
+| GNU/Linux (glibc 2.35 or newer) | aarch64 | `aarch64-unknown-linux-gnu` |
 | macOS | Apple silicon | `aarch64-apple-darwin` |
 | macOS | Intel | `x86_64-apple-darwin` |
 
 Windows is WSL2-only in Phase 1 — `entangled run` requires Unix domain sockets
-and refuses to start elsewhere. Native AppContainer support is Phase 5. musl
-(Alpine) is not a release target; build from source or use the container image.
+and refuses to start elsewhere. Native AppContainer support is Phase 5. Alpine uses
+musl by default. Running the GNU/Linux release binaries there requires a compatible
+glibc userspace.
 
 ---
 
@@ -689,9 +689,14 @@ daemon resolves `~/.entangle` from `$HOME`; the unit sets
 `Environment=HOME=/var/lib/entangle` and the image sets
 `ENV HOME=/var/lib/entangle` for exactly this reason. Don't remove them.
 
-**GLIBC version errors on Linux** — the release binaries are glibc builds from
-Ubuntu 24.04 runners. On older distros or on musl (Alpine), use the container
-image or build from source.
+**GLIBC version errors on Linux.** Run `getconf GNU_LIBC_VERSION` to check the host’s
+glibc. The GNU/Linux release workflow builds both architectures on Ubuntu 22.04
+and checks that the CLI and daemon require glibc symbol versions no newer than
+2.35. Earlier archives and locally built binaries retain their original ABI
+requirements. For example, an error naming `GLIBC_2.39` means that binary
+requires that version even if a later build of the project supports 2.35.
+Use an archive built for the installed glibc, a compatible glibc userspace,
+or the [source build](#1-from-source-recommended-today).
 
 **Peers are not discovered** — Phase 1 discovery is mDNS on the LAN
 (`mesh.local`). Under Docker it needs `network_mode: host` on a Linux host;

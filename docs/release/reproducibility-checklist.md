@@ -29,3 +29,11 @@ timestamps are normalized. The source epoch, Git commit, publisher identity,
 lockfile, toolchain, and Zstandard settings must agree for byte-identical
 packages. Treat a digest difference across the required hosts as a release
 blocker.
+
+## Official GNU/Linux native archives
+
+The minimum supported glibc for the x86-64 and AArch64 release archives is 2.35 (Ubuntu 22.04). Each Linux build runs natively on its architecture's Ubuntu 22.04 runner with Rust 1.91.1. The release workflow checks the host target and glibc version before compiling.
+
+After packaging, run `python3 scripts/official_native_release.py TARGET ARCHIVE` locally with GNU `readelf` to reproduce the release check. It inspects both `entangle` and `entangled` in the finished archive. Each must be a dynamically linked executable of the declared architecture with readable numeric glibc version requirements through `GLIBC_2.35`. The check rejects private glibc requirements and packed `DT_RELR` relocations. It uses up to 256 MiB of temporary file space per executable. The release workflow runs the check before uploading artifacts and repeats it on the signed archive before publishing the publisher signature files. The native signed-workload smoke test separately covers execution and runtime dependencies.
+
+The generic `scripts/package-native-release.py` command can also package local builds made against a newer glibc.

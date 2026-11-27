@@ -18,6 +18,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 from native_release_layout import is_macos_executable, verify_archive_layout
+from official_native_release import verify_official_archive
 
 
 PACKAGER = SCRIPTS / "package-native-release.py"
@@ -119,6 +120,7 @@ class Packaging(unittest.TestCase):
             self.assertEqual((first / name).read_bytes(), (second / name).read_bytes())
 
         verify_archive_layout(first / ASSET, TARGET)
+        verify_official_archive(first / ASSET, TARGET)
         data = (first / ASSET).read_bytes()
         self.assertEqual(struct.unpack("<BBBBIBB", data[:10]), (0x1F, 0x8B, 8, 0, EPOCH, 2, 255))
         self.assertEqual(gzip.decompress(data)[257:265], b"ustar\x0000")

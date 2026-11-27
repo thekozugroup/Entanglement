@@ -9,7 +9,8 @@ import subprocess
 import sys
 import tempfile
 
-from native_release_layout import RELEASE_TARGETS, verify_archive_layout
+from native_release_layout import RELEASE_TARGETS
+from official_native_release import verify_official_archive
 
 
 BUNDLE_MEDIA_TYPES = (
@@ -92,7 +93,7 @@ def verify_release(directory, tag, signatures, publisher_key):
                 "--certificate-oidc-issuer", issuer, "--certificate-identity", identity,
                 "--bundle", bundle, "--", artifact,
             ], check=True)
-            verify_archive_layout(artifact, target)
+            verify_official_archive(artifact, target)
             valid_signatures[Path(str(artifact) + ".sig")] = staged_signature
 
         publish_signatures(valid_signatures)
@@ -106,5 +107,5 @@ if __name__ == "__main__":
             json.loads(os.environ["PUBLISHER_SIGNATURES"]),
             os.environ.get("ENTANGLE_RELEASE_PUBLISHER_KEY", ""),
         )
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Release promotion rejected: {error}")
