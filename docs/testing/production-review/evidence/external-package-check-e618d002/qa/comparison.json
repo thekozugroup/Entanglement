@@ -1,0 +1,36 @@
+{
+  "control_scope": "Native Debian 13 host, exact source and toolchain, corrected direct-operator collector. Ubuntu fixture/output agreement is byte-verified; macOS 14 qualification remains unresolved.",
+  "prior_pre_fix_diagnostic": {
+    "receipt_sha256": "9b9b2860efa3948ecfc1e45f71ddf8ed072e0b4b951391574125581c06e03b3c",
+    "collector_sha256": "959b5671748346a65d796aa79cbbacafe135c10f9d6664c20faca9f674b62064",
+    "status": "passed"
+  },
+  "final_receipt_sha256": "fd87ad1edadcdad1b6c493da604bfe8b29ea5ec4c593dc3bc1a42573bcbb83ee",
+  "final_log_sha256": "968396a258fab9f6a2765820c6d6bfb780e44a698f8cf9da02db81c7758e678f",
+  "control_inputs_sha256": "3b74a54e1c47234cad62fb01ae7cd0e7c33c3cb25332f8e768052f06acfd412f",
+  "independent_verifier_output_sha256": "3ffc8b7aaaa17fb86d53aff7a3750dcea40fe8e6cf11e6c67f83645dd117b1f0",
+  "ubuntu_matrix_sha256": "84d16ab6ac880b19f539a887740f39a924b96f324cc80f744406a2802e7115fe",
+  "package_artifact_compares": {
+    "22.04": {
+      "hello-world.tar.zst": {
+        "byte_equal": true,
+        "sha256": "37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610"
+      },
+      "hello-world.tar.zst.sig": {
+        "byte_equal": true,
+        "sha256": "9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef"
+      }
+    },
+    "24.04": {
+      "hello-world.tar.zst": {
+        "byte_equal": true,
+        "sha256": "37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610"
+      },
+      "hello-world.tar.zst.sig": {
+        "byte_equal": true,
+        "sha256": "9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef"
+      }
+    }
+  },
+  "native_operator_elf_report_sha256": "c4ebde7d0e280ed2fa2be16f85a8b7e546510f1017598e55cb0dab29073e1a55"
+}

@@ -1,0 +1,279 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "started_utc": "2026-12-01T21:20:16.023939+00:00",
+  "source": {
+    "commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+    "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+    "git_tree": "b9d95afc3da6a8052a107c4b80df607591830412",
+    "source_url": "https://github.com/thekozugroup/Entanglement.git",
+    "guest": "examples/hello-world",
+    "lock_sha256": "ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6",
+    "guest_lock_sha256": "f39de25a8789fe8c9b12e2b86c1f334223210aafc2ec8598d2a0c7055b8edea1",
+    "guest_toolchain_sha256": "01b5167d6986b204d2a8df16076beb46c122c865e8216c0c41784c572cf39823",
+    "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317"
+  },
+  "platform": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "os_id": "debian",
+    "os_version": "13",
+    "kernel_release": "6.18.64",
+    "classification": "control",
+    "host_authority": "unverified",
+    "rosetta_translated": null
+  },
+  "native_build": {
+    "target_dir": "/tmp/entangle-e618-portable-control-j4kfKV/final-native-cache",
+    "target_existed_before": true,
+    "profile": "release",
+    "cache_requested": true,
+    "packager_path": "/tmp/entangle-e618-portable-control-j4kfKV/final-native-cache/release/cargo-entangle",
+    "packager_sha256": "58f077126fe02205baa3279317d8bd0c8b84a7c516024f8ab74f38184eaf6fa9",
+    "cargo_reported_fresh": false,
+    "manifest_path": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source/crates/cargo-entangle/Cargo.toml",
+    "packager_version": "cargo entangle 0.1.0"
+  },
+  "toolchain": {
+    "openssl": {
+      "path": "/usr/bin/openssl",
+      "version": "OpenSSL 3.5.7 9 Jun 2026 (Library: OpenSSL 3.5.7 9 Jun 2026)",
+      "sha256": "acc10176d038aeb7b2a77d9ec972ac2985857a7191f7aecb7c54ef0e2c7e9549"
+    },
+    "rustc": {
+      "path": "/workspace/.entanglement-dev/rustup/toolchains/1.91.1-x86_64-unknown-linux-gnu/bin/rustc",
+      "sha256": "5eadaaf4fe086d76547b17dc3c1ba880d0082b93f7d8bc65612770da8e79fe8e",
+      "version": "rustc 1.91.1 (ed61e7d7e 2025-11-07)\nbinary: rustc\ncommit-hash: ed61e7d7e242494fb7057f2657300d9e77bb4fcb\ncommit-date: 2025-11-07\nhost: x86_64-unknown-linux-gnu\nrelease: 1.91.1\nLLVM version: 21.1.2"
+    },
+    "cargo": {
+      "path": "/workspace/.entanglement-dev/rustup/toolchains/1.91.1-x86_64-unknown-linux-gnu/bin/cargo",
+      "sha256": "e60b4010303c19a131c058e3f054b4b3311433c4b2ee94ba8e09e165ff2a3b3b",
+      "version": "cargo 1.91.1 (ea2d97820 2025-10-10)\nrelease: 1.91.1\ncommit-hash: ea2d97820c16195b0ca3fadb4319fe512c199a43\ncommit-date: 2025-10-10\nhost: x86_64-unknown-linux-gnu\nlibgit2: 1.9.1 (sys:0.20.2 vendored)\nlibcurl: 8.15.0-DEV (sys:0.4.83+curl-8.15.0 vendored ssl:OpenSSL/3.5.2)\nssl: OpenSSL 3.5.2 5 Aug 2025\nos: Debian 13.0.0 [64-bit]"
+    },
+    "wasm32_wasip2_libdir": "/workspace/.entanglement-dev/rustup/toolchains/1.91.1-x86_64-unknown-linux-gnu/lib/rustlib/wasm32-wasip2/lib"
+  },
+  "artifacts": {
+    "hello-world.tar.zst": {
+      "sha256": "37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610",
+      "bytes": 20909
+    },
+    "hello-world.tar.zst.sig": {
+      "sha256": "9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef",
+      "bytes": 64
+    }
+  },
+  "checks": {
+    "package": {
+      "archive_bytes": 20909,
+      "archive_sha256": "37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610",
+      "signature_sha256": "9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef",
+      "fixture_public_key": "fa4834147f6e690c3693eff61336046403cd8ae2a14f31b3c407358569239565"
+    }
+  },
+  "commands": [
+    {
+      "argv": [
+        "/usr/bin/openssl",
+        "version"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0",
+      "started_utc": "2026-12-01T21:20:16.042541+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:20:16.056046+00:00"
+    },
+    {
+      "argv": [
+        "git",
+        "clone",
+        "--local",
+        "--no-hardlinks",
+        "--no-checkout",
+        "--",
+        "/workspace/Entanglement",
+        "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0",
+      "started_utc": "2026-12-01T21:20:16.066910+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:20:18.017351+00:00"
+    },
+    {
+      "argv": [
+        "git",
+        "checkout",
+        "--quiet",
+        "--detach",
+        "e618d002f4c9b2cea6ee64d98bd475f14dc23e32"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source",
+      "started_utc": "2026-12-01T21:20:18.017529+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:20:19.777091+00:00"
+    },
+    {
+      "argv": [
+        "git",
+        "rev-parse",
+        "HEAD"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source",
+      "started_utc": "2026-12-01T21:20:19.777228+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:20:19.780165+00:00"
+    },
+    {
+      "argv": [
+        "git",
+        "status",
+        "--porcelain"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source",
+      "started_utc": "2026-12-01T21:20:19.780198+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:20:19.883647+00:00"
+    },
+    {
+      "argv": [
+        "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+        "-B",
+        "scripts/production_score.py",
+        "--source-id"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source",
+      "started_utc": "2026-12-01T21:20:19.883736+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:20:19.988943+00:00"
+    },
+    {
+      "argv": [
+        "git",
+        "rev-parse",
+        "HEAD^{tree}"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source",
+      "started_utc": "2026-12-01T21:20:19.988998+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:20:19.991861+00:00"
+    },
+    {
+      "argv": [
+        "rustc",
+        "--print",
+        "sysroot"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source/examples/hello-world",
+      "started_utc": "2026-12-01T21:20:19.992521+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:20:20.012484+00:00"
+    },
+    {
+      "argv": [
+        "/workspace/.entanglement-dev/rustup/toolchains/1.91.1-x86_64-unknown-linux-gnu/bin/rustc",
+        "-vV"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source/examples/hello-world",
+      "started_utc": "2026-12-01T21:20:20.013422+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:20:20.026318+00:00"
+    },
+    {
+      "argv": [
+        "/workspace/.entanglement-dev/rustup/toolchains/1.91.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "-vV"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source/examples/hello-world",
+      "started_utc": "2026-12-01T21:20:20.028628+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:20:20.041175+00:00"
+    },
+    {
+      "argv": [
+        "rustc",
+        "--print",
+        "target-libdir",
+        "--target",
+        "wasm32-wasip2"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source/examples/hello-world",
+      "started_utc": "2026-12-01T21:20:20.200323+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:20:20.222109+00:00"
+    },
+    {
+      "argv": [
+        "/workspace/.entanglement-dev/rustup/toolchains/1.91.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--release",
+        "--locked",
+        "-p",
+        "cargo-entangle",
+        "--target-dir",
+        "/tmp/entangle-e618-portable-control-j4kfKV/final-native-cache",
+        "--message-format=json-render-diagnostics"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source",
+      "started_utc": "2026-12-01T21:20:20.223218+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:21:00.450068+00:00"
+    },
+    {
+      "argv": [
+        "/tmp/entangle-e618-portable-control-j4kfKV/final-native-cache/release/cargo-entangle",
+        "entangle",
+        "--version"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0",
+      "started_utc": "2026-12-01T21:21:00.457778+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:21:00.459917+00:00"
+    },
+    {
+      "argv": [
+        "/tmp/entangle-e618-portable-control-j4kfKV/final-native-cache/release/cargo-entangle",
+        "entangle",
+        "package",
+        "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source/examples/hello-world",
+        "--source-url",
+        "https://github.com/thekozugroup/Entanglement.git",
+        "--key",
+        "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/public-fixture.pem",
+        "--out",
+        "/tmp/entangle-e618-portable-control-j4kfKV/final-evidence/hello-world.tar.zst"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0",
+      "started_utc": "2026-12-01T21:21:00.460198+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:21:33.046219+00:00"
+    },
+    {
+      "argv": [
+        "/tmp/entangle-e618-portable-control-j4kfKV/final-native-cache/release/cargo-entangle",
+        "entangle",
+        "sign",
+        "/tmp/entangle-e618-portable-control-j4kfKV/final-evidence/hello-world.tar.zst",
+        "--key",
+        "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/public-fixture.pem"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0",
+      "started_utc": "2026-12-01T21:21:33.046969+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:21:33.051484+00:00"
+    },
+    {
+      "argv": [
+        "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+        "-B",
+        "scripts/production_score.py",
+        "--source-id"
+      ],
+      "cwd": "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source",
+      "started_utc": "2026-12-01T21:21:33.063922+00:00",
+      "exit_code": 0,
+      "finished_utc": "2026-12-01T21:21:33.206237+00:00"
+    }
+  ],
+  "collector_sha256": "d0cbc4036cd73959d9117e2c8b39e31730c2b9ef4237faf7d3f1acd6aee781b3",
+  "verifier_sha256": "cc842b85ac18bcd33b420e07f416bb76f4ce92f6506c062994e4f0b4ab933260",
+  "finished_utc": "2026-12-01T21:21:33.449978+00:00",
+  "build_log_sha256": "968396a258fab9f6a2765820c6d6bfb780e44a698f8cf9da02db81c7758e678f"
+}

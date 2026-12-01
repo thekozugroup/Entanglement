@@ -1,0 +1,40 @@
+{
+  "verifier_sha256": "cc842b85ac18bcd33b420e07f416bb76f4ce92f6506c062994e4f0b4ab933260",
+  "cases": {
+    "ubuntu-22.04": {
+      "exit": 0,
+      "stdout": "{\n  \"archive_bytes\": 20909,\n  \"archive_sha256\": \"37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610\",\n  \"signature_sha256\": \"9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef\",\n  \"fixture_public_key\": \"fa4834147f6e690c3693eff61336046403cd8ae2a14f31b3c407358569239565\"\n}\n",
+      "stderr": ""
+    },
+    "ubuntu-24.04": {
+      "exit": 0,
+      "stdout": "{\n  \"archive_bytes\": 20909,\n  \"archive_sha256\": \"37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610\",\n  \"signature_sha256\": \"9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef\",\n  \"fixture_public_key\": \"fa4834147f6e690c3693eff61336046403cd8ae2a14f31b3c407358569239565\"\n}\n",
+      "stderr": ""
+    },
+    "archive-one-byte": {
+      "exit": 1,
+      "stdout": "",
+      "stderr": "Verification failed: hello-world.tar.zst differs from the frozen Ubuntu package result\n"
+    },
+    "signature-one-byte": {
+      "exit": 1,
+      "stdout": "",
+      "stderr": "Verification failed: hello-world.tar.zst.sig differs from the frozen Ubuntu package result\n"
+    },
+    "missing-signature": {
+      "exit": 1,
+      "stdout": "",
+      "stderr": "Verification failed: [Errno 2] No such file or directory: '/tmp/entangle-e618-package-portable-qa/tmpqu_9gweb/hello-world.tar.zst.sig'\n"
+    },
+    "symbolic-link": {
+      "exit": 1,
+      "stdout": "",
+      "stderr": "Verification failed: Expected a regular file at /tmp/entangle-e618-package-portable-qa/tmp7bh1rd76/hello-world.tar.zst\n"
+    },
+    "unsupported-crypto-tool": {
+      "exit": 1,
+      "stdout": "",
+      "stderr": "Verification failed: Command '['/usr/bin/false', 'pkeyutl', '-verify', '-pubin', '-keyform', 'DER', '-inkey', '/tmp/tmpro64qva9/fixture-public.der', '-rawin', '-in', '/tmp/tmpro64qva9/archive.sha256', '-sigfile', '/tmp/tmpro64qva9/archive.sig']' returned non-zero exit status 1.\n"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "collector_sha256": "d0cbc4036cd73959d9117e2c8b39e31730c2b9ef4237faf7d3f1acd6aee781b3",
+  "platform_observed": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "os_id": "debian",
+    "os_version": "13",
+    "kernel_release": "6.18.64",
+    "classification": "control",
+    "host_authority": "unverified",
+    "rosetta_translated": null
+  },
+  "ambient_override_names_removed": true,
+  "validation": {
+    "existing": "collect.py: error: output already exists; choose a new directory",
+    "dangling": "collect.py: error: output already exists; choose a new directory",
+    "inside-checkout": "collect.py: error: choose an output directory outside the source checkout",
+    "cache-output-overlap": "collect.py: error: use separate native-cache and output directories"
+  }
+}

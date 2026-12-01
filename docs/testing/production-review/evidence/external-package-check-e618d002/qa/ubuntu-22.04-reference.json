@@ -1,0 +1,11 @@
+{
+  "path": "/workspace/Entanglement/target/release-candidate/e618d002f4c9-package-matrix/22.04/hello-world.tar.zst",
+  "archive_sha256": "37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610",
+  "archive_size": 20909,
+  "signature_sha256": "9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef",
+  "original": "verified",
+  "controls": {
+    "changed_archive": "rejected",
+    "changed_signature": "rejected"
+  }
+}

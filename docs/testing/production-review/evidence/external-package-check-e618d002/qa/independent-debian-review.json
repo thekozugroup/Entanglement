@@ -1,0 +1,108 @@
+{
+  "reviewer": "independent QA (/root/independent_qa)",
+  "scope": "Debian 13 control only. macOS 14, Ubuntu host authority and physical hardware independent attestation remain unverified.",
+  "platform": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "os_id": "debian",
+    "os_version": "13",
+    "kernel_release": "6.18.64",
+    "classification": "control",
+    "host_authority": "unverified",
+    "rosetta_translated": null
+  },
+  "commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "collector_sha256": "d0cbc4036cd73959d9117e2c8b39e31730c2b9ef4237faf7d3f1acd6aee781b3",
+  "verifier_sha256": "cc842b85ac18bcd33b420e07f416bb76f4ce92f6506c062994e4f0b4ab933260",
+  "collection_receipt_sha256": "fd87ad1edadcdad1b6c493da604bfe8b29ea5ec4c593dc3bc1a42573bcbb83ee",
+  "build_log_sha256": "968396a258fab9f6a2765820c6d6bfb780e44a698f8cf9da02db81c7758e678f",
+  "artifacts": {
+    "hello-world.tar.zst": {
+      "sha256": "37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610",
+      "bytes": 20909
+    },
+    "hello-world.tar.zst.sig": {
+      "sha256": "9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef",
+      "bytes": 64
+    }
+  },
+  "recorded_packager_sha256": "58f077126fe02205baa3279317d8bd0c8b84a7c516024f8ab74f38184eaf6fa9",
+  "source_bound_packager_commands": {
+    "--version": [
+      "/tmp/entangle-e618-portable-control-j4kfKV/final-native-cache/release/cargo-entangle",
+      "entangle",
+      "--version"
+    ],
+    "package": [
+      "/tmp/entangle-e618-portable-control-j4kfKV/final-native-cache/release/cargo-entangle",
+      "entangle",
+      "package",
+      "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/source/examples/hello-world",
+      "--source-url",
+      "https://github.com/thekozugroup/Entanglement.git",
+      "--key",
+      "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/public-fixture.pem",
+      "--out",
+      "/tmp/entangle-e618-portable-control-j4kfKV/final-evidence/hello-world.tar.zst"
+    ],
+    "sign": [
+      "/tmp/entangle-e618-portable-control-j4kfKV/final-native-cache/release/cargo-entangle",
+      "entangle",
+      "sign",
+      "/tmp/entangle-e618-portable-control-j4kfKV/final-evidence/hello-world.tar.zst",
+      "--key",
+      "/tmp/entangle-e618-portable-control-j4kfKV/tmp/entangle-package-collector-7f_y49f0/public-fixture.pem"
+    ]
+  },
+  "retained_live_operator_sha256": "58f077126fe02205baa3279317d8bd0c8b84a7c516024f8ab74f38184eaf6fa9",
+  "signature_verified_independently": {
+    "path": "/tmp/entangle-e618-portable-control-j4kfKV/final-evidence/hello-world.tar.zst",
+    "archive_sha256": "37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610",
+    "archive_size": 20909,
+    "signature_sha256": "9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef",
+    "original": "verified",
+    "controls": {
+      "changed_archive": "rejected",
+      "changed_signature": "rejected"
+    }
+  },
+  "returned_operator_verifier": {
+    "archive_bytes": 20909,
+    "archive_sha256": "37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610",
+    "signature_sha256": "9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef",
+    "fixture_public_key": "fa4834147f6e690c3693eff61336046403cd8ae2a14f31b3c407358569239565"
+  },
+  "reviewed_negative_controls": {
+    "ubuntu-22.04": 0,
+    "ubuntu-24.04": 0,
+    "archive-one-byte": 1,
+    "signature-one-byte": 1,
+    "missing-signature": 1,
+    "symbolic-link": 1,
+    "unsupported-crypto-tool": 1
+  },
+  "collector_output_controls": {
+    "existing": "collect.py: error: output already exists; choose a new directory",
+    "dangling": "collect.py: error: output already exists; choose a new directory",
+    "inside-checkout": "collect.py: error: choose an output directory outside the source checkout",
+    "cache-output-overlap": "collect.py: error: use separate native-cache and output directories"
+  },
+  "ambient_override_names_removed": true,
+  "final_source_kit_sha_at_local_controls": "d0cbc4036cd73959d9117e2c8b39e31730c2b9ef4237faf7d3f1acd6aee781b3",
+  "supporting_hashes": {
+    "collector-local-controls.json": "e84614d571ff58fd6c02e99f879c3a1e7eefd0cd0acf5bdec3ef246aeda0cabb",
+    "upstream-verifier-controls.json": "8e138539d45946c20cb525d546ed4ae1a64030f36e3e129224aeb0e2cf5dec59",
+    "debian-artifact-check.json": "22c9b12560e2afcb835c27a539cf2ff3cdd0fa726ac64868ac753de7251cec24",
+    "ubuntu-22.04-reference.json": "fa881329d5b00df61b7924bfffaa691629dbfc3cc07ce05d5b395205e7db09e5",
+    "ubuntu-24.04-reference.json": "e84ee969b4adccb33f11146f2450f4a52f4aec0e84bb90e3f7d8426f6251f114"
+  },
+  "kit_hashes": {
+    "collect.py": "d0cbc4036cd73959d9117e2c8b39e31730c2b9ef4237faf7d3f1acd6aee781b3",
+    "verify.py": "cc842b85ac18bcd33b420e07f416bb76f4ce92f6506c062994e4f0b4ab933260"
+  },
+  "scratch_only_harness_fingerprints": {
+    "artifact-check.py": "93117d652e70c79f8ae5de43a3a6638e76dc911406a88394d239361e78f2d9b8",
+    "final-review.py": "3314fc7e4cc38acbbc2adcb2e28158e59825b5dd5f1d615059fd417a3a1368e5"
+  }
+}

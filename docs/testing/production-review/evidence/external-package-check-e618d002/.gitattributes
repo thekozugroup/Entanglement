@@ -1,0 +1,3 @@
+* text eol=lf
+*.tar.zst binary
+*.sig binary

@@ -1,0 +1,47 @@
+{
+  "python": "3.10.12",
+  "openssl": "OpenSSL 3.0.2 15 Mar 2022 (Library: OpenSSL 3.0.2 15 Mar 2022)",
+  "platform": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "os_id": "ubuntu",
+    "os_version": "22.04",
+    "kernel_release": "6.18.64",
+    "classification": "requested_userspace",
+    "host_authority": "unverified",
+    "rosetta_translated": null
+  },
+  "steps": [
+    {
+      "command": [
+        "/usr/bin/python3",
+        "-B",
+        "/tmp/tmpv_83dp8h/collect.py",
+        "--help"
+      ],
+      "exit": 0,
+      "stdout": "usage: collect.py [-h] --repo REPO --output OUTPUT\n                  [--native-target NATIVE_TARGET] [--openssl OPENSSL]\n\nBuild and sign the frozen hello-world guest on the current machine (Python\n3.9+).\n\noptions:\n  -h, --help            show this help message and exit\n  --repo REPO           Existing local Git checkout containing the frozen\n                        commit.\n  --output OUTPUT       New directory outside the review checkout.\n  --native-target NATIVE_TARGET\n                        Optional reusable Cargo target for native dependencies\n                        only.\n  --openssl OPENSSL     OpenSSL 3 executable or absolute path.\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "/usr/bin/python3",
+        "-B",
+        "/tmp/tmpv_83dp8h/verify.py",
+        "/tmp/tmpv_83dp8h"
+      ],
+      "exit": 0,
+      "stdout": "{\n  \"archive_bytes\": 20909,\n  \"archive_sha256\": \"37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610\",\n  \"signature_sha256\": \"9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef\",\n  \"fixture_public_key\": \"fa4834147f6e690c3693eff61336046403cd8ae2a14f31b3c407358569239565\"\n}\n",
+      "stderr": ""
+    }
+  ],
+  "utc": "2026-12-01T21:17:29.789403+00:00",
+  "scope": "Existing native Ubuntu 22.04 userspace. Collector help and platform detection plus offline verification of the previously recorded Ubuntu archive. The collector did not perform a new Ubuntu build.",
+  "container_id": "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+  "inputs_sha256": {
+    "collect.py": "d0cbc4036cd73959d9117e2c8b39e31730c2b9ef4237faf7d3f1acd6aee781b3",
+    "verify.py": "cc842b85ac18bcd33b420e07f416bb76f4ce92f6506c062994e4f0b4ab933260",
+    "hello-world.tar.zst": "37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610",
+    "hello-world.tar.zst.sig": "9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef"
+  }
+}
