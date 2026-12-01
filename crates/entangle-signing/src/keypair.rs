@@ -7,7 +7,7 @@ use ed25519_dalek::{
     },
     SigningKey, VerifyingKey,
 };
-use rand_core::OsRng;
+use getrandom::{rand_core::UnwrapErr, SysRng};
 use thiserror::Error;
 
 use crate::signature::{Signature, SignatureError};
@@ -42,7 +42,7 @@ impl std::fmt::Debug for IdentityKeyPair {
 impl IdentityKeyPair {
     /// Generate a new keypair using the OS random number generator.
     pub fn generate() -> Self {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         Self { signing }
     }
 

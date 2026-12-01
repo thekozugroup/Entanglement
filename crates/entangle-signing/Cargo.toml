@@ -18,7 +18,7 @@ entangle-types = { workspace = true }
 ed25519-dalek = { workspace = true }
 blake3 = { workspace = true }
 hex = { workspace = true }
-rand_core = { workspace = true, features = ["getrandom"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
 serde = { workspace = true, features = ["derive"] }
 toml = { workspace = true }
 thiserror = { workspace = true }

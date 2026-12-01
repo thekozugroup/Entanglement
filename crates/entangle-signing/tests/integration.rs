@@ -2,8 +2,9 @@
 
 use entangle_signing::{
     artifact::{sign_artifact, verify_artifact, VerificationError},
-    keypair::IdentityKeyPair,
+    keypair::{IdentityKeyPair, IdentityPublicKey},
     keyring::{Keyring, TrustEntry},
+    Signature,
 };
 
 fn make_entry(kp: &IdentityKeyPair, name: &str) -> TrustEntry {
@@ -122,6 +123,32 @@ fn test_pem_round_trip_fingerprint_stable() {
         fp_before, fp_after,
         "fingerprint must be stable across PEM round-trip"
     );
+}
+
+// ed25519-dalek 2.2.0 generated these fixtures from the public test seed [42; 32].
+#[test]
+fn reads_stored_identity_and_verifies_its_existing_signature() {
+    let private_pem = "-----BEGIN PRIVATE KEY-----
+MFECAQEwBQYDK2VwBCIEICoqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioq
+gSEAGX9rI+FshTLGq8g4+s1ep4m+DHaykgM0A5v6iz02jWE=
+-----END PRIVATE KEY-----
+";
+    let public_pem = "-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAGX9rI+FshTLGq8g4+s1ep4m+DHaykgM0A5v6iz02jWE=
+-----END PUBLIC KEY-----
+";
+    let message = b"Entanglement cross-version signing compatibility fixture";
+    let signature = Signature::from_hex(concat!(
+        "aed700ff3caf1c3e72605fa0c3ac89ffc9deabfd9cd5b845553d3421f3fef1af",
+        "1a39e9a2e1d1b46f20fdd70cfa88059ed837221a7b9b9d5061b83d8243e55703",
+    ))
+    .unwrap();
+
+    let identity = IdentityKeyPair::from_pem(private_pem).unwrap();
+    let publisher = IdentityPublicKey::from_pem(public_pem).unwrap();
+    assert_eq!(identity.public(), publisher);
+    publisher.verify(message, &signature).unwrap();
+    publisher.verify(message, &identity.sign(message)).unwrap();
 }
 
 // Test 7: unsupported algorithm in bundle → UnsupportedAlgorithm.

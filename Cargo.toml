@@ -75,7 +75,7 @@ sha2 = "0.11"
 is-terminal = "0.4"
 
 # Cryptography
-ed25519-dalek = { version = "2", features = ["serde", "pkcs8", "pem", "rand_core"] }
+ed25519-dalek = { version = "3", features = ["serde", "pkcs8", "pem", "rand_core"] }
 blake3 = "1"
 # 6.0.0 requires vulnerable crypto-bigint 0.5. The exact upstream candidate
 # uses the patched 0.7 line and supports our runtime Datalog API without macros.
