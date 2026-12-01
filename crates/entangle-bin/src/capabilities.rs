@@ -3,7 +3,8 @@
 use crate::remote::LanRoutes;
 use async_trait::async_trait;
 use entangle_scheduler::{
-    worker::WorkerCapabilities, PeerAddressBook, PlacementRefresh, RemoteDispatch, WorkerPool,
+    worker::{WorkerSnapshot, CAPABILITY_POLL_INTERVAL},
+    PeerAddressBook, PlacementRefresh, RemoteDispatch, WorkerPool,
 };
 use entangle_types::{
     peer_id::PeerId,
@@ -23,7 +24,6 @@ use tokio::{
     time::{self, Instant},
 };
 
-const PERIOD: Duration = Duration::from_secs(15);
 const DEMAND_INTERVAL: Duration = Duration::from_secs(2);
 const DEMAND_WAIT: Duration = Duration::from_millis(2500);
 const DEMAND_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -274,13 +274,14 @@ impl Queries {
         peer: PeerId,
         version: u64,
         expedited: bool,
-        report: Option<WorkerCapabilities>,
+        report: Option<WorkerSnapshot>,
     ) -> bool {
         let mut state = self.0.lock().expect("capability query lock");
         let active = state.active.get_mut(&peer).expect("query started");
         let latest = if version >= active.published {
-            if let Some(report) = report.filter(|report| report.worker.peer_id == peer) {
-                let refreshed = pool.upsert_authenticated(report);
+            if let Some(report) = report.filter(|report| report.capabilities.worker.peer_id == peer)
+            {
+                let refreshed = pool.upsert_authenticated_snapshot(report);
                 if refreshed {
                     active.published = version;
                 }
@@ -327,7 +328,7 @@ async fn poll_periodic(
 ) {
     let configured = configured.into_iter().collect::<BTreeSet<_>>();
     let mut previous = BTreeSet::new();
-    let mut timer = time::interval(PERIOD);
+    let mut timer = time::interval(CAPABILITY_POLL_INTERVAL);
     timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     loop {
         timer.tick().await;
@@ -390,7 +391,7 @@ async fn probe(
         let queries = queries.clone();
         let demand = demand.cloned();
         probes.spawn(async move {
-            let query = client.capabilities(peer);
+            let query = client.capability_snapshot(peer);
             let result = if expedited {
                 time::timeout(DEMAND_PROBE_TIMEOUT, query).await.ok()
             } else {
@@ -418,6 +419,7 @@ mod tests {
     use super::*;
     use entangle_mesh_iroh::{IrohPeer, MeshConn, MeshIrohError, MeshTransport};
     use entangle_runtime::{Kernel, KernelConfig};
+    use entangle_scheduler::worker::WorkerCapabilities;
     use entangle_scheduler::{
         wire::encode_response, DispatchError, Dispatcher, PeerDirectory, RemoteTaskResponse,
         WorkerInfo,
@@ -466,8 +468,20 @@ mod tests {
         let periodic = queries.begin(worker, false).unwrap();
         let expedited = queries.begin(worker, true).unwrap();
         assert!(queries.begin(worker, false).is_none());
-        assert!(queries.complete(&pool, worker, expedited, true, Some(report(worker, true))));
-        queries.complete(&pool, worker, periodic, false, Some(report(worker, false)));
+        assert!(queries.complete(
+            &pool,
+            worker,
+            expedited,
+            true,
+            Some(report(worker, true).into())
+        ));
+        queries.complete(
+            &pool,
+            worker,
+            periodic,
+            false,
+            Some(report(worker, false).into()),
+        );
         assert!(pool.fits_authenticated(&worker, &task.plugin, &task.resources, DEMAND_WAIT));
     }
 

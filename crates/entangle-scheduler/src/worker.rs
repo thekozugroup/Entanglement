@@ -102,23 +102,53 @@ pub struct WorkerCapabilities {
     pub streaming_plugins: HashSet<PluginId>,
 }
 
+/// Normal capability polling interval. Slot availability is a transient observation
+/// and loses its scheduling preference after one interval.
+pub const CAPABILITY_POLL_INTERVAL: Duration = Duration::from_secs(15);
+
+/// An authenticated inventory report with optional admission telemetry.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkerSnapshot {
+    /// Inventory and hardware in the original v1 report.
+    #[serde(flatten)]
+    pub capabilities: WorkerCapabilities,
+    /// Free shared stream/relay permits at sampling time. Older peers omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_stream_slots: Option<usize>,
+}
+
+impl From<WorkerCapabilities> for WorkerSnapshot {
+    fn from(capabilities: WorkerCapabilities) -> Self {
+        Self {
+            capabilities,
+            available_stream_slots: None,
+        }
+    }
+}
+
 /// Shared only by dispatches using this observation (or the permanent local worker).
 #[derive(Clone, Default)]
 pub(crate) struct InFlight(Arc<AtomicUsize>);
 
 impl InFlight {
-    pub(crate) fn reserve(&self) -> Reservation {
+    pub(crate) fn reserve(&self, inventory_revision: u64) -> Reservation {
         self.0.fetch_add(1, Ordering::Relaxed);
-        Reservation(Arc::clone(&self.0))
+        Reservation {
+            counter: Arc::clone(&self.0),
+            inventory_revision,
+        }
     }
 }
 
 /// A running dispatch owns one reservation until its future finishes or is dropped.
-pub(crate) struct Reservation(Arc<AtomicUsize>);
+pub(crate) struct Reservation {
+    counter: Arc<AtomicUsize>,
+    inventory_revision: u64,
+}
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.counter.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -130,9 +160,18 @@ struct Observations {
     in_flight: InFlight,
     discovered: Option<(WorkerInfo, Instant)>,
     authenticated: Option<(WorkerCapabilities, Instant)>,
+    available_stream_slots: Option<usize>,
+    inventory_revision: u64,
 }
 
 impl Observations {
+    fn recently_full(&self, now: Instant, ttl: Duration) -> bool {
+        self.available_stream_slots == Some(0)
+            && self.authenticated.as_ref().is_some_and(|(_, seen)| {
+                now.duration_since(*seen) < ttl.min(CAPABILITY_POLL_INTERVAL)
+            })
+    }
+
     fn upload_bps(&self, now: Instant) -> Option<u64> {
         self.upload
             .filter(|(_, seen)| now.duration_since(*seen) < Duration::from_secs(60))
@@ -210,12 +249,39 @@ impl WorkerPool {
 
     /// Record the authenticated worker's current plugin inventory and hardware.
     pub fn upsert_authenticated(&self, report: WorkerCapabilities) -> bool {
+        self.upsert_authenticated_snapshot(report.into())
+    }
+
+    /// Record the permit count and inventory from the same authenticated response.
+    pub fn upsert_authenticated_snapshot(&self, snapshot: WorkerSnapshot) -> bool {
+        let report = snapshot.capabilities;
         if report.worker.validate().is_err() {
             return false;
         }
         self.record(report.worker.peer_id, |entry| {
+            entry.inventory_revision += 1;
+            entry.available_stream_slots = snapshot.available_stream_slots;
             entry.authenticated = Some((report, Instant::now()))
         })
+    }
+
+    /// A refusal only contradicts the exact one-shot entry selected for this dispatch.
+    pub(crate) fn forget_missing_plugin(
+        &self,
+        peer: PeerId,
+        plugin: &PluginId,
+        reservation: &Reservation,
+    ) {
+        let mut workers = self.inner.write();
+        if let Some(entry) = workers.get_mut(&peer) {
+            if Arc::ptr_eq(&entry.in_flight.0, &reservation.counter)
+                && entry.inventory_revision == reservation.inventory_revision
+            {
+                if let Some((report, _)) = &mut entry.authenticated {
+                    report.plugins.remove(plugin);
+                }
+            }
+        }
     }
 
     /// Check whether a recently refreshed and authenticated worker advertises
@@ -263,7 +329,7 @@ impl WorkerPool {
         }
         let mut workers = self.inner.write();
         if let Some(entry) = workers.get_mut(peer) {
-            if Arc::ptr_eq(&entry.in_flight.0, &reservation.0)
+            if Arc::ptr_eq(&entry.in_flight.0, &reservation.counter)
                 && entry.upload.is_none_or(|(_, seen)| now >= seen)
             {
                 let smoothed = entry
@@ -370,13 +436,30 @@ impl WorkerPool {
                 let link = entry
                     .upload_bps(now)
                     .map_or(UploadLink::Unknown, UploadLink::Measured);
-                Some((info, &entry.in_flight, link))
+                let ready = !plugin.1 || !entry.recently_full(now, ttl);
+                Some((
+                    info,
+                    &entry.in_flight,
+                    link,
+                    entry.inventory_revision,
+                    ready,
+                ))
             })
-            .chain(local.map(|(info, counter)| (info, counter, UploadLink::Local)))
-            .filter(|(info, _, _)| eligible(&info.peer_id))
-            .map(|(info, counter, link)| (info, counter.0.load(Ordering::Relaxed), link, counter));
-        let (choice, counter) = choose_from(candidates, spec, upload_bytes, explore)?;
-        Ok((choice, counter.reserve()))
+            .chain(local.map(|(info, counter)| (info, counter, UploadLink::Local, 0, true)))
+            .filter(|(info, _, _, _, _)| eligible(&info.peer_id))
+            .map(|(info, counter, link, revision, ready)| {
+                (
+                    info,
+                    counter.0.load(Ordering::Relaxed),
+                    link,
+                    (counter, revision, ready),
+                )
+            });
+        let (choice, (counter, revision, _)) =
+            choose_from(candidates, spec, upload_bytes, explore, |(_, _, ready)| {
+                *ready
+            })?;
+        Ok((choice, counter.reserve(revision)))
     }
 
     /// Number of workers currently retained, **including entries that have
@@ -429,6 +512,58 @@ mod tests {
             load: 0.1,
             cost: 1.0,
         }
+    }
+
+    #[test]
+    fn stream_slots_are_a_short_lived_stream_only_preference() {
+        let pool = WorkerPool::new();
+        let plugin: PluginId = "0123456789abcdef0123456789abcdef/demo@1.0.0"
+            .parse()
+            .unwrap();
+        let cheap = make_peer(1);
+        let legacy = make_peer(2);
+        let inventory = |peer, cost| {
+            let mut worker = make_worker(peer);
+            worker.cost = cost;
+            WorkerCapabilities {
+                worker,
+                plugins: [plugin.clone()].into(),
+                streaming_plugins: Default::default(),
+            }
+        };
+        let ttl = Duration::from_secs(60);
+        let spec = ResourceSpec::default();
+        let choose_stream = || {
+            pool.choose_stream(ttl, &spec, &plugin, |_| true)
+                .unwrap()
+                .0
+                .peer_id
+        };
+        let full = WorkerSnapshot {
+            capabilities: inventory(cheap, 0.0),
+            available_stream_slots: Some(0),
+        };
+        assert!(pool.upsert_authenticated_snapshot(full));
+        assert!(pool.upsert_authenticated(inventory(legacy, 4.0)));
+        assert_eq!(choose_stream(), legacy);
+        assert_eq!(
+            pool.choose(ttl, &spec, &plugin, 0, None, |_| true)
+                .unwrap()
+                .0
+                .peer_id,
+            cheap
+        );
+
+        // Advance just this sample's age. Its plugin inventory is still valid.
+        pool.inner
+            .write()
+            .get_mut(&cheap)
+            .unwrap()
+            .authenticated
+            .as_mut()
+            .unwrap()
+            .1 -= CAPABILITY_POLL_INTERVAL;
+        assert_eq!(choose_stream(), cheap);
     }
 
     #[test]
@@ -557,6 +692,47 @@ mod tests {
         assert!(fits(&plugin));
         assert!(pool.remove(&id).is_some());
         assert!(!fits(&plugin));
+    }
+
+    #[test]
+    fn missing_plugin_feedback_only_updates_the_selected_inventory() {
+        let pool = WorkerPool::new();
+        let ttl = Duration::from_secs(60);
+        let peer = make_peer(1);
+        let plugin: PluginId = "0123456789abcdef0123456789abcdef/demo@1.0.0"
+            .parse()
+            .unwrap();
+        let other: PluginId = "0123456789abcdef0123456789abcdef/demo@2.0.0"
+            .parse()
+            .unwrap();
+        let report = WorkerCapabilities {
+            worker: make_worker(peer),
+            plugins: [plugin.clone(), other.clone()].into(),
+            streaming_plugins: [plugin.clone()].into(),
+        };
+        let reserve = || {
+            pool.choose(ttl, &ResourceSpec::default(), &plugin, 0, None, |_| true)
+                .unwrap()
+                .1
+        };
+        let fits = |id| pool.fits_authenticated(&peer, id, &ResourceSpec::default(), ttl);
+
+        assert!(pool.upsert_authenticated(report.clone()));
+        let first = reserve();
+        assert!(pool.upsert_authenticated(report.clone()));
+        pool.forget_missing_plugin(peer, &plugin, &first);
+        assert!(fits(&plugin));
+
+        pool.remove(&peer);
+        assert!(pool.upsert_authenticated(report));
+        pool.forget_missing_plugin(peer, &plugin, &first);
+        assert!(fits(&plugin));
+        pool.forget_missing_plugin(peer, &plugin, &reserve());
+        assert!(!fits(&plugin));
+        assert!(fits(&other));
+        assert!(pool
+            .choose_stream(ttl, &ResourceSpec::default(), &plugin, |_| true)
+            .is_ok());
     }
 
     #[test]

@@ -375,3 +375,164 @@ async fn completed_stream_drains_receipt_when_peer_stops_receiving_credit() {
     })
     .await;
 }
+
+#[test]
+fn legacy_inventory_decodes_an_additive_stream_capacity_field() {
+    use entangle_scheduler::worker::WorkerSnapshot;
+    use entangle_scheduler::{
+        wire::{encode_response, RemoteTaskResponse},
+        worker::WorkerCapabilities,
+    };
+    let worker = worker_for(PeerId::from_public_key_bytes(&[42; 32]));
+    let legacy = WorkerCapabilities {
+        worker: worker.clone(),
+        plugins: Default::default(),
+        streaming_plugins: Default::default(),
+    };
+    let mut legacy = legacy;
+    for has_stream_adapter in [false, true] {
+        if has_stream_adapter {
+            legacy.streaming_plugins.insert(
+                "0123456789abcdef0123456789abcdef/adapter@1.0.0"
+                    .parse()
+                    .unwrap(),
+            );
+        }
+        for slots in [None, Some(0usize), Some(32)] {
+            let snapshot = WorkerSnapshot {
+                capabilities: legacy.clone(),
+                available_stream_slots: slots,
+            };
+            let payload = if slots.is_none() {
+                let original = serde_json::to_vec(&legacy).unwrap();
+                assert_eq!(original, serde_json::to_vec(&snapshot).unwrap());
+                original
+            } else {
+                serde_json::to_vec(&snapshot).unwrap()
+            };
+            let wire = encode_response(&RemoteTaskResponse::ok(payload)).unwrap();
+            let RemoteOutcome::Ok { output } = decode_response(&wire, 256 * 1024).unwrap().outcome
+            else {
+                panic!("invalid capabilities response")
+            };
+            let old: WorkerCapabilities = serde_json::from_slice(&output).unwrap();
+            let new: WorkerSnapshot = serde_json::from_slice(&output).unwrap();
+            assert_eq!(
+                serde_json::to_value(old).unwrap(),
+                serde_json::to_value(&legacy).unwrap()
+            );
+            assert_eq!(new.capabilities.streaming_plugins, legacy.streaming_plugins);
+            assert_eq!(new.available_stream_slots, slots);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_coordinator_uses_an_idle_worker_when_preferred_worker_is_full() {
+    let publisher = IdentityKeyPair::generate();
+    let a = Node::start(&publisher).await;
+    let c = Node::start(&publisher).await;
+    let mut b = Node::start(&publisher).await;
+    let mut d = Node::start(&publisher).await;
+    let plugin = b.load_hello_pong(&publisher).await;
+    assert_eq!(d.load_hello_pong(&publisher).await, plugin);
+    for (worker, cost) in [(&b, 0.0), (&d, 4.0)] {
+        let mut info = worker_for(worker.peer_id);
+        info.cost = cost;
+        worker.serve_with(
+            RemoteTaskServer::new(
+                worker.kernel.clone(),
+                Arc::new(StaticAllowlist::new().allow(a.peer_id).allow(c.peer_id)),
+                worker.peer_id,
+            )
+            .with_capabilities(info)
+            .with_stream_executor(worker.identity.clone(), worker.kernel.clone()),
+        );
+    }
+    let make_task = |peers| {
+        let mut task = streaming(plugin.clone());
+        task.integrity = IntegrityPolicy::TrustedExecutor { allowlist: peers };
+        task.timeout_ms = 60_000;
+        task
+    };
+    let ad = dispatcher_for(&a, &b);
+    let mut held = Vec::new();
+    for _ in 0..32 {
+        let task = make_task(vec![b.peer_id]);
+        let (peer, mut stream) = ad.dispatch_stream(task.clone(), b"held").await.unwrap();
+        assert_eq!(peer, b.peer_id);
+        let StreamEvent::Chunk(first) = stream.next().await.unwrap() else {
+            panic!("expected first chunk")
+        };
+        first.verify(&b.identity.public(), task.id, 0).unwrap();
+        held.push(stream);
+    }
+    let directory = PeerDirectory::new();
+    for worker in [&b, &d] {
+        directory.insert(worker.address());
+    }
+    let client = Arc::new(RemoteDispatch::new(
+        c.transport.clone(),
+        Arc::new(directory),
+    ));
+    let pool = WorkerPool::new();
+    for worker in [&b, &d] {
+        let report = client.capability_snapshot(worker.peer_id).await.unwrap();
+        assert!(report.capabilities.plugins.contains(&plugin));
+        let expected = if worker.peer_id == b.peer_id { 0 } else { 32 };
+        assert_eq!(report.available_stream_slots, Some(expected));
+        eprintln!("fresh authenticated snapshot: {expected} available stream permits");
+        assert!(pool.upsert_authenticated_snapshot(report));
+    }
+    let cd = Dispatcher::new(pool, c.kernel.clone(), c.peer_id).with_remote(client.clone());
+    let solo = make_task(vec![b.peer_id]);
+    match cd.dispatch_stream(solo, b"x").await {
+        Err(StreamError::Protocol(message)) if message == "worker busy" => {}
+        _ => panic!("full worker must use its admission guard"),
+    }
+    let verify = |peers, worker: &Node| {
+        let task = make_task(peers);
+        let id = worker.peer_id;
+        let public = worker.identity.public();
+        let dispatch = &cd;
+        async move {
+            let (peer, mut stream) = dispatch.dispatch_stream(task.clone(), b"x").await?;
+            assert_eq!(peer, id);
+            let mut output = Vec::new();
+            for index in 0..2 {
+                let StreamEvent::Chunk(chunk) = stream.next().await? else {
+                    panic!("missing chunk")
+                };
+                chunk.verify(&public, task.id, index)?;
+                output.extend(chunk.bytes);
+                if index == 0 {
+                    stream.credit(1).await?;
+                }
+            }
+            assert!(matches!(stream.next().await?, StreamEvent::Finished));
+            assert_eq!(output, b"Hello, x!");
+            Ok::<_, StreamError>(())
+        }
+    };
+    verify(vec![d.peer_id], &d)
+        .await
+        .expect("idle alternate independently executes signed work");
+    eprintln!("32 admitted streams; independent B-only request refused busy; D-only signed work completed");
+    verify(vec![b.peer_id, d.peer_id], &d)
+        .await
+        .expect("a new independent request must select the idle eligible alternative");
+    for mut stream in held {
+        stream.credit(1).await.unwrap();
+        assert!(matches!(
+            stream.next().await.unwrap(),
+            StreamEvent::Chunk(_)
+        ));
+        assert!(matches!(
+            stream.next().await.unwrap(),
+            StreamEvent::Finished
+        ));
+    }
+    verify(vec![b.peer_id], &b)
+        .await
+        .expect("released worker usable with earlier report");
+}

@@ -321,7 +321,7 @@ impl Dispatcher {
                     score: 0.0,
                     reason: "no eligible workers — falling back to local".into(),
                 },
-                self.local_in_flight.reserve(),
+                self.local_in_flight.reserve(0),
             ),
             Err(initial) => {
                 let reject = || {
@@ -375,7 +375,21 @@ impl Dispatcher {
                         plugin = %task.plugin,
                         "dispatching task to remote peer"
                     );
-                    let (output, upload) = remote.dispatch_measured(&task, chosen.peer_id).await?;
+                    let result = remote.dispatch_measured(&task, chosen.peer_id).await;
+                    if matches!(
+                        &result,
+                        Err(DispatchError::RemoteRejected {
+                            code: RemoteErrorCode::PluginNotLoaded,
+                            ..
+                        })
+                    ) {
+                        self.workers.forget_missing_plugin(
+                            chosen.peer_id,
+                            &task.plugin,
+                            &_reservation,
+                        );
+                    }
+                    let (output, upload) = result?;
 
                     // The peer is untrusted: re-check the size limit against
                     // the task we asked for, naming the peer that broke it.
@@ -413,7 +427,7 @@ impl Dispatcher {
                                 score: 0.0,
                                 reason: "no mesh transport — falling back to local".into(),
                             },
-                            self.local_in_flight.reserve(),
+                            self.local_in_flight.reserve(0),
                         )
                     } else {
                         // A remote advert says nothing about the local hardware.

@@ -79,6 +79,7 @@ pub fn choose(
         spec,
         0,
         false,
+        |_| true,
     )
     .map(|(choice, ())| choice)
 }
@@ -88,6 +89,7 @@ pub(crate) fn choose_from<'a, T>(
     spec: &ResourceSpec,
     upload_bytes: usize,
     explore: bool,
+    ready: impl Fn(&T) -> bool,
 ) -> Result<(PlacementChoice, T), PlacementError> {
     let mut workers = workers.peekable();
     if workers.peek().is_none() {
@@ -129,7 +131,11 @@ pub(crate) fn choose_from<'a, T>(
         })
         .filter(|(score, ..)| score.is_finite())
         .max_by(|a, b| {
-            a.0.total_cmp(&b.0)
+            // A transient zero is a preference, after hard eligibility. A sole
+            // eligible worker can still accept a session freed since its report.
+            ready(&a.4)
+                .cmp(&ready(&b.4))
+                .then_with(|| a.0.total_cmp(&b.0))
                 .then_with(|| b.2.cmp(&a.2))
                 .then_with(|| b.1.peer_id.cmp(&a.1.peer_id))
         });
