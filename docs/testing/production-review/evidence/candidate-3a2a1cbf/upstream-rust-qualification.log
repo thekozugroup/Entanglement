@@ -1,0 +1,6 @@
+Session output transcript reconstructed from captured command output; full underlying logs and receipts retained separately.
+jaq 128 paired cohort 0 0 {'failed->failed': 58, 'failed->passed': 2, 'passed': 68}
+rngs Cargo/packing 0 0
+rngs complete 2026-12-01T17:28:26.995829+00:00
+jaq complete 2026-12-01T17:29:55.158894+00:00
+process exit 0

@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "started_utc": "2026-12-01T18:03:50+00:00",
+  "finished_utc": "2026-12-01T18:03:50+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-crates-entangle-host-fixtures-src-stress.log.gz",
+  "sha256": "c88c681f2141410ebef456b80d688ceef76570c986da9e44cbfd5606c056d282",
+  "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path crates/entangle-host/fixtures-src/stress/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-crates-entangle-host-fixtures-src-stress.json",
+  "source_receipt_sha256": "3fe88b7f279ef5f391f1f99671a1069a21f84e33637a7710adcdb6e79e06838f"
+}

@@ -1,0 +1,19 @@
+{
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "prior_qualified_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "diff_command": [
+    "git",
+    "diff",
+    "--name-only",
+    "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+    "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+    "--",
+    "plugins/json-pointer",
+    "crates/entangle-sdk",
+    "wit"
+  ],
+  "diff_output": "",
+  "guest_path": "plugins/json-pointer/target/wasm32-wasip2/release/entangle_json_pointer.wasm",
+  "guest_sha256": "ce0711a821a91f7612bd2337581483bba736f2da6da47b4fd34d492738ae35fb",
+  "reused_guest": true
+}

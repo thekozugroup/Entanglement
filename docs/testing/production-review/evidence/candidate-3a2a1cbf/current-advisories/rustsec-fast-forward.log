@@ -1,0 +1,6 @@
+Updating 8e1df30..8b46c1a
+Fast-forward
+ .duplicate-id-guard                                        | 2 +-
+ crates/snow/{RUSTSEC-0000-0000.md => RUSTSEC-2026-0626.md} | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+ rename crates/snow/{RUSTSEC-0000-0000.md => RUSTSEC-2026-0626.md} (97%)

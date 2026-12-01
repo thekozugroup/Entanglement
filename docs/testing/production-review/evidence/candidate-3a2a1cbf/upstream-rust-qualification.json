@@ -1,0 +1,24 @@
+{
+  "command": [
+    "python3",
+    "/tmp/entangle-fresh-score.TBHRPGcg/upstream-rust-qualification.py",
+    "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+    "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+    "/workspace/Entanglement"
+  ],
+  "started_utc": "2026-12-01T17:26:00.009708+00:00",
+  "finished_utc": "2026-12-01T17:29:55.129694+00:00",
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "archive_sha256": "7c2cccc018bc919fefe4406897356dd59a225fb90a67d7d7e6b9e7753a0d2844",
+  "archive_receipt_sha256": "acca6e98c6fd73a40b5fc2c134e04cba944ffe10b5c3358eea17f01d703ca314",
+  "executables_sha256": {
+    "entangle": "9078667a72f738ffe5efd38d3cb5e2dc7cf2d6f107548d96b15e30f8cb99f7f1",
+    "entangled": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+  },
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/upstream-rust-qualification.log",
+  "sha256": "034cc892507be8e07d95217c3064e4c13a462a9ca92ec2f075777bf5ee2b9939",
+  "log_provenance": "Reconstructed from captured tool session output; component raw logs and signed receipts are retained."
+}

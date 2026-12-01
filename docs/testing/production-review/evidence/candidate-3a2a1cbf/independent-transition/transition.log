@@ -1,0 +1,73 @@
+$ cargo test --locked --offline -p entangle-signing --test integration
+
+running 12 tests
+test test_corrupted_signature_bad_signature ... ok
+test test_deterministic_fingerprint_from_seed ... ok
+test test_pem_round_trip_fingerprint_stable ... ok
+test test_keyring_round_trip ... ok
+test test_tampered_artifact_hash_mismatch ... ok
+test test_tampered_manifest_hash_mismatch ... ok
+test test_unsupported_algorithm ... ok
+test test_unsupported_bundle_version ... ok
+test test_wrong_key_unknown_publisher ... ok
+test test_swapped_manifest_hash_bad_signature ... ok
+test test_sign_and_verify_ok ... ok
+test reads_stored_identity_and_verifies_its_existing_signature ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+   Compiling syn v2.0.117
+   Compiling getrandom v0.4.2
+   Compiling hybrid-array v0.4.14
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling digest v0.11.3
+   Compiling crypto-bigint v0.7.11
+   Compiling serde_derive v1.0.228
+   Compiling signature v3.0.0
+   Compiling primefield v0.14.0
+   Compiling thiserror-impl v2.0.18
+   Compiling hmac v0.13.0
+   Compiling rfc6979 v0.6.0
+   Compiling thiserror v2.0.18
+   Compiling serde v1.0.228
+   Compiling wnaf v0.14.1
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling serdect v0.4.3
+   Compiling sha2 v0.11.0
+   Compiling sec1 v0.8.1
+   Compiling elliptic-curve v0.14.3
+   Compiling primeorder v0.14.0
+   Compiling ecdsa v0.17.0
+   Compiling ed25519 v3.0.0
+   Compiling curve25519-dalek v5.1.0
+   Compiling prost-derive v0.14.6
+   Compiling bytes v1.11.1
+   Compiling rand v0.10.2
+   Compiling prost v0.14.6
+   Compiling biscuit-parser v0.3.0-alpha.2
+   Compiling ed25519-dalek v3.0.0
+   Compiling p256 v0.14.0
+   Compiling serde_spanned v0.6.9
+   Compiling toml_datetime v0.6.11
+   Compiling uuid v1.23.1
+   Compiling biscuit-auth v7.0.0-alpha.4
+   Compiling entangle-types v0.1.0 (/workspace/Entanglement/crates/entangle-types)
+   Compiling toml_edit v0.22.27
+   Compiling tempfile v3.27.0
+   Compiling entangle-biscuits v0.1.0 (/workspace/Entanglement/crates/entangle-biscuits)
+   Compiling toml v0.8.23
+   Compiling entangle-signing v0.1.0 (/workspace/Entanglement/crates/entangle-signing)
+    Finished `test` profile [unoptimized] target(s) in 26.45s
+     Running tests/integration.rs (target/debug/deps/integration-752825a5c0e6de89)
+$ cargo build --locked --offline -p entangle-signing --message-format json
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+    Finished `dev` profile [unoptimized] target(s) in 3m 19s
+$ rustc --edition=2021 /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/independent-transition/transition.rs --extern entangle_signing=/workspace/Entanglement/target/debug/libentangle_signing.rlib -L dependency=/workspace/Entanglement/target/debug/deps -o /tmp/ent-identity-test-i5l79ubm/verify
+$ /tmp/ent-identity-test-i5l79ubm/verify /tmp/ent-identity-test-i5l79ubm
+Persisted identity 863f6c8abba37da850375c08e2c4667d and fresh OS identity d2215e0feb35950f4d27843f1dcea3ed verified
+$ openssl pkeyutl -verify -pubin -inkey /tmp/ent-identity-test-i5l79ubm/public -rawin -in /tmp/ent-identity-test-i5l79ubm/challenge -sigfile /tmp/ent-identity-test-i5l79ubm/challenge.sig
+Signature Verified Successfully
+$ openssl pkeyutl -verify -pubin -inkey /tmp/ent-identity-test-i5l79ubm/new-public.pem -rawin -in /tmp/ent-identity-test-i5l79ubm/challenge -sigfile /tmp/ent-identity-test-i5l79ubm/new-signature
+Signature Verified Successfully

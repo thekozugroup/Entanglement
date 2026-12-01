@@ -1,0 +1,45 @@
+{
+  "command": [
+    "python3",
+    "-B",
+    "docs/testing/production-review/evidence/candidate-3a2a1cbf/stream-capacity-review/daemon-workload/run.py",
+    "--repo",
+    "/workspace/Entanglement",
+    "--commit",
+    "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+    "--source",
+    "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+    "--archive",
+    "target/release-candidate/3a2a1cbff77e/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+    "--manifest",
+    "docs/testing/production-review/evidence/candidate-3a2a1cbf/linux-archive.json",
+    "--output",
+    "<fresh-output.json>"
+  ],
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "exit_code": 1,
+  "started_utc": "2026-12-01T18:03:17.677180+00:00",
+  "finished_utc": "2026-12-01T18:03:23.858439+00:00",
+  "driver_inputs_sha256": {
+    "docs/testing/production-review/evidence/candidate-3a2a1cbf/stream-capacity-review/daemon-workload/run.py": "bbe591623abe3078d799ce26cd43c359d575fdfbff1784f7dfa8562e42587c21",
+    "docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live.py": "a5542e1ece9cad59b3aeaeddb60af6a356051134a98022f5cee67e9d91eb8e78",
+    "docs/testing/production-review/evidence/candidate-3a2a1cbf/linux-archive.json": "acca6e98c6fd73a40b5fc2c134e04cba944ffe10b5c3358eea17f01d703ca314",
+    "target/release-candidate/3a2a1cbff77e/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz": "7c2cccc018bc919fefe4406897356dd59a225fb90a67d7d7e6b9e7753a0d2844"
+  },
+  "elf_sha256": {
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "README.md": "5f669e185c74b5f6aab812151fd2d997ecade64980f5a3883a3b38730967d25e",
+    "architecture.md": "a9521a567311e27ffad165086f5ebb34e5f6712ff58b6b183c6a81dc1d3901c0",
+    "entangle": "9078667a72f738ffe5efd38d3cb5e2dc7cf2d6f107548d96b15e30f8cb99f7f1",
+    "entangled": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30",
+    "tutorial.md": "0002d05718a1e4c13cc99d53aa4ee5016440d4812cd02ff4115bd7ad03b59044"
+  },
+  "signed_wasm_sha256": "0133a18ac402480c88c23c582a235e300d8b54c3e6f79c2dc88794c2b0fb3e50",
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/stream-capacity-review/daemon-workload/result.json",
+  "sha256": "1dbe9e6dc42fbabdbeabf2c1756b2a4eec9aa1e0e6f7e1081bf975515625d516",
+  "stderr": "docs/testing/production-review/evidence/candidate-3a2a1cbf/stream-capacity-review/daemon-workload/command.log",
+  "stderr_sha256": "d5af31aca58f398d90ec1ba441b9f262a62c692ed3b25f3dcdf8199371d174d7",
+  "protocol_sha256": "c975367176b80b4766baf381b9b8da5ad6f337609b8388f3260b6ff9b96b42e0"
+}

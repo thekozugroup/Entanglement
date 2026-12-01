@@ -1,0 +1,7 @@
+First setup attempt, 2026-12-01 17:26:04 UTC. Command: bash /tmp/entangle-fresh-score.TBHRPGcg/controlled-wasi.sh 3a2a1cbff77ef81be0c55533b10e33deae0da6af sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05 /workspace/Entanglement/target/release-candidate/3a2a1cbff77e/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf
+UTC start 2026-12-01T17:26:04Z
+source before sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05
+commit 3a2a1cbff77ef81be0c55533b10e33deae0da6af
+/tmp/entangle-fresh-score.TBHRPGcg/controlled-wasi.sh: line 21: rustc: command not found
+Exit 127, before compilation or test invocation.
+Correction: set PATH=/workspace/.entanglement-dev/cargo/bin:$PATH, CARGO_HOME=/workspace/.entanglement-dev/cargo, RUSTUP_HOME=/workspace/.entanglement-dev/rustup, then rerun the same command. Actual corrected output recorded in controlled-wasi-corrected.log.

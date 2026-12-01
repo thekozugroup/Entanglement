@@ -1,0 +1,9 @@
+# Stale worker inventory after an ordinary unload
+
+Two trusted workers loaded the same signed hello-world Wasm component and reported its exact publisher, name and version over authenticated loopback QUIC. The coordinator selected from those reports using its ordinary one-shot dispatch API. Both workers were eligible under the caller’s trusted-executor allowlist. Different advertised costs made one worker preferable. The coordinator had no local copy of the plugin.
+
+After the preferred worker unloaded the component, it returned the expected typed PluginNotLoaded refusal. A separately submitted task with a new UUID then selected the same worker and received the same refusal. The other worker still held the signed component. The assertion requiring this second task to produce output failed on the frozen scheduler. The worker’s kernel reported the missing registry entry before guest activation. The test proceeds to a reload assertion only when the second dispatch succeeds.
+
+This run covers the interval between an ordinary unload and the coordinator’s next capability poll. It used three independent kernels and QUIC endpoints in one Linux test process. The test deliberately controls the poll boundary and the placement preference. It reports a failed placement for new work during that interval. It makes no claim about independent hardware, steady-state throughput or the duration of the interval on a deployed daemon.
+
+The candidate source ID in the receipt identifies the pristine parent. The only change present during this run was the attached test addition. From an isolated checkout of the recorded commit, apply the test patch and run the exact Cargo command in the receipt. The raw Cargo transcript records the failed second submission and its panic location. The first-refusal assertion precedes that location.

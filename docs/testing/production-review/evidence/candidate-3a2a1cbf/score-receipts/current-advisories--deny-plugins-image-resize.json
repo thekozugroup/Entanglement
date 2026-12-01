@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "started_utc": "2026-12-01T18:03:57+00:00",
+  "finished_utc": "2026-12-01T18:03:58+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-plugins-image-resize.log.gz",
+  "sha256": "cef0b3730822eae761c38a666297ab1527394f242a9f655fb705ba36637f3c94",
+  "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/image-resize/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-plugins-image-resize.json",
+  "source_receipt_sha256": "2c86d6149deb06ee231db2ee8495634b60dff2dabeeb614ef31b3409da6f2be1"
+}

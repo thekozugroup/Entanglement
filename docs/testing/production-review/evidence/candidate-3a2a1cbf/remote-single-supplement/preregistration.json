@@ -1,0 +1,107 @@
+{
+  "registered_utc": "2026-12-01T17:02:19.150248+00:00",
+  "scope": "Supplemental test of repeatability in the sealed 4b04e367 cohort for remote/1 p95 effect. Same old f499 release and Jammy 4b04e367 release, same signed greeting workload. This diagnostic never replaces the sealed cohort and does not test the successor archive.",
+  "original_results_sha256": "a01b7712e9bf9a51cf4aa8123d0c28fe1680790dbf7a3d3c5ceb3afc60e7610f",
+  "shared_driver_sha256": "7bfc14f5e9acede63bce3e9b3ce882a4f191d9558738d16d5f10bee720cc1de1",
+  "host_source": {
+    "commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+    "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05"
+  },
+  "launch_requirement": "After both successor primary series, with no builds or other heavy workloads on the same Debian 13 x86-64 host and cgroup. One fresh signed greeting cluster per arm and no affine placement. No dropped arms or adaptive reruns.",
+  "archives": {
+    "A": {
+      "label": "f499 canonical GNU/Linux release built on newer userspace",
+      "source_commit": "f499e3edf84e20f550312d05df51b9ea4e7cc699",
+      "source_id": "sha256:31991c5d25c0e7b2f721aadb7767b89d1e7cc270869322801e7f879d833587aa",
+      "archive": "target/release-candidate/f499e3edf84e/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-f499e3ed/linux-archive.json",
+      "release_receipt_sha256": "f481ae04806927ab3998e9372624663421c907d410fe7ce21644cad3d7dae49c",
+      "sha256": "c69a1044d7cb2bbcebc66e147b93cd5abfa1bf1fd7a152a5f70308f6d65a5c53",
+      "blake3": "88768b79e96457314520e129d3a7137cd1686f1c2d3b85b5ef530c8daa55fb7b",
+      "files_sha256": {
+        "entangle": "2f2a6bed88c8e4c3b5baec458314103573a9f7ecf3bffc90d8f840844d63ffca",
+        "entangled": "ff7acdb52f527e7ca6a292e1330579ad9b4a3dd9023a44dc5f4241c713c7b2d8"
+      }
+    },
+    "B": {
+      "label": "4b04e367 official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+      "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+      "archive": "target/release-candidate/4b04e367f25f-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build."
+    }
+  },
+  "greeting": {
+    "driver": "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+    "driver_sha256": "f8392b8aa540ddaa89b81b01eaefb3c5f7b5eee494ea883e7ceb4497b5ffbea0",
+    "source_sha256": {
+      "crates/entangle-bin/tests/common/dispatch_benchmark.rs": "5806dfc15a38405b03c775e5a9457d9bd99715ef9b7d989c57b33a261caaef63",
+      "crates/entangle-bin/tests/common/plugin.rs": "04eb58e5fb391cd543e997b2024b9a2f42d67d47907c5591c10ccf874223cfc0"
+    },
+    "routes": [
+      "local / 1",
+      "local / 4",
+      "remote / 1",
+      "remote / 4"
+    ],
+    "requests_per_route": 1024,
+    "warmups_per_route": 16,
+    "oracle": "Existing signed embedded greeting asserts exact returned answer and expected executor fingerprint for every request. The driver validates the identity and Iroh-only transport of both daemons and asserts the coordinator lacks the plugin. The existing driver records assertion status rather than listing ephemeral peer IDs."
+  },
+  "primary_route": "remote / 1",
+  "p95_B_over_A_max": 1.05,
+  "interpretation": "Report all four cross-archive candidate/comparator p95 ratios, the median, and repeat-control p95 spreads as larger/smaller. Flag recurrence if at least three of four cross-archive ratios exceed 1.05. Compare the cross-archive effects with same-release spread before attributing an archive effect. Retain per-arm cgroup throttle deltas and all greeting correctness and route logs.",
+  "max_runtime_seconds": 300,
+  "pairs": [
+    {
+      "pair": 1,
+      "kind": "cross_archive",
+      "order": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "pair": 2,
+      "kind": "same_archive_repeat",
+      "order": [
+        "A",
+        "A"
+      ]
+    },
+    {
+      "pair": 3,
+      "kind": "cross_archive",
+      "order": [
+        "B",
+        "A"
+      ]
+    },
+    {
+      "pair": 4,
+      "kind": "cross_archive",
+      "order": [
+        "B",
+        "A"
+      ]
+    },
+    {
+      "pair": 5,
+      "kind": "same_archive_repeat",
+      "order": [
+        "B",
+        "B"
+      ]
+    },
+    {
+      "pair": 6,
+      "kind": "cross_archive",
+      "order": [
+        "A",
+        "B"
+      ]
+    }
+  ],
+  "planned_runner_sha256": "b6b617a9ae16966f3b4432c63503effc7d5cdaaf5e1900c328c8b11c5589afe2"
+}

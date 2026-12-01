@@ -1,0 +1,38 @@
+{
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "work_path": "/private/entangle-native-65c4f3cc5c09",
+  "base_image_id": "sha256:4c738ec33362ed21d54f5e6ca4eadc9f2707fd6516cd7eb5be2a772dfdfaa938",
+  "workspace_bundle_sha256": "fbb315ae591a5e90c0e4796be4a2d2ac208b29056ec57580579f7a0fccf817aa",
+  "build_script_sha256": "39a6a8e3c1688e0e9b888f0916ff7a9508c1d41c6ff753bcd69a5537ec0e007f",
+  "lock_sha256": "ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6",
+  "toolchain_sha256": {
+    "rustc": "5eadaaf4fe086d76547b17dc3c1ba880d0082b93f7d8bc65612770da8e79fe8e",
+    "cargo": "e60b4010303c19a131c058e3f054b4b3311433c4b2ee94ba8e09e165ff2a3b3b"
+  },
+  "registry_manifest_sha256": "178e8f3f4a2028da404e572a79fc7af81cf7e556f3b4d604e4c59b97b01e56ea",
+  "cargo_command": [
+    "cargo",
+    "build",
+    "--release",
+    "--workspace",
+    "--bins",
+    "--locked",
+    "--target",
+    "x86_64-unknown-linux-gnu"
+  ],
+  "container": "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+  "preregistered_utc": "2026-12-01T17:22:45.376779+00:00",
+  "scope": "Second independent clean native Jammy compilation on the same physical x86 machine.",
+  "start_condition": "Primary archive exported and verified; engineering, RAW and diagnostics windows released by timing owner. Prove entire prior work_path and its PID marker absent before creating the second source, home, cache and target at the same paths.",
+  "inputs": "Identical source bundle, complete sealed offline registry, same compiler, builder root filesystem, user, shell script, profile, package epoch and process arguments.",
+  "budget": "50 minute build timeout; two Cargo jobs; 6 GiB shared tmpfs, previous build guard watermarks.",
+  "preregistered_comparisons": [
+    "Both executable bytes and executable SHA-256",
+    "Compressed archive bytes, SHA-256 and BLAKE3",
+    "SHA-256 and BLAKE3 sidecar bytes"
+  ],
+  "expected": "The archive, both sidecars and both archived executable payloads are byte-identical across compilations. Expose every mismatch and preserve both artifacts.",
+  "secondary_archive_directory": "target/release-candidate/3a2a1cbff77e-ubuntu22-x86-independent",
+  "destructive_scope": "Only successful builds reap their unique disposable container tree after persisting the artifacts. Primary host archive and receipts remain separate."
+}

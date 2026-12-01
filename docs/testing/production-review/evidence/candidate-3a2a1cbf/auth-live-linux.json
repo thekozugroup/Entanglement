@@ -1,0 +1,1523 @@
+{
+  "before": {
+    "commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+    "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+    "binary_sha256": {
+      "entangle": "9078667a72f738ffe5efd38d3cb5e2dc7cf2d6f107548d96b15e30f8cb99f7f1",
+      "entangled": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+    },
+    "driver_sha256": "a5542e1ece9cad59b3aeaeddb60af6a356051134a98022f5cee67e9d91eb8e78",
+    "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "utc": "2026-12-01T17:25:49.231106+00:00"
+  },
+  "after": {
+    "commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+    "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+    "binary_sha256": {
+      "entangle": "9078667a72f738ffe5efd38d3cb5e2dc7cf2d6f107548d96b15e30f8cb99f7f1",
+      "entangled": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+    },
+    "driver_sha256": "a5542e1ece9cad59b3aeaeddb60af6a356051134a98022f5cee67e9d91eb8e78",
+    "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "utc": "2026-12-01T17:26:09.367777+00:00"
+  },
+  "command": [
+    "python3",
+    "-B",
+    "docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live.py",
+    "--bin-dir",
+    "/tmp/ent-succ-ops-sh9gmwpz",
+    "--out",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live-linux.json"
+  ],
+  "loaded_daemons": {
+    "A": {
+      "pid": 80173,
+      "executable_sha256": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+    },
+    "B": {
+      "pid": 80206,
+      "executable_sha256": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+    },
+    "C": {
+      "pid": 80244,
+      "executable_sha256": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+    }
+  },
+  "trust_changes": {
+    "revoked": "candidate CLI mesh revoke",
+    "removed": "candidate CLI mesh untrust",
+    "observer": "atomic replacement of the authoritative paired record trust=observer",
+    "empty-authoritative-store": "atomic publication of an empty peer array",
+    "malformed": "atomic publication of incomplete TOML"
+  },
+  "scope": "separate Linux x86_64 daemons on one host with isolated homes, mutual-authenticated direct Iroh QUIC loopback",
+  "peer_ids": {
+    "A": "be8f5337c0a0f9943c1237eb46cc72b3",
+    "B": "0eddf98528c10ff291e0bb6a56f6f3ba",
+    "C": "e061083a6d59fbadbbf184eea99aaea2"
+  },
+  "auth_live": [
+    {
+      "state": "never-paired-C",
+      "source": "A",
+      "target": "C",
+      "source_pid": 80173,
+      "target_pid": 80244,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "e061083a6d59fbadbbf184eea99aaea2/hello-world@0.1.0",
+        "input": [
+          49,
+          100,
+          98,
+          101,
+          57,
+          101,
+          55,
+          49,
+          99,
+          54,
+          50,
+          102,
+          100,
+          49,
+          50,
+          98,
+          49,
+          102,
+          50,
+          54,
+          57,
+          100,
+          52,
+          48
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "e061083a6d59fbadbbf184eea99aaea2"
+          ]
+        }
+      },
+      "elapsed_ms": 28.678,
+      "worker_wasm_completions_before": 0,
+      "worker_wasm_completions_after": 0,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: placement: no live workers in pool"
+      },
+      "receiver_refusal_observed_for_C": {
+        "message": "scheduler: refused task from a peer that is not in the trusted allowlist",
+        "peer": "e061083a6d59fbadbbf184eea99aaea2"
+      }
+    },
+    {
+      "state": "never-paired-C",
+      "source": "C",
+      "target": "A",
+      "source_pid": 80244,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          57,
+          98,
+          57,
+          97,
+          52,
+          48,
+          50,
+          49,
+          49,
+          55,
+          98,
+          53,
+          57,
+          55,
+          52,
+          97,
+          101,
+          49,
+          48,
+          55,
+          102,
+          99,
+          55,
+          102
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 5.391,
+      "worker_wasm_completions_before": 0,
+      "worker_wasm_completions_after": 0,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: placement: no live workers in pool"
+      },
+      "receiver_refusal_observed_for_C": {
+        "message": "scheduler: refused task from a peer that is not in the trusted allowlist",
+        "peer": "e061083a6d59fbadbbf184eea99aaea2"
+      }
+    },
+    {
+      "state": "trusted-before-revoked",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 80206,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          50,
+          50,
+          56,
+          57,
+          97,
+          56,
+          55,
+          102,
+          97,
+          54,
+          53,
+          50,
+          54,
+          52,
+          99,
+          54,
+          102,
+          53,
+          52,
+          49,
+          98,
+          50,
+          52,
+          50
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 14.534,
+      "worker_wasm_completions_before": 0,
+      "worker_wasm_completions_after": 1,
+      "chosen_peer": "0eddf98528c10ff291e0bb6a56f6f3ba",
+      "received_output": "Hello, 2289a87fa65264c6f541b242!",
+      "expected_and_actual_sha256": "ad5cd05e82a45941d7e452dc6c455ec96a3e131b3673a29d05436b1c400cc3ba"
+    },
+    {
+      "state": "trusted-before-revoked",
+      "source": "B",
+      "target": "A",
+      "source_pid": 80206,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          102,
+          99,
+          50,
+          52,
+          54,
+          48,
+          53,
+          100,
+          54,
+          55,
+          102,
+          49,
+          53,
+          48,
+          48,
+          99,
+          57,
+          53,
+          102,
+          102,
+          49,
+          50,
+          51,
+          54
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 2.883,
+      "worker_wasm_completions_before": 0,
+      "worker_wasm_completions_after": 1,
+      "chosen_peer": "be8f5337c0a0f9943c1237eb46cc72b3",
+      "received_output": "Hello, fc24605d67f1500c95ff1236!",
+      "expected_and_actual_sha256": "d8d389f81bbe77e513d8a3525563adc45faefcaa0eda637582cba4fdc97a7451"
+    },
+    {
+      "state": "revoked",
+      "source": "B",
+      "target": "A",
+      "source_pid": 80206,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          52,
+          101,
+          51,
+          101,
+          53,
+          102,
+          50,
+          99,
+          55,
+          101,
+          50,
+          49,
+          55,
+          48,
+          98,
+          101,
+          101,
+          98,
+          51,
+          54,
+          100,
+          54,
+          97,
+          57
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 3.107,
+      "worker_wasm_completions_before": 1,
+      "worker_wasm_completions_after": 1,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0403: peer be8f5337c0a0f9943c1237eb46cc72b3 rejected the task (not-authorized): peer is not in this node's trusted peer allowlist",
+        "data": {
+          "remote_code": "not-authorized"
+        }
+      },
+      "ms_since_persist": 3.925,
+      "changed_store_sha256": "767c90911e5ca3711c5adda2ae2d9c680429297a88bd5285c3b690db27ab00f6"
+    },
+    {
+      "state": "revoked",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 80206,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          97,
+          100,
+          101,
+          55,
+          56,
+          53,
+          98,
+          49,
+          51,
+          53,
+          48,
+          49,
+          99,
+          57,
+          99,
+          57,
+          100,
+          48,
+          57,
+          97,
+          53,
+          101,
+          56,
+          98
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 0.438,
+      "worker_wasm_completions_before": 1,
+      "worker_wasm_completions_after": 1,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0402: remote dispatch to peer 0eddf98528c10ff291e0bb6a56f6f3ba failed: no known network address for this peer (not paired, or no address learned yet)"
+      },
+      "ms_since_persist": 5.966,
+      "changed_store_sha256": "767c90911e5ca3711c5adda2ae2d9c680429297a88bd5285c3b690db27ab00f6"
+    },
+    {
+      "state": "trusted-before-removed",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 80206,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          97,
+          57,
+          101,
+          48,
+          101,
+          99,
+          49,
+          98,
+          100,
+          97,
+          99,
+          50,
+          48,
+          54,
+          55,
+          51,
+          100,
+          99,
+          101,
+          102,
+          52,
+          55,
+          98,
+          52
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 5.119,
+      "worker_wasm_completions_before": 1,
+      "worker_wasm_completions_after": 2,
+      "chosen_peer": "0eddf98528c10ff291e0bb6a56f6f3ba",
+      "received_output": "Hello, a9e0ec1bdac20673dcef47b4!",
+      "expected_and_actual_sha256": "6fefdbd4758c81ba2e3371d92d5d3d3165abb481fac589fdc9d292bd85453fa2"
+    },
+    {
+      "state": "trusted-before-removed",
+      "source": "B",
+      "target": "A",
+      "source_pid": 80206,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          53,
+          54,
+          101,
+          100,
+          98,
+          53,
+          51,
+          50,
+          102,
+          97,
+          48,
+          102,
+          54,
+          50,
+          97,
+          55,
+          49,
+          99,
+          102,
+          101,
+          100,
+          99,
+          50,
+          56
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 8.578,
+      "worker_wasm_completions_before": 1,
+      "worker_wasm_completions_after": 2,
+      "chosen_peer": "be8f5337c0a0f9943c1237eb46cc72b3",
+      "received_output": "Hello, 56edb532fa0f62a71cfedc28!",
+      "expected_and_actual_sha256": "810fb46893fc80451eb24751562dbec49ef7ba68fadd3c6d9f980d4a9c7e63d1"
+    },
+    {
+      "state": "removed",
+      "source": "B",
+      "target": "A",
+      "source_pid": 80206,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          55,
+          57,
+          98,
+          97,
+          51,
+          101,
+          57,
+          57,
+          49,
+          102,
+          51,
+          48,
+          50,
+          102,
+          55,
+          101,
+          102,
+          56,
+          56,
+          56,
+          57,
+          52,
+          102,
+          102
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 7.509,
+      "worker_wasm_completions_before": 2,
+      "worker_wasm_completions_after": 2,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0403: peer be8f5337c0a0f9943c1237eb46cc72b3 rejected the task (not-authorized): peer is not in this node's trusted peer allowlist",
+        "data": {
+          "remote_code": "not-authorized"
+        }
+      },
+      "ms_since_persist": 10.243,
+      "changed_store_sha256": "98fb3bf0a2e08533e82b2968e388a81413c2719b1f9ef98133a443ca5ae176b0"
+    },
+    {
+      "state": "removed",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 80206,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          50,
+          98,
+          54,
+          52,
+          50,
+          99,
+          49,
+          56,
+          51,
+          52,
+          97,
+          51,
+          51,
+          100,
+          53,
+          99,
+          57,
+          98,
+          55,
+          102,
+          102,
+          55,
+          98,
+          102
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 0.394,
+      "worker_wasm_completions_before": 2,
+      "worker_wasm_completions_after": 2,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0402: remote dispatch to peer 0eddf98528c10ff291e0bb6a56f6f3ba failed: no known network address for this peer (not paired, or no address learned yet)"
+      },
+      "ms_since_persist": 11.593,
+      "changed_store_sha256": "98fb3bf0a2e08533e82b2968e388a81413c2719b1f9ef98133a443ca5ae176b0"
+    },
+    {
+      "state": "trusted-before-observer",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 80206,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          97,
+          49,
+          48,
+          99,
+          53,
+          98,
+          48,
+          53,
+          98,
+          98,
+          101,
+          99,
+          51,
+          56,
+          48,
+          48,
+          100,
+          54,
+          50,
+          97,
+          100,
+          53,
+          53,
+          50
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 8.149,
+      "worker_wasm_completions_before": 2,
+      "worker_wasm_completions_after": 3,
+      "chosen_peer": "0eddf98528c10ff291e0bb6a56f6f3ba",
+      "received_output": "Hello, a10c5b05bbec3800d62ad552!",
+      "expected_and_actual_sha256": "bc5a7715e29f282ee25706036d871fdfb302453f27f2f47655a9ee5cc9f50011"
+    },
+    {
+      "state": "trusted-before-observer",
+      "source": "B",
+      "target": "A",
+      "source_pid": 80206,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          101,
+          50,
+          49,
+          57,
+          52,
+          57,
+          48,
+          101,
+          102,
+          101,
+          50,
+          101,
+          98,
+          57,
+          98,
+          98,
+          100,
+          48,
+          101,
+          55,
+          102,
+          50,
+          54,
+          54
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 4.599,
+      "worker_wasm_completions_before": 2,
+      "worker_wasm_completions_after": 3,
+      "chosen_peer": "be8f5337c0a0f9943c1237eb46cc72b3",
+      "received_output": "Hello, e219490efe2eb9bbd0e7f266!",
+      "expected_and_actual_sha256": "5616511a3e8d92bd9f3fc7e12bd7516a94c50ac70d778b32bdc1422c242d6908"
+    },
+    {
+      "state": "observer",
+      "source": "B",
+      "target": "A",
+      "source_pid": 80206,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          102,
+          53,
+          57,
+          101,
+          49,
+          101,
+          53,
+          51,
+          102,
+          101,
+          49,
+          98,
+          98,
+          98,
+          50,
+          55,
+          50,
+          51,
+          102,
+          100,
+          98,
+          100,
+          56,
+          51
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 4.04,
+      "worker_wasm_completions_before": 3,
+      "worker_wasm_completions_after": 3,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0403: peer be8f5337c0a0f9943c1237eb46cc72b3 rejected the task (not-authorized): peer is not in this node's trusted peer allowlist",
+        "data": {
+          "remote_code": "not-authorized"
+        }
+      },
+      "ms_since_persist": 6.098,
+      "changed_store_sha256": "6e664c6b713c9c6f712336ebfa4cfb122dc6aa96c1d47e661bcc0897430d74ec"
+    },
+    {
+      "state": "observer",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 80206,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          97,
+          53,
+          51,
+          52,
+          97,
+          52,
+          56,
+          57,
+          102,
+          98,
+          101,
+          49,
+          52,
+          48,
+          49,
+          57,
+          56,
+          102,
+          52,
+          56,
+          100,
+          98,
+          102,
+          98
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 0.575,
+      "worker_wasm_completions_before": 3,
+      "worker_wasm_completions_after": 3,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0402: remote dispatch to peer 0eddf98528c10ff291e0bb6a56f6f3ba failed: no known network address for this peer (not paired, or no address learned yet)"
+      },
+      "ms_since_persist": 10.346,
+      "changed_store_sha256": "6e664c6b713c9c6f712336ebfa4cfb122dc6aa96c1d47e661bcc0897430d74ec"
+    },
+    {
+      "state": "trusted-before-empty-authoritative-store",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 80206,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          97,
+          52,
+          55,
+          49,
+          99,
+          51,
+          99,
+          101,
+          102,
+          56,
+          51,
+          55,
+          100,
+          55,
+          53,
+          102,
+          53,
+          49,
+          53,
+          101,
+          56,
+          52,
+          55,
+          56
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 28.796,
+      "worker_wasm_completions_before": 3,
+      "worker_wasm_completions_after": 4,
+      "chosen_peer": "0eddf98528c10ff291e0bb6a56f6f3ba",
+      "received_output": "Hello, a471c3cef837d75f515e8478!",
+      "expected_and_actual_sha256": "b4f7a5cba9c9e10023819dde891fef70b99201f08751312a1e7d6e4abda01163"
+    },
+    {
+      "state": "trusted-before-empty-authoritative-store",
+      "source": "B",
+      "target": "A",
+      "source_pid": 80206,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          100,
+          98,
+          98,
+          50,
+          56,
+          98,
+          55,
+          56,
+          98,
+          55,
+          99,
+          97,
+          98,
+          52,
+          48,
+          54,
+          99,
+          98,
+          99,
+          48,
+          57,
+          48,
+          57,
+          51
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 5.124,
+      "worker_wasm_completions_before": 3,
+      "worker_wasm_completions_after": 4,
+      "chosen_peer": "be8f5337c0a0f9943c1237eb46cc72b3",
+      "received_output": "Hello, dbb28b78b7cab406cbc09093!",
+      "expected_and_actual_sha256": "c05574b4df4ef05bb591d7b8ce1164fb9743b65e0f1cbf4db0b5873437b1de2c"
+    },
+    {
+      "state": "empty-authoritative-store",
+      "source": "B",
+      "target": "A",
+      "source_pid": 80206,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          57,
+          102,
+          55,
+          99,
+          54,
+          98,
+          54,
+          50,
+          99,
+          53,
+          102,
+          49,
+          99,
+          99,
+          50,
+          51,
+          56,
+          50,
+          51,
+          49,
+          54,
+          48,
+          57,
+          98
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 3.275,
+      "worker_wasm_completions_before": 4,
+      "worker_wasm_completions_after": 4,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0403: peer be8f5337c0a0f9943c1237eb46cc72b3 rejected the task (not-authorized): peer is not in this node's trusted peer allowlist",
+        "data": {
+          "remote_code": "not-authorized"
+        }
+      },
+      "ms_since_persist": 4.474,
+      "changed_store_sha256": "98fb3bf0a2e08533e82b2968e388a81413c2719b1f9ef98133a443ca5ae176b0"
+    },
+    {
+      "state": "empty-authoritative-store",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 80206,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          53,
+          51,
+          55,
+          48,
+          49,
+          54,
+          99,
+          51,
+          56,
+          100,
+          98,
+          102,
+          98,
+          53,
+          51,
+          53,
+          57,
+          55,
+          55,
+          51,
+          53,
+          57,
+          52,
+          48
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 0.498,
+      "worker_wasm_completions_before": 4,
+      "worker_wasm_completions_after": 4,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0402: remote dispatch to peer 0eddf98528c10ff291e0bb6a56f6f3ba failed: no known network address for this peer (not paired, or no address learned yet)"
+      },
+      "ms_since_persist": 13.567,
+      "changed_store_sha256": "98fb3bf0a2e08533e82b2968e388a81413c2719b1f9ef98133a443ca5ae176b0"
+    },
+    {
+      "state": "trusted-before-malformed",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 80206,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          54,
+          52,
+          99,
+          98,
+          52,
+          99,
+          100,
+          97,
+          51,
+          56,
+          51,
+          97,
+          54,
+          97,
+          54,
+          97,
+          55,
+          48,
+          98,
+          51,
+          100,
+          98,
+          55,
+          55
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 6.52,
+      "worker_wasm_completions_before": 4,
+      "worker_wasm_completions_after": 5,
+      "chosen_peer": "0eddf98528c10ff291e0bb6a56f6f3ba",
+      "received_output": "Hello, 64cb4cda383a6a6a70b3db77!",
+      "expected_and_actual_sha256": "ebf56570724242deccce955e9fdd825b255c9fd7ff2791edf0a5f93f3f9b478d"
+    },
+    {
+      "state": "trusted-before-malformed",
+      "source": "B",
+      "target": "A",
+      "source_pid": 80206,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          49,
+          102,
+          52,
+          99,
+          51,
+          53,
+          56,
+          52,
+          51,
+          100,
+          48,
+          50,
+          55,
+          54,
+          56,
+          100,
+          48,
+          54,
+          101,
+          50,
+          48,
+          49,
+          55,
+          54
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 2.5,
+      "worker_wasm_completions_before": 4,
+      "worker_wasm_completions_after": 5,
+      "chosen_peer": "be8f5337c0a0f9943c1237eb46cc72b3",
+      "received_output": "Hello, 1f4c35843d02768d06e20176!",
+      "expected_and_actual_sha256": "0b9cbdcae7803fc76a5c61e9c6f5dcb3dc5414890a239af0363fe0a09c0fe71e"
+    },
+    {
+      "state": "malformed",
+      "source": "B",
+      "target": "A",
+      "source_pid": 80206,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          52,
+          101,
+          53,
+          48,
+          53,
+          101,
+          49,
+          49,
+          52,
+          55,
+          100,
+          55,
+          56,
+          54,
+          55,
+          100,
+          97,
+          55,
+          99,
+          53,
+          102,
+          97,
+          48,
+          53
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 2.699,
+      "worker_wasm_completions_before": 5,
+      "worker_wasm_completions_after": 5,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0403: peer be8f5337c0a0f9943c1237eb46cc72b3 rejected the task (not-authorized): peer is not in this node's trusted peer allowlist",
+        "data": {
+          "remote_code": "not-authorized"
+        }
+      },
+      "ms_since_persist": 7.869,
+      "changed_store_sha256": "e2642bb95f5d716564efe34f7c4775aaae024eb6b453b9fb23f7598f9b37c626"
+    },
+    {
+      "state": "malformed",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 80206,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          56,
+          51,
+          100,
+          53,
+          51,
+          52,
+          98,
+          98,
+          100,
+          97,
+          48,
+          55,
+          57,
+          51,
+          51,
+          52,
+          50,
+          102,
+          50,
+          48,
+          97,
+          57,
+          51,
+          57
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 5.107,
+      "worker_wasm_completions_before": 5,
+      "worker_wasm_completions_after": 5,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0402: remote dispatch to peer 0eddf98528c10ff291e0bb6a56f6f3ba failed: no known network address for this peer (not paired, or no address learned yet)"
+      },
+      "ms_since_persist": 13.954,
+      "changed_store_sha256": "e2642bb95f5d716564efe34f7c4775aaae024eb6b453b9fb23f7598f9b37c626"
+    },
+    {
+      "state": "recovered",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 80206,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          102,
+          53,
+          49,
+          53,
+          54,
+          55,
+          51,
+          102,
+          49,
+          100,
+          57,
+          51,
+          54,
+          51,
+          48,
+          52,
+          57,
+          54,
+          101,
+          51,
+          101,
+          102,
+          57,
+          52
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 2.554,
+      "worker_wasm_completions_before": 5,
+      "worker_wasm_completions_after": 6,
+      "chosen_peer": "0eddf98528c10ff291e0bb6a56f6f3ba",
+      "received_output": "Hello, f515673f1d93630496e3ef94!",
+      "expected_and_actual_sha256": "6479122674275a22501191760276f64a1237faaeaad29d5e850681c46a9fca48"
+    },
+    {
+      "state": "recovered",
+      "source": "B",
+      "target": "A",
+      "source_pid": 80206,
+      "target_pid": 80173,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "be8f5337c0a0f9943c1237eb46cc72b3/hello-world@0.1.0",
+        "input": [
+          100,
+          56,
+          98,
+          99,
+          101,
+          57,
+          101,
+          53,
+          98,
+          97,
+          99,
+          48,
+          98,
+          53,
+          102,
+          49,
+          101,
+          49,
+          50,
+          56,
+          48,
+          49,
+          56,
+          56
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "be8f5337c0a0f9943c1237eb46cc72b3"
+          ]
+        }
+      },
+      "elapsed_ms": 3.474,
+      "worker_wasm_completions_before": 5,
+      "worker_wasm_completions_after": 6,
+      "chosen_peer": "be8f5337c0a0f9943c1237eb46cc72b3",
+      "received_output": "Hello, d8bce9e5bac0b5f1e1280188!",
+      "expected_and_actual_sha256": "b47c79abc0c6639c67e49690d02a668a70a74c89803d99d5e1bc1ec870bea610"
+    }
+  ],
+  "rel_restart": {
+    "signal": "SIGKILL",
+    "source_pid": 80173,
+    "old_worker_pid": 80206,
+    "new_worker_pid": 81153,
+    "partial_verified_chunks": 1,
+    "requested_chunks": 12,
+    "source_rpc_error": {
+      "code": -32000,
+      "message": "stream peer lost"
+    },
+    "active_work_failure_ms": 15011.125,
+    "restart_to_verified_remote_result_ms": 393.887,
+    "architecture_under_10s": true,
+    "reloaded_plugins": [
+      "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+      "0eddf98528c10ff291e0bb6a56f6f3ba/stream-lines@0.1.0"
+    ],
+    "restored_dispatch": {
+      "state": "post-restart",
+      "source": "A",
+      "target": "B",
+      "source_pid": 80173,
+      "target_pid": 81153,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "0eddf98528c10ff291e0bb6a56f6f3ba/hello-world@0.1.0",
+        "input": [
+          101,
+          98,
+          48,
+          48,
+          102,
+          102,
+          98,
+          52,
+          50,
+          52,
+          100,
+          48,
+          102,
+          97,
+          57,
+          57,
+          54,
+          57,
+          48,
+          98,
+          101,
+          55,
+          54,
+          101
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "0eddf98528c10ff291e0bb6a56f6f3ba"
+          ]
+        }
+      },
+      "elapsed_ms": 44.24,
+      "worker_wasm_completions_before": 0,
+      "worker_wasm_completions_after": 1,
+      "chosen_peer": "0eddf98528c10ff291e0bb6a56f6f3ba",
+      "received_output": "Hello, eb00ffb424d0fa99690be76e!",
+      "expected_and_actual_sha256": "11a079f48630ac2d5fefb7a8c819dbe125e8a91506a14130e89d003677e372e2"
+    },
+    "unchanged_public_state_sha256": {
+      "peers.toml": "c472df16d25e1c749f9aeed17e2cc8511280588eb2c74fae872b0e421d0616b0",
+      "keyring.toml": "f688deb1f25ed134e4bb68175df5233ead7fb298da47729e3ee26bcc587ccba8",
+      "config.toml": "bcf7c795664204a08466e168d5d63c3a940c52b7331b8ad6ba9357913d4e756f"
+    },
+    "same_identity_file": true
+  },
+  "rel_limits": {
+    "pids": {
+      "A": 80173,
+      "B": 81153,
+      "C": 80244
+    },
+    "admitted_simultaneous_worker_sessions": 32,
+    "max_chunk_bytes": 32,
+    "max_total_bytes": 512,
+    "credit_window": 1,
+    "stall_timeout_ms": 60000,
+    "admission_and_first_chunk_ms": 941.422,
+    "excess_request": {
+      "A": {
+        "rpc_error": {
+          "code": -32000,
+          "message": "too many stream sessions"
+        },
+        "elapsed_ms": 2.715
+      },
+      "C": {
+        "rpc_error": {
+          "code": -32000,
+          "message": "stream protocol: worker busy"
+        },
+        "elapsed_ms": 41.458
+      }
+    },
+    "all_recovery_chunks_verified_by_daemon": 12,
+    "freed_worker_slots_to_completed_healthy_stream_ms": 143.989
+  }
+}

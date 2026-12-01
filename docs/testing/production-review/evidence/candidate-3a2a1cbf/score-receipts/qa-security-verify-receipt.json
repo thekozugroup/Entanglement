@@ -1,0 +1,15 @@
+{
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "started_utc": "2026-12-01T18:04:27.270204+00:00",
+  "finished_utc": "2026-12-01T18:04:27.558188+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-security-review.md",
+  "sha256": "6ec99739eebe042b71092eb8708bd5cf3861842a2f73ce8eb2028bfd9018d6a1",
+  "command": [
+    "python3",
+    "docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-security-verify.py"
+  ],
+  "source_receipt": "docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-security-verify-receipt.json",
+  "source_receipt_sha256": "1ba97078324054b869c2722772c29798447a3f21497b5f5f8c978c6b289f77bf"
+}

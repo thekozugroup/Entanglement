@@ -1,0 +1,32 @@
+{
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/wrapper-live.py",
+    "--cli",
+    "/tmp/ent-succ-ops-qxh_r2sk/entangle",
+    "--fixture",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-761485d7/package-operator/published-fixture",
+    "--fish-tree",
+    "/tmp/entangle-fish-check/extract",
+    "--out",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/wrapper-live-linux.json"
+  ],
+  "started_utc": "2026-12-01T17:31:50.309200+00:00",
+  "finished_utc": "2026-12-01T17:32:45.918059+00:00",
+  "exit_code": 0,
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wrapper-live-linux.json",
+  "sha256": "de562c81d0c15a7eb31c39c9622f07226cf338ef528cfe0ec66bb3f3c5fc7c69",
+  "diagnostic_sha256": "587a5585f35d817649dc5778bd2e846069cff9b2413a4969fbcee92de6953688",
+  "archive_sha256": "7c2cccc018bc919fefe4406897356dd59a225fb90a67d7d7e6b9e7753a0d2844",
+  "archive_receipt_sha256": "acca6e98c6fd73a40b5fc2c134e04cba944ffe10b5c3358eea17f01d703ca314",
+  "binary_sha256": {
+    "entangle": "9078667a72f738ffe5efd38d3cb5e2dc7cf2d6f107548d96b15e30f8cb99f7f1",
+    "entangled": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+  },
+  "runner_sha256": "363d6fc12b6be324b11f3985a1ac762df7dbd8145d3b0e099185dbf97059a80e"
+}

@@ -1,0 +1,7 @@
+# Independent coordinator placement at stream capacity
+
+Two independent submitters and two workers ran as four authenticated loopback QUIC endpoints in one Linux test process. Both workers loaded the same signed hello-pong Wasm component. A lower advertised cost made B preferable to D. A opened 32 one-credit streams on B, verified each first chunk, and held the sessions open. C opened its own connection and obtained fresh authenticated plugin reports from B and D after B had filled. The original wire format reported plugin identity and hardware for both. It had no available-stream count.
+
+C was refused by B’s admission gate when its task allowed only B. Allowing only D produced the complete expected output with both chunks verified against D’s key. C then submitted a new task with a distinct ID and both workers on its allowlist. It received B’s busy refusal, even though D had just completed the same workload. No task was replayed. The subsequent recovery assertion in the fixture was unreachable on the frozen code.
+
+The raw transcript includes the stage controls and final assertion. The attached patch adds test code to the frozen commit only. The receipt identifies both the unchanged production parent and the test-overlay source. This experiment establishes a placement failure for a bounded signed workload on one machine. It does not measure cross-host CPU utilization, WAN performance or fleet-wide throughput.

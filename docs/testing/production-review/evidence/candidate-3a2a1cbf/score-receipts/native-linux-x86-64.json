@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "started_utc": "2026-12-01T17:25:45+00:00",
+  "finished_utc": "2026-12-01T17:25:59+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/native-linux-x86-64.log",
+  "sha256": "a1e573f7b603cca71f15a6bc0a6c0d80d3220904a462e3e9eaddaaed567fff04",
+  "command": "target/catalog-smoke-python/bin/python scripts/tests/native-release.py x86_64-unknown-linux-gnu target/release /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/native-linux-release.json",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-3a2a1cbf/native-linux-x86-64.json",
+  "source_receipt_sha256": "832e388b41b193c2e4812933b3b6aac7829fd81df3ebd79cf12e1bd2e004540e"
+}

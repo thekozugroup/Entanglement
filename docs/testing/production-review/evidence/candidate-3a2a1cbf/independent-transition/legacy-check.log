@@ -1,0 +1,18 @@
+$ rustc --edition=2021 /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/independent-transition/legacy-verify.rs --extern ed25519_dalek=/workspace/Entanglement/target/debug/deps/libed25519_dalek-2fcff85d7f6ee66b.rlib -L dependency=/workspace/Entanglement/target/debug/deps -o /tmp/tmp6k2atodb/old
+$ /tmp/tmp6k2atodb/old /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/independent-transition
+Legacy verifier accepted both current challenge signatures and rejected modified messages.
+$ cargo build --locked --offline -p entangle-oci -p entangle-signing --message-format json
+   Compiling tokio v1.54.1
+   Compiling entangle-signing v0.1.0 (/workspace/Entanglement/crates/entangle-signing)
+   Compiling hyper v1.11.0
+   Compiling tower v0.5.3
+   Compiling hyper-util v0.1.20
+   Compiling tokio-rustls v0.26.4
+   Compiling tower-http v0.6.11
+   Compiling hyper-rustls v0.27.9
+   Compiling reqwest v0.13.4
+   Compiling entangle-oci v0.1.0 (/workspace/Entanglement/crates/entangle-oci)
+    Finished `dev` profile [unoptimized] target(s) in 29.53s
+$ rustc --edition=2021 /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/independent-transition/verify-stored-package.rs --extern entangle_signing=/workspace/Entanglement/target/debug/libentangle_signing.rlib --extern entangle_oci=/workspace/Entanglement/target/debug/libentangle_oci.rlib -L dependency=/workspace/Entanglement/target/debug/deps -o /tmp/tmp6k2atodb/verify-package
+$ /tmp/tmp6k2atodb/verify-package
+Verified b7f8ba591af7a3edef4f428b7dd0a75c/hello-world@0.1.0

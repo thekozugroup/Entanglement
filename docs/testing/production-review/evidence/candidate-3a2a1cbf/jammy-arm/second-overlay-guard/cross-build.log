@@ -1,0 +1,12 @@
+3a2a1cbff77ef81be0c55533b10e33deae0da6af
+rustc 1.91.1 (ed61e7d7e 2025-11-07)
+binary: rustc
+commit-hash: ed61e7d7e242494fb7057f2657300d9e77bb4fcb
+commit-date: 2025-11-07
+host: x86_64-unknown-linux-gnu
+release: 1.91.1
+LLVM version: 21.1.2
+cargo 1.91.1 (ea2d97820 2025-10-10)
+/private/followup-arm/toolchain/lib/rustlib/aarch64-unknown-linux-gnu/lib
+ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6  Cargo.lock
+setsid: child 12419 did not exit normally: Success

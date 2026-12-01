@@ -1,0 +1,6 @@
+{
+  "outcome": "Docker Fish command exceeded the existing 12-second timeout.",
+  "original_receipt_sha256": "000743341b79292bba720bc1fa411c532daa5055827d65befa360d609f448493",
+  "retained_log": "wrapper-live-linux.log",
+  "retained_log_sha256": "97b232648dbb593761756b115c4bb887d64df2a86265eeb5652551d09bc0ae59"
+}

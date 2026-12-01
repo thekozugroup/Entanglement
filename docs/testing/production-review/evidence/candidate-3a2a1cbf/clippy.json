@@ -1,0 +1,10 @@
+{
+  "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "started_utc": "2026-12-01T17:09:07+00:00",
+  "finished_utc": "2026-12-01T17:13:15+00:00",
+  "command": "cargo clippy --workspace --locked --all-targets -- -D warnings",
+  "exit_code": 0,
+  "log": "clippy.log",
+  "log_sha256": "528ec9be9e9c6762eded2335808ddf8a15904328db410d3ed554b993df8c5517"
+}

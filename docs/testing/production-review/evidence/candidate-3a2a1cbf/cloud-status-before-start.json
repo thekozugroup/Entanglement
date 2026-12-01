@@ -1,0 +1,13 @@
+{
+  "command": [
+    "target/debug/entangled",
+    "status"
+  ],
+  "started_utc": "2026-12-01T17:13:14.021746+00:00",
+  "finished_utc": "2026-12-01T17:13:14.714331+00:00",
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "exit_code": 1,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/cloud-status-before-start.log",
+  "sha256": "2a88350e5b60301e8598cc69461f63d41b8dd9eeb0a2114f1679c946a4ac5bba"
+}

@@ -1,0 +1,36 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling noq-proto v1.5.0
+   Compiling entangle-biscuits v0.1.0 (/workspace/Entanglement/crates/entangle-biscuits)
+   Compiling iroh-dns v1.5.0
+   Compiling entangle-signing v0.1.0 (/workspace/Entanglement/crates/entangle-signing)
+   Compiling noq v1.5.0
+   Compiling entangle-manifest v0.1.0 (/workspace/Entanglement/crates/entangle-manifest)
+   Compiling entangle-peers v0.1.0 (/workspace/Entanglement/crates/entangle-peers)
+   Compiling iroh-relay v1.5.0
+   Compiling entangle-host v0.1.0 (/workspace/Entanglement/crates/entangle-host)
+   Compiling iroh v1.5.0
+   Compiling entangle-broker v0.1.0 (/workspace/Entanglement/crates/entangle-broker)
+   Compiling entangle-ipc v0.1.0 (/workspace/Entanglement/crates/entangle-ipc)
+   Compiling entangle-core v0.1.0 (/workspace/Entanglement/crates/entangle-core)
+   Compiling entangle-runtime v0.1.0 (/workspace/Entanglement/crates/entangle-runtime)
+   Compiling entangle-mesh-local v0.1.0 (/workspace/Entanglement/crates/entangle-mesh-local)
+   Compiling entangle-rpc v0.1.0 (/workspace/Entanglement/crates/entangle-rpc)
+   Compiling entangle-mesh-tailscale v0.1.0 (/workspace/Entanglement/crates/entangle-mesh-tailscale)
+   Compiling entangle-mesh-iroh v0.1.0 (/workspace/Entanglement/crates/entangle-mesh-iroh)
+   Compiling entangle-scheduler v0.1.0 (/workspace/Entanglement/crates/entangle-scheduler)
+   Compiling entangle-bin v0.1.0 (/workspace/Entanglement/crates/entangle-bin)
+    Finished `test` profile [unoptimized] target(s) in 3m 35s
+     Running tests/rpc.rs (target/debug/deps/rpc-17889cbf309140b0)
+
+running 7 tests
+test invalid_method_returns_minus_32601 ... ok
+test malformed_json_returns_minus_32700 ... ok
+test plugins_invoke_negative_cases_via_typed_client ... ok
+test plugins_list_returns_empty_list_initially ... ok
+test time_rpc_returns_unix_millis ... ok
+test version_rpc_returns_versions ... ok
+test plugins_load_invoke_round_trip_via_typed_client ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.82s
+

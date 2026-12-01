@@ -1,0 +1,5 @@
+# Two-node signing-library upgrade on Linux
+
+Use the same exact unsigned Ubuntu 22.04 x86-64 archives pinned for the engineering comparison. Initialize and pair two loopback daemons with the previous archive. Have each create and sign its own distinct WASI greeting and stream plugin. Run three stages in order. First run both previous binaries, then replace only the eastern daemon with its patched binary, then replace the western daemon. Keep the state directories, keys, trust databases, configuration and signed packages throughout. Verify the running executable by SHA-256 at each stage.
+
+Require a nonce-bearing remote greeting and a three-chunk signed stream in each direction at each stage. Check streaming signatures independently against the designated worker's public key, task ID, sequence, timestamp and payload digest. Finally revoke one peer using the operator CLI and require both directions to refuse subsequent work without incrementing worker invocations. Record the two artifacts, all results, public stream signatures and source identity. This exercise uses one physical Linux host and temporary test identities.

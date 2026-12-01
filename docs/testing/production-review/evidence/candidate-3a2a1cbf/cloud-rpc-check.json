@@ -1,0 +1,18 @@
+{
+  "command": [
+    "cargo",
+    "test",
+    "--locked",
+    "-p",
+    "entangle-bin",
+    "--test",
+    "rpc"
+  ],
+  "started_utc": "2026-12-01T17:25:45.164248+00:00",
+  "finished_utc": "2026-12-01T17:29:24.263764+00:00",
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/cloud-rpc-check.log",
+  "sha256": "e5db270746d9eb7494f335733c5e331006da2e2046cd647e495dbfc288ae3cd1"
+}

@@ -1,0 +1,24 @@
+{
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "started_utc": "2026-12-01T17:26:16.812800+00:00",
+  "finished_utc": "2026-12-01T17:30:24.819440+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/real-inference/result.json",
+  "sha256": "a118edb3dc23adfb90f81cdd9213702b07eab93cc4c2ed10c34f1e68d9e92009",
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/real-inference/verify.py",
+    "--server",
+    "/tmp/entanglement-cpu-server-b6910/bin/llama-server",
+    "--model",
+    "/tmp/entangle-llama-cpu-model/TinyLlama-1.1B-Chat-v1.0-IQ2_XXS.gguf",
+    "--bin-dir",
+    "/tmp/ent-llama-release-extract-2qityd05/entanglement-v0.1.0-x86_64-unknown-linux-gnu",
+    "--output",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/real-inference/result.json"
+  ],
+  "source_receipt": "docs/testing/production-review/evidence/candidate-3a2a1cbf/real-inference-scorer-receipt.json",
+  "source_receipt_sha256": "9166936b7e3ae404f419ec08fba8258a704703e6ed859951bccba1a8038f8f86"
+}

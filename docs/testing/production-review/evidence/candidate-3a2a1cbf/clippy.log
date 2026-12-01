@@ -1,0 +1,49 @@
+    Blocking waiting for file lock on build directory
+    Checking entangle-types v0.1.0 (/workspace/Entanglement/crates/entangle-types)
+    Checking curve25519-dalek v5.1.0
+    Checking entangle-manifest v0.1.0 (/workspace/Entanglement/crates/entangle-manifest)
+    Checking ed25519-dalek v3.0.0
+    Checking biscuit-auth v7.0.0-alpha.4
+    Checking cipher v0.4.4
+    Checking entangle-peers v0.1.0 (/workspace/Entanglement/crates/entangle-peers)
+    Checking aead v0.5.2
+    Checking aes v0.8.4
+    Checking ctr v0.9.2
+    Checking aes-gcm v0.10.3
+    Checking entangle-host v0.1.0 (/workspace/Entanglement/crates/entangle-host)
+    Checking entangle-biscuits v0.1.0 (/workspace/Entanglement/crates/entangle-biscuits)
+    Checking entangle-signing v0.1.0 (/workspace/Entanglement/crates/entangle-signing)
+    Checking noq-proto v1.5.0
+    Checking entangle-broker v0.1.0 (/workspace/Entanglement/crates/entangle-broker)
+    Checking iroh-base v1.5.0
+    Checking iroh-dns v1.5.0
+    Checking entangle-observability v0.1.0 (/workspace/Entanglement/crates/entangle-observability)
+    Checking entangle-ipc v0.1.0 (/workspace/Entanglement/crates/entangle-ipc)
+    Checking entangle-core v0.1.0 (/workspace/Entanglement/crates/entangle-core)
+    Checking entangle-runtime v0.1.0 (/workspace/Entanglement/crates/entangle-runtime)
+    Checking entangle-mesh-local v0.1.0 (/workspace/Entanglement/crates/entangle-mesh-local)
+    Checking entangle-rpc v0.1.0 (/workspace/Entanglement/crates/entangle-rpc)
+    Checking noq v1.5.0
+    Checking entangle-mesh-tailscale v0.1.0 (/workspace/Entanglement/crates/entangle-mesh-tailscale)
+    Checking entangle-oci v0.1.0 (/workspace/Entanglement/crates/entangle-oci)
+    Checking digest v0.10.7
+    Checking iroh-relay v1.5.0
+    Checking blake2 v0.10.6
+    Checking poly1305 v0.8.0
+    Checking chacha20 v0.9.1
+    Checking argon2 v0.5.3
+    Checking chacha20poly1305 v0.10.1
+    Checking entangle-agent-host v0.1.0 (/workspace/Entanglement/crates/entangle-agent-host)
+    Checking iroh v1.5.0
+    Checking entangle-sdk v0.1.0 (/workspace/Entanglement/crates/entangle-sdk)
+    Checking cargo-entangle v0.1.0 (/workspace/Entanglement/crates/cargo-entangle)
+    Checking entangle-wit v0.1.0 (/workspace/Entanglement/crates/entangle-wit)
+    Checking entangle-atc-matrix v0.1.0 (/workspace/Entanglement/crates/entangle-atc-matrix)
+    Checking xtask v0.1.0 (/workspace/Entanglement/tools/xtask)
+    Checking entangle-mesh-iroh v0.1.0 (/workspace/Entanglement/crates/entangle-mesh-iroh)
+    Checking entangle-scheduler v0.1.0 (/workspace/Entanglement/crates/entangle-scheduler)
+    Checking entangle-pairing v0.1.0 (/workspace/Entanglement/crates/entangle-pairing)
+    Checking entangle-bench v0.1.0 (/workspace/Entanglement/crates/entangle-bench)
+    Checking entangle-bin v0.1.0 (/workspace/Entanglement/crates/entangle-bin)
+    Checking entangle-cli v0.1.0 (/workspace/Entanglement/crates/entangle-cli)
+    Finished `dev` profile [unoptimized] target(s) in 4m 06s

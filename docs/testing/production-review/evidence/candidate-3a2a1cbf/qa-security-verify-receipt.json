@@ -1,0 +1,19 @@
+{
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "started_utc": "2026-12-01T18:04:27.270204+00:00",
+  "finished_utc": "2026-12-01T18:04:27.558188+00:00",
+  "exit_code": 0,
+  "command": [
+    "python3",
+    "docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-security-verify.py"
+  ],
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-security-verify.log",
+  "sha256": "d15298a4488b42681eb2f5ccbe7df50413bcf5441151fe21ac7e93d5bf244fd0",
+  "reviewed_report": "qa-security-review.md",
+  "reviewed_report_sha256": "6ec99739eebe042b71092eb8708bd5cf3861842a2f73ce8eb2028bfd9018d6a1",
+  "review_json_sha256": "36299bda95b4abd6fc379522ca9c5e2d502140959fdbfd8e453648a944e15615",
+  "verifier_sha256": "834a6362fa370f3b74fbea97f76d0f93eb644bb63ab9d529f6913c9e8523388a"
+}

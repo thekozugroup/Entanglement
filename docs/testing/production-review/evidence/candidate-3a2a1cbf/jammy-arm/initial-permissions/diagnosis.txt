@@ -1,0 +1,1 @@
+Initial wrapper returned exit 2 before Cargo started because the copied shell input retained host-only read permissions. The read-only bind remains in place. The retry grants read access to container UID 65534 and rebuilds with a fresh isolated target.

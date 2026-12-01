@@ -1,0 +1,18 @@
+{
+  "command": [
+    "gh",
+    "api",
+    "--method",
+    "GET",
+    "repos/thekozugroup/Entanglement/branches/main",
+    "--jq",
+    "{name: .name, protected: .protected, sha: .commit.sha, required_checks: .protection.required_status_checks.contexts}"
+  ],
+  "started_utc": "2026-12-01T17:03:56.229666+00:00",
+  "finished_utc": "2026-12-01T17:03:57.300695+00:00",
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "exit_code": 1,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/main-branch-metadata.log",
+  "sha256": "230028db697ad7f6b7d2f3cb55c5441147fddfa5a82544eaa2cb5f335bcc144d"
+}

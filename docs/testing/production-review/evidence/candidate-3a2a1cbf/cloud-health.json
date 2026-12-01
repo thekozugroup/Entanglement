@@ -1,0 +1,65 @@
+{
+  "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "started_utc": "2026-12-01T17:13:36.698324+00:00",
+  "finished_utc": "2026-12-01T17:13:38.571201+00:00",
+  "runs": [
+    {
+      "name": "daemon status",
+      "command": [
+        "target/debug/entangled",
+        "status"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "04157d3aafd7ebd03b725ea03b1645a4eddd794a2698195e3e4aae94f49c7d16"
+    },
+    {
+      "name": "plugin inventory",
+      "command": [
+        "target/debug/entangle",
+        "plugins",
+        "list"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "daemon health",
+      "command": [
+        "target/debug/entangle",
+        "doctor"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "25cd3641e01eb3fc0390764ac18019d0f3d03aa40be45ba214d48b79a2f07e67",
+      "summary": "Summary: 12 ok, 1 warn, 0 fail",
+      "native_runner": "[warn]   OS sandbox                This build refuses native plugins because it has no sandboxed native runner. \u2014 found /usr/bin/bwrap with execute permission bits"
+    },
+    {
+      "name": "platform",
+      "command": [
+        "target/debug/entangle",
+        "print-platform"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "542a93531dd7e3f075b502fa6ca1a1ca653a3e7a3cac53c1355d4ee51a4b2c55",
+      "platform": "linux x86_64 (sandbox: found /usr/bin/bwrap with execute permission bits). This build refuses native plugins because it has no sandboxed native runner."
+    },
+    {
+      "name": "tailnet operator",
+      "command": [
+        "target/debug/entangle",
+        "mesh",
+        "tailnet",
+        "link",
+        "--help"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "359448654046a3e94dcec86523ca49f566255b2fb57e8942e440afa2c5ed42ed",
+      "usage": "Usage: entangle mesh tailnet link [OPTIONS] --peer <PEER> --port <PORT> <NODE_ID>"
+    }
+  ],
+  "exit_code": 0,
+  "scope": "Current cloud development CLI and existing local daemon. Public node identifiers omitted from this health summary."
+}

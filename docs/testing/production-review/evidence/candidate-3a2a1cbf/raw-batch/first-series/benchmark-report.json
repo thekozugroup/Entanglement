@@ -1,0 +1,266 @@
+{
+  "cli_sha256": "ed38ae4c7a855381f02049802b143607d05acd841bae8fe3be48bcd5208d9489",
+  "input_manifest_sha256": "2b1c81878324f09d0c9a0db99b094ec69aa14776a43d6174faded7d228a32e26",
+  "photographs": 2,
+  "submission_host": {
+    "system": "Linux",
+    "node": "7377ac6ee124",
+    "release": "6.18.64",
+    "version": "#1 SMP Fri Nov 20 00:21:14 UTC 2026",
+    "machine": "x86_64",
+    "processor": ""
+  },
+  "plugin": "5746351dccd36ce4e4a9a3aff3d5efa5/image-dehaze@0.1.0",
+  "jobs": 3,
+  "tile_edge": 1024,
+  "single_peer": "5746351dccd36ce4e4a9a3aff3d5efa5",
+  "coordinator": "aa546d5486e7d1edabc7065d23a49381",
+  "mesh_workers": [
+    "4fe16b545bd366ce1697710037f4a5d3",
+    "5746351dccd36ce4e4a9a3aff3d5efa5",
+    "71414d0e443839cc4c323a9dcc78c58f"
+  ],
+  "trials": [
+    {
+      "pair": 0,
+      "route": "single",
+      "warmup": true,
+      "wall_s": 13.214378562999627,
+      "exit_code": 0,
+      "worker_tiles": {
+        "5746351dccd36ce4e4a9a3aff3d5efa5": 18
+      },
+      "photos": {
+        "canon_350d.cr2": {
+          "elapsed_ms": 7678.309450999999,
+          "worker_tiles": {
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 12
+          }
+        },
+        "nikon_d40.nef": {
+          "elapsed_ms": 5519.450018,
+          "worker_tiles": {
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 6
+          }
+        }
+      },
+      "p50_image_ms": 6598.879734499999,
+      "p95_image_ms": 7678.309450999999
+    },
+    {
+      "pair": 0,
+      "route": "mesh",
+      "warmup": true,
+      "wall_s": 10.689849872000195,
+      "exit_code": 0,
+      "worker_tiles": {
+        "71414d0e443839cc4c323a9dcc78c58f": 7,
+        "4fe16b545bd366ce1697710037f4a5d3": 5,
+        "5746351dccd36ce4e4a9a3aff3d5efa5": 6
+      },
+      "photos": {
+        "canon_350d.cr2": {
+          "elapsed_ms": 6131.034084000001,
+          "worker_tiles": {
+            "71414d0e443839cc4c323a9dcc78c58f": 5,
+            "4fe16b545bd366ce1697710037f4a5d3": 3,
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 4
+          }
+        },
+        "nikon_d40.nef": {
+          "elapsed_ms": 4546.592412,
+          "worker_tiles": {
+            "71414d0e443839cc4c323a9dcc78c58f": 2,
+            "4fe16b545bd366ce1697710037f4a5d3": 2,
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 2
+          }
+        }
+      },
+      "p50_image_ms": 5338.813248,
+      "p95_image_ms": 6131.034084000001
+    },
+    {
+      "pair": 1,
+      "route": "mesh",
+      "warmup": false,
+      "wall_s": 12.109984466000242,
+      "exit_code": 0,
+      "worker_tiles": {
+        "71414d0e443839cc4c323a9dcc78c58f": 8,
+        "5746351dccd36ce4e4a9a3aff3d5efa5": 7,
+        "4fe16b545bd366ce1697710037f4a5d3": 3
+      },
+      "photos": {
+        "canon_350d.cr2": {
+          "elapsed_ms": 6684.324235,
+          "worker_tiles": {
+            "71414d0e443839cc4c323a9dcc78c58f": 5,
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 5,
+            "4fe16b545bd366ce1697710037f4a5d3": 2
+          }
+        },
+        "nikon_d40.nef": {
+          "elapsed_ms": 5408.273622000001,
+          "worker_tiles": {
+            "4fe16b545bd366ce1697710037f4a5d3": 1,
+            "71414d0e443839cc4c323a9dcc78c58f": 3,
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 2
+          }
+        }
+      },
+      "p50_image_ms": 6046.2989285,
+      "p95_image_ms": 6684.324235
+    },
+    {
+      "pair": 1,
+      "route": "single",
+      "warmup": false,
+      "wall_s": 10.568209889999707,
+      "exit_code": 0,
+      "worker_tiles": {
+        "5746351dccd36ce4e4a9a3aff3d5efa5": 18
+      },
+      "photos": {
+        "canon_350d.cr2": {
+          "elapsed_ms": 5765.657411,
+          "worker_tiles": {
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 12
+          }
+        },
+        "nikon_d40.nef": {
+          "elapsed_ms": 4785.561218,
+          "worker_tiles": {
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 6
+          }
+        }
+      },
+      "p50_image_ms": 5275.6093144999995,
+      "p95_image_ms": 5765.657411
+    },
+    {
+      "pair": 2,
+      "route": "single",
+      "warmup": false,
+      "wall_s": 13.21807508099937,
+      "exit_code": 0,
+      "worker_tiles": {
+        "5746351dccd36ce4e4a9a3aff3d5efa5": 18
+      },
+      "photos": {
+        "canon_350d.cr2": {
+          "elapsed_ms": 6639.718911,
+          "worker_tiles": {
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 12
+          }
+        },
+        "nikon_d40.nef": {
+          "elapsed_ms": 6566.017552,
+          "worker_tiles": {
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 6
+          }
+        }
+      },
+      "p50_image_ms": 6602.868231500001,
+      "p95_image_ms": 6639.718911
+    },
+    {
+      "pair": 2,
+      "route": "mesh",
+      "warmup": false,
+      "wall_s": 10.217570646999775,
+      "exit_code": 0,
+      "worker_tiles": {
+        "71414d0e443839cc4c323a9dcc78c58f": 4,
+        "5746351dccd36ce4e4a9a3aff3d5efa5": 8,
+        "4fe16b545bd366ce1697710037f4a5d3": 6
+      },
+      "photos": {
+        "canon_350d.cr2": {
+          "elapsed_ms": 5844.318658,
+          "worker_tiles": {
+            "71414d0e443839cc4c323a9dcc78c58f": 2,
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 6,
+            "4fe16b545bd366ce1697710037f4a5d3": 4
+          }
+        },
+        "nikon_d40.nef": {
+          "elapsed_ms": 4356.608433,
+          "worker_tiles": {
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 2,
+            "71414d0e443839cc4c323a9dcc78c58f": 2,
+            "4fe16b545bd366ce1697710037f4a5d3": 2
+          }
+        }
+      },
+      "p50_image_ms": 5100.463545500001,
+      "p95_image_ms": 5844.318658
+    },
+    {
+      "pair": 3,
+      "route": "mesh",
+      "warmup": false,
+      "wall_s": 10.982080795000002,
+      "exit_code": 0,
+      "worker_tiles": {
+        "5746351dccd36ce4e4a9a3aff3d5efa5": 6,
+        "71414d0e443839cc4c323a9dcc78c58f": 7,
+        "4fe16b545bd366ce1697710037f4a5d3": 5
+      },
+      "photos": {
+        "canon_350d.cr2": {
+          "elapsed_ms": 6389.282007000001,
+          "worker_tiles": {
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 4,
+            "71414d0e443839cc4c323a9dcc78c58f": 5,
+            "4fe16b545bd366ce1697710037f4a5d3": 3
+          }
+        },
+        "nikon_d40.nef": {
+          "elapsed_ms": 4580.013884,
+          "worker_tiles": {
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 2,
+            "4fe16b545bd366ce1697710037f4a5d3": 2,
+            "71414d0e443839cc4c323a9dcc78c58f": 2
+          }
+        }
+      },
+      "p50_image_ms": 5484.647945500001,
+      "p95_image_ms": 6389.282007000001
+    },
+    {
+      "pair": 3,
+      "route": "single",
+      "warmup": false,
+      "wall_s": 11.906416875000104,
+      "exit_code": 0,
+      "worker_tiles": {
+        "5746351dccd36ce4e4a9a3aff3d5efa5": 18
+      },
+      "photos": {
+        "canon_350d.cr2": {
+          "elapsed_ms": 7056.288313,
+          "worker_tiles": {
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 12
+          }
+        },
+        "nikon_d40.nef": {
+          "elapsed_ms": 4837.004618,
+          "worker_tiles": {
+            "5746351dccd36ce4e4a9a3aff3d5efa5": 6
+          }
+        }
+      },
+      "p50_image_ms": 5946.6464655,
+      "p95_image_ms": 7056.288313
+    }
+  ],
+  "verified_output_sha256": {
+    "canon_350d.cr2": "2271485f205f0c831ff9b4048b5ca4ea465944a3fb9e4e88e0a2ecbb7ad83849",
+    "nikon_d40.nef": "133fde6d0931c43e8155a5b1970ef7d7bd57b3dfea5f7007265ff1289e12a57a"
+  },
+  "median_wall_s": {
+    "single": 11.906416875000104,
+    "mesh": 10.982080795000002
+  },
+  "median_wall_speedup": 1.0841676634195718
+}

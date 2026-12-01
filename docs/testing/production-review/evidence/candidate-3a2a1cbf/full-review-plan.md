@@ -1,0 +1,3 @@
+# Release-wide assessment after cryptographic dependency remediation
+
+Use the existing immutable 57-condition rubric and its literal and conservative interpretations of the distributed Rust workload. Count unverified conditions as unmet. Bind each credited condition to independently reviewed evidence from this tested source. Preserve the previous candidate's failing December audit and the new locked workspace's fresh audit. Re-run representative old-key, signed package, worker authorization, restore, catalog and streaming workflows. Require the same official GNU/Linux glibc contract. Native tests, userland containers, single-host private networks and emulated ARM are distinguished from physical platform and production authority requirements. Use local execution only.

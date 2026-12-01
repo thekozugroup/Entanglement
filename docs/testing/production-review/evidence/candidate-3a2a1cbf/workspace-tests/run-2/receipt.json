@@ -1,0 +1,32 @@
+{
+  "command": "cargo test --locked --workspace --no-fail-fast",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "--workspace",
+    "--no-fail-fast"
+  ],
+  "claim": "Locked workspace suite 2 using default libtest threading.",
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "source_commit_after": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_matches": true,
+  "started_at_utc": "2026-12-01T17:08:48+00:00",
+  "finished_at_utc": "2026-12-01T17:11:44+00:00",
+  "observed_at_utc": "2026-12-01T17:11:44+00:00",
+  "exit_code": 0,
+  "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-2/test.log",
+  "sha256": "2c1fc802dc2815db885c306c1375d472fac9894d593098ca64656cc6b1c45931",
+  "result_groups": 106,
+  "failed_result_groups": 0,
+  "tests": {
+    "passed": 806,
+    "failed": 0,
+    "ignored": 29,
+    "measured": 0,
+    "filtered_out": 0
+  }
+}

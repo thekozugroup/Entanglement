@@ -1,0 +1,14 @@
+{
+  "draft_revision": 11,
+  "status": "saved for review",
+  "requires_publish": true,
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "install_script_sha256": "87eb576bc7425d3548c89f9f5a5626e6a9adf884f1bade7c180ad27e819c882e",
+  "installation_replay": "environment-setup-replay.json",
+  "runtime_checks": "cloud-health.json",
+  "health_summary": "Summary: 12 ok, 1 warn, 0 fail",
+  "setup": "Saved setup verified on this cloud instance. Review, save and publish in environment settings to apply to future instances.",
+  "startup_observation": "The first status probe found the socket without a running daemon. The documented startup command reused the existing identity; its health checks passed.",
+  "initial_status_receipt": "cloud-status-before-start.json"
+}

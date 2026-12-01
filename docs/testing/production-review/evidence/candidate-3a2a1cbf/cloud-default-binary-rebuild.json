@@ -1,0 +1,18 @@
+{
+  "command": [
+    "cargo",
+    "build",
+    "--locked",
+    "-p",
+    "entangle-bin",
+    "-p",
+    "entangle-cli"
+  ],
+  "started_utc": "2026-12-01T18:09:23.858943+00:00",
+  "finished_utc": "2026-12-01T18:09:55.657306+00:00",
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/cloud-default-binary-rebuild.log",
+  "sha256": "43d10c58294ca1040de773b833936f6fe42aeb96d65fe342d50cc10da9402e86"
+}

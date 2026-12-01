@@ -1,0 +1,15 @@
+{
+  "command": [
+    "python3",
+    "scripts/tests/max-tier.py",
+    "--bin-dir",
+    "target/debug"
+  ],
+  "started_utc": "2026-12-01T17:18:52.108687+00:00",
+  "finished_utc": "2026-12-01T17:19:00.502454+00:00",
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wasm-tier-operator.log",
+  "sha256": "46c530ad124fb8e7c9a3ea4cde095f85403c0fa87ccda14f07b818c97e4abf20"
+}

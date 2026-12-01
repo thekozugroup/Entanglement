@@ -1,0 +1,26 @@
+{
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "started_utc": "2026-12-01T17:45:21.681437+00:00",
+  "archive_sha256": "17f751b97b433f9e4831da58b8d22d42251974891f99aa0498cc7c49f2017304",
+  "mode": "paired",
+  "cli_sha256": "ed38ae4c7a855381f02049802b143607d05acd841bae8fe3be48bcd5208d9489",
+  "daemon_sha256": "56fbeffc7ed42cbce40b5be23a1c614806b26df8031b33cdf2ac459df35a890c",
+  "command": [
+    "docker",
+    "exec",
+    "--user",
+    "65534:65534",
+    "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+    "/usr/bin/python3",
+    "/inputs/followup-x86/paired-inside.py",
+    "ed38ae4c7a855381f02049802b143607d05acd841bae8fe3be48bcd5208d9489",
+    "56fbeffc7ed42cbce40b5be23a1c614806b26df8031b33cdf2ac459df35a890c"
+  ],
+  "source_after": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "finished_utc": "2026-12-01T17:45:28.635423+00:00",
+  "exit_code": 0,
+  "error": null,
+  "log": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/paired-qualification/run.log",
+  "sha256": "390ea324a6abe0103676d840f31ad9225325dc9ac9259cd64d6f0c364f78c6fe"
+}

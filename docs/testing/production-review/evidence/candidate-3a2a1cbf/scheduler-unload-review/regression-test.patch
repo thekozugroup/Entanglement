@@ -1,0 +1,78 @@
+diff --git a/crates/entangle-scheduler/tests/remote_dispatch.rs b/crates/entangle-scheduler/tests/remote_dispatch.rs
+index d151bde..d0d7b7d 100644
+--- a/crates/entangle-scheduler/tests/remote_dispatch.rs
++++ b/crates/entangle-scheduler/tests/remote_dispatch.rs
+@@ -1003,6 +1003,73 @@ async fn a_plugin_missing_on_the_executor_surfaces_as_a_typed_error() {
+     }
+ }
+ 
++/// A worker unloads an advertised plugin between polls. Only a later, independent
++/// dispatch may use the alternate worker; fresh inventory can restore the original.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_unloaded_plugin_stops_attracting_subsequent_dispatches() {
++    let publisher = IdentityKeyPair::generate();
++    let coordinator = Node::start(&publisher).await;
++    let mut preferred = Node::start(&publisher).await;
++    let mut alternate = Node::start(&publisher).await;
++    let plugin = preferred.load_hello_pong(&publisher).await;
++    assert_eq!(alternate.load_hello_pong(&publisher).await, plugin);
++
++    let directory = PeerDirectory::new();
++    for (node, cost) in [(&preferred, 0.0), (&alternate, 4.0)] {
++        directory.insert(node.address());
++        let mut info = worker_for(node.peer_id);
++        info.cost = cost;
++        node.serve_with(
++            RemoteTaskServer::new(
++                node.kernel.clone(),
++                Arc::new(StaticAllowlist::new().allow(coordinator.peer_id)),
++                node.peer_id,
++            )
++            .with_capabilities(info),
++        );
++    }
++    let client = Arc::new(RemoteDispatch::new(
++        coordinator.transport.clone(),
++        Arc::new(directory),
++    ));
++    let pool = WorkerPool::new();
++    for node in [&preferred, &alternate] {
++        assert!(pool.upsert_authenticated(client.capabilities(node.peer_id).await.unwrap()));
++    }
++    let dispatcher = Dispatcher::new(
++        pool.clone(),
++        coordinator.kernel.clone(),
++        coordinator.peer_id,
++    )
++    .with_remote(client.clone());
++    let dispatch = || {
++        let mut task = task_for(plugin.clone(), b"world");
++        task.integrity = IntegrityPolicy::TrustedExecutor {
++            allowlist: vec![preferred.peer_id, alternate.peer_id],
++        };
++        dispatcher.dispatch_one_shot(task)
++    };
++    preferred.kernel.unload(&plugin).await.unwrap();
++    assert!(
++        matches!(dispatch().await, Err(DispatchError::RemoteRejected {
++        peer, code: RemoteErrorCode::PluginNotLoaded, ..
++    }) if peer == preferred.peer_id)
++    );
++    let next = dispatch()
++        .await
++        .expect("a fresh request must use the other loaded worker");
++    assert_eq!(next.chosen.peer_id, alternate.peer_id);
++    assert_eq!(next.output, b"Hello, world!");
++
++    preferred
++        .kernel
++        .load_plugin_from_dir(preferred._package.as_ref().unwrap().path())
++        .await
++        .unwrap();
++    assert!(pool.upsert_authenticated(client.capabilities(preferred.peer_id).await.unwrap()));
++    assert_eq!(dispatch().await.unwrap().chosen.peer_id, preferred.peer_id);
++}
++
+ /// A peer that cannot be dialled fails with a typed error well inside the
+ /// deadline. The `deadline` wrapper is the anti-hang assertion.
+ #[tokio::test(flavor = "multi_thread")]

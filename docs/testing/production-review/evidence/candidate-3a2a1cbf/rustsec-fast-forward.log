@@ -1,0 +1,5 @@
+Updating de4a3c7..8e1df30
+Fast-forward
+ crates/snow/RUSTSEC-0000-0000.md | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+ create mode 100644 crates/snow/RUSTSEC-0000-0000.md

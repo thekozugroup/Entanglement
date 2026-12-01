@@ -1,0 +1,1390 @@
+{
+  "name": "3a2a1cbf independently reviewed literal assessment",
+  "captured_at_utc": "2026-12-01T18:12:25.097415+00:00",
+  "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "rubric_sha256": "d133c5f4f0df318c97080ea923ba65071d5599f05a7e1f1aa37b1fa2b1727322",
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "observations": {
+    "ATC-MAN-1": {
+      "status": "pass",
+      "reason": "Tier 1 and net.lan yield typed TierBelowCapability with declared Pure, implied Networked, and the specific capability.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-manifest/tests/atc_spec.rs",
+          "sha256": "74a9690ee089ed9760aa758cc90a62215959dd46a3a233463b40fdb74535a8d8",
+          "test": "atc_man_1_tier_one_rejects_tier_three_capability"
+        }
+      ]
+    },
+    "ATC-MAN-2": {
+      "status": "pass",
+      "reason": "Tier 5 and exclusively tier-1 storage.local are accepted, retaining tier 5 as the ceiling.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-manifest/tests/atc_spec.rs",
+          "sha256": "74a9690ee089ed9760aa758cc90a62215959dd46a3a233463b40fdb74535a8d8",
+          "test": "atc_man_2_tier_five_accepts_only_tier_one_capabilities"
+        }
+      ]
+    },
+    "ATC-MAN-3": {
+      "status": "pass",
+      "reason": "The WASM host rejects the 64-byte header from /usr/bin/true as RuntimeKindMismatch { declared: wasm-component, observed: ELF } with E0507. The checked loader branch depends only on the ELF prefix.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-host/tests/runtime_kind.rs",
+          "sha256": "92a1a86247904df0428358204a17294309dc70302297b58db4dee8e3eabdb597",
+          "test": "lie_at_instantiation_rejected"
+        },
+        {
+          "path": "crates/entangle-host/src/plugin.rs",
+          "sha256": "960864349030be05d6a454905057eb0d464fa4c4eb564ca35f0ef85d3f3275da",
+          "test": null
+        }
+      ]
+    },
+    "ATC-MAN-4": {
+      "status": "pass",
+      "reason": "The actual installer exits unsuccessfully with E0043 on a tier-3 manifest under tier 2. The test checks typed ceiling values, the unchanged config bytes and that no plugin state was created.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-cli/tests/distribution.rs",
+          "sha256": "804a125fbc203b0b2e8d01d8c329783359bcab3d18f44c4b61b0c70970426969",
+          "test": "install_rejects_above_ceiling_without_mutation"
+        }
+      ]
+    },
+    "ATC-PKG-1": {
+      "status": "pass",
+      "reason": "Two serial pinned hello-world commands produced identical compressed archives. Each operator invocation uses its own clean source snapshot and build directory.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/package-operator/package-operator.log",
+          "sha256": "4b81ca7e5f8f6faf8d5dd79b1ea049f2247c240d25c2222991cae69d34909c82",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 /tmp/entangle-final-package-operator.py --candidate-root /workspace/Entanglement --cargo-entangle /workspace/Entanglement/target/release/cargo-entangle --output /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/package-operator --expected-source sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "claim": "Fresh candidate package CLI, clean serial hello-world runs and independent detached signature check.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:35:29+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/package-operator--package-operator.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/cargo-entangle/src/source.rs",
+          "sha256": "06768920f0961d9614e64dfedff2f3399dbf16b63a46789a463cb057c08e3085"
+        }
+      ]
+    },
+    "ATC-PKG-2": {
+      "status": "not_evidenced",
+      "reason": "The pinned hello-world package requires comparable macOS 14, Ubuntu 22.04 and Ubuntu 24.04 executions on the specified hosts with identical digests. A complete matrix is unavailable."
+    },
+    "ATC-PKG-3": {
+      "status": "pass",
+      "reason": "The real cargo-entangle package process exits unsuccessfully with \"Cargo.lock missing\" when the lockfile is absent.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/cargo-entangle/tests/package.rs",
+          "sha256": "f9b3840659d12bb088e3c6ecd698791cc3e89c2627720c17bd7b6c08eac0d3b0",
+          "test": "no_lockfile_rejected"
+        }
+      ]
+    },
+    "ATC-PKG-4": {
+      "status": "pass",
+      "reason": "The candidate packaging CLI retrieved and verified a genuinely published signed fixture and independently reproduced its recorded source commit 42bb9a3360ce.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/public-package-release-binary.log",
+          "sha256": "798250d6b98da5bd5fad37b766f4e5608f966e8eac18b21ceedaffc132ed63d2",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "bash /tmp/entangle-raw-public-rebuild.sh",
+          "claim": "Public signed fixture acquired and rebuilt using the candidate cargo-entangle.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:36:56.988870+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/public-package-release-binary.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00"
+    },
+    "ATC-BRG-1": {
+      "status": "pass",
+      "reason": "The signed bridge vector returns a matching BridgeCap. An independent all-subset check accepts exactly the complete five-fact case.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-signing/tests/bridge_attenuation.rs",
+          "sha256": "a997abc16937f8a79744f91f69a820559fb9436a3bafb5f557b9e6bde8ef7284",
+          "test": "valid_bridge_accepted"
+        },
+        {
+          "path": "crates/entangle-signing/tests/bridge_attenuation.rs",
+          "sha256": "a997abc16937f8a79744f91f69a820559fb9436a3bafb5f557b9e6bde8ef7284",
+          "test": "all_five_signed_attenuations_are_required"
+        }
+      ]
+    },
+    "ATC-BRG-2": {
+      "status": "pass",
+      "reason": "The signed vector without a rate limit returns typed Rate and ENTANGLE-E0118.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-signing/tests/bridge_attenuation.rs",
+          "sha256": "a997abc16937f8a79744f91f69a820559fb9436a3bafb5f557b9e6bde8ef7284",
+          "test": "missing_rate_limit_rejected"
+        }
+      ]
+    },
+    "ATC-BRG-3": {
+      "status": "pass",
+      "reason": "The signed vector addressed to another destination returns typed Destination and ENTANGLE-E0119.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-signing/tests/bridge_attenuation.rs",
+          "sha256": "a997abc16937f8a79744f91f69a820559fb9436a3bafb5f557b9e6bde8ef7284",
+          "test": "wrong_dest_rejected"
+        }
+      ]
+    },
+    "ATC-BRG-4": {
+      "status": "pass",
+      "reason": "The expired signed vector returns typed Expiry and ENTANGLE-E0120.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-signing/tests/bridge_attenuation.rs",
+          "sha256": "a997abc16937f8a79744f91f69a820559fb9436a3bafb5f557b9e6bde8ef7284",
+          "test": "expired_ttl_rejected"
+        }
+      ]
+    },
+    "ATC-BRG-5": {
+      "status": "pass",
+      "reason": "The signed vector without a cumulative byte cap returns typed LifetimeBytes and ENTANGLE-E0122.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-signing/tests/bridge_attenuation.rs",
+          "sha256": "a997abc16937f8a79744f91f69a820559fb9436a3bafb5f557b9e6bde8ef7284",
+          "test": "missing_total_bytes_cap_rejected"
+        }
+      ]
+    },
+    "ATC-BRG-6": {
+      "status": "pass",
+      "reason": "The durable receiver accepts exactly 1,024 signed-budget bytes. After receiver reopen and further attenuation, the next byte is refused as BridgeBudgetExhausted and the sink stays at 1,024 bytes.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-signing/tests/total_bytes_cap.rs",
+          "sha256": "89588b0a0ecdf5af60887a6b0551a8810d936d8cb28cefd813adfa8136970aa7",
+          "test": "exact_boundary_survives_restart_and_further_attenuation"
+        }
+      ]
+    },
+    "ATC-INT-1": {
+      "status": "pass",
+      "reason": "Three signed QUIC replica receipts precede comparison. The comparator instance counters remain zero on all workers and reach three on the submitter for the three comparisons.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-scheduler/tests/cases/semantic.rs",
+          "sha256": "f585868dc084bfebc8092c17eb66ea3a9ae5e29148b36ff3bcbaa846b5d72fbe",
+          "test": "semantic_acceptance::atc_int_1_2_3_5_submitter_only_signed_metric_and_output_guard"
+        }
+      ]
+    },
+    "ATC-INT-2": {
+      "status": "pass",
+      "reason": "Removal of the genuine comparator publisher from the submitter's keyring causes signed component load and scheduler submission to refuse, with MetricNotInKeyring at submission.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-scheduler/tests/cases/semantic.rs",
+          "sha256": "f585868dc084bfebc8092c17eb66ea3a9ae5e29148b36ff3bcbaa846b5d72fbe",
+          "test": "semantic_acceptance::atc_int_1_2_3_5_submitter_only_signed_metric_and_output_guard"
+        }
+      ]
+    },
+    "ATC-INT-3": {
+      "status": "pass",
+      "reason": "An authenticated mutation during live execution returns PolicyMutation. Three distinct signed replica receipts carry the independently computed H for the same task ID.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-scheduler/tests/cases/semantic.rs",
+          "sha256": "f585868dc084bfebc8092c17eb66ea3a9ae5e29148b36ff3bcbaa846b5d72fbe",
+          "test": "semantic_acceptance::atc_int_1_2_3_5_submitter_only_signed_metric_and_output_guard"
+        }
+      ]
+    },
+    "ATC-INT-4": {
+      "status": "pass",
+      "reason": "Deterministic streaming returns InvalidIntegrityForStreaming before route lookup. The same error's declared display text tells the operator to use TrustedExecutor.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-scheduler/tests/cases/stream.rs",
+          "sha256": "4a074a804031256da12524916fd904e6e820fa0a6129e0feb97276d60ffcac15",
+          "test": "stream_acceptance::replicated_stream_integrity_fails_before_route_lookup"
+        },
+        {
+          "path": "crates/entangle-scheduler/src/stream.rs",
+          "sha256": "8c56ba6e1cefe039ce09f0186ac6799b61b90f7fa8fcd1fc83c336c7b4617c70",
+          "test": null
+        }
+      ]
+    },
+    "ATC-INT-5": {
+      "status": "pass",
+      "reason": "A 2,048-byte remote result under a 1,024-byte semantic cap returns typed OutputSizeExceeded, emits a structured warning with exact peer and byte counts, lowers reputation, and leaves comparator counts unchanged.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-scheduler/tests/cases/semantic.rs",
+          "sha256": "f585868dc084bfebc8092c17eb66ea3a9ae5e29148b36ff3bcbaa846b5d72fbe",
+          "test": "semantic_acceptance::atc_int_1_2_3_5_submitter_only_signed_metric_and_output_guard"
+        }
+      ]
+    },
+    "ATC-STR-1": {
+      "status": "pass",
+      "reason": "With no further credit, the real QUIC stream emits Stalled for one 5-byte chunk after 4.5\u20135.5 seconds, increments the worker stall metric, and resumes after credit.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-scheduler/tests/cases/stream.rs",
+          "sha256": "4a074a804031256da12524916fd904e6e820fa0a6129e0feb97276d60ffcac15",
+          "test": "stream_acceptance::credit_exhaustion_stalls_at_timeout_and_verified_credit_resumes"
+        }
+      ]
+    },
+    "ATC-STR-2": {
+      "status": "pass",
+      "reason": "The fixture explicitly withholds three pongs on a live QUIC stream. It asserts PeerLost in the 13\u201317 second window and counts exactly three pings.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-scheduler/tests/cases/stream.rs",
+          "sha256": "4a074a804031256da12524916fd904e6e820fa0a6129e0feb97276d60ffcac15",
+          "test": "stream_acceptance::three_missed_pings_close_channel"
+        }
+      ]
+    },
+    "ATC-STR-3": {
+      "status": "pass",
+      "reason": "The stream verifies genuine worker signatures at two sequence positions and returns typed BadChunkSignature on a chunk signed by an unrelated key.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-scheduler/tests/cases/stream.rs",
+          "sha256": "4a074a804031256da12524916fd904e6e820fa0a6129e0feb97276d60ffcac15",
+          "test": "stream_acceptance::credit_exhaustion_stalls_at_timeout_and_verified_credit_resumes"
+        },
+        {
+          "path": "crates/entangle-scheduler/tests/cases/stream.rs",
+          "sha256": "4a074a804031256da12524916fd904e6e820fa0a6129e0feb97276d60ffcac15",
+          "test": "stream_acceptance::only_authenticated_worker_signatures_deliver_chunks"
+        }
+      ]
+    },
+    "ATC-WRP-1": {
+      "status": "pass",
+      "reason": "Fresh Bash, Zsh and Fish opt-in installs warn outside a session and retain the direct command's exact output and exit. Inside-session controls stay quiet.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wrapper-live-linux.json",
+          "sha256": "de562c81d0c15a7eb31c39c9622f07226cf338ef528cfe0ec66bb3f3c5fc7c69",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 -B /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/wrapper-live.py --cli /tmp/ent-succ-ops-qxh_r2sk/entangle --fixture /workspace/Entanglement/docs/testing/production-review/evidence/candidate-761485d7/package-operator/published-fixture --fish-tree /tmp/entangle-fish-check/extract --out /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/wrapper-live-linux.json",
+          "claim": "Candidate CLI installed signed fixture and ran Bash, Zsh and Fish opt-in and doctor controls.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:32:45.918059+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wrapper-live-scorer-receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00"
+    },
+    "ATC-WRP-2": {
+      "status": "pass",
+      "reason": "The already running Bash forwards both commands and exit status 37. It emits exactly one wrapper warning before disable and no second warning.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-cli/tests/wrapper.rs",
+          "sha256": "e638428e8db75cf4ad03256679869a682d5e985a7d57a7e9b3843f77a0678a67",
+          "test": "disabling_silences_an_already_running_shell_without_changing_forwarding"
+        }
+      ]
+    },
+    "ATC-WRP-3": {
+      "status": "pass",
+      "reason": "Fresh Bash, Zsh and Fish resolve actual executable/function bypasses. Doctor reports shadowed with exit 1, and loaded-wrapper controls exit 0.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wrapper-live-linux.json",
+          "sha256": "de562c81d0c15a7eb31c39c9622f07226cf338ef528cfe0ec66bb3f3c5fc7c69",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 -B /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/wrapper-live.py --cli /tmp/ent-succ-ops-qxh_r2sk/entangle --fixture /workspace/Entanglement/docs/testing/production-review/evidence/candidate-761485d7/package-operator/published-fixture --fish-tree /tmp/entangle-fish-check/extract --out /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/wrapper-live-linux.json",
+          "claim": "Candidate CLI installed signed fixture and ran Bash, Zsh and Fish opt-in and doctor controls.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:32:45.918059+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wrapper-live-scorer-receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00"
+    },
+    "ATC-MAX-1": {
+      "status": "not_evidenced",
+      "reason": "The requested loaded tier-5 agent-host and interactive 5\u21923 affected list, default unload and cancel reversal have no exact candidate demonstration. A separate debug-build operator control on two signed tier-3 WASI guests exercised default unload, cancellation, forced unload, stale reviews and restart; the required tier-5 native agent scenario remains unverified.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wasm-tier-operator.log",
+          "sha256": "46c530ad124fb8e7c9a3ea4cde095f85403c0fa87ccda14f07b818c97e4abf20",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 scripts/tests/max-tier.py --bin-dir target/debug",
+          "claim": "Live interactive tier operator control on two signed tier-3 WASI guests.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:19:00.502454+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wasm-tier-operator.json"
+        }
+      ]
+    },
+    "ATC-MAX-2": {
+      "status": "not_evidenced",
+      "reason": "The requested loaded tier-5 agent-host 5\u21923 forced unload with its per-plugin W0214 audit has no exact candidate demonstration. A separate debug-build operator control on two signed tier-3 WASI guests exercised default unload, cancellation, forced unload, stale reviews and restart; the required tier-5 native agent scenario remains unverified.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wasm-tier-operator.log",
+          "sha256": "46c530ad124fb8e7c9a3ea4cde095f85403c0fa87ccda14f07b818c97e4abf20",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 scripts/tests/max-tier.py --bin-dir target/debug",
+          "claim": "Live interactive tier operator control on two signed tier-3 WASI guests.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:19:00.502454+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wasm-tier-operator.json"
+        }
+      ]
+    },
+    "ATC-MAX-3": {
+      "status": "not_evidenced",
+      "reason": "The requested loaded tier-5 agent-host 5\u21923 cancellation with persisted tier 5 and I0216 has no exact candidate demonstration. A separate debug-build operator control on two signed tier-3 WASI guests exercised default unload, cancellation, forced unload, stale reviews and restart; the required tier-5 native agent scenario remains unverified.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wasm-tier-operator.log",
+          "sha256": "46c530ad124fb8e7c9a3ea4cde095f85403c0fa87ccda14f07b818c97e4abf20",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 scripts/tests/max-tier.py --bin-dir target/debug",
+          "claim": "Live interactive tier operator control on two signed tier-3 WASI guests.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:19:00.502454+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/wasm-tier-operator.json"
+        }
+      ]
+    },
+    "ATC-MIR-1": {
+      "status": "not_evidenced",
+      "reason": "The current environment's read-only curl probe reported 403 without an origin HTTP status (000). No genuine mirror artifact or end-to-end artifact trust check was available.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/public-mirror-probe.log",
+          "sha256": "8dc9052d09897d4a9901705723d71d93b2b3e14ce4a73c8b448effeca644d3ef",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "curl --silent --show-error --fail --max-time 15 --output /dev/null --write-out 'HTTP %{http_code}\n' https://mirror.entanglement.dev/oci/",
+          "claim": "Direct candidate probe to the named mirror from the available environment.",
+          "exit_code": 22,
+          "observed_at_utc": "2026-12-01T17:03:56.671431+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/public-mirror-probe.json"
+        }
+      ]
+    },
+    "ATC-MIR-2": {
+      "status": "pass",
+      "reason": "A real loopback HTTP mirror fixture yields exact tags and a verified listing signer fingerprint. A different signing key and a different repository both fail.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "crates/entangle-oci/tests/distribution.rs",
+          "sha256": "692c0c609ae26f168997f6928f41959b322d6644caa4370f10670d431c23ef50",
+          "test": "mirror_listing_verified"
+        }
+      ]
+    },
+    "ATC-REL-1": {
+      "status": "not_evidenced",
+      "reason": "A genuine production-signed 1.0 RC with publisher Ed25519 verification and actual Cosign/Rekor inclusion is unavailable."
+    },
+    "ATC-REL-2": {
+      "status": "not_evidenced",
+      "reason": "The actual recorded two-of-three production release key ceremony and one-share negative reconstruction control are unavailable."
+    },
+    "ATC-BUS-1": {
+      "status": "fail",
+      "reason": "The real governance checker exits 1 because each of the five required roles has one named holder. This violates the required two-active-holder lower bound.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/governance-real.log",
+          "sha256": "81f1a12437ebae26e8ca5cb871679793d1fcd5d5dc07645ee2a8832c1425b92d",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 scripts/check-release-governance.py",
+          "claim": "Current actual roster and rotation check.",
+          "exit_code": 1,
+          "observed_at_utc": "2026-12-01T17:03:56.880409+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/governance-real.json"
+        }
+      ]
+    },
+    "ATC-BUS-2": {
+      "status": "fail",
+      "reason": "The real governance checker exits 1 because docs/governance/rotations.md is missing. The freshness requirement therefore fails.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/governance-real.log",
+          "sha256": "81f1a12437ebae26e8ca5cb871679793d1fcd5d5dc07645ee2a8832c1425b92d",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 scripts/check-release-governance.py",
+          "claim": "Current actual roster and rotation check.",
+          "exit_code": 1,
+          "observed_at_utc": "2026-12-01T17:03:56.880409+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/governance-real.json"
+        }
+      ]
+    },
+    "COR-CLI": {
+      "status": "pass",
+      "reason": "All 8 signed bundled plugin workloads passed the local CLI and daemon assertions, with independent result validation.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/native-linux-x86-64.log",
+          "sha256": "a1e573f7b603cca71f15a6bc0a6c0d80d3220904a462e3e9eaddaaed567fff04",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "target/catalog-smoke-python/bin/python scripts/tests/native-release.py x86_64-unknown-linux-gnu target/release /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/native-linux-release.json",
+          "claim": "Candidate native Linux built-in plugin smoke, local and authenticated remote.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:25:59+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/native-linux-x86-64.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "plugins/smoke_test.py",
+          "sha256": "32bbc743fc16014f03fb06be13f3ac0c91e6a6a652f114e0b8abb884e2907369"
+        }
+      ]
+    },
+    "COR-REMOTE": {
+      "status": "pass",
+      "reason": "All 8 signed bundled workloads passed the remote controls. An empty coordinator dispatched to the explicitly trusted worker and the independent output checks passed.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/native-linux-x86-64.log",
+          "sha256": "a1e573f7b603cca71f15a6bc0a6c0d80d3220904a462e3e9eaddaaed567fff04",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "target/catalog-smoke-python/bin/python scripts/tests/native-release.py x86_64-unknown-linux-gnu target/release /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/native-linux-release.json",
+          "claim": "Candidate native Linux built-in plugin smoke, local and authenticated remote.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:25:59+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/native-linux-x86-64.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00",
+      "source_assertions": [
+        {
+          "path": "plugins/smoke_test.py",
+          "sha256": "32bbc743fc16014f03fb06be13f3ac0c91e6a6a652f114e0b8abb884e2907369"
+        }
+      ]
+    },
+    "COR-PLATFORMS": {
+      "status": "not_evidenced",
+      "reason": "Required final-source hosted Linux and macOS test, formatting, Clippy and rustdoc runner results are unavailable."
+    },
+    "AUTH-LIVE": {
+      "status": "pass",
+      "reason": "Across 24 live calls, trusted and recovered exact results succeeded. Revoked, removed, observer, empty, malformed and never-paired peers ran no guest work. Typed inbound denials and outbound route removal occurred on the original daemon processes.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live-linux.json",
+          "sha256": "846832e049673dd0eabddbdba681278338f1d2b129f0e3d18baa6c9e1e746f96",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 -B /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live.py --bin-dir /tmp/ent-succ-ops-sh9gmwpz --out /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live-linux.json",
+          "claim": "Live exact-release bidirectional authorization and recovery across running daemons.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:26:09.480497+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live-scorer-receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00"
+    },
+    "AUTH-WASI": {
+      "status": "not_evidenced",
+      "reason": "Malicious guest filesystem escape and permissions tests, including symlink, rename and trailing-slash behavior, are lacking on the full supported OS matrix."
+    },
+    "AUTH-CHAIN": {
+      "status": "pass",
+      "reason": "Current RustSec snapshot 8b46c1ad6c00f8bf237b4b12a64652364eb3b2e8 and configured deny policy pass advisories, bans, licenses and sources for all 16 tracked lock graphs; the only policy override is the local database path.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-workspace.log.gz",
+          "sha256": "8d7f23d475d6f166aa5759d9da9bdf4497da44b10a962eaec346d8620baef3c4",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:49+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-workspace.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-crates-entangle-host-fixtures-src-hello-pong.log.gz",
+          "sha256": "d1f35e22e5a28d8794355c7911244ec4a094d02a9e60732f90a2055453666157",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path crates/entangle-host/fixtures-src/hello-pong/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for crates/entangle-host/fixtures-src/hello-pong/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:49+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-crates-entangle-host-fixtures-src-hello-pong.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-crates-entangle-host-fixtures-src-stress.log.gz",
+          "sha256": "c88c681f2141410ebef456b80d688ceef76570c986da9e44cbfd5606c056d282",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path crates/entangle-host/fixtures-src/stress/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for crates/entangle-host/fixtures-src/stress/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:50+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-crates-entangle-host-fixtures-src-stress.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-docs-testing-production-review-evidence-candidate-864ae27b-wasi-fs-conformance-fs-probe.log.gz",
+          "sha256": "0a6f5169120801a57fe7e0c3162e02b12bd896694735e40080f327290110faaf",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path docs/testing/production-review/evidence/candidate-864ae27b/wasi-fs-conformance/fs-probe/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for docs/testing/production-review/evidence/candidate-864ae27b/wasi-fs-conformance/fs-probe/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:51+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-docs-testing-production-review-evidence-candidate-864ae27b-wasi-fs-conformance-fs-probe.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-docs-testing-production-review-evidence-candidate-bb70a619-uds-image-comparison-allocator-probe.log.gz",
+          "sha256": "c4e5573e7f203a12287722813aa88cda89cd1b7774604f55ff3ddd72cbd9c8ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path docs/testing/production-review/evidence/candidate-bb70a619/uds-image-comparison/allocator-probe/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for docs/testing/production-review/evidence/candidate-bb70a619/uds-image-comparison/allocator-probe/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:52+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-docs-testing-production-review-evidence-candidate-bb70a619-uds-image-comparison-allocator-probe.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-examples-hash-it.log.gz",
+          "sha256": "d60d526c7aa095afb9f07dd7784b4eec602a29bc3ac66edc4f2dcc8bce725577",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path examples/hash-it/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for examples/hash-it/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:53+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-examples-hash-it.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-examples-hello-world.log.gz",
+          "sha256": "d1f35e22e5a28d8794355c7911244ec4a094d02a9e60732f90a2055453666157",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path examples/hello-world/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for examples/hello-world/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:54+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-examples-hello-world.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-examples-stream-lines.log.gz",
+          "sha256": "eea9e926d82c9d63e1bde49b40470c52964e04c1568af0992e51b46fa65c1a8f",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path examples/stream-lines/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for examples/stream-lines/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:54+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-examples-stream-lines.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-plugins-compress.log.gz",
+          "sha256": "9c8b10a7af3b9683fd60cf367cce7b3b72f99e446c9886262c1ae28a5eb785af",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/compress/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for plugins/compress/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:55+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-plugins-compress.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-plugins-csv-stats.log.gz",
+          "sha256": "4030198cb48fcd1efce5db261e38374ef45fbd6075beb3ca3911e6c0161bf61d",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/csv-stats/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for plugins/csv-stats/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:56+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-plugins-csv-stats.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-plugins-image-dehaze.log.gz",
+          "sha256": "c90baccf3755cd40f2263b51dc96607d3ee9707d37b49d8e86584b1f03168506",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/image-dehaze/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for plugins/image-dehaze/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:57+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-plugins-image-dehaze.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-plugins-image-resize.log.gz",
+          "sha256": "cef0b3730822eae761c38a666297ab1527394f242a9f655fb705ba36637f3c94",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/image-resize/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for plugins/image-resize/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:58+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-plugins-image-resize.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-plugins-json-pointer.log.gz",
+          "sha256": "d1f35e22e5a28d8794355c7911244ec4a094d02a9e60732f90a2055453666157",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/json-pointer/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for plugins/json-pointer/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:03:59+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-plugins-json-pointer.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-plugins-json-query.log.gz",
+          "sha256": "8819b821130bdc8f369b70820fa2f8d6397032ce6edd831954e0c7e2356b784c",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/json-query/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for plugins/json-query/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:04:00+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-plugins-json-query.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-plugins-markdown-html.log.gz",
+          "sha256": "608d59516e3872988dea1d62caf59d44ed9fe05bef73fd96b9d88afa847e6a58",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/markdown-html/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for plugins/markdown-html/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:04:01+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-plugins-markdown-html.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/deny-plugins-qr-encode.log.gz",
+          "sha256": "cb4dd2af307956dcc0c026f1cfd312d75f4d0673201555c17336e667d0f5501e",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/qr-encode/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/current-advisories/dependency-policy.toml advisories bans licenses sources",
+          "claim": "Current configured dependency policy for plugins/qr-encode/Cargo.toml.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:04:02+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/current-advisories--deny-plugins-qr-encode.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00"
+    },
+    "REL-RESTART": {
+      "status": "not_evidenced",
+      "reason": "Fresh Linux active-stream restart restored identity, signed plugins and attribution in 0.394s; the complete supported OS host matrix remains unverified."
+    },
+    "REL-PARTITION": {
+      "status": "not_evidenced",
+      "reason": "Distinct physical hosts with link loss, service restart, bounded failure and authorized attributed recovery are unavailable. On one Linux host, attributed signed work resumed 1.482s after the worker overlay recovered and 0.630s after coordinator overlay recovery. Revoked work returned E0403.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/private-tailnet-recovery-result.json",
+          "sha256": "19ebd21bc985fb6ff7930de81b58834a745c0908f1620f0136c9f0b80568744f",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 -B scripts/tests/private-tailnet.py --bin-dir <archive-elf-directory> --wasm target/catalog-smoke/wasm32-wasip2/release/entangle_json_pointer.wasm --recovery",
+          "claim": "Fresh private overlay restart and authenticated recovery on two Linux network namespaces.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:35:57.662253+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/private-tailnet-recovery-receipt.json"
+        }
+      ]
+    },
+    "REL-LIMITS": {
+      "status": "pass",
+      "reason": "The worker admitted 32 one-credit streams, refused excess on both submitters, and verified a healthy stream after load cleared. Named workspace cases exercise memory, input, output, timeout and stalled-stream bounds.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live-linux.json",
+          "sha256": "846832e049673dd0eabddbdba681278338f1d2b129f0e3d18baa6c9e1e746f96",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 -B /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live.py --bin-dir /tmp/ent-succ-ops-sh9gmwpz --out /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live-linux.json",
+          "claim": "Live exact-release bidirectional authorization and recovery across running daemons.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:26:09.480497+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live-scorer-receipt.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/workspace-tests/run-1/test.log",
+          "sha256": "a54fdea4e2490986d3749cd565b565e1e7d3d587204163fbe021feb68b6443ca",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --locked --workspace --no-fail-fast",
+          "claim": "Fresh locked workspace run with executable test results.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:08:47+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/workspace-tests--run-1--receipt.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00"
+    },
+    "INTEROP-LINUX": {
+      "status": "not_evidenced",
+      "reason": "Exact-source unsigned Jammy x86 and ARM archives ran signed dispatch in both directions across isolated loopback QUIC on one x86 host; ARM used QEMU. Independent native ARM and physical hosts remain unverified.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-arm/signed-workload.json",
+          "sha256": "551af0418da393afc19a5a08a43e808e6cbc92d3abb059eda5e6a14f12d3571c",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "Run the recorded isolated Jammy mixed architecture workload.",
+          "claim": "Same-source x86 and QEMU ARM signed dispatch on one host.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:47:23.580478+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/jammy-arm--signed-workload.json"
+        }
+      ]
+    },
+    "INTEROP-MAC": {
+      "status": "not_evidenced",
+      "reason": "Complete release workload checks on independent native Intel and Apple Silicon macOS hosts are unavailable."
+    },
+    "INTEROP-WAN": {
+      "status": "not_evidenced",
+      "reason": "Two independent networks with authenticated direct NAT traversal and forced public relay on the intended peer are unavailable."
+    },
+    "INTEROP-TAILNET": {
+      "status": "not_evidenced",
+      "reason": "The complete private-tailnet acceptance across two real hosts with ACL and reconnection proof is unavailable. In the exact local private topology, operator link and its idempotent repeat succeeded, and dispatch returned attributed output before live revocation was enforced. On one Linux host, attributed signed work resumed 1.482s after the worker overlay recovered and 0.630s after coordinator overlay recovery. Revoked work returned E0403. A separate one-host bridge control delivered 64 bytes across iroh and Tailscale and exhausted the budget.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/private-tailnet-ordinary-result.json",
+          "sha256": "fa2469ec9e7c705a0e9b5ca928ae7fc0f310d73aeb7541608caa011550b47e08",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 -B scripts/tests/private-tailnet.py --bin-dir <archive-elf-directory> --wasm target/catalog-smoke/wasm32-wasip2/release/entangle_json_pointer.wasm",
+          "claim": "Actual private Headscale and WireGuard operator link and authorized dispatch on one host.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:30:04.619396+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/private-tailnet-ordinary-receipt.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/private-tailnet-recovery-result.json",
+          "sha256": "19ebd21bc985fb6ff7930de81b58834a745c0908f1620f0136c9f0b80568744f",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 -B scripts/tests/private-tailnet.py --bin-dir <archive-elf-directory> --wasm target/catalog-smoke/wasm32-wasip2/release/entangle_json_pointer.wasm --recovery",
+          "claim": "Fresh private overlay restart and authenticated recovery on two Linux network namespaces.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:35:57.662253+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/private-tailnet-recovery-receipt.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/private-tailnet-bridge-result.json",
+          "sha256": "fd560e66463919c98067a62a40acc7f555d830780e656f7f5c63493fc94a3f42",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 -B scripts/tests/private-tailnet.py --bin-dir <archive-elf-directory> --wasm target/catalog-smoke/wasm32-wasip2/release/entangle_json_pointer.wasm --bridge",
+          "claim": "Exact-candidate private bridge budget control on one Linux host.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:32:24.669928+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/private-tailnet-bridge-receipt.json"
+        }
+      ]
+    },
+    "INTEROP-LAN": {
+      "status": "not_evidenced",
+      "reason": "Fresh Linux host multicast produced authenticated execution without static routes. The two-physical-host requirement remains unmet.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/lan-mdns-independent.log",
+          "sha256": "b9ba7aefade5bf4a0a07e7b5949a6f7804cbba309eaa934b58d9423bb5e9d845",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo test --offline --locked -p entangle-bin --test daemon_compute discovers_and_runs_work_without_a_configured_peer_address -- --exact --ignored --nocapture",
+          "claim": "Opt-in multicast-bound daemon execution on one Linux host.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:31:05.588670+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/lan-mdns-independent.json"
+        }
+      ]
+    },
+    "PERF-LLM": {
+      "status": "not_evidenced",
+      "reason": "The actual TinyLlama 1.1B CPU fixture completed six requests and verified 139 Ed25519-signed chunks on one host. The 70B workload, specified GPU and separate battery laptop remain unavailable.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/real-inference/result.json",
+          "sha256": "a118edb3dc23adfb90f81cdd9213702b07eab93cc4c2ed10c34f1e68d9e92009",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 -B /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/real-inference/verify.py --server /tmp/entanglement-cpu-server-b6910/bin/llama-server --model /tmp/entangle-llama-cpu-model/TinyLlama-1.1B-Chat-v1.0-IQ2_XXS.gguf --bin-dir /tmp/ent-llama-release-extract-2qityd05/entanglement-v0.1.0-x86_64-unknown-linux-gnu --output /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/real-inference/result.json",
+          "claim": "Fresh CPU TinyLlama completion and chat streams with independent signature verification.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:30:24.819440+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/real-inference-scorer-receipt.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/real-inference/independent-verification.json",
+          "sha256": "1404bf661f11a8fb44dfde1a6cae5f00dc790889bd2d5fb96c93bffe5079271c",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/real-inference/independent-verify.py /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/real-inference/result.json --root /workspace/Entanglement --peer-fingerprint /tmp/entangle-peer-fingerprint-relocatable",
+          "claim": "Independent verification of all completed sample streams.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:30:29+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/real-inference--independent-verification.json"
+        }
+      ]
+    },
+    "PERF-IMAGE": {
+      "status": "not_evidenced",
+      "reason": "Two genuine RAW photos matched fixed outputs; median 11.906s on one worker and 10.982s on three processes on one host (1.084\u00d7). The 8,000-photo, three physical desktop and 10\u00d7 requirement remains unverified.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/raw-batch/result.json",
+          "sha256": "81b8475ad6d7d505580a5db91b85fe48deff18f761d1a4d667d6d2eb70d36543",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 -B scripts/benchmark_raw_batch.py --input-dir /tmp/ent-raw-4b04-wcu9pswv/source --manifest /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/raw-batch/first-series/input-manifest.json --cli /tmp/ent-raw-4b04-wcu9pswv/release/entangle --single-home /tmp/ent-raw-4b04-wcu9pswv/w0 --mesh-home /tmp/ent-raw-4b04-wcu9pswv/c --scratch /tmp/ent-raw-4b04-wcu9pswv --report /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/raw-batch/first-series/benchmark-report.json --plugin 5746351dccd36ce4e4a9a3aff3d5efa5/image-dehaze@0.1.0 --trials 3 --jobs 3 --tile-edge 1024 --timeout 120 --worker 5746351dccd36ce4e4a9a3aff3d5efa5 --worker 4fe16b545bd366ce1697710037f4a5d3 --worker 71414d0e443839cc4c323a9dcc78c58f",
+          "claim": "Preregistered source-bound two-photo RAW diagnostic on one host.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:50:20.064090+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/raw-batch--result.json"
+        }
+      ]
+    },
+    "PERF-TEST": {
+      "status": "pass",
+      "reason": "The complete 9-member upstream Rust workspace matched 224 native named outcomes, and a separate unchanged upstream test in a preregistered 128-block run retained a genuine failed-to-passed attempt sequence on different authenticated workers. Observed qualifying transitions: 2.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/distributed-rust-workspace/rngs-receipt.json",
+          "sha256": "0225ea253e9ab73576b812fde6d37f716a9d5094e301940c8dc79aa4965c4f12",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "cargo +1.91.1 test --offline --locked --workspace --target wasm32-wasip2 --no-fail-fast",
+          "claim": "Unmodified 9-member upstream workspace and native named parity.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:28:12Z",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/distributed-rust-workspace--rngs-receipt.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/distributed-rust-workspace/multi-suite-receipt.json",
+          "sha256": "f823377dda1c387b0942877bd6492c7962e193627e662047749737a366e47c62",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 /workspace/Entanglement/scripts/run-rust-tests.py 227e6892fa9b0df8451a14925700f08c/test-128ea19a6be29c1bb88ac90f@0.1.0 227e6892fa9b0df8451a14925700f08c/test-1fe10ae04b1059e5a4ce789c@0.1.0 227e6892fa9b0df8451a14925700f08c/test-2437c492fb405afd84db238f@0.1.0 227e6892fa9b0df8451a14925700f08c/test-24fe100a933021c11eb6f2ab@0.1.0 227e6892fa9b0df8451a14925700f08c/test-29b3dde09b5c6f32ad352566@0.1.0 227e6892fa9b0df8451a14925700f08c/test-3bb015996df7a0907c3128b4@0.1.0 227e6892fa9b0df8451a14925700f08c/test-4a053eb3e83fcbba028cd5a6@0.1.0 227e6892fa9b0df8451a14925700f08c/test-5f6fb7a2c44fdf4aa7e289ef@0.1.0 227e6892fa9b0df8451a14925700f08c/test-81bf39493345f699ee8780c3@0.1.0 227e6892fa9b0df8451a14925700f08c/test-8e318003776dd9651f71e537@0.1.0 227e6892fa9b0df8451a14925700f08c/test-9ff2a611dfcb487496b827cf@0.1.0 227e6892fa9b0df8451a14925700f08c/test-a019ca5256e15035c2105423@0.1.0 227e6892fa9b0df8451a14925700f08c/test-d82399e19084ea22329003e8@0.1.0 227e6892fa9b0df8451a14925700f08c/test-efb783190ee87eff223e1118@0.1.0 227e6892fa9b0df8451a14925700f08c/test-f1c117dfe654741d80661573@0.1.0 227e6892fa9b0df8451a14925700f08c/test-f65b82393c106101a4660afd@0.1.0 227e6892fa9b0df8451a14925700f08c/test-f7607972937438c84bc7203e@0.1.0 --socket /tmp/ent-cargo-wasi-b75nc9gj/coordinator/.entangle/sock --peer 28ff8624474ef56165eb73a81aa8bc24 --peer a7a12946c67f0e6d22cb22e7b0c07343",
+          "claim": "Multi-suite sharder and JUnit attempt parity observed within the bound campaign interval.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:28:26.987446+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/distributed-rust-workspace--multi-suite-receipt.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jaq-natural/cohort-receipt.json",
+          "sha256": "5ca994023c40b5ff85588b62d4bb1763c5d2bd8b3092f169398ae71a5f42ca6c",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "Verify the complete recorded alternating jaq cohort, raw digest, paired outputs, peer IDs and signed suite pins.",
+          "claim": "Fresh unchanged upstream case from the prospectively fixed native/remote comparison.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:26:52.606508+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/jaq-natural--cohort-receipt.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jaq-natural/all-block-verification.json",
+          "sha256": "eb13f1d8af79027b1e215db7acd0e1e5d0493113eca173364df087692ee26bd9",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "Cross-check the separately generated all-block verification and raw signed payload digest.",
+          "claim": "Independent complete-cohort verification with the native/remote attempt patterns and authenticated raw attempts.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:26:52.606508+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/jaq-natural--cohort-receipt.json--for--jaq-natural--all-block-verification.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00"
+    },
+    "PERF-BASELINE": {
+      "status": "not_evidenced",
+      "reason": "5/7 routes meet both preregistered engineering limits using current Jammy bytes and the 4b04e367 comparator. Routes outside the limits were remote / 1 (p95 +21.50%, throughput -11.58%), remote / 4 (p95 +17.39%, throughput -6.40%). No previously approved comparable production baseline was available.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/performance/results.json",
+          "sha256": "914592d1c80187b04ce498c12204e3afaceffb051e29d53f3408d3b0246b20c7",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 -B /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/performance/run.py",
+          "claim": "Preregistered seven-route comparison of the exact current Jammy archive and prior engineering comparator.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:48:30.484124+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/performance--results.json"
+        }
+      ]
+    },
+    "OPS-RELEASE": {
+      "status": "not_evidenced",
+      "reason": "All four production-signed OS and architecture archives with provenance, independent source rebuilds and native installs are unavailable. An exact-source Ubuntu 22.04 x86 build produced an unsigned archive, with maximum required glibc symbols 2.34 in the two checked binaries. The exact portable archive also ran a signed attributed task between two processes in isolated Jammy userspace. The exact unsigned Jammy x86 archive ran signed guests in four isolated Ubuntu and Debian user spaces on one host. An exact-source unsigned ARM archive passed the local official ABI gate and ran the signed mixed-architecture control under QEMU. A separate clean x86 recompilation on the same physical host reproduced both ELF binaries, archive and checksum sidecars byte-for-byte. Fresh static CPU and executable format controls passed on Linux for earlier Linux archives and native-format Darwin fixtures. The current promotion policy passed 73 Python tests and accepted the prior Jammy x86 artifact while rejecting the prior x86 and AArch64 archives that require glibc 2.39. These are policy controls with historical inputs. The current Debian development archive also failed the official 2.35 policy because its ELF needs glibc 2.39.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/jammy-linux-archive.json",
+          "sha256": "7034e7433471ee778edf7681d3ed265125251235d64176b74c270fb07d602649",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "docker exec --user 65534:65534 9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6 setsid --wait sh -c 'echo $$ > \"$1\"; shift; exec \"$@\"' owned-native-process /private/entangle-native-65c4f3cc5c09.pid /usr/bin/timeout --signal=TERM --kill-after=30s 50m /bin/sh /inputs/followup-x86/build.sh 3a2a1cbff77ef81be0c55533b10e33deae0da6af sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05 ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6 /private/entangle-native-65c4f3cc5c09",
+          "claim": "Cold Jammy-built unsigned compatibility archive bound to candidate source.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:44:23.872899+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/jammy-x86--jammy-linux-archive.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/paired-qualification/run.log",
+          "sha256": "390ea324a6abe0103676d840f31ad9225325dc9ac9259cd64d6f0c364f78c6fe",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "docker exec --user 65534:65534 9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6 /usr/bin/python3 /inputs/followup-x86/paired-inside.py ed38ae4c7a855381f02049802b143607d05acd841bae8fe3be48bcd5208d9489 56fbeffc7ed42cbce40b5be23a1c614806b26df8031b33cdf2ac459df35a890c",
+          "claim": "Signed workload on both archived executable binaries in Ubuntu 22.04 userspace.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:45:28.635423+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/paired-qualification/receipt.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/matrix-qualification/run.log",
+          "sha256": "de712cfb30169c3e32bcc2dabb579f8edaf68d69b9c68750478ba24743610b5b",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/userspaces.py --repo /workspace/Entanglement --out /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/matrix-qualification --archive /workspace/Entanglement/target/release-candidate/3a2a1cbff77e-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz --archive-receipt /workspace/Entanglement/docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/jammy-linux-archive.json --wasm /workspace/Entanglement/target/catalog-smoke/wasm32-wasip2/release/entangle_json_pointer.wasm --b3sum /tmp/entangle-release-followup/tools/b3sum --commit 3a2a1cbff77ef81be0c55533b10e33deae0da6af --source-id sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05 --max-glibc 2.35",
+          "claim": "Four local Linux user-space signed guest controls using exact Jammy x86 archive.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:46:03.418985+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/matrix-qualification/receipt.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-arm/signed-workload.json",
+          "sha256": "551af0418da393afc19a5a08a43e808e6cbc92d3abb059eda5e6a14f12d3571c",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "Run the recorded isolated Jammy mixed architecture workload.",
+          "claim": "Same-source x86 and QEMU ARM signed dispatch on one host.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:47:23.580478+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/jammy-arm--signed-workload.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/independent-rebuild/result.json",
+          "sha256": "15d0d584f4c3a58d7ab4fcd24944fcebffa717e91ad587fdf01dd248485bb44d",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "docker exec --user 65534:65534 9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6 setsid --wait sh -c 'echo $$ > \"$1\"; shift; exec \"$@\"' owned-native-process /private/entangle-native-65c4f3cc5c09.pid /usr/bin/timeout --signal=TERM --kill-after=30s 50m /bin/sh /inputs/followup-x86/build.sh 3a2a1cbff77ef81be0c55533b10e33deae0da6af sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05 ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6 /private/entangle-native-65c4f3cc5c09",
+          "claim": "Clean independently compiled same-host x86 archive comparison.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:10:48.998357+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/jammy-x86--independent-rebuild--result.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/native-format/controls.json",
+          "sha256": "f0417391a920aba97734a9c4f5abe9d16773e0b4572c45e4697cb545a76e3917",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "Verify signed-byte archive layout and CPU/OS controls independently of signers, using unmodified Linux review archives and small real LLVM-linked Mach-O programs.",
+          "claim": "Static validation of Linux archive and native Darwin executable format controls.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:38:33.590503+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/native-format--controls.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/tooling-regressions.log",
+          "sha256": "633644d32c1aa12ff64c803470396bb8283592a93977527d04e35f430f61f84f",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v",
+          "claim": "Current Python suite for packaging, native archive promotion and operator tools.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:02:44.171410+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/tooling-regressions.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/actual-host-release-rejection.log",
+          "sha256": "234435f77b0f6b1b0dd7f93462c6720f9749284c8a2ccc80a3f0daf7f7665a0d",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 scripts/official_native_release.py x86_64-unknown-linux-gnu /workspace/Entanglement/target/release-candidate/3a2a1cbff77e/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+          "claim": "Actual current Debian development archive rejected by official ABI policy.",
+          "exit_code": 1,
+          "observed_at_utc": "2026-12-01T17:25:44.516520+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/actual-host-release-rejection.json"
+        }
+      ]
+    },
+    "OPS-GOVERNANCE": {
+      "status": "fail",
+      "reason": "The actual release governance gate fails on all five holder counts and the missing rotation record.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/governance-real.log",
+          "sha256": "81f1a12437ebae26e8ca5cb871679793d1fcd5d5dc07645ee2a8832c1425b92d",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 scripts/check-release-governance.py",
+          "claim": "Current actual roster and rotation check.",
+          "exit_code": 1,
+          "observed_at_utc": "2026-12-01T17:03:56.880409+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/governance-real.json"
+        }
+      ]
+    },
+    "OPS-RECOVERY": {
+      "status": "not_evidenced",
+      "reason": "Candidate Linux encrypted restore verified a relocated signed workload, retained peer identity and enforced revocation. Native supported macOS recovery remains unavailable.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/recovery-linux.log",
+          "sha256": "9bf0e3227169061f0a2b8039b15af239cb3120c1f22c7e75795dfc3dee168c8e",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 -B /workspace/Entanglement/scripts/tests/recovery.py --bin-dir /tmp/ent-succ-ops-gn13tyfi",
+          "claim": "Optimized Linux encrypted restore check.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:26:24.765912+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/recovery-linux.json"
+        }
+      ],
+      "source_assertions": [
+        {
+          "path": "scripts/tests/recovery.py",
+          "sha256": "1045a76e981ec7b57c7d784bae2d723db3033e122a591466f389a70fb06bb3d6"
+        }
+      ]
+    },
+    "OPS-SECURITY": {
+      "status": "pass",
+      "reason": "The fresh independent source review declares no unresolved High or Critical findings in its examined scope. An exact Linux release publisher incident rehearsal records containment and recovery actions.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-security-review.md",
+          "sha256": "6ec99739eebe042b71092eb8708bd5cf3861842a2f73ce8eb2028bfd9018d6a1",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-security-verify.py",
+          "claim": "Independently attributed, scoped candidate security disposition.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:04:27.558188+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/score-receipts/qa-security-verify-receipt.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-security-verify.log",
+          "sha256": "d15298a4488b42681eb2f5ccbe7df50413bcf5441151fe21ac7e93d5bf244fd0",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "python3 docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-security-verify.py",
+          "claim": "Dated, independent candidate security review.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T18:04:27.558188+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-security-verify-receipt.json"
+        },
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-publisher-incident.log",
+          "sha256": "9072640d480e461e0ec2f236f6340d9a5c97678fd242084d988b7f97dda1c058",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 -B /workspace/Entanglement/docs/testing/production-review/evidence/candidate-bb70a619/repeat-publisher-incident.py --source-id sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05 --archive /workspace/Entanglement/target/release-candidate/3a2a1cbff77e/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+          "claim": "Dated actual publisher-compromise containment and recovery rehearsal.",
+          "exit_code": 0,
+          "observed_at_utc": "2026-12-01T17:27:14.078692+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/qa-publisher-incident.json"
+        }
+      ],
+      "reviewer": "independent QA (/root/independent_qa)",
+      "reviewed_at_utc": "2026-12-01T18:12:25.097415+00:00"
+    },
+    "OPS-CI": {
+      "status": "not_evidenced",
+      "reason": "The recorded read-only main branch protection request returned Forbidden before branch details. Required hosted CI was unavailable for this candidate.",
+      "evidence": [
+        {
+          "path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/main-branch-metadata.log",
+          "sha256": "230028db697ad7f6b7d2f3cb55c5441147fddfa5a82544eaa2cb5f335bcc144d",
+          "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+          "command": "gh api --method GET repos/thekozugroup/Entanglement/branches/main --jq '{name: .name, protected: .protected, sha: .commit.sha, required_checks: .protection.required_status_checks.contexts}'",
+          "claim": "Read-only request for main branch protection metadata.",
+          "exit_code": 1,
+          "observed_at_utc": "2026-12-01T17:03:57.300695+00:00",
+          "receipt_path": "docs/testing/production-review/evidence/candidate-3a2a1cbf/main-branch-metadata.json"
+        }
+      ]
+    }
+  }
+}

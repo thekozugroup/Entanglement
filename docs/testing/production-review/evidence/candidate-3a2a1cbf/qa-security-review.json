@@ -1,0 +1,25 @@
+{
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "reviewer": "independent QA (/root/independent_qa)",
+  "reviewed_utc": "2026-12-01T18:04:27.223652+00:00",
+  "exit_code": 0,
+  "report": "qa-security-review.md",
+  "report_sha256": "6ec99739eebe042b71092eb8708bd5cf3861842a2f73ce8eb2028bfd9018d6a1",
+  "evidence_sha256": {
+    "qa-source-review.md": "be18c3dc2451a78ee62f3a0594546b9181c410e1ed4ed9d663e3a8cac88cbe2e",
+    "dependencies.json": "95a87345211e8bce215bbb0f4b1e2b2291fd170cd2db7f6812059a90afd4c3bb",
+    "workspace-tests/index.json": "dbe503ad598801bc3eb5817a451aba11de51632901755b73cfeaede1d477b1b5",
+    "independent-transition/receipt.json": "83e51a46f0e93d2976eda69fade9baf985d04de63d2a7d8d6dfe0dbb83b98456",
+    "independent-transition/legacy-check-receipt.json": "752a687000c10a82984de48545da7d833b3de9699bf2296b42a78e3ed54d4d0b",
+    "qa-publisher-incident.json": "82af725eceeee0a0fea18740359712dd00bd969677d0f87fb654a77b0bbd6e62",
+    "auth-live-scorer-receipt.json": "832857ecb9db1d5cd9f09ffd530c5109b14cda32bfa672c3b2b7d689c25f5a0d",
+    "auth-live-linux.json": "846832e049673dd0eabddbdba681278338f1d2b129f0e3d18baa6c9e1e746f96",
+    "recovery-linux.json": "223d6eb778e87a46ba90ae8b19cd110345e7a5e684406c015b674bdebff78996",
+    "oci-distribution-https.json": "c65df18f0ff7a17ae1cdbe3a74a8b680daf09584d6409a6e9b99afa9791010ed",
+    "archive-live-publisher.json": "0e72b01b89e7ae0291e130408a56c7a32271ef6e802a210a66d813e33f78a5ae",
+    "current-advisories/dependencies.json": "0b536ba8bbc52c5965cf70fa35bd39711b2da18d0d0b5340d76e1c398dea3457",
+    "current-advisories/rustsec-fast-forward.json": "ea4adf4449fc261109f21f79751741dedc0751fcc8b3d5544c6e9d987859a463"
+  },
+  "scope": "Changed cryptographic dependency, signing compatibility, live Linux authorization and dated publisher incident exercise."
+}

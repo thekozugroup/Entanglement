@@ -1,0 +1,33 @@
+    Blocking waiting for file lock on build directory
+   Compiling entangle-types v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-types)
+   Compiling entangle-biscuits v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-biscuits)
+   Compiling entangle-signing v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-signing)
+   Compiling entangle-peers v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-peers)
+   Compiling entangle-manifest v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-manifest)
+   Compiling entangle-wit v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-wit)
+   Compiling entangle-host v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-host)
+   Compiling entangle-broker v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-broker)
+   Compiling entangle-ipc v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-ipc)
+   Compiling entangle-core v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-core)
+   Compiling entangle-runtime v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-runtime)
+   Compiling entangle-mesh-iroh v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-mesh-iroh)
+   Compiling entangle-scheduler v0.1.0 (/tmp/ent-stream-baseline/crates/entangle-scheduler)
+    Finished `test` profile [unoptimized] target(s) in 51.56s
+     Running tests/remote_dispatch.rs (/workspace/Entanglement/target/debug/deps/remote_dispatch-e3638ca69b8271bc)
+
+running 1 test
+32 admitted streams; independent B-only request refused busy; D-only signed work completed
+
+thread 'stream_acceptance::independent_coordinator_uses_an_idle_worker_when_preferred_worker_is_full' (129736) panicked at crates/entangle-scheduler/tests/cases/stream.rs:507:10:
+a new independent request must select the idle eligible alternative: Protocol("worker busy")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test stream_acceptance::independent_coordinator_uses_an_idle_worker_when_preferred_worker_is_full ... FAILED
+
+failures:
+
+failures:
+    stream_acceptance::independent_coordinator_uses_an_idle_worker_when_preferred_worker_is_full
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 34 filtered out; finished in 3.22s
+
+error: test failed, to rerun pass `-p entangle-scheduler --test remote_dispatch`

@@ -1,0 +1,892 @@
+{
+  "started_utc": "2026-12-01T18:03:17.677180+00:00",
+  "scope": "Four isolated Linux daemons with explicit mutual trust over loopback QUIC; signed Wasm compute-to-stream adapter",
+  "limitations": "Daemon RPC exposes neither per-peer slot samples nor poll timestamps. Restarting C after fill and successful singleton controls establish fresh authenticated inventories through ordinary polling. RTT-based preferences may vary. A concurrent successful poll may skip the stale-unload refusal.",
+  "source_before": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+  "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "archive_sha256": "7c2cccc018bc919fefe4406897356dd59a225fb90a67d7d7e6b9e7753a0d2844",
+  "manifest_sha256": "acca6e98c6fd73a40b5fc2c134e04cba944ffe10b5c3358eea17f01d703ca314",
+  "helper_sha256": "a5542e1ece9cad59b3aeaeddb60af6a356051134a98022f5cee67e9d91eb8e78",
+  "driver_sha256": "bbe591623abe3078d799ce26cd43c359d575fdfbff1784f7dfa8562e42587c21",
+  "stages": [
+    {
+      "stage": "workers initially serving",
+      "coordinator": "C",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "8fc48ff9-fdbd-40f6-a92b-6983ac75998c"
+      ],
+      "before": {
+        "W1": 0,
+        "W2": 0
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 1,
+        "W2": 0
+      },
+      "verified_chunks": 4,
+      "expected_output_sha256": "4f1bf866306108539faacf482588a73ef2c46de3f8c0267e6136de525c15c902",
+      "elapsed_ms": 13.65
+    },
+    {
+      "stage": "workers initially serving",
+      "coordinator": "C",
+      "allowed": [
+        "W2"
+      ],
+      "task_ids": [
+        "64560522-3985-4ed3-8217-dbd2868d0dee"
+      ],
+      "before": {
+        "W1": 1,
+        "W2": 0
+      },
+      "executor": "W2",
+      "after": {
+        "W1": 1,
+        "W2": 1
+      },
+      "verified_chunks": 4,
+      "expected_output_sha256": "e47f63be49d1f9c665843bba527d2cb7a1a757b83b5ffc5133f742fa675906cb",
+      "elapsed_ms": 8.26
+    },
+    {
+      "stage": "observed initial preference",
+      "coordinator": "C",
+      "allowed": [
+        "W1",
+        "W2"
+      ],
+      "task_ids": [
+        "a0660222-989b-425f-8f47-1105a2685755"
+      ],
+      "before": {
+        "W1": 1,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 2,
+        "W2": 1
+      },
+      "verified_chunks": 4,
+      "expected_output_sha256": "f240a1ee310dbf1b3b1b96f7be79f59f74d96209053f27919f535a2a471c2330",
+      "elapsed_ms": 9.47
+    },
+    {
+      "stage": "hold 1/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "9c44673d-6117-42ce-a7cd-e4133337936b"
+      ],
+      "before": {
+        "W1": 2,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 3,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "472e1866658ea268bf527df485926fc5961aaac8addf1eec83a8821e59486cb8",
+      "elapsed_ms": 6.21
+    },
+    {
+      "stage": "hold 2/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "ad1514bc-f15a-42a2-ba33-ee837eb662e9"
+      ],
+      "before": {
+        "W1": 3,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 4,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "33aaacd9cbc60777aac1234adac6c13d2b805f922f4f2d6770ef728730034d3b",
+      "elapsed_ms": 5.85
+    },
+    {
+      "stage": "hold 3/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "dbac081b-b8ad-4284-b5e6-88f21fedb6c6"
+      ],
+      "before": {
+        "W1": 4,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 5,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "a0debaea6bb7a786d4e803e0dd3598e8b566404902345e0984bae5c5b4f7b766",
+      "elapsed_ms": 5.61
+    },
+    {
+      "stage": "hold 4/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "a37ca28f-6ad0-4e4a-acaa-52bce1bac615"
+      ],
+      "before": {
+        "W1": 5,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 6,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "ba951ca0d2393eabb41c119d135b6a9b7dcf9af17196f251ba77a8e245c4a5f0",
+      "elapsed_ms": 19.53
+    },
+    {
+      "stage": "hold 5/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "0fc62715-071b-4ba0-bdc5-0e33d281fc84"
+      ],
+      "before": {
+        "W1": 6,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 7,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "681623d17615f8650032b8864ee26c264c917d6e7940688cd30659d6ffaff502",
+      "elapsed_ms": 6.06
+    },
+    {
+      "stage": "hold 6/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "6e341559-6b1f-4979-92a6-3a4ee8e43a6e"
+      ],
+      "before": {
+        "W1": 7,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 8,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "66a6f2bd45084e020c3f3f1d4eefbc1dce4554d77af7d3e33643985c1bc43f6d",
+      "elapsed_ms": 5.46
+    },
+    {
+      "stage": "hold 7/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "b28e0b47-8e26-4a25-ae1b-7f8dc8225219"
+      ],
+      "before": {
+        "W1": 8,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 9,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "43fe993ee8a7854618ef94a925e3cb94b44c3f952cff41010e395d218725fa1c",
+      "elapsed_ms": 5.42
+    },
+    {
+      "stage": "hold 8/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "6b7b57d5-4273-4193-8f6e-a1ecdce9e4b2"
+      ],
+      "before": {
+        "W1": 9,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 10,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "c148a3da4c4cc651c9993d475f72e588cff59ea8a99cb35e578765adfa9af654",
+      "elapsed_ms": 5.53
+    },
+    {
+      "stage": "hold 9/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "3c642ddd-574e-4564-b5d3-bd0a8ae3233e"
+      ],
+      "before": {
+        "W1": 10,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 11,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "fa27b7ad3d6faeae996c437f1159339e0d688354e8aa728e77d5041f029b14ea",
+      "elapsed_ms": 5.69
+    },
+    {
+      "stage": "hold 10/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "10e0c77e-6dfc-4a68-8c52-527cc561a918"
+      ],
+      "before": {
+        "W1": 11,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 12,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "38c313b0f32f6e5aab98ed63799f0b58de139489c6a76a9197705f70b92e5a4b",
+      "elapsed_ms": 5.22
+    },
+    {
+      "stage": "hold 11/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "f65617be-d273-4457-a7ee-68611f24bb55"
+      ],
+      "before": {
+        "W1": 12,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 13,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "9b36c10ebf80f17e52dcc497442745d68e42a5357a284a26f616783f03ed6dd6",
+      "elapsed_ms": 5.11
+    },
+    {
+      "stage": "hold 12/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "67aa73fa-6ce9-4c70-a2ce-840ab3c7fb1a"
+      ],
+      "before": {
+        "W1": 13,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 14,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "08bf3a9f7faff73a56614d1b49b150e9f45b33dd1a647641c68f5aa0bc5fb701",
+      "elapsed_ms": 6.7
+    },
+    {
+      "stage": "hold 13/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "927a1f9e-928f-4af7-83e9-3fe4faa106cd"
+      ],
+      "before": {
+        "W1": 14,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 15,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "43366c88953a5f57d49f00faac0a8a0c4ddddda945a0b937cd207aadd766b828",
+      "elapsed_ms": 5.12
+    },
+    {
+      "stage": "hold 14/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "386c17de-81a5-4eca-9248-184de2b076cb"
+      ],
+      "before": {
+        "W1": 15,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 16,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "d7d119de5f003d526a73e4ca2d743af5338e1de6a4662933bdef17f5600a4d2e",
+      "elapsed_ms": 6.16
+    },
+    {
+      "stage": "hold 15/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "c02cdaa7-2b13-437d-91c8-34910c20bba8"
+      ],
+      "before": {
+        "W1": 16,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 17,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "5cf8e71c34f7a27f7ebc31fef3b952cc5b7d41c05b6980695aa278065e047bbe",
+      "elapsed_ms": 7.32
+    },
+    {
+      "stage": "hold 16/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "3f37703e-0550-4639-88d1-76da8b312578"
+      ],
+      "before": {
+        "W1": 17,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 18,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "b2d8c5fdc28d98a4441cee4f59c5ca7e3937f90df4fb3dd7fcd35560949696b9",
+      "elapsed_ms": 5.53
+    },
+    {
+      "stage": "hold 17/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "3e7b6d99-adc0-4e1f-9768-7ebb6c826ae8"
+      ],
+      "before": {
+        "W1": 18,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 19,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "222211acea3063a410a45861b9780578e449e0933f7125726dbb96fb37f5ec33",
+      "elapsed_ms": 5.7
+    },
+    {
+      "stage": "hold 18/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "a887a2ca-bce5-499b-8e1c-d305a556272b"
+      ],
+      "before": {
+        "W1": 19,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 20,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "48c740f1b60f0b4451165a132430ca1cc382e3326509db36cd2c1f1c3eed534e",
+      "elapsed_ms": 5.68
+    },
+    {
+      "stage": "hold 19/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "51c3226c-eaec-4368-8b11-cc05a164ebd3"
+      ],
+      "before": {
+        "W1": 20,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 21,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "aba45981c29bff1517db45a9712e94f634c046272e42c91c192b87b0afbb1215",
+      "elapsed_ms": 7.11
+    },
+    {
+      "stage": "hold 20/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "f68a3ff3-b14a-4ae1-b630-f1e607cab771"
+      ],
+      "before": {
+        "W1": 21,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 22,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "a7586cfd0bc12ed668c63161e43239be60e021ffd2d83426035937cd9cc52e96",
+      "elapsed_ms": 6.45
+    },
+    {
+      "stage": "hold 21/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "620b6683-9716-444b-b936-1eaecbb53e58"
+      ],
+      "before": {
+        "W1": 22,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 23,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "32cbc7bde29842e3cafc678088ccec84a5082a9264af4269c222dd7fb07e635c",
+      "elapsed_ms": 5.16
+    },
+    {
+      "stage": "hold 22/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "7085d358-8fa4-4c43-8a11-83ec5d670f8d"
+      ],
+      "before": {
+        "W1": 23,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 24,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "22c7769eba59e77e088353f083f6faa14eb52d023242d9b723df61d32f629dc3",
+      "elapsed_ms": 5.69
+    },
+    {
+      "stage": "hold 23/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "d012c7f7-b5de-418d-aebb-b73347a80645"
+      ],
+      "before": {
+        "W1": 24,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 25,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "636f9da1fcc9f74da05e0cc830d09a1f3bb17043ce03750a8997413d20322b4f",
+      "elapsed_ms": 6.03
+    },
+    {
+      "stage": "hold 24/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "6c4aaf65-6afd-49a5-94e9-42a135c7eeba"
+      ],
+      "before": {
+        "W1": 25,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 26,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "25226f01e1584dacf49dd45dd952ff7da21cf334433496cb452e276574d79816",
+      "elapsed_ms": 6.83
+    },
+    {
+      "stage": "hold 25/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "9e29b751-f429-4f49-bec2-0c90ba7dccf7"
+      ],
+      "before": {
+        "W1": 26,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 27,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "a800e892b35697f1b7c21a51aa40c918afe6071f56c13cd6f78097ddb5a264a1",
+      "elapsed_ms": 5.64
+    },
+    {
+      "stage": "hold 26/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "9584d9b4-0b06-47c2-9ca2-2dee5b49b9fa"
+      ],
+      "before": {
+        "W1": 27,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 28,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "ca475f4528b4bb9290f02e7c626c27c279201239e6ce20e59dfa4a08a869fc09",
+      "elapsed_ms": 5.62
+    },
+    {
+      "stage": "hold 27/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "d7f51816-8f4d-425a-8c9f-c39ca2d0c346"
+      ],
+      "before": {
+        "W1": 28,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 29,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "5ae85b637472511482ff9181295abe38c11476c19f6c57c4eb923eb25b24f958",
+      "elapsed_ms": 5.4
+    },
+    {
+      "stage": "hold 28/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "72ae0b5b-753e-4880-99bf-cd81297a4427"
+      ],
+      "before": {
+        "W1": 29,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 30,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "1439897140fab724a034f04ebaf843882d35897fb0e64d9c76d54aceb3c94b0b",
+      "elapsed_ms": 5.5
+    },
+    {
+      "stage": "hold 29/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "e79cf825-a76d-448f-a4fe-9951506c0816"
+      ],
+      "before": {
+        "W1": 30,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 31,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "469dd989afaad371bfd6882f0602a039a37f333c9e13f80f40c2f6c1cbd2ef4b",
+      "elapsed_ms": 5.69
+    },
+    {
+      "stage": "hold 30/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "a936b03e-d39c-44e2-9c72-0fd7e25128f6"
+      ],
+      "before": {
+        "W1": 31,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 32,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "253e33f3573afcdb0af22d91aeb9ca3b501e8d7fa29157b216edadbd13a5ffca",
+      "elapsed_ms": 5.49
+    },
+    {
+      "stage": "hold 31/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "0a922593-937e-42a8-9be5-1514b676bb09"
+      ],
+      "before": {
+        "W1": 32,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 33,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "55b9ac80b22e11b1de2844db940b8aa94091358d59aca9c2e39de56ba4d1d76f",
+      "elapsed_ms": 5.36
+    },
+    {
+      "stage": "hold 32/32",
+      "coordinator": "A",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "91df81cf-f653-4b9b-82df-748acc1297ba"
+      ],
+      "before": {
+        "W1": 33,
+        "W2": 1
+      },
+      "executor": "W1",
+      "after": {
+        "W1": 34,
+        "W2": 1
+      },
+      "verified_chunks": 1,
+      "expected_output_sha256": "e8cb4b7eb4f5b86ca515fb5c7a4bfeec64f9aa9151c3b02b1fc4ca2d151dfb7c",
+      "elapsed_ms": 5.45
+    },
+    {
+      "stage": "saturated only",
+      "coordinator": "C",
+      "allowed": [
+        "W1"
+      ],
+      "task_ids": [
+        "d76cac2e-ecb3-4aa6-a89c-92bdf461ba62"
+      ],
+      "before": {
+        "W1": 34,
+        "W2": 1
+      },
+      "error": {
+        "code": -32000,
+        "message": "stream protocol: worker busy"
+      },
+      "after": {
+        "W1": 34,
+        "W2": 1
+      },
+      "elapsed_ms": 4.73
+    },
+    {
+      "stage": "idle only",
+      "coordinator": "C",
+      "allowed": [
+        "W2"
+      ],
+      "task_ids": [
+        "e6999b7d-cace-4b17-b28e-ee6cb3a12c16"
+      ],
+      "before": {
+        "W1": 34,
+        "W2": 1
+      },
+      "executor": "W2",
+      "after": {
+        "W1": 34,
+        "W2": 2
+      },
+      "verified_chunks": 4,
+      "expected_output_sha256": "5eaf53a8d9d5da89fe377ad181776e64f0d29ceec82e8da752ccec9c0b611cc9",
+      "elapsed_ms": 7.71
+    },
+    {
+      "stage": "saturated and idle both eligible",
+      "coordinator": "C",
+      "allowed": [
+        "W1",
+        "W2"
+      ],
+      "task_ids": [
+        "128e9aba-d2e0-493e-b113-db618a108a2b"
+      ],
+      "before": {
+        "W1": 34,
+        "W2": 2
+      },
+      "error": {
+        "code": -32000,
+        "message": "stream protocol: worker busy"
+      },
+      "after": {
+        "W1": 34,
+        "W2": 2
+      },
+      "elapsed_ms": 4.54
+    }
+  ],
+  "plugin_id": "54a71478ac8c7a3fe003eeedc304b9c5/hello-world@0.1.0",
+  "wasm_sha256": "0133a18ac402480c88c23c582a235e300d8b54c3e6f79c2dc88794c2b0fb3e50",
+  "identities": {
+    "A": {
+      "peer": "8fc98d31caf04d1ef54d711e088e129b",
+      "public_key": "4e3e8825658bfd8f482cdbcc90a59fccf0b9a69acd893a6a48726d138cc13ff7",
+      "pid": 136793,
+      "executable_sha256": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+    },
+    "C": {
+      "peer": "583e300b23b381d4b6d5c5b1fd1dc69c",
+      "public_key": "1b61b3c7542d2b133ff209d0e4c8caf0325f9a07ff4734d60428d6c3e6df0acf",
+      "pid": 136799,
+      "executable_sha256": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+    },
+    "W1": {
+      "peer": "54a71478ac8c7a3fe003eeedc304b9c5",
+      "public_key": "0bdf9ee47affdcfb26f83e1fbf0c7b53a9abaf71bb2388e74f433160876a5e15",
+      "pid": 136776,
+      "executable_sha256": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+    },
+    "W2": {
+      "peer": "8e34cddaaebd2731f66f0537d32e6d19",
+      "public_key": "8bd193953ba3fe987d4f4df6d2ee28c338a80a886d3ed4fe07b23515fd9a7fc6",
+      "pid": 136784,
+      "executable_sha256": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+    }
+  },
+  "preferred_and_alternate": [
+    "W1",
+    "W2"
+  ],
+  "coordinator_c_restarted_after_fill": {
+    "pid": 136804,
+    "exe_sha256": "5d688cf074414252e88ed49e2eae7f523521f0dffe3802edd7e68093d69b8e30"
+  },
+  "exit_code": 1,
+  "error": "RuntimeError: saturated and idle both eligible: {'jsonrpc': '2.0', 'id': 1, 'error': {'code': -32000, 'message': 'stream protocol: worker busy'}}",
+  "finished_utc": "2026-12-01T18:03:23.858439+00:00"
+}

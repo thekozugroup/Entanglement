@@ -1,0 +1,120 @@
+{
+  "registered_utc": "2026-12-01T17:50:11.275159+00:00",
+  "scope": "Supplemental repeatability check for both remote greeting routes on exact Ubuntu 22.04 archives from 4b04e367 and 3a2a1cbf. Preserve the sealed 5/7 primary result, no causal attribution or production extrapolation.",
+  "original_results_sha256": "a01b7712e9bf9a51cf4aa8123d0c28fe1680790dbf7a3d3c5ceb3afc60e7610f",
+  "shared_driver_sha256": "7bfc14f5e9acede63bce3e9b3ce882a4f191d9558738d16d5f10bee720cc1de1",
+  "host_source": {
+    "commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+    "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05"
+  },
+  "launch_requirement": "After successor seven routes, successor RAW and the old-archive remote-single supplement, before the quiet window ends. No CPU-intensive competition, one fresh cluster per arm and no affinity, no dropped arms or adaptive reruns.",
+  "archives": {
+    "A": {
+      "label": "4b04e367 official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+      "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+      "archive": "target/release-candidate/4b04e367f25f-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build.",
+      "sha256": "fc85a9f15439bccb6acf36a848c7ecf458b98c88852d21bce67ee653107857b2",
+      "blake3": "193d1596fd318e7970981957f7c8e08e9ee429e1ea584c17c1cb51c1a821eb64",
+      "release_receipt_sha256": "060023451684c59993f03f83ae79098fb95865deda0e7dbde8e2f4f2a1d7dcfe",
+      "files_sha256": {
+        "entangle": "41ae2eb4139166d212d4b7e70ab15206272998ac4c1ef2282d0d1267e911b1cf",
+        "entangled": "4633abf6a79188dcb0f3c61b365b7a5528020daa4b46e5667b04ee616f67152d"
+      }
+    },
+    "B": {
+      "label": "3a2a1cbf official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+      "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+      "archive": "target/release-candidate/3a2a1cbff77e-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build.",
+      "sha256": "17f751b97b433f9e4831da58b8d22d42251974891f99aa0498cc7c49f2017304",
+      "blake3": "4b27fa4649a63366c4908abd4b5958780dd6f5e2f7a63950af21b50ffbdac294",
+      "release_receipt_sha256": "7034e7433471ee778edf7681d3ed265125251235d64176b74c270fb07d602649",
+      "files_sha256": {
+        "entangle": "ed38ae4c7a855381f02049802b143607d05acd841bae8fe3be48bcd5208d9489",
+        "entangled": "56fbeffc7ed42cbce40b5be23a1c614806b26df8031b33cdf2ac459df35a890c"
+      }
+    }
+  },
+  "greeting": {
+    "driver": "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+    "driver_sha256": "f8392b8aa540ddaa89b81b01eaefb3c5f7b5eee494ea883e7ceb4497b5ffbea0",
+    "source_sha256": {
+      "crates/entangle-bin/tests/common/dispatch_benchmark.rs": "5806dfc15a38405b03c775e5a9457d9bd99715ef9b7d989c57b33a261caaef63",
+      "crates/entangle-bin/tests/common/plugin.rs": "04eb58e5fb391cd543e997b2024b9a2f42d67d47907c5591c10ccf874223cfc0"
+    },
+    "routes": [
+      "local / 1",
+      "local / 4",
+      "remote / 1",
+      "remote / 4"
+    ],
+    "requests_per_route": 1024,
+    "warmups_per_route": 16,
+    "oracle": "Existing signed embedded greeting asserts exact returned answer and expected executor fingerprint for every request. The driver validates the identity and Iroh-only transport of both daemons and asserts the coordinator lacks the plugin. The existing driver records assertion status rather than listing ephemeral peer IDs."
+  },
+  "p95_B_over_A_max": 1.05,
+  "interpretation": "For each remote route, report all four B/A p95 and throughput ratios, medians, and both same-archive spread controls. Flag each threshold as recurring if it is missed in at least three of four crossover pairs and report whether both thresholds miss in the same three or more pairs. Compare the observed effects with same-archive spreads. All other greeting routes are recorded as secondary controls.",
+  "max_runtime_seconds": 300,
+  "pairs": [
+    {
+      "pair": 1,
+      "kind": "cross_archive",
+      "order": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "pair": 2,
+      "kind": "same_archive_repeat",
+      "order": [
+        "A",
+        "A"
+      ]
+    },
+    {
+      "pair": 3,
+      "kind": "cross_archive",
+      "order": [
+        "B",
+        "A"
+      ]
+    },
+    {
+      "pair": 4,
+      "kind": "cross_archive",
+      "order": [
+        "B",
+        "A"
+      ]
+    },
+    {
+      "pair": 5,
+      "kind": "same_archive_repeat",
+      "order": [
+        "B",
+        "B"
+      ]
+    },
+    {
+      "pair": 6,
+      "kind": "cross_archive",
+      "order": [
+        "A",
+        "B"
+      ]
+    }
+  ],
+  "planned_runner_sha256": "9e188209b475e2f786fe08a4b0a95ec72eb4e8f24aa23fca474e0f30c5f73040",
+  "successor_primary_results_sha256": "914592d1c80187b04ce498c12204e3afaceffb051e29d53f3408d3b0246b20c7",
+  "primary_routes": [
+    "remote / 1",
+    "remote / 4"
+  ],
+  "throughput_B_over_A_min": 0.95
+}

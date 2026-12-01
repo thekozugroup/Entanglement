@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "/tmp/ent-four-daemon-scheduler.py", line 222, in <module>
+    main()
+  File "/tmp/ent-four-daemon-scheduler.py", line 212, in main
+    run_acceptance(args,record)
+  File "/tmp/ent-four-daemon-scheduler.py", line 158, in run_acceptance
+    trial('saturated and idle both eligible',c,[b,d],d)
+  File "/tmp/ent-four-daemon-scheduler.py", line 126, in trial
+    require(mode=='busy' and 'worker busy' in reply['error']['message'],f'{label}: {reply}')
+  File "/tmp/ent-four-daemon-scheduler.py", line 34, in require
+    raise RuntimeError(message)
+RuntimeError: saturated and idle both eligible: {'jsonrpc': '2.0', 'id': 1, 'error': {'code': -32000, 'message': 'stream protocol: worker busy'}}

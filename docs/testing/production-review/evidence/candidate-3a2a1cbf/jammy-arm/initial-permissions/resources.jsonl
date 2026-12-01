@@ -1,0 +1,1 @@
+{"utc": "2026-12-01T17:03:19.799331+00:00", "container_tmpfs_free": 5617328128, "overlay_free": 2923290624, "cgroup_memory_bytes": 11247611904, "cgroup_memory_limit_bytes": 34359738368, "memory_events": {"low": 0, "high": 0, "max": 0, "oom": 0, "oom_kill": 0, "oom_group_kill": 0}}
