@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_utc": "2026-12-01T18:16:33+00:00",
+  "finished_utc": "2026-12-01T18:16:35+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/deny-docs-testing-production-review-evidence-candidate-bb70a619-uds-image-comparison-allocator-probe.log.gz",
+  "sha256": "cd90e5881a73120badd9c25ca10b1bcca691db8836ccf07d3e919003892b3bbe",
+  "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path docs/testing/production-review/evidence/candidate-bb70a619/uds-image-comparison/allocator-probe/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/dependency-policy.toml advisories bans licenses sources",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-58e8db17/deny-docs-testing-production-review-evidence-candidate-bb70a619-uds-image-comparison-allocator-probe.json",
+  "source_receipt_sha256": "a6457dfe8da31fdd2099c030235645779b51ee5a8e4063c44321494e0e863153"
+}

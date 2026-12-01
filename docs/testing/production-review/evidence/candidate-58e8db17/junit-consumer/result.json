@@ -1,0 +1,97 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "verified_utc": "2026-12-01T18:43:22.174907+00:00",
+  "wheel_sha256": "553535b8cd1672a9c8bd2c7326ae1ae69279267fbc562106b5aa44d3c5f769af",
+  "inputs_sha256": {
+    "docs/testing/production-review/evidence/candidate-58e8db17/distributed-rust-release.json": "0c6c435e1cdee9df3f72667cc8327bfe31aaf87a9de40661814be15edc37b87f",
+    "docs/testing/production-review/evidence/candidate-58e8db17/distributed-rust-workspace/multi-suite.json.gz": "88aa91067820b05101bbe24d1fec7a9611bd7f17e968430f70d60814909f4a08",
+    "docs/testing/production-review/evidence/candidate-58e8db17/distributed-rust-workspace/multi-suite.xml.gz": "092111484864fb7f367771b3f8eb621fa7d744938e5b9dac381d1a45dd68c9de",
+    "docs/testing/production-review/evidence/candidate-296b427a/junit/verify.py": "a4d6c67b1f7fd7da726736b05e12cb96a3b7e8767eafac0748ee6de3c6209244",
+    "scripts/rust-test-junit.py": "0f3900d3ec3e30a2734c7d21c94768e680f5b55021486d926b068bc6d554c9f2",
+    "docs/testing/production-review/evidence/candidate-58e8db17/junit-consumer/protocol.md": "86e55adc7f1d685d5fa51fa329e4f2f5a4a4aed26f0d61e1532f4b87521795b8"
+  },
+  "upstream_emitted_xml_byte_equal": true,
+  "total_statuses": {
+    "ignored": 9,
+    "passed": 217,
+    "failed": 1,
+    "flaky": 1
+  },
+  "verification": {
+    "started": "2026-12-01T18:43:20.514758+00:00",
+    "converter_sha256": "0f3900d3ec3e30a2734c7d21c94768e680f5b55021486d926b068bc6d554c9f2",
+    "consumer": "junitparser",
+    "version": "5.0.3",
+    "python": "3.12.14",
+    "inputs": [
+      {
+        "name": "distributed-rust-release.json",
+        "sha256": "0c6c435e1cdee9df3f72667cc8327bfe31aaf87a9de40661814be15edc37b87f",
+        "results": [
+          {
+            "counts": {
+              "ignored": 8,
+              "passed": 14
+            },
+            "cases": 22,
+            "input_bytes": 9268,
+            "input_sha256": "73a58cb4c63ceb5c520dd4bcee4c96e6d82c03ad2fc78ee982306012c975b44c",
+            "xml_bytes": 11888,
+            "xml_sha256": "ed6e85ccb0027bdf1bb0cf54ab7a32da1a376952d0a35104e1ab832118764827"
+          },
+          {
+            "counts": {
+              "passed": 5
+            },
+            "cases": 5,
+            "input_bytes": 3263,
+            "input_sha256": "7f782272a69ef21376f8f60f18665ad897cde38ddb573c2ee6a29dfa84df8249",
+            "xml_bytes": 3698,
+            "xml_sha256": "39675a27568e7a96ddf575f3787c58856478e7ed274836c5bfcf898d77461b63"
+          },
+          {
+            "counts": {
+              "failed": 1
+            },
+            "cases": 1,
+            "input_bytes": 1749,
+            "input_sha256": "d1baf9bc5bf789e9d4cdbf20e448701c53f717f65395d340c359692d42b6ef86",
+            "xml_bytes": 1881,
+            "xml_sha256": "dc49735946b51ae025669ad004587426d3a39a5798d3e415403d98428f8203c1"
+          },
+          {
+            "counts": {
+              "ignored": 1,
+              "flaky": 1
+            },
+            "cases": 2,
+            "input_bytes": 1732,
+            "input_sha256": "d5853b547099948bc774d77ee5e90cd78610f8f01e15316404c052905d90341b",
+            "xml_bytes": 1931,
+            "xml_sha256": "35d5e071df2f168c7858bc832b991efc2ae93b77d31cb1f06b0426a8d2d382e4"
+          }
+        ]
+      },
+      {
+        "name": "multi-suite.json",
+        "sha256": "e9fb966f53c9fdceedcaee5f837b6141a078a0698fb202a27213af2ae472c336",
+        "results": [
+          {
+            "counts": {
+              "passed": 198
+            },
+            "cases": 198,
+            "input_bytes": 112682,
+            "input_sha256": "78a928f26cc87f3210efd74e335982134c66790ce515b29da1d20ff725b01d9b",
+            "xml_bytes": 135183,
+            "xml_sha256": "381c5e51efd4aed2b23987f51fb1bb30b4a210d796bb12ba5c8d9968184c6e4d"
+          }
+        ]
+      }
+    ],
+    "finished": "2026-12-01T18:43:21.697838+00:00"
+  },
+  "exit_code": 0
+}

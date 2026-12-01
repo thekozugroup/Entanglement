@@ -1,0 +1,35 @@
+{
+  "reviewer": "independent QA (/root/independent_qa)",
+  "reviewed_utc": "2026-12-01T19:44:58.141455+00:00",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "reviewed_literal_sha256": "903c659d18f1533a9dfe5570a344fc48f7be8ba14df8f4bb74b72379772d75e9",
+  "reviewed_conservative_sha256": "fc98f8b3a78ec9ee86e05296a19607f16119dd2937bd495250eb5a26bfa1b876",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "normalized_receipt_index_sha256": "dcbf7e03f7f90dcbc340a59aeef4735decb935db3d799ae63c598a76f764b4f1",
+  "counts": {
+    "literal": {
+      "pass": 32,
+      "not_evidenced": 22,
+      "fail": 3
+    },
+    "conservative": {
+      "pass": 31,
+      "not_evidenced": 23,
+      "fail": 3
+    }
+  },
+  "report": "qa-rubric-adjudication.md",
+  "report_sha256": "da574edf8982d1a38748d94cd2477f2a7033bf935eaf5626277800538f257daa",
+  "security_review_sha256": "a29bbbc26c9878dedffdc6b8ed3b5fcd0d64fff55cd2d8b102249b67e10982da",
+  "scope": "All 57 production gates; open fixed-rubric gaps and separately measured routing, platform and performance observations documented.",
+  "approved_score_outputs": {
+    "literal-score.json": "05310407330f589181df80296fe0b6fc8398d63e0acad1f840442b1d63a8c465",
+    "conservative-score.json": "ba654f087ecde13e3dca5c386bf02f09063d13192a7c572a0e2d8215710abc9b"
+  },
+  "scorer_exit_codes": {
+    "literal": 1,
+    "conservative": 1
+  }
+}

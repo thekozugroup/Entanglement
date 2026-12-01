@@ -1,0 +1,18 @@
+{
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "checked_utc": "2026-12-01T18:47:05.810147+00:00",
+  "authenticated_uid_matches_operator": true,
+  "pid": 199579,
+  "method": "Linux SO_PEERCRED on the default Unix socket, followed by the version RPC and a SHA-256 comparison of the serving executable with target/debug/entangled.",
+  "version_result": {
+    "entangled": "0.1.0",
+    "runtime": "0.1.0",
+    "types": "0.1.0"
+  },
+  "serving_executable_sha256": "c5ddf36afe064567f87873d7519f1a64d16e90994422bec166551bb2d9f52616",
+  "development_binary_sha256": "c5ddf36afe064567f87873d7519f1a64d16e90994422bec166551bb2d9f52616",
+  "matched": true,
+  "exit_code": 0
+}

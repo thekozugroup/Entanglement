@@ -1,0 +1,36 @@
+{
+  "scope": "Private two-node kernel WireGuard over an internal Docker bridge on one Linux host, using real local Headscale and Tailscale and both executables from one optimized archive.",
+  "artifact_status": "unsigned host-local testing candidate from Debian 13; the official GNU/Linux ABI ceiling rejects this host build",
+  "mode": "bridge",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "archive_sha256": "357cdff3d11685edfad76a6918e3bd744b7e3d28e11b7b36008b3e7a957492b7",
+  "manifest_sha256": "38c730fc4594c5c682a341fef84356247d1c1d7cad597608c06312724414ea50",
+  "elf_sha256": {
+    "entangle": "65608d02f4ee59c0b35bf02e538eae853f3e180ed0c67fc37ba0e2e3ebbe6fab",
+    "entangled": "a5c1bc33bb990b5b2b75e43e0f01cbaf70f2dfae0e98826c4029ab10bde9a2f9"
+  },
+  "harness_sha256": "fb6647b5d583e0aba8af81b8023645b4634eb82c419b96fd33301b44509e2764",
+  "signed_fixture_input_sha256": "ce0711a821a91f7612bd2337581483bba736f2da6da47b4fd34d492738ae35fb",
+  "started_utc": "2026-12-01T18:42:33.963288+00:00",
+  "runner_sha256": {
+    "private-tailnet.py": "fb6647b5d583e0aba8af81b8023645b4634eb82c419b96fd33301b44509e2764",
+    "tailnet-compute.py": "c18123f302d534129744b7e9fa9db3bdd7a11f5a75d04df05fc6e4159bb7e4d2",
+    "private_recovery.py": "933a9e97094f215068d75a000eec77e4226ffbfc4bd4f2ff18b9afd966de2023",
+    "private_bridge.py": "d99985f5fe65d10c3b25e7233ad01188678fb30efbafd2a5548d6e555f858d81"
+  },
+  "local_container_image_ids": {
+    "headscale/headscale:0.27.1": "sha256:831157d73eabeeb0bf1c1b195b067dc0bbe272faa91fad97045bcb09f271f99a",
+    "tailscale/tailscale:v1.92.5": "sha256:18e84ebd706296e277f93392bfb615d6acbd00b625f6fb4545ce3cffd2bb9752",
+    "python:3.12-slim-trixie": "sha256:d497f3e5689c500c07dd6c13dee73cd21ed4da604e09ecd99059843c09ab8cd6"
+  },
+  "command": "python3 -B scripts/tests/private-tailnet.py --bin-dir <archive-elf-directory> --wasm target/catalog-smoke/wasm32-wasip2/release/entangle_json_pointer.wasm --bridge",
+  "exit_code": 0,
+  "finished_utc": "2026-12-01T18:45:57.230451+00:00",
+  "stdout_sha256": "e48c492256fe5bfcaa927b9c6fec94799f16e45ad6cce3005f2e191b82db9f08",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/private-tailnet-bridge-result.json",
+  "sha256": "e48c492256fe5bfcaa927b9c6fec94799f16e45ad6cce3005f2e191b82db9f08"
+}

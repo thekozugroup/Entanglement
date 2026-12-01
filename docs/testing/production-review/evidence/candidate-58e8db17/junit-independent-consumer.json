@@ -1,0 +1,15 @@
+{
+  "command": [
+    "python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/junit-consumer/verify.py",
+    "/tmp/entangle-test-runner-qualification/junitparser-5.0.3-py3-none-any.whl"
+  ],
+  "started_utc": "2026-12-01T18:43:18.901686+00:00",
+  "finished_utc": "2026-12-01T18:43:22.833488+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/junit-independent-consumer.log",
+  "sha256": "12503b59d7882026d99195dda3acf8280d0709dec4043a7f9af16e89fd983f52"
+}

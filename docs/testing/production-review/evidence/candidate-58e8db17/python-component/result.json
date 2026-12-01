@@ -1,0 +1,70 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "archive_sha256": "357cdff3d11685edfad76a6918e3bd744b7e3d28e11b7b36008b3e7a957492b7",
+  "binary_sha256": {
+    "entangle": "65608d02f4ee59c0b35bf02e538eae853f3e180ed0c67fc37ba0e2e3ebbe6fab",
+    "entangled": "a5c1bc33bb990b5b2b75e43e0f01cbaf70f2dfae0e98826c4029ab10bde9a2f9"
+  },
+  "scope": "Two release daemons on one Linux x86-64 host, direct authenticated QUIC.",
+  "package_files_sha256": {
+    "plugin.wasm.sig": "7a257b19354f6d2f4985c4b4469f24f3037e1a1d081fa69d24534bd785e19f3a",
+    "plugin.wasm": "7f780e2db05b682d504415dadaf95a8e3c500655b0ab7e2acd2947508259957c",
+    "entangle.toml": "0da28da242f80fec73e3a3a50d9ffa4d8e215d14a311b0a74602a50e3d8340f7"
+  },
+  "component_bytes": 18460461,
+  "coordinator": "71952f3ccbcb00cbb6e1d4136ab9e543",
+  "worker": "612eb261332e256b7c686c8c2cbcee31",
+  "publisher_public_key": "3da54202b88a9265a87898ceea3ea7af3ced22f9f697434220c4f6c2bdc26e07",
+  "untrusted_load": {
+    "exit_code": 1,
+    "stderr": "error: rpc -32000: server error: signature: ENTANGLE-E0101: publisher fingerprint not in keyring"
+  },
+  "request": {
+    "series": "供給温度 °C",
+    "nonce": "43a44f4b20c8ad29384e92e827e54b88",
+    "readings": [
+      -9,
+      14,
+      0,
+      11,
+      25,
+      13
+    ]
+  },
+  "response": {
+    "series": "供給温度 °C",
+    "nonce": "43a44f4b20c8ad29384e92e827e54b88",
+    "count": 6,
+    "sum": 54,
+    "min": -9,
+    "max": 25,
+    "plugin": "71952f3ccbcb00cbb6e1d4136ab9e543/python-sensor@0.1.0"
+  },
+  "chosen_peer": "612eb261332e256b7c686c8c2cbcee31",
+  "completion_counts": {
+    "order": [
+      "coordinator",
+      "worker"
+    ],
+    "before": [
+      0,
+      0
+    ],
+    "after_success": [
+      0,
+      1
+    ]
+  },
+  "invalid_batch_error": {
+    "code": -32000,
+    "message": "dispatch error: ENTANGLE-E0403: peer 612eb261332e256b7c686c8c2cbcee31 rejected the task (execution): host: ENTANGLE-E0505: plugin returned error: invalid-input: readings must be integers",
+    "data": {
+      "remote_code": "execution"
+    }
+  },
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_utc": "2026-12-01T18:38:10.869693+00:00",
+  "finished_utc": "2026-12-01T18:38:35.790718+00:00",
+  "exit_code": 0
+}

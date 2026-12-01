@@ -1,0 +1,12 @@
+{
+  "verified_utc": "2026-12-01T19:10:31.606710+00:00",
+  "archive": "target/release-candidate/58e8db1786fc-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+  "sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+  "blake3": "bd39bac8ae647c1d655613ebcf5f47fabd2fb0d50387bdc8fd02a9e28d418eee",
+  "run_receipts_sha256": {
+    "docs/testing/production-review/evidence/candidate-58e8db17/performance/results.json": "80332b383418f3d38661a5831cc75f961719579dfbd429b073c7d5b7bc975330",
+    "docs/testing/production-review/evidence/candidate-58e8db17/raw-batch/result.json": "26c6e5e83679e61244e484c9b265795ce1854750319de16d72e3e2dc886168c2"
+  },
+  "raw_complete": false,
+  "valid_speedup": null
+}

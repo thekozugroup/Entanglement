@@ -1,0 +1,20 @@
+{
+  "command": [
+    "python3",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    "scripts/tests",
+    "-p",
+    "test_*.py",
+    "-v"
+  ],
+  "started_utc": "2026-12-01T18:17:16.982109+00:00",
+  "finished_utc": "2026-12-01T18:17:34.087267+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/tooling-regressions.log",
+  "sha256": "90266ca5c59a202d12ae05a10fb064a33a7f9f518d6a275dbd6b81510695642f"
+}

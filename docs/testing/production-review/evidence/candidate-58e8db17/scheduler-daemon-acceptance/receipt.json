@@ -1,0 +1,37 @@
+{
+  "command": [
+    "python3",
+    "-B",
+    "docs/testing/production-review/evidence/candidate-58e8db17/scheduler-daemon-acceptance/run.py",
+    "--repo",
+    "/workspace/Entanglement",
+    "--commit",
+    "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "--source",
+    "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+    "--archive",
+    "target/release-candidate/58e8db1786fc/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+    "--manifest",
+    "docs/testing/production-review/evidence/candidate-58e8db17/linux-archive.json",
+    "--output",
+    "docs/testing/production-review/evidence/candidate-58e8db17/scheduler-daemon-acceptance/result.json"
+  ],
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "started_utc": "2026-12-01T18:38:14.837134+00:00",
+  "finished_utc": "2026-12-01T18:38:43.522043+00:00",
+  "archive_sha256": "357cdff3d11685edfad76a6918e3bd744b7e3d28e11b7b36008b3e7a957492b7",
+  "manifest_sha256": "38c730fc4594c5c682a341fef84356247d1c1d7cad597608c06312724414ea50",
+  "elf_sha256": {
+    "entangle": "65608d02f4ee59c0b35bf02e538eae853f3e180ed0c67fc37ba0e2e3ebbe6fab",
+    "entangled": "a5c1bc33bb990b5b2b75e43e0f01cbaf70f2dfae0e98826c4029ab10bde9a2f9"
+  },
+  "runner_sha256": "bbe591623abe3078d799ce26cd43c359d575fdfbff1784f7dfa8562e42587c21",
+  "protocol_sha256": "6e57a408df061f81cfad484fcd738ff0e57db14a0b851aba2b5cda6e5479ebdc",
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/scheduler-daemon-acceptance/result.json",
+  "sha256": "588c0438ea8ea03dd8244f930ed58bbe40e0e25b5213bc5997b4a5b6a35070bb",
+  "stderr": "docs/testing/production-review/evidence/candidate-58e8db17/scheduler-daemon-acceptance/command.log",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

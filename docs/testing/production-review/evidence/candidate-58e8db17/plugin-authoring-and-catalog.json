@@ -1,0 +1,23 @@
+{
+  "command": [
+    "cargo",
+    "test",
+    "--locked",
+    "-p",
+    "entangle-cli",
+    "--test",
+    "authoring",
+    "--test",
+    "catalog",
+    "--",
+    "--ignored",
+    "--test-threads=1"
+  ],
+  "started_utc": "2026-12-01T18:43:13.271272+00:00",
+  "finished_utc": "2026-12-01T18:47:42.535192+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/plugin-authoring-and-catalog.log",
+  "sha256": "ffac64e16ad38e895d2104b1ac2a42420f5710e27e4a02a8b9fbb54ee371b044"
+}

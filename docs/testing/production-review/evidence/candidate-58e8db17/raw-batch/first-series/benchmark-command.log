@@ -1,0 +1,11 @@
+Traceback (most recent call last):
+  File "/workspace/Entanglement/scripts/benchmark_raw_batch.py", line 237, in <module>
+    main()
+  File "/workspace/Entanglement/scripts/benchmark_raw_batch.py", line 227, in main
+    benchmark(args, report)
+  File "/workspace/Entanglement/scripts/benchmark_raw_batch.py", line 193, in benchmark
+    outputs, placement, photos = verify_run(
+                                 ^^^^^^^^^^^
+  File "/workspace/Entanglement/scripts/benchmark_raw_batch.py", line 132, in verify_run
+    raise BatchVerificationError(". ".join(messages), {
+BatchVerificationError: no tiles on specified workers: ['7947c3990c56b49aab9590e006a1f08c']

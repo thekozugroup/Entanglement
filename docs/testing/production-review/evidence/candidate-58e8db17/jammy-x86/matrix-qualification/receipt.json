@@ -1,0 +1,43 @@
+{
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "started_utc": "2026-12-01T18:59:24.323801+00:00",
+  "archive_sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+  "mode": "matrix",
+  "cli_sha256": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4",
+  "daemon_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+  "case_outcomes": {
+    "ubuntu-22.04": "signed_guest_passed",
+    "debian-12": "signed_guest_passed",
+    "ubuntu-24.04": "signed_guest_passed",
+    "debian-13": "signed_guest_passed"
+  },
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/userspaces.py",
+    "--repo",
+    "/workspace/Entanglement",
+    "--out",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/matrix-qualification",
+    "--archive",
+    "/workspace/Entanglement/target/release-candidate/58e8db1786fc-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+    "--archive-receipt",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/jammy-linux-archive.json",
+    "--wasm",
+    "/workspace/Entanglement/target/catalog-smoke/wasm32-wasip2/release/entangle_json_pointer.wasm",
+    "--b3sum",
+    "/tmp/entangle-release-followup/tools/b3sum",
+    "--commit",
+    "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "--source-id",
+    "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+    "--max-glibc",
+    "2.35"
+  ],
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "finished_utc": "2026-12-01T19:00:15.012466+00:00",
+  "exit_code": 0,
+  "error": null,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/matrix-qualification/run.log",
+  "sha256": "de712cfb30169c3e32bcc2dabb579f8edaf68d69b9c68750478ba24743610b5b"
+}

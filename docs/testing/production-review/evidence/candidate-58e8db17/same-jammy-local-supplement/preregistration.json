@@ -1,0 +1,172 @@
+{
+  "registered_utc": "2026-12-01T19:05:46.682013+00:00",
+  "scope": "Separate post-primary shared-host Jammy diagnostic of local/1 signed greeting and local single-worker signed image resizing on exact 3a2a1cbf and 58e8db17 archives.",
+  "original_results_sha256": "914592d1c80187b04ce498c12204e3afaceffb051e29d53f3408d3b0246b20c7",
+  "shared_driver_sha256": "7bfc14f5e9acede63bce3e9b3ce882a4f191d9558738d16d5f10bee720cc1de1",
+  "host_source": {
+    "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479"
+  },
+  "launch_requirement": "After the completed quiet primary, two-camera RAW and registered remote-only supplement. All builds and competing workloads remain released. One fresh cluster per greeting arm and per image arm, no affinity override.",
+  "archives": {
+    "A": {
+      "label": "3a2a1cbf official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+      "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+      "archive": "target/release-candidate/3a2a1cbff77e-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build.",
+      "sha256": "17f751b97b433f9e4831da58b8d22d42251974891f99aa0498cc7c49f2017304",
+      "blake3": "4b27fa4649a63366c4908abd4b5958780dd6f5e2f7a63950af21b50ffbdac294",
+      "release_receipt_sha256": "7034e7433471ee778edf7681d3ed265125251235d64176b74c270fb07d602649",
+      "files_sha256": {
+        "entangle": "ed38ae4c7a855381f02049802b143607d05acd841bae8fe3be48bcd5208d9489",
+        "entangled": "56fbeffc7ed42cbce40b5be23a1c614806b26df8031b33cdf2ac459df35a890c"
+      }
+    },
+    "B": {
+      "label": "58e8db17 official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+      "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+      "archive": "target/release-candidate/58e8db1786fc-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build.",
+      "sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+      "blake3": "bd39bac8ae647c1d655613ebcf5f47fabd2fb0d50387bdc8fd02a9e28d418eee",
+      "release_receipt_sha256": "f05c99008f803f943447a76b3558fea780af55130fe3ecdca9fb69fe5d847325",
+      "files_sha256": {
+        "entangle": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4",
+        "entangled": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a"
+      }
+    }
+  },
+  "greeting": {
+    "driver": "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+    "driver_sha256": "f8392b8aa540ddaa89b81b01eaefb3c5f7b5eee494ea883e7ceb4497b5ffbea0",
+    "source_sha256": {
+      "crates/entangle-bin/tests/common/dispatch_benchmark.rs": "5806dfc15a38405b03c775e5a9457d9bd99715ef9b7d989c57b33a261caaef63",
+      "crates/entangle-bin/tests/common/plugin.rs": "04eb58e5fb391cd543e997b2024b9a2f42d67d47907c5591c10ccf874223cfc0"
+    },
+    "order": [
+      [
+        "A",
+        "B"
+      ],
+      [
+        "B",
+        "A"
+      ],
+      [
+        "A",
+        "B"
+      ]
+    ],
+    "routes": [
+      "local / 1",
+      "local / 4",
+      "remote / 1",
+      "remote / 4"
+    ],
+    "requests_per_route": 1024,
+    "warmups_per_route": 16,
+    "oracle": "Existing signed embedded greeting asserts exact returned answer and expected executor fingerprint for every request. The driver validates the identity and Iroh-only transport of both daemons and asserts the coordinator lacks the plugin. The existing driver records assertion status rather than listing ephemeral peer IDs."
+  },
+  "p95_B_over_A_max": 1.05,
+  "interpretation": "For each route report four crossover p95 and throughput ratios and two same-archive spreads. Each threshold is recurrent only if it misses in at least three of four crossovers. Report combined recurrence. For image use medians of the same three route-rotation trials inside each arm. Every route and image output is retained and validated, but only local/1 greeting and local image are confirmatory here. Preserve the primary result and avoid causal attribution.",
+  "max_runtime_seconds": 300,
+  "pairs": [
+    {
+      "pair": 1,
+      "kind": "cross_archive",
+      "order": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "pair": 2,
+      "kind": "same_archive_repeat",
+      "order": [
+        "A",
+        "A"
+      ]
+    },
+    {
+      "pair": 3,
+      "kind": "cross_archive",
+      "order": [
+        "B",
+        "A"
+      ]
+    },
+    {
+      "pair": 4,
+      "kind": "cross_archive",
+      "order": [
+        "B",
+        "A"
+      ]
+    },
+    {
+      "pair": 5,
+      "kind": "same_archive_repeat",
+      "order": [
+        "B",
+        "B"
+      ]
+    },
+    {
+      "pair": 6,
+      "kind": "cross_archive",
+      "order": [
+        "A",
+        "B"
+      ]
+    }
+  ],
+  "planned_runner_sha256": "8d153cb6a57101f21c5273dfc44279639063cabb2373c131e5a80be32b41b912",
+  "primary_routes": [
+    "local / 1",
+    "image local"
+  ],
+  "throughput_B_over_A_min": 0.95,
+  "trigger": "The valid primary missed both limits for local/1 and local image. Repeat exactly once with the fixed crossover and controls.",
+  "archive_binding": "Require both actual verified archive identity records to match the quiet primary comparison in full.",
+  "primary_results_sha256": "80332b383418f3d38661a5831cc75f961719579dfbd429b073c7d5b7bc975330",
+  "image": {
+    "order": [
+      "B",
+      "A"
+    ],
+    "route_order_by_trial": [
+      [
+        "local",
+        "one_remote",
+        "three_remote"
+      ],
+      [
+        "one_remote",
+        "three_remote",
+        "local"
+      ],
+      [
+        "three_remote",
+        "local",
+        "one_remote"
+      ]
+    ],
+    "images_per_batch": 24,
+    "clients": 4,
+    "script": "scripts/benchmark_image_batch.py",
+    "script_sha256": "c181ac3f2d63b4c2696aa38c1a87eaf3cfc6340a1d69f41ceeca67b4ceda2daf",
+    "wasm": "target/catalog-smoke/wasm32-wasip2/release/entangle_image_resize.wasm",
+    "wasm_sha256": "b3ad4285a7f71a0377291a4e13676883bb419e815f7fe7e44b9771e615e44983",
+    "jpg": "/usr/share/matplotlib/mpl-data/sample_data/grace_hopper.jpg",
+    "source_sha256": "a8ca6d734765703b09728ab47fe59f473d93ae3967fc24c7c0288c3c7adb7130",
+    "input_sha256": "ad7339e9a76e3f5778f0a97a55bd77620a54fcab30324e9458282b5fad1ee5ac",
+    "png_digest_list_sha256": "cc355f03ea0cd50472e113b2b92509bca56458ad637152b33f5fbb28eeac441b",
+    "pillow_version": "12.2.0",
+    "python": "target/catalog-smoke-python/bin/python",
+    "oracle": "Both releases individually produce the pinned ordered PNG hash from the f499 results, and pass PNG dimensions, pixel-error and exact worker-ID checks. Retain the exact observed executor distribution and all per-input latencies. Image order is intentionally the same candidate-first design as f499 and can bias version comparisons."
+  }
+}

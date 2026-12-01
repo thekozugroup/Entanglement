@@ -1,0 +1,14 @@
+{
+  "draft_revision": 12,
+  "status": "saved for review",
+  "requires_publish": true,
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "install_script_sha256": "87eb576bc7425d3548c89f9f5a5626e6a9adf884f1bade7c180ad27e819c882e",
+  "installation_replay": "environment-setup-replay.json",
+  "runtime_checks": "cloud-health.json",
+  "serving_executable": "cloud-process-identity.json",
+  "start_skill_process_check": "cloud-draft-serving-process.json",
+  "health_summary": "Summary: 12 ok, 1 warn, 0 fail",
+  "setup": "Saved setup verified on this cloud instance. Review, save and publish in environment settings to apply to future instances."
+}

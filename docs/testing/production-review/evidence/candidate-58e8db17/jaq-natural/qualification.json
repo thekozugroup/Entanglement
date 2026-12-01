@@ -1,0 +1,66 @@
+{
+  "started_utc": "2026-12-01T18:38:39.792969+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "release_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "archive_sha256": "357cdff3d11685edfad76a6918e3bd744b7e3d28e11b7b36008b3e7a957492b7",
+  "elf_sha256": {
+    "entangle": "65608d02f4ee59c0b35bf02e538eae853f3e180ed0c67fc37ba0e2e3ebbe6fab",
+    "entangled": "a5c1bc33bb990b5b2b75e43e0f01cbaf70f2dfae0e98826c4029ab10bde9a2f9"
+  },
+  "preregistration_sha256": "a25064f7571ddd6b48d94feb42eee7481a1b8b3afe40844cd04e0fef2ef93b4f",
+  "jaq_original_protocol_sha256": "5c611fc83708fe3886157ca4203bbf8fcc6717096ea2dfc0eae6fb387f238a4b",
+  "candidate_sharder_sha256": "ee3c237f6048507b5bf92b9ac3ae20ee3bd423b3846c0c1d055911ae26e86bcf",
+  "driver_sha256": "e6afb91a667e27a2debf34f9fae6765a2a4158c0c068aa4f8d39f5b5222f16b2",
+  "upstream_revision": "606164eb26420c892c9bac27f7daf77b7a406b6d",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "finished_utc": "2026-12-01T18:42:41.498517+00:00",
+  "full_native_command": [
+    "cargo",
+    "+1.78.0",
+    "test",
+    "--offline",
+    "--locked",
+    "--workspace",
+    "--no-fail-fast"
+  ],
+  "full_native_exit": 101,
+  "full_native_counts": {
+    "passed": 112,
+    "failed": 1,
+    "ignored": 0
+  },
+  "full_remote_exit": 101,
+  "full_reported_cases": {
+    "passed": 105,
+    "flaky": 0,
+    "failed": 8,
+    "ignored": 0,
+    "error": 0
+  },
+  "cohort_exit": 0,
+  "cohort_verifier_exit": 0,
+  "cohort_blocks": 128,
+  "remote_cohort_patterns": {
+    "failed->failed": 46,
+    "failed->passed": 5,
+    "passed": 77
+  },
+  "native_cohort_patterns": {
+    "failed->failed": 45,
+    "failed->passed": 3,
+    "passed": 80
+  },
+  "cross_peer_blocks": [
+    4,
+    28,
+    45,
+    59,
+    93
+  ],
+  "natural_cross_peer_witness": true,
+  "whole_workspace_native_wasi_parity": false,
+  "sharder_sha256": "ee3c237f6048507b5bf92b9ac3ae20ee3bd423b3846c0c1d055911ae26e86bcf",
+  "independent_verifier_sha256": "86816ca448f9e44856752725247c69c2382397c6c6cd453de6236e50b0380ca6",
+  "workspace_driver_sha256": "437f855493ad5f9f67a7be3ecda127067784eacdd15c41811db21c3ded02f6a6",
+  "cohort_script_sha256": "cb07643b13a09f8481beada5b642a035633f3e83e9dbd6ae16b670ef8a8649b0"
+}

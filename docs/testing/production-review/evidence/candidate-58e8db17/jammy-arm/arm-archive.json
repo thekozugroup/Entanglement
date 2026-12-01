@@ -1,0 +1,79 @@
+{
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_date_epoch": 1796148932,
+  "name": "entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+  "archive_path": "/workspace/Entanglement/target/release-candidate/58e8db1786fc-ubuntu22-aarch64/entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+  "size": 26029981,
+  "sha256": "00f333302045892e11765eda407264cb6aaa0da6fe93d3fb343591a70b2b69ac",
+  "archive_sha256": "00f333302045892e11765eda407264cb6aaa0da6fe93d3fb343591a70b2b69ac",
+  "blake3": "915315daeaab375ffe0403a2496b5876e832d316977e592ee89d336c7f55a83c",
+  "files_sha256": {
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "README.md": "5f669e185c74b5f6aab812151fd2d997ecade64980f5a3883a3b38730967d25e",
+    "architecture.md": "a9521a567311e27ffad165086f5ebb34e5f6712ff58b6b183c6a81dc1d3901c0",
+    "entangle": "9a107530454bed60b81deb2966bcc90953245e35e9cff6eb243994cc09d7f33e",
+    "entangled": "d1116d16d3e472bc2020cb21e2e764a2c4379f4cbbac5af5227c3daac8304575",
+    "tutorial.md": "0002d05718a1e4c13cc99d53aa4ee5016440d4812cd02ff4115bd7ad03b59044"
+  },
+  "signing_status": "unsigned local candidate",
+  "target": "aarch64-unknown-linux-gnu",
+  "build_command": [
+    "docker",
+    "exec",
+    "--user",
+    "65534:65534",
+    "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+    "setsid",
+    "--wait",
+    "sh",
+    "-ec",
+    "echo $$ > /private/58e8db17-arm/build.pgid; exec /usr/bin/timeout --signal=TERM --kill-after=30s 55m sh /inputs/58e8db17-arm/cross-build.sh"
+  ],
+  "cargo_command": [
+    "cargo",
+    "build",
+    "--release",
+    "--workspace",
+    "--bins",
+    "--locked",
+    "--target",
+    "aarch64-unknown-linux-gnu",
+    "--offline"
+  ],
+  "lock_sha256": "ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6",
+  "build_receipt_sha256": "a09cf46091538da49602e828f56e84e4dc468c79a478d5843e3b65176134ab38",
+  "toolchain_smoke_sha256": "a0bfb2fb699a5597912c5b736f680b131b8f2b1a624b394aeb728e56c8466356",
+  "highest_required_glibc": {
+    "entangle": "2.34",
+    "entangled": "2.34"
+  },
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "scripts/package-native-release.py",
+    "--version",
+    "v0.1.0",
+    "--target",
+    "aarch64-unknown-linux-gnu",
+    "--bin-dir",
+    "/tmp/entangle-jammy-arm64-floor/inputs/58e8db17-arm/arm-bin",
+    "--source-date-epoch",
+    "1796148932",
+    "--output-dir",
+    "/workspace/Entanglement/target/release-candidate/58e8db1786fc-ubuntu22-aarch64"
+  ],
+  "official_verification_command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "scripts/official_native_release.py",
+    "aarch64-unknown-linux-gnu",
+    "/workspace/Entanglement/target/release-candidate/58e8db1786fc-ubuntu22-aarch64/entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz"
+  ],
+  "release_gate_sha256": "53febe280369b84959f204e29bb8fd7370786b862d34d192646159517bb5489c",
+  "packager_sha256": "49c8e005a5dd7e6bc1ad260aa9f9dff227d03d22eb00af4add4bd3e215b26698",
+  "official_verification_exit_code": 0,
+  "host": "Linux x86_64 with explicit QEMU for target runtime"
+}

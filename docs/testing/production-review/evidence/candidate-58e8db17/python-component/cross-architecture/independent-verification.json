@@ -1,0 +1,50 @@
+{
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "result_sha256": "d7aefbc9ef3b489d434adf241b48c8502eb199ae7e42d0273cdab301353bab9f",
+  "steps_sha256": "1253a4812f71c2a3b9c56b21d9c41236175d37f25bf89e9732457e4a2eb9094e",
+  "artifact_sha256": "7f780e2db05b682d504415dadaf95a8e3c500655b0ab7e2acd2947508259957c",
+  "manifest_sha256": "8832cdc9613f8505576cde2ea832780be94681a899ddaef70ac4d69ba059bb00",
+  "artifact_blake3": "1b35f3297faa2d0110350ab40e448a3fcbef2e4738fd8a41f02268f5125fde8c",
+  "manifest_blake3": "2c22445d1fc19fd9af86d3abc649a8b49dd7626e05398f6ce5c1d5e6ce0f8207",
+  "bundle_digest": "7535a18f465d777017c8a23dc3b86be047c0bbad99fcb4ed068e27e7e89fa559",
+  "publisher_public": "22249745d08ee1964311ccae059e3345089e73c5c536e2551a3c3a0fa1e13de5",
+  "fingerprint": "c3c625b1d3b016671ee27c106bbf5b6c",
+  "openssl": "Signature Verified Successfully",
+  "openssl_version": "OpenSSL 3.5.7 9 Jun 2026 (Library: OpenSSL 3.5.7 9 Jun 2026)",
+  "architectures": {
+    "x86": "x86_64",
+    "arm": "aarch64"
+  },
+  "archive_inputs": {
+    "x86": {
+      "archive_sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+      "receipt_sha256": "f05c99008f803f943447a76b3558fea780af55130fe3ecdca9fb69fe5d847325"
+    },
+    "arm": {
+      "archive_sha256": "00f333302045892e11765eda407264cb6aaa0da6fe93d3fb343591a70b2b69ac",
+      "receipt_sha256": "0dff8351668eb63e843e9ad6af5c57efbadb1dc5d05e1aaf9a0375c3225b2fc1"
+    }
+  },
+  "directions": [
+    {
+      "origin": "arm",
+      "target": "x86",
+      "chosen_peer": "ae4044910b5c1853faaa302971cb5660",
+      "invocation_deltas": {
+        "x86": 1,
+        "arm": 0
+      },
+      "typed_invalid": true
+    },
+    {
+      "origin": "x86",
+      "target": "arm",
+      "chosen_peer": "afdb9f98409aa2aa1dbd5f6fc761a3d0",
+      "invocation_deltas": {
+        "x86": 0,
+        "arm": 1
+      },
+      "typed_invalid": true
+    }
+  ]
+}

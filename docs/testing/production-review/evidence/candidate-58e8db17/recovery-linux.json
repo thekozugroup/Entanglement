@@ -1,0 +1,29 @@
+{
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "/workspace/Entanglement/scripts/tests/recovery.py",
+    "--bin-dir",
+    "/tmp/ent-succ-ops-zqxsy7t4"
+  ],
+  "started_utc": "2026-12-01T18:39:15.991232+00:00",
+  "finished_utc": "2026-12-01T18:39:24.764027+00:00",
+  "exit_code": 0,
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/recovery-linux.log",
+  "sha256": "b7ed0c48c583821e860bd70875b7438b171329183c5e799e3e495f2a711017c2",
+  "diagnostic_sha256": "b7ed0c48c583821e860bd70875b7438b171329183c5e799e3e495f2a711017c2",
+  "archive_sha256": "357cdff3d11685edfad76a6918e3bd744b7e3d28e11b7b36008b3e7a957492b7",
+  "archive_receipt_sha256": "38c730fc4594c5c682a341fef84356247d1c1d7cad597608c06312724414ea50",
+  "binary_sha256": {
+    "entangle": "65608d02f4ee59c0b35bf02e538eae853f3e180ed0c67fc37ba0e2e3ebbe6fab",
+    "entangled": "a5c1bc33bb990b5b2b75e43e0f01cbaf70f2dfae0e98826c4029ab10bde9a2f9"
+  },
+  "runner_sha256": "1045a76e981ec7b57c7d784bae2d723db3033e122a591466f389a70fb06bb3d6",
+  "observed": {
+    "verified_work_and_restored_identity": "Recovered peer ac014bbd50c85d7e38abab4711165735. Signed plugin ran before and after relocation. Existing peer revocation enforced."
+  }
+}

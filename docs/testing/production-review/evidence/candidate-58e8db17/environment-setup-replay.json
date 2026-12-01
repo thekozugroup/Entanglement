@@ -1,0 +1,13 @@
+{
+  "command": [
+    "bash",
+    "/tmp/entangle-onboard-promotion-review-a727cv7e/cloud-install-exact.sh"
+  ],
+  "started_utc": "2026-12-01T18:25:43.508063+00:00",
+  "finished_utc": "2026-12-01T18:27:13.934819+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/environment-setup-replay.log",
+  "sha256": "58aa667bec1c792c680ff63dd1499997bf4c70a3bbf38184f90fe06079c17ac3"
+}

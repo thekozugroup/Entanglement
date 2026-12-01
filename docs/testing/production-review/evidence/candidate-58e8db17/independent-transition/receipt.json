@@ -1,0 +1,127 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_utc": "2026-12-01T18:16:23.131658+00:00",
+  "finished_utc": "2026-12-01T18:17:02.609886+00:00",
+  "reviewer": "independent QA (/root/independent_qa)",
+  "command": [
+    "python3",
+    "docs/testing/production-review/evidence/candidate-58e8db17/independent-transition/run.py",
+    "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479"
+  ],
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/independent-transition/transition.log",
+  "sha256": "06ad2eaa5a6175a3ecd2d2a2f7f4de5705d88350d495664664869e30b97e7da1",
+  "binding": {
+    "execution_rlib_sha256": "af71f4b0f813d092997373f827bf95b780089554fef906ed12989a27e0023e7b",
+    "old_fixture_private_sha256": "b641ca516ff146d804a232dfb668f13e796771d1353bdb90e8f72ea051fdeb86",
+    "source_files_sha256": {
+      "Cargo.lock": "ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6",
+      "Cargo.toml": "c612b0104a970db086111f24593d783282e9c540e169d719b4d8c3c0bf8752be",
+      "crates/entangle-signing/Cargo.toml": "7a8422d8d54541ca1cd1475362d58d498368cbedabc3b5f1521ffa6635ab146f",
+      "crates/entangle-signing/src/keypair.rs": "a846e7834f039ce399286249c38c4426a5b3402e91ade8cae3ecb0716e1babeb",
+      "crates/entangle-signing/tests/integration.rs": "f4ca67018cd69486b031bd3b49aacfe6268e0e70082ece805fa892df19260e60"
+    }
+  },
+  "checks": [
+    {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "entangle-signing",
+        "--test",
+        "integration"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "e354ecfc06582585d68824dccde8458e3675659c2bb14c7daa9e769aa7127b4b"
+    },
+    {
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "entangle-signing",
+        "--message-format",
+        "json"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "90750a8d1088c45b5de00ffedd4e08affb71af998d0af504f23f37910c6c139e"
+    },
+    {
+      "command": [
+        "rustc",
+        "--edition=2021",
+        "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/independent-transition/transition.rs",
+        "--extern",
+        "entangle_signing=/workspace/Entanglement/target/debug/libentangle_signing.rlib",
+        "-L",
+        "dependency=/workspace/Entanglement/target/debug/deps",
+        "-o",
+        "/tmp/ent-identity-test-hojjocm2/verify"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "/tmp/ent-identity-test-hojjocm2/verify",
+        "/tmp/ent-identity-test-hojjocm2"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "cd7759ebc7abbce5431ffcd0719b89bc4e40e741a154804a0048a61ac7b91dac"
+    },
+    {
+      "command": [
+        "openssl",
+        "pkeyutl",
+        "-verify",
+        "-pubin",
+        "-inkey",
+        "/tmp/ent-identity-test-hojjocm2/public",
+        "-rawin",
+        "-in",
+        "/tmp/ent-identity-test-hojjocm2/challenge",
+        "-sigfile",
+        "/tmp/ent-identity-test-hojjocm2/challenge.sig"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "0fd23954193f64e60f5b4b5f381cd1ea9d580aece00a6bbbc98e664302ce6b79"
+    },
+    {
+      "command": [
+        "openssl",
+        "pkeyutl",
+        "-verify",
+        "-pubin",
+        "-inkey",
+        "/tmp/ent-identity-test-hojjocm2/new-public.pem",
+        "-rawin",
+        "-in",
+        "/tmp/ent-identity-test-hojjocm2/challenge",
+        "-sigfile",
+        "/tmp/ent-identity-test-hojjocm2/new-signature"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "0fd23954193f64e60f5b4b5f381cd1ea9d580aece00a6bbbc98e664302ce6b79"
+    }
+  ],
+  "evidence_sha256": {
+    "transition.rs": "9e89385e2805d2a70e523ca348e3be52e0ed39099bafcd925df175a0f3b5c4cc",
+    "run.py": "d14d58db1307985398ea2d2b5e808aedd4d0484a8bcc80eed46ee82e1005d9cd",
+    "public": "a57b2e0aae5fb2e01af2edbcbaccd7efca7cae89a162e7835ed4461880665709",
+    "sig": "3f9cffc7ab5d3a5d192ccb6dcac1252d0a02604cbbe0d0a040b8508fb7d2d3cb",
+    "challenge": "2d105aa79fae605dc7d98432ea11a5ddd520e54ccc0b8f35243ffc818adff784",
+    "challenge.sig": "3fd81a66364cb38c26f530e348433d2efc790d7eede322e9b60342bd839ac828",
+    "new-public.pem": "191794862224333496add1a0c9a819ecf8ac4f61d9fa6647ff3ac235492614dc",
+    "new-signature": "64e6744b132971f2eca53989bd61711e5d407cc41b49c95ba6bc72733c101256"
+  },
+  "scope": "Existing deterministic test identity and signature loaded by current project APIs. Independent OpenSSL verification checked both old-identity and new-identity signatures over fresh random bytes. Only public verification material retained."
+}

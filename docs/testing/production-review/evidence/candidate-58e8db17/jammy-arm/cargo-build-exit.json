@@ -1,0 +1,48 @@
+{
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "command": [
+    "docker",
+    "exec",
+    "--user",
+    "65534:65534",
+    "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+    "setsid",
+    "--wait",
+    "sh",
+    "-ec",
+    "echo $$ > /private/58e8db17-arm/build.pgid; exec /usr/bin/timeout --signal=TERM --kill-after=30s 55m sh /inputs/58e8db17-arm/cross-build.sh"
+  ],
+  "exit_code": 0,
+  "started_utc": "2026-12-01T18:16:39.479094+00:00",
+  "finished_utc": "2026-12-01T19:01:33.088612+00:00",
+  "elapsed_seconds": 2693.374,
+  "builder_image": "sha256:4c738ec33362ed21d54f5e6ca4eadc9f2707fd6516cd7eb5be2a772dfdfaa938",
+  "container_id": "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+  "builder_user": 65534,
+  "network": "disconnected",
+  "fresh_target": true,
+  "guard_reason": null,
+  "aggregate_cgroup_memory_max": 34359738368,
+  "initial_memory_events": {
+    "low": 0,
+    "high": 0,
+    "max": 0,
+    "oom": 0,
+    "oom_kill": 0,
+    "oom_group_kill": 0
+  },
+  "final_memory_events": {
+    "low": 0,
+    "high": 0,
+    "max": 0,
+    "oom": 0,
+    "oom_kill": 0,
+    "oom_group_kill": 0
+  },
+  "source_inputs_sha256": "4dfd08c05f45024809f7bd6274f6ba6fcd4a09d715645004699247531b5cc420",
+  "build_script_sha256": "226866ad20bc45f31173870395fc00ffeb3d683667a79068d57977a7c5e42c64",
+  "log_sha256": "f4f0b021973216b5c066e79b75eb6885e6c79c98c0d71a8269f5b37b3153afd6",
+  "resources_sha256": "c419b068578580f5900755fbad59955e0da80246ab4947453c938909009d2741"
+}

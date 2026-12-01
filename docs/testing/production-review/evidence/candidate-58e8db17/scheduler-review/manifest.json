@@ -1,0 +1,38 @@
+{
+  "frozen_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "stream_patch_parent_commit": "160d36638110b70d43b03d9ff30abe28a022364b",
+  "combined_tree": "8ee4194e4e6fb0a278172d5f7e7b4d3d049505ca",
+  "combined_source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "patches_sha256": {
+    "/tmp/ent-inventory-fix.patch": "3c15807226c7e89e245f66de33fe3416bbe013a54a0ac71b4dda2bda99d4c26e",
+    "/tmp/ent-stream-capacity.patch": "0831d697912609e8c8873a0fd5bb3bd31064cabbcdd4b2f07bfb9ca811ab8be1",
+    "/tmp/ent-scheduler-combined.patch": "217cd6362961de3024ee55313d731970aaa67c4868274406dac7695bf57001c4"
+  },
+  "evidence_sha256": {
+    "ent-inventory-green.log": "175d911b6f1bcffcd31613c1e5208eaf1b16a89ceb7f8877acb566bdf13a5045",
+    "ent-inventory-race.log": "aa9929895e8a9773cd8a26ed48fd6834ff305b4cf9f0f9e6af1a609a87de2ecc",
+    "ent-inventory-red.log": "7f98fa822e876938d2c8a4f36e903b3df9e0c660724bca1d3e1c23d968749f5d",
+    "ent-stream-clippy.log": "26de897ff6fd1dd2b367ce036515855fdc19ec58a4b6a65ea5c40a8ebe3922a7",
+    "ent-stream-frozen-red.log": "d3a45e61aa667d25ad4116bd7e68b10dabedffb6a84dcf067c477ed204308e3d",
+    "ent-stream-green-final.log": "898ab7a761d35f965997c8ce7468afbb09653fe1d0f1d831eefdde57939b8f85",
+    "ent-stream-poller.log": "1656340c8fea90f1d45439a9a6d274fa68f1a2a585ad201d7ecc74ff57b41962",
+    "ent-stream-roll.log": "65c85d24861b3b3a2c5b89cd67f66494d8ac01b4d60c42b50851ef353d82fcf2",
+    "ent-stream-scheduler-tests.log": "ea5e68f4f53f82bfb9dfda78fbd12f1df24f7aa6d6a76e8690615ded8f4f5568",
+    "ent-stream-unload-green.log": "7a0a48e2d1986754c27b56a27c0243e3b2c7695a7cd38dfcb897c2339e9b7bd2",
+    "ent-stream-wire-red.log": "14b84d1ae79d839e69cc1a0f9074c8e797d34a243a7f11534aac4643ce71a8a8",
+    "fmt.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "per-request-outcomes.json": "033822cc2590b115027f0e2104bfdc8c584719668bbc751a2c0b3e50d82684ac"
+  },
+  "changed_files": [
+    "crates/entangle-bin/src/capabilities.rs",
+    "crates/entangle-scheduler/src/dispatcher.rs",
+    "crates/entangle-scheduler/src/placement.rs",
+    "crates/entangle-scheduler/src/remote.rs",
+    "crates/entangle-scheduler/src/worker.rs",
+    "crates/entangle-scheduler/tests/cases/stream.rs",
+    "crates/entangle-scheduler/tests/remote_dispatch.rs"
+  ],
+  "host": "Linux x86_64, Rust 1.91.1, four independent QUIC endpoints in a single test process",
+  "combined_strict_clippy": "cargo clippy --locked --offline --all-targets --all-features -p entangle-bin -p entangle-scheduler -- -D warnings",
+  "fmt": "cargo fmt --all -- --check"
+}

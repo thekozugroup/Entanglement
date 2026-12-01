@@ -1,0 +1,38 @@
+    Checking entangle-types v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-types)
+    Checking rustls-webpki v0.103.17
+    Checking rustls v0.23.46
+    Checking tokio-rustls v0.26.4
+    Checking rustls-platform-verifier v0.7.0
+    Checking hyper-rustls v0.27.9
+    Checking wasmtime-internal-fiber v36.0.23
+    Checking reqwest v0.13.4
+    Checking noq-proto v1.5.0
+    Checking wasmtime v36.0.23
+    Checking n0-dns-resolver v0.1.1
+    Checking num_enum v0.7.6
+    Checking entangle-biscuits v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-biscuits)
+    Checking tokio-websockets v0.13.3
+    Checking noq v1.5.0
+    Checking iroh-dns v1.5.0
+    Checking wasmtime-wasi-io v36.0.23
+    Checking iroh-relay v1.5.0
+    Checking entangle-signing v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-signing)
+    Checking wasmtime-wasi v36.0.23
+    Checking portmapper v0.20.2
+    Checking entangle-peers v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-peers)
+    Checking entangle-manifest v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-manifest)
+    Checking entangle-wit v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-wit)
+    Checking entangle-host v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-host)
+    Checking entangle-observability v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-observability)
+    Checking iroh v1.5.0
+    Checking entangle-broker v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-broker)
+    Checking entangle-ipc v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-ipc)
+    Checking entangle-core v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-core)
+    Checking entangle-runtime v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-runtime)
+    Checking entangle-mesh-iroh v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-mesh-iroh)
+    Checking entangle-scheduler v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-scheduler)
+    Checking entangle-mesh-local v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-mesh-local)
+    Checking entangle-rpc v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-rpc)
+    Checking entangle-mesh-tailscale v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-mesh-tailscale)
+    Checking entangle-bin v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-bin)
+    Finished `dev` profile [unoptimized] target(s) in 1m 16s

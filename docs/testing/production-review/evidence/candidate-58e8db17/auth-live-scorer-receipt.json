@@ -1,0 +1,28 @@
+{
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/auth-live.py",
+    "--bin-dir",
+    "/tmp/ent-succ-ops-_m5952zt",
+    "--out",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/auth-live-linux.json"
+  ],
+  "started_utc": "2026-12-01T18:38:48.688362+00:00",
+  "finished_utc": "2026-12-01T18:39:10.435142+00:00",
+  "exit_code": 0,
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/auth-live-linux.json",
+  "sha256": "2410f18a085e10491b7fd1e4dcfe75769a54dfa48cddd71c1c312e9046ddf19c",
+  "diagnostic_sha256": "b893e96bbef385a62d31272b7d8208791f5db8c78bbf05221647b36ddc30adf8",
+  "archive_sha256": "357cdff3d11685edfad76a6918e3bd744b7e3d28e11b7b36008b3e7a957492b7",
+  "archive_receipt_sha256": "38c730fc4594c5c682a341fef84356247d1c1d7cad597608c06312724414ea50",
+  "binary_sha256": {
+    "entangle": "65608d02f4ee59c0b35bf02e538eae853f3e180ed0c67fc37ba0e2e3ebbe6fab",
+    "entangled": "a5c1bc33bb990b5b2b75e43e0f01cbaf70f2dfae0e98826c4029ab10bde9a2f9"
+  },
+  "runner_sha256": "5f901f96ca22da66e176e215125283eaa10ea066ad6e88001227321cbd67f74e"
+}

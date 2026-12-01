@@ -1,0 +1,12 @@
+   Compiling entangle-scheduler v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-scheduler)
+    Finished `test` profile [unoptimized] target(s) in 12.33s
+     Running tests/remote_dispatch.rs (/workspace/Entanglement/target/debug/deps/remote_dispatch-e3638ca69b8271bc)
+
+running 1 test
+fresh authenticated snapshot: 0 available stream permits
+fresh authenticated snapshot: 32 available stream permits
+32 admitted streams; independent B-only request refused busy; D-only signed work completed
+test stream_acceptance::independent_coordinator_uses_an_idle_worker_when_preferred_worker_is_full ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 35 filtered out; finished in 3.58s
+

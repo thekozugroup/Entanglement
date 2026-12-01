@@ -1,0 +1,22 @@
+{
+  "command": [
+    "bash",
+    "/tmp/entangle-successor-prep/controlled-wasi.sh",
+    "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+    "/workspace/Entanglement/target/release-candidate/58e8db1786fc/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17"
+  ],
+  "started_utc": "2026-12-01T18:42:42.663426+00:00",
+  "finished_utc": "2026-12-01T18:43:13.527308+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "archive_sha256": "357cdff3d11685edfad76a6918e3bd744b7e3d28e11b7b36008b3e7a957492b7",
+  "archive_receipt_sha256": "38c730fc4594c5c682a341fef84356247d1c1d7cad597608c06312724414ea50",
+  "exit_code": 0,
+  "stdout_path": "docs/testing/production-review/evidence/candidate-58e8db17/controlled-wasi-outer.stdout.log",
+  "stdout_sha256": "4d3630c4617f0777a76699737fd517f593d0aca57306d6a6474adfe0adec6dd0",
+  "stderr_path": "docs/testing/production-review/evidence/candidate-58e8db17/controlled-wasi-outer.stderr.log",
+  "stderr_sha256": "dbe0e0a46eaf3b9cdcea7035ae9a41c7ceae1be0667719f27c59fcfff4dc6e1f"
+}

@@ -1,0 +1,72 @@
+   Compiling tokio v1.54.1
+   Compiling tokio-util v0.7.19
+   Compiling h2 v0.4.21
+   Compiling hyper v1.11.0
+   Compiling entangle-types v0.1.0 (/tmp/ent-inventory-review/crates/entangle-types)
+   Compiling hyper-util v0.1.20
+   Compiling object v0.37.3
+   Compiling n0-future v0.3.2
+   Compiling tokio-rustls v0.26.4
+   Compiling toml_edit v0.22.27
+   Compiling tower v0.5.3
+   Compiling wasmtime-environ v36.0.23
+   Compiling tower-http v0.6.11
+   Compiling toml v0.8.23
+   Compiling hyper-rustls v0.27.9
+   Compiling netlink-sys v0.9.0
+   Compiling biscuit-auth v7.0.0-alpha.4
+   Compiling wasmtime-internal-cranelift v36.0.23
+   Compiling reqwest v0.13.4
+   Compiling wasmtime-internal-unwinder v36.0.23
+   Compiling wasmtime v36.0.23
+   Compiling netdev v0.47.0
+   Compiling n0-dns-resolver v0.1.1
+   Compiling entangle-biscuits v0.1.0 (/tmp/ent-inventory-review/crates/entangle-biscuits)
+   Compiling netlink-proto v0.13.0
+   Compiling n0-watcher v1.0.0
+   Compiling tokio-stream v0.1.19
+   Compiling tokio-websockets v0.13.3
+   Compiling noq v1.5.0
+   Compiling netwatch v0.20.2
+   Compiling iroh-dns v1.5.0
+   Compiling igd-next v0.18.0
+   Compiling wasmtime-wasi-io v36.0.23
+   Compiling tracing-subscriber v0.3.23
+   Compiling iroh-relay v1.5.0
+   Compiling entangle-signing v0.1.0 (/tmp/ent-inventory-review/crates/entangle-signing)
+   Compiling wasmtime-wasi v36.0.23
+   Compiling portmapper v0.20.2
+   Compiling entangle-manifest v0.1.0 (/tmp/ent-inventory-review/crates/entangle-manifest)
+   Compiling entangle-peers v0.1.0 (/tmp/ent-inventory-review/crates/entangle-peers)
+   Compiling backon v1.6.0
+   Compiling entangle-wit v0.1.0 (/tmp/ent-inventory-review/crates/entangle-wit)
+   Compiling entangle-host v0.1.0 (/tmp/ent-inventory-review/crates/entangle-host)
+   Compiling entangle-observability v0.1.0 (/tmp/ent-inventory-review/crates/entangle-observability)
+   Compiling iroh v1.5.0
+   Compiling entangle-broker v0.1.0 (/tmp/ent-inventory-review/crates/entangle-broker)
+   Compiling entangle-ipc v0.1.0 (/tmp/ent-inventory-review/crates/entangle-ipc)
+   Compiling entangle-core v0.1.0 (/tmp/ent-inventory-review/crates/entangle-core)
+   Compiling entangle-runtime v0.1.0 (/tmp/ent-inventory-review/crates/entangle-runtime)
+   Compiling entangle-mesh-iroh v0.1.0 (/tmp/ent-inventory-review/crates/entangle-mesh-iroh)
+   Compiling entangle-scheduler v0.1.0 (/tmp/ent-inventory-review/crates/entangle-scheduler)
+    Finished `test` profile [unoptimized] target(s) in 4m 04s
+     Running tests/remote_dispatch.rs (/workspace/Entanglement/target/debug/deps/remote_dispatch-e3638ca69b8271bc)
+
+running 1 test
+test an_unloaded_plugin_stops_attracting_subsequent_dispatches ... FAILED
+
+failures:
+
+---- an_unloaded_plugin_stops_attracting_subsequent_dispatches stdout ----
+
+thread 'an_unloaded_plugin_stops_attracting_subsequent_dispatches' (112427) panicked at crates/entangle-scheduler/tests/remote_dispatch.rs:1060:10:
+a fresh request must use the other loaded worker: RemoteRejected { peer: PeerId([246, 68, 253, 175, 217, 99, 119, 192, 105, 189, 226, 10, 206, 139, 130, 170]), code: PluginNotLoaded, message: "plugin 1219bd66f74ab147da73e824e3f5d1d6/remote-demo@0.1.0 is not loaded on this node" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    an_unloaded_plugin_stops_attracting_subsequent_dispatches
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 33 filtered out; finished in 1.78s
+
+error: test failed, to rerun pass `-p entangle-scheduler --test remote_dispatch`

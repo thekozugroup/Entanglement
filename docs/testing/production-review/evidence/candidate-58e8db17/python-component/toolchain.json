@@ -1,0 +1,10 @@
+{
+  "project": "componentize-py",
+  "version": "0.25.1",
+  "filename": "componentize_py-0.25.1-cp39-abi3-manylinux_2_28_x86_64.whl",
+  "size": 17122694,
+  "official_metadata": "https://pypi.org/pypi/componentize-py/0.25.1/json",
+  "source_url": "https://files.pythonhosted.org/packages/ed/c6/ad1431751ff1969a132323f6e2797ec38ccdf9d0a53aabb45d79221092a4/componentize_py-0.25.1-cp39-abi3-manylinux_2_28_x86_64.whl",
+  "official_sha256": "8623cd8cab8453cb0cd8bf03f3c7103420d06f2f3d360186a280a70a1ca5e89f",
+  "downloaded_sha256": "8623cd8cab8453cb0cd8bf03f3c7103420d06f2f3d360186a280a70a1ca5e89f"
+}

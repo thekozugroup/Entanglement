@@ -1,0 +1,43 @@
+{
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "release_layout_sha256": "29b4f24ec85ef9a80ca27bae73122c2db6b9bdbe0b012c930dbbd265e03777d5",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "name": "entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+  "size": 28843423,
+  "sha256": "357cdff3d11685edfad76a6918e3bd744b7e3d28e11b7b36008b3e7a957492b7",
+  "blake3": "b17b17492b10ad2a8042ac73e12c1df43881eb77d3fe5b6324875956cb98d0e6",
+  "signing_status": "unsigned host-local testing candidate from Debian 13; the official GNU/Linux ABI ceiling rejects this host build",
+  "files_sha256": {
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "README.md": "5f669e185c74b5f6aab812151fd2d997ecade64980f5a3883a3b38730967d25e",
+    "architecture.md": "a9521a567311e27ffad165086f5ebb34e5f6712ff58b6b183c6a81dc1d3901c0",
+    "entangle": "65608d02f4ee59c0b35bf02e538eae853f3e180ed0c67fc37ba0e2e3ebbe6fab",
+    "entangled": "a5c1bc33bb990b5b2b75e43e0f01cbaf70f2dfae0e98826c4029ab10bde9a2f9",
+    "tutorial.md": "0002d05718a1e4c13cc99d53aa4ee5016440d4812cd02ff4115bd7ad03b59044"
+  },
+  "tool_sha256": "d3d6eda6b02609ab8a596a34e2ec72e1c9ddccde01a4a2405edb41f0caf51ee0",
+  "command": [
+    "python3",
+    "scripts/package-native-release.py",
+    "--version",
+    "v0.1.0",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "--bin-dir",
+    "/workspace/Entanglement/target/release",
+    "--source-date-epoch",
+    "1796148932",
+    "--output-dir",
+    "/workspace/Entanglement/target/release-candidate/58e8db1786fc"
+  ],
+  "started_utc": "2026-12-01T18:37:36.196149+00:00",
+  "finished_utc": "2026-12-01T18:38:05.494212+00:00",
+  "source_date_epoch": 1796148932,
+  "release_helper_sha256": "49c8e005a5dd7e6bc1ad260aa9f9dff227d03d22eb00af4add4bd3e215b26698",
+  "previous_daemon_and_cli_byte_equal": {
+    "entangle": false,
+    "entangled": false
+  }
+}

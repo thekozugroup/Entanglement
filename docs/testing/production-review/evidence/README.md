@@ -1,6 +1,8 @@
 # Production qualification evidence
 
-The latest complete assessment covers **3a2a1cbf**. The patched signing library passed all 16 dependency audits and retained compatibility with existing keys, packages and signatures. The production release remains on hold. Independent reviewers credited 32 of 57 gates under the literal interpretation and 31 under the conservative interpretation. [Current report](candidate-3a2a1cbf/README.md) · [Independent adjudication](candidate-3a2a1cbf/qa-rubric-adjudication.md)
+The latest complete assessment covers **58e8db17**. The scheduler now accounts for authenticated worker feedback after plugin unload and when selecting a worker for a stream. The production release remains on hold. Independent reviewers credited 32 of 57 mandatory checks under the literal interpretation and 31 under the conservative interpretation. [Current assessment](candidate-58e8db17/README.md) · [Independent adjudication](candidate-58e8db17/qa-rubric-adjudication.md)
+
+The previous full assessment covered **3a2a1cbf**. The patched signing library passed all 16 dependency audits and retained compatibility with existing keys, packages and signatures. The production release remains on hold. Independent reviewers credited 32 of 57 gates under the literal interpretation and 31 under the conservative interpretation. [Current report](candidate-3a2a1cbf/README.md) · [Independent adjudication](candidate-3a2a1cbf/qa-rubric-adjudication.md)
 
 The previous full assessment covered **4b04e367**. The Linux release check now enforces the Ubuntu 22.04 glibc ceiling. On December 1 a newly published advisory made the workspace dependency audit fail. Across 57 checks, 31 passed under the literal interpretation and 30 passed under the conservative interpretation. The production release is on hold. [Candidate report](candidate-4b04e367/README.md) · [Independent adjudication](candidate-4b04e367/qa-rubric-adjudication.md)
 

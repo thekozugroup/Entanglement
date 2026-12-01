@@ -1,0 +1,25 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "reviewer": "independent QA (/root/independent_qa)",
+  "reviewed_utc": "2026-12-01T18:40:46.610775+00:00",
+  "exit_code": 0,
+  "report": "qa-security-review.md",
+  "report_sha256": "a29bbbc26c9878dedffdc6b8ed3b5fcd0d64fff55cd2d8b102249b67e10982da",
+  "evidence_sha256": {
+    "qa-source-review.md": "7145cad0b96196cbb0a005afddc34f14a771995d857b55f26811b65577a2d6f5",
+    "dependencies.json": "3b7a157088fd95728a10a5244c647b6e47fc044882adf9984d38cbc2d1af119d",
+    "workspace-tests/index.json": "86b4a30452724dbe55a4cff82406ba8bfb50ca66476942cef6bdd8285820b9ff",
+    "independent-transition/receipt.json": "5bb44051de8fc7c46e1030978cc155798a183a4bd621d4068419759a247fafb0",
+    "independent-transition/legacy-check-receipt.json": "1f7d9259c26480ec848a12411d7d340c818edfebdf2363a04d081370ca9426e9",
+    "qa-publisher-incident.json": "2abf1be40e05cd129998e34eecc7d073a81e136c140d246622387a4fe3cae49a",
+    "auth-live-scorer-receipt.json": "8cbb6f2382ca6a964bddecc242a11498b7e50198eab327a3d9e8a614e603ffe0",
+    "auth-live-linux.json": "2410f18a085e10491b7fd1e4dcfe75769a54dfa48cddd71c1c312e9046ddf19c",
+    "recovery-linux.json": "442e274c2e4aedee9e9517c431666b3f67a9420e82663f12595257d7f3c0fce0",
+    "oci-distribution-https.json": "53dd6b0192085526702eb91f0544bccc53f2a2d95ce61ae0570af04e45575e91",
+    "archive-live-publisher.json": "348de2044297f6df231b4afa371b6393dff7f7939e05953e11489a58c1ac641b",
+    "scheduler-regressions.json": "ac14ce979aa001746db71dfe0eb1ec6a6d86a7dadccc347abfa2a3aaf105b69c",
+    "scheduler-daemon-acceptance/result.json": "588c0438ea8ea03dd8244f930ed58bbe40e0e25b5213bc5997b4a5b6a35070bb"
+  },
+  "scope": "Authenticated scheduling feedback, signed compatibility, Linux authorization, scoped supply-chain and incident exercise."
+}

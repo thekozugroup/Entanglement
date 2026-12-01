@@ -1,0 +1,21 @@
+{
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "/tmp/entangle-successor-prep/upstream-rust-qualification.py",
+    "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+    "/workspace/Entanglement"
+  ],
+  "started_utc": "2026-12-01T18:38:36.714746+00:00",
+  "finished_utc": "2026-12-01T18:42:42.004235+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "archive_sha256": "357cdff3d11685edfad76a6918e3bd744b7e3d28e11b7b36008b3e7a957492b7",
+  "archive_receipt_sha256": "38c730fc4594c5c682a341fef84356247d1c1d7cad597608c06312724414ea50",
+  "exit_code": 0,
+  "stdout_path": "docs/testing/production-review/evidence/candidate-58e8db17/upstream-outer.stdout.log",
+  "stdout_sha256": "dfcc0960051be620f1a4e639c6b315d14531344e2bc244ed8730967bb9b0a1ef",
+  "stderr_path": "docs/testing/production-review/evidence/candidate-58e8db17/upstream-outer.stderr.log",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

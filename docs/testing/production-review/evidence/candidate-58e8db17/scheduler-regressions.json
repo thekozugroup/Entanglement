@@ -1,0 +1,18 @@
+{
+  "command": [
+    "cargo",
+    "test",
+    "--offline",
+    "--locked",
+    "-p",
+    "entangle-scheduler",
+    "--tests"
+  ],
+  "started_utc": "2026-12-01T18:16:14.266750+00:00",
+  "finished_utc": "2026-12-01T18:17:49.587900+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/scheduler-regressions.log",
+  "sha256": "7976e7c77d1319f02590e05607b39e4dd594d14f09d1cf56f4e2778eeb7631a9"
+}

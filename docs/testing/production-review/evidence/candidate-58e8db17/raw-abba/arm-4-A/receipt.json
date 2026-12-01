@@ -1,0 +1,427 @@
+{
+  "release": "A",
+  "number": 4,
+  "started_utc": "2026-12-01T19:13:28.562898+00:00",
+  "error": null,
+  "archive": {
+    "archive": "target/release-candidate/3a2a1cbff77e-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "17f751b97b433f9e4831da58b8d22d42251974891f99aa0498cc7c49f2017304",
+    "blake3": "4b27fa4649a63366c4908abd4b5958780dd6f5e2f7a63950af21b50ffbdac294",
+    "receipt": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/jammy-linux-archive.json",
+    "receipt_sha256": "7034e7433471ee778edf7681d3ed265125251235d64176b74c270fb07d602649",
+    "source": {
+      "commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+      "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05"
+    },
+    "elf": {
+      "entangle": {
+        "sha256": "ed38ae4c7a855381f02049802b143607d05acd841bae8fe3be48bcd5208d9489",
+        "max_required_glibc": "2.34",
+        "version": "entangle 0.1.0"
+      },
+      "entangled": {
+        "sha256": "56fbeffc7ed42cbce40b5be23a1c614806b26df8031b33cdf2ac459df35a890c",
+        "max_required_glibc": "2.34",
+        "version": "entangled 0.1.0"
+      }
+    }
+  },
+  "package": {
+    "id": "39c91e9ff4c897dbdc5dadf0814712b2/image-dehaze@0.1.0",
+    "files_sha256": {
+      "plugin.wasm.sig": "50af138a9a7ee0bca934f773789b586cd777750d13e0d6cdc5a25e5da6eae410",
+      "plugin.wasm": "eb0e482edfa642479d5b16caccf39b8e4dac4c4d290699fe6d97ee5d9103b973",
+      "entangle.toml": "576b7efe7d020feb700a6bf085b68f8eb957efc57cce2bf2592b619f81f37283"
+    }
+  },
+  "publisher_public_key": "a69093047f9e9a066417e5fbf2d0410d61a8521aba19473290ed0f940529110c",
+  "identities": {
+    "coordinator": {
+      "peer_id": "e9ebe773b9e9a2423102f405b0b54731",
+      "public_key": "8e6a286583bd56478be09c2b6fb4363e214d1e7d358a50c2f551015d907afc93",
+      "active_transports": [
+        "iroh"
+      ]
+    },
+    "workers": [
+      {
+        "peer_id": "39c91e9ff4c897dbdc5dadf0814712b2",
+        "public_key": "a69093047f9e9a066417e5fbf2d0410d61a8521aba19473290ed0f940529110c",
+        "active_transports": [
+          "iroh"
+        ]
+      },
+      {
+        "peer_id": "60479683c93b4a8806d79884fb58a156",
+        "public_key": "7f004fad15ce5449c544e382508baddee4c16f3e075c7610f44b715d49f8fdcc",
+        "active_transports": [
+          "iroh"
+        ]
+      },
+      {
+        "peer_id": "71833d043e0d98480caf6d07af482551",
+        "public_key": "db531c4a3cc66cec8b28d43860a400039f926f60ca39077e317edc13627c53b4",
+        "active_transports": [
+          "iroh"
+        ]
+      }
+    ]
+  },
+  "readiness": [
+    {
+      "specified_peer": "39c91e9ff4c897dbdc5dadf0814712b2",
+      "chosen_peer": "39c91e9ff4c897dbdc5dadf0814712b2",
+      "output_sha256": "6ea5ad69f13707e4000f4048046d0f7cf4636bc807ed70efc600d1a1af044e3d"
+    },
+    {
+      "specified_peer": "60479683c93b4a8806d79884fb58a156",
+      "chosen_peer": "60479683c93b4a8806d79884fb58a156",
+      "output_sha256": "6ea5ad69f13707e4000f4048046d0f7cf4636bc807ed70efc600d1a1af044e3d"
+    },
+    {
+      "specified_peer": "71833d043e0d98480caf6d07af482551",
+      "chosen_peer": "71833d043e0d98480caf6d07af482551",
+      "output_sha256": "6ea5ad69f13707e4000f4048046d0f7cf4636bc807ed70efc600d1a1af044e3d"
+    }
+  ],
+  "readiness_input_sha256": "f1226a10d94dc97b18b1a276d10c89eade721d091abe21319e4fb6bcda6ef26b",
+  "local": {
+    "started_utc": "2026-12-01T19:13:30.494165+00:00",
+    "command": [
+      "/tmp/ent-raw-abba-0ygm3594/release/entangle",
+      "image",
+      "dehaze",
+      "--recursive",
+      "/tmp/ent-raw-abba-0ygm3594/source",
+      "--output-dir",
+      "/tmp/ent-raw-abba-0ygm3594/local",
+      "--plugin",
+      "39c91e9ff4c897dbdc5dadf0814712b2/image-dehaze@0.1.0",
+      "--jobs",
+      "3",
+      "--tile-edge",
+      "1024",
+      "--json",
+      "--allow",
+      "39c91e9ff4c897dbdc5dadf0814712b2"
+    ],
+    "exit_code": 0,
+    "finished_utc": "2026-12-01T19:13:45.303573+00:00",
+    "stdout_sha256": "35bdbd0475750950c7f3da772f510e151b444633ab2269ee38e79ed4099f7c98",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "output_sha256": {
+      "canon_350d.cr2": "2271485f205f0c831ff9b4048b5ca4ea465944a3fb9e4e88e0a2ecbb7ad83849",
+      "nikon_d40.nef": "133fde6d0931c43e8155a5b1970ef7d7bd57b3dfea5f7007265ff1289e12a57a"
+    },
+    "worker_tiles": {
+      "39c91e9ff4c897dbdc5dadf0814712b2": 18
+    },
+    "photos": {
+      "canon_350d.cr2": {
+        "elapsed_ms": 7896.825666,
+        "worker_tiles": {
+          "39c91e9ff4c897dbdc5dadf0814712b2": 12
+        }
+      },
+      "nikon_d40.nef": {
+        "elapsed_ms": 6853.310607,
+        "worker_tiles": {
+          "39c91e9ff4c897dbdc5dadf0814712b2": 6
+        }
+      }
+    },
+    "unused_workers": [],
+    "tile_ordinals_by_photo": {
+      "canon_350d.cr2": [
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2"
+      ],
+      "nikon_d40.nef": [
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2"
+      ]
+    },
+    "all_workers_used": true
+  },
+  "profile_probes_before_mesh": [
+    {
+      "worker": "39c91e9ff4c897dbdc5dadf0814712b2",
+      "started_utc": "2026-12-01T19:13:47.387489+00:00",
+      "params": {
+        "plugin_id": "39c91e9ff4c897dbdc5dadf0814712b2/image-dehaze@0.1.0",
+        "timeout_ms": 30000,
+        "cpu_cores": 0.0,
+        "memory_bytes": 268435456,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "39c91e9ff4c897dbdc5dadf0814712b2"
+          ]
+        }
+      },
+      "input_bytes": 2387,
+      "input_sha256": "f1226a10d94dc97b18b1a276d10c89eade721d091abe21319e4fb6bcda6ef26b",
+      "chosen_peer": "39c91e9ff4c897dbdc5dadf0814712b2",
+      "score": 2.2,
+      "reason": "fit ok, rtt=5ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "dimensions": [
+        32,
+        32
+      ],
+      "output_sha256": "6ea5ad69f13707e4000f4048046d0f7cf4636bc807ed70efc600d1a1af044e3d",
+      "passed": true,
+      "finished_utc": "2026-12-01T19:13:47.397408+00:00"
+    },
+    {
+      "worker": "60479683c93b4a8806d79884fb58a156",
+      "started_utc": "2026-12-01T19:13:47.397896+00:00",
+      "params": {
+        "plugin_id": "39c91e9ff4c897dbdc5dadf0814712b2/image-dehaze@0.1.0",
+        "timeout_ms": 30000,
+        "cpu_cores": 0.0,
+        "memory_bytes": 268435456,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "60479683c93b4a8806d79884fb58a156"
+          ]
+        }
+      },
+      "input_bytes": 2387,
+      "input_sha256": "f1226a10d94dc97b18b1a276d10c89eade721d091abe21319e4fb6bcda6ef26b",
+      "chosen_peer": "60479683c93b4a8806d79884fb58a156",
+      "score": 2.2,
+      "reason": "fit ok, rtt=3ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "dimensions": [
+        32,
+        32
+      ],
+      "output_sha256": "6ea5ad69f13707e4000f4048046d0f7cf4636bc807ed70efc600d1a1af044e3d",
+      "passed": true,
+      "finished_utc": "2026-12-01T19:13:47.406208+00:00"
+    },
+    {
+      "worker": "71833d043e0d98480caf6d07af482551",
+      "started_utc": "2026-12-01T19:13:47.406622+00:00",
+      "params": {
+        "plugin_id": "39c91e9ff4c897dbdc5dadf0814712b2/image-dehaze@0.1.0",
+        "timeout_ms": 30000,
+        "cpu_cores": 0.0,
+        "memory_bytes": 268435456,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "71833d043e0d98480caf6d07af482551"
+          ]
+        }
+      },
+      "input_bytes": 2387,
+      "input_sha256": "f1226a10d94dc97b18b1a276d10c89eade721d091abe21319e4fb6bcda6ef26b",
+      "chosen_peer": "71833d043e0d98480caf6d07af482551",
+      "score": 2.2,
+      "reason": "fit ok, rtt=4ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "dimensions": [
+        32,
+        32
+      ],
+      "output_sha256": "6ea5ad69f13707e4000f4048046d0f7cf4636bc807ed70efc600d1a1af044e3d",
+      "passed": true,
+      "finished_utc": "2026-12-01T19:13:47.414954+00:00"
+    }
+  ],
+  "mesh": {
+    "started_utc": "2026-12-01T19:13:47.415007+00:00",
+    "command": [
+      "/tmp/ent-raw-abba-0ygm3594/release/entangle",
+      "image",
+      "dehaze",
+      "--recursive",
+      "/tmp/ent-raw-abba-0ygm3594/source",
+      "--output-dir",
+      "/tmp/ent-raw-abba-0ygm3594/mesh",
+      "--plugin",
+      "39c91e9ff4c897dbdc5dadf0814712b2/image-dehaze@0.1.0",
+      "--jobs",
+      "3",
+      "--tile-edge",
+      "1024",
+      "--json",
+      "--allow",
+      "39c91e9ff4c897dbdc5dadf0814712b2",
+      "--allow",
+      "60479683c93b4a8806d79884fb58a156",
+      "--allow",
+      "71833d043e0d98480caf6d07af482551"
+    ],
+    "exit_code": 0,
+    "finished_utc": "2026-12-01T19:14:00.966472+00:00",
+    "stdout_sha256": "c7f562ff6e3e2aa03a7bf8575868f6c0e8e6e78a4064b1e0fafb35b8e95df87f",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "output_sha256": {
+      "canon_350d.cr2": "2271485f205f0c831ff9b4048b5ca4ea465944a3fb9e4e88e0a2ecbb7ad83849",
+      "nikon_d40.nef": "133fde6d0931c43e8155a5b1970ef7d7bd57b3dfea5f7007265ff1289e12a57a"
+    },
+    "worker_tiles": {
+      "39c91e9ff4c897dbdc5dadf0814712b2": 7,
+      "60479683c93b4a8806d79884fb58a156": 5,
+      "71833d043e0d98480caf6d07af482551": 6
+    },
+    "photos": {
+      "canon_350d.cr2": {
+        "elapsed_ms": 7706.819996,
+        "worker_tiles": {
+          "39c91e9ff4c897dbdc5dadf0814712b2": 5,
+          "60479683c93b4a8806d79884fb58a156": 3,
+          "71833d043e0d98480caf6d07af482551": 4
+        }
+      },
+      "nikon_d40.nef": {
+        "elapsed_ms": 5801.856579,
+        "worker_tiles": {
+          "71833d043e0d98480caf6d07af482551": 2,
+          "39c91e9ff4c897dbdc5dadf0814712b2": 2,
+          "60479683c93b4a8806d79884fb58a156": 2
+        }
+      }
+    },
+    "unused_workers": [],
+    "tile_ordinals_by_photo": {
+      "canon_350d.cr2": [
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "60479683c93b4a8806d79884fb58a156",
+        "71833d043e0d98480caf6d07af482551",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "71833d043e0d98480caf6d07af482551",
+        "60479683c93b4a8806d79884fb58a156",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "71833d043e0d98480caf6d07af482551",
+        "60479683c93b4a8806d79884fb58a156",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "71833d043e0d98480caf6d07af482551"
+      ],
+      "nikon_d40.nef": [
+        "71833d043e0d98480caf6d07af482551",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "60479683c93b4a8806d79884fb58a156",
+        "39c91e9ff4c897dbdc5dadf0814712b2",
+        "71833d043e0d98480caf6d07af482551",
+        "60479683c93b4a8806d79884fb58a156"
+      ]
+    },
+    "all_workers_used": true
+  },
+  "profile_probes_after_mesh": [
+    {
+      "worker": "39c91e9ff4c897dbdc5dadf0814712b2",
+      "started_utc": "2026-12-01T19:14:03.070598+00:00",
+      "params": {
+        "plugin_id": "39c91e9ff4c897dbdc5dadf0814712b2/image-dehaze@0.1.0",
+        "timeout_ms": 30000,
+        "cpu_cores": 0.0,
+        "memory_bytes": 268435456,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "39c91e9ff4c897dbdc5dadf0814712b2"
+          ]
+        }
+      },
+      "input_bytes": 2387,
+      "input_sha256": "f1226a10d94dc97b18b1a276d10c89eade721d091abe21319e4fb6bcda6ef26b",
+      "chosen_peer": "39c91e9ff4c897dbdc5dadf0814712b2",
+      "score": 2.2,
+      "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "dimensions": [
+        32,
+        32
+      ],
+      "output_sha256": "6ea5ad69f13707e4000f4048046d0f7cf4636bc807ed70efc600d1a1af044e3d",
+      "passed": true,
+      "finished_utc": "2026-12-01T19:14:03.081082+00:00"
+    },
+    {
+      "worker": "60479683c93b4a8806d79884fb58a156",
+      "started_utc": "2026-12-01T19:14:03.081486+00:00",
+      "params": {
+        "plugin_id": "39c91e9ff4c897dbdc5dadf0814712b2/image-dehaze@0.1.0",
+        "timeout_ms": 30000,
+        "cpu_cores": 0.0,
+        "memory_bytes": 268435456,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "60479683c93b4a8806d79884fb58a156"
+          ]
+        }
+      },
+      "input_bytes": 2387,
+      "input_sha256": "f1226a10d94dc97b18b1a276d10c89eade721d091abe21319e4fb6bcda6ef26b",
+      "chosen_peer": "60479683c93b4a8806d79884fb58a156",
+      "score": 2.2,
+      "reason": "fit ok, rtt=3ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "dimensions": [
+        32,
+        32
+      ],
+      "output_sha256": "6ea5ad69f13707e4000f4048046d0f7cf4636bc807ed70efc600d1a1af044e3d",
+      "passed": true,
+      "finished_utc": "2026-12-01T19:14:03.090235+00:00"
+    },
+    {
+      "worker": "71833d043e0d98480caf6d07af482551",
+      "started_utc": "2026-12-01T19:14:03.090740+00:00",
+      "params": {
+        "plugin_id": "39c91e9ff4c897dbdc5dadf0814712b2/image-dehaze@0.1.0",
+        "timeout_ms": 30000,
+        "cpu_cores": 0.0,
+        "memory_bytes": 268435456,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "71833d043e0d98480caf6d07af482551"
+          ]
+        }
+      },
+      "input_bytes": 2387,
+      "input_sha256": "f1226a10d94dc97b18b1a276d10c89eade721d091abe21319e4fb6bcda6ef26b",
+      "chosen_peer": "71833d043e0d98480caf6d07af482551",
+      "score": 2.2,
+      "reason": "fit ok, rtt=4ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "dimensions": [
+        32,
+        32
+      ],
+      "output_sha256": "6ea5ad69f13707e4000f4048046d0f7cf4636bc807ed70efc600d1a1af044e3d",
+      "passed": true,
+      "finished_utc": "2026-12-01T19:14:03.097790+00:00"
+    }
+  ],
+  "finished_utc": "2026-12-01T19:14:03.367665+00:00"
+}

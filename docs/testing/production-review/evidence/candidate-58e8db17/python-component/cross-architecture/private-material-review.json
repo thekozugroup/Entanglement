@@ -1,0 +1,19 @@
+{
+  "scope": "Nonignored working tree including hidden files, excluding .git and target; exact attempt outputs separately enumerated.",
+  "private_pem_header_matches": 0,
+  "temporary_signer_workdirs_remaining": 0,
+  "attempt_files": [
+    "entangle.toml",
+    "plugin.wasm.sig",
+    "result.json",
+    "steps.jsonl"
+  ],
+  "step_record_fields": [
+    "stage",
+    "elapsed_seconds",
+    "exit_code",
+    "stdout",
+    "stderr"
+  ],
+  "signer_key_location": "TemporaryDirectory publisher home outside checkout. Only the returned public key, manifest and detached signature were retained."
+}

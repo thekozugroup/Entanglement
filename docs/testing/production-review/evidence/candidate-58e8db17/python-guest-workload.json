@@ -1,0 +1,15 @@
+{
+  "command": [
+    "python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/python-component/run.py",
+    "/tmp/entangle-58e8-python-component/sensor.wasm"
+  ],
+  "started_utc": "2026-12-01T18:38:09.633129+00:00",
+  "finished_utc": "2026-12-01T18:38:36.220211+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/python-guest-workload.log",
+  "sha256": "0d2022981c2be4484e3a0987c9ce777d41a776a0e51c805ade878976d7e5cc0d"
+}

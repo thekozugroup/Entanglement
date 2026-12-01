@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_utc": "2026-12-01T18:38:41.430010+00:00",
+  "finished_utc": "2026-12-01T18:39:32.044364+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/jaq-natural/all-block-verification.json",
+  "sha256": "71940c5ba730bd57b52002e82b294bad8c16541083235e40f88a63dc05377edd",
+  "command": "Cross-check the separately generated all-block verification and raw signed payload digest.",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-58e8db17/jaq-natural/cohort-receipt.json",
+  "source_receipt_sha256": "eacdc48568d55179fe685a62f321a8302d54fdd3ea3e4d56caf908762a0b35d4"
+}

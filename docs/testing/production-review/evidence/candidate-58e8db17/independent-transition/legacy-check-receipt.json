@@ -1,0 +1,97 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_utc": "2026-12-01T18:17:03.179533+00:00",
+  "finished_utc": "2026-12-01T18:17:09.718403+00:00",
+  "exit_code": 0,
+  "command": [
+    "python3",
+    "docs/testing/production-review/evidence/candidate-58e8db17/independent-transition/legacy-check.py"
+  ],
+  "reviewer": "independent QA (/root/independent_qa)",
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/independent-transition/legacy-check.log",
+  "sha256": "0648d0239b2cde9a83b51ac32f4d383283cca492e86bac091cfd3f89b9304c88",
+  "steps": [
+    {
+      "command": [
+        "rustc",
+        "--edition=2021",
+        "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/independent-transition/legacy-verify.rs",
+        "--extern",
+        "ed25519_dalek=/workspace/Entanglement/target/debug/deps/libed25519_dalek-2fcff85d7f6ee66b.rlib",
+        "-L",
+        "dependency=/workspace/Entanglement/target/debug/deps",
+        "-o",
+        "/tmp/tmpekjr9c0p/old"
+      ],
+      "exit_code": 0
+    },
+    {
+      "command": [
+        "/tmp/tmpekjr9c0p/old",
+        "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/independent-transition"
+      ],
+      "exit_code": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "entangle-oci",
+        "-p",
+        "entangle-signing",
+        "--message-format",
+        "json"
+      ],
+      "exit_code": 0
+    },
+    {
+      "command": [
+        "rustc",
+        "--edition=2021",
+        "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/independent-transition/verify-stored-package.rs",
+        "--extern",
+        "entangle_signing=/workspace/Entanglement/target/debug/libentangle_signing.rlib",
+        "--extern",
+        "entangle_oci=/workspace/Entanglement/target/debug/libentangle_oci.rlib",
+        "-L",
+        "dependency=/workspace/Entanglement/target/debug/deps",
+        "-o",
+        "/tmp/tmpekjr9c0p/verify-package"
+      ],
+      "exit_code": 0
+    },
+    {
+      "command": [
+        "/tmp/tmpekjr9c0p/verify-package"
+      ],
+      "exit_code": 0
+    }
+  ],
+  "legacy_dalek_rlib_sha256": "670f19e1eaee79012aa11ed96c2107d2892f3680028318487f52ceac37580277",
+  "legacy_dalek_dependency_record_sha256": "9800f9d201b9773a5c48d752353a9530772a9921bcecf690d0d4d18fba6018f8",
+  "executed_rlib_sha256": {
+    "entangle_signing": "8fd8ed5f69a8658a25358391a3f4208acd6f74d3a2ce8e0aff055a42f41c8a20",
+    "entangle_oci": "32a8714b81604432cc4529195520ca3277d2686ebbb40f944015712aa58f484a"
+  },
+  "transition_receipt_sha256": "5bb44051de8fc7c46e1030978cc155798a183a4bd621d4068419759a247fafb0",
+  "verifier_sha256": {
+    "legacy-check.py": "64df351c1d4d15b603412207e81ed3047e86735cecd37227f235567fbeed3d2b",
+    "legacy-verify.rs": "2edb1ca24b026135c47460b50c64972083d8efb533179e2c0246ad22f6d6c228",
+    "verify-stored-package.rs": "45d2e057a324931778c4db265b6214d5f370e4690c058b64635448c5050f5c27"
+  },
+  "input_fixture_sha256": {
+    "hello-world-0.1.0.tar.zst": "26b7b111ffa5f4880d2ce678a4531f9c4c4ddf5d40b2ca0cc4286b008bdd74e4",
+    "test-publisher.pub.pem": "837ed6559d71637860529639bc2ff5e699fa75408d28c6ffa5f7032957df8ac1",
+    "source.json": "b7355a0212d75bad1d9fb48e1d5a0b747423e5958a28692494d4e1e4b1190139",
+    "README.md": "938af3872cf0b3d970671753202bddbda03572bddada6fafbb7ced4c0d4b50fc",
+    "hello-world-0.1.0.tar.zst.sig": "7926641591d874e53c508a0b4032e8e271ee2973352637c9b0b564e4b007da17",
+    "test-publisher-keyring.toml": "771c04016bd2dd29d71d258851adad61afe6c9005538211d26fe46462115d7be"
+  },
+  "scope": "Old Ed25519 verifier checks two new signatures. Current project package verifier checks the known historical signed platform fixture as input."
+}

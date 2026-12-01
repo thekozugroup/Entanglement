@@ -1,0 +1,31 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "lock_sha256": "ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6",
+  "registry_manifest_sha256": "178e8f3f4a2028da404e572a79fc7af81cf7e556f3b4d604e4c59b97b01e56ea",
+  "crates_verified": 605,
+  "container": "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+  "base_image_id": "sha256:4c738ec33362ed21d54f5e6ca4eadc9f2707fd6516cd7eb5be2a772dfdfaa938",
+  "container_source": "/inputs/58e8db17-arm/source",
+  "build_root": "/private/58e8db17-arm",
+  "cargo_home": "/private/58e8db17-arm/cargo",
+  "cargo_target": "/private/58e8db17-arm/target",
+  "compiler_sha256": {
+    "cargo": "e60b4010303c19a131c058e3f054b4b3311433c4b2ee94ba8e09e165ff2a3b3b",
+    "rustc": "5eadaaf4fe086d76547b17dc3c1ba880d0082b93f7d8bc65612770da8e79fe8e"
+  },
+  "target_std_receipt_sha256": "f9aa5e2eb1d7e9ff76bab66a93abbe8109109cdc9102159aae75acf46dada92e",
+  "cross_build_script_sha256": "226866ad20bc45f31173870395fc00ffeb3d683667a79068d57977a7c5e42c64",
+  "build_driver_sha256": "3fa4c7f1c679d4ab7596f0cc11dd8ddde79824635bf105b945fb4f3795439513",
+  "scope": "Second clean source checkout, offline compilation and packaging for Ubuntu 22.04 AArch64 on the same physical x86 host.",
+  "start_condition": "Primary ARM archive, repacks and signed mixed workload complete. Performance owner explicitly releases all timing windows. Verify the old archive and both sidecars before reclaiming only the previous ARM-private tmpfs tree. Verify that the source checkout path and container build root, Cargo home and target paths are absent before recreating.",
+  "method": "Fresh non-hardlinked clone from preserved frozen source. Match the pinned source ID, 605-crate offline manifest, cross compiler, target stdlib, shell script, container, UID and original absolute source, Cargo home and target paths. Use original package epoch. Write repeat products to a separate archive directory.",
+  "checks": [
+    "Both AArch64 ELF payloads bytes, SHA-256 and BLAKE3",
+    "Compressed archive bytes, SHA-256 and BLAKE3",
+    "SHA-256 and BLAKE3 sidecar bytes, separately hashed",
+    "Official Ubuntu 22.04 ABI gate for the independently packed tarball"
+  ],
+  "expected": "All payloads, archive and sidecars byte-identical. Preserve both artifacts and report any mismatch.",
+  "preregistered_utc": "2026-12-01T18:29:32.399461+00:00"
+}

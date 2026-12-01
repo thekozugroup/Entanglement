@@ -1,0 +1,22 @@
+{
+  "command": [
+    "/tmp/entangle-58e8-python-component/venv/bin/componentize-py",
+    "-d",
+    "crates/entangle-wit/wit",
+    "-w",
+    "plugin",
+    "componentize",
+    "-p",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/python-component",
+    "sensor",
+    "-o",
+    "/tmp/entangle-58e8-python-component/sensor.wasm"
+  ],
+  "started_utc": "2026-12-01T18:20:55.572412+00:00",
+  "finished_utc": "2026-12-01T18:21:29.317912+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/python-guest-build.log",
+  "sha256": "09d1b72282100eae0cff1900cd3f16973dada0ef52f6baabdad98f8996ea7075"
+}

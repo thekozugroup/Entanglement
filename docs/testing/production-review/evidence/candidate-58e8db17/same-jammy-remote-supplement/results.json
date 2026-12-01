@@ -1,0 +1,4623 @@
+{
+  "started_utc": "2026-12-01T19:04:32.781356+00:00",
+  "host_source": {
+    "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479"
+  },
+  "plan_sha256": "73b0aab5537a6d8afac12934cdd3d9164a2a8cc02303a4ba7fb719e378345709",
+  "runner_sha256": "f326b3e08e51deb69137bbde960b0de3888a5caab6571442f84a6b6336170e0e",
+  "primary_results_sha256": "80332b383418f3d38661a5831cc75f961719579dfbd429b073c7d5b7bc975330",
+  "primary_raw_sha256": "26c6e5e83679e61244e484c9b265795ce1854750319de16d72e3e2dc886168c2",
+  "archives": {
+    "A": {
+      "archive": "target/release-candidate/3a2a1cbff77e-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "17f751b97b433f9e4831da58b8d22d42251974891f99aa0498cc7c49f2017304",
+      "blake3": "4b27fa4649a63366c4908abd4b5958780dd6f5e2f7a63950af21b50ffbdac294",
+      "receipt": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/jammy-linux-archive.json",
+      "receipt_sha256": "7034e7433471ee778edf7681d3ed265125251235d64176b74c270fb07d602649",
+      "source": {
+        "commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+        "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05"
+      },
+      "elf": {
+        "entangle": {
+          "sha256": "ed38ae4c7a855381f02049802b143607d05acd841bae8fe3be48bcd5208d9489",
+          "max_required_glibc": "2.34",
+          "version": "entangle 0.1.0"
+        },
+        "entangled": {
+          "sha256": "56fbeffc7ed42cbce40b5be23a1c614806b26df8031b33cdf2ac459df35a890c",
+          "max_required_glibc": "2.34",
+          "version": "entangled 0.1.0"
+        }
+      }
+    },
+    "B": {
+      "archive": "target/release-candidate/58e8db1786fc-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+      "blake3": "bd39bac8ae647c1d655613ebcf5f47fabd2fb0d50387bdc8fd02a9e28d418eee",
+      "receipt": "docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/jammy-linux-archive.json",
+      "receipt_sha256": "f05c99008f803f943447a76b3558fea780af55130fe3ecdca9fb69fe5d847325",
+      "source": {
+        "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+        "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479"
+      },
+      "elf": {
+        "entangle": {
+          "sha256": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4",
+          "max_required_glibc": "2.34",
+          "version": "entangle 0.1.0"
+        },
+        "entangled": {
+          "sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+          "max_required_glibc": "2.34",
+          "version": "entangled 0.1.0"
+        }
+      }
+    }
+  },
+  "pairs": [
+    {
+      "pair": 1,
+      "kind": "cross_archive",
+      "arms": [
+        {
+          "release": "A",
+          "position": 1,
+          "log": "1-1-A.log",
+          "cpu_before": {
+            "usage_usec": 27529253582,
+            "user_usec": 24517295143,
+            "system_usec": 3011958439,
+            "nice_usec": 0,
+            "nr_periods": 86309,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:04:34.611361+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:04:39.937290+00:00",
+          "cpu_after": {
+            "usage_usec": 27539011277,
+            "user_usec": 24523899971,
+            "system_usec": 3015111305,
+            "nice_usec": 0,
+            "nr_periods": 86362,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 9757695,
+            "user_usec": 6604828,
+            "system_usec": 3152866,
+            "nice_usec": 0,
+            "nr_periods": 53,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.305,
+              "p95_ms": 0.816,
+              "rate": 2036.0
+            },
+            "local / 4": {
+              "p50_ms": 0.691,
+              "p95_ms": 1.698,
+              "rate": 4760.6
+            },
+            "remote / 1": {
+              "p50_ms": 2.393,
+              "p95_ms": 5.998,
+              "rate": 323.2
+            },
+            "remote / 4": {
+              "p50_ms": 3.637,
+              "p95_ms": 6.924,
+              "rate": 986.6
+            }
+          }
+        },
+        {
+          "release": "B",
+          "position": 2,
+          "log": "1-2-B.log",
+          "cpu_before": {
+            "usage_usec": 27539013474,
+            "user_usec": 24523902169,
+            "system_usec": 3015111305,
+            "nice_usec": 0,
+            "nr_periods": 86362,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:04:39.942400+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:04:45.175842+00:00",
+          "cpu_after": {
+            "usage_usec": 27548628572,
+            "user_usec": 24530599643,
+            "system_usec": 3018028928,
+            "nice_usec": 0,
+            "nr_periods": 86415,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 9615098,
+            "user_usec": 6697474,
+            "system_usec": 2917623,
+            "nice_usec": 0,
+            "nr_periods": 53,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.289,
+              "p95_ms": 0.937,
+              "rate": 1913.4
+            },
+            "local / 4": {
+              "p50_ms": 0.69,
+              "p95_ms": 1.216,
+              "rate": 5245.4
+            },
+            "remote / 1": {
+              "p50_ms": 2.405,
+              "p95_ms": 5.497,
+              "rate": 332.0
+            },
+            "remote / 4": {
+              "p50_ms": 3.632,
+              "p95_ms": 5.832,
+              "rate": 1023.1
+            }
+          }
+        }
+      ],
+      "routes": {
+        "remote / 1": {
+          "p95_B_over_A": 0.9164721573857952,
+          "throughput_B_over_A": 1.0272277227722773
+        },
+        "remote / 4": {
+          "p95_B_over_A": 0.8422876949740034,
+          "throughput_B_over_A": 1.0369957429556051
+        }
+      }
+    },
+    {
+      "pair": 2,
+      "kind": "same_archive_repeat",
+      "arms": [
+        {
+          "release": "A",
+          "position": 1,
+          "log": "2-1-A.log",
+          "cpu_before": {
+            "usage_usec": 27548628572,
+            "user_usec": 24530599643,
+            "system_usec": 3018028928,
+            "nice_usec": 0,
+            "nr_periods": 86415,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:04:45.176799+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:04:50.065992+00:00",
+          "cpu_after": {
+            "usage_usec": 27557496448,
+            "user_usec": 24536419900,
+            "system_usec": 3021076548,
+            "nice_usec": 0,
+            "nr_periods": 86464,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 8867876,
+            "user_usec": 5820257,
+            "system_usec": 3047620,
+            "nice_usec": 0,
+            "nr_periods": 49,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.364,
+              "p95_ms": 0.832,
+              "rate": 1791.4
+            },
+            "local / 4": {
+              "p50_ms": 0.716,
+              "p95_ms": 1.296,
+              "rate": 5059.6
+            },
+            "remote / 1": {
+              "p50_ms": 2.312,
+              "p95_ms": 3.932,
+              "rate": 375.4
+            },
+            "remote / 4": {
+              "p50_ms": 3.49,
+              "p95_ms": 6.403,
+              "rate": 1020.7
+            }
+          }
+        },
+        {
+          "release": "A",
+          "position": 2,
+          "log": "2-2-A.log",
+          "cpu_before": {
+            "usage_usec": 27557496448,
+            "user_usec": 24536419900,
+            "system_usec": 3021076548,
+            "nice_usec": 0,
+            "nr_periods": 86464,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:04:50.066722+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:04:54.818196+00:00",
+          "cpu_after": {
+            "usage_usec": 27566254258,
+            "user_usec": 24542225126,
+            "system_usec": 3024029131,
+            "nice_usec": 0,
+            "nr_periods": 86511,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 8757810,
+            "user_usec": 5805226,
+            "system_usec": 2952583,
+            "nice_usec": 0,
+            "nr_periods": 47,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.394,
+              "p95_ms": 0.908,
+              "rate": 1548.3
+            },
+            "local / 4": {
+              "p50_ms": 0.701,
+              "p95_ms": 1.307,
+              "rate": 5146.7
+            },
+            "remote / 1": {
+              "p50_ms": 2.244,
+              "p95_ms": 3.683,
+              "rate": 389.1
+            },
+            "remote / 4": {
+              "p50_ms": 3.553,
+              "p95_ms": 6.085,
+              "rate": 1035.3
+            }
+          }
+        }
+      ],
+      "routes": {
+        "remote / 1": {
+          "p95_larger_over_smaller": 1.067607928319305,
+          "throughput_larger_over_smaller": 1.0364944059669687
+        },
+        "remote / 4": {
+          "p95_larger_over_smaller": 1.0522596548890715,
+          "throughput_larger_over_smaller": 1.0143039090820025
+        }
+      }
+    },
+    {
+      "pair": 3,
+      "kind": "cross_archive",
+      "arms": [
+        {
+          "release": "B",
+          "position": 1,
+          "log": "3-1-B.log",
+          "cpu_before": {
+            "usage_usec": 27566255372,
+            "user_usec": 24542226240,
+            "system_usec": 3024029131,
+            "nice_usec": 0,
+            "nr_periods": 86511,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:04:54.819283+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:04:59.712609+00:00",
+          "cpu_after": {
+            "usage_usec": 27575282018,
+            "user_usec": 24548043909,
+            "system_usec": 3027238108,
+            "nice_usec": 0,
+            "nr_periods": 86560,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 9026646,
+            "user_usec": 5817669,
+            "system_usec": 3208977,
+            "nice_usec": 0,
+            "nr_periods": 49,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.381,
+              "p95_ms": 0.792,
+              "rate": 2274.5
+            },
+            "local / 4": {
+              "p50_ms": 0.815,
+              "p95_ms": 1.954,
+              "rate": 2468.2
+            },
+            "remote / 1": {
+              "p50_ms": 2.277,
+              "p95_ms": 3.786,
+              "rate": 386.6
+            },
+            "remote / 4": {
+              "p50_ms": 3.756,
+              "p95_ms": 6.9,
+              "rate": 953.7
+            }
+          }
+        },
+        {
+          "release": "A",
+          "position": 2,
+          "log": "3-2-A.log",
+          "cpu_before": {
+            "usage_usec": 27575282018,
+            "user_usec": 24548043909,
+            "system_usec": 3027238108,
+            "nice_usec": 0,
+            "nr_periods": 86560,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:04:59.713305+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:05:04.061066+00:00",
+          "cpu_after": {
+            "usage_usec": 27583366549,
+            "user_usec": 24553625633,
+            "system_usec": 3029740916,
+            "nice_usec": 0,
+            "nr_periods": 86604,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 8084531,
+            "user_usec": 5581724,
+            "system_usec": 2502808,
+            "nice_usec": 0,
+            "nr_periods": 44,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.282,
+              "p95_ms": 0.59,
+              "rate": 2993.7
+            },
+            "local / 4": {
+              "p50_ms": 0.653,
+              "p95_ms": 1.144,
+              "rate": 5516.7
+            },
+            "remote / 1": {
+              "p50_ms": 2.156,
+              "p95_ms": 3.699,
+              "rate": 419.0
+            },
+            "remote / 4": {
+              "p50_ms": 3.636,
+              "p95_ms": 6.085,
+              "rate": 923.2
+            }
+          }
+        }
+      ],
+      "routes": {
+        "remote / 1": {
+          "p95_B_over_A": 1.0235198702351989,
+          "throughput_B_over_A": 0.9226730310262531
+        },
+        "remote / 4": {
+          "p95_B_over_A": 1.1339359079704192,
+          "throughput_B_over_A": 1.0330372616984402
+        }
+      }
+    },
+    {
+      "pair": 4,
+      "kind": "cross_archive",
+      "arms": [
+        {
+          "release": "B",
+          "position": 1,
+          "log": "4-1-B.log",
+          "cpu_before": {
+            "usage_usec": 27583368660,
+            "user_usec": 24553627744,
+            "system_usec": 3029740916,
+            "nice_usec": 0,
+            "nr_periods": 86604,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:05:04.063541+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:05:08.862469+00:00",
+          "cpu_after": {
+            "usage_usec": 27592226623,
+            "user_usec": 24559740572,
+            "system_usec": 3032486050,
+            "nice_usec": 0,
+            "nr_periods": 86652,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 8857963,
+            "user_usec": 6112828,
+            "system_usec": 2745134,
+            "nice_usec": 0,
+            "nr_periods": 48,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.336,
+              "p95_ms": 0.756,
+              "rate": 2469.3
+            },
+            "local / 4": {
+              "p50_ms": 0.673,
+              "p95_ms": 1.423,
+              "rate": 5148.5
+            },
+            "remote / 1": {
+              "p50_ms": 2.265,
+              "p95_ms": 3.875,
+              "rate": 389.0
+            },
+            "remote / 4": {
+              "p50_ms": 3.782,
+              "p95_ms": 7.958,
+              "rate": 776.6
+            }
+          }
+        },
+        {
+          "release": "A",
+          "position": 2,
+          "log": "4-2-A.log",
+          "cpu_before": {
+            "usage_usec": 27592227407,
+            "user_usec": 24559741356,
+            "system_usec": 3032486050,
+            "nice_usec": 0,
+            "nr_periods": 86652,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:05:08.863425+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:05:13.553220+00:00",
+          "cpu_after": {
+            "usage_usec": 27601061870,
+            "user_usec": 24565661749,
+            "system_usec": 3035400121,
+            "nice_usec": 0,
+            "nr_periods": 86698,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 8834463,
+            "user_usec": 5920393,
+            "system_usec": 2914071,
+            "nice_usec": 0,
+            "nr_periods": 46,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.345,
+              "p95_ms": 0.714,
+              "rate": 2422.2
+            },
+            "local / 4": {
+              "p50_ms": 0.633,
+              "p95_ms": 1.445,
+              "rate": 5289.7
+            },
+            "remote / 1": {
+              "p50_ms": 2.257,
+              "p95_ms": 4.158,
+              "rate": 372.4
+            },
+            "remote / 4": {
+              "p50_ms": 3.622,
+              "p95_ms": 6.236,
+              "rate": 940.0
+            }
+          }
+        }
+      ],
+      "routes": {
+        "remote / 1": {
+          "p95_B_over_A": 0.9319384319384318,
+          "throughput_B_over_A": 1.0445757250268528
+        },
+        "remote / 4": {
+          "p95_B_over_A": 1.2761385503527902,
+          "throughput_B_over_A": 0.8261702127659575
+        }
+      }
+    },
+    {
+      "pair": 5,
+      "kind": "same_archive_repeat",
+      "arms": [
+        {
+          "release": "B",
+          "position": 1,
+          "log": "5-1-B.log",
+          "cpu_before": {
+            "usage_usec": 27601061870,
+            "user_usec": 24565661749,
+            "system_usec": 3035400121,
+            "nice_usec": 0,
+            "nr_periods": 86698,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:05:13.554843+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:05:18.100658+00:00",
+          "cpu_after": {
+            "usage_usec": 27609567522,
+            "user_usec": 24571554807,
+            "system_usec": 3038012714,
+            "nice_usec": 0,
+            "nr_periods": 86744,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 8505652,
+            "user_usec": 5893058,
+            "system_usec": 2612593,
+            "nice_usec": 0,
+            "nr_periods": 46,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.301,
+              "p95_ms": 0.676,
+              "rate": 2728.2
+            },
+            "local / 4": {
+              "p50_ms": 0.625,
+              "p95_ms": 1.163,
+              "rate": 5607.5
+            },
+            "remote / 1": {
+              "p50_ms": 2.27,
+              "p95_ms": 3.821,
+              "rate": 382.6
+            },
+            "remote / 4": {
+              "p50_ms": 3.424,
+              "p95_ms": 6.288,
+              "rate": 997.6
+            }
+          }
+        },
+        {
+          "release": "B",
+          "position": 2,
+          "log": "5-2-B.log",
+          "cpu_before": {
+            "usage_usec": 27609567522,
+            "user_usec": 24571554807,
+            "system_usec": 3038012714,
+            "nice_usec": 0,
+            "nr_periods": 86744,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:05:18.101293+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:05:22.846041+00:00",
+          "cpu_after": {
+            "usage_usec": 27618653975,
+            "user_usec": 24577810950,
+            "system_usec": 3040843024,
+            "nice_usec": 0,
+            "nr_periods": 86791,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 9086453,
+            "user_usec": 6256143,
+            "system_usec": 2830310,
+            "nice_usec": 0,
+            "nr_periods": 47,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.287,
+              "p95_ms": 0.637,
+              "rate": 2822.0
+            },
+            "local / 4": {
+              "p50_ms": 0.645,
+              "p95_ms": 1.216,
+              "rate": 5468.9
+            },
+            "remote / 1": {
+              "p50_ms": 2.375,
+              "p95_ms": 4.008,
+              "rate": 361.2
+            },
+            "remote / 4": {
+              "p50_ms": 3.814,
+              "p95_ms": 7.043,
+              "rate": 921.1
+            }
+          }
+        }
+      ],
+      "routes": {
+        "remote / 1": {
+          "p95_larger_over_smaller": 1.0489400680450143,
+          "throughput_larger_over_smaller": 1.0592469545957919
+        },
+        "remote / 4": {
+          "p95_larger_over_smaller": 1.1200699745547074,
+          "throughput_larger_over_smaller": 1.0830528715666052
+        }
+      }
+    },
+    {
+      "pair": 6,
+      "kind": "cross_archive",
+      "arms": [
+        {
+          "release": "A",
+          "position": 1,
+          "log": "6-1-A.log",
+          "cpu_before": {
+            "usage_usec": 27618653975,
+            "user_usec": 24577810950,
+            "system_usec": 3040843024,
+            "nice_usec": 0,
+            "nr_periods": 86791,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:05:22.846795+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:05:27.353629+00:00",
+          "cpu_after": {
+            "usage_usec": 27627270189,
+            "user_usec": 24583515968,
+            "system_usec": 3043754221,
+            "nice_usec": 0,
+            "nr_periods": 86836,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 8616214,
+            "user_usec": 5705018,
+            "system_usec": 2911197,
+            "nice_usec": 0,
+            "nr_periods": 45,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.274,
+              "p95_ms": 0.635,
+              "rate": 2912.8
+            },
+            "local / 4": {
+              "p50_ms": 0.672,
+              "p95_ms": 1.145,
+              "rate": 5431.4
+            },
+            "remote / 1": {
+              "p50_ms": 2.286,
+              "p95_ms": 3.959,
+              "rate": 388.9
+            },
+            "remote / 4": {
+              "p50_ms": 3.729,
+              "p95_ms": 6.482,
+              "rate": 982.9
+            }
+          }
+        },
+        {
+          "release": "B",
+          "position": 2,
+          "log": "6-2-B.log",
+          "cpu_before": {
+            "usage_usec": 27627270189,
+            "user_usec": 24583515968,
+            "system_usec": 3043754221,
+            "nice_usec": 0,
+            "nr_periods": 86836,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "command": [
+            "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+            "benchmark::measure_dispatch",
+            "--exact",
+            "--ignored",
+            "--nocapture"
+          ],
+          "started_utc": "2026-12-01T19:05:27.354669+00:00",
+          "exit_code": 0,
+          "finished_utc": "2026-12-01T19:05:31.839686+00:00",
+          "cpu_after": {
+            "usage_usec": 27635747425,
+            "user_usec": 24589316769,
+            "system_usec": 3046430656,
+            "nice_usec": 0,
+            "nr_periods": 86881,
+            "nr_throttled": 49679,
+            "throttled_usec": 4427174821,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "cpu_delta": {
+            "usage_usec": 8477236,
+            "user_usec": 5800801,
+            "system_usec": 2676435,
+            "nice_usec": 0,
+            "nr_periods": 45,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "metrics": {
+            "local / 1": {
+              "p50_ms": 0.233,
+              "p95_ms": 0.484,
+              "rate": 3558.9
+            },
+            "local / 4": {
+              "p50_ms": 0.679,
+              "p95_ms": 1.466,
+              "rate": 3389.8
+            },
+            "remote / 1": {
+              "p50_ms": 2.267,
+              "p95_ms": 3.61,
+              "rate": 407.2
+            },
+            "remote / 4": {
+              "p50_ms": 3.693,
+              "p95_ms": 6.225,
+              "rate": 935.9
+            }
+          }
+        }
+      ],
+      "routes": {
+        "remote / 1": {
+          "p95_B_over_A": 0.9118464258651174,
+          "throughput_B_over_A": 1.0470557984057598
+        },
+        "remote / 4": {
+          "p95_B_over_A": 0.9603517432891082,
+          "throughput_B_over_A": 0.9521823176314986
+        }
+      }
+    }
+  ],
+  "cpu_samples": [
+    {
+      "utc": "2026-12-01T19:04:35.201528+00:00",
+      "cgroup": {
+        "usage_usec": 27530057082,
+        "user_usec": 24517747718,
+        "system_usec": 3012309364,
+        "nice_usec": 0,
+        "nr_periods": 86315,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226774,
+          "cores": 0.873
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226770,
+          "cores": 0.214
+        },
+        {
+          "comm": "entangled",
+          "pid": 226781,
+          "cores": 0.089
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.071
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:35.718105+00:00",
+      "cgroup": {
+        "usage_usec": 27531007494,
+        "user_usec": 24518222548,
+        "system_usec": 3012784945,
+        "nice_usec": 0,
+        "nr_periods": 86320,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226774,
+          "cores": 1.016
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226770,
+          "cores": 0.583
+        },
+        {
+          "comm": "entangled",
+          "pid": 226781,
+          "cores": 0.132
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:36.233428+00:00",
+      "cgroup": {
+        "usage_usec": 27531794848,
+        "user_usec": 24518745238,
+        "system_usec": 3013049609,
+        "nice_usec": 0,
+        "nr_periods": 86325,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226781,
+          "cores": 0.697
+        },
+        {
+          "comm": "entangled",
+          "pid": 226774,
+          "cores": 0.659
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226770,
+          "cores": 0.155
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:36.766793+00:00",
+      "cgroup": {
+        "usage_usec": 27532648855,
+        "user_usec": 24519366081,
+        "system_usec": 3013282773,
+        "nice_usec": 0,
+        "nr_periods": 86331,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226774,
+          "cores": 0.737
+        },
+        {
+          "comm": "entangled",
+          "pid": 226781,
+          "cores": 0.678
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226770,
+          "cores": 0.116
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.078
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:37.314588+00:00",
+      "cgroup": {
+        "usage_usec": 27533523730,
+        "user_usec": 24519974660,
+        "system_usec": 3013549070,
+        "nice_usec": 0,
+        "nr_periods": 86336,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226781,
+          "cores": 0.748
+        },
+        {
+          "comm": "entangled",
+          "pid": 226774,
+          "cores": 0.674
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226770,
+          "cores": 0.15
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.075
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:37.846003+00:00",
+      "cgroup": {
+        "usage_usec": 27534213177,
+        "user_usec": 24520471151,
+        "system_usec": 3013742025,
+        "nice_usec": 0,
+        "nr_periods": 86341,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226781,
+          "cores": 0.548
+        },
+        {
+          "comm": "entangled",
+          "pid": 226774,
+          "cores": 0.494
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226770,
+          "cores": 0.146
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.055
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:38.380754+00:00",
+      "cgroup": {
+        "usage_usec": 27535034745,
+        "user_usec": 24521028176,
+        "system_usec": 3014006568,
+        "nice_usec": 0,
+        "nr_periods": 86347,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226781,
+          "cores": 0.734
+        },
+        {
+          "comm": "entangled",
+          "pid": 226774,
+          "cores": 0.621
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226770,
+          "cores": 0.132
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.056
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:38.893122+00:00",
+      "cgroup": {
+        "usage_usec": 27535878216,
+        "user_usec": 24521577281,
+        "system_usec": 3014300935,
+        "nice_usec": 0,
+        "nr_periods": 86352,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226781,
+          "cores": 0.786
+        },
+        {
+          "comm": "entangled",
+          "pid": 226774,
+          "cores": 0.618
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226770,
+          "cores": 0.131
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:39.408693+00:00",
+      "cgroup": {
+        "usage_usec": 27537552595,
+        "user_usec": 24522795403,
+        "system_usec": 3014757191,
+        "nice_usec": 0,
+        "nr_periods": 86357,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226774,
+          "cores": 1.503
+        },
+        {
+          "comm": "entangled",
+          "pid": 226781,
+          "cores": 1.425
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226770,
+          "cores": 0.332
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:39.935427+00:00",
+      "cgroup": {
+        "usage_usec": 27539010922,
+        "user_usec": 24523899655,
+        "system_usec": 3015111266,
+        "nice_usec": 0,
+        "nr_periods": 86362,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:40.484646+00:00",
+      "cgroup": {
+        "usage_usec": 27539810338,
+        "user_usec": 24524490855,
+        "system_usec": 3015319483,
+        "nice_usec": 0,
+        "nr_periods": 86368,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226795,
+          "cores": 0.928
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226791,
+          "cores": 0.208
+        },
+        {
+          "comm": "containerd",
+          "pid": 252,
+          "cores": 0.095
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.095
+        },
+        {
+          "comm": "entangled",
+          "pid": 226802,
+          "cores": 0.076
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:41.004689+00:00",
+      "cgroup": {
+        "usage_usec": 27540702449,
+        "user_usec": 24524931552,
+        "system_usec": 3015770896,
+        "nice_usec": 0,
+        "nr_periods": 86373,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226795,
+          "cores": 1.004
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226791,
+          "cores": 0.566
+        },
+        {
+          "comm": "entangled",
+          "pid": 226802,
+          "cores": 0.055
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:41.534468+00:00",
+      "cgroup": {
+        "usage_usec": 27541536557,
+        "user_usec": 24525500369,
+        "system_usec": 3016036187,
+        "nice_usec": 0,
+        "nr_periods": 86378,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226795,
+          "cores": 0.751
+        },
+        {
+          "comm": "entangled",
+          "pid": 226802,
+          "cores": 0.693
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226791,
+          "cores": 0.096
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:42.061754+00:00",
+      "cgroup": {
+        "usage_usec": 27542320277,
+        "user_usec": 24526087319,
+        "system_usec": 3016232958,
+        "nice_usec": 0,
+        "nr_periods": 86384,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226795,
+          "cores": 0.679
+        },
+        {
+          "comm": "entangled",
+          "pid": 226802,
+          "cores": 0.641
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226791,
+          "cores": 0.094
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.057
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:42.578518+00:00",
+      "cgroup": {
+        "usage_usec": 27543072401,
+        "user_usec": 24526604544,
+        "system_usec": 3016467856,
+        "nice_usec": 0,
+        "nr_periods": 86389,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226795,
+          "cores": 0.665
+        },
+        {
+          "comm": "entangled",
+          "pid": 226802,
+          "cores": 0.589
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226791,
+          "cores": 0.133
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:43.107639+00:00",
+      "cgroup": {
+        "usage_usec": 27543791106,
+        "user_usec": 24527115107,
+        "system_usec": 3016675998,
+        "nice_usec": 0,
+        "nr_periods": 86394,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226795,
+          "cores": 0.754
+        },
+        {
+          "comm": "entangled",
+          "pid": 226802,
+          "cores": 0.483
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226791,
+          "cores": 0.097
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:43.646666+00:00",
+      "cgroup": {
+        "usage_usec": 27544576790,
+        "user_usec": 24527614706,
+        "system_usec": 3016962084,
+        "nice_usec": 0,
+        "nr_periods": 86399,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226795,
+          "cores": 0.737
+        },
+        {
+          "comm": "entangled",
+          "pid": 226802,
+          "cores": 0.567
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226791,
+          "cores": 0.113
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.076
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:44.170472+00:00",
+      "cgroup": {
+        "usage_usec": 27545465317,
+        "user_usec": 24528257807,
+        "system_usec": 3017207510,
+        "nice_usec": 0,
+        "nr_periods": 86405,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226795,
+          "cores": 0.779
+        },
+        {
+          "comm": "entangled",
+          "pid": 226802,
+          "cores": 0.687
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226791,
+          "cores": 0.148
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.056
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:44.713633+00:00",
+      "cgroup": {
+        "usage_usec": 27547241230,
+        "user_usec": 24529550393,
+        "system_usec": 3017690836,
+        "nice_usec": 0,
+        "nr_periods": 86410,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226795,
+          "cores": 1.566
+        },
+        {
+          "comm": "entangled",
+          "pid": 226802,
+          "cores": 1.394
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226791,
+          "cores": 0.325
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.057
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:45.230398+00:00",
+      "cgroup": {
+        "usage_usec": 27548670172,
+        "user_usec": 24530633595,
+        "system_usec": 3018036576,
+        "nice_usec": 0,
+        "nr_periods": 86415,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:45.758148+00:00",
+      "cgroup": {
+        "usage_usec": 27549254493,
+        "user_usec": 24530960184,
+        "system_usec": 3018294309,
+        "nice_usec": 0,
+        "nr_periods": 86421,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226817,
+          "cores": 0.774
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226813,
+          "cores": 0.194
+        },
+        {
+          "comm": "entangled",
+          "pid": 226824,
+          "cores": 0.077
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:46.275324+00:00",
+      "cgroup": {
+        "usage_usec": 27550152152,
+        "user_usec": 24531361093,
+        "system_usec": 3018791059,
+        "nice_usec": 0,
+        "nr_periods": 86426,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226817,
+          "cores": 0.967
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226813,
+          "cores": 0.625
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.057
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:46.789908+00:00",
+      "cgroup": {
+        "usage_usec": 27550870466,
+        "user_usec": 24531835570,
+        "system_usec": 3019034895,
+        "nice_usec": 0,
+        "nr_periods": 86431,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226817,
+          "cores": 0.658
+        },
+        {
+          "comm": "entangled",
+          "pid": 226824,
+          "cores": 0.58
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226813,
+          "cores": 0.116
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:47.308337+00:00",
+      "cgroup": {
+        "usage_usec": 27551691571,
+        "user_usec": 24532379078,
+        "system_usec": 3019312492,
+        "nice_usec": 0,
+        "nr_periods": 86436,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226817,
+          "cores": 0.739
+        },
+        {
+          "comm": "entangled",
+          "pid": 226824,
+          "cores": 0.68
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226813,
+          "cores": 0.136
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:47.837243+00:00",
+      "cgroup": {
+        "usage_usec": 27552546591,
+        "user_usec": 24532986632,
+        "system_usec": 3019559958,
+        "nice_usec": 0,
+        "nr_periods": 86441,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226824,
+          "cores": 0.733
+        },
+        {
+          "comm": "entangled",
+          "pid": 226817,
+          "cores": 0.694
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226813,
+          "cores": 0.135
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:48.362895+00:00",
+      "cgroup": {
+        "usage_usec": 27553316661,
+        "user_usec": 24533416881,
+        "system_usec": 3019899779,
+        "nice_usec": 0,
+        "nr_periods": 86447,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226817,
+          "cores": 0.736
+        },
+        {
+          "comm": "entangled",
+          "pid": 226824,
+          "cores": 0.566
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226813,
+          "cores": 0.113
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.057
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:48.880155+00:00",
+      "cgroup": {
+        "usage_usec": 27554095285,
+        "user_usec": 24533927512,
+        "system_usec": 3020167772,
+        "nice_usec": 0,
+        "nr_periods": 86452,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226824,
+          "cores": 0.685
+        },
+        {
+          "comm": "entangled",
+          "pid": 226817,
+          "cores": 0.628
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226813,
+          "cores": 0.133
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:49.397770+00:00",
+      "cgroup": {
+        "usage_usec": 27555513919,
+        "user_usec": 24534891848,
+        "system_usec": 3020622070,
+        "nice_usec": 0,
+        "nr_periods": 86457,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226817,
+          "cores": 1.218
+        },
+        {
+          "comm": "entangled",
+          "pid": 226824,
+          "cores": 1.18
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226813,
+          "cores": 0.29
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:49.918701+00:00",
+      "cgroup": {
+        "usage_usec": 27557145293,
+        "user_usec": 24536140386,
+        "system_usec": 3021004906,
+        "nice_usec": 0,
+        "nr_periods": 86462,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226817,
+          "cores": 1.449
+        },
+        {
+          "comm": "entangled",
+          "pid": 226824,
+          "cores": 1.333
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226813,
+          "cores": 0.348
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:50.456423+00:00",
+      "cgroup": {
+        "usage_usec": 27557938198,
+        "user_usec": 24536677937,
+        "system_usec": 3021260261,
+        "nice_usec": 0,
+        "nr_periods": 86467,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226838,
+          "cores": 0.499
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226834,
+          "cores": 0.211
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.096
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:50.982150+00:00",
+      "cgroup": {
+        "usage_usec": 27558586303,
+        "user_usec": 24536951838,
+        "system_usec": 3021634464,
+        "nice_usec": 0,
+        "nr_periods": 86473,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226838,
+          "cores": 0.688
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226834,
+          "cores": 0.446
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:51.516499+00:00",
+      "cgroup": {
+        "usage_usec": 27559543039,
+        "user_usec": 24537576789,
+        "system_usec": 3021966249,
+        "nice_usec": 0,
+        "nr_periods": 86478,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226838,
+          "cores": 0.855
+        },
+        {
+          "comm": "entangled",
+          "pid": 226845,
+          "cores": 0.589
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226834,
+          "cores": 0.323
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.057
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:52.038040+00:00",
+      "cgroup": {
+        "usage_usec": 27560477297,
+        "user_usec": 24538138382,
+        "system_usec": 3022338914,
+        "nice_usec": 0,
+        "nr_periods": 86483,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226838,
+          "cores": 0.674
+        },
+        {
+          "comm": "entangled",
+          "pid": 226845,
+          "cores": 0.599
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226834,
+          "cores": 0.131
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:52.553873+00:00",
+      "cgroup": {
+        "usage_usec": 27561268471,
+        "user_usec": 24538661144,
+        "system_usec": 3022607327,
+        "nice_usec": 0,
+        "nr_periods": 86488,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226838,
+          "cores": 0.671
+        },
+        {
+          "comm": "entangled",
+          "pid": 226845,
+          "cores": 0.652
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226834,
+          "cores": 0.153
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:53.071369+00:00",
+      "cgroup": {
+        "usage_usec": 27562042680,
+        "user_usec": 24539188383,
+        "system_usec": 3022854296,
+        "nice_usec": 0,
+        "nr_periods": 86494,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226845,
+          "cores": 0.698
+        },
+        {
+          "comm": "entangled",
+          "pid": 226838,
+          "cores": 0.64
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226834,
+          "cores": 0.136
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:53.592584+00:00",
+      "cgroup": {
+        "usage_usec": 27562785386,
+        "user_usec": 24539679605,
+        "system_usec": 3023105780,
+        "nice_usec": 0,
+        "nr_periods": 86499,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226838,
+          "cores": 0.734
+        },
+        {
+          "comm": "entangled",
+          "pid": 226845,
+          "cores": 0.56
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226834,
+          "cores": 0.116
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:54.114379+00:00",
+      "cgroup": {
+        "usage_usec": 27564167938,
+        "user_usec": 24540696817,
+        "system_usec": 3023471120,
+        "nice_usec": 0,
+        "nr_periods": 86504,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226838,
+          "cores": 1.171
+        },
+        {
+          "comm": "entangled",
+          "pid": 226845,
+          "cores": 1.171
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226834,
+          "cores": 0.269
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:54.652202+00:00",
+      "cgroup": {
+        "usage_usec": 27565884384,
+        "user_usec": 24541942530,
+        "system_usec": 3023941854,
+        "nice_usec": 0,
+        "nr_periods": 86509,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226838,
+          "cores": 1.491
+        },
+        {
+          "comm": "entangled",
+          "pid": 226845,
+          "cores": 1.358
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226834,
+          "cores": 0.344
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:55.172422+00:00",
+      "cgroup": {
+        "usage_usec": 27566659784,
+        "user_usec": 24542495077,
+        "system_usec": 3024164706,
+        "nice_usec": 0,
+        "nr_periods": 86515,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226872,
+          "cores": 0.484
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226868,
+          "cores": 0.168
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.056
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:55.709650+00:00",
+      "cgroup": {
+        "usage_usec": 27567393615,
+        "user_usec": 24542735183,
+        "system_usec": 3024658431,
+        "nice_usec": 0,
+        "nr_periods": 86520,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226872,
+          "cores": 0.884
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226868,
+          "cores": 0.481
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:56.236420+00:00",
+      "cgroup": {
+        "usage_usec": 27568377557,
+        "user_usec": 24543300753,
+        "system_usec": 3025076803,
+        "nice_usec": 0,
+        "nr_periods": 86525,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226872,
+          "cores": 0.912
+        },
+        {
+          "comm": "entangled",
+          "pid": 226879,
+          "cores": 0.465
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226868,
+          "cores": 0.372
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.056
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:56.756856+00:00",
+      "cgroup": {
+        "usage_usec": 27569146300,
+        "user_usec": 24543831057,
+        "system_usec": 3025315242,
+        "nice_usec": 0,
+        "nr_periods": 86530,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226872,
+          "cores": 0.646
+        },
+        {
+          "comm": "entangled",
+          "pid": 226879,
+          "cores": 0.646
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226868,
+          "cores": 0.152
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:57.286200+00:00",
+      "cgroup": {
+        "usage_usec": 27569983964,
+        "user_usec": 24544393505,
+        "system_usec": 3025590459,
+        "nice_usec": 0,
+        "nr_periods": 86536,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226879,
+          "cores": 0.749
+        },
+        {
+          "comm": "entangled",
+          "pid": 226872,
+          "cores": 0.634
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226868,
+          "cores": 0.154
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:57.800868+00:00",
+      "cgroup": {
+        "usage_usec": 27570712200,
+        "user_usec": 24544871863,
+        "system_usec": 3025840336,
+        "nice_usec": 0,
+        "nr_periods": 86541,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226872,
+          "cores": 0.605
+        },
+        {
+          "comm": "entangled",
+          "pid": 226879,
+          "cores": 0.605
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226868,
+          "cores": 0.113
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:58.314893+00:00",
+      "cgroup": {
+        "usage_usec": 27571457354,
+        "user_usec": 24545392825,
+        "system_usec": 3026064529,
+        "nice_usec": 0,
+        "nr_periods": 86546,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226872,
+          "cores": 0.68
+        },
+        {
+          "comm": "entangled",
+          "pid": 226879,
+          "cores": 0.603
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226868,
+          "cores": 0.136
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:58.838959+00:00",
+      "cgroup": {
+        "usage_usec": 27572694706,
+        "user_usec": 24546264863,
+        "system_usec": 3026429843,
+        "nice_usec": 0,
+        "nr_periods": 86551,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226872,
+          "cores": 1.109
+        },
+        {
+          "comm": "entangled",
+          "pid": 226879,
+          "cores": 1.05
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226868,
+          "cores": 0.214
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:59.356379+00:00",
+      "cgroup": {
+        "usage_usec": 27574362729,
+        "user_usec": 24547427812,
+        "system_usec": 3026934916,
+        "nice_usec": 0,
+        "nr_periods": 86556,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226872,
+          "cores": 1.336
+        },
+        {
+          "comm": "entangled",
+          "pid": 226879,
+          "cores": 1.145
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226868,
+          "cores": 0.286
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:04:59.871355+00:00",
+      "cgroup": {
+        "usage_usec": 27575458828,
+        "user_usec": 24548188123,
+        "system_usec": 3027270704,
+        "nice_usec": 0,
+        "nr_periods": 86562,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226902,
+          "cores": 0.232
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:00.390012+00:00",
+      "cgroup": {
+        "usage_usec": 27576308669,
+        "user_usec": 24548597691,
+        "system_usec": 3027710978,
+        "nice_usec": 0,
+        "nr_periods": 86567,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226902,
+          "cores": 0.932
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226898,
+          "cores": 0.68
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:00.915277+00:00",
+      "cgroup": {
+        "usage_usec": 27577119945,
+        "user_usec": 24549099076,
+        "system_usec": 3028020869,
+        "nice_usec": 0,
+        "nr_periods": 86572,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226902,
+          "cores": 0.713
+        },
+        {
+          "comm": "entangled",
+          "pid": 226909,
+          "cores": 0.617
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226898,
+          "cores": 0.193
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:01.439711+00:00",
+      "cgroup": {
+        "usage_usec": 27577899523,
+        "user_usec": 24549652598,
+        "system_usec": 3028246924,
+        "nice_usec": 0,
+        "nr_periods": 86577,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226902,
+          "cores": 0.704
+        },
+        {
+          "comm": "entangled",
+          "pid": 226909,
+          "cores": 0.609
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226898,
+          "cores": 0.114
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:01.956275+00:00",
+      "cgroup": {
+        "usage_usec": 27578685191,
+        "user_usec": 24550208515,
+        "system_usec": 3028476676,
+        "nice_usec": 0,
+        "nr_periods": 86582,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226909,
+          "cores": 0.686
+        },
+        {
+          "comm": "entangled",
+          "pid": 226902,
+          "cores": 0.667
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226898,
+          "cores": 0.114
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:02.474632+00:00",
+      "cgroup": {
+        "usage_usec": 27579473600,
+        "user_usec": 24550790443,
+        "system_usec": 3028683156,
+        "nice_usec": 0,
+        "nr_periods": 86588,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226902,
+          "cores": 0.678
+        },
+        {
+          "comm": "entangled",
+          "pid": 226909,
+          "cores": 0.678
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226898,
+          "cores": 0.155
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:02.991208+00:00",
+      "cgroup": {
+        "usage_usec": 27580391039,
+        "user_usec": 24551475493,
+        "system_usec": 3028915545,
+        "nice_usec": 0,
+        "nr_periods": 86593,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226902,
+          "cores": 0.791
+        },
+        {
+          "comm": "entangled",
+          "pid": 226909,
+          "cores": 0.733
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226898,
+          "cores": 0.174
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:03.513002+00:00",
+      "cgroup": {
+        "usage_usec": 27581692955,
+        "user_usec": 24552370266,
+        "system_usec": 3029322688,
+        "nice_usec": 0,
+        "nr_periods": 86598,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226902,
+          "cores": 1.16
+        },
+        {
+          "comm": "entangled",
+          "pid": 226909,
+          "cores": 1.083
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226898,
+          "cores": 0.213
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:04.028447+00:00",
+      "cgroup": {
+        "usage_usec": 27583360145,
+        "user_usec": 24553623470,
+        "system_usec": 3029736674,
+        "nice_usec": 0,
+        "nr_periods": 86603,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226909,
+          "cores": 1.343
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226898,
+          "cores": 0.326
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:04.544620+00:00",
+      "cgroup": {
+        "usage_usec": 27583923646,
+        "user_usec": 24553926170,
+        "system_usec": 3029997476,
+        "nice_usec": 0,
+        "nr_periods": 86608,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226923,
+          "cores": 0.621
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226919,
+          "cores": 0.33
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:05.061380+00:00",
+      "cgroup": {
+        "usage_usec": 27584957687,
+        "user_usec": 24554523136,
+        "system_usec": 3030434551,
+        "nice_usec": 0,
+        "nr_periods": 86614,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226923,
+          "cores": 0.988
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226919,
+          "cores": 0.542
+        },
+        {
+          "comm": "entangled",
+          "pid": 226930,
+          "cores": 0.29
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:05.584067+00:00",
+      "cgroup": {
+        "usage_usec": 27585634206,
+        "user_usec": 24554976280,
+        "system_usec": 3030657926,
+        "nice_usec": 0,
+        "nr_periods": 86619,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226930,
+          "cores": 0.6
+        },
+        {
+          "comm": "entangled",
+          "pid": 226923,
+          "cores": 0.542
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226919,
+          "cores": 0.136
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:06.100301+00:00",
+      "cgroup": {
+        "usage_usec": 27586413662,
+        "user_usec": 24555551511,
+        "system_usec": 3030862150,
+        "nice_usec": 0,
+        "nr_periods": 86624,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226930,
+          "cores": 0.689
+        },
+        {
+          "comm": "entangled",
+          "pid": 226923,
+          "cores": 0.669
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226919,
+          "cores": 0.096
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:06.620581+00:00",
+      "cgroup": {
+        "usage_usec": 27587226607,
+        "user_usec": 24556098857,
+        "system_usec": 3031127749,
+        "nice_usec": 0,
+        "nr_periods": 86629,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226930,
+          "cores": 0.736
+        },
+        {
+          "comm": "entangled",
+          "pid": 226923,
+          "cores": 0.659
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226919,
+          "cores": 0.136
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:07.137637+00:00",
+      "cgroup": {
+        "usage_usec": 27588112604,
+        "user_usec": 24556654227,
+        "system_usec": 3031458376,
+        "nice_usec": 0,
+        "nr_periods": 86634,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226923,
+          "cores": 0.672
+        },
+        {
+          "comm": "entangled",
+          "pid": 226930,
+          "cores": 0.653
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226919,
+          "cores": 0.154
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:07.659682+00:00",
+      "cgroup": {
+        "usage_usec": 27589144745,
+        "user_usec": 24557394966,
+        "system_usec": 3031749778,
+        "nice_usec": 0,
+        "nr_periods": 86640,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226930,
+          "cores": 0.909
+        },
+        {
+          "comm": "entangled",
+          "pid": 226923,
+          "cores": 0.832
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226919,
+          "cores": 0.174
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:08.181850+00:00",
+      "cgroup": {
+        "usage_usec": 27590825734,
+        "user_usec": 24558762042,
+        "system_usec": 3032063692,
+        "nice_usec": 0,
+        "nr_periods": 86645,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226923,
+          "cores": 1.436
+        },
+        {
+          "comm": "entangled",
+          "pid": 226930,
+          "cores": 1.436
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226919,
+          "cores": 0.306
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:08.712191+00:00",
+      "cgroup": {
+        "usage_usec": 27591817057,
+        "user_usec": 24559444937,
+        "system_usec": 3032372119,
+        "nice_usec": 0,
+        "nr_periods": 86650,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226923,
+          "cores": 0.861
+        },
+        {
+          "comm": "entangled",
+          "pid": 226930,
+          "cores": 0.766
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226919,
+          "cores": 0.191
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.057
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:09.225066+00:00",
+      "cgroup": {
+        "usage_usec": 27592644094,
+        "user_usec": 24559978425,
+        "system_usec": 3032665668,
+        "nice_usec": 0,
+        "nr_periods": 86655,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226969,
+          "cores": 0.434
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226965,
+          "cores": 0.245
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:09.740869+00:00",
+      "cgroup": {
+        "usage_usec": 27593592377,
+        "user_usec": 24560525583,
+        "system_usec": 3033066794,
+        "nice_usec": 0,
+        "nr_periods": 86660,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226969,
+          "cores": 1.034
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226965,
+          "cores": 0.624
+        },
+        {
+          "comm": "entangled",
+          "pid": 226976,
+          "cores": 0.156
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:10.259073+00:00",
+      "cgroup": {
+        "usage_usec": 27594394418,
+        "user_usec": 24561011876,
+        "system_usec": 3033382541,
+        "nice_usec": 0,
+        "nr_periods": 86666,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226976,
+          "cores": 0.717
+        },
+        {
+          "comm": "entangled",
+          "pid": 226969,
+          "cores": 0.679
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226965,
+          "cores": 0.136
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:10.774516+00:00",
+      "cgroup": {
+        "usage_usec": 27595178623,
+        "user_usec": 24561480715,
+        "system_usec": 3033697908,
+        "nice_usec": 0,
+        "nr_periods": 86671,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226969,
+          "cores": 0.692
+        },
+        {
+          "comm": "entangled",
+          "pid": 226976,
+          "cores": 0.538
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226965,
+          "cores": 0.096
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:11.290848+00:00",
+      "cgroup": {
+        "usage_usec": 27595935130,
+        "user_usec": 24562014039,
+        "system_usec": 3033921091,
+        "nice_usec": 0,
+        "nr_periods": 86676,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226969,
+          "cores": 0.721
+        },
+        {
+          "comm": "entangled",
+          "pid": 226976,
+          "cores": 0.565
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226965,
+          "cores": 0.117
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:11.813133+00:00",
+      "cgroup": {
+        "usage_usec": 27596759325,
+        "user_usec": 24562555191,
+        "system_usec": 3034204134,
+        "nice_usec": 0,
+        "nr_periods": 86681,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226976,
+          "cores": 0.755
+        },
+        {
+          "comm": "entangled",
+          "pid": 226969,
+          "cores": 0.717
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226965,
+          "cores": 0.097
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:12.339764+00:00",
+      "cgroup": {
+        "usage_usec": 27597578458,
+        "user_usec": 24563141136,
+        "system_usec": 3034437322,
+        "nice_usec": 0,
+        "nr_periods": 86686,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226976,
+          "cores": 0.747
+        },
+        {
+          "comm": "entangled",
+          "pid": 226969,
+          "cores": 0.689
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226965,
+          "cores": 0.096
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.057
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:12.861819+00:00",
+      "cgroup": {
+        "usage_usec": 27599117631,
+        "user_usec": 24564222969,
+        "system_usec": 3034894662,
+        "nice_usec": 0,
+        "nr_periods": 86692,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226969,
+          "cores": 1.348
+        },
+        {
+          "comm": "entangled",
+          "pid": 226976,
+          "cores": 1.178
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226965,
+          "cores": 0.323
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:13.404378+00:00",
+      "cgroup": {
+        "usage_usec": 27600634743,
+        "user_usec": 24565349203,
+        "system_usec": 3035285539,
+        "nice_usec": 0,
+        "nr_periods": 86697,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226969,
+          "cores": 1.359
+        },
+        {
+          "comm": "entangled",
+          "pid": 226976,
+          "cores": 1.168
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226965,
+          "cores": 0.325
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.057
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:13.922306+00:00",
+      "cgroup": {
+        "usage_usec": 27601468889,
+        "user_usec": 24565947227,
+        "system_usec": 3035521662,
+        "nice_usec": 0,
+        "nr_periods": 86702,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226999,
+          "cores": 0.461
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226995,
+          "cores": 0.184
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.055
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:14.444111+00:00",
+      "cgroup": {
+        "usage_usec": 27602438076,
+        "user_usec": 24566481062,
+        "system_usec": 3035957013,
+        "nice_usec": 0,
+        "nr_periods": 86707,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226999,
+          "cores": 1.043
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226995,
+          "cores": 0.599
+        },
+        {
+          "comm": "entangled",
+          "pid": 227006,
+          "cores": 0.212
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:14.964998+00:00",
+      "cgroup": {
+        "usage_usec": 27603238708,
+        "user_usec": 24567041655,
+        "system_usec": 3036197053,
+        "nice_usec": 0,
+        "nr_periods": 86713,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226999,
+          "cores": 0.69
+        },
+        {
+          "comm": "entangled",
+          "pid": 227006,
+          "cores": 0.651
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226995,
+          "cores": 0.115
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:15.479146+00:00",
+      "cgroup": {
+        "usage_usec": 27603981037,
+        "user_usec": 24567537423,
+        "system_usec": 3036443613,
+        "nice_usec": 0,
+        "nr_periods": 86718,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226999,
+          "cores": 0.653
+        },
+        {
+          "comm": "entangled",
+          "pid": 227006,
+          "cores": 0.614
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226995,
+          "cores": 0.134
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:15.999956+00:00",
+      "cgroup": {
+        "usage_usec": 27604665872,
+        "user_usec": 24567975189,
+        "system_usec": 3036690682,
+        "nice_usec": 0,
+        "nr_periods": 86723,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226999,
+          "cores": 0.661
+        },
+        {
+          "comm": "entangled",
+          "pid": 227006,
+          "cores": 0.506
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226995,
+          "cores": 0.117
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:16.523194+00:00",
+      "cgroup": {
+        "usage_usec": 27605486755,
+        "user_usec": 24568579455,
+        "system_usec": 3036907299,
+        "nice_usec": 0,
+        "nr_periods": 86728,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227006,
+          "cores": 0.71
+        },
+        {
+          "comm": "entangled",
+          "pid": 226999,
+          "cores": 0.691
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226995,
+          "cores": 0.134
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:17.045231+00:00",
+      "cgroup": {
+        "usage_usec": 27606356305,
+        "user_usec": 24569169262,
+        "system_usec": 3037187043,
+        "nice_usec": 0,
+        "nr_periods": 86733,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226999,
+          "cores": 0.803
+        },
+        {
+          "comm": "entangled",
+          "pid": 227006,
+          "cores": 0.726
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226995,
+          "cores": 0.076
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:17.572292+00:00",
+      "cgroup": {
+        "usage_usec": 27608010656,
+        "user_usec": 24570380530,
+        "system_usec": 3037630126,
+        "nice_usec": 0,
+        "nr_periods": 86739,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 226999,
+          "cores": 1.533
+        },
+        {
+          "comm": "entangled",
+          "pid": 227006,
+          "cores": 1.303
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 226995,
+          "cores": 0.287
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:18.084440+00:00",
+      "cgroup": {
+        "usage_usec": 27609567241,
+        "user_usec": 24571554557,
+        "system_usec": 3038012684,
+        "nice_usec": 0,
+        "nr_periods": 86744,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:18.617889+00:00",
+      "cgroup": {
+        "usage_usec": 27610167839,
+        "user_usec": 24571873874,
+        "system_usec": 3038293964,
+        "nice_usec": 0,
+        "nr_periods": 86749,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227020,
+          "cores": 0.644
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227016,
+          "cores": 0.39
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.078
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:19.134417+00:00",
+      "cgroup": {
+        "usage_usec": 27611191904,
+        "user_usec": 24572494454,
+        "system_usec": 3038697449,
+        "nice_usec": 0,
+        "nr_periods": 86754,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227020,
+          "cores": 1.05
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227016,
+          "cores": 0.412
+        },
+        {
+          "comm": "entangled",
+          "pid": 227027,
+          "cores": 0.412
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:19.657125+00:00",
+      "cgroup": {
+        "usage_usec": 27611755879,
+        "user_usec": 24572887313,
+        "system_usec": 3038868566,
+        "nice_usec": 0,
+        "nr_periods": 86759,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227020,
+          "cores": 0.503
+        },
+        {
+          "comm": "entangled",
+          "pid": 227027,
+          "cores": 0.426
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227016,
+          "cores": 0.097
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:20.192750+00:00",
+      "cgroup": {
+        "usage_usec": 27612586450,
+        "user_usec": 24573455537,
+        "system_usec": 3039130913,
+        "nice_usec": 0,
+        "nr_periods": 86765,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227027,
+          "cores": 0.689
+        },
+        {
+          "comm": "entangled",
+          "pid": 227020,
+          "cores": 0.67
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227016,
+          "cores": 0.153
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.077
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:20.708932+00:00",
+      "cgroup": {
+        "usage_usec": 27613370253,
+        "user_usec": 24574009356,
+        "system_usec": 3039360896,
+        "nice_usec": 0,
+        "nr_periods": 86770,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227027,
+          "cores": 0.691
+        },
+        {
+          "comm": "entangled",
+          "pid": 227020,
+          "cores": 0.635
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227016,
+          "cores": 0.131
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:21.228445+00:00",
+      "cgroup": {
+        "usage_usec": 27614403668,
+        "user_usec": 24574667292,
+        "system_usec": 3039736376,
+        "nice_usec": 0,
+        "nr_periods": 86775,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227027,
+          "cores": 0.678
+        },
+        {
+          "comm": "entangled",
+          "pid": 227020,
+          "cores": 0.659
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227016,
+          "cores": 0.136
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:21.741255+00:00",
+      "cgroup": {
+        "usage_usec": 27615278368,
+        "user_usec": 24575274451,
+        "system_usec": 3040003916,
+        "nice_usec": 0,
+        "nr_periods": 86780,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227027,
+          "cores": 0.77
+        },
+        {
+          "comm": "entangled",
+          "pid": 227020,
+          "cores": 0.731
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227016,
+          "cores": 0.154
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:22.260920+00:00",
+      "cgroup": {
+        "usage_usec": 27616903294,
+        "user_usec": 24576495564,
+        "system_usec": 3040407729,
+        "nice_usec": 0,
+        "nr_periods": 86786,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227020,
+          "cores": 1.503
+        },
+        {
+          "comm": "entangled",
+          "pid": 227027,
+          "cores": 1.386
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227016,
+          "cores": 0.273
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:22.793395+00:00",
+      "cgroup": {
+        "usage_usec": 27618596117,
+        "user_usec": 24577786150,
+        "system_usec": 3040809966,
+        "nice_usec": 0,
+        "nr_periods": 86791,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227020,
+          "cores": 1.557
+        },
+        {
+          "comm": "entangled",
+          "pid": 227027,
+          "cores": 1.365
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227016,
+          "cores": 0.25
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:23.314879+00:00",
+      "cgroup": {
+        "usage_usec": 27619178495,
+        "user_usec": 24578068644,
+        "system_usec": 3041109850,
+        "nice_usec": 0,
+        "nr_periods": 86796,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227050,
+          "cores": 0.601
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227046,
+          "cores": 0.263
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:23.829101+00:00",
+      "cgroup": {
+        "usage_usec": 27620164099,
+        "user_usec": 24578591090,
+        "system_usec": 3041573008,
+        "nice_usec": 0,
+        "nr_periods": 86801,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227050,
+          "cores": 1.075
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227046,
+          "cores": 0.422
+        },
+        {
+          "comm": "entangled",
+          "pid": 227057,
+          "cores": 0.365
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:24.363289+00:00",
+      "cgroup": {
+        "usage_usec": 27621037159,
+        "user_usec": 24579177951,
+        "system_usec": 3041859208,
+        "nice_usec": 0,
+        "nr_periods": 86807,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227050,
+          "cores": 0.796
+        },
+        {
+          "comm": "entangled",
+          "pid": 227057,
+          "cores": 0.718
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227046,
+          "cores": 0.097
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:24.892657+00:00",
+      "cgroup": {
+        "usage_usec": 27621840967,
+        "user_usec": 24579763025,
+        "system_usec": 3042077941,
+        "nice_usec": 0,
+        "nr_periods": 86812,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227050,
+          "cores": 0.73
+        },
+        {
+          "comm": "entangled",
+          "pid": 227057,
+          "cores": 0.655
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227046,
+          "cores": 0.094
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.056
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:25.425833+00:00",
+      "cgroup": {
+        "usage_usec": 27622663497,
+        "user_usec": 24580304944,
+        "system_usec": 3042358552,
+        "nice_usec": 0,
+        "nr_periods": 86817,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227050,
+          "cores": 0.717
+        },
+        {
+          "comm": "entangled",
+          "pid": 227057,
+          "cores": 0.623
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227046,
+          "cores": 0.151
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.076
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:25.943324+00:00",
+      "cgroup": {
+        "usage_usec": 27623452734,
+        "user_usec": 24580838875,
+        "system_usec": 3042613859,
+        "nice_usec": 0,
+        "nr_periods": 86822,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227057,
+          "cores": 0.657
+        },
+        {
+          "comm": "entangled",
+          "pid": 227050,
+          "cores": 0.62
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227046,
+          "cores": 0.15
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:26.464888+00:00",
+      "cgroup": {
+        "usage_usec": 27624592691,
+        "user_usec": 24581596254,
+        "system_usec": 3042996437,
+        "nice_usec": 0,
+        "nr_periods": 86828,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227057,
+          "cores": 1.004
+        },
+        {
+          "comm": "entangled",
+          "pid": 227050,
+          "cores": 0.985
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227046,
+          "cores": 0.193
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:26.992040+00:00",
+      "cgroup": {
+        "usage_usec": 27626267819,
+        "user_usec": 24582776409,
+        "system_usec": 3043491409,
+        "nice_usec": 0,
+        "nr_periods": 86833,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227050,
+          "cores": 1.534
+        },
+        {
+          "comm": "entangled",
+          "pid": 227057,
+          "cores": 1.362
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227046,
+          "cores": 0.269
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:27.506351+00:00",
+      "cgroup": {
+        "usage_usec": 27627428916,
+        "user_usec": 24583647067,
+        "system_usec": 3043781849,
+        "nice_usec": 0,
+        "nr_periods": 86838,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227071,
+          "cores": 0.209
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:28.028118+00:00",
+      "cgroup": {
+        "usage_usec": 27628337224,
+        "user_usec": 24584092464,
+        "system_usec": 3044244759,
+        "nice_usec": 0,
+        "nr_periods": 86843,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227071,
+          "cores": 0.953
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227067,
+          "cores": 0.525
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:28.549112+00:00",
+      "cgroup": {
+        "usage_usec": 27629189602,
+        "user_usec": 24584590395,
+        "system_usec": 3044599207,
+        "nice_usec": 0,
+        "nr_periods": 86848,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227071,
+          "cores": 0.843
+        },
+        {
+          "comm": "entangled",
+          "pid": 227078,
+          "cores": 0.517
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227067,
+          "cores": 0.23
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:29.066537+00:00",
+      "cgroup": {
+        "usage_usec": 27630017085,
+        "user_usec": 24585190732,
+        "system_usec": 3044826352,
+        "nice_usec": 0,
+        "nr_periods": 86854,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227071,
+          "cores": 0.711
+        },
+        {
+          "comm": "entangled",
+          "pid": 227078,
+          "cores": 0.691
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227067,
+          "cores": 0.115
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:29.601813+00:00",
+      "cgroup": {
+        "usage_usec": 27630861724,
+        "user_usec": 24585779002,
+        "system_usec": 3045082722,
+        "nice_usec": 0,
+        "nr_periods": 86859,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227071,
+          "cores": 0.734
+        },
+        {
+          "comm": "entangled",
+          "pid": 227078,
+          "cores": 0.715
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227067,
+          "cores": 0.174
+        },
+        {
+          "comm": "python3",
+          "pid": 226724,
+          "cores": 0.058
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:30.117931+00:00",
+      "cgroup": {
+        "usage_usec": 27631656914,
+        "user_usec": 24586295837,
+        "system_usec": 3045361076,
+        "nice_usec": 0,
+        "nr_periods": 86864,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227071,
+          "cores": 0.654
+        },
+        {
+          "comm": "entangled",
+          "pid": 227078,
+          "cores": 0.654
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227067,
+          "cores": 0.131
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:30.632516+00:00",
+      "cgroup": {
+        "usage_usec": 27632434041,
+        "user_usec": 24586869089,
+        "system_usec": 3045564952,
+        "nice_usec": 0,
+        "nr_periods": 86869,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227071,
+          "cores": 0.679
+        },
+        {
+          "comm": "entangled",
+          "pid": 227078,
+          "cores": 0.679
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227067,
+          "cores": 0.116
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:31.156682+00:00",
+      "cgroup": {
+        "usage_usec": 27633690724,
+        "user_usec": 24587770306,
+        "system_usec": 3045920418,
+        "nice_usec": 0,
+        "nr_periods": 86874,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227071,
+          "cores": 1.185
+        },
+        {
+          "comm": "entangled",
+          "pid": 227078,
+          "cores": 0.972
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227067,
+          "cores": 0.233
+        }
+      ],
+      "active_builds": []
+    },
+    {
+      "utc": "2026-12-01T19:05:31.676365+00:00",
+      "cgroup": {
+        "usage_usec": 27635431842,
+        "user_usec": 24589098086,
+        "system_usec": 3046333755,
+        "nice_usec": 0,
+        "nr_periods": 86880,
+        "nr_throttled": 49679,
+        "throttled_usec": 4427174821,
+        "nr_bursts": 0,
+        "burst_usec": 0
+      },
+      "top_processes": [
+        {
+          "comm": "entangled",
+          "pid": 227071,
+          "cores": 1.564
+        },
+        {
+          "comm": "entangled",
+          "pid": 227078,
+          "cores": 1.392
+        },
+        {
+          "comm": "greeting-driver",
+          "pid": 227067,
+          "cores": 0.324
+        }
+      ],
+      "active_builds": []
+    }
+  ],
+  "exit_code": 0,
+  "error": null,
+  "active_builds": [],
+  "remote_diagnostics": {
+    "remote / 1": {
+      "p95_ratios": [
+        0.9164721573857952,
+        1.0235198702351989,
+        0.9319384319384318,
+        0.9118464258651174
+      ],
+      "throughput_ratios": [
+        1.0272277227722773,
+        0.9226730310262531,
+        1.0445757250268528,
+        1.0470557984057598
+      ],
+      "repeat_spreads": [
+        {
+          "p95_larger_over_smaller": 1.067607928319305,
+          "throughput_larger_over_smaller": 1.0364944059669687
+        },
+        {
+          "p95_larger_over_smaller": 1.0489400680450143,
+          "throughput_larger_over_smaller": 1.0592469545957919
+        }
+      ],
+      "p95_median": 0.9242052946621135,
+      "throughput_median": 1.0359017238995651,
+      "p95_exceeds_in_at_least_three_of_four": false,
+      "throughput_misses_in_at_least_three_of_four": false,
+      "both_miss_in_at_least_three_of_four": false
+    },
+    "remote / 4": {
+      "p95_ratios": [
+        0.8422876949740034,
+        1.1339359079704192,
+        1.2761385503527902,
+        0.9603517432891082
+      ],
+      "throughput_ratios": [
+        1.0369957429556051,
+        1.0330372616984402,
+        0.8261702127659575,
+        0.9521823176314986
+      ],
+      "repeat_spreads": [
+        {
+          "p95_larger_over_smaller": 1.0522596548890715,
+          "throughput_larger_over_smaller": 1.0143039090820025
+        },
+        {
+          "p95_larger_over_smaller": 1.1200699745547074,
+          "throughput_larger_over_smaller": 1.0830528715666052
+        }
+      ],
+      "p95_median": 1.0471438256297638,
+      "throughput_median": 0.9926097896649695,
+      "p95_exceeds_in_at_least_three_of_four": false,
+      "throughput_misses_in_at_least_three_of_four": false,
+      "both_miss_in_at_least_three_of_four": false
+    }
+  },
+  "finished_utc": "2026-12-01T19:05:32.520421+00:00",
+  "raw_files_sha256": {
+    "1-1-A.log": "562e2ae852a7b2841454a459e49dd40cc54ba92ef828fc8d5e63aabb1d694e0d",
+    "1-2-B.log": "73cb97d650ad439ca9502bc090d351f230169a31898a209cb6b2582b47a654ec",
+    "2-1-A.log": "ba52130ba41fd686011b62965c02cac28fd1af39f4583fbad4db9bee97ee8724",
+    "2-2-A.log": "dc03ca62b54627e43dbf42ae2372274800c752dc97fb6fa8abb0397c7efbe198",
+    "3-1-B.log": "c61b6a304f64756f3941efb6f274fd9385e7a101c0ee4fb96760af6a243f0f99",
+    "3-2-A.log": "b3f64800405237887d227a783c5dd8e58c60c343a04b107d544794f3187fe63f",
+    "4-1-B.log": "9f33f200d0ad48f3c3ed8d05dddd2eeeb16e8f7dbe015a0f11c2ac0c19c3e495",
+    "4-2-A.log": "4a0f5b63664709764742df475f45698f7b1aa973ed65df335a3370a021cba383",
+    "5-1-B.log": "e1185dd7f7d3e11301660292ba3abdb057796d260e5bd84f370c912fd6c599db",
+    "5-2-B.log": "ccb059e254842937101ff4f1501d484c50a01bdfe2e73f18d0a80e6966990ac6",
+    "6-1-A.log": "7d2bd923a06472ce884f9334bd41b9d2b414ba29105137f7a2bbeaa5d85879a1",
+    "6-2-B.log": "d219693e8809c0346bdd503e7582bd3b07f0368e517e0ffa2f4a8917931d5a8a"
+  }
+}

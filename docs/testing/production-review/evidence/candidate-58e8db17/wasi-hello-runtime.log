@@ -1,0 +1,83 @@
+    Blocking waiting for file lock on build directory
+   Compiling smallvec v1.16.6
+   Compiling crypto-common v0.2.2
+   Compiling cranelift-bitset v0.123.23
+   Compiling crypto-bigint v0.7.11
+   Compiling digest v0.11.3
+   Compiling cranelift-entity v0.123.23
+   Compiling gimli v0.32.3
+   Compiling regalloc2 v0.12.2
+   Compiling cranelift-bforest v0.123.23
+   Compiling pulley-interpreter v36.0.23
+   Compiling entangle-types v0.1.0 (/workspace/Entanglement/crates/entangle-types)
+   Compiling parking_lot_core v0.9.12
+   Compiling signature v3.0.0
+   Compiling sec1 v0.8.1
+   Compiling serde_json v1.0.149
+   Compiling tracing v0.1.44
+   Compiling elliptic-curve v0.14.3
+   Compiling object v0.37.3
+   Compiling cranelift-codegen v0.123.23
+   Compiling parking_lot v0.12.5
+   Compiling wasmparser v0.236.1
+   Compiling primefield v0.14.0
+   Compiling hmac v0.13.0
+   Compiling indexmap v2.14.0
+   Compiling wit-parser v0.236.1
+   Compiling wasmprinter v0.236.1
+   Compiling postcard v1.1.3
+   Compiling rfc6979 v0.6.0
+   Compiling wnaf v0.14.1
+   Compiling sha2 v0.11.0
+   Compiling toml_edit v0.22.27
+   Compiling curve25519-dalek v5.1.0
+   Compiling wasmtime-environ v36.0.23
+   Compiling icu_normalizer v2.2.0
+   Compiling primeorder v0.14.0
+   Compiling ecdsa v0.17.0
+   Compiling cranelift-frontend v0.123.23
+   Compiling cranelift-native v0.123.23
+   Compiling wasmtime-internal-wit-bindgen v36.0.23
+   Compiling ed25519 v3.0.0
+   Compiling ed25519-dalek v3.0.0
+   Compiling wasmtime-internal-component-macro v36.0.23
+   Compiling wasmtime-internal-cranelift v36.0.23
+   Compiling p256 v0.14.0
+   Compiling idna_adapter v1.2.2
+   Compiling rand_chacha v0.3.1
+   Compiling wasmtime-internal-unwinder v36.0.23
+   Compiling toml v0.8.23
+   Compiling biscuit-auth v7.0.0-alpha.4
+   Compiling wasmtime v36.0.23
+   Compiling tokio v1.54.1
+   Compiling rand v0.8.6
+   Compiling idna v1.1.0
+   Compiling url v2.5.9
+   Compiling cap-rand v3.4.6
+   Compiling wasmtime-wasi-io v36.0.23
+   Compiling entangle-biscuits v0.1.0 (/workspace/Entanglement/crates/entangle-biscuits)
+   Compiling cap-net-ext v3.4.6
+   Compiling tracing-serde v0.2.0
+   Compiling wasmtime-wasi v36.0.23
+   Compiling tracing-subscriber v0.3.23
+   Compiling entangle-manifest v0.1.0 (/workspace/Entanglement/crates/entangle-manifest)
+   Compiling entangle-peers v0.1.0 (/workspace/Entanglement/crates/entangle-peers)
+   Compiling entangle-observability v0.1.0 (/workspace/Entanglement/crates/entangle-observability)
+   Compiling entangle-broker v0.1.0 (/workspace/Entanglement/crates/entangle-broker)
+   Compiling entangle-signing v0.1.0 (/workspace/Entanglement/crates/entangle-signing)
+   Compiling entangle-ipc v0.1.0 (/workspace/Entanglement/crates/entangle-ipc)
+   Compiling entangle-core v0.1.0 (/workspace/Entanglement/crates/entangle-core)
+   Compiling entangle-host v0.1.0 (/workspace/Entanglement/crates/entangle-host)
+   Compiling entangle-runtime v0.1.0 (/workspace/Entanglement/crates/entangle-runtime)
+    Finished `test` profile [unoptimized] target(s) in 6m 35s
+     Running tests/hello_world_e2e.rs (target/debug/deps/hello_world_e2e-7fec7a467334d2a4)
+
+running 1 test
+info: syncing channel updates for 1.91-x86_64-unknown-linux-gnu
+info: latest update on 2025-11-10 for version 1.91.1 (ed61e7d7e 2025-11-07)
+info: downloading component rust-src
+    Finished `release` profile [optimized] target(s) in 0.14s
+test hello_world_full_pipeline ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.25s
+

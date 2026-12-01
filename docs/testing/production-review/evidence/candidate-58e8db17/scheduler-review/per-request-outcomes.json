@@ -1,0 +1,44 @@
+[
+  {
+    "coordinator": "A",
+    "task_scope": "B only",
+    "benign_request": "hold 32 one-credit streams",
+    "frozen": "32 first chunks verified",
+    "combined": "32 first chunks verified"
+  },
+  {
+    "coordinator": "C",
+    "task_scope": "authenticated B and D reports after fill",
+    "benign_request": "capability query per peer",
+    "frozen": "both include exact plugin; no slot field",
+    "combined": "same exact plugin; B=0 D=32"
+  },
+  {
+    "coordinator": "C",
+    "task_scope": "B only",
+    "benign_request": "open independent stream",
+    "frozen": "worker busy",
+    "combined": "worker busy"
+  },
+  {
+    "coordinator": "C",
+    "task_scope": "D only",
+    "benign_request": "open independent stream",
+    "frozen": "verified both signed chunks; Hello, x!",
+    "combined": "verified both signed chunks; Hello, x!"
+  },
+  {
+    "coordinator": "C",
+    "task_scope": "B and D",
+    "benign_request": "open new independent stream",
+    "frozen": "worker busy; selected prior preferred B",
+    "combined": "selected D; verified both signed chunks; Hello, x!"
+  },
+  {
+    "coordinator": "C",
+    "task_scope": "B only after 32 streams finished",
+    "benign_request": "open new independent stream using previously acquired snapshot",
+    "frozen": "unreached after preceding assertion",
+    "combined": "selected B; verified both signed chunks; Hello, x!"
+  }
+]

@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_utc": "2026-12-01T18:16:38+00:00",
+  "finished_utc": "2026-12-01T18:16:41+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/deny-examples-hello-world.log.gz",
+  "sha256": "f068c47cb2062ad6054105e6821cd15cd187f9e97b09e3f7b073f026fea86eeb",
+  "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path examples/hello-world/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/dependency-policy.toml advisories bans licenses sources",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-58e8db17/deny-examples-hello-world.json",
+  "source_receipt_sha256": "bae45747b5b08ee3e7fd85b233a130492a661f6cdb41484c1ae28afcf4ffd0d4"
+}

@@ -1,0 +1,15 @@
+{
+  "command": [
+    "git",
+    "ls-remote",
+    "https://github.com/RustSec/advisory-db.git",
+    "refs/heads/main"
+  ],
+  "started_utc": "2026-12-01T19:31:26.561176+00:00",
+  "finished_utc": "2026-12-01T19:31:27.885107+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/rustsec-prerelease-freshness.log",
+  "sha256": "8ea49d441b3e2ff93548c4f67f92af137cd95660f9799462828657585936c0cc"
+}

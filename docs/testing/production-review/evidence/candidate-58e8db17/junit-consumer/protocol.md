@@ -1,0 +1,3 @@
+# Read distributed Rust test results with an existing JUnit consumer
+
+Read the actual 17-suite upstream XML export with PyPI junitparser 5.0.3. Compare its suite names, case identities, totals, outcomes, wall times, signed suite properties and each worker attempt with the JSON emitted by the same release CLI workload. Also convert every report in the controlled retry qualification through the public converter and compare the output using the same independent consumer. Include ignored, failed and recovered cases whenever present. Preserve all input digests, the installed consumer wheel digest and the consumer's reported version. Treat any discrepancy as a failed compatibility check. These application-level checks use signed jobs on this Linux host.

@@ -1,0 +1,64 @@
+{
+  "registered_utc": "2026-12-01T19:10:46.069834+00:00",
+  "source": {
+    "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479"
+  },
+  "binding_sha256": {
+    "docs/testing/production-review/evidence/candidate-58e8db17/raw-batch/run.py": "297cf848c6cf92722ee420ddfc07810e9ee86c38b941a4da4cb7e58f634e39ff",
+    "docs/testing/production-review/evidence/candidate-58e8db17/raw-batch/result.json": "26c6e5e83679e61244e484c9b265795ce1854750319de16d72e3e2dc886168c2",
+    "docs/testing/production-review/evidence/candidate-58e8db17/raw-batch/preregistration.json": "4009d2e0bbd0cc87eaf64cd9dab117350208d4c49429482e9e88f6b0c6edfe15",
+    "docs/testing/production-review/evidence/candidate-58e8db17/performance/run.py": "7bfc14f5e9acede63bce3e9b3ce882a4f191d9558738d16d5f10bee720cc1de1",
+    "docs/testing/production-review/evidence/candidate-58e8db17/performance/preregistration.json": "61b5dce87312d533f4e2e1607b124abfc4614cde45f2c6ec613db99255b9612e",
+    "docs/testing/production-review/evidence/candidate-58e8db17/same-jammy-local-supplement/results.json": "1e53df9bf9d685ad4955bb3c2e0a94179c779cea9580e0ecbb74c35c04ef6327",
+    "docs/testing/production-review/evidence/candidate-58e8db17/same-jammy-remote-supplement/results.json": "da065e6aa19cc7931fb2da381517df7f4d0193f4c447590e7d09b92ae57c1d74"
+  },
+  "runner_sha256": "7e2f25218d2c05a7fa46a9638eaf76f3bf19a8d8916ef91116b23a2cadda1f88",
+  "archives": {
+    "A": {
+      "label": "3a2a1cbf official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+      "source_id": "sha256:9e704446d6f00db52111aca851cf86ffe71d1082f42cf4f7c7427fb150020b05",
+      "archive": "target/release-candidate/3a2a1cbff77e-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-3a2a1cbf/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build.",
+      "sha256": "17f751b97b433f9e4831da58b8d22d42251974891f99aa0498cc7c49f2017304",
+      "blake3": "4b27fa4649a63366c4908abd4b5958780dd6f5e2f7a63950af21b50ffbdac294",
+      "release_receipt_sha256": "7034e7433471ee778edf7681d3ed265125251235d64176b74c270fb07d602649",
+      "files_sha256": {
+        "entangle": "ed38ae4c7a855381f02049802b143607d05acd841bae8fe3be48bcd5208d9489",
+        "entangled": "56fbeffc7ed42cbce40b5be23a1c614806b26df8031b33cdf2ac459df35a890c"
+      }
+    },
+    "B": {
+      "label": "58e8db17 official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+      "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+      "archive": "target/release-candidate/58e8db1786fc-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build.",
+      "sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+      "blake3": "bd39bac8ae647c1d655613ebcf5f47fabd2fb0d50387bdc8fd02a9e28d418eee",
+      "release_receipt_sha256": "f05c99008f803f943447a76b3558fea780af55130fe3ecdca9fb69fe5d847325",
+      "files_sha256": {
+        "entangle": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4",
+        "entangled": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a"
+      }
+    }
+  },
+  "order": [
+    "A",
+    "B",
+    "B",
+    "A"
+  ],
+  "jobs": 3,
+  "tile_edge_px": 1024,
+  "route_timeout_s": 100,
+  "probe_input_sha256": "f1226a10d94dc97b18b1a276d10c89eade721d091abe21319e4fb6bcda6ef26b",
+  "probe_output_sha256": "6ea5ad69f13707e4000f4048046d0f7cf4636bc807ed70efc600d1a1af044e3d",
+  "launch": "Performance owner only, after all earlier timing windows. No overlap with either cold compiler or other workload. Preserve concurrent process samples from the standard performance monitor and flag any detected active compiler as contention.",
+  "scope": "Observational repeat only. One fresh four-daemon cluster per release arm using the original two RAW inputs and fixed PNG SHA-256 reference. Run unchanged local then natural mesh CLI once per cluster. Keep all exact output hashes, per-tile ordinal attribution, declared peer IDs and zero counts. No timing comparison, retries to recover coverage, forced sharding or instrumentation. Completed original primary result remains immutable.",
+  "probes": "Retain the original singleton readiness for all workers. Immediately before and after the natural mesh run, use one additional 32x32 signed plugin invocation per allowed worker via separate RPC with CPU 0, RAM 256 MiB, and identical original input and output hashes. Capture returned peer, score, reason and any error. Payload stays below the 256KiB large-upload threshold.",
+  "coverage": "All verified images and allowed workers are retained even when one worker receives zero tiles. Any wrong/missing image bytes, invalid source, invalid worker, CLI error or inconsistent tile count is an arm error. Continue the fixed schedule while preserving all arm failures."
+}

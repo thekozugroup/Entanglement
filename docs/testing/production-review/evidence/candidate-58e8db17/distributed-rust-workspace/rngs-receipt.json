@@ -1,0 +1,316 @@
+{
+  "started_utc": "2026-12-01T18:39:38Z",
+  "finished_utc": "2026-12-01T18:40:37Z",
+  "elapsed_s": 58.24345442699996,
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "command": [
+    "cargo",
+    "+1.91.1",
+    "test",
+    "--offline",
+    "--locked",
+    "--workspace",
+    "--target",
+    "wasm32-wasip2",
+    "--no-fail-fast"
+  ],
+  "daemon_sha256": "a5c1bc33bb990b5b2b75e43e0f01cbaf70f2dfae0e98826c4029ab10bde9a2f9",
+  "cli_sha256": "65608d02f4ee59c0b35bf02e538eae853f3e180ed0c67fc37ba0e2e3ebbe6fab",
+  "driver_sha256": "b92a939512e9cc38e2413357fbbc72a389faca59b4898c44d8abba0c0c29b79f",
+  "rustdoc_observer_sha256": "3f6e3c6cae8314aea78305e32175419c3b36a014d3fee85dfc57dbb5623ef2b7",
+  "sharder_sha256": "ee3c237f6048507b5bf92b9ac3ae20ee3bd423b3846c0c1d055911ae26e86bcf",
+  "upstream_commit": "aeaa3f312f915fdf72f0d43af6a84197b079bf81",
+  "upstream_diff": "",
+  "dependency_lock_sha256": "3192202a77857b38733c7594a9a67a8d2970d51c6176487b48c83578c58ea888",
+  "exit_code": 0,
+  "candidate_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "native_command": [
+    "cargo",
+    "+1.91.1",
+    "test",
+    "--offline",
+    "--locked",
+    "--workspace",
+    "--no-fail-fast"
+  ],
+  "native_exit": 0,
+  "uncompressed_archive_sha256": {
+    "rngs-distributed.json.gz": "79f911ea990f346e09b557227d849e84f1b49d10a397fd8103985a4046443ace",
+    "rngs-distributed-cargo.log.gz": "62b31b5d3289cedd1e2f0459f72ca85ab0f2a0ca6888e1b69b900dc3c9b14b16",
+    "rngs-native-cargo.log.gz": "b1a895f68d65610bd8a20ea66a74a6c30f437dd479dc109940a536fbaeaddc31"
+  },
+  "native_parity": {
+    "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+    "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "upstream_commit": "aeaa3f312f915fdf72f0d43af6a84197b079bf81",
+    "lock_sha256": "3192202a77857b38733c7594a9a67a8d2970d51c6176487b48c83578c58ea888",
+    "known_workspace_members": [
+      "rand_chacha",
+      "rand_hc",
+      "rand_isaac",
+      "rand_jitter",
+      "rand_mwcx",
+      "rand_pcg",
+      "rand_sfc",
+      "rand_xorshift",
+      "rand_xoshiro"
+    ],
+    "native_counts": {
+      "ordinary": {
+        "passed": 198
+      },
+      "rustdoc": {
+        "ignored": 2,
+        "passed": 24
+      }
+    },
+    "remote_counts": {
+      "ordinary": {
+        "passed": 198
+      },
+      "rustdoc": {
+        "passed": 24,
+        "ignored": 2
+      }
+    },
+    "named_inventory_identical": true,
+    "all_dispositions_identical": true,
+    "differences": [],
+    "rustdoc_evidence_errors": [],
+    "cargo_exit": 0,
+    "worker_attempts": {
+      "6339f710f8d9992a67975efa9f36b1d4": 126,
+      "119b2ff0563f7d7093b4bb723813f3e4": 96
+    },
+    "native_log_sha256": "b1a895f68d65610bd8a20ea66a74a6c30f437dd479dc109940a536fbaeaddc31",
+    "distributed_report_sha256": "79f911ea990f346e09b557227d849e84f1b49d10a397fd8103985a4046443ace",
+    "sharder_sha256": "ee3c237f6048507b5bf92b9ac3ae20ee3bd423b3846c0c1d055911ae26e86bcf",
+    "driver_sha256": "b92a939512e9cc38e2413357fbbc72a389faca59b4898c44d8abba0c0c29b79f",
+    "rustdoc_observer_sha256": "3f6e3c6cae8314aea78305e32175419c3b36a014d3fee85dfc57dbb5623ef2b7",
+    "ordinary_components": [
+      "128ea19a6be29c1bb88ac90f8f292c8dbe1cbcaeb3ad1b726259c8955a3538f4",
+      "1fe10ae04b1059e5a4ce789c454de63b803f9e3dc56429db51e67611237e1cbc",
+      "2437c492fb405afd84db238f2fa52e769c35054aeee70b63a1be205332125fa0",
+      "24fe100a933021c11eb6f2abf751896acb18dd4a9e5d9264e5f15cc626f5f389",
+      "29b3dde09b5c6f32ad35256651a24c3999561757f732b12d710558e82b9c7f22",
+      "3bb015996df7a0907c3128b422094a21f48761c271220c54f41d0c30c9374d28",
+      "4a053eb3e83fcbba028cd5a67fcb4183a460e4b638911404fd0307f9b2a17357",
+      "5f6fb7a2c44fdf4aa7e289efad4cb08b3890091d3e671284d9781e235cf340b9",
+      "81bf39493345f699ee8780c3563199edb3d1332b47518597a0e8dd78e368c087",
+      "8e318003776dd9651f71e5372469f65652d297d7dfe93356ea8352e1b1b1b0b8",
+      "9ff2a611dfcb487496b827cf77601bf8e6903add01dc3aea6de99729db7c236a",
+      "a019ca5256e15035c2105423da4e9f33d91629fcf94afeed2f374a8b3c784e29",
+      "d82399e19084ea22329003e8713c20a86af4eb7c7c4d3389da32804786d71fa9",
+      "efb783190ee87eff223e1118afec0423f9d2d2242f06711a2a302b0c3b10d125",
+      "f1c117dfe654741d80661573f42c8e9aa60e7f82a4306ebf7d15dae606b8fff1",
+      "f65b82393c106101a4660afdbba6e5664aeead972e5f21305a72a785adbdb349",
+      "f7607972937438c84bc7203e1707416a46b29f5ab49dbc7c5f547ae16d40b3d2"
+    ],
+    "standalone_doc_components": {},
+    "cluster_setup_s": 42.94366887200067,
+    "cargo_elapsed_s": 58.24345442699996,
+    "target_durations": [
+      {
+        "package": "rand_xoshiro",
+        "target": "rand_xoshiro",
+        "kind": "lib",
+        "seconds": 6.849825925000005
+      },
+      {
+        "package": "rand_mwcx",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 3.6211231609995593
+      },
+      {
+        "package": "rand_chacha",
+        "target": "rand_chacha",
+        "kind": "lib",
+        "seconds": 0.2534204599996883
+      },
+      {
+        "package": "rand_pcg",
+        "target": "lcg128xsl64",
+        "kind": "test",
+        "seconds": 0.06807752099939535
+      },
+      {
+        "package": "rand_xoshiro",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 2.521400132999588
+      },
+      {
+        "package": "rand_xorshift",
+        "target": "rand_xorshift",
+        "kind": "lib",
+        "seconds": 0.1342053210000813
+      },
+      {
+        "package": "rand_pcg",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 3.2743096419999347
+      },
+      {
+        "package": "rand_isaac",
+        "target": "rand_isaac",
+        "kind": "lib",
+        "seconds": 0.5105470170001354
+      },
+      {
+        "package": "rand_xorshift",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 2.8778586059997906
+      },
+      {
+        "package": "rand_chacha",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 3.79054678600005
+      },
+      {
+        "package": "rand_pcg",
+        "target": "lcg128cmdxsm64",
+        "kind": "test",
+        "seconds": 0.10120283199921687
+      },
+      {
+        "package": "rand_xorshift",
+        "target": "mod",
+        "kind": "test",
+        "seconds": 0.13662122400000953
+      },
+      {
+        "package": "rand_pcg",
+        "target": "mcg128xsl64",
+        "kind": "test",
+        "seconds": 0.09612657399975433
+      },
+      {
+        "package": "rand_mwcx",
+        "target": "serde",
+        "kind": "test",
+        "seconds": 0.1145217989997036
+      },
+      {
+        "package": "rand_hc",
+        "target": "rand_hc",
+        "kind": "lib",
+        "seconds": 0.10388301300008607
+      },
+      {
+        "package": "rand_xoshiro",
+        "target": "serde",
+        "kind": "test",
+        "seconds": 0.10941165500025818
+      },
+      {
+        "package": "rand_jitter",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 3.093416697000066
+      },
+      {
+        "package": "rand_sfc",
+        "target": "rand_sfc",
+        "kind": "lib",
+        "seconds": 0.19900284100003773
+      },
+      {
+        "package": "rand_pcg",
+        "target": "lcg64xsh32",
+        "kind": "test",
+        "seconds": 0.05976446600016061
+      },
+      {
+        "package": "rand_mwcx",
+        "target": "rand_mwcx",
+        "kind": "lib",
+        "seconds": 1.8930613910006286
+      },
+      {
+        "package": "rand_jitter",
+        "target": "mod",
+        "kind": "test",
+        "seconds": 0.10244304099978763
+      },
+      {
+        "package": "rand_jitter",
+        "target": "rand_jitter",
+        "kind": "lib",
+        "seconds": 0.1419853890001832
+      },
+      {
+        "package": "rand_pcg",
+        "target": "rand_pcg",
+        "kind": "lib",
+        "seconds": 0.15006419600013032
+      },
+      {
+        "package": "rand_pcg",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 6.10491920000004
+      },
+      {
+        "package": "rand_xorshift",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 5.697525499999756
+      },
+      {
+        "package": "rand_mwcx",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 6.854238577000615
+      },
+      {
+        "package": "rand_isaac",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 0.1620358460004354
+      },
+      {
+        "package": "rand_chacha",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 6.951844311999594
+      },
+      {
+        "package": "rand_jitter",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 6.006865002000268
+      },
+      {
+        "package": "rand_xoshiro",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 4.592427825000414
+      },
+      {
+        "package": "rand_hc",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 0.22603779900055088
+      },
+      {
+        "package": "rand_sfc",
+        "target": "doctest",
+        "kind": "rustdoc",
+        "seconds": 0.26943115899939585
+      }
+    ],
+    "standalone_ready_and_dispatch_s": {
+      "count": 0,
+      "sum": 0,
+      "median": null,
+      "max": null
+    },
+    "ordinary_worker_execution_note": "Target-specific ignores have no successful guest execution."
+  },
+  "upstream_natural_flaky_transitions": 0
+}

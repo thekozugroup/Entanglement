@@ -1,0 +1,19 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_utc": "2026-12-01T18:40:46.818261+00:00",
+  "finished_utc": "2026-12-01T18:40:47.621804+00:00",
+  "exit_code": 0,
+  "command": [
+    "python3",
+    "docs/testing/production-review/evidence/candidate-58e8db17/qa-security-verify.py"
+  ],
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/qa-security-verify.log",
+  "sha256": "d15298a4488b42681eb2f5ccbe7df50413bcf5441151fe21ac7e93d5bf244fd0",
+  "reviewed_report": "qa-security-review.md",
+  "reviewed_report_sha256": "a29bbbc26c9878dedffdc6b8ed3b5fcd0d64fff55cd2d8b102249b67e10982da",
+  "review_json_sha256": "ee54bb3953a4fd3dca28c2722ea776ca9b4e44e61567227b7070d3044e959d9b",
+  "verifier_sha256": "29f3f5f80a119585b13bc3e51fb836b14a9b53b27a521732575b561935fd16b6"
+}

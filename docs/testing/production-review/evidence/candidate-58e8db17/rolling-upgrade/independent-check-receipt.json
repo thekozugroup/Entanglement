@@ -1,0 +1,22 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_utc": "2026-12-01T18:59:46.882001+00:00",
+  "finished_utc": "2026-12-01T18:59:47.923365+00:00",
+  "exit_code": 0,
+  "reviewer": "independent QA (/root/independent_qa)",
+  "command": [
+    "python3",
+    "docs/testing/production-review/evidence/candidate-58e8db17/rolling-upgrade/independent-check.py"
+  ],
+  "openssl": "OpenSSL 3.5.7 9 Jun 2026 (Library: OpenSSL 3.5.7 9 Jun 2026)",
+  "raw_sha256": "d37088cc3dc7fc4c41ee4dbfeb32ef1f46bc6c1418631816379c7be8b08a4491",
+  "verifier_sha256": "4d8645768d8d42868adff3b71e34ce7f496625db3b7a84f9187251ababbfb8ab",
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/rolling-upgrade/independent-check.log",
+  "sha256": "65a57bb046c5ceb6e97832d145024efd62dd3b703130b930b4b7ff5709283be1",
+  "verified_chunks": 18,
+  "modified_messages_rejected": 18,
+  "streams": 6
+}

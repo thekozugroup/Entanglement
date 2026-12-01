@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_utc": "2026-12-01T18:16:23+00:00",
+  "finished_utc": "2026-12-01T18:16:26+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/deny-crates-entangle-host-fixtures-src-hello-pong.log.gz",
+  "sha256": "f068c47cb2062ad6054105e6821cd15cd187f9e97b09e3f7b073f026fea86eeb",
+  "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path crates/entangle-host/fixtures-src/hello-pong/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/dependency-policy.toml advisories bans licenses sources",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-58e8db17/deny-crates-entangle-host-fixtures-src-hello-pong.json",
+  "source_receipt_sha256": "7c8ad578b9688d9b8f5b437db3f0b1c095977d8f12a2fc72b6abc68696fc065d"
+}

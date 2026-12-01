@@ -1,0 +1,16 @@
+{
+  "command": [
+    "cargo",
+    "test",
+    "--locked",
+    "--manifest-path",
+    "plugins/json-pointer/Cargo.toml"
+  ],
+  "started_utc": "2026-12-01T18:47:43.232877+00:00",
+  "finished_utc": "2026-12-01T18:47:48.498100+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/json-pointer-conformance.log",
+  "sha256": "f6460f0d2940a63841bfaee430bcf05aae04dc1a716f18543ec6bcc7bfbcaad9"
+}

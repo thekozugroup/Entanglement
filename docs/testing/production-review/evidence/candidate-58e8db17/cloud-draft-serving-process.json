@@ -1,0 +1,13 @@
+{
+  "command": [
+    "python3",
+    "/tmp/entangle-onboard-promotion-review-a727cv7e/active-daemon-draft-check.py"
+  ],
+  "started_utc": "2026-12-01T18:47:06.658294+00:00",
+  "finished_utc": "2026-12-01T18:47:07.777735+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/cloud-draft-serving-process.log",
+  "sha256": "130e8fb0d9a84b5a0b8bba4c67c479df13f3f1ec3c860481f52639490da5a138"
+}

@@ -1,0 +1,10 @@
+{
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_utc": "2026-12-01T18:38:24+00:00",
+  "finished_utc": "2026-12-01T18:38:32+00:00",
+  "command": "python3 scripts/tests/oci-registry.py target/release",
+  "exit_code": 0,
+  "log": "oci-distribution-https.log",
+  "log_sha256": "bb181ed3d92d8441ff9b7a8e6a3e8b3fd8425743bdb51f2a5ba99a58f87928fc"
+}

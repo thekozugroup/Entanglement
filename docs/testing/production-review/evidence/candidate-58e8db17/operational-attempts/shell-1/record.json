@@ -1,0 +1,5 @@
+{
+  "exit_code": 1,
+  "reason": "Fish Docker subprocess exceeded startup deadline",
+  "log_sha256": "c9839542d40154ccfd571a05d29996de5fc2bc89b8f3dcc524582c0d00d6654f"
+}

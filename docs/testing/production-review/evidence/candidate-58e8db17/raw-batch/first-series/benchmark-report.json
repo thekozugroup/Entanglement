@@ -1,0 +1,98 @@
+{
+  "cli_sha256": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4",
+  "input_manifest_sha256": "2b1c81878324f09d0c9a0db99b094ec69aa14776a43d6174faded7d228a32e26",
+  "photographs": 2,
+  "submission_host": {
+    "system": "Linux",
+    "node": "7377ac6ee124",
+    "release": "6.18.64",
+    "version": "#1 SMP Fri Nov 20 00:21:14 UTC 2026",
+    "machine": "x86_64",
+    "processor": ""
+  },
+  "plugin": "7947c3990c56b49aab9590e006a1f08c/image-dehaze@0.1.0",
+  "jobs": 3,
+  "tile_edge": 1024,
+  "single_peer": "7947c3990c56b49aab9590e006a1f08c",
+  "coordinator": "c795e27ee6e5584dafdde82917ac56c1",
+  "mesh_workers": [
+    "6b1db1849299d268f12271d77a8632b0",
+    "7947c3990c56b49aab9590e006a1f08c",
+    "e4e732c599462f9943dad8ff30e79e43"
+  ],
+  "trials": [
+    {
+      "pair": 0,
+      "route": "single",
+      "warmup": true,
+      "wall_s": 16.07287224100037,
+      "exit_code": 0,
+      "worker_tiles": {
+        "7947c3990c56b49aab9590e006a1f08c": 18
+      },
+      "photos": {
+        "canon_350d.cr2": {
+          "elapsed_ms": 9516.716844999999,
+          "worker_tiles": {
+            "7947c3990c56b49aab9590e006a1f08c": 12
+          }
+        },
+        "nikon_d40.nef": {
+          "elapsed_ms": 6544.838302,
+          "worker_tiles": {
+            "7947c3990c56b49aab9590e006a1f08c": 6
+          }
+        }
+      },
+      "p50_image_ms": 8030.7775735,
+      "p95_image_ms": 9516.716844999999
+    },
+    {
+      "pair": 0,
+      "route": "mesh",
+      "warmup": true,
+      "wall_s": 12.434665689999747,
+      "exit_code": 0,
+      "failed_verification": {
+        "missing_sources": [],
+        "unused_workers": [
+          "7947c3990c56b49aab9590e006a1f08c"
+        ],
+        "worker_tiles": {
+          "6b1db1849299d268f12271d77a8632b0": 12,
+          "7947c3990c56b49aab9590e006a1f08c": 0,
+          "e4e732c599462f9943dad8ff30e79e43": 6
+        },
+        "photos": {
+          "canon_350d.cr2": {
+            "elapsed_ms": 7310.656459,
+            "worker_tiles": {
+              "e4e732c599462f9943dad8ff30e79e43": 4,
+              "6b1db1849299d268f12271d77a8632b0": 8
+            }
+          },
+          "nikon_d40.nef": {
+            "elapsed_ms": 5098.833391,
+            "worker_tiles": {
+              "e4e732c599462f9943dad8ff30e79e43": 2,
+              "6b1db1849299d268f12271d77a8632b0": 4
+            }
+          }
+        },
+        "output_sha256": {
+          "canon_350d.cr2": "2271485f205f0c831ff9b4048b5ca4ea465944a3fb9e4e88e0a2ecbb7ad83849",
+          "nikon_d40.nef": "133fde6d0931c43e8155a5b1970ef7d7bd57b3dfea5f7007265ff1289e12a57a"
+        },
+        "digest_mismatches": {},
+        "missing_from_reference": [],
+        "missing_from_outputs": [],
+        "compared_output_hashes_match": true
+      }
+    }
+  ],
+  "verified_output_sha256": {
+    "canon_350d.cr2": "2271485f205f0c831ff9b4048b5ca4ea465944a3fb9e4e88e0a2ecbb7ad83849",
+    "nikon_d40.nef": "133fde6d0931c43e8155a5b1970ef7d7bd57b3dfea5f7007265ff1289e12a57a"
+  },
+  "error": "no tiles on specified workers: ['7947c3990c56b49aab9590e006a1f08c']"
+}

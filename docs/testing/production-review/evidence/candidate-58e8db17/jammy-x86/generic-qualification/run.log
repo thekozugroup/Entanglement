@@ -1,0 +1,2 @@
+entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz: entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz member 'entanglement-v0.1.0-x86_64-unknown-linux-gnu/entangle': requires GLIBC_2.39, exceeding the official GLIBC_2.35 ceiling
+

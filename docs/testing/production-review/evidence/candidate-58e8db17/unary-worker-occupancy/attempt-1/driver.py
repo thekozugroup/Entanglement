@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Four-process acceptance using ordinary trusted UDS RPC and scheduler QUIC."""
+import argparse
+from contextlib import ExitStack
+from datetime import datetime, timezone
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import time
+import uuid
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+
+def digest(path):
+    with path.open('rb') as data:
+        return hashlib.file_digest(data, 'sha256').hexdigest()
+
+
+def utc():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def require(cond, message):
+    if not cond:
+        raise RuntimeError(message)
+
+
+def run_acceptance(args, output):
+    root = args.repo.resolve()
+    helper = root / 'docs/testing/production-review/evidence/candidate-3a2a1cbf/auth-live.py'
+    spec = importlib.util.spec_from_file_location('review_nodes', helper)
+    helpers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helpers)
+    helpers.REPO = root
+    manifest = json.loads(args.manifest.read_bytes())
+    require(manifest['source_commit'] == args.commit and manifest['source_id'] == manifest['source_after'] == args.source, 'manifest identity mismatch')
+    require(manifest['name'] == args.archive.name and digest(args.archive) == manifest['sha256'], 'archive checksum mismatch')
+    def verify_source():
+        head = subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
+        source = subprocess.check_output(['python3','scripts/production_score.py','--source-id'],cwd=root,text=True).strip()
+        require((head,source)==(args.commit,args.source), 'candidate source drift')
+        return source
+    output.update(source_before=verify_source(), source_commit=args.commit, archive_sha256=manifest['sha256'], manifest_sha256=digest(args.manifest), helper_sha256=digest(helper), driver_sha256=digest(Path(__file__)), stages=[])
+    with tempfile.TemporaryDirectory(prefix='ent-normal-',dir='/tmp') as td, ExitStack() as stack:
+        base = Path(td)
+        bindir = base/'bin'
+        bindir.mkdir()
+        with tarfile.open(args.archive) as tar:
+            for name in ('entangled','entangle'):
+                entries = [m for m in tar.getmembers() if m.isfile() and Path(m.name).name == name]
+                require(len(entries)==1, 'archive binary count')
+                path = bindir/name
+                with tar.extractfile(entries[0]) as src, path.open('xb') as dest:
+                    shutil.copyfileobj(src,dest)
+                path.chmod(0o755)
+                require(digest(path)==manifest['files_sha256'][name], 'binary checksum mismatch')
+        a,c,w1,w2 = nodes = [helpers.Node(bindir,base,n) for n in ('A','C','W1','W2')]
+        for n in nodes:
+            stack.callback(n.stop)
+        workers=[w1,w2]
+        package=w1.home/'signed-occupancy'
+        fixture=base/'fixture'
+        fixture.mkdir()
+        shutil.copyfile(Path(__file__).with_name('entangle.toml'),fixture/'entangle.toml')
+        w1.cli('plugins','build',fixture,'--wasm',args.guest,'--out',package)
+        import tomllib
+        plugin=tomllib.loads((package/'entangle.toml').read_text())['plugin']['id']
+        w1.packages.append(str(package))
+        for metadata in ('entangle.toml','entangle.sig','signature.ed25519','signature.json'):
+            if (package/metadata).is_file():
+                shutil.copyfile(package/metadata,args.output.parent/('signed-'+metadata))
+        output['package_files']={f.name:digest(f) for f in package.iterdir() if f.is_file()}
+        w2.cli('keyring','add',w1.public,'--name','disposable fixture publisher')
+        w2.packages.append(str(package))
+        output['plugin_id']=plugin
+        output['wasm_sha256']=digest(package/'plugin.wasm')
+        for coordinator in (a,c):
+            for worker in workers:
+                coordinator.pair(worker)
+                worker.pair(coordinator)
+            coordinator.configure(workers)
+        for worker in workers:
+            worker.configure([a,c])
+        for n in workers+[a,c]:
+            n.start()
+        output['identities']={n.name:{'peer':n.peer,'public_key':n.public,'pid':n.proc.pid,'executable_sha256':digest(Path('/proc')/str(n.proc.pid)/'exe')} for n in nodes}
+        require(all(v['executable_sha256']==manifest['files_sha256']['entangled'] for v in output['identities'].values()),'live process image differs')
+        pub,rest=plugin.split('/')
+        name,version=rest.split('@')
+        def counts():
+            result={}
+            for w in workers:
+                metrics=w.rpc('metrics')['result']
+                result[w.name]=sum(map(int,re.findall(r'(?m)^entangle_wasm_invocation_seconds_count\{[^}]*\} (\d+)$',metrics)))
+            return result
+        import concurrent.futures
+        def invoke(caller, allowed, kind):
+            nonce=secrets.token_hex(12)
+            reply=caller.rpc('compute/dispatch',{'plugin_id':plugin,'input':list(f'{kind} {nonce}'.encode()),'timeout_ms':7500,'cpu_cores':0.01,'memory_bytes':0,'gpu_required':False,'gpu_vram_min_bytes':0,'integrity':{'kind':'trusted-executor','allowlist':[w.peer for w in allowed]}})
+            require('result' in reply, str(reply))
+            result=reply['result']
+            worker=next(w for w in allowed if w.peer==result['chosen_peer'])
+            observed_kind, observed_nonce, start, end=bytes(result['output']).decode().split()
+            require((kind,nonce)==(observed_kind,observed_nonce),'guest nonce mismatch')
+            return dict(kind=kind,nonce=nonce,worker=worker.name,start_ms=int(start),end_ms=int(end),reason=result['reason'])
+        for worker in workers:
+            output['stages'].append(invoke(c,[worker],'brief'))
+        preferred=invoke(c,workers,'brief')
+        output['stages'].append(preferred)
+        target=next(w for w in workers if w.name==preferred['worker'])
+        c.stop()
+        output['before']=counts()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future=executor.submit(invoke,a,[target],'hold')
+            time.sleep(0.6)
+            # New C process has no reservations or cached peer inventories.
+            # The held request output supplies the independent in-guest clock interval.
+            c.start()
+            observed=invoke(c,workers,'brief')
+            held=future.result()
+        output.update(held=held,independent=observed,after=counts())
+        require(held['end_ms']-held['start_ms']>=5900, 'guest sleep interval missing')
+        require(all(output['after'][w.name]-output['before'][w.name]==sum(row['worker']==w.name for row in (held,observed)) for w in workers),'receiver count mismatch')
+        output['guest_intervals_overlap']=held['start_ms']<=observed['start_ms']<=observed['end_ms']<=held['end_ms']
+        output['selected_occupied']=held['worker']==observed['worker']
+        output['source_after']=verify_source()
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--repo',type=Path,required=True)
+    parser.add_argument('--commit',required=True)
+    parser.add_argument('--source',required=True)
+    parser.add_argument('--archive',type=Path,required=True)
+    parser.add_argument('--manifest',type=Path,required=True)
+    parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--guest',type=Path,required=True)
+    args=parser.parse_args()
+    record={'started_utc':utc(),'scope':'Four explicitly paired Linux daemons on one machine. Observational unary selection; no saturation claim.'}
+    with args.output.open('x') as out:
+        try:
+            run_acceptance(args,record)
+            record['exit_code']=0
+        except Exception as exc:
+            record.update(exit_code=1,error=f'{type(exc).__name__}: {exc}')
+            raise
+        finally:
+            record['finished_utc']=utc()
+            json.dump(record,out,indent=2)
+            out.write('\n')
+if __name__=='__main__':
+    main()

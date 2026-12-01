@@ -1,0 +1,10 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "lock_sha256": "ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6",
+  "registry_input": "/inputs/followup-registry",
+  "registry_files_verified": 1141,
+  "crates_verified": 605,
+  "offline_seed_manifest_sha256": "178e8f3f4a2028da404e572a79fc7af81cf7e556f3b4d604e4c59b97b01e56ea",
+  "fresh_target": true
+}

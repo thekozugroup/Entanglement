@@ -1,0 +1,12 @@
+[build]
+target = "wasm32-wasip2"
+wit_world = "entangle:plugin@0.1.0/plugin"
+
+[capabilities]
+
+[plugin]
+description = "Aggregate a UTF-8 JSON sensor batch using Python"
+id = "c3c625b1d3b016671ee27c106bbf5b6c/python-sensor@0.1.0"
+runtime = "wasm"
+tier = 1
+version = "0.1.0"

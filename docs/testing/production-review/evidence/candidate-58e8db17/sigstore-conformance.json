@@ -1,0 +1,13 @@
+{
+  "command": [
+    "bash",
+    "scripts/tests/release-verify.sh"
+  ],
+  "started_utc": "2026-12-01T18:38:07.883527+00:00",
+  "finished_utc": "2026-12-01T18:44:42.215784+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/sigstore-conformance.log",
+  "sha256": "dc0e2e5127a1146f36f323d44cb96f4cb488344996b9a3e5e597aabbb966e3b7"
+}

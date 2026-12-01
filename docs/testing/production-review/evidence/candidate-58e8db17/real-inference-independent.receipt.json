@@ -1,0 +1,20 @@
+{
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/real-inference/independent-verify.py",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/real-inference/result.json",
+    "--root",
+    "/workspace/Entanglement",
+    "--peer-fingerprint",
+    "/tmp/entangle-peer-fingerprint-relocatable"
+  ],
+  "started_utc": "2026-12-01T18:42:25.695180+00:00",
+  "finished_utc": "2026-12-01T18:42:27.170060+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/real-inference/independent-verification.json",
+  "sha256": "079bc4bc467f48d54934e5398aa3f251f5a1a874a6ce7c292653c55fe77448c1"
+}

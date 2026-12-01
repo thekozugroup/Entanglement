@@ -1,0 +1,11 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_at_utc": "2026-12-01T19:41:50.896353+00:00",
+  "distros": {},
+  "scope": "Same native Linux x86_64 host. One verified candidate Jammy cargo-entangle executable, two independent clean WASI guest compilations and package executions; macOS unavailable.",
+  "exit_code": 1,
+  "error": "IsADirectoryError(21, 'Is a directory')",
+  "finished_at_utc": "2026-12-01T19:41:51.780354+00:00",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479"
+}

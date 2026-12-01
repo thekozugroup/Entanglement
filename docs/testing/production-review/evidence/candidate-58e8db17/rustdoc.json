@@ -1,0 +1,10 @@
+{
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "started_utc": "2026-12-01T18:30:41+00:00",
+  "finished_utc": "2026-12-01T18:31:39+00:00",
+  "command": "cargo doc --workspace --locked --no-deps",
+  "exit_code": 0,
+  "log": "rustdoc.log",
+  "log_sha256": "c85dd5f3a6bb6bc94cad4cd6ebd7402de62e919312ed5a41790716a540971992"
+}

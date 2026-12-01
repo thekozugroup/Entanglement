@@ -1,0 +1,50 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "checked_utc": "2026-12-01T18:52:23.793291+00:00",
+  "failed_wrapper_receipt_sha256": "b15e74573bcb31d2e462912724525ad36b815dc1041968d1b46e72e5c914f2f3",
+  "failed_wrapper_log_sha256": "c9839542d40154ccfd571a05d29996de5fc2bc89b8f3dcc524582c0d00d6654f",
+  "read_only_command": [
+    "docker",
+    "events",
+    "--since",
+    "2026-12-01T18:50:26.557421+00:00",
+    "--until",
+    "2026-12-01T18:50:46.314940+00:00",
+    "--filter",
+    "type=container",
+    "--filter",
+    "image=debian:trixie-slim",
+    "--format",
+    "{{json .}}"
+  ],
+  "worker_events": [
+    {
+      "action": "create",
+      "nanoseconds": 1796151044294366368,
+      "container_id": "d347f27cf68b133b470a5e31ee4e52857b943685b6e45e9f62bb2caef5d71b68",
+      "exit_code": null
+    },
+    {
+      "action": "start",
+      "nanoseconds": 1796151044622099577,
+      "container_id": "d347f27cf68b133b470a5e31ee4e52857b943685b6e45e9f62bb2caef5d71b68",
+      "exit_code": null
+    },
+    {
+      "action": "die",
+      "nanoseconds": 1796151044735976083,
+      "container_id": "d347f27cf68b133b470a5e31ee4e52857b943685b6e45e9f62bb2caef5d71b68",
+      "exit_code": "0"
+    },
+    {
+      "action": "destroy",
+      "nanoseconds": 1796151045534242162,
+      "container_id": "d347f27cf68b133b470a5e31ee4e52857b943685b6e45e9f62bb2caef5d71b68",
+      "exit_code": null
+    }
+  ],
+  "running_milliseconds": 113.876506,
+  "wrapper_error_utc": "2026-12-01T18:50:45.314940+00:00",
+  "scope": "The only matching Debian image in the observed interval exited successfully before the wrapper recorded its 12-second Docker CLI timeout. Cleanup was still pending. The original docker run did not retain its container ID, so association with that call is temporal. The original strict run remains failed."
+}

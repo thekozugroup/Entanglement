@@ -1,0 +1,29 @@
+   Compiling entangle-biscuits v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-biscuits)
+   Compiling entangle-signing v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-signing)
+   Compiling entangle-peers v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-peers)
+   Compiling entangle-manifest v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-manifest)
+   Compiling entangle-host v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-host)
+   Compiling entangle-observability v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-observability)
+   Compiling entangle-broker v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-broker)
+   Compiling entangle-ipc v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-ipc)
+   Compiling entangle-runtime v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-runtime)
+   Compiling entangle-mesh-iroh v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-mesh-iroh)
+   Compiling entangle-scheduler v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-scheduler)
+   Compiling entangle-mesh-local v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-mesh-local)
+   Compiling entangle-rpc v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-rpc)
+   Compiling entangle-mesh-tailscale v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-mesh-tailscale)
+   Compiling entangle-bin v0.1.0 (/tmp/ent-stream-capacity/crates/entangle-bin)
+    Finished `test` profile [unoptimized] target(s) in 42.82s
+     Running unittests src/lib.rs (/workspace/Entanglement/target/debug/deps/entangle_bin-3d9f113b23be5da2)
+
+running 7 tests
+test capabilities::tests::earlier_periodic_result_cannot_replace_newer_demand_inventory ... ok
+test capabilities::tests::overlapping_requests_share_route_checks_and_the_query ... ok
+test capabilities::tests::demand_reserves_only_eight_waiting_and_skips_cancelled_waiters ... ok
+test capabilities::tests::stopped_poller_closes_existing_and_future_requests ... ok
+test capabilities::tests::usable_report_does_not_wait_for_an_earlier_silent_peer ... ok
+test capabilities::tests::demand_can_reach_a_healthy_peer_while_periodic_is_stalled ... ok
+test capabilities::tests::preplacement_refresh_respects_empty_allowlist_and_task_deadline ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 0.03s
+

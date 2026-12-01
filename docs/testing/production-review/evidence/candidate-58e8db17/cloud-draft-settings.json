@@ -1,0 +1,9 @@
+{
+  "revision": 12,
+  "status": "saved for review",
+  "requires_publish": true,
+  "edited_field": "start_skill",
+  "installation_script_sha256": "87eb576bc7425d3548c89f9f5a5626e6a9adf884f1bade7c180ad27e819c882e",
+  "startup_instructions_sha256": "de5d3e2e7b3038d9ce6779b6f7e0f893d49cac8edce1b3c7b8ff6450c1fc2135",
+  "confirmation": "Read the saved backend draft after writing it. Other configuration fields matched the preceding draft. A new runtime snapshot requires environment publication."
+}

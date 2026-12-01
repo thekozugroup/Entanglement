@@ -1,0 +1,30 @@
+   Compiling entangle-types v0.1.0 (/workspace/Entanglement/crates/entangle-types)
+   Compiling entangle-sdk v0.1.0 (/workspace/Entanglement/crates/entangle-sdk)
+   Compiling entangle-json-pointer v0.1.0 (/workspace/Entanglement/plugins/json-pointer)
+    Finished `test` profile [unoptimized] target(s) in 4.03s
+     Running unittests src/lib.rs (plugins/json-pointer/target/debug/deps/entangle_json_pointer-8ce702b908a85088)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/conformance.rs (plugins/json-pointer/target/debug/deps/conformance-4dc452e24d0e6c60)
+
+running 8 tests
+test decodes_escapes_once_and_matches_keys_exactly ... ok
+test applies_index_rules_only_to_arrays ... ok
+test preserves_value_bytes_and_numeric_precision ... ok
+test rejects_invalid_pointer_syntax ... ok
+test resolves_rfc_6901_uri_fragment_examples ... ok
+test rejects_invalid_envelopes_and_trailing_garbage ... ok
+test resolves_rfc_6901_string_examples ... ok
+test reports_missing_and_ambiguous_members ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests entangle_json_pointer
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

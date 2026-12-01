@@ -1,0 +1,77 @@
+{
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "archive": "/workspace/Entanglement/target/release-candidate/58e8db1786fc-ubuntu22-aarch64/entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+  "original": {
+    "sha256": "00f333302045892e11765eda407264cb6aaa0da6fe93d3fb343591a70b2b69ac",
+    "blake3": "915315daeaab375ffe0403a2496b5876e832d316977e592ee89d336c7f55a83c"
+  },
+  "archive_receipt_sha256": "0dff8351668eb63e843e9ad6af5c57efbadb1dc5d05e1aaf9a0375c3225b2fc1",
+  "script_sha256": "669cee425f163f9c37290b8ed44c61d728332c4a5a76d9c05e47b49e00e8285e",
+  "repetitions": [
+    {
+      "sha256": "00f333302045892e11765eda407264cb6aaa0da6fe93d3fb343591a70b2b69ac",
+      "blake3": "915315daeaab375ffe0403a2496b5876e832d316977e592ee89d336c7f55a83c",
+      "bytes": 26029981,
+      "byte_identical": true,
+      "packaging_command": [
+        "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+        "-B",
+        "scripts/package-native-release.py",
+        "--version",
+        "v0.1.0",
+        "--target",
+        "aarch64-unknown-linux-gnu",
+        "--bin-dir",
+        "/tmp/entangle-jammy-arm64-floor/inputs/58e8db17-arm/arm-bin",
+        "--source-date-epoch",
+        "1796148932",
+        "--output-dir",
+        "/tmp/entangle-58e8-arm-repack-uq0349cv"
+      ],
+      "packager_output": "entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+      "official_verification_command": [
+        "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+        "-B",
+        "scripts/official_native_release.py",
+        "aarch64-unknown-linux-gnu",
+        "/tmp/entangle-58e8-arm-repack-uq0349cv/entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz"
+      ],
+      "official_verification_exit_code": 0,
+      "official_verification_stdout": ""
+    },
+    {
+      "sha256": "00f333302045892e11765eda407264cb6aaa0da6fe93d3fb343591a70b2b69ac",
+      "blake3": "915315daeaab375ffe0403a2496b5876e832d316977e592ee89d336c7f55a83c",
+      "bytes": 26029981,
+      "byte_identical": true,
+      "packaging_command": [
+        "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+        "-B",
+        "scripts/package-native-release.py",
+        "--version",
+        "v0.1.0",
+        "--target",
+        "aarch64-unknown-linux-gnu",
+        "--bin-dir",
+        "/tmp/entangle-jammy-arm64-floor/inputs/58e8db17-arm/arm-bin",
+        "--source-date-epoch",
+        "1796148932",
+        "--output-dir",
+        "/tmp/entangle-58e8-arm-repack-lkvin2qx"
+      ],
+      "packager_output": "entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+      "official_verification_command": [
+        "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+        "-B",
+        "scripts/official_native_release.py",
+        "aarch64-unknown-linux-gnu",
+        "/tmp/entangle-58e8-arm-repack-lkvin2qx/entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz"
+      ],
+      "official_verification_exit_code": 0,
+      "official_verification_stdout": ""
+    }
+  ],
+  "finished_utc": "2026-12-01T19:02:12.477353+00:00"
+}

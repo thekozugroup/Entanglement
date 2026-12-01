@@ -1,0 +1,20 @@
+{
+  "command": [
+    "cargo",
+    "test",
+    "--locked",
+    "-p",
+    "entangle-runtime",
+    "--test",
+    "hello_world_e2e",
+    "--",
+    "--ignored"
+  ],
+  "started_utc": "2026-12-01T18:36:33.404410+00:00",
+  "finished_utc": "2026-12-01T18:43:12.782212+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/wasi-hello-runtime.log",
+  "sha256": "6eb1fc6cc46739a2741e8d77fa2c8e79e352d347856082373be9128920db613e"
+}

@@ -1,0 +1,32 @@
+$ cargo test --locked --offline -p entangle-signing --test integration
+
+running 12 tests
+test test_deterministic_fingerprint_from_seed ... ok
+test test_pem_round_trip_fingerprint_stable ... ok
+test test_keyring_round_trip ... ok
+test test_corrupted_signature_bad_signature ... ok
+test test_tampered_artifact_hash_mismatch ... ok
+test test_tampered_manifest_hash_mismatch ... ok
+test test_unsupported_algorithm ... ok
+test test_unsupported_bundle_version ... ok
+test test_wrong_key_unknown_publisher ... ok
+test test_sign_and_verify_ok ... ok
+test test_swapped_manifest_hash_bad_signature ... ok
+test reads_stored_identity_and_verifies_its_existing_signature ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+    Finished `test` profile [unoptimized] target(s) in 33.33s
+     Running tests/integration.rs (target/debug/deps/integration-752825a5c0e6de89)
+$ cargo build --locked --offline -p entangle-signing --message-format json
+    Finished `dev` profile [unoptimized] target(s) in 1.51s
+$ rustc --edition=2021 /workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/independent-transition/transition.rs --extern entangle_signing=/workspace/Entanglement/target/debug/libentangle_signing.rlib -L dependency=/workspace/Entanglement/target/debug/deps -o /tmp/ent-identity-test-hojjocm2/verify
+$ /tmp/ent-identity-test-hojjocm2/verify /tmp/ent-identity-test-hojjocm2
+Persisted identity 863f6c8abba37da850375c08e2c4667d and fresh OS identity 358e5fb6432917c169325b5cca178fc3 verified
+$ openssl pkeyutl -verify -pubin -inkey /tmp/ent-identity-test-hojjocm2/public -rawin -in /tmp/ent-identity-test-hojjocm2/challenge -sigfile /tmp/ent-identity-test-hojjocm2/challenge.sig
+Signature Verified Successfully
+$ openssl pkeyutl -verify -pubin -inkey /tmp/ent-identity-test-hojjocm2/new-public.pem -rawin -in /tmp/ent-identity-test-hojjocm2/challenge -sigfile /tmp/ent-identity-test-hojjocm2/new-signature
+Signature Verified Successfully

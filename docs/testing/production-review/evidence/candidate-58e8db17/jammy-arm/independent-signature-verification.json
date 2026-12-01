@@ -1,0 +1,20 @@
+{
+  "signed_workload_sha256": "3acc76aeb9af928969cc7bb4b8ed6dff778cabfa6b180126240a02679aed135e",
+  "wasm_sha256": "ce0711a821a91f7612bd2337581483bba736f2da6da47b4fd34d492738ae35fb",
+  "openssl_version": "OpenSSL 3.5.7 9 Jun 2026 (Library: OpenSSL 3.5.7 9 Jun 2026)",
+  "b3sum_version": "b3sum 1.8.1",
+  "roles": {
+    "x86": {
+      "plugin": "9a24aeb9da287454ddaf59d5296054df/json-pointer@0.1.0",
+      "publisher_fingerprint": "9a24aeb9da287454ddaf59d5296054df",
+      "digest_blake3": "63d2b703e342af62baf3c8f6c1d9ccf9a9107b8719bd9c7e13061189abaf7d26",
+      "openssl": "Signature Verified Successfully"
+    },
+    "arm": {
+      "plugin": "3ada83dcd1156b24bbddf14323d27ebc/json-pointer@0.1.0",
+      "publisher_fingerprint": "3ada83dcd1156b24bbddf14323d27ebc",
+      "digest_blake3": "87954320e304ca6cd8f09fd00833528b35c037048bd706496fc63e19f6f3a6f8",
+      "openssl": "Signature Verified Successfully"
+    }
+  }
+}

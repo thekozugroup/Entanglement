@@ -1,0 +1,2 @@
+JUnit inputs verified: [('distributed-rust-release.json', 4, 30), ('multi-suite.json', 1, 198)]
+{'ignored': 9, 'passed': 217, 'failed': 1, 'flaky': 1}

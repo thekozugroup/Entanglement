@@ -1,0 +1,13 @@
+{
+  "command": [
+    "bash",
+    "/tmp/entangle-raw-public-rebuild.sh"
+  ],
+  "started_utc": "2026-12-01T18:50:32.989113+00:00",
+  "finished_utc": "2026-12-01T18:52:21.223566+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/public-package-release-binary.log",
+  "sha256": "e1ff249b5052059957e326bf7b33f55feb0103d4951c95b3901dfc72299cda54"
+}

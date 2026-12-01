@@ -1,0 +1,15 @@
+{
+  "command": [
+    "python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/local-relay/run.py",
+    "/tmp/ent-iroh15-compat-dygjod22/relay-tools/bin/iroh-relay"
+  ],
+  "started_utc": "2026-12-01T18:36:23.617755+00:00",
+  "finished_utc": "2026-12-01T18:36:51.284903+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/loopback-iroh-relay.log",
+  "sha256": "ce7ca0458831e3cf97ec08d0803c613c9f84c1bed6fe9c46ae637e54574545f0"
+}

@@ -1,0 +1,15 @@
+{
+  "command": [
+    "python3",
+    "scripts/official_native_release.py",
+    "x86_64-unknown-linux-gnu",
+    "/workspace/Entanglement/target/release-candidate/58e8db1786fc/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+  ],
+  "started_utc": "2026-12-01T18:38:06.291668+00:00",
+  "finished_utc": "2026-12-01T18:38:07.271331+00:00",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "exit_code": 1,
+  "log": "docs/testing/production-review/evidence/candidate-58e8db17/actual-host-release-rejection.log",
+  "sha256": "234435f77b0f6b1b0dd7f93462c6720f9749284c8a2ccc80a3f0daf7f7665a0d"
+}

@@ -1,0 +1,620 @@
+{
+  "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_before": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_after": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+  "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "archive_sha256": "357cdff3d11685edfad76a6918e3bd744b7e3d28e11b7b36008b3e7a957492b7",
+  "platform": "two independent Linux workers on one host over authenticated Iroh QUIC",
+  "exit": 0,
+  "reports": {
+    "full": {
+      "suites": [
+        {
+          "suite": "007dc9e56395e90d6495401c24461206/types-atc@0.1.0",
+          "suite_identity": {
+            "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+            "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+          },
+          "listing_peers": [
+            "4a5d610515628476b69cb0135c2c08bb",
+            "f8a33b9f8d9cd7b92bcb139bbdd4c392"
+          ],
+          "filtered": 0,
+          "counts": {
+            "passed": 8,
+            "flaky": 0,
+            "failed": 0,
+            "ignored": 8,
+            "error": 0
+          },
+          "elapsed_ms": 177,
+          "results": [
+            {
+              "name": "atc_brg_bridge_attenuation_suite",
+              "attempts": [],
+              "status": "ignored"
+            },
+            {
+              "name": "atc_bus_rotation_governance_invariants",
+              "attempts": [],
+              "status": "ignored"
+            },
+            {
+              "name": "atc_int_2_max_output_bytes_field_carried",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_int_3_integrity_policy_none_toml_round_trip",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "f8a33b9f8d9cd7b92bcb139bbdd4c392",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_int_3_integrity_policy_trusted_executor_json_round_trip",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_int_4_semantic_equivalent_threshold_not_clamped_at_type_level",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "f8a33b9f8d9cd7b92bcb139bbdd4c392",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_int_4_streaming_deterministic_rejected_at_submit",
+              "attempts": [],
+              "status": "ignored"
+            },
+            {
+              "name": "atc_int_5_max_output_default_16mib",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_int_6_streaming_total_bytes_cap_enforced",
+              "attempts": [],
+              "status": "ignored"
+            },
+            {
+              "name": "atc_mirror_release_operational_invariants",
+              "attempts": [],
+              "status": "ignored"
+            },
+            {
+              "name": "atc_out_1_output_size_exceeded_display_format",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "f8a33b9f8d9cd7b92bcb139bbdd4c392",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_str_1_channel_spec_defaults_match_spec",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_str_1_credit_exhaustion_stalls_at_timeout",
+              "attempts": [],
+              "status": "ignored"
+            },
+            {
+              "name": "atc_str_2_partial_result_policy_kebab_case_serde",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "f8a33b9f8d9cd7b92bcb139bbdd4c392",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_str_2_three_missed_pings_close_channel",
+              "attempts": [],
+              "status": "ignored"
+            },
+            {
+              "name": "atc_str_3_forged_chunk_rejected",
+              "attempts": [],
+              "status": "ignored"
+            }
+          ]
+        },
+        {
+          "suite": "007dc9e56395e90d6495401c24461206/manifest-atc@0.1.0",
+          "suite_identity": {
+            "artifact_blake3": "04647741d8355ce96eeee520d3be48651fec814313aa7356d9739198e805f472",
+            "manifest_blake3": "793dc608b0338036a200e189a778d3ce6e24922df9e038ce738859ec45096857"
+          },
+          "listing_peers": [
+            "4a5d610515628476b69cb0135c2c08bb",
+            "f8a33b9f8d9cd7b92bcb139bbdd4c392"
+          ],
+          "filtered": 0,
+          "counts": {
+            "passed": 6,
+            "flaky": 0,
+            "failed": 0,
+            "ignored": 0,
+            "error": 0
+          },
+          "elapsed_ms": 87,
+          "results": [
+            {
+              "name": "atc_man_1_tier_one_rejects_tier_three_capability",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "04647741d8355ce96eeee520d3be48651fec814313aa7356d9739198e805f472",
+                    "manifest_blake3": "793dc608b0338036a200e189a778d3ce6e24922df9e038ce738859ec45096857"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_man_1_tier_under_declared_rejected",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "f8a33b9f8d9cd7b92bcb139bbdd4c392",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "04647741d8355ce96eeee520d3be48651fec814313aa7356d9739198e805f472",
+                    "manifest_blake3": "793dc608b0338036a200e189a778d3ce6e24922df9e038ce738859ec45096857"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_man_2_tier_five_accepts_only_tier_one_capabilities",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "04647741d8355ce96eeee520d3be48651fec814313aa7356d9739198e805f472",
+                    "manifest_blake3": "793dc608b0338036a200e189a778d3ce6e24922df9e038ce738859ec45096857"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_man_2_tier_over_declared_ok",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "04647741d8355ce96eeee520d3be48651fec814313aa7356d9739198e805f472",
+                    "manifest_blake3": "793dc608b0338036a200e189a778d3ce6e24922df9e038ce738859ec45096857"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "canonical_under_declaration_names_specific_required_tier",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "f8a33b9f8d9cd7b92bcb139bbdd4c392",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "04647741d8355ce96eeee520d3be48651fec814313aa7356d9739198e805f472",
+                    "manifest_blake3": "793dc608b0338036a200e189a778d3ce6e24922df9e038ce738859ec45096857"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "separate_runtime_kind_is_recognized_and_conflicting_declarations_are_rejected",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "04647741d8355ce96eeee520d3be48651fec814313aa7356d9739198e805f472",
+                    "manifest_blake3": "793dc608b0338036a200e189a778d3ce6e24922df9e038ce738859ec45096857"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            }
+          ]
+        }
+      ],
+      "counts": {
+        "passed": 14,
+        "flaky": 0,
+        "failed": 0,
+        "ignored": 8,
+        "error": 0
+      },
+      "filtered": 0,
+      "elapsed_ms": 264
+    },
+    "filtered": {
+      "suites": [
+        {
+          "suite": "007dc9e56395e90d6495401c24461206/types-atc@0.1.0",
+          "suite_identity": {
+            "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+            "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+          },
+          "listing_peers": [
+            "4a5d610515628476b69cb0135c2c08bb",
+            "f8a33b9f8d9cd7b92bcb139bbdd4c392"
+          ],
+          "filtered": 11,
+          "counts": {
+            "passed": 5,
+            "flaky": 0,
+            "failed": 0,
+            "ignored": 0,
+            "error": 0
+          },
+          "elapsed_ms": 82,
+          "results": [
+            {
+              "name": "atc_int_2_max_output_bytes_field_carried",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_int_3_integrity_policy_none_toml_round_trip",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "f8a33b9f8d9cd7b92bcb139bbdd4c392",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_int_3_integrity_policy_trusted_executor_json_round_trip",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_int_4_semantic_equivalent_threshold_not_clamped_at_type_level",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            },
+            {
+              "name": "atc_int_5_max_output_default_16mib",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "f8a33b9f8d9cd7b92bcb139bbdd4c392",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "01ae1968786dcfe9992c57023d9d67194bf4b431cc32200adaddd5799b65a847",
+                    "manifest_blake3": "c4737662d51903ac114d2ef6a0c7fb3be8404932a38a4f85c8647e139dd3403c"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "passed"
+            }
+          ]
+        }
+      ],
+      "counts": {
+        "passed": 5,
+        "flaky": 0,
+        "failed": 0,
+        "ignored": 0,
+        "error": 0
+      },
+      "filtered": 11,
+      "elapsed_ms": 82
+    },
+    "failure": {
+      "suites": [
+        {
+          "suite": "007dc9e56395e90d6495401c24461206/retry-fixture@0.1.0",
+          "suite_identity": {
+            "artifact_blake3": "9dda6b053a1f2a786fa0a4c93fd0a0b7c4d381407375027ead7317cd4cff63ab",
+            "manifest_blake3": "94fb12e8ea10e721f7be705dff700931351a34dada7fb59030c9f687012b0369"
+          },
+          "listing_peers": [
+            "4a5d610515628476b69cb0135c2c08bb",
+            "f8a33b9f8d9cd7b92bcb139bbdd4c392"
+          ],
+          "filtered": 1,
+          "counts": {
+            "passed": 0,
+            "flaky": 0,
+            "failed": 1,
+            "ignored": 0,
+            "error": 0
+          },
+          "elapsed_ms": 74,
+          "results": [
+            {
+              "name": "intentionally_fails_on_every_attempt",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": null,
+                  "stdout": "\nrunning 1 test\n",
+                  "stderr": "\nthread 'main' (1) panicked at scripts/tests/fixtures/libtest_retry.rs:13:5:\nintentional failure on every attempt\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+                  "suite_identity": {
+                    "artifact_blake3": "9dda6b053a1f2a786fa0a4c93fd0a0b7c4d381407375027ead7317cd4cff63ab",
+                    "manifest_blake3": "94fb12e8ea10e721f7be705dff700931351a34dada7fb59030c9f687012b0369"
+                  },
+                  "status": "failed"
+                },
+                {
+                  "attempt": 2,
+                  "peer": "f8a33b9f8d9cd7b92bcb139bbdd4c392",
+                  "exit_code": null,
+                  "stdout": "\nrunning 1 test\n",
+                  "stderr": "\nthread 'main' (1) panicked at scripts/tests/fixtures/libtest_retry.rs:13:5:\nintentional failure on every attempt\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+                  "suite_identity": {
+                    "artifact_blake3": "9dda6b053a1f2a786fa0a4c93fd0a0b7c4d381407375027ead7317cd4cff63ab",
+                    "manifest_blake3": "94fb12e8ea10e721f7be705dff700931351a34dada7fb59030c9f687012b0369"
+                  },
+                  "status": "failed"
+                }
+              ],
+              "status": "failed"
+            }
+          ]
+        }
+      ],
+      "counts": {
+        "passed": 0,
+        "flaky": 0,
+        "failed": 1,
+        "ignored": 0,
+        "error": 0
+      },
+      "filtered": 1,
+      "elapsed_ms": 74
+    },
+    "retry_fixture": {
+      "suites": [
+        {
+          "suite": "007dc9e56395e90d6495401c24461206/retry-fixture@0.1.0",
+          "suite_identity": {
+            "artifact_blake3": "9dda6b053a1f2a786fa0a4c93fd0a0b7c4d381407375027ead7317cd4cff63ab",
+            "manifest_blake3": "94fb12e8ea10e721f7be705dff700931351a34dada7fb59030c9f687012b0369"
+          },
+          "listing_peers": [
+            "4a5d610515628476b69cb0135c2c08bb",
+            "f8a33b9f8d9cd7b92bcb139bbdd4c392"
+          ],
+          "filtered": 0,
+          "counts": {
+            "passed": 0,
+            "flaky": 1,
+            "failed": 0,
+            "ignored": 1,
+            "error": 0
+          },
+          "elapsed_ms": 77,
+          "results": [
+            {
+              "name": "intentionally_fails_on_every_attempt",
+              "attempts": [],
+              "status": "ignored"
+            },
+            {
+              "name": "intentionally_fails_on_first_attempt",
+              "attempts": [
+                {
+                  "attempt": 1,
+                  "peer": "4a5d610515628476b69cb0135c2c08bb",
+                  "exit_code": null,
+                  "stdout": "\nrunning 1 test\n",
+                  "stderr": "\nthread 'main' (1) panicked at scripts/tests/fixtures/libtest_retry.rs:7:5:\nintentional first-attempt failure\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+                  "suite_identity": {
+                    "artifact_blake3": "9dda6b053a1f2a786fa0a4c93fd0a0b7c4d381407375027ead7317cd4cff63ab",
+                    "manifest_blake3": "94fb12e8ea10e721f7be705dff700931351a34dada7fb59030c9f687012b0369"
+                  },
+                  "status": "failed"
+                },
+                {
+                  "attempt": 2,
+                  "peer": "f8a33b9f8d9cd7b92bcb139bbdd4c392",
+                  "exit_code": 0,
+                  "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n",
+                  "stderr": "",
+                  "suite_identity": {
+                    "artifact_blake3": "9dda6b053a1f2a786fa0a4c93fd0a0b7c4d381407375027ead7317cd4cff63ab",
+                    "manifest_blake3": "94fb12e8ea10e721f7be705dff700931351a34dada7fb59030c9f687012b0369"
+                  },
+                  "status": "passed"
+                }
+              ],
+              "status": "flaky"
+            }
+          ]
+        }
+      ],
+      "counts": {
+        "passed": 0,
+        "flaky": 1,
+        "failed": 0,
+        "ignored": 1,
+        "error": 0
+      },
+      "filtered": 0,
+      "elapsed_ms": 77
+    }
+  }
+}

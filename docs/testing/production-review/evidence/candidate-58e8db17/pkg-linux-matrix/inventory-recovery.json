@@ -1,0 +1,8 @@
+{
+  "first_attempt": "failed-ecb3a9.json",
+  "first_attempt_sha256": "c469d3d9ac25dfff090d6c15102e520eacc9f483572d5eb8d5cc275cd6e620b2",
+  "first_attempt_exit_code": 1,
+  "initial_driver": "initial-inventory-driver.py.txt",
+  "change": "The toolchain inventory tried to hash the self-contained directory as a file. Inventory now recurses through the WASI sysroot and hashes each regular file.",
+  "scope": "The first attempt exited during host-side input inventory, before starting any guest package command. The retry used the same frozen source, binaries, toolchain, package fixture key, registry, and containers."
+}
