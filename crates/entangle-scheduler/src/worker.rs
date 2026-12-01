@@ -102,8 +102,7 @@ pub struct WorkerCapabilities {
     pub streaming_plugins: HashSet<PluginId>,
 }
 
-/// Normal capability polling interval. Slot availability is a transient observation
-/// and loses its scheduling preference after one interval.
+/// Normal capability polling interval and maximum age of occupancy and slot hints.
 pub const CAPABILITY_POLL_INTERVAL: Duration = Duration::from_secs(15);
 
 /// An authenticated inventory report with optional admission telemetry.
@@ -117,11 +116,33 @@ pub struct WorkerSnapshot {
     pub available_stream_slots: Option<usize>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[non_exhaustive]
+/// An authenticated capability snapshot with optional one-shot occupancy.
+pub struct WorkerCapabilityReport {
+    /// Original hardware, inventory and stream admission snapshot.
+    #[serde(flatten)]
+    pub snapshot: WorkerSnapshot,
+    /// Ordinary calls executing in the receiver's kernel at sampling time.
+    /// This includes other coordinators and local calls. Older peers omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_one_shot_invocations: Option<u32>,
+}
+
 impl From<WorkerCapabilities> for WorkerSnapshot {
     fn from(capabilities: WorkerCapabilities) -> Self {
         Self {
             capabilities,
             available_stream_slots: None,
+        }
+    }
+}
+
+impl From<WorkerSnapshot> for WorkerCapabilityReport {
+    fn from(snapshot: WorkerSnapshot) -> Self {
+        Self {
+            snapshot,
+            active_one_shot_invocations: None,
         }
     }
 }
@@ -161,15 +182,15 @@ struct Observations {
     discovered: Option<(WorkerInfo, Instant)>,
     authenticated: Option<(WorkerCapabilities, Instant)>,
     available_stream_slots: Option<usize>,
+    active_one_shot_invocations: Option<u32>,
     inventory_revision: u64,
 }
 
 impl Observations {
-    fn recently_full(&self, now: Instant, ttl: Duration) -> bool {
-        self.available_stream_slots == Some(0)
-            && self.authenticated.as_ref().is_some_and(|(_, seen)| {
-                now.duration_since(*seen) < ttl.min(CAPABILITY_POLL_INTERVAL)
-            })
+    fn telemetry_is_fresh(&self, now: Instant, ttl: Duration) -> bool {
+        self.authenticated
+            .as_ref()
+            .is_some_and(|(_, seen)| now.duration_since(*seen) < ttl.min(CAPABILITY_POLL_INTERVAL))
     }
 
     fn upload_bps(&self, now: Instant) -> Option<u64> {
@@ -254,14 +275,21 @@ impl WorkerPool {
 
     /// Record the permit count and inventory from the same authenticated response.
     pub fn upsert_authenticated_snapshot(&self, snapshot: WorkerSnapshot) -> bool {
-        let report = snapshot.capabilities;
-        if report.worker.validate().is_err() {
+        self.upsert_authenticated_report(snapshot.into())
+    }
+
+    /// Record the inventory and transient telemetry from the same authenticated response.
+    pub fn upsert_authenticated_report(&self, report: WorkerCapabilityReport) -> bool {
+        let snapshot = report.snapshot;
+        let capabilities = snapshot.capabilities;
+        if capabilities.worker.validate().is_err() {
             return false;
         }
-        self.record(report.worker.peer_id, |entry| {
+        self.record(capabilities.worker.peer_id, |entry| {
             entry.inventory_revision += 1;
             entry.available_stream_slots = snapshot.available_stream_slots;
-            entry.authenticated = Some((report, Instant::now()))
+            entry.active_one_shot_invocations = report.active_one_shot_invocations;
+            entry.authenticated = Some((capabilities, Instant::now()))
         })
     }
 
@@ -393,7 +421,7 @@ impl WorkerPool {
         spec: &ResourceSpec,
         plugin: &PluginId,
         upload_bytes: usize,
-        local: Option<(&WorkerInfo, &InFlight)>,
+        local: Option<(&WorkerInfo, &InFlight, usize)>,
         eligible: impl Fn(&PeerId) -> bool,
     ) -> Result<(PlacementChoice, Reservation), PlacementError> {
         self.choose_for(ttl, spec, (plugin, false), upload_bytes, local, eligible)
@@ -415,7 +443,7 @@ impl WorkerPool {
         spec: &ResourceSpec,
         plugin: (&PluginId, bool),
         upload_bytes: usize,
-        local: Option<(&WorkerInfo, &InFlight)>,
+        local: Option<(&WorkerInfo, &InFlight, usize)>,
         eligible: impl Fn(&PeerId) -> bool,
     ) -> Result<(PlacementChoice, Reservation), PlacementError> {
         // Only one upgradable reader can select/reserve at once. Ordinary pool
@@ -426,35 +454,43 @@ impl WorkerPool {
         // Capability, trust, cost, load, locality and reservations all still apply.
         let explore = upload_bytes >= MIN_UPLOAD_BYTES
             && self.large_placements.fetch_add(1, Ordering::Relaxed) % 16 == 15;
-        let candidates = workers
-            .values()
-            .filter_map(|entry| {
-                let info = entry.live(now, ttl, Some(plugin))?;
-                if local.is_some_and(|(own, _)| own.peer_id == info.peer_id) {
-                    return None;
-                }
-                let link = entry
-                    .upload_bps(now)
-                    .map_or(UploadLink::Unknown, UploadLink::Measured);
-                let ready = !plugin.1 || !entry.recently_full(now, ttl);
-                Some((
-                    info,
-                    &entry.in_flight,
-                    link,
-                    entry.inventory_revision,
-                    ready,
-                ))
-            })
-            .chain(local.map(|(info, counter)| (info, counter, UploadLink::Local, 0, true)))
-            .filter(|(info, _, _, _, _)| eligible(&info.peer_id))
-            .map(|(info, counter, link, revision, ready)| {
-                (
-                    info,
-                    counter.0.load(Ordering::Relaxed),
-                    link,
-                    (counter, revision, ready),
-                )
-            });
+        let candidates =
+            workers
+                .values()
+                .filter_map(|entry| {
+                    let info = entry.live(now, ttl, Some(plugin))?;
+                    if local.is_some_and(|(own, ..)| own.peer_id == info.peer_id) {
+                        return None;
+                    }
+                    let link = entry
+                        .upload_bps(now)
+                        .map_or(UploadLink::Unknown, UploadLink::Measured);
+                    let current = entry.telemetry_is_fresh(now, ttl);
+                    let ready = !plugin.1 || !current || entry.available_stream_slots != Some(0);
+                    let active = if !plugin.1 && current {
+                        entry.active_one_shot_invocations.unwrap_or(0) as usize
+                    } else {
+                        0
+                    };
+                    Some((
+                        info,
+                        &entry.in_flight,
+                        link,
+                        entry.inventory_revision,
+                        ready,
+                        active,
+                    ))
+                })
+                .chain(local.map(|(info, counter, active)| {
+                    (info, counter, UploadLink::Local, 0, true, active)
+                }))
+                .filter(|(info, ..)| eligible(&info.peer_id))
+                .map(|(info, counter, link, revision, ready, active)| {
+                    // Some of our reservations may already be executing remotely.
+                    // Use the larger count instead of charging that work twice.
+                    let pending = counter.0.load(Ordering::Relaxed);
+                    (info, pending.max(active), link, (counter, revision, ready))
+                });
         let (choice, (counter, revision, _)) =
             choose_from(candidates, spec, upload_bytes, explore, |(_, _, ready)| {
                 *ready
@@ -564,6 +600,75 @@ mod tests {
             .unwrap()
             .1 -= CAPABILITY_POLL_INTERVAL;
         assert_eq!(choose_stream(), cheap);
+    }
+
+    #[test]
+    fn occupancy_prefers_less_busy_workers_without_double_counting_or_expiring_inventory() {
+        let pool = WorkerPool::new();
+        let plugin: PluginId = "aabbccddeeff00112233445566778899/fixture@1.0.0"
+            .parse()
+            .unwrap();
+        let cheap = make_peer(1);
+        let alternative = make_peer(2);
+        let inventory = |peer, cost| WorkerCapabilities {
+            worker: WorkerInfo {
+                cost,
+                cpu_cores: 1.0,
+                ..make_worker(peer)
+            },
+            plugins: [plugin.clone()].into(),
+            streaming_plugins: Default::default(),
+        };
+        assert!(pool.upsert_authenticated(inventory(cheap, 1.0)));
+        assert!(pool.upsert_authenticated(inventory(alternative, 1.1)));
+        let ttl = Duration::from_secs(60);
+        let spec = ResourceSpec::default();
+        let choose = || {
+            pool.choose(ttl, &spec, &plugin, 0, None, |id| *id == cheap)
+                .unwrap()
+        };
+        let (baseline, own) = choose();
+        let (own_pressure, _) = choose();
+        assert!(own_pressure.score < baseline.score);
+        assert!(pool.upsert_authenticated_report(WorkerCapabilityReport {
+            snapshot: inventory(cheap, 1.0).into(),
+            active_one_shot_invocations: Some(1),
+        }));
+        let (overlapping, _) = choose();
+        assert_eq!(overlapping.score, own_pressure.score);
+        drop(own);
+        assert_eq!(choose().0.score, own_pressure.score);
+        assert_eq!(
+            pool.choose(ttl, &spec, &plugin, 0, None, |_| true)
+                .unwrap()
+                .0
+                .peer_id,
+            alternative
+        );
+        assert_eq!(
+            pool.choose_stream(ttl, &spec, &plugin, |_| true)
+                .unwrap()
+                .0
+                .peer_id,
+            cheap
+        );
+
+        pool.inner
+            .write()
+            .get_mut(&cheap)
+            .unwrap()
+            .authenticated
+            .as_mut()
+            .unwrap()
+            .1 -= CAPABILITY_POLL_INTERVAL;
+        assert_eq!(choose().0.score, baseline.score);
+        assert_eq!(
+            pool.choose(ttl, &spec, &plugin, 0, None, |_| true)
+                .unwrap()
+                .0
+                .peer_id,
+            cheap
+        );
     }
 
     #[test]

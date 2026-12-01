@@ -47,7 +47,7 @@ use entangle_types::task::{IntegrityPolicy, OneShotTask};
 use parking_lot::RwLock;
 
 use crate::dispatcher::DispatchError;
-use crate::worker::{WorkerCapabilities, WorkerInfo, WorkerSnapshot};
+use crate::worker::{WorkerCapabilities, WorkerCapabilityReport, WorkerInfo, WorkerSnapshot};
 
 const MAX_CAPABILITIES_BYTES: usize = 256 * 1024;
 
@@ -369,6 +369,14 @@ impl RemoteDispatch {
 
     /// Read the same authenticated inventory with the worker's optional admission snapshot.
     pub async fn capability_snapshot(&self, peer: PeerId) -> Result<WorkerSnapshot, DispatchError> {
+        Ok(self.capability_report(peer).await?.snapshot)
+    }
+
+    /// Read the authenticated snapshot and optional ordinary invocation count.
+    pub async fn capability_report(
+        &self,
+        peer: PeerId,
+    ) -> Result<WorkerCapabilityReport, DispatchError> {
         let addr = self.address(peer).await?;
         let invalid = |reason: String| DispatchError::RemoteTransport { peer, reason };
         let start = std::time::Instant::now();
@@ -394,20 +402,17 @@ impl RemoteDispatch {
                 })
             }
         };
-        let mut snapshot: WorkerSnapshot =
+        let mut report: WorkerCapabilityReport =
             serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
-        let report = &mut snapshot.capabilities;
-        if report.worker.peer_id != peer {
+        let worker = &mut report.snapshot.capabilities.worker;
+        if worker.peer_id != peer {
             return Err(invalid(
                 "capability report identifies a different peer".into(),
             ));
         }
-        report
-            .worker
-            .validate()
-            .map_err(|e| invalid(e.to_string()))?;
-        report.worker.rtt_ms = start.elapsed().as_millis().min(u32::MAX.into()) as u32;
-        Ok(snapshot)
+        worker.validate().map_err(|e| invalid(e.to_string()))?;
+        worker.rtt_ms = start.elapsed().as_millis().min(u32::MAX.into()) as u32;
+        Ok(report)
     }
 
     /// Ship `task` to `peer` and return the output bytes it produced.
@@ -592,10 +597,16 @@ impl PeerAllowlist for StaticAllowlist {
 /// A remote caller must not be able to pin a worker indefinitely.
 pub const MAX_REMOTE_TASK_TIMEOUT_MS: u64 = 5 * 60 * 1_000;
 
-fn encode_capability_snapshot(snapshot: &WorkerSnapshot) -> Result<Vec<u8>, serde_json::Error> {
+fn encode_capability_report(report: &WorkerCapabilityReport) -> Result<Vec<u8>, serde_json::Error> {
+    let bytes = serde_json::to_vec(report)?;
+    if bytes.len() <= MAX_CAPABILITIES_BYTES {
+        return Ok(bytes);
+    }
+    // Preserve the original wire budget. Optional occupancy is dropped before
+    // the existing stream admission hint, which is dropped before inventory.
+    let snapshot = &report.snapshot;
     let bytes = serde_json::to_vec(snapshot)?;
     if bytes.len() > MAX_CAPABILITIES_BYTES && snapshot.available_stream_slots.is_some() {
-        // Preserve an inventory that fit the original wire budget without telemetry.
         return serde_json::to_vec(&snapshot.capabilities);
     }
     Ok(bytes)
@@ -796,16 +807,22 @@ impl RemoteTaskServer {
                 streaming_plugins.clear();
             }
             return match &self.capabilities {
-                Some(worker) => match encode_capability_snapshot(&WorkerSnapshot {
-                    capabilities: WorkerCapabilities {
-                        worker: worker.clone(),
-                        plugins,
-                        streaming_plugins,
+                Some(worker) => match encode_capability_report(&WorkerCapabilityReport {
+                    snapshot: WorkerSnapshot {
+                        capabilities: WorkerCapabilities {
+                            worker: worker.clone(),
+                            plugins,
+                            streaming_plugins,
+                        },
+                        available_stream_slots: self
+                            .streaming
+                            .as_ref()
+                            .map(|_| self.stream_slots.available_permits()),
                     },
-                    available_stream_slots: self
-                        .streaming
-                        .as_ref()
-                        .map(|_| self.stream_slots.available_permits()),
+                    active_one_shot_invocations: Some(
+                        u32::try_from(self.kernel.active_one_shot_invocations())
+                            .unwrap_or(u32::MAX),
+                    ),
                 }) {
                     Ok(bytes) if bytes.len() <= MAX_CAPABILITIES_BYTES => {
                         RemoteTaskResponse::ok(bytes)
@@ -1038,18 +1055,41 @@ mod tests {
             },
             available_stream_slots: Some(32),
         };
+        let report = |snapshot| WorkerCapabilityReport {
+            snapshot,
+            active_one_shot_invocations: Some(9),
+        };
+        let bytes = encode_capability_report(&report(snapshot.clone())).unwrap();
+        let old: WorkerSnapshot = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(old.available_stream_slots, Some(32));
+        let new: WorkerCapabilityReport = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(new.active_one_shot_invocations, Some(9));
+
+        let overhead = serde_json::to_vec(&snapshot).unwrap().len();
+        snapshot.capabilities.worker.display_name = "a".repeat(MAX_CAPABILITIES_BYTES - overhead);
+        let stream_only = encode_capability_report(&report(snapshot.clone())).unwrap();
+        assert_eq!(stream_only.len(), MAX_CAPABILITIES_BYTES);
+        let new: WorkerCapabilityReport = serde_json::from_slice(&stream_only).unwrap();
+        assert_eq!(new.snapshot.available_stream_slots, Some(32));
+        assert_eq!(new.active_one_shot_invocations, None);
+
+        snapshot.capabilities.worker.display_name.clear();
         let overhead = serde_json::to_vec(&snapshot.capabilities).unwrap().len();
         snapshot.capabilities.worker.display_name = "a".repeat(MAX_CAPABILITIES_BYTES - overhead);
-        let legacy = encode_capability_snapshot(&snapshot).unwrap();
+        let legacy = encode_capability_report(&report(snapshot.clone())).unwrap();
         assert_eq!(legacy.len(), MAX_CAPABILITIES_BYTES);
         let decoded: WorkerSnapshot = serde_json::from_slice(&legacy).unwrap();
         assert_eq!(decoded.available_stream_slots, None);
+        let extended: WorkerCapabilityReport = serde_json::from_slice(&legacy).unwrap();
+        assert_eq!(extended.active_one_shot_invocations, None);
         assert_eq!(
             decoded.capabilities.worker.display_name,
             snapshot.capabilities.worker.display_name
         );
         snapshot.capabilities.worker.display_name.push('a');
-        assert!(encode_capability_snapshot(&snapshot).unwrap().len() > MAX_CAPABILITIES_BYTES);
+        assert!(
+            encode_capability_report(&report(snapshot)).unwrap().len() > MAX_CAPABILITIES_BYTES
+        );
     }
 
     #[derive(Debug)]

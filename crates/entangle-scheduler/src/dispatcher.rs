@@ -291,8 +291,16 @@ impl Dispatcher {
         let local = self
             .local_worker
             .as_ref()
-            .filter(|_| self.kernel.has_compute_plugin(&task.plugin))
-            .map(|worker| (worker, &self.local_in_flight));
+            .filter(|_| self.kernel.has_compute_plugin(&task.plugin));
+        let local_candidate = || {
+            local.map(|worker| {
+                (
+                    worker,
+                    &self.local_in_flight,
+                    self.kernel.active_one_shot_invocations(),
+                )
+            })
+        };
         let local_allowed = self.local_worker.is_none() || local.is_some();
         let can_fallback_locally = unconstrained && local_allowed;
         let trusts_local = || {
@@ -306,7 +314,7 @@ impl Dispatcher {
                 &task.resources,
                 &task.plugin,
                 task.input.len(),
-                local,
+                local_candidate(),
                 |peer| {
                     (*peer != self.local_peer_id || local_allowed)
                         && trusted.as_ref().is_none_or(|peers| peers.contains(peer))
@@ -436,7 +444,7 @@ impl Dispatcher {
                             &task.resources,
                             &task.plugin,
                             task.input.len(),
-                            local,
+                            local_candidate(),
                             |peer| *peer == self.local_peer_id && local_allowed,
                         )?
                     };

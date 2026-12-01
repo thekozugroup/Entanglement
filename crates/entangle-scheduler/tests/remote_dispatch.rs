@@ -160,8 +160,12 @@ impl Node {
 
     /// Load the hello-pong fixture into this node's kernel.
     async fn load_hello_pong(&mut self, publisher: &IdentityKeyPair) -> PluginId {
+        self.load_plugin(publisher, &hello_pong_wasm()).await
+    }
+
+    async fn load_plugin(&mut self, publisher: &IdentityKeyPair, wasm: &[u8]) -> PluginId {
         let dir = tempfile::tempdir().expect("tempdir");
-        let plugin_id = write_plugin_package(dir.path(), publisher, &hello_pong_wasm());
+        let plugin_id = write_plugin_package(dir.path(), publisher, wasm);
         self.kernel
             .load_plugin_from_dir(dir.path())
             .await
@@ -224,17 +228,18 @@ fn dispatcher_for(local: &Node, remote: &Node) -> Dispatcher {
     let pool = WorkerPool::new();
     pool.upsert(worker_for(remote.peer_id));
 
-    let directory = PeerDirectory::new();
-    directory.insert(remote.address());
-
-    let client = RemoteDispatch::new(
-        Arc::clone(&local.transport) as Arc<dyn MeshTransport>,
-        Arc::new(directory),
-    );
-
     Dispatcher::new(pool, Arc::clone(&local.kernel), local.peer_id)
         .with_strict_remote(true)
-        .with_remote(Arc::new(client))
+        .with_remote(Arc::new(remote_client_for(local, remote)))
+}
+
+fn remote_client_for(local: &Node, remote: &Node) -> RemoteDispatch {
+    let directory = PeerDirectory::new();
+    directory.insert(remote.address());
+    RemoteDispatch::new(
+        Arc::clone(&local.transport) as Arc<dyn MeshTransport>,
+        Arc::new(directory),
+    )
 }
 
 fn task_for(plugin: PluginId, input: &[u8]) -> OneShotTask {
@@ -426,6 +431,120 @@ async fn task_executes_on_the_other_node_and_output_comes_back() {
         node_a.kernel.list_plugins().is_empty(),
         "node A must still have no plugins loaded after the round trip"
     );
+}
+
+/// Independent submitters see ordinary worker occupancy and may still run
+/// concurrently when the occupied worker is their only eligible executor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ordinary_invocation_occupancy_is_visible_to_another_coordinator() {
+    let publisher = IdentityKeyPair::generate();
+    let first = Node::start(&publisher).await;
+    let second = Node::start(&publisher).await;
+    let mut worker = Node::start(&publisher).await;
+    let wasm = include_bytes!("../../entangle-host/tests/fixtures/stress.wasm");
+    let plugin = worker.load_plugin(&publisher, wasm).await;
+    assert!(first.kernel.list_plugins().is_empty());
+    assert!(second.kernel.list_plugins().is_empty());
+    let trust = StaticAllowlist::new()
+        .allow(first.peer_id)
+        .allow(second.peer_id);
+    worker.serve_with(
+        RemoteTaskServer::new(worker.kernel.clone(), Arc::new(trust), worker.peer_id)
+            .with_capabilities(worker_for(worker.peer_id)),
+    );
+
+    let client = remote_client_for(&second, &worker);
+    let snapshot = || async {
+        deadline(
+            "authenticated worker snapshot",
+            client.capability_report(worker.peer_id),
+        )
+        .await
+        .expect("worker capabilities")
+    };
+    let idle_count = snapshot().await.active_one_shot_invocations;
+    use entangle_scheduler::worker::WorkerSnapshot;
+    let WorkerSnapshot {
+        capabilities,
+        available_stream_slots,
+    } = deadline(
+        "legacy inventory snapshot",
+        client.capability_snapshot(worker.peer_id),
+    )
+    .await
+    .unwrap();
+    assert!(
+        WorkerPool::new().upsert_authenticated_snapshot(WorkerSnapshot {
+            capabilities,
+            available_stream_slots,
+        })
+    );
+
+    let mut events = worker.kernel.bus().subscribe();
+    let first_dispatcher = dispatcher_for(&first, &worker);
+    let first_task = task_for(plugin.clone(), b"spin:1500");
+    let pending = tokio::spawn(async move { first_dispatcher.dispatch_one_shot(first_task).await });
+    let active = deadline("first guest activation", events.recv())
+        .await
+        .unwrap();
+    assert_eq!(active.payload.plugin, plugin);
+    assert_eq!(active.payload.phase, LifecyclePhase::Activated);
+
+    let occupied = snapshot().await;
+    let occupied_count = occupied.active_one_shot_invocations;
+    assert_eq!(occupied.snapshot.capabilities.worker.load, 0.0);
+    assert_eq!(occupied.snapshot.available_stream_slots, None);
+
+    let pool = WorkerPool::new();
+    assert!(pool.upsert_authenticated_report(occupied));
+    let dispatcher = Dispatcher::new(pool, second.kernel.clone(), second.peer_id)
+        .with_strict_remote(true)
+        .with_remote(Arc::new(remote_client_for(&second, &worker)));
+    let second_output = deadline(
+        "ordinary invocation concurrent with the first coordinator",
+        dispatcher.dispatch_one_shot(task_for(plugin.clone(), b"second-coordinator")),
+    )
+    .await
+    .expect("an occupied worker can still accept ordinary work");
+    assert_eq!(second_output.chosen.peer_id, worker.peer_id);
+    assert_eq!(second_output.output, b"second-coordinator");
+    let local = Dispatcher::new(WorkerPool::new(), worker.kernel.clone(), worker.peer_id)
+        .with_local_worker(worker_for(worker.peer_id));
+    let local_output = deadline(
+        "worker submitting local work while serving another coordinator",
+        local.dispatch_one_shot(task_for(plugin.clone(), b"local-coordinator")),
+    )
+    .await
+    .expect("the local worker can also run work");
+    assert_eq!(local_output.chosen.peer_id, worker.peer_id);
+    assert_eq!(local_output.output, b"local-coordinator");
+    assert!(!pending.is_finished(), "requests must actually overlap");
+
+    let first_output = deadline("first response", pending).await.unwrap().unwrap();
+    assert_eq!(first_output.chosen.peer_id, worker.peer_id);
+    assert_eq!(first_output.output, b"spun");
+    let drained_count = snapshot().await.active_one_shot_invocations;
+    assert_eq!(
+        [idle_count, occupied_count, drained_count],
+        [Some(0), Some(1), Some(0)],
+        "separate submitter must see the ordinary guest enter and leave the worker"
+    );
+    assert!(second_output.chosen.reason.contains("in_flight=1"));
+    assert!(local_output.chosen.reason.contains("in_flight=1"));
+
+    let rejected = deadline(
+        "worker response for ordinary guest error",
+        dispatcher.dispatch_one_shot(task_for(plugin, b"spin:not-an-integer")),
+    )
+    .await;
+    assert!(matches!(
+        rejected,
+        Err(DispatchError::RemoteRejected {
+            code: RemoteErrorCode::Execution,
+            ..
+        })
+    ));
+    assert_eq!(snapshot().await.active_one_shot_invocations, Some(0));
 }
 
 /// The best advertised score can belong to a peer outside the task allowlist.

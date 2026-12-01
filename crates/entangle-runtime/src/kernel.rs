@@ -13,7 +13,7 @@ use entangle_signing::{verify_artifact, Keyring, SignatureBundle};
 use entangle_types::{plugin_id::PluginId, tier::Tier};
 use parking_lot::RwLock;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 mod tier_change;
 
@@ -91,11 +91,20 @@ pub struct Kernel {
     plugins: RwLock<HashMap<PluginId, LoadedRecord>>,
     lifecycle_gate: tokio::sync::RwLock<()>,
     generation: AtomicU64,
+    active_one_shot_invocations: AtomicUsize,
     disabled: RwLock<BTreeSet<String>>,
     bus: Bus<LifecycleEvent>,
     /// The single topic every lifecycle event is published on. Built once so
     /// `emit` does not re-parse and re-validate the same literal each time.
     lifecycle_topic: Topic,
+}
+
+struct InvocationGuard<'a>(&'a AtomicUsize);
+
+impl Drop for InvocationGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl Kernel {
@@ -121,6 +130,7 @@ impl Kernel {
             plugins: RwLock::new(HashMap::new()),
             lifecycle_gate: tokio::sync::RwLock::new(()),
             generation: AtomicU64::new(0),
+            active_one_shot_invocations: AtomicUsize::new(0),
             disabled: RwLock::new(BTreeSet::new()),
             config,
         })
@@ -137,6 +147,12 @@ impl Kernel {
     /// Operator metrics for work performed during this kernel's lifetime.
     pub fn metrics(&self) -> &entangle_observability::Registry {
         &self.metrics
+    }
+
+    /// Ordinary guest invocations currently inside this kernel, including local
+    /// and remote work. This counts calls, not utilization or free capacity.
+    pub fn active_one_shot_invocations(&self) -> usize {
+        self.active_one_shot_invocations.load(Ordering::Relaxed)
     }
 
     /// Current number of loaded components.
@@ -486,9 +502,13 @@ impl Kernel {
         let LoadedArtifact::Compute(plugin) = plugin else {
             return Err(RuntimeError::NotComputePlugin(plugin_id.clone()));
         };
+        self.active_one_shot_invocations
+            .fetch_add(1, Ordering::Relaxed);
+        let invocation = InvocationGuard(&self.active_one_shot_invocations);
         self.emit(plugin_id, effective_tier, LifecyclePhase::Activated);
         let started = std::time::Instant::now();
         let result = plugin.run_one_shot(&self.engine, input, timeout_ms).await;
+        drop(invocation);
         self.metrics.observe_histogram(
             "entangle_wasm_invocation_seconds",
             "Time spent running loaded WASI components on this worker",
