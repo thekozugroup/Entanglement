@@ -1,0 +1,22 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-11-27T12:26:36.976431+00:00",
+  "finished_utc": "2026-11-27T12:26:40.780635+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/release-policy/python-suite.log",
+  "sha256": "681c959e5b9d992ca5c829b3e96c5178019642b2862bf60c1c291f7f6ec29080",
+  "command": [
+    "python3",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    "scripts/tests",
+    "-p",
+    "test_*.py",
+    "-v"
+  ],
+  "source_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/release-policy/qualification.json",
+  "source_receipt_sha256": "8bee4ae619e0842fef1d04690914cec12b3c5336f1013d25265747a933affdf5"
+}

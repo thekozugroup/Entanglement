@@ -1,0 +1,104 @@
+{
+  "registered_utc": "2026-11-27T12:28:46.176162+00:00",
+  "scope": "Engineering comparison of an older canonical release and new Ubuntu 22.04 official-path archive on one Debian 13 x86-64 VM. No approved production PERF-BASELINE, score transfer or physical worker claim.",
+  "archives": {
+    "A": {
+      "label": "f499 canonical GNU/Linux release built on newer userspace",
+      "source_commit": "f499e3edf84e20f550312d05df51b9ea4e7cc699",
+      "source_id": "sha256:31991c5d25c0e7b2f721aadb7767b89d1e7cc270869322801e7f879d833587aa",
+      "archive": "target/release-candidate/f499e3edf84e/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-f499e3ed/linux-archive.json",
+      "release_receipt_sha256": "f481ae04806927ab3998e9372624663421c907d410fe7ce21644cad3d7dae49c",
+      "sha256": "c69a1044d7cb2bbcebc66e147b93cd5abfa1bf1fd7a152a5f70308f6d65a5c53",
+      "blake3": "88768b79e96457314520e129d3a7137cd1686f1c2d3b85b5ef530c8daa55fb7b",
+      "files_sha256": {
+        "entangle": "2f2a6bed88c8e4c3b5baec458314103573a9f7ecf3bffc90d8f840844d63ffca",
+        "entangled": "ff7acdb52f527e7ca6a292e1330579ad9b4a3dd9023a44dc5f4241c713c7b2d8"
+      }
+    },
+    "B": {
+      "label": "4b04e367 official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+      "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+      "archive": "target/release-candidate/4b04e367f25f-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build."
+    }
+  },
+  "same_binary_rule": "Run this exact schedule if hashes unexpectedly match. Identify any byte-identical daemon comparison as a repeat control for the greeting; treat image as a full same-binary repeat only when both CLI and daemon match. Archive equality also means no build-effect estimate. Preserve hashes and report the distinction.",
+  "launch_requirement": "Both native Jammy and ARM compiler lanes and competing timings have stopped. Run on the same Debian 13 x86-64/glibc 2.41 VM and cgroup for all arms, with no affinity override. Use one fresh cluster per greeting arm and per image version. Use each archive\u2019s own CLI for its image setup. The fixed UDS client measures real daemon RPC in both legs.",
+  "greeting": {
+    "driver": "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+    "driver_sha256": "f8392b8aa540ddaa89b81b01eaefb3c5f7b5eee494ea883e7ceb4497b5ffbea0",
+    "source_sha256": {
+      "crates/entangle-bin/tests/common/dispatch_benchmark.rs": "5806dfc15a38405b03c775e5a9457d9bd99715ef9b7d989c57b33a261caaef63",
+      "crates/entangle-bin/tests/common/plugin.rs": "04eb58e5fb391cd543e997b2024b9a2f42d67d47907c5591c10ccf874223cfc0"
+    },
+    "order": [
+      [
+        "A",
+        "B"
+      ],
+      [
+        "B",
+        "A"
+      ],
+      [
+        "A",
+        "B"
+      ]
+    ],
+    "routes": [
+      "local / 1",
+      "local / 4",
+      "remote / 1",
+      "remote / 4"
+    ],
+    "requests_per_route": 1024,
+    "warmups_per_route": 16,
+    "oracle": "Existing signed embedded greeting asserts exact returned answer and expected executor fingerprint for every request. The driver validates the identity and Iroh-only transport of both daemons and asserts the coordinator lacks the plugin. The existing driver records assertion status rather than listing ephemeral peer IDs."
+  },
+  "image": {
+    "order": [
+      "B",
+      "A"
+    ],
+    "route_order_by_trial": [
+      [
+        "local",
+        "one_remote",
+        "three_remote"
+      ],
+      [
+        "one_remote",
+        "three_remote",
+        "local"
+      ],
+      [
+        "three_remote",
+        "local",
+        "one_remote"
+      ]
+    ],
+    "images_per_batch": 24,
+    "clients": 4,
+    "script": "scripts/benchmark_image_batch.py",
+    "script_sha256": "c181ac3f2d63b4c2696aa38c1a87eaf3cfc6340a1d69f41ceeca67b4ceda2daf",
+    "wasm": "target/catalog-smoke/wasm32-wasip2/release/entangle_image_resize.wasm",
+    "wasm_sha256": "b3ad4285a7f71a0377291a4e13676883bb419e815f7fe7e44b9771e615e44983",
+    "jpg": "/usr/share/matplotlib/mpl-data/sample_data/grace_hopper.jpg",
+    "source_sha256": "a8ca6d734765703b09728ab47fe59f473d93ae3967fc24c7c0288c3c7adb7130",
+    "input_sha256": "ad7339e9a76e3f5778f0a97a55bd77620a54fcab30324e9458282b5fad1ee5ac",
+    "png_digest_list_sha256": "cc355f03ea0cd50472e113b2b92509bca56458ad637152b33f5fbb28eeac441b",
+    "pillow_version": "12.2.0",
+    "python": "target/catalog-smoke-python/bin/python",
+    "oracle": "Both releases individually produce the pinned ordered PNG hash from the f499 results, and pass PNG dimensions, pixel-error and exact worker-ID checks. Retain the exact observed executor distribution and all per-input latencies. Image order is intentionally the same candidate-first design as f499 and can bias version comparisons."
+  },
+  "judgment": {
+    "p95_candidate_over_comparator_max": 1.05,
+    "throughput_candidate_over_comparator_min": 0.95,
+    "aggregation": "Divide the three-trial median per version for each of seven routes. Both inequalities must hold per route. Keep all p50, p95, rate observations, units and arm times. Report image three-worker versus one-worker rate separately.",
+    "one_series": "No adaptive reruns or dropped arms. Preserve nonzero exits, malformed outputs and contention with raw command logs. Any correctness or provenance failure leaves an incomplete engineering comparison; a known concurrent compiler makes the result contended. One quiet series does not isolate a build cause.",
+    "scope": "Rust runtime/guest source unchanged: build environment, linker/ELF, runtime libraries, CPU scheduling and trial order can affect observations. Linux execution host is shared by loopback fixtures. No inference about macOS, physical machines, network distance, LLMs or projected deployment performance."
+  }
+}

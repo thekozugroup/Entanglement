@@ -1,0 +1,3 @@
+isa=aarch64 glibc=2.35
+VERSION_ID="22.04"
+ID=ubuntu

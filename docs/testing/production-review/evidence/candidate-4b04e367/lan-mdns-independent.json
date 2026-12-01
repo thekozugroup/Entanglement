@@ -1,0 +1,24 @@
+{
+  "command": [
+    "cargo",
+    "test",
+    "--offline",
+    "--locked",
+    "-p",
+    "entangle-bin",
+    "--test",
+    "daemon_compute",
+    "discovers_and_runs_work_without_a_configured_peer_address",
+    "--",
+    "--exact",
+    "--ignored",
+    "--nocapture"
+  ],
+  "started_utc": "2026-11-27T12:29:40.920508+00:00",
+  "finished_utc": "2026-11-27T12:30:04.191372+00:00",
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/lan-mdns-independent.log",
+  "sha256": "f26416b2a77286ef85941b98662f2618b9a4e3d56156667858994aa44934daab"
+}

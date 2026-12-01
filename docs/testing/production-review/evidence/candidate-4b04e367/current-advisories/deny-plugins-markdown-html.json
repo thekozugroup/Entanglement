@@ -1,0 +1,10 @@
+{
+  "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-12-01T16:38:18+00:00",
+  "finished_utc": "2026-12-01T16:38:18+00:00",
+  "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/markdown-html/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/current-advisories/dependency-policy.toml advisories bans licenses sources",
+  "exit_code": 0,
+  "log": "deny-plugins-markdown-html.log.gz",
+  "log_sha256": "2adc431879cec466871042f8c1b10b74c88ba1e109903d0a18400d47757877aa"
+}

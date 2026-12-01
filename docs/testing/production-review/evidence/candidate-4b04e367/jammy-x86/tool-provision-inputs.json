@@ -1,0 +1,22 @@
+{
+  "sibling_lane_shared_pinned_builder": "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+  "reference": "Shared ARM lane supplies original signed apt provisioning logs in this candidate. Native compilation begins only after the network is disconnected.",
+  "originals": {
+    "toolchain.txt": {
+      "sha256": "653542e351c198d5d48fcfdc1f397880552004edb9295670f607cf9c19e366fa",
+      "bytes": 2600
+    },
+    "package-inventory.txt": {
+      "sha256": "04f6e2115c850b91844021cd3b38046f9e70e0eec0abce7802871c95f73d219d",
+      "bytes": 6619
+    },
+    "provision.log": {
+      "sha256": "61a227be8f0a7ee31e7c1c1db9b34bc8cf55d9723306615fb850e15785a8b49e",
+      "bytes": 53880
+    },
+    "provision-native-extra.log": {
+      "sha256": "0ac8732e830994ef03c14e256d08077f2f5dc76ada08f31cf9ffb3c6a00fcf81",
+      "bytes": 29422
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-11-27T12:31:03.156564+00:00",
+  "finished_utc": "2026-11-27T12:31:10.724906+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/native-format/controls.json",
+  "sha256": "d7319efd0017b1fae2779b202bbdd7fd4963e6ace422a5d90b4fbe0b9b9c0293",
+  "command": "Verify signed-byte archive layout and CPU/OS controls independently of signers, using unmodified Linux review archives and small real LLVM-linked Mach-O programs.",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/native-format/controls.json",
+  "source_receipt_sha256": "d7319efd0017b1fae2779b202bbdd7fd4963e6ace422a5d90b4fbe0b9b9c0293"
+}

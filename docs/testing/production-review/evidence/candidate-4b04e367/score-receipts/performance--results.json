@@ -1,0 +1,16 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-12-01T16:55:01.358460+00:00",
+  "finished_utc": "2026-12-01T16:55:50.565484+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/performance/results.json",
+  "sha256": "a01b7712e9bf9a51cf4aa8123d0c28fe1680790dbf7a3d3c5ceb3afc60e7610f",
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/performance/run.py"
+  ],
+  "source_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/performance/results.json",
+  "source_receipt_sha256": "a01b7712e9bf9a51cf4aa8123d0c28fe1680790dbf7a3d3c5ceb3afc60e7610f"
+}

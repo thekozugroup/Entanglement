@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-12-01T16:38:13+00:00",
+  "finished_utc": "2026-12-01T16:38:14+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/current-advisories/deny-plugins-compress.log.gz",
+  "sha256": "cf6bb240a09caf9e59dec5f3b4c079884f0f2cdd9e25ee9732a2a40f83703276",
+  "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/compress/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/current-advisories/dependency-policy.toml advisories bans licenses sources",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/current-advisories/deny-plugins-compress.json",
+  "source_receipt_sha256": "a0ae1391ec1505fccd4d333a472c3036780bfe6e0780bf531c52c043f7861eaf"
+}

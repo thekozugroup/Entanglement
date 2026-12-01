@@ -1,0 +1,12 @@
+{
+  "observed_utc": "2026-11-27T12:28:40.351920+00:00",
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "lock_sha256": "fb363ad01c1e15697a22aa0261b7c8574f4b6282c3be31c23840fd83c0271f59",
+  "registry_locked_package_checksums_verified": 616,
+  "registry_cache": "/workspace/entangle-jammy-release-mjuyx5hl/fixture/registry/cache/index.crates.io-1949cf8c6b5b557f",
+  "toolchain": {
+    "cargo": "e60b4010303c19a131c058e3f054b4b3311433c4b2ee94ba8e09e165ff2a3b3b",
+    "rustc": "5eadaaf4fe086d76547b17dc3c1ba880d0082b93f7d8bc65612770da8e79fe8e"
+  },
+  "source_bundle_sha256": "791beebb88d952dd665b416de17744c0973b4f5f4b7e56c0cecec9ebb1b0bd65"
+}

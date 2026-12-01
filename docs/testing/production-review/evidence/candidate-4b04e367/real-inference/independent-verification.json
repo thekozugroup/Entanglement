@@ -1,0 +1,111 @@
+{
+  "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 /workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/real-inference/independent-verify.py /workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/real-inference/result.json --root /workspace/Entanglement --peer-fingerprint /tmp/entangle-peer-fingerprint-relocatable",
+  "exit_code": 0,
+  "started_utc": "2026-11-27T12:32:24+00:00",
+  "finished_utc": "2026-11-27T12:32:24+00:00",
+  "result_sha256": "136a57336741fef2415c83e2f724268f2b0532888be154519ed571c25769a3e7",
+  "server_log_sha256": "13c16a037a1ea6ab1945c16eae184708e4061e3efb5b5eb880735d809ec437d4",
+  "verifier_sha256": "2a338bdeac4893ddb4bb9638442443f7cf66200a5fccc1e028803c8734a604ff",
+  "peer_fingerprint_helper_sha256": "69bfa550e14036e97bdccba4f41b7640b0f8adf7ee6d85952657a4b452f99fe6",
+  "peer_fingerprint_source_sha256": "83db329566a5121d1d71688251440ec43a3213f891513d82d3f9904a8b0f8cd7",
+  "release_binaries_sha256": {
+    "entangle": "2f2a6bed88c8e4c3b5baec458314103573a9f7ecf3bffc90d8f840844d63ffca",
+    "entangled": "ff7acdb52f527e7ca6a292e1330579ad9b4a3dd9023a44dc5f4241c713c7b2d8"
+  },
+  "release_manifest_sha256": "cc6f5d9680a0243216aa94123e864d628f8e030056ccc6ba001b17bc812ef05d",
+  "server_sha256": "a76bd2f23b061182fae9ac025d5f716c156a2b11d5c32bdc074c2a808d9108b9",
+  "server_library_sha256": {
+    "libggml-base.so": "a828e775abe021b0c32577f87430418b6f79fbd3c80edc9332a5ea23110f44e1",
+    "libggml-cpu.so": "75fea176288c30776628afc797a644f8fe9020c8f28477c315097f09513dd487",
+    "libggml.so": "228b26b67e8859fdbda825a8a5fbd379c0f39d6c784860f4997053368b72cc47",
+    "libllama.so": "f03d70d1855cf1bdd07d913c116be96178eacc009aaf9b993fc6e6af618218b2",
+    "libmtmd.so": "3c1b74ac298b995e8f60504ac183dbc6763aa2437f8463b80d5d0931fb98db05"
+  },
+  "model_sha256": "9ee11adf737960ff06123d5c4fba24d12c5b05ba460a7afa88950fbf2b61add0",
+  "verified_ed25519_chunks": 139,
+  "verified_direct_completion_tokens": 140,
+  "samples": [
+    {
+      "endpoint": "/v1/completions",
+      "peer": "fdfcd74b26d254eb2da5c31990b8413f",
+      "task_id": "a5ee9786-bb19-45d7-936b-421184d548f4",
+      "prompt": "Finish the sequence using five words: winter, spring, summer,",
+      "chunks": 24,
+      "bytes": 84,
+      "output_sha256": "2480c68b0a3ea621ac6fae29e2a0d392811958f9197c93e82e4b1f069e94e566",
+      "first_ms": 1231.429,
+      "duration_ms": 3543.137,
+      "completion_tokens": 24,
+      "prompt_tokens": 15
+    },
+    {
+      "endpoint": "/v1/completions",
+      "peer": "fdfcd74b26d254eb2da5c31990b8413f",
+      "task_id": "a9cd67a4-10a7-4aa4-b01d-a23166a51a26",
+      "prompt": "Write one sentence describing a bicycle.",
+      "chunks": 24,
+      "bytes": 72,
+      "output_sha256": "22ec104930c3d50fab9292ec5196c8a791405f5cfb7a8b3784cd250ca34a1b83",
+      "first_ms": 644.145,
+      "duration_ms": 2611.629,
+      "completion_tokens": 24,
+      "prompt_tokens": 10
+    },
+    {
+      "endpoint": "/v1/completions",
+      "peer": "fdfcd74b26d254eb2da5c31990b8413f",
+      "task_id": "2b95ca38-fefc-4e5d-8304-209f913de2bc",
+      "prompt": "The first three prime numbers are",
+      "chunks": 24,
+      "bytes": 69,
+      "output_sha256": "c47495f0ad59c1fb2563f8d17dab09b26002e61792149cd5daa534b406124e42",
+      "first_ms": 847.757,
+      "duration_ms": 2823.743,
+      "completion_tokens": 24,
+      "prompt_tokens": 7
+    },
+    {
+      "endpoint": "/v1/chat/completions",
+      "peer": "e91e0f08521b1ac9895267922c203beb",
+      "task_id": "98780a2c-4298-4fb2-beab-979fc3989f72",
+      "prompt": "Finish the sequence using five words: winter, spring, summer,",
+      "chunks": 19,
+      "bytes": 69,
+      "output_sha256": "694b97353c26404b4e6bae295a4fe6a067d3bebd75dcb50682fe42f7f511ecf2",
+      "first_ms": 2110.645,
+      "duration_ms": 4174.983,
+      "completion_tokens": 20,
+      "prompt_tokens": 27
+    },
+    {
+      "endpoint": "/v1/chat/completions",
+      "peer": "e91e0f08521b1ac9895267922c203beb",
+      "task_id": "d27b8baa-41e0-4664-a453-8c999c3e2ed1",
+      "prompt": "Write one sentence describing a bicycle.",
+      "chunks": 24,
+      "bytes": 96,
+      "output_sha256": "e563e99e369c45b7858a119c971b474c37e6c5e820df807aed89cdabfe965f7e",
+      "first_ms": 1086.585,
+      "duration_ms": 3666.783,
+      "completion_tokens": 24,
+      "prompt_tokens": 21
+    },
+    {
+      "endpoint": "/v1/chat/completions",
+      "peer": "e91e0f08521b1ac9895267922c203beb",
+      "task_id": "f0373473-4841-4fdd-9fe5-75cf9cfb71c9",
+      "prompt": "The first three prime numbers are",
+      "chunks": 24,
+      "bytes": 51,
+      "output_sha256": "329a232c210adca2caf3f7e66b9e6da070d0cebcfaae217481c246c3fd7f8ebd",
+      "first_ms": 718.09,
+      "duration_ms": 2842.605,
+      "completion_tokens": 24,
+      "prompt_tokens": 19
+    }
+  ],
+  "host_scope": "separate Entanglement processes on one x86_64 Linux host"
+}

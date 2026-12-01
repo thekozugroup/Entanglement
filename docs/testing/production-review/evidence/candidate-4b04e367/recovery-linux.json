@@ -1,0 +1,32 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "/workspace/Entanglement/scripts/tests/recovery.py",
+    "--bin-dir",
+    "/tmp/entangle-check-4b04e367-archive"
+  ],
+  "exit_code": 0,
+  "started_utc": "2026-11-27T12:37:43.486229+00:00",
+  "finished_utc": "2026-11-27T12:37:48.666027+00:00",
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/recovery-linux.log",
+  "sha256": "f831687190e3041c7fc2a3a48c2d81612509ac8dedf577963856cda978296c46",
+  "diagnostic_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "archive_sha256": "68ee5d492587a0c6f4a69098656688223e8b6daa5c38ed6012e0a49d0d2052a4",
+  "release_receipt_sha256": "003217522fa68be0be6bec8d393c1b273052357e24d9b9dd6a88baf8d18b7e7b",
+  "archive_receipt_sha256": "cc6f5d9680a0243216aa94123e864d628f8e030056ccc6ba001b17bc812ef05d",
+  "artifact_sha256": {
+    "entangle": "2f2a6bed88c8e4c3b5baec458314103573a9f7ecf3bffc90d8f840844d63ffca",
+    "entangled": "ff7acdb52f527e7ca6a292e1330579ad9b4a3dd9023a44dc5f4241c713c7b2d8"
+  },
+  "harness_sha256": "1045a76e981ec7b57c7d784bae2d723db3033e122a591466f389a70fb06bb3d6",
+  "platform": "Linux-6.18.57-x86_64-with-glibc2.41",
+  "observed": {
+    "verified_work_and_restored_identity": "Recovered peer 4bf81672d1ef38b2eb7e3c9963b9df90. Signed plugin ran before and after relocation. Existing peer revocation enforced.",
+    "scope": "Linux restore relocates signed startup plugin and bridge budget; blocked wrong passphrase, changed archive and occupied target"
+  }
+}

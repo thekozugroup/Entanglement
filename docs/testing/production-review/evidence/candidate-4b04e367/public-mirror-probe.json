@@ -1,0 +1,22 @@
+{
+  "command": [
+    "curl",
+    "--silent",
+    "--show-error",
+    "--fail",
+    "--max-time",
+    "15",
+    "--output",
+    "/dev/null",
+    "--write-out",
+    "HTTP %{http_code}\n",
+    "https://mirror.entanglement.dev/oci/"
+  ],
+  "started_utc": "2026-11-27T12:28:54.718826+00:00",
+  "finished_utc": "2026-11-27T12:28:54.875420+00:00",
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "exit_code": 22,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/public-mirror-probe.log",
+  "sha256": "8dc9052d09897d4a9901705723d71d93b2b3e14ce4a73c8b448effeca644d3ef"
+}

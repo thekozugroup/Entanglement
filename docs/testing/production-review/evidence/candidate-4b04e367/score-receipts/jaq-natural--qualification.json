@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-11-27T12:29:14.838554+00:00",
+  "finished_utc": "2026-11-27T12:30:57.000192+00:00",
+  "exit_code": 101,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/jaq-natural/qualification.json",
+  "sha256": "d2a73072d0858d6b1eca4ae8eefb3eb091634c5e899a6156ed9aac417797b317",
+  "command": "Inspect the recorded whole-jaq native and distributed Cargo outcomes and the independent retry cohort.",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/jaq-natural/qualification.json",
+  "source_receipt_sha256": "d2a73072d0858d6b1eca4ae8eefb3eb091634c5e899a6156ed9aac417797b317"
+}

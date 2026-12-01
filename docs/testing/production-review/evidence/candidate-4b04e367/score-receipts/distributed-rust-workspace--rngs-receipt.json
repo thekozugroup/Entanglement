@@ -1,0 +1,22 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-11-27T12:29:46Z",
+  "finished_utc": "2026-11-27T12:30:19Z",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/distributed-rust-workspace/rngs-receipt.json",
+  "sha256": "209853020412bbf50f66920d5b8cc02080fc7ab93721a7afde1f608fb1497725",
+  "command": [
+    "cargo",
+    "+1.91.1",
+    "test",
+    "--offline",
+    "--locked",
+    "--workspace",
+    "--target",
+    "wasm32-wasip2",
+    "--no-fail-fast"
+  ],
+  "source_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/distributed-rust-workspace/rngs-receipt.json",
+  "source_receipt_sha256": "209853020412bbf50f66920d5b8cc02080fc7ab93721a7afde1f608fb1497725"
+}

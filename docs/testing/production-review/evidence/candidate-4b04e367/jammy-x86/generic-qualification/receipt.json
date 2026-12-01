@@ -1,0 +1,28 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "started_utc": "2026-12-01T16:35:35.608232+00:00",
+  "archive_sha256": "fc85a9f15439bccb6acf36a848c7ecf458b98c88852d21bce67ee653107857b2",
+  "mode": "generic",
+  "cli_sha256": "41ae2eb4139166d212d4b7e70ab15206272998ac4c1ef2282d0d1267e911b1cf",
+  "daemon_sha256": "4633abf6a79188dcb0f3c61b365b7a5528020daa4b46e5667b04ee616f67152d",
+  "negative_control": {
+    "archive_sha256": "c69a1044d7cb2bbcebc66e147b93cd5abfa1bf1fd7a152a5f70308f6d65a5c53",
+    "source_commit": "f499e3edf84e20f550312d05df51b9ea4e7cc699",
+    "generic_layout": "accepted",
+    "official_gate_exit": 1,
+    "official_diagnostic": "entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz: entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz member 'entanglement-v0.1.0-x86_64-unknown-linux-gnu/entangle': requires GLIBC_2.39, exceeding the official GLIBC_2.35 ceiling"
+  },
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "scripts/official_native_release.py",
+    "x86_64-unknown-linux-gnu",
+    "/workspace/Entanglement/target/release-candidate/f499e3edf84e/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+  ],
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "finished_utc": "2026-12-01T16:35:36.814421+00:00",
+  "exit_code": 0,
+  "error": null,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/jammy-x86/generic-qualification/run.log",
+  "sha256": "6d23cdd141d4f5a139561ed40fb5284e911e6db1f2fb9f25feab730b2ce9460b"
+}

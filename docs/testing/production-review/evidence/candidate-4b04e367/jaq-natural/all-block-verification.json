@@ -1,0 +1,79 @@
+{
+  "checked_blocks": 128,
+  "peer_distinct": true,
+  "all_attempts_classified": true,
+  "patterns": {
+    "native": {
+      "failed->failed": 50,
+      "passed": 77,
+      "failed->passed": 1
+    },
+    "remote": {
+      "failed->failed": 51,
+      "passed": 76,
+      "failed->passed": 1
+    }
+  },
+  "real_cross_peer_recoveries": [
+    {
+      "block": 15,
+      "attempts": [
+        {
+          "elapsed_s": 0.00449592899531126,
+          "peer": "448496bbedf63ad3f5d8aec753e82a3b",
+          "request": {
+            "attempt": 1,
+            "expected_suite_identity": {
+              "artifact_blake3": "0429140d1ec228e6a913078d688c9b9bb2c6c06441823216c36094392d295860",
+              "manifest_blake3": "d870397eefe6f32e74e9552ea7b46e9454543bf97cc690ef2b439d7fc324d57c"
+            },
+            "ignored": false,
+            "name": "now",
+            "operation": "test"
+          },
+          "result": {
+            "exit_code": null,
+            "peer": "448496bbedf63ad3f5d8aec753e82a3b",
+            "stderr": "thread 'main' panicked at jaq-core/tests/common/mod.rs:35:5:\nassertion `left == right` failed\n  left: [Ok(Int(1795782572))]\n right: [Ok(Int(1795782571))]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+            "stdout": "\nrunning 1 test\n",
+            "suite_identity": {
+              "artifact_blake3": "0429140d1ec228e6a913078d688c9b9bb2c6c06441823216c36094392d295860",
+              "manifest_blake3": "d870397eefe6f32e74e9552ea7b46e9454543bf97cc690ef2b439d7fc324d57c"
+            }
+          },
+          "utc": "2026-11-27T12:29:31.996541+00:00"
+        },
+        {
+          "elapsed_s": 0.005013697002141271,
+          "peer": "8b5b9bd9b0acea88be23c117b257f764",
+          "request": {
+            "attempt": 2,
+            "expected_suite_identity": {
+              "artifact_blake3": "0429140d1ec228e6a913078d688c9b9bb2c6c06441823216c36094392d295860",
+              "manifest_blake3": "d870397eefe6f32e74e9552ea7b46e9454543bf97cc690ef2b439d7fc324d57c"
+            },
+            "ignored": false,
+            "name": "now",
+            "operation": "test"
+          },
+          "result": {
+            "exit_code": 0,
+            "peer": "8b5b9bd9b0acea88be23c117b257f764",
+            "stderr": "",
+            "stdout": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.00s\n\n",
+            "suite_identity": {
+              "artifact_blake3": "0429140d1ec228e6a913078d688c9b9bb2c6c06441823216c36094392d295860",
+              "manifest_blake3": "d870397eefe6f32e74e9552ea7b46e9454543bf97cc690ef2b439d7fc324d57c"
+            }
+          },
+          "utc": "2026-11-27T12:29:32.001183+00:00"
+        }
+      ]
+    }
+  ],
+  "plan_sha256": "5c611fc83708fe3886157ca4203bbf8fcc6717096ea2dfc0eae6fb387f238a4b",
+  "raw_payload_sha256": "9db50ce4491ee01ea5db88200a6b4d2c6d981ce4c158f17e2f295595e6d6b6fe",
+  "candidate_source": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "checked_requests_pinned": true,
+  "witness_criterion_met": true
+}

@@ -1,0 +1,25 @@
+{
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "/tmp/entangle-fresh-score.TBHRPGcg/upstream-rust-qualification.py",
+    "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+    "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+    "/workspace/Entanglement"
+  ],
+  "started_utc": "2026-11-27T12:29:13.204216+00:00",
+  "finished_utc": "2026-11-27T12:30:57.238176+00:00",
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "source_commit_after": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "archive_sha256": "68ee5d492587a0c6f4a69098656688223e8b6daa5c38ed6012e0a49d0d2052a4",
+  "archive_receipt_sha256": "cc6f5d9680a0243216aa94123e864d628f8e030056ccc6ba001b17bc812ef05d",
+  "startup_free_bytes": 3214471168,
+  "executables_sha256": {
+    "entangle": "2f2a6bed88c8e4c3b5baec458314103573a9f7ecf3bffc90d8f840844d63ffca",
+    "entangled": "ff7acdb52f527e7ca6a292e1330579ad9b4a3dd9023a44dc5f4241c713c7b2d8"
+  },
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/upstream-rust-qualification.log",
+  "sha256": "15cbda2f3a5ea5202c2fdfa363af1d91f556604e214727041ac2a044bfec0252"
+}

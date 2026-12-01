@@ -1,0 +1,19 @@
+{
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-bb70a619/repeat-publisher-incident.py",
+    "--source-id",
+    "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+    "--archive",
+    "/workspace/Entanglement/target/release-candidate/4b04e367f25f/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+  ],
+  "started_utc": "2026-11-27T12:38:22.209451+00:00",
+  "finished_utc": "2026-11-27T12:38:23.808145+00:00",
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/qa-publisher-incident.log",
+  "sha256": "989fcf655cc67eedbee6bf53a6f7199d9b461a9928579904232c1a1ad2655e26",
+  "helper_sha256": "f5fa8d678f46862e8b6423ba8be2015948ad5dc1a0b8dd9954d585a2b3cfb56b",
+  "archive_sha256": "68ee5d492587a0c6f4a69098656688223e8b6daa5c38ed6012e0a49d0d2052a4"
+}

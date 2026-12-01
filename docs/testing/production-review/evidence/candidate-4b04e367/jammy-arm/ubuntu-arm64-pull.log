@@ -1,0 +1,8 @@
+docker.io/library/ubuntu@sha256:2926e8e6ef0b816e19849e33ccc728c72b921a428286e6595d52fa92c5716626: Pulling from library/ubuntu
+f74d428f3a50: Pulling fs layer
+f74d428f3a50: Verifying Checksum
+f74d428f3a50: Download complete
+f74d428f3a50: Pull complete
+Digest: sha256:2926e8e6ef0b816e19849e33ccc728c72b921a428286e6595d52fa92c5716626
+Status: Downloaded newer image for ubuntu@sha256:2926e8e6ef0b816e19849e33ccc728c72b921a428286e6595d52fa92c5716626
+docker.io/library/ubuntu@sha256:2926e8e6ef0b816e19849e33ccc728c72b921a428286e6595d52fa92c5716626

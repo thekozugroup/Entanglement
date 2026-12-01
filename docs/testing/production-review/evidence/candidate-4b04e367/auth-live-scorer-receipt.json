@@ -1,0 +1,31 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/auth-live.py",
+    "--bin-dir",
+    "/tmp/entangle-check-4b04e367-archive",
+    "--out",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/auth-live-linux.json"
+  ],
+  "exit_code": 0,
+  "started_utc": "2026-11-27T12:37:23.396501+00:00",
+  "finished_utc": "2026-11-27T12:37:43.013507+00:00",
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/auth-live-linux.json",
+  "sha256": "9030d51f4f19eada4c87fa95d90c1d5fb12ba9fc771347279c8ee37f6e7ca875",
+  "diagnostic_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "archive_sha256": "68ee5d492587a0c6f4a69098656688223e8b6daa5c38ed6012e0a49d0d2052a4",
+  "release_receipt_sha256": "003217522fa68be0be6bec8d393c1b273052357e24d9b9dd6a88baf8d18b7e7b",
+  "archive_receipt_sha256": "cc6f5d9680a0243216aa94123e864d628f8e030056ccc6ba001b17bc812ef05d",
+  "artifact_sha256": {
+    "entangle": "2f2a6bed88c8e4c3b5baec458314103573a9f7ecf3bffc90d8f840844d63ffca",
+    "entangled": "ff7acdb52f527e7ca6a292e1330579ad9b4a3dd9023a44dc5f4241c713c7b2d8"
+  },
+  "harness_sha256": "5fd5d9693434b6920f2c1501253f1a2f3a11a18c0185d2f36cf2f621e2bb822a",
+  "platform": "Linux-6.18.57-x86_64-with-glibc2.41",
+  "stdout_sha256": "bab0abb41b224563bd37711c78d5ed810363381e0e8b2e7af18ec4ebbb4e0158"
+}

@@ -1,0 +1,30 @@
+{
+  "registered_utc": "2026-11-27T12:27:34.507914+00:00",
+  "commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "source": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "build": [
+    "cargo",
+    "build",
+    "--release",
+    "--workspace",
+    "--bins",
+    "--locked",
+    "--target",
+    "x86_64-unknown-linux-gnu"
+  ],
+  "builders": {
+    "rootless": true,
+    "ubuntu_image_id": "sha256:4c738ec33362ed21d54f5e6ca4eadc9f2707fd6516cd7eb5be2a772dfdfaa938",
+    "ubuntu_image_digest": "ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb",
+    "glibc": "2.35",
+    "rust": "1.91.1",
+    "build_network": "disconnected",
+    "CARGO_NET_OFFLINE": "true",
+    "jobs": 2,
+    "incremental": false,
+    "target_type": "unique uid 65534 tmpfs target, no imported native objects"
+  },
+  "gate": "Validate archive layout/target plus GLIBC imports <=2.35/absence of unsupported loader relocations via the frozen official_native_release.py. Independently extract GNU readelf headers/dynamic/version requirements and the maximum numeric GLIBC import for both packaged ELF executables.",
+  "runtime": "One actual signed JSON Pointer request from an empty coordinator to a paired loopback worker in the native Jammy container, exact nonce and mandatory 0/1 invocation counts. Four independently pinned, network-disabled userspaces (Ubuntu 22.04/24.04 and Debian 12/13) must each execute the real signed guest from the same archive.",
+  "generic": "Frozen generic layout validator may accept the correctly shaped prior host artifact; frozen official gate must reject an actual above-ceiling import. Preserve all failures."
+}

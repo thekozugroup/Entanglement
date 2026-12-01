@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-11-27T12:32:24+00:00",
+  "finished_utc": "2026-11-27T12:32:24+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/real-inference/independent-verification.json",
+  "sha256": "3c878468605113ca10a489cff30f5794de09857ee57519226797f662bd757c21",
+  "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 /workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/real-inference/independent-verify.py /workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/real-inference/result.json --root /workspace/Entanglement --peer-fingerprint /tmp/entangle-peer-fingerprint-relocatable",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/real-inference/independent-verification.json",
+  "source_receipt_sha256": "3c878468605113ca10a489cff30f5794de09857ee57519226797f662bd757c21"
+}

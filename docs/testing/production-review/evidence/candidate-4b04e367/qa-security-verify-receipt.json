@@ -1,0 +1,19 @@
+{
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-12-01T16:40:16.764709+00:00",
+  "finished_utc": "2026-12-01T16:40:16.919652+00:00",
+  "exit_code": 0,
+  "command": [
+    "python3",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/qa-security-verify.py"
+  ],
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/qa-security-verify.log",
+  "sha256": "ebd9f079ff9f8623d0083d65c62e7e7053ad1d6f6b2923b4e7ba37c92e901b50",
+  "reviewed_report": "qa-security-review.md",
+  "reviewed_report_sha256": "c2676a57c86bd3479932aaa3cd4d88a6025a36254e9917946217286f2a680671",
+  "review_json_sha256": "8ce4b7911937a0418d81962ebf08d11f5b35af4c62cf2d43fca9cefcb78842af",
+  "verifier_sha256": "551b8e13857cc33053844eb15cbadf1b70de5fc76fcafed79e27e99efb544e46"
+}

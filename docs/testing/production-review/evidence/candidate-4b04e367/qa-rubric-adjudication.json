@@ -1,0 +1,35 @@
+{
+  "reviewer": "independent QA (/root/independent_qa)",
+  "reviewed_utc": "2026-12-01T16:59:15.050411+00:00",
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "reviewed_literal_sha256": "2db8e9863c9cd8ebedd2c17a05c74500798047637a6e0a9ef963789cd67cd60c",
+  "reviewed_conservative_sha256": "8ca704fbb810d77543f635dd2dedd04f366bf77bdf62e96a3950949de8fd25d5",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "normalized_receipt_index_sha256": "78831d3e11d3f02e73a0b2136de202220ae0d0ffc19fba73a3831e2186d4a4df",
+  "counts": {
+    "literal": {
+      "pass": 31,
+      "not_evidenced": 22,
+      "fail": 4
+    },
+    "conservative": {
+      "pass": 30,
+      "not_evidenced": 23,
+      "fail": 4
+    }
+  },
+  "report": "qa-rubric-adjudication.md",
+  "report_sha256": "64dca151404bd7eb78be3540cf6498deb329ec8a15baeafb3cd395ab3f4cafd3",
+  "security_review_sha256": "c2676a57c86bd3479932aaa3cd4d88a6025a36254e9917946217286f2a680671",
+  "scope": "All 57 production gates and current-source December 1 dependency policy, with unverified mandatory evidence counted as unmet.",
+  "approved_score_outputs": {
+    "literal-score.json": "14ae7d7482ede814ade4d15db24843dae9f3ab4f7b71f77ffbd39d19f57a01d1",
+    "conservative-score.json": "9d791330d1390ecf8ba589db05f34a7a1d2b7fd00422c7837c44645065fb1dcc"
+  },
+  "scorer_exit_codes": {
+    "literal": 1,
+    "conservative": 1
+  }
+}

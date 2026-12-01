@@ -1,0 +1,1 @@
+The initial Docker exec reported the wrapper exit because setsid forked without --wait. Cargo stopped before producing executables and the process group had no remaining live members. The initial exit receipt is for the launcher only. A clean ARM-private target is used with setsid --wait.

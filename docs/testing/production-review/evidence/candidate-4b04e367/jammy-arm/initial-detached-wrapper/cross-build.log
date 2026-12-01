@@ -1,0 +1,15 @@
+4b04e367f25f8233f064cb2d0fdd39f604756c1e
+rustc 1.91.1 (ed61e7d7e 2025-11-07)
+binary: rustc
+commit-hash: ed61e7d7e242494fb7057f2657300d9e77bb4fcb
+commit-date: 2025-11-07
+host: x86_64-unknown-linux-gnu
+release: 1.91.1
+LLVM version: 21.1.2
+cargo 1.91.1 (ea2d97820 2025-10-10)
+/private/arm/toolchain/lib/rustlib/aarch64-unknown-linux-gnu/lib
+fb363ad01c1e15697a22aa0261b7c8574f4b6282c3be31c23840fd83c0271f59  Cargo.lock
+   Compiling proc-macro2 v1.0.106
+   Compiling quote v1.0.45
+   Compiling unicode-ident v1.0.24
+   Compiling libc v0.2.186

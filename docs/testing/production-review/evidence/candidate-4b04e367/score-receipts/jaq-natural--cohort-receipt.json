@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-11-27T12:29:15.348101+00:00",
+  "finished_utc": "2026-11-27T12:29:41.016667+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/jaq-natural/cohort-receipt.json",
+  "sha256": "cdfea1b9c94435c4a8c515b3cbb830abc215723b7469932b9fac9049b1c86a6e",
+  "command": "Verify the complete recorded alternating jaq cohort, raw digest, paired outputs, peer IDs and signed suite pins.",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/jaq-natural/cohort-receipt.json",
+  "source_receipt_sha256": "cdfea1b9c94435c4a8c515b3cbb830abc215723b7469932b9fac9049b1c86a6e"
+}

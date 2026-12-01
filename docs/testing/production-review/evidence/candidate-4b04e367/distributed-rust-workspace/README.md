@@ -1,0 +1,5 @@
+# Complete nine-crate upstream Rust workspace
+
+Native Cargo and two authenticated WASI workers from the source-bound `4b04e367` Debian development build matched all 224 named cases in the unchanged `rust-random/rngs` workspace. The 198 ordinary tests and 24 doctests passed and two doctests were ignored. The two workers handled 84 and 138 named cases. The ordinary suites used the signed sharder path and checked artifact and manifest hashes. Merged Rustdoc 2024 commands went directly to an authenticated worker after local verification of the signed hashes. [Build archive](../linux-archive.json) · [Native comparison](rngs-native-parity.json) · [Command receipt](rngs-receipt.json) · [Complete replies](rngs-distributed.json.gz)
+
+A separate invocation of the sharder covered all 17 ordinary suites and 198 cases. The candidate JUnit converter preserved suite names, case names, statuses, complete attempt histories, and executor identity. [JUnit XML](multi-suite.xml.gz) · [Input JSON](multi-suite.json.gz) · [Invocation and digests](multi-suite-receipt.json)

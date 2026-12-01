@@ -1,0 +1,29 @@
+{
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "reviewer": "independent QA (/root/independent_qa)",
+  "reviewed_utc": "2026-12-01T16:40:16.730913+00:00",
+  "exit_code": 0,
+  "report": "qa-security-review.md",
+  "report_sha256": "c2676a57c86bd3479932aaa3cd4d88a6025a36254e9917946217286f2a680671",
+  "evidence_sha256": {
+    "qa-source-review.md": "2e6b013b2acf8b9862f4a940b10cb997c95bba09f7bf05ca49458053670f628b",
+    "workspace-tests/index.json": "3eff0e27d0ceeba31cb10b35549c243d13af70abebea3eb86d8abe33e66e4251",
+    "auth-live-scorer-receipt.json": "bb8b4e43b865cc56656ffa689e68fc9fb44acbe32a9e3edddf08c9d9b658a4ac",
+    "qa-publisher-incident.json": "480633554e5f2a80236b9596088585323c6a975f895ec93573879be7c76a0a02",
+    "oci-distribution-https.json": "e67bca4282d9fe2c5c2492088398d7f3d3f956d4647641791312d79bc5be6351",
+    "live-publisher.json": "ce36f2bb266afb8893278362e656e2784db81f7bfd42033b3cd51f0bb8c3e9ba",
+    "sigstore-conformance.json": "61b48172831125cbad97943e303971476ed111dab2ab10ee9025a3a36fa3b0b7",
+    "private-tailnet-ordinary-receipt.json": "897448a4fbe3236b6ff99159d9f64124523d68b86878e29dd7f0300f218f536d",
+    "private-tailnet-bridge-receipt.json": "4825095901dbf83d2d042b0a58fe4dc71e352dc448a673d9de66aa47a9cca358",
+    "private-tailnet-recovery-receipt.json": "fdf26b329d8f86976b59d4e73d64521a134bcb23cdcaccefb703adc3514ab4b4",
+    "jammy-x86/generic-control.json": "bbb43a513e8113699260d8917d510930553ba654c38a49ba926593a5ff120829",
+    "jammy-x86/jammy-linux-archive.json": "060023451684c59993f03f83ae79098fb95865deda0e7dbde8e2f4f2a1d7dcfe",
+    "current-advisories/dependencies.json": "3595c8adfd532fe6a17542aaeed33f86fbb4348fa51b757b65e8e1f764247619",
+    "current-advisories/deny-workspace.json": "138d9678a6c067e5fa8cc36704a240a916bf369c07706b579c7b23128b2b5a8b",
+    "current-advisories/deny-workspace.log.gz": "bedad2676f7f97275320fb65b08eb8c701cd352ed8f719e5d13ca7d6ce2ad453",
+    "current-advisories/rustsec-fast-forward.json": "b0ff90eaa9fb476d2c55db22fd4b2fd0cf087a6f91244142a921cefb10147cea",
+    "actual-host-release-rejection.json": "80179e71cf673f5161ae2aa76bf9680c45b55b0a71ff0c430d95509abb3b7027"
+  },
+  "scope": "Changed controls and fresh bounded Linux security evidence; excludes physical hosts and production signing."
+}

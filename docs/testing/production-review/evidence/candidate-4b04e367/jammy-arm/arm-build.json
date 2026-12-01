@@ -1,0 +1,36 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "command": [
+    "docker",
+    "exec",
+    "--user",
+    "65534:65534",
+    "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+    "setsid",
+    "--wait",
+    "sh",
+    "-ec",
+    "echo $$ > /private/arm/build.pgid; exec sh /inputs/cross-build.sh"
+  ],
+  "exit_code": 0,
+  "started_utc": "2026-12-01T16:36:23.382898+00:00",
+  "finished_utc": "2026-12-01T16:54:02.014944+00:00",
+  "elapsed_seconds": 1058.494,
+  "builder_image": "sha256:4c738ec33362ed21d54f5e6ca4eadc9f2707fd6516cd7eb5be2a772dfdfaa938",
+  "container_id": "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+  "builder_user": 65534,
+  "network": "disconnected",
+  "build_script_sha256": "c8fc38dde4440403c0a77cc7fb9428b94b79f752ce85c4a638068a27ec827d7e",
+  "log_sha256": "4a7db368d1bd97e09044098c79137cded0db489bcf7ec1456b57b722a3523e27",
+  "resources_sha256": "bdc2455b0601e6352765f75c11f01d55466e5deb164eaaa6c966374edfc4ad0b",
+  "executables_sha256": {
+    "entangle": "d3237e1b95b3ae3a463121f90d5c0688f366cbf0438c18823fea3886e0a2422a",
+    "entangled": "7d4b1a7bd802f52745f0e7c46ba6a8c428e9aa5695d825639143710e473cf666"
+  },
+  "highest_required_glibc": {
+    "entangle": "2.34",
+    "entangled": "2.34"
+  }
+}

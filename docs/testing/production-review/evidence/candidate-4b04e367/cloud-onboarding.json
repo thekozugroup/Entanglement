@@ -1,0 +1,12 @@
+{
+  "draft_revision": 11,
+  "status": "saved for review",
+  "requires_publish": true,
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "install_script_sha256": "87eb576bc7425d3548c89f9f5a5626e6a9adf884f1bade7c180ad27e819c882e",
+  "installation_replay": "environment-setup-replay.json",
+  "runtime_checks": "cloud-health.json",
+  "health_summary": "Summary: 12 ok, 1 warn, 0 fail",
+  "setup": "Saved setup verified on this cloud instance. Review, save and publish in environment settings to apply to future instances."
+}

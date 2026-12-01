@@ -1,0 +1,125 @@
+{
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "archives": {
+    "68ee5d492587a0c6f4a69098656688223e8b6daa5c38ed6012e0a49d0d2052a4": {
+      "filename": "entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "target": "x86_64-unknown-linux-gnu",
+      "label": "Debian 13 host development x86_64",
+      "meets_glibc_ceiling": false,
+      "receipt": "linux-archive.json",
+      "receipt_sha256": "cc6f5d9680a0243216aa94123e864d628f8e030056ccc6ba001b17bc812ef05d",
+      "blake3": "cc0a9ebc8f42a296c49d0eb3626522cd4a48e65d045ad01f417fcf23aa9d693a",
+      "sidecars_sha256": {
+        ".sha256": "aa778474179b68f366e5fcacc59ef706bee4d6902896f270b6683d3151835ffb",
+        ".b3": "e500ae54e351655324e00271cc30c0846b26c2bd7efcfff52c26f13206900eeb"
+      },
+      "size": 28984039,
+      "generic_layout": "passed",
+      "official_gate": "rejected",
+      "diagnostic": "entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz member 'entanglement-v0.1.0-x86_64-unknown-linux-gnu/entangle': requires GLIBC_2.39, exceeding the official GLIBC_2.35 ceiling",
+      "elf": {
+        "entangle": {
+          "sha256": "2f2a6bed88c8e4c3b5baec458314103573a9f7ecf3bffc90d8f840844d63ffca",
+          "machine": "Advanced Micro Devices X86-64",
+          "interpreter": "/lib64/ld-linux-x86-64.so.2",
+          "highest_required_glibc": "2.39"
+        },
+        "entangled": {
+          "sha256": "ff7acdb52f527e7ca6a292e1330579ad9b4a3dd9023a44dc5f4241c713c7b2d8",
+          "machine": "Advanced Micro Devices X86-64",
+          "interpreter": "/lib64/ld-linux-x86-64.so.2",
+          "highest_required_glibc": "2.39"
+        }
+      }
+    },
+    "fc85a9f15439bccb6acf36a848c7ecf458b98c88852d21bce67ee653107857b2": {
+      "filename": "entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "target": "x86_64-unknown-linux-gnu",
+      "label": "Ubuntu 22.04 native x86_64",
+      "meets_glibc_ceiling": true,
+      "receipt": "jammy-x86/jammy-linux-archive.json",
+      "receipt_sha256": "060023451684c59993f03f83ae79098fb95865deda0e7dbde8e2f4f2a1d7dcfe",
+      "blake3": "193d1596fd318e7970981957f7c8e08e9ee429e1ea584c17c1cb51c1a821eb64",
+      "sidecars_sha256": {
+        ".sha256": "95bc6d2d2fd9b0565d654200536082ca0726f660bee141eafd82ed7fab8c402e",
+        ".b3": "35f670f684618252904b4696a56437d77a9d4a1ae09ecf8c5d121489a937500a"
+      },
+      "size": 28969311,
+      "generic_layout": "passed",
+      "official_gate": "passed",
+      "diagnostic": null,
+      "elf": {
+        "entangle": {
+          "sha256": "41ae2eb4139166d212d4b7e70ab15206272998ac4c1ef2282d0d1267e911b1cf",
+          "machine": "Advanced Micro Devices X86-64",
+          "interpreter": "/lib64/ld-linux-x86-64.so.2",
+          "highest_required_glibc": "2.34"
+        },
+        "entangled": {
+          "sha256": "4633abf6a79188dcb0f3c61b365b7a5528020daa4b46e5667b04ee616f67152d",
+          "machine": "Advanced Micro Devices X86-64",
+          "interpreter": "/lib64/ld-linux-x86-64.so.2",
+          "highest_required_glibc": "2.34"
+        }
+      },
+      "repack": {
+        "source_date_epoch": 1795782375,
+        "packager_sha256": "49c8e005a5dd7e6bc1ad260aa9f9dff227d03d22eb00af4add4bd3e215b26698",
+        "inputs": "The two executables extracted from this archive and documentation from the pinned source commit.",
+        "byte_equal": {
+          "archive": true,
+          ".sha256": true,
+          ".b3": true
+        },
+        "repacked_sha256": "fc85a9f15439bccb6acf36a848c7ecf458b98c88852d21bce67ee653107857b2",
+        "repacked_blake3": "193d1596fd318e7970981957f7c8e08e9ee429e1ea584c17c1cb51c1a821eb64",
+        "independent_recompilation": false
+      }
+    },
+    "2084ca05c298cde809ea6a7540407702d66156b39390afad4a2d3caf94773911": {
+      "filename": "entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+      "target": "aarch64-unknown-linux-gnu",
+      "label": "Ubuntu 22.04 cross-compiled AArch64",
+      "meets_glibc_ceiling": true,
+      "receipt": "jammy-arm/arm-archive.json",
+      "receipt_sha256": "fe510835c2aa8d0bab6ed385bcef390b121ac3d93f9425e2bb90fcf725dae183",
+      "blake3": "117de9f6040f855fe9222c221267df98e9a4c182fe29a1ad6e2dd68616a4c0df",
+      "sidecars_sha256": {
+        ".sha256": "44522d76d41476ba56480d560a3528253b51bb9535a878b871af8e73719a4efd",
+        ".b3": "aef818ee7a4aa56a7521709c3543f8e4189082490af37e366b04785353a15a5f"
+      },
+      "size": 26116220,
+      "generic_layout": "passed",
+      "official_gate": "passed",
+      "diagnostic": null,
+      "elf": {
+        "entangle": {
+          "sha256": "d3237e1b95b3ae3a463121f90d5c0688f366cbf0438c18823fea3886e0a2422a",
+          "machine": "AArch64",
+          "interpreter": "/lib/ld-linux-aarch64.so.1",
+          "highest_required_glibc": "2.34"
+        },
+        "entangled": {
+          "sha256": "7d4b1a7bd802f52745f0e7c46ba6a8c428e9aa5695d825639143710e473cf666",
+          "machine": "AArch64",
+          "interpreter": "/lib/ld-linux-aarch64.so.1",
+          "highest_required_glibc": "2.34"
+        }
+      },
+      "repack": {
+        "source_date_epoch": 1795782375,
+        "packager_sha256": "49c8e005a5dd7e6bc1ad260aa9f9dff227d03d22eb00af4add4bd3e215b26698",
+        "inputs": "The two executables extracted from this archive and documentation from the pinned source commit.",
+        "byte_equal": {
+          "archive": true,
+          ".sha256": true,
+          ".b3": true
+        },
+        "repacked_sha256": "2084ca05c298cde809ea6a7540407702d66156b39390afad4a2d3caf94773911",
+        "repacked_blake3": "117de9f6040f855fe9222c221267df98e9a4c182fe29a1ad6e2dd68616a4c0df",
+        "independent_recompilation": false
+      }
+    }
+  }
+}

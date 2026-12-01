@@ -1,0 +1,18 @@
+{
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-11-27T12:26:37+00:00",
+  "finished_utc": "2026-11-27T12:28:15+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/workspace-tests/run-1/test.log",
+  "sha256": "c7e802bc918f9f5812aa315b5888033db851ed1140a14f0472be3b074a24382a",
+  "command": [
+    "cargo",
+    "test",
+    "--locked",
+    "--workspace",
+    "--no-fail-fast"
+  ],
+  "source_receipt": "docs/testing/production-review/evidence/candidate-4b04e367/workspace-tests/run-1/receipt.json",
+  "source_receipt_sha256": "f4fee3c4ec1baf74df09f284aeaba14fe2c74efcb79517ae425a3eabf8167068"
+}

@@ -1,0 +1,10 @@
+{
+  "source_id": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-12-01T16:38:04+00:00",
+  "finished_utc": "2026-12-01T16:38:04+00:00",
+  "command": "git -C /tmp/entanglement-rustsec-db merge --ff-only FETCH_HEAD",
+  "exit_code": 0,
+  "log": "rustsec-fast-forward.log",
+  "log_sha256": "ad34788396c5846dea734237a8af3aaa0f9de03e4c54908544d5d567cf9e20bd"
+}

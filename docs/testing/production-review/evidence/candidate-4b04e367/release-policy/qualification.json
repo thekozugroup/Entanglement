@@ -1,0 +1,188 @@
+{
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started": "2026-11-27T12:26:36.968840+00:00",
+  "finished": "2026-11-27T12:27:32.200453+00:00",
+  "prior_scored_revision": "f499e3edf84e20f550312d05df51b9ea4e7cc699",
+  "plan_sha256": "77122ae77f5ca5ffcf18df57097e5c0a9310bfd2c0561cb29fb01a4c737008d6",
+  "checks": {
+    "source-diff": {
+      "command": [
+        "git",
+        "diff",
+        "--check",
+        "HEAD^",
+        "HEAD"
+      ],
+      "start": "2026-11-27T12:26:36.968875+00:00",
+      "end": "2026-11-27T12:26:36.976075+00:00",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "required_output": null,
+      "accepted": true,
+      "log": "source-diff.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "python-suite": {
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "scripts/tests",
+        "-p",
+        "test_*.py",
+        "-v"
+      ],
+      "start": "2026-11-27T12:26:36.976431+00:00",
+      "end": "2026-11-27T12:26:40.780635+00:00",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "required_output": "OK",
+      "accepted": true,
+      "log": "python-suite.log",
+      "sha256": "681c959e5b9d992ca5c829b3e96c5178019642b2862bf60c1c291f7f6ec29080"
+    },
+    "format": {
+      "command": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "start": "2026-11-27T12:26:40.781624+00:00",
+      "end": "2026-11-27T12:26:41.522977+00:00",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "required_output": null,
+      "accepted": true,
+      "log": "format.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "workflow-static": {
+      "command": [
+        "/tmp/entanglement-actionlint.CUzrbA/actionlint",
+        "-shellcheck=",
+        "-pyflakes=",
+        ".github/workflows/bus-factor.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        ".github/workflows/reproducibility.yml"
+      ],
+      "start": "2026-11-27T12:26:41.524165+00:00",
+      "end": "2026-11-27T12:26:41.555248+00:00",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "required_output": null,
+      "accepted": true,
+      "log": "workflow-static.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "previous-canonical-x86": {
+      "command": [
+        "python3",
+        "scripts/official_native_release.py",
+        "x86_64-unknown-linux-gnu",
+        "/workspace/Entanglement/target/release-candidate/f499e3edf84e/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+      ],
+      "start": "2026-11-27T12:26:41.555978+00:00",
+      "end": "2026-11-27T12:26:42.067495+00:00",
+      "exit_code": 1,
+      "expected_exit": 1,
+      "required_output": "2.39",
+      "accepted": true,
+      "log": "previous-canonical-x86.log",
+      "sha256": "234435f77b0f6b1b0dd7f93462c6720f9749284c8a2ccc80a3f0daf7f7665a0d"
+    },
+    "previous-jammy-x86": {
+      "command": [
+        "python3",
+        "scripts/official_native_release.py",
+        "x86_64-unknown-linux-gnu",
+        "/workspace/Entanglement/target/release-candidate/f499e3edf84e-ubuntu22/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+      ],
+      "start": "2026-11-27T12:26:42.119766+00:00",
+      "end": "2026-11-27T12:26:43.626095+00:00",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "required_output": null,
+      "accepted": true,
+      "log": "previous-jammy-x86.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "previous-debian-arm": {
+      "command": [
+        "python3",
+        "scripts/official_native_release.py",
+        "aarch64-unknown-linux-gnu",
+        "/workspace/Entanglement/target/release-candidate/f499e3edf84e-aarch64/entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz"
+      ],
+      "start": "2026-11-27T12:26:43.732349+00:00",
+      "end": "2026-11-27T12:26:44.566248+00:00",
+      "exit_code": 1,
+      "expected_exit": 1,
+      "required_output": "2.39",
+      "accepted": true,
+      "log": "previous-debian-arm.log",
+      "sha256": "644358ea52c6ae70a42def54ac7825c248961bcc739f475e2fd72c4b00b08e2e"
+    },
+    "clippy": {
+      "command": [
+        "cargo",
+        "clippy",
+        "--workspace",
+        "--locked",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "start": "2026-11-27T12:26:44.639846+00:00",
+      "end": "2026-11-27T12:26:46.362253+00:00",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "required_output": null,
+      "accepted": true,
+      "log": "clippy.log",
+      "sha256": "c3b9a96f375f0581650c16fd7ed2ca7cb3c3a2ac4151da8d2b7ae35a70b7f0df"
+    },
+    "documentation": {
+      "command": [
+        "cargo",
+        "doc",
+        "--workspace",
+        "--locked",
+        "--no-deps"
+      ],
+      "start": "2026-11-27T12:26:46.364299+00:00",
+      "end": "2026-11-27T12:27:32.111529+00:00",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "required_output": null,
+      "accepted": true,
+      "log": "documentation.log",
+      "sha256": "92e67620add147e4cd79bb366c04efd2cbeaf8d31a88f98b50823fa37b91d29f"
+    }
+  },
+  "archive_controls": {
+    "previous-canonical-x86": {
+      "archive_sha256": "c69a1044d7cb2bbcebc66e147b93cd5abfa1bf1fd7a152a5f70308f6d65a5c53",
+      "target": "x86_64-unknown-linux-gnu",
+      "accepted": false
+    },
+    "previous-jammy-x86": {
+      "archive_sha256": "2bc600a3ed73b23eb240577ed0b9419a664d840c39ae18cf9bb0dc927c0d470b",
+      "target": "x86_64-unknown-linux-gnu",
+      "accepted": true
+    },
+    "previous-debian-arm": {
+      "archive_sha256": "6298d96c7cd1ce59020e1ecc35b0bdc9b51f9a33e1b20267601acb95e75ee0ef",
+      "target": "aarch64-unknown-linux-gnu",
+      "accepted": false
+    }
+  },
+  "all_passed": true
+}

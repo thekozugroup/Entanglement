@@ -1,0 +1,26 @@
+{
+  "command": [
+    "bash",
+    "/tmp/entangle-fresh-score.TBHRPGcg/controlled-wasi.sh",
+    "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+    "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+    "/workspace/Entanglement/target/release-candidate/4b04e367f25f/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367"
+  ],
+  "started_utc": "2026-11-27T12:30:57.578146+00:00",
+  "finished_utc": "2026-11-27T12:31:13.975254+00:00",
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "source_commit_after": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "archive_sha256": "68ee5d492587a0c6f4a69098656688223e8b6daa5c38ed6012e0a49d0d2052a4",
+  "archive_receipt_sha256": "cc6f5d9680a0243216aa94123e864d628f8e030056ccc6ba001b17bc812ef05d",
+  "startup_free_bytes": 2907316224,
+  "executables_sha256": {
+    "entangle": "2f2a6bed88c8e4c3b5baec458314103573a9f7ecf3bffc90d8f840844d63ffca",
+    "entangled": "ff7acdb52f527e7ca6a292e1330579ad9b4a3dd9023a44dc5f4241c713c7b2d8"
+  },
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/distributed-rust-release-genuine.log",
+  "sha256": "9c0f270d96ca5ca2a7c8a35cba6d620922a64e2e77489d7b3c0b4af8fd4278e3"
+}

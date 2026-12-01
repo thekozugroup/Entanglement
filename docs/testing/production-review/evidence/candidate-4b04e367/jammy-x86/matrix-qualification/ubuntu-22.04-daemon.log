@@ -1,0 +1,9 @@
+{"timestamp":"2026-12-01T16:35:40.284110Z","level":"INFO","fields":{"message":"entangled starting","version":"0.1.0","socket":"/work/home/.entangle/sock","pid":91},"target":"entangled"}
+{"timestamp":"2026-12-01T16:35:40.284240Z","level":"INFO","fields":{"message":"RPC server listening","socket_path":"/work/home/.entangle/sock"},"target":"entangle_bin::server"}
+{"timestamp":"2026-12-01T16:35:40.285707Z","level":"INFO","fields":{"message":"daemon identity ready","local_peer_id":"00330eddbe8956054830d423be36bf80"},"target":"entangled"}
+{"timestamp":"2026-12-01T16:35:40.286936Z","level":"WARN","fields":{"message":"maintenance: identity has no backup sentinel — after backing up, run: touch ~/.entangle/.identity_backed_up","identity":"/work/home/.entangle/identity.key"},"target":"entangle_bin::maintenance"}
+{"timestamp":"2026-12-01T16:35:40.860290Z","level":"INFO","fields":{"message":"broker audit","event":"PluginRegistered { plugin: PluginId { publisher: \"00330eddbe8956054830d423be36bf80\", name: \"json-pointer\", version: Version { major: 0, minor: 1, patch: 0 } }, declared_tier: Pure, implied_tier: Pure, effective_tier: Pure, at: SystemTime { tv_sec: 1796142940, tv_nsec: 860284131 } }"},"target":"entangle::audit"}
+{"timestamp":"2026-12-01T16:35:41.570436Z","level":"INFO","fields":{"message":"received SIGTERM"},"target":"entangled"}
+{"timestamp":"2026-12-01T16:35:41.570475Z","level":"INFO","fields":{"message":"shutting down entangled"},"target":"entangled"}
+{"timestamp":"2026-12-01T16:35:41.570548Z","level":"INFO","fields":{"message":"maintenance loop shut down cleanly"},"target":"entangle_bin::maintenance"}
+{"timestamp":"2026-12-01T16:35:41.570631Z","level":"INFO","fields":{"message":"entangled stopped"},"target":"entangled"}

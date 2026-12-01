@@ -1,0 +1,14 @@
+
+running 1 test
+daemon=/tmp/entangle-4b04-perf-uaw12t32/A/entangled
+{"timestamp":"2026-12-01T16:55:18.967585Z","level":"WARN","fields":{"message":"maintenance: identity has no backup sentinel — after backing up, run: touch ~/.entangle/.identity_backed_up","identity":"/tmp/.tmpaL2Mn8/b/.entangle/identity.key"},"target":"entangle_bin::maintenance"}
+{"timestamp":"2026-12-01T16:55:19.075228Z","level":"WARN","fields":{"message":"maintenance: identity has no backup sentinel — after backing up, run: touch ~/.entangle/.identity_backed_up","identity":"/tmp/.tmpaL2Mn8/a/.entangle/identity.key"},"target":"entangle_bin::maintenance"}
+first package_load_ms=57.438 local_ms=1.374 remote_ms=6.321
+local concurrency=1 requests=1024 p50_ms=0.243 p95_ms=0.420 requests_per_s=3665.9
+local concurrency=4 requests=1024 p50_ms=0.615 p95_ms=1.286 requests_per_s=5771.8
+remote concurrency=1 requests=1024 p50_ms=2.275 p95_ms=2.971 requests_per_s=417.2
+remote concurrency=4 requests=1024 p50_ms=3.164 p95_ms=4.601 requests_per_s=1202.2
+test benchmark::measure_dispatch ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 4.01s
+

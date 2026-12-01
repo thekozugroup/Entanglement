@@ -1,0 +1,28 @@
+{
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/real-inference/verify.py",
+    "--server",
+    "/tmp/entanglement-cpu-server-b6910/bin/llama-server",
+    "--model",
+    "/tmp/entangle-llama-cpu-model/TinyLlama-1.1B-Chat-v1.0-IQ2_XXS.gguf",
+    "--bin-dir",
+    "/tmp/entangle-4b04-qa-archive/entanglement-v0.1.0-x86_64-unknown-linux-gnu",
+    "--output",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-4b04e367/real-inference/result.json"
+  ],
+  "started_utc": "2026-11-27T12:31:48.322838+00:00",
+  "finished_utc": "2026-11-27T12:32:25.023462+00:00",
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-4b04e367/real-inference-run.log",
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "archive_sha256": "68ee5d492587a0c6f4a69098656688223e8b6daa5c38ed6012e0a49d0d2052a4",
+  "scope": "one Linux host; functional only; concurrent local Jammy build",
+  "verifier_exit": 0,
+  "result_sha256": "136a57336741fef2415c83e2f724268f2b0532888be154519ed571c25769a3e7",
+  "independent_verification_sha256": "3c878468605113ca10a489cff30f5794de09857ee57519226797f662bd757c21"
+}

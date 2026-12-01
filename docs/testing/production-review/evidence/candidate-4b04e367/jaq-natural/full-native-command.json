@@ -1,0 +1,19 @@
+{
+  "source_commit": "4b04e367f25f8233f064cb2d0fdd39f604756c1e",
+  "source_before": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "source_after": "sha256:4cf96396280ef115c03ca09ad438ee0987a9182d222ba0a8e51edec35fd20648",
+  "started_utc": "2026-11-27T12:29:42.063086+00:00",
+  "finished_utc": "2026-11-27T12:29:49.219384+00:00",
+  "command": [
+    "cargo",
+    "+1.78.0",
+    "test",
+    "--offline",
+    "--locked",
+    "--workspace",
+    "--no-fail-fast"
+  ],
+  "exit_code": 101,
+  "log_sha256": "9a6b4a879d37f317710c0dffd6b00a0144813f4193115c21f501d41952acb8fd",
+  "gzip_log_sha256": "5ef192a69f2cf382363bb4d7937a746a7c293eff64ba89662e9cc16ccdb8e2d5"
+}

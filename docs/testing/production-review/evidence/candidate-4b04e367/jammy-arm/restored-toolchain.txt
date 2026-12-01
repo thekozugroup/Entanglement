@@ -1,0 +1,42 @@
+PRETTY_NAME="Ubuntu 22.04.5 LTS"
+NAME="Ubuntu"
+VERSION_ID="22.04"
+VERSION="22.04.5 LTS (Jammy Jellyfish)"
+VERSION_CODENAME=jammy
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+SUPPORT_URL="https://help.ubuntu.com/"
+BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"
+PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"
+UBUNTU_CODENAME=jammy
+amd64
+gcc 4:11.2.0-1ubuntu1
+g++-aarch64-linux-gnu 4:11.2.0-1ubuntu1
+binutils-aarch64-linux-gnu 2.38-4ubuntu2.14
+libc6-dev-arm64-cross 2.35-0ubuntu1cross3
+libc6-arm64-cross 2.35-0ubuntu1cross3
+libc6-dev 2.35-0ubuntu3.18
+make 4.3-4.1build1
+git 1:2.34.1-1ubuntu1.18
+python3 3.10.6-1~22.04.1
+tar 1.34+dfsg-1ubuntu0.1.22.04.6
+gzip 1.10-4ubuntu4.2
+binutils 2.38-4ubuntu2.14
+70a2d6626629079a8d94b97184b121d4e3a1bfe880c44e7db30670bb73e4028e  /usr/bin/aarch64-linux-gnu-gcc
+7445ea6370b53771feeb0bfeac48a844838089f621a06009560ab37fa4393da7  /usr/bin/aarch64-linux-gnu-g++
+9e5d364ba1bc9d1147a1cc582e4ff3bddff04fc0925571205409842ca2023c98  /usr/bin/aarch64-linux-gnu-ld
+9f8be7a87463ffb5b723c525b4b527dec519716e5283c9509b8df002d7a92151  /usr/aarch64-linux-gnu/lib/libc.so.6
+b9b0d356a67d91b3309c6b64ff654a4a42bd44301d28592952a3f87c930c7dea  /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1
+73cc2584f119f9e74c85c0a8549dbb6fd104ae3897a06a7500797f9e5b4d0943  /qemu-aarch64
+aarch64-linux-gnu-gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+aarch64-linux-gnu-g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+rustc 1.91.1 (ed61e7d7e 2025-11-07)
+binary: rustc
+commit-hash: ed61e7d7e242494fb7057f2657300d9e77bb4fcb
+commit-date: 2025-11-07
+host: x86_64-unknown-linux-gnu
+release: 1.91.1
+LLVM version: 21.1.2
+qemu-aarch64 version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)
+ld.so (Ubuntu GLIBC 2.35-0ubuntu1) stable release version 2.35.
