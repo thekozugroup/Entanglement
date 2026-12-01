@@ -1,0 +1,18 @@
+{
+  "commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+  "tree": "c046ee16e228475a1a3adc3d4c1ebe5bfc92785b",
+  "patch_sha256": "4cb926e94074e63d27f03ee7d35c4c9bfac5e8c5978a789d9ea2543108019d53",
+  "source_clean": true,
+  "exit_code": 0,
+  "guest_sha256": "7b9ff7af812509ff420ebad077349ab661b4edff22c88969d9b752324d6b2a0e",
+  "manifest_template_sha256": "a6e97eb4d5e774cc5b04af1e4778b93969b33f8ea81f5f1bf05b29c2fd497b5e",
+  "hashes": {
+    "cancel_timeout.rs": "b6dd851b512191d86c26c47095a9c5bd6dc74154dbff1d39f7a2e7d6679fc16b",
+    "link.py": "9df879fff7546c29448352a1684b081362d168d9b435666c932204cea56ffa56",
+    "command.sh": "24784c9bba6e79a6de0ebe484705775f904379fd4d57744e7cf8d4170d533ee4",
+    "raw-1.log": "7463eae48e8c3aa30d2947452602343855971ebd325484952a8113503a621e0d",
+    "cancel_timeout": "8f2a548766e66d4d085c8a964f85e60251633a04e8aaea0b1c5af4a1fef4478f"
+  },
+  "runtime_rlib_sha256": "22b1931a6a9a997276e68ff70c45b43dd2fa2f4766f5e82b7c9354b88cd7af9a",
+  "scope": "Direct kernel future cancellation via abort, genuine kernel timeout, and independent subsequent valid nonce after each; no transport involved."
+}

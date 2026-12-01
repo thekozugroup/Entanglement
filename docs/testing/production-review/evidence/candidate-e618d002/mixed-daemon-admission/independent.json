@@ -1,0 +1,11 @@
+{
+  "exit_code": 0,
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "result_sha256": "72b68ad01c9ab5c5adfd5226b37a709f23775119563d9cf00bba99e69771148b",
+  "signed_chunks": 156,
+  "streams": 39,
+  "all_per_worker_deltas_verified": true,
+  "saturation_limit": 32,
+  "preferred": "W2",
+  "alternate": "W1"
+}

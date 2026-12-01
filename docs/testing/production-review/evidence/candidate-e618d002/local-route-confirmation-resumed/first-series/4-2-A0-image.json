@@ -1,0 +1,682 @@
+[
+  [
+    {
+      "input": 0,
+      "output_sha256": "8c579aa42512a5495f8de7b86fdb1eff369e877f383f333f365dbc307de88d53",
+      "latency_ms": 161.0913160002383,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23432849702380953
+    },
+    {
+      "input": 1,
+      "output_sha256": "d1be1dd9d76afc79653c3c61657556c28248fb49bcd41ac567c867f8d880cfa3",
+      "latency_ms": 220.04371299954073,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2352353050595238
+    },
+    {
+      "input": 2,
+      "output_sha256": "2595a1957face69754dcb51cf54418a287bc82ea16e8937d2d8d16eba73925dd",
+      "latency_ms": 215.37425899987284,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23390997023809523
+    },
+    {
+      "input": 3,
+      "output_sha256": "ed45f13cdc5261d0c143e15097a303a43b6f59bf0be8f31e62dd724de72a7288",
+      "latency_ms": 235.9027469992725,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2330264136904762
+    },
+    {
+      "input": 4,
+      "output_sha256": "d26808256375d1fdf5ff4e885d4337fbc0e552a433388d59a2d7439042ea08aa",
+      "latency_ms": 150.42372700008855,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2314453125
+    },
+    {
+      "input": 5,
+      "output_sha256": "57e8381e4b3fcd05a0560f04579ade3b3afa7469e06d89e4d77dcd053d038cea",
+      "latency_ms": 89.80072899976221,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23118954613095238
+    },
+    {
+      "input": 6,
+      "output_sha256": "df42a374f77bf5573d41c87b7f14cc07952ac68d741ce8890fa4d314bfd7388f",
+      "latency_ms": 163.74710899981437,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23044549851190477
+    },
+    {
+      "input": 7,
+      "output_sha256": "ffec7f73f8249a8b2069a0b44efe51cb0b4173b4a1b9842107ccf653d561f573",
+      "latency_ms": 75.7765529997414,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2347470238095238
+    },
+    {
+      "input": 8,
+      "output_sha256": "bc10435738e498f9de8aaed2473cf07b3b019ba8561663bb18257c42353e1a60",
+      "latency_ms": 77.5701949987706,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23446800595238096
+    },
+    {
+      "input": 9,
+      "output_sha256": "917eeaf5e2fc6e723ec28a248e8d60c50d4d08a6afbddf479585f381e3800451",
+      "latency_ms": 160.11405599965656,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23265438988095238
+    },
+    {
+      "input": 10,
+      "output_sha256": "01025e5696f2aa8ecfc35042217ba5bc778610c55039092bbf0c4f7ce04d3e4f",
+      "latency_ms": 148.86433699939516,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23370070684523808
+    },
+    {
+      "input": 11,
+      "output_sha256": "161a68845ca55cef022c33a9a2be28cf2aefd7103c5947669cb2351e651a4155",
+      "latency_ms": 134.19864999923448,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22793433779761904
+    },
+    {
+      "input": 12,
+      "output_sha256": "86c37eda8a7e36624e088fd3437df637e4d97015ad19998c08ecac830eab7775",
+      "latency_ms": 82.93122500072059,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22956194196428573
+    },
+    {
+      "input": 13,
+      "output_sha256": "b13698fa99bd62c28acd4805cce931334fd83c771e2bc3f72fd19e5e7099d5a9",
+      "latency_ms": 93.97342699958244,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2349795386904762
+    },
+    {
+      "input": 14,
+      "output_sha256": "6ffeef648b6bd42a743f06fa0fbe866e22ceb8ac30d697b75d58e31931e952b5",
+      "latency_ms": 88.1499459992483,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23267764136904762
+    },
+    {
+      "input": 15,
+      "output_sha256": "28b90f2a856a76646ef1e06c439040ab104f982f28d1f40e1b1bc510e7d223b1",
+      "latency_ms": 152.45291299834207,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23318917410714285
+    },
+    {
+      "input": 16,
+      "output_sha256": "ea8c11574925218fcbd783940c0e039d817e6b21cc4f00a9543905169c688b28",
+      "latency_ms": 182.98495700037165,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23379371279761904
+    },
+    {
+      "input": 17,
+      "output_sha256": "b2934d2e96f55291c32342a56d32787ecb757831b94e87239f1b7e4f4f388651",
+      "latency_ms": 78.06755999990855,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23098028273809523
+    },
+    {
+      "input": 18,
+      "output_sha256": "b4ed5ad57d6175dfd274163e1355cdd2b9468a4f5c4e4f16982f1de9d96ce26d",
+      "latency_ms": 100.07029799999145,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23177083333333334
+    },
+    {
+      "input": 19,
+      "output_sha256": "d8e6b6e241d9e3144e1e1b8ea3e52b40f081bd2ae9901b80d8010f5da029d83c",
+      "latency_ms": 148.67984000011347,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23435174851190477
+    },
+    {
+      "input": 20,
+      "output_sha256": "2aaba89918c7e79fde58d37adf7e96d347d9fc8c35d9dc701a8a0bd6f336caea",
+      "latency_ms": 113.97060099989176,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23235212053571427
+    },
+    {
+      "input": 21,
+      "output_sha256": "9d1f4b6fadd1242ad0822a14195f4639455f0d0879eaca178bf256efadf4ea3d",
+      "latency_ms": 120.45490800119296,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22881789434523808
+    },
+    {
+      "input": 22,
+      "output_sha256": "a5ddbaf10aa05d46828bbb050910764f091be94a0ef7413147484ab0f80fb620",
+      "latency_ms": 193.95780799823115,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23137555803571427
+    },
+    {
+      "input": 23,
+      "output_sha256": "18644b1d51b37b2a1211a3efd10a2a415c61621983bd906eb5fbc7e907e0fdac",
+      "latency_ms": 79.73524000044563,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22872488839285715
+    }
+  ],
+  [
+    {
+      "input": 0,
+      "output_sha256": "8c579aa42512a5495f8de7b86fdb1eff369e877f383f333f365dbc307de88d53",
+      "latency_ms": 97.58388599948375,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23432849702380953
+    },
+    {
+      "input": 1,
+      "output_sha256": "d1be1dd9d76afc79653c3c61657556c28248fb49bcd41ac567c867f8d880cfa3",
+      "latency_ms": 74.81578000079026,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2352353050595238
+    },
+    {
+      "input": 2,
+      "output_sha256": "2595a1957face69754dcb51cf54418a287bc82ea16e8937d2d8d16eba73925dd",
+      "latency_ms": 189.26761199873,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23390997023809523
+    },
+    {
+      "input": 3,
+      "output_sha256": "ed45f13cdc5261d0c143e15097a303a43b6f59bf0be8f31e62dd724de72a7288",
+      "latency_ms": 81.2034800001129,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2330264136904762
+    },
+    {
+      "input": 4,
+      "output_sha256": "d26808256375d1fdf5ff4e885d4337fbc0e552a433388d59a2d7439042ea08aa",
+      "latency_ms": 133.9786059998005,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2314453125
+    },
+    {
+      "input": 5,
+      "output_sha256": "57e8381e4b3fcd05a0560f04579ade3b3afa7469e06d89e4d77dcd053d038cea",
+      "latency_ms": 72.23391400111723,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23118954613095238
+    },
+    {
+      "input": 6,
+      "output_sha256": "df42a374f77bf5573d41c87b7f14cc07952ac68d741ce8890fa4d314bfd7388f",
+      "latency_ms": 78.70076300059736,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23044549851190477
+    },
+    {
+      "input": 7,
+      "output_sha256": "ffec7f73f8249a8b2069a0b44efe51cb0b4173b4a1b9842107ccf653d561f573",
+      "latency_ms": 127.61283600048046,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2347470238095238
+    },
+    {
+      "input": 8,
+      "output_sha256": "bc10435738e498f9de8aaed2473cf07b3b019ba8561663bb18257c42353e1a60",
+      "latency_ms": 144.94425399971078,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23446800595238096
+    },
+    {
+      "input": 9,
+      "output_sha256": "917eeaf5e2fc6e723ec28a248e8d60c50d4d08a6afbddf479585f381e3800451",
+      "latency_ms": 118.30747500061989,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23265438988095238
+    },
+    {
+      "input": 10,
+      "output_sha256": "01025e5696f2aa8ecfc35042217ba5bc778610c55039092bbf0c4f7ce04d3e4f",
+      "latency_ms": 112.41294200044649,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23370070684523808
+    },
+    {
+      "input": 11,
+      "output_sha256": "161a68845ca55cef022c33a9a2be28cf2aefd7103c5947669cb2351e651a4155",
+      "latency_ms": 131.9227520016284,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22793433779761904
+    },
+    {
+      "input": 12,
+      "output_sha256": "86c37eda8a7e36624e088fd3437df637e4d97015ad19998c08ecac830eab7775",
+      "latency_ms": 127.74645799981954,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22956194196428573
+    },
+    {
+      "input": 13,
+      "output_sha256": "b13698fa99bd62c28acd4805cce931334fd83c771e2bc3f72fd19e5e7099d5a9",
+      "latency_ms": 121.5436430011323,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2349795386904762
+    },
+    {
+      "input": 14,
+      "output_sha256": "6ffeef648b6bd42a743f06fa0fbe866e22ceb8ac30d697b75d58e31931e952b5",
+      "latency_ms": 122.60771900037071,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23267764136904762
+    },
+    {
+      "input": 15,
+      "output_sha256": "28b90f2a856a76646ef1e06c439040ab104f982f28d1f40e1b1bc510e7d223b1",
+      "latency_ms": 148.3576529990387,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23318917410714285
+    },
+    {
+      "input": 16,
+      "output_sha256": "ea8c11574925218fcbd783940c0e039d817e6b21cc4f00a9543905169c688b28",
+      "latency_ms": 138.6946849997912,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23379371279761904
+    },
+    {
+      "input": 17,
+      "output_sha256": "b2934d2e96f55291c32342a56d32787ecb757831b94e87239f1b7e4f4f388651",
+      "latency_ms": 118.72441900050035,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23098028273809523
+    },
+    {
+      "input": 18,
+      "output_sha256": "b4ed5ad57d6175dfd274163e1355cdd2b9468a4f5c4e4f16982f1de9d96ce26d",
+      "latency_ms": 120.29123100001016,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23177083333333334
+    },
+    {
+      "input": 19,
+      "output_sha256": "d8e6b6e241d9e3144e1e1b8ea3e52b40f081bd2ae9901b80d8010f5da029d83c",
+      "latency_ms": 131.7852159991162,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23435174851190477
+    },
+    {
+      "input": 20,
+      "output_sha256": "2aaba89918c7e79fde58d37adf7e96d347d9fc8c35d9dc701a8a0bd6f336caea",
+      "latency_ms": 135.7605129996955,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23235212053571427
+    },
+    {
+      "input": 21,
+      "output_sha256": "9d1f4b6fadd1242ad0822a14195f4639455f0d0879eaca178bf256efadf4ea3d",
+      "latency_ms": 123.29120800131932,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22881789434523808
+    },
+    {
+      "input": 22,
+      "output_sha256": "a5ddbaf10aa05d46828bbb050910764f091be94a0ef7413147484ab0f80fb620",
+      "latency_ms": 129.92391099942324,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23137555803571427
+    },
+    {
+      "input": 23,
+      "output_sha256": "18644b1d51b37b2a1211a3efd10a2a415c61621983bd906eb5fbc7e907e0fdac",
+      "latency_ms": 72.51881599950138,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22872488839285715
+    }
+  ],
+  [
+    {
+      "input": 0,
+      "output_sha256": "8c579aa42512a5495f8de7b86fdb1eff369e877f383f333f365dbc307de88d53",
+      "latency_ms": 76.09748499999114,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23432849702380953
+    },
+    {
+      "input": 1,
+      "output_sha256": "d1be1dd9d76afc79653c3c61657556c28248fb49bcd41ac567c867f8d880cfa3",
+      "latency_ms": 91.65782699892588,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2352353050595238
+    },
+    {
+      "input": 2,
+      "output_sha256": "2595a1957face69754dcb51cf54418a287bc82ea16e8937d2d8d16eba73925dd",
+      "latency_ms": 207.84399800140818,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23390997023809523
+    },
+    {
+      "input": 3,
+      "output_sha256": "ed45f13cdc5261d0c143e15097a303a43b6f59bf0be8f31e62dd724de72a7288",
+      "latency_ms": 148.29094299966528,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2330264136904762
+    },
+    {
+      "input": 4,
+      "output_sha256": "d26808256375d1fdf5ff4e885d4337fbc0e552a433388d59a2d7439042ea08aa",
+      "latency_ms": 123.41990400091163,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2314453125
+    },
+    {
+      "input": 5,
+      "output_sha256": "57e8381e4b3fcd05a0560f04579ade3b3afa7469e06d89e4d77dcd053d038cea",
+      "latency_ms": 101.11808399960864,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23118954613095238
+    },
+    {
+      "input": 6,
+      "output_sha256": "df42a374f77bf5573d41c87b7f14cc07952ac68d741ce8890fa4d314bfd7388f",
+      "latency_ms": 76.25021499916329,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23044549851190477
+    },
+    {
+      "input": 7,
+      "output_sha256": "ffec7f73f8249a8b2069a0b44efe51cb0b4173b4a1b9842107ccf653d561f573",
+      "latency_ms": 81.01430100032303,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2347470238095238
+    },
+    {
+      "input": 8,
+      "output_sha256": "bc10435738e498f9de8aaed2473cf07b3b019ba8561663bb18257c42353e1a60",
+      "latency_ms": 118.18771999969613,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23446800595238096
+    },
+    {
+      "input": 9,
+      "output_sha256": "917eeaf5e2fc6e723ec28a248e8d60c50d4d08a6afbddf479585f381e3800451",
+      "latency_ms": 119.61965099908412,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23265438988095238
+    },
+    {
+      "input": 10,
+      "output_sha256": "01025e5696f2aa8ecfc35042217ba5bc778610c55039092bbf0c4f7ce04d3e4f",
+      "latency_ms": 73.77532200007408,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23370070684523808
+    },
+    {
+      "input": 11,
+      "output_sha256": "161a68845ca55cef022c33a9a2be28cf2aefd7103c5947669cb2351e651a4155",
+      "latency_ms": 85.03674999883515,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22793433779761904
+    },
+    {
+      "input": 12,
+      "output_sha256": "86c37eda8a7e36624e088fd3437df637e4d97015ad19998c08ecac830eab7775",
+      "latency_ms": 70.52458399994066,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22956194196428573
+    },
+    {
+      "input": 13,
+      "output_sha256": "b13698fa99bd62c28acd4805cce931334fd83c771e2bc3f72fd19e5e7099d5a9",
+      "latency_ms": 123.65014599890856,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2349795386904762
+    },
+    {
+      "input": 14,
+      "output_sha256": "6ffeef648b6bd42a743f06fa0fbe866e22ceb8ac30d697b75d58e31931e952b5",
+      "latency_ms": 122.17653399966366,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23267764136904762
+    },
+    {
+      "input": 15,
+      "output_sha256": "28b90f2a856a76646ef1e06c439040ab104f982f28d1f40e1b1bc510e7d223b1",
+      "latency_ms": 78.67277699915576,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23318917410714285
+    },
+    {
+      "input": 16,
+      "output_sha256": "ea8c11574925218fcbd783940c0e039d817e6b21cc4f00a9543905169c688b28",
+      "latency_ms": 72.14726900019741,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23379371279761904
+    },
+    {
+      "input": 17,
+      "output_sha256": "b2934d2e96f55291c32342a56d32787ecb757831b94e87239f1b7e4f4f388651",
+      "latency_ms": 87.02633599932597,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23098028273809523
+    },
+    {
+      "input": 18,
+      "output_sha256": "b4ed5ad57d6175dfd274163e1355cdd2b9468a4f5c4e4f16982f1de9d96ce26d",
+      "latency_ms": 120.78538199966715,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23177083333333334
+    },
+    {
+      "input": 19,
+      "output_sha256": "d8e6b6e241d9e3144e1e1b8ea3e52b40f081bd2ae9901b80d8010f5da029d83c",
+      "latency_ms": 82.18736099843227,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23435174851190477
+    },
+    {
+      "input": 20,
+      "output_sha256": "2aaba89918c7e79fde58d37adf7e96d347d9fc8c35d9dc701a8a0bd6f336caea",
+      "latency_ms": 145.2121009988332,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23235212053571427
+    },
+    {
+      "input": 21,
+      "output_sha256": "9d1f4b6fadd1242ad0822a14195f4639455f0d0879eaca178bf256efadf4ea3d",
+      "latency_ms": 70.66679799936537,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22881789434523808
+    },
+    {
+      "input": 22,
+      "output_sha256": "a5ddbaf10aa05d46828bbb050910764f091be94a0ef7413147484ab0f80fb620",
+      "latency_ms": 111.72068399901036,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23137555803571427
+    },
+    {
+      "input": 23,
+      "output_sha256": "18644b1d51b37b2a1211a3efd10a2a415c61621983bd906eb5fbc7e907e0fdac",
+      "latency_ms": 76.8291849999514,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22872488839285715
+    }
+  ],
+  [
+    {
+      "input": 0,
+      "output_sha256": "8c579aa42512a5495f8de7b86fdb1eff369e877f383f333f365dbc307de88d53",
+      "latency_ms": 71.83807399997022,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23432849702380953
+    },
+    {
+      "input": 1,
+      "output_sha256": "d1be1dd9d76afc79653c3c61657556c28248fb49bcd41ac567c867f8d880cfa3",
+      "latency_ms": 154.53476999937266,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2352353050595238
+    },
+    {
+      "input": 2,
+      "output_sha256": "2595a1957face69754dcb51cf54418a287bc82ea16e8937d2d8d16eba73925dd",
+      "latency_ms": 141.90375399994082,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23390997023809523
+    },
+    {
+      "input": 3,
+      "output_sha256": "ed45f13cdc5261d0c143e15097a303a43b6f59bf0be8f31e62dd724de72a7288",
+      "latency_ms": 260.0947320006526,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2330264136904762
+    },
+    {
+      "input": 4,
+      "output_sha256": "d26808256375d1fdf5ff4e885d4337fbc0e552a433388d59a2d7439042ea08aa",
+      "latency_ms": 237.2416880007222,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2314453125
+    },
+    {
+      "input": 5,
+      "output_sha256": "57e8381e4b3fcd05a0560f04579ade3b3afa7469e06d89e4d77dcd053d038cea",
+      "latency_ms": 90.93120499892393,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23118954613095238
+    },
+    {
+      "input": 6,
+      "output_sha256": "df42a374f77bf5573d41c87b7f14cc07952ac68d741ce8890fa4d314bfd7388f",
+      "latency_ms": 85.3889509999135,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23044549851190477
+    },
+    {
+      "input": 7,
+      "output_sha256": "ffec7f73f8249a8b2069a0b44efe51cb0b4173b4a1b9842107ccf653d561f573",
+      "latency_ms": 76.61160999850836,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2347470238095238
+    },
+    {
+      "input": 8,
+      "output_sha256": "bc10435738e498f9de8aaed2473cf07b3b019ba8561663bb18257c42353e1a60",
+      "latency_ms": 95.53432899883774,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23446800595238096
+    },
+    {
+      "input": 9,
+      "output_sha256": "917eeaf5e2fc6e723ec28a248e8d60c50d4d08a6afbddf479585f381e3800451",
+      "latency_ms": 77.00457899954927,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23265438988095238
+    },
+    {
+      "input": 10,
+      "output_sha256": "01025e5696f2aa8ecfc35042217ba5bc778610c55039092bbf0c4f7ce04d3e4f",
+      "latency_ms": 138.48440600122558,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23370070684523808
+    },
+    {
+      "input": 11,
+      "output_sha256": "161a68845ca55cef022c33a9a2be28cf2aefd7103c5947669cb2351e651a4155",
+      "latency_ms": 166.98788999929093,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22793433779761904
+    },
+    {
+      "input": 12,
+      "output_sha256": "86c37eda8a7e36624e088fd3437df637e4d97015ad19998c08ecac830eab7775",
+      "latency_ms": 123.01685899910808,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22956194196428573
+    },
+    {
+      "input": 13,
+      "output_sha256": "b13698fa99bd62c28acd4805cce931334fd83c771e2bc3f72fd19e5e7099d5a9",
+      "latency_ms": 148.46359599869174,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.2349795386904762
+    },
+    {
+      "input": 14,
+      "output_sha256": "6ffeef648b6bd42a743f06fa0fbe866e22ceb8ac30d697b75d58e31931e952b5",
+      "latency_ms": 121.62745499881567,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23267764136904762
+    },
+    {
+      "input": 15,
+      "output_sha256": "28b90f2a856a76646ef1e06c439040ab104f982f28d1f40e1b1bc510e7d223b1",
+      "latency_ms": 125.66319500001555,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23318917410714285
+    },
+    {
+      "input": 16,
+      "output_sha256": "ea8c11574925218fcbd783940c0e039d817e6b21cc4f00a9543905169c688b28",
+      "latency_ms": 141.39159499973175,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23379371279761904
+    },
+    {
+      "input": 17,
+      "output_sha256": "b2934d2e96f55291c32342a56d32787ecb757831b94e87239f1b7e4f4f388651",
+      "latency_ms": 135.209890000624,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23098028273809523
+    },
+    {
+      "input": 18,
+      "output_sha256": "b4ed5ad57d6175dfd274163e1355cdd2b9468a4f5c4e4f16982f1de9d96ce26d",
+      "latency_ms": 119.41904699961015,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23177083333333334
+    },
+    {
+      "input": 19,
+      "output_sha256": "d8e6b6e241d9e3144e1e1b8ea3e52b40f081bd2ae9901b80d8010f5da029d83c",
+      "latency_ms": 120.05550600042625,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23435174851190477
+    },
+    {
+      "input": 20,
+      "output_sha256": "2aaba89918c7e79fde58d37adf7e96d347d9fc8c35d9dc701a8a0bd6f336caea",
+      "latency_ms": 136.73932399979094,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23235212053571427
+    },
+    {
+      "input": 21,
+      "output_sha256": "9d1f4b6fadd1242ad0822a14195f4639455f0d0879eaca178bf256efadf4ea3d",
+      "latency_ms": 142.1917419993406,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22881789434523808
+    },
+    {
+      "input": 22,
+      "output_sha256": "a5ddbaf10aa05d46828bbb050910764f091be94a0ef7413147484ab0f80fb620",
+      "latency_ms": 120.92123699949298,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.23137555803571427
+    },
+    {
+      "input": 23,
+      "output_sha256": "18644b1d51b37b2a1211a3efd10a2a415c61621983bd906eb5fbc7e907e0fdac",
+      "latency_ms": 117.03142300029867,
+      "peer": "bd395ab4377c0d27d4b7fa0b41a37511",
+      "max_channel_mae": 0.22872488839285715
+    }
+  ]
+]

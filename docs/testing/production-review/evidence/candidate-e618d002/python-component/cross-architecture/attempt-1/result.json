@@ -1,0 +1,124 @@
+{
+  "started_utc": "2026-12-01T20:26:42.777186+00:00",
+  "driver_sha256": "1a22da07de61f323e9ce892366335dc84f50d64c92909793dc21173fa4c24b4b",
+  "exit_code": 0,
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "qemu_sha256": "73cc2584f119f9e74c85c0a8549dbb6fd104ae3897a06a7500797f9e5b4d0943",
+  "qemu_version": "qemu-aarch64 version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)",
+  "nodes": {
+    "x86": {
+      "public": "0b1abf63022ef892c6b37985c940e69cdce5e2a4887c1dd3649f476067f2ccb8",
+      "peer": "d7da32bf6dac4bcbd6e4c187d3c8a837",
+      "port": 28443,
+      "machine": "x86_64"
+    },
+    "arm": {
+      "public": "4aa338ab3c4f1888b44b0f198823fdd2d83fe6752b3a7ff617bb09fd20c7170a",
+      "peer": "a6e278c61b30ba8a3994e2699f710ff9",
+      "port": 18443,
+      "machine": "aarch64"
+    }
+  },
+  "archives": {
+    "x86": {
+      "archive_sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+      "receipt_sha256": "94c3271ee8a6d715178958a017bbbd59b89b3b0aaa218ab0e92a1511c5b285f5"
+    },
+    "arm": {
+      "archive_sha256": "69b0038aecdf825004541115d7de9cff57824703a81447711dd58803ee0a3c1f",
+      "receipt_sha256": "b1d43dd7ab822f51eade9b0c9bdd3faf6da50a142b796583cde9e68253f0cef5"
+    }
+  },
+  "binaries": {
+    "x86": {
+      "entangle": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+      "entangled": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465"
+    },
+    "arm": {
+      "entangle": "a7a66c935382ba1024ef00f3cec075db5ac9174a6f9b6008d7e1fcd69b6ba760",
+      "entangled": "37a66b954f2c79af02075057d8d5ed5cf06a5ffb66ccdbcc0d5414eb180c1a26"
+    }
+  },
+  "requests": [
+    {
+      "origin": "arm",
+      "target": "x86",
+      "chosen_peer": "d7da32bf6dac4bcbd6e4c187d3c8a837",
+      "before": {
+        "x86": 0,
+        "arm": 0
+      },
+      "after": {
+        "x86": 1,
+        "arm": 0
+      },
+      "request": {
+        "series": "供給温度 °C",
+        "nonce": "99ef7e5410d434ed918bcfd7c9b4a1ae",
+        "readings": [
+          -9,
+          14,
+          0,
+          11,
+          25,
+          13
+        ]
+      },
+      "response": {
+        "series": "供給温度 °C",
+        "nonce": "99ef7e5410d434ed918bcfd7c9b4a1ae",
+        "count": 6,
+        "sum": 54,
+        "min": -9,
+        "max": 25,
+        "plugin": "14f3864d780b6162914267f8c00b628e/python-sensor@0.1.0"
+      },
+      "typed_error": "error: rpc -32000: dispatch error: ENTANGLE-E0403: peer d7da32bf6dac4bcbd6e4c187d3c8a837 rejected the task (execution): host: ENTANGLE-E0505: plugin returned error: invalid-input: readings must be integers"
+    },
+    {
+      "origin": "x86",
+      "target": "arm",
+      "chosen_peer": "a6e278c61b30ba8a3994e2699f710ff9",
+      "before": {
+        "x86": 2,
+        "arm": 0
+      },
+      "after": {
+        "x86": 2,
+        "arm": 1
+      },
+      "request": {
+        "series": "供給温度 °C",
+        "nonce": "40defd5b8cb927c936dc06dd68c8b2b4",
+        "readings": [
+          -9,
+          14,
+          0,
+          11,
+          25,
+          13
+        ]
+      },
+      "response": {
+        "series": "供給温度 °C",
+        "nonce": "40defd5b8cb927c936dc06dd68c8b2b4",
+        "count": 6,
+        "sum": 54,
+        "min": -9,
+        "max": 25,
+        "plugin": "14f3864d780b6162914267f8c00b628e/python-sensor@0.1.0"
+      },
+      "typed_error": "error: rpc -32000: dispatch error: ENTANGLE-E0403: peer a6e278c61b30ba8a3994e2699f710ff9 rejected the task (execution): host: ENTANGLE-E0505: plugin returned error: invalid-input: readings must be integers"
+    }
+  ],
+  "package_files_sha256": {
+    "plugin.wasm.sig": "0c062c9726491be2b41b8c639a305992293872a43dd763262a92d3bd507364db",
+    "plugin.wasm": "2b7106fad5ca0cc609ae0592695341bfddead59bbac2415cd43a281d49620d12",
+    "entangle.toml": "7be6bde5ec7861f516bdd10a30e40ee39cb35a3d9cd933c27acb553c3b0db55f"
+  },
+  "publisher_public_key": "c9de2eac36a4a07993d5fc8840a99389f1f71b65719b8d9b07524832f72df9a4",
+  "plugin": "14f3864d780b6162914267f8c00b628e/python-sensor@0.1.0",
+  "finished_utc": "2026-12-01T20:28:06.249590+00:00",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317"
+}

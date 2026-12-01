@@ -1,0 +1,54 @@
+{
+  "source_commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_utc": "2026-12-01T19:27:38.566352+00:00",
+  "finished_utc": "2026-12-01T19:30:11.967373+00:00",
+  "exit_code": 0,
+  "scope": "Prospective exact-source native host development binaries, unoptimized with symbols off. Cargo used separate final outputs with its stable build-dir setting. This unsigned archive is for a real four-daemon behavioral comparison and is not a production release build.",
+  "build_command": [
+    "cargo",
+    "build",
+    "--locked",
+    "--offline",
+    "-j",
+    "1",
+    "-p",
+    "entangle-cli",
+    "-p",
+    "entangle-bin",
+    "--bins"
+  ],
+  "intermediate_dir": "/workspace/Entanglement/target",
+  "private_final_dir": "/tmp/entangle-occupancy-evidence/prospective-dev/output",
+  "package_command": [
+    "python3",
+    "scripts/package-native-release.py",
+    "--version",
+    "v0.1.0",
+    "--target",
+    "x86_64-unknown-linux-gnu",
+    "--bin-dir",
+    "/tmp/entangle-occupancy-evidence/prospective-dev/output/debug",
+    "--output-dir",
+    "/tmp/entangle-occupancy-evidence/prospective-dev/archive",
+    "--source-date-epoch",
+    "1796153186"
+  ],
+  "canonical_frozen_before_and_after": {
+    "entangle": "ad403d24ef03de1de02df5bd99314ce96c990acb20932a74a4e496a5d61c8fe1",
+    "entangled": "c5ddf36afe064567f87873d7519f1a64d16e90994422bec166551bb2d9f52616"
+  },
+  "patch_sha256": "4cb926e94074e63d27f03ee7d35c4c9bfac5e8c5978a789d9ea2543108019d53",
+  "name": "entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+  "sha256": "b9f5c5d3a125eaae7978f99392636a16b188b5d1817782eeb3dbe468ffc1852c",
+  "files_sha256": {
+    "entangle": "de0987bc74e8e9ac4ac85eed7ec8dfc0e6de9c05ddc521d8a70a26d1235f9ec1",
+    "entangled": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385"
+  },
+  "logs_sha256": {
+    "build.log": "6c8e793b67eea0634dcedf820099697f7988ca58319aa7a40f4937d116ba9e10",
+    "package.log": "f53bb49a7e2892d01d637ce12fb71c8986b4143ad20a7a98ff876dcf85f6f82e"
+  }
+}

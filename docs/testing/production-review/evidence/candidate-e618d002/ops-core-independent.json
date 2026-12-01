@@ -1,0 +1,40 @@
+{
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "checks": [
+    {
+      "name": "oci-distribution-https",
+      "pass_rc": true,
+      "source_verified": true,
+      "log_digest_verified": true,
+      "log_sha256": "6614eff2900b3c4df8eb87a7a7739421e4c1b525557a81f8d203a683abd06f6a"
+    },
+    {
+      "name": "live-publisher",
+      "pass_rc": true,
+      "source_verified": true,
+      "log_digest_verified": true,
+      "log_sha256": "752b63d4708389b29a298157b0bc68e77d1f1d26134739c8c0ebe2b2ceb5a0c9"
+    },
+    {
+      "name": "qa-publisher-incident",
+      "pass_rc": true,
+      "source_verified": true,
+      "log_digest_verified": true,
+      "log_sha256": "f5b63afb6e7df637f8dbab7dc1524d1faa7289b21954be6a510f30882a225427"
+    },
+    {
+      "name": "sigstore-conformance",
+      "pass_rc": true,
+      "source_verified": true,
+      "log_digest_verified": true,
+      "log_sha256": "9ea15fda793f0c4d962e06c164abc58be5e0afaf6b9909f7d705657d219e8ab8"
+    },
+    {
+      "name": "native-linux-x86-64",
+      "pass_rc": true,
+      "source_verified": true,
+      "log_digest_verified": true,
+      "log_sha256": "25fa8a6383d553ed63872e6b8eef3fa059ffe74c8e1de175ad32bffca0bd7b2d"
+    }
+  ]
+}

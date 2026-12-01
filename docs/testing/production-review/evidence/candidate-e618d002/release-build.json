@@ -1,0 +1,10 @@
+{
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_utc": "2026-12-01T19:47:23+00:00",
+  "finished_utc": "2026-12-01T20:09:32+00:00",
+  "command": "cargo build --release --locked -p entangle-cli -p entangle-bin -p cargo-entangle -p xtask",
+  "exit_code": 0,
+  "log": "release-build.log",
+  "log_sha256": "73783d0b557de26765376cf05618ad2e452c32f608ee8ab38ac8af0174b1e283"
+}

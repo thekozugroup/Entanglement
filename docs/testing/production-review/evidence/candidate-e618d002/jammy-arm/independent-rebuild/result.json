@@ -1,0 +1,58 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_utc": "2026-12-01T20:40:31.205844+00:00",
+  "primary_archive": "/workspace/Entanglement/target/release-candidate/e618d002f4c9-ubuntu22-aarch64/entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+  "primary_archive_receipt_sha256": "b1d43dd7ab822f51eade9b0c9bdd3faf6da50a142b796583cde9e68253f0cef5",
+  "primary_build_receipt_sha256": "b136b328bc0aefb746914721ef45d59612c3954b5ea725948e45e50b9003ab6a",
+  "secondary_archive_directory": "/workspace/Entanglement/target/release-candidate/e618d002f4c9-ubuntu22-aarch64-independent",
+  "script_sha256": "4b7539b8a9e5d03e3f092f517e4ac5639d0ae01e540a647361f90b61672c5be3",
+  "phase": "passed",
+  "proved_absent_before_recreation": [
+    "/inputs/58e8db17-arm/source",
+    "/private/58e8db17-arm",
+    "/private/58e8db17-arm/cargo",
+    "/private/58e8db17-arm/target"
+  ],
+  "secondary_build_receipt_sha256": "a136f7abd57d5221e4bc3bc290dfdace1521dd09d9063940c7771209f153d32a",
+  "secondary_archive_receipt_sha256": "b47270caa53b7a73b3f0df22b03a1fb731ca60715fbade15597a82cb98a47925",
+  "comparisons": {
+    "archive": {
+      "byte_equal": true,
+      "primary_sha256": "69b0038aecdf825004541115d7de9cff57824703a81447711dd58803ee0a3c1f",
+      "secondary_sha256": "69b0038aecdf825004541115d7de9cff57824703a81447711dd58803ee0a3c1f",
+      "primary_blake3": "7496e2ec2df601a684abc48b10a092d31ff26c99969e802884a90a9b6cc34bba",
+      "secondary_blake3": "7496e2ec2df601a684abc48b10a092d31ff26c99969e802884a90a9b6cc34bba"
+    },
+    ".sha256": {
+      "byte_equal": true,
+      "primary_sha256": "92fa72a19330baa03bbb32541c358921ee3d87a69259e68e203d43477d6b6b64",
+      "secondary_sha256": "92fa72a19330baa03bbb32541c358921ee3d87a69259e68e203d43477d6b6b64",
+      "primary_blake3": "b66e3234c96fe679bdeffff0da0242ddfb833ccbaed50e677f0c2f9bfd82da70",
+      "secondary_blake3": "b66e3234c96fe679bdeffff0da0242ddfb833ccbaed50e677f0c2f9bfd82da70"
+    },
+    ".b3": {
+      "byte_equal": true,
+      "primary_sha256": "ceb8403cbabff4c37d55408819bdaa22ae34f2491516d8e54d1881b750cfd4d6",
+      "secondary_sha256": "ceb8403cbabff4c37d55408819bdaa22ae34f2491516d8e54d1881b750cfd4d6",
+      "primary_blake3": "8a4f63d6cce56f1291b6f9cb2c02c318b87699e3bcff6018d0cf3025f502b471",
+      "secondary_blake3": "8a4f63d6cce56f1291b6f9cb2c02c318b87699e3bcff6018d0cf3025f502b471"
+    },
+    "entangle": {
+      "byte_equal": true,
+      "primary_sha256": "a7a66c935382ba1024ef00f3cec075db5ac9174a6f9b6008d7e1fcd69b6ba760",
+      "secondary_sha256": "a7a66c935382ba1024ef00f3cec075db5ac9174a6f9b6008d7e1fcd69b6ba760",
+      "primary_blake3": "3b1454cf8400c8ebffb9f763c36261312953a69e61246c7b29f762045cea4295",
+      "secondary_blake3": "3b1454cf8400c8ebffb9f763c36261312953a69e61246c7b29f762045cea4295"
+    },
+    "entangled": {
+      "byte_equal": true,
+      "primary_sha256": "37a66b954f2c79af02075057d8d5ed5cf06a5ffb66ccdbcc0d5414eb180c1a26",
+      "secondary_sha256": "37a66b954f2c79af02075057d8d5ed5cf06a5ffb66ccdbcc0d5414eb180c1a26",
+      "primary_blake3": "0f7f224b5559d9f1ae5ac067f79d18b54a8a557c7e865e9eec218d0d645e435c",
+      "secondary_blake3": "0f7f224b5559d9f1ae5ac067f79d18b54a8a557c7e865e9eec218d0d645e435c"
+    }
+  },
+  "all_equal": true,
+  "finished_utc": "2026-12-01T21:04:18.293039+00:00"
+}

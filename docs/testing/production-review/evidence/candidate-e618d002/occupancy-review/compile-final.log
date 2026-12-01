@@ -1,0 +1,5 @@
+   Compiling entangle-scheduler v0.1.0 (/tmp/entangle-invocation-occupancy/crates/entangle-scheduler)
+    Finished `test` profile [unoptimized] target(s) in 41.89s
+  Executable unittests src/lib.rs (/workspace/Entanglement/target/debug/deps/entangle_scheduler-fd69d6c91e10c20f)
+  Executable tests/remote_dispatch.rs (/workspace/Entanglement/target/debug/deps/remote_dispatch-e3638ca69b8271bc)
+compile exit 0

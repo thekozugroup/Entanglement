@@ -1,0 +1,6 @@
+[plugin]
+description = "rpc integration test plugin"
+id = "de51d8fa80eca1a66687c286e3b0ee9b/test-plugin@0.1.0"
+runtime = "wasm"
+tier = 1
+version = "0.1.0"

@@ -1,0 +1,7 @@
+['rustc', '--edition=2021', '-C', 'debuginfo=0', '-C', 'codegen-units=1', '-L', 'dependency=/workspace/Entanglement/target/debug/deps', 'cancel_timeout.rs', '-o', 'cancel_timeout', '--extern', 'entangle_host=/workspace/Entanglement/target/debug/deps/libentangle_host-792006ce6f660f0d.rlib', '--extern', 'entangle_runtime=/workspace/Entanglement/target/debug/deps/libentangle_runtime-3f92a3a34450436b.rlib', '--extern', 'entangle_signing=/workspace/Entanglement/target/debug/deps/libentangle_signing-91e424f97e5f993d.rlib', '--extern', 'tokio=/workspace/Entanglement/target/debug/deps/libtokio-3fbf163f19556f29.rlib', '--extern', 'toml=/workspace/Entanglement/target/debug/deps/libtoml-53d41911c582f0ee.rlib', '--extern', 'tempfile=/workspace/Entanglement/target/debug/deps/libtempfile-abaebcaf4755a5dd.rlib']
+authenticated fixture 205a51a44787532b2d96c4ac3ef14745/occupancy-observer@0.1.0
+cancel=true, elapsed_ms=33, occupancy=0 -> 1 -> 0
+subsequent valid reply brief 000000000000000000000001 1796153508425 1796153508425, occupancy=0
+natural timeout: host: ENTANGLE-E0504: timed out after 250ms
+cancel=false, elapsed_ms=503, occupancy=0 -> 1 -> 0
+subsequent valid reply brief 000000000000000000000002 1796153508930 1796153508930, occupancy=0

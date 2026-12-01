@@ -1,0 +1,133 @@
+{
+  "registered_utc": "2026-12-01T20:38:16.123649+00:00",
+  "source": {
+    "commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+    "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317"
+  },
+  "archives": {
+    "A": {
+      "label": "58e8db17 official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+      "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+      "archive": "target/release-candidate/58e8db1786fc-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build.",
+      "sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+      "blake3": "bd39bac8ae647c1d655613ebcf5f47fabd2fb0d50387bdc8fd02a9e28d418eee",
+      "release_receipt_sha256": "f05c99008f803f943447a76b3558fea780af55130fe3ecdca9fb69fe5d847325",
+      "files_sha256": {
+        "entangle": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4",
+        "entangled": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a"
+      }
+    },
+    "B": {
+      "label": "e618d002 official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+      "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+      "archive": "target/release-candidate/e618d002f4c9-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-e618d002/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build.",
+      "release_receipt_sha256": "94c3271ee8a6d715178958a017bbbd59b89b3b0aaa218ab0e92a1511c5b285f5",
+      "sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+      "blake3": "b0c84fff81a090228c750495cb73dfb965a427810ad67e46bbd24215dfa83b9f",
+      "files_sha256": {
+        "entangle": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+        "entangled": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465"
+      }
+    }
+  },
+  "bindings_sha256": {
+    "docs/testing/production-review/evidence/candidate-e618d002/performance/run.py": "7bfc14f5e9acede63bce3e9b3ce882a4f191d9558738d16d5f10bee720cc1de1",
+    "docs/testing/production-review/evidence/candidate-e618d002/performance/results.json": "db141bcc76f78efac9bca8124fb00431d45b1e847c6a179ff9f08ad2573b08f2",
+    "docs/testing/production-review/evidence/candidate-e618d002/raw-batch/result.json": "0ce80c73f08957344910059dbd887c813af1ed9da525f9c8ba1e351345958ee4",
+    "docs/testing/production-review/evidence/candidate-e618d002/same-jammy-route-supplement/results.json": "228ec1b785fac87aed58a1a2369b51a37d0c07f088da4fa4338ba84d74e5aa7e",
+    "crates/entangle-host/tests/fixtures/hello-pong.wasm": "0133a18ac402480c88c23c582a235e300d8b54c3e6f79c2dc88794c2b0fb3e50",
+    "scripts/benchmark_image_batch.py": "c181ac3f2d63b4c2696aa38c1a87eaf3cfc6340a1d69f41ceeca67b4ceda2daf",
+    "target/catalog-smoke/wasm32-wasip2/release/entangle_image_resize.wasm": "b3ad4285a7f71a0377291a4e13676883bb419e815f7fe7e44b9771e615e44983",
+    "/usr/share/matplotlib/mpl-data/sample_data/grace_hopper.jpg": "a8ca6d734765703b09728ab47fe59f473d93ae3967fc24c7c0288c3c7adb7130",
+    "docs/testing/production-review/evidence/candidate-e618d002/local-route-confirmation/results.json": "09544c46939550eccadd25e8da7459b49c5750c1bfed4aab34dde1f4f8544950"
+  },
+  "runner_sha256": "11be5a57bc9999122a0e41c08f626af8e4f673b83fd8bfcd22e41f83123f9d45",
+  "scope": "Separate confirmation of local greeting concurrency four and local image p95 supplemental signals. Retain sealed seven-route grade and camera results.",
+  "hello_wasm": "crates/entangle-host/tests/fixtures/hello-pong.wasm",
+  "image": {
+    "order": [
+      "B",
+      "A"
+    ],
+    "route_order_by_trial": [
+      [
+        "local",
+        "one_remote",
+        "three_remote"
+      ],
+      [
+        "one_remote",
+        "three_remote",
+        "local"
+      ],
+      [
+        "three_remote",
+        "local",
+        "one_remote"
+      ]
+    ],
+    "images_per_batch": 24,
+    "clients": 4,
+    "script": "scripts/benchmark_image_batch.py",
+    "script_sha256": "c181ac3f2d63b4c2696aa38c1a87eaf3cfc6340a1d69f41ceeca67b4ceda2daf",
+    "wasm": "target/catalog-smoke/wasm32-wasip2/release/entangle_image_resize.wasm",
+    "wasm_sha256": "b3ad4285a7f71a0377291a4e13676883bb419e815f7fe7e44b9771e615e44983",
+    "jpg": "/usr/share/matplotlib/mpl-data/sample_data/grace_hopper.jpg",
+    "source_sha256": "a8ca6d734765703b09728ab47fe59f473d93ae3967fc24c7c0288c3c7adb7130",
+    "input_sha256": "ad7339e9a76e3f5778f0a97a55bd77620a54fcab30324e9458282b5fad1ee5ac",
+    "png_digest_list_sha256": "cc355f03ea0cd50472e113b2b92509bca56458ad637152b33f5fbb28eeac441b",
+    "pillow_version": "12.2.0",
+    "python": "target/catalog-smoke-python/bin/python",
+    "oracle": "Both releases individually produce the pinned ordered PNG hash from the f499 results, and pass PNG dimensions, pixel-error and exact worker-ID checks. Retain the exact observed executor distribution and all per-input latencies. Image order is intentionally the same candidate-first design as f499 and can bias version comparisons."
+  },
+  "greeting_requests": 4096,
+  "greeting_warmup": 64,
+  "image_batches": 4,
+  "order": [
+    [
+      "A0",
+      "B0"
+    ],
+    [
+      "A0",
+      "A1"
+    ],
+    [
+      "B0",
+      "A0"
+    ],
+    [
+      "B0",
+      "A0"
+    ],
+    [
+      "B0",
+      "B1"
+    ],
+    [
+      "A0",
+      "B0"
+    ],
+    [
+      "B0",
+      "A0"
+    ],
+    [
+      "A0",
+      "B0"
+    ]
+  ],
+  "measurement_budget_s": 300,
+  "p95_ratio_limit": 1.05,
+  "throughput_ratio_limit": 0.95,
+  "controlled_changes": "Each release and route uses persistent warm workers rather than measuring fresh clusters each arm. Four worker replicas per route, exact same Ed25519-signed package bytes, separate local-only Iroh processes, no affinity override. Greeting uses the same normal UDS compute/dispatch method and inputs but a fixed Python socket client instead of the Rust test client. Four concurrent clients; separate startup and warmup records, no startup folded into the metrics. The image corpus, signed guest, local trust policy and request client are unchanged; four 24-image batches per arm.",
+  "quiet": "After independent occupancy QA finishes and before any clean rebuild. Gate on original cpuset/quota and absence of active builds through measurement. Other process names consuming at least .2 cores in two consecutive half-second samples flag contention. Keep per-arm cgroup deltas and all monitor records. No adaptive repeats.",
+  "judgment": "For local greeting p95 and throughput and local image p95, require at least five of six threshold misses and directional median deterioration exceeding both same-build repeat spreads. Image throughput is a control. Even repeated shifts support only a warmed shared-host effect under this protocol, no direct code attribution. Report each crossover, same-build control and blocked/contended arm separately.",
+  "startup_recovery": "Original attempt stopped before any sampled route because networked worker profiles require nonempty paired allowlists. Pair each worker with the existing inactive publisher key, configure no address, and start no other peer. The fixed measured protocol is unchanged."
+}

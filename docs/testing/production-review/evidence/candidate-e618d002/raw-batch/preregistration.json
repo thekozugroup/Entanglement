@@ -1,0 +1,61 @@
+{
+  "registered_utc": "2026-12-01T20:25:48.747703+00:00",
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "scope": "Two-real-camera diagnostic through the unchanged normal RAW benchmark CLI on the frozen occupancy candidate Jammy archive. The independent original exact-byte reference remains fixed. No physical device claim.",
+  "timing_slot": "Immediately after the seven-route comparison, within the same explicitly cleared quiet window.",
+  "release_identity": "Use only the exact scheduler-exported official-path successor Ubuntu 22.04 x86 release archive B in ../performance/preregistration.json. Recheck archive SHA-256/BLAKE3 and both extracted ELF digests at start and end. All four daemons and CLI commands use this release.",
+  "topology": "First worker for local route and a separate coordinator with empty registry for mesh. Three independent fresh Ed25519 worker keys, mutual trust with coordinator, Iroh loopback with relay disabled. Every worker executes one small signed profile-readiness check for the exact authorized peer from the coordinator before camera timing. Repeated readiness requests are limited to initial worker discovery errors, never camera batches.",
+  "not_before_seven_route_receipt": "../performance/results.json",
+  "tool_sha256": {
+    "scripts/benchmark_raw_batch.py": "8799aa5f8679e54331405fb643e18a0698276052ada641d97f98bb739b8d0012",
+    "scripts/benchmark_image_batch.py": "c181ac3f2d63b4c2696aa38c1a87eaf3cfc6340a1d69f41ceeca67b4ceda2daf",
+    "scripts/tests/image-dehaze-batch.py": "f290953792d7423090949c945228956db7b650241ac86203227d14d068c74619",
+    "target/catalog-smoke/wasm32-wasip2/release/entangle_image_dehaze.wasm": "eb0e482edfa642479d5b16caccf39b8e4dac4c4d290699fe6d97ee5d9103b973",
+    "/workspace/.entanglement-dev/libraw/usr/bin/raw-identify": "fa142ff5e7c1125562636fbc7d42f590dc416112aa66d22eef28ae42948a272f",
+    "/workspace/.entanglement-dev/libraw/usr/bin/dcraw_emu": "1022a446f91688175dadfd041d427742fd861c86c0597838bff56d05245ea105"
+  },
+  "input_dir": "/tmp/entangle-raw-cc0",
+  "input_corpus": "https://github.com/imazen/codec-corpus/tree/ac980c295cb62c925d03d47990925d49c36eef18/raw-conformance/valid/bayer",
+  "input_license": "CC0 1.0 camera originals from raw.pixls.us, as attributed by the pinned codec corpus. Keep input and derived images out of the repository.",
+  "input_sha256": {
+    "canon_350d.cr2": "8cbb84e04d93b005fe082da9c954122a612b5281af00aa088d767850f343fd38",
+    "nikon_d40.nef": "44e88bc77b7a531b22647bcd07b9393c4568062e8f0906d3bbdecb42fbe29e03"
+  },
+  "fixed_reference": "docs/testing/production-review/evidence/candidate-f499e3ed/raw-batch/real-photo-wall-times.json",
+  "fixed_reference_sha256": "a9fe70a60e9cccd62f0abcec65776859dfb8a6d950b3fe94a20d2a8986c65824",
+  "expected_png_sha256": {
+    "canon_350d.cr2": "2271485f205f0c831ff9b4048b5ca4ea465944a3fb9e4e88e0a2ecbb7ad83849",
+    "nikon_d40.nef": "133fde6d0931c43e8155a5b1970ef7d7bd57b3dfea5f7007265ff1289e12a57a"
+  },
+  "pair_schedule": [
+    [
+      "single",
+      "mesh"
+    ],
+    [
+      "mesh",
+      "single"
+    ],
+    [
+      "single",
+      "mesh"
+    ],
+    [
+      "mesh",
+      "single"
+    ]
+  ],
+  "warmup_pairs": 1,
+  "measured_pairs": 3,
+  "jobs": 3,
+  "tile_edge_px": 1024,
+  "timeout_seconds_per_batch": 120,
+  "strict_workload": "For each arm require both full linear RGB16 PNG bytes, exactly 12 Canon and 6 Nikon tile completion receipts, consistent same-route authorized peer IDs, nonnegative elapsed time, and at least one tile for each specified worker. Run the unchanged benchmark once. The benchmark stops at the first incorrect arm against its own loaded first digest reference. The independent acceptance check requires that reference and any observed hashes match the preregistered map. An internally consistent wrong first warmup digest would be discovered only when the CLI returns. No additional camera preflight or timed rerun.",
+  "failure_policy": "Retain normal CLI return code, combined log, and report through first failed arm. Preserve failed_verification photo details, exact mismatch versus fixed reference if observed, omitted sources and zero tile counts. A zero count does not establish liveness. Never compute partial speedup. Report all per-photo/trial results and medians only for a fully complete and exact-byte-valid series.",
+  "prior_cohort": {
+    "raw_result": "docs/testing/production-review/evidence/candidate-58e8db17/raw-batch/result.json",
+    "raw_result_sha256": "26c6e5e83679e61244e484c9b265795ce1854750319de16d72e3e2dc886168c2"
+  },
+  "planned_runner_sha256": "297cf848c6cf92722ee420ddfc07810e9ee86c38b941a4da4cb7e58f634e39ff"
+}

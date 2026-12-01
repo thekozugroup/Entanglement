@@ -1,0 +1,52 @@
+{
+  "adapter_sha256": "cf1ac3e26f348d1983f518b9c115607d723312622ea8fe13668210e2bedebf73",
+  "archive_sha256": "94ef71e9bdc2605b697e0e4c460f1ab64ca7140176da3706b518f18d3558f7f7",
+  "blocks": 128,
+  "coordinator": "a772162bff62d0630565e1dcc799b0fb",
+  "encoder_sha256": "a699ecb7b7c446de7e6300f5d8d9009dfd57c26f26c52efc7518080a5bf23157",
+  "errors": 0,
+  "expected_blocks": 128,
+  "finished_utc": "2026-12-01T20:11:18.593179+00:00",
+  "fixture_sha256": "2244229b57651c6e908c50f4ddc86a43221ac16743dd89429f9e372621f43627",
+  "independent_signed_suite_identity": {
+    "artifact_blake3": "0429140d1ec228e6a913078d688c9b9bb2c6c06441823216c36094392d295860",
+    "manifest_blake3": "0a97fb47d43c4bc73a57ac49e752e3adbc41ab326d7e2fd96cfd0183ce3e8def"
+  },
+  "native_executable_sha256": "de058b34145b15b0f19decee76c0a1c6d685ed487446a9ecd80851415fcd2ce7",
+  "native_patterns": {
+    "failed->failed": 53,
+    "failed->passed": 1,
+    "passed": 74
+  },
+  "peers": [
+    "46e40de6420259bbb82089e8b910edff",
+    "78ff12ef57fc102c856b863f8b4a10f7"
+  ],
+  "plan_sha256": "5c611fc83708fe3886157ca4203bbf8fcc6717096ea2dfc0eae6fb387f238a4b",
+  "plugin_id": "a772162bff62d0630565e1dcc799b0fb/jaq-clock@0.1.0",
+  "raw_sha256": "5221ea80a345d2b3162072b9578c0b3a6496290e0f239d647e71c3b709943a9f",
+  "release_binary_sha256": {
+    "entangle": "17272e1cad68b7bb64ffa0c26f8dcc4bf7648a58fc7cd53a354fe9dcb29522da",
+    "entangled": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+  },
+  "release_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "remote_patterns": {
+    "failed->failed": 53,
+    "failed->passed": 1,
+    "passed": 74
+  },
+  "script_sha256": "cb07643b13a09f8481beada5b642a035633f3e83e9dbd6ae16b670ef8a8649b0",
+  "sharder_sha256": "ee3c237f6048507b5bf92b9ac3ae20ee3bd423b3846c0c1d055911ae26e86bcf",
+  "signed_component_sha256": "453c8cf550ae6547376457d1f1679b5ea444bddc98cf1508d42eadd68680fc1a",
+  "signed_manifest_sha256": "46aa2f3d3b79577f8b99d7cfde759658fbbcc33451ae3708f7619bd0641862ac",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_utc": "2026-12-01T20:10:29.815402+00:00",
+  "upstream_case_file_sha256": "0d86802167c266bb9e917d356f65c5c156eeee9df0765bc97e2e9a6b63a110c4",
+  "upstream_lock_sha256": "bc7ec7e5dfab7363f649fa7d76af767e8835a2a110785d939691e06c16255ed6",
+  "upstream_revision": "606164eb26420c892c9bac27f7daf77b7a406b6d",
+  "verified_remote_transitions": [
+    28
+  ],
+  "wasm_module_sha256": "7f647b6a4c6ce00194989c679fe90213c15628e3e014cdd76e5f6109874c544c"
+}

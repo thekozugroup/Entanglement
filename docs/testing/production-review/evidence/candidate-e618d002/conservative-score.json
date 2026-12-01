@@ -1,0 +1,188 @@
+{
+  "blockers": [
+    {
+      "id": "ATC-PKG-2",
+      "reason": "The pinned hello-world package requires comparable macOS 14, Ubuntu 22.04 and Ubuntu 24.04 executions on the specified hosts with identical digests. A complete matrix is unavailable.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "ATC-MAX-1",
+      "reason": "The requested loaded tier-5 agent-host and interactive 5\u21923 affected list, default unload and cancel reversal have no exact candidate demonstration. A separate operator control on two signed tier-3 WASI guests exercised default unload, cancellation, forced unload, stale reviews and restart; the required tier-5 native agent scenario remains unverified.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "ATC-MAX-2",
+      "reason": "The requested loaded tier-5 agent-host 5\u21923 forced unload with its per-plugin W0214 audit has no exact candidate demonstration. A separate operator control on two signed tier-3 WASI guests exercised default unload, cancellation, forced unload, stale reviews and restart; the required tier-5 native agent scenario remains unverified.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "ATC-MAX-3",
+      "reason": "The requested loaded tier-5 agent-host 5\u21923 cancellation with persisted tier 5 and I0216 has no exact candidate demonstration. A separate operator control on two signed tier-3 WASI guests exercised default unload, cancellation, forced unload, stale reviews and restart; the required tier-5 native agent scenario remains unverified.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "ATC-MIR-1",
+      "reason": "The current environment's read-only curl probe reported 403 without an origin HTTP status (000). No genuine mirror artifact or end-to-end artifact trust check was available.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "ATC-REL-1",
+      "reason": "A genuine production-signed 1.0 RC with publisher Ed25519 verification and actual Cosign/Rekor inclusion is unavailable.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "ATC-REL-2",
+      "reason": "The actual recorded two-of-three production release key ceremony and one-share negative reconstruction control are unavailable.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "ATC-BUS-1",
+      "reason": "The real governance checker exits 1 because each of the five required roles has one named holder. This violates the required two-active-holder lower bound.",
+      "status": "fail"
+    },
+    {
+      "id": "ATC-BUS-2",
+      "reason": "The real governance checker exits 1 because docs/governance/rotations.md is missing. The freshness requirement therefore fails.",
+      "status": "fail"
+    },
+    {
+      "id": "COR-PLATFORMS",
+      "reason": "Required final-source hosted Linux and macOS test, formatting, Clippy and rustdoc runner results are unavailable.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "AUTH-WASI",
+      "reason": "Malicious guest filesystem escape and permissions tests, including symlink, rename and trailing-slash behavior, are lacking on the full supported OS matrix.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "REL-RESTART",
+      "reason": "Fresh Linux active-stream restart restored identity, signed plugins and attribution in 0.549s; the complete supported OS host matrix remains unverified.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "REL-PARTITION",
+      "reason": "Distinct physical hosts with link loss, service restart, bounded failure and authorized attributed recovery are unavailable. On one Linux host, attributed signed work resumed 3.158s after the worker overlay recovered and 1.657s after coordinator overlay recovery. Revoked work returned E0403.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "INTEROP-LINUX",
+      "reason": "Exact-source unsigned Jammy x86 and ARM archives ran signed dispatch in both directions across isolated loopback QUIC on one x86 host; ARM used QEMU. Independent native ARM and physical hosts remain unverified.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "INTEROP-MAC",
+      "reason": "Complete release workload checks on independent native Intel and Apple Silicon macOS hosts are unavailable.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "INTEROP-WAN",
+      "reason": "Two independent networks with authenticated direct NAT traversal and forced public relay on the intended peer are unavailable.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "INTEROP-TAILNET",
+      "reason": "The complete private-tailnet acceptance across two real hosts with ACL and reconnection proof is unavailable. In the exact local private topology, operator link and its idempotent repeat succeeded, and dispatch returned attributed output before live revocation was enforced. On one Linux host, attributed signed work resumed 3.158s after the worker overlay recovered and 1.657s after coordinator overlay recovery. Revoked work returned E0403. A separate one-host bridge control delivered 64 bytes across iroh and Tailscale and exhausted the budget.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "INTEROP-LAN",
+      "reason": "Fresh Linux host multicast produced authenticated execution without static routes. The two-physical-host requirement remains unmet.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "PERF-LLM",
+      "reason": "The actual TinyLlama 1.1B CPU fixture completed six requests and verified 139 Ed25519-signed chunks on one host. The 70B workload, specified GPU and separate battery laptop remain unavailable.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "PERF-IMAGE",
+      "reason": "Two genuine RAW photos matched fixed outputs; median 12.387s on one worker and 11.165s on three processes on one host (1.109\u00d7). The 8,000-photo, three physical desktop and 10\u00d7 requirement remains unverified.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "PERF-TEST",
+      "reason": "The 9-member upstream workspace matched 224 native dispositions, and a different upstream suite retained the natural cross-peer retry. The conservative interpretation requires proof in the same workspace. Whole jaq's native run exited 0 with 113 passes and 0 failing cases. Its distributed run exited 101 with 105 passes and 8 observed case failures. A separate controlled signed fixture verified retry, exhaustion and default ignore.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "PERF-BASELINE",
+      "reason": "6/7 routes meet both preregistered engineering limits using current Jammy bytes and the 58e8db17 comparator. Routes outside the limits were remote / 1 (p95 +12.31%, throughput -7.30%). No previously approved comparable production baseline was available.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "OPS-RELEASE",
+      "reason": "All four production-signed OS and architecture archives with provenance, independent source rebuilds and native installs are unavailable. An exact-source Ubuntu 22.04 x86 build produced an unsigned archive, with maximum required glibc symbols 2.34 in the two checked binaries. The exact portable archive also ran a signed attributed task between two processes in isolated Jammy userspace. The exact unsigned Jammy x86 archive ran signed guests in four isolated Ubuntu and Debian user spaces on one host. An exact-source unsigned ARM archive passed the local official ABI gate and ran the signed mixed-architecture control under QEMU. A separate clean x86 recompilation on the same physical host reproduced both ELF binaries, archive and checksum sidecars byte-for-byte. Fresh static CPU and executable format controls passed on Linux for earlier Linux archives and native-format Darwin fixtures. The current promotion policy passed 73 Python tests and accepted the prior Jammy x86 artifact while rejecting the prior x86 and AArch64 archives that require glibc 2.39. These are policy controls with historical inputs. The current Debian development archive also failed the official 2.35 policy because its ELF needs glibc 2.39.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "OPS-GOVERNANCE",
+      "reason": "The actual release governance gate fails on all five holder counts and the missing rotation record.",
+      "status": "fail"
+    },
+    {
+      "id": "OPS-RECOVERY",
+      "reason": "Candidate Linux encrypted restore verified a relocated signed workload, retained peer identity and enforced revocation. Native supported macOS recovery remains unavailable.",
+      "status": "not_evidenced"
+    },
+    {
+      "id": "OPS-CI",
+      "reason": "Two authenticated branch queries reported main unprotected with no required checks at hosted SHA 43cdef53fe8fbf633c755d950c9792392c139915, and the applicable branch-rules query returned none. Hosted required candidate CI is also unverified.",
+      "status": "fail"
+    }
+  ],
+  "metrics": {
+    "authorization_isolation": {
+      "fail": 0,
+      "not_evidenced": 5,
+      "over_95": false,
+      "pass": 14,
+      "score_percent": 73.6842105263158,
+      "total": 19
+    },
+    "correctness": {
+      "fail": 0,
+      "not_evidenced": 1,
+      "over_95": false,
+      "pass": 9,
+      "score_percent": 90.0,
+      "total": 10
+    },
+    "interoperability": {
+      "fail": 0,
+      "not_evidenced": 5,
+      "over_95": false,
+      "pass": 0,
+      "score_percent": 0.0,
+      "total": 5
+    },
+    "performance": {
+      "fail": 0,
+      "not_evidenced": 4,
+      "over_95": false,
+      "pass": 0,
+      "score_percent": 0.0,
+      "total": 4
+    },
+    "release_operations": {
+      "fail": 4,
+      "not_evidenced": 5,
+      "over_95": false,
+      "pass": 4,
+      "score_percent": 30.76923076923077,
+      "total": 13
+    },
+    "reliability": {
+      "fail": 0,
+      "not_evidenced": 2,
+      "over_95": false,
+      "pass": 4,
+      "score_percent": 66.66666666666667,
+      "total": 6
+    }
+  },
+  "ready_over_95": false,
+  "rubric_sha256": "d133c5f4f0df318c97080ea923ba65071d5599f05a7e1f1aa37b1fa2b1727322",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_verified_current": true
+}

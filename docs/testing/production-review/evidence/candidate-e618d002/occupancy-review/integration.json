@@ -1,0 +1,16 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "prospectively_reviewed": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+  "source_patch_sha256": "4cb926e94074e63d27f03ee7d35c4c9bfac5e8c5978a789d9ea2543108019d53",
+  "changed_blobs": {
+    "crates/entangle-bin/src/capabilities.rs": "19c4579b1b7081a7bafcff997b16d1ef2f40c026",
+    "crates/entangle-runtime/src/kernel.rs": "cf1a12e27eede2328df7116c65e70f6a9e9ef9d2",
+    "crates/entangle-scheduler/src/dispatcher.rs": "5102c958cd863680cc7f59e78655c8ae10d7b5ca",
+    "crates/entangle-scheduler/src/remote.rs": "70be4f012a0ea81b313745b9b191523cc370f03f",
+    "crates/entangle-scheduler/src/worker.rs": "be79abc30b3c9a34204fb5bf78bab367a160a5e6",
+    "crates/entangle-scheduler/tests/remote_dispatch.rs": "6f3093f84871d29c705beab086d77e00d017172e",
+    "docs/operations.md": "59a31b48e939569a4c37a218c132b5c8b3a83e72"
+  },
+  "scope": "The changed Git blobs match the independently reviewed scratch commit. This record preserves prospective test output. Current-source acceptance receipts measure the merged candidate separately."
+}

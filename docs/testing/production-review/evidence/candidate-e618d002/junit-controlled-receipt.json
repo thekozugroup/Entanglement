@@ -1,0 +1,31 @@
+{
+  "command": [
+    "python3",
+    "docs/testing/production-review/evidence/candidate-296b427a/junit/verify.py",
+    "--script",
+    "scripts/rust-test-junit.py",
+    "--result",
+    "docs/testing/production-review/evidence/candidate-e618d002/junit-controlled-result.json",
+    "docs/testing/production-review/evidence/candidate-e618d002/distributed-rust-release.json"
+  ],
+  "environment": {
+    "PYTHONPATH": "/tmp/entangle-junit-consumer-5.0.3"
+  },
+  "started_utc": "2026-12-01T20:17:40.794700+00:00",
+  "finished_utc": "2026-12-01T20:17:41.528645+00:00",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "exit_code": 0,
+  "result_sha256": "2b091a2418332df883bb62f1f5110bcede0d3a01478f18eb1156ad153f4b4b94",
+  "stdout_sha256": "e86d024802fac7828488755ed1b2cde635a96d61f80ed0a0edfeae309d51d709",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "consumer_verifier_sha256": "a4d6c67b1f7fd7da726736b05e12cb96a3b7e8767eafac0748ee6de3c6209244",
+  "input_sha256": "2d32b5944b7af8b3cccef7253f05177eaef350fead3193022a9b506f5d30e338",
+  "flaky_attempt_statuses": [
+    "failed",
+    "passed"
+  ],
+  "distinct_attempt_peers": 2,
+  "source_binding_note": "source verified on controlled completion before replay and independently after replay"
+}

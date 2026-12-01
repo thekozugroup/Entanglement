@@ -1,0 +1,36 @@
+{
+  "command": "cargo test --locked -p entangle-agent-host --test session -- --test-threads=1",
+  "argv": [
+    "cargo",
+    "test",
+    "--locked",
+    "-p",
+    "entangle-agent-host",
+    "--test",
+    "session",
+    "--",
+    "--test-threads=1"
+  ],
+  "claim": "AgentSession integration cases rerun in serial.",
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_commit_after": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_matches": true,
+  "started_at_utc": "2026-12-01T20:05:19+00:00",
+  "finished_at_utc": "2026-12-01T20:05:20+00:00",
+  "observed_at_utc": "2026-12-01T20:05:20+00:00",
+  "exit_code": 0,
+  "path": "docs/testing/production-review/evidence/candidate-e618d002/workspace-tests/agent-session-serial/test.log",
+  "sha256": "d2405e85e85c5bfae094672e23fa51b11d44ea2427d0ff73074bf1a154f83593",
+  "result_groups": 1,
+  "failed_result_groups": 0,
+  "tests": {
+    "passed": 2,
+    "failed": 0,
+    "ignored": 0,
+    "measured": 0,
+    "filtered_out": 0
+  }
+}

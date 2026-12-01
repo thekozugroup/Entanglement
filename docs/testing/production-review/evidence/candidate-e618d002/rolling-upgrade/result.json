@@ -1,0 +1,724 @@
+{
+  "started_utc": "2026-12-01T20:25:50.619388+00:00",
+  "status": "passed",
+  "stages": [
+    {
+      "state": "both-previous",
+      "nodes": {
+        "west": {
+          "peer": "071e7e78262b320f5610259394166e2b",
+          "pid": 339607,
+          "daemon_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+          "persisted_state_equal": true
+        },
+        "east": {
+          "peer": "3f408e67969aa1509de26755e5669357",
+          "pid": 339614,
+          "daemon_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+          "persisted_state_equal": true
+        }
+      },
+      "dispatches": [
+        {
+          "state": "both-previous",
+          "source": "west",
+          "target": "east",
+          "source_pid": 339607,
+          "target_pid": 339614,
+          "method": "compute/dispatch",
+          "params": {
+            "plugin_id": "3f408e67969aa1509de26755e5669357/hello-world@0.1.0",
+            "input": [
+              97,
+              50,
+              97,
+              99,
+              99,
+              101,
+              52,
+              99,
+              56,
+              100,
+              56,
+              100,
+              53,
+              54,
+              100,
+              53,
+              55,
+              57,
+              57,
+              102,
+              51,
+              50,
+              100,
+              52
+            ],
+            "timeout_ms": 1500,
+            "cpu_cores": 0.01,
+            "memory_bytes": 0,
+            "gpu_required": false,
+            "gpu_vram_min_bytes": 0,
+            "integrity": {
+              "kind": "trusted-executor",
+              "allowlist": [
+                "3f408e67969aa1509de26755e5669357"
+              ]
+            }
+          },
+          "elapsed_ms": 58.36,
+          "worker_wasm_completions_before": 0,
+          "worker_wasm_completions_after": 1,
+          "chosen_peer": "3f408e67969aa1509de26755e5669357",
+          "received_output": "Hello, a2acce4c8d8d56d5799f32d4!",
+          "expected_and_actual_sha256": "25ad0d82dec83adfc94adb21d0f3c24cd97746ba7814c4a738aecbe9009437bf",
+          "preplacement_refusals": []
+        },
+        {
+          "state": "both-previous",
+          "source": "east",
+          "target": "west",
+          "source_pid": 339614,
+          "target_pid": 339607,
+          "method": "compute/dispatch",
+          "params": {
+            "plugin_id": "071e7e78262b320f5610259394166e2b/hello-world@0.1.0",
+            "input": [
+              100,
+              51,
+              102,
+              97,
+              101,
+              100,
+              101,
+              49,
+              54,
+              52,
+              54,
+              100,
+              48,
+              102,
+              52,
+              56,
+              56,
+              97,
+              97,
+              99,
+              56,
+              99,
+              97,
+              98
+            ],
+            "timeout_ms": 1500,
+            "cpu_cores": 0.01,
+            "memory_bytes": 0,
+            "gpu_required": false,
+            "gpu_vram_min_bytes": 0,
+            "integrity": {
+              "kind": "trusted-executor",
+              "allowlist": [
+                "071e7e78262b320f5610259394166e2b"
+              ]
+            }
+          },
+          "elapsed_ms": 5.48,
+          "worker_wasm_completions_before": 0,
+          "worker_wasm_completions_after": 1,
+          "chosen_peer": "071e7e78262b320f5610259394166e2b",
+          "received_output": "Hello, d3faede1646d0f488aac8cab!",
+          "expected_and_actual_sha256": "6c6b7b2ca455d1768e745ee6d6ee30e8f1c1d724136a9346bff2c443cc67782a",
+          "preplacement_refusals": []
+        }
+      ],
+      "streams": [
+        {
+          "task_id": "50f40622-af8c-4740-b06d-113752b5e985",
+          "executor": "3f408e67969aa1509de26755e5669357",
+          "worker_public_key_hex": "b337fa3e3cf5c151861c09e183ddba540cd9e0f8166383345c462314d5e4f147",
+          "chunks": [
+            {
+              "seq": 0,
+              "timestamp_ms": 1796156753380,
+              "payload": "rolling-0-eba5c06c\n",
+              "signature_hex": "e002aed272a632800369a8156e367ff0199613d38fb24c10ff174aa74c5761a6ef962e31ed2cbc04f5d093ba2ee4fe1dfb87df59133ae58ac507b54fafbc0303"
+            },
+            {
+              "seq": 1,
+              "timestamp_ms": 1796156753387,
+              "payload": "rolling-1-ce50facf\n",
+              "signature_hex": "41e3af0f2b092db0c96727a64a81ae5b2f701f072545dfb673e91d645baa902a2f2aec6948ba9f0ff9a5c7383c64da8920e444db07cf8626697068bd24701104"
+            },
+            {
+              "seq": 2,
+              "timestamp_ms": 1796156753390,
+              "payload": "rolling-2-937b2606\n",
+              "signature_hex": "2743925fdf6d2a49022e11a563a9cf55a8483de04a3d9bdce7361750276b0e26d0d12f00e3692c233b5671e021d5973aeb807b7c0a9a62e1b420dc06ee996c0e"
+            }
+          ]
+        },
+        {
+          "task_id": "c89e99bb-06bf-44d9-8419-25adf2688a00",
+          "executor": "071e7e78262b320f5610259394166e2b",
+          "worker_public_key_hex": "387b37cca8d10e63c0c5e2b8d6566a60de8bfcec18fc4db06a92364b714ef7f0",
+          "chunks": [
+            {
+              "seq": 0,
+              "timestamp_ms": 1796156753405,
+              "payload": "rolling-0-cd6bbd65\n",
+              "signature_hex": "4830e9cc120c4066ad428c4b88ee79e6a82ab8c1ab8236726c9d4875c817df32860d60c4e5d8f30b11a12052544ec0fc6a4f0579145f8aaee023f39b20960b08"
+            },
+            {
+              "seq": 1,
+              "timestamp_ms": 1796156753406,
+              "payload": "rolling-1-e22cedfb\n",
+              "signature_hex": "4a048e6ba0c77cbdd174cf0a059bd8c86b27ae3a99923fa9bfe36c6a42574d83059c29ce169b3316f0c9f410835f06ffe6de011568818370e6cf9db88a7b3708"
+            },
+            {
+              "seq": 2,
+              "timestamp_ms": 1796156753407,
+              "payload": "rolling-2-d363f3e3\n",
+              "signature_hex": "4249ec545a92c5c9e69199c38bdb12196cbf97dd1301a4ab9699aa2111d2b073e8505dd612a559acc7cb3d1e44df9dc11fea90be6e894a2cf098bec2e1d14b02"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "state": "mixed",
+      "nodes": {
+        "west": {
+          "peer": "071e7e78262b320f5610259394166e2b",
+          "pid": 339607,
+          "daemon_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+          "persisted_state_equal": true
+        },
+        "east": {
+          "peer": "3f408e67969aa1509de26755e5669357",
+          "pid": 339622,
+          "daemon_sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+          "persisted_state_equal": true
+        }
+      },
+      "dispatches": [
+        {
+          "state": "mixed",
+          "source": "west",
+          "target": "east",
+          "source_pid": 339607,
+          "target_pid": 339622,
+          "method": "compute/dispatch",
+          "params": {
+            "plugin_id": "3f408e67969aa1509de26755e5669357/hello-world@0.1.0",
+            "input": [
+              98,
+              56,
+              54,
+              102,
+              54,
+              98,
+              54,
+              55,
+              100,
+              98,
+              50,
+              52,
+              97,
+              49,
+              101,
+              98,
+              100,
+              52,
+              57,
+              56,
+              97,
+              101,
+              51,
+              101
+            ],
+            "timeout_ms": 1500,
+            "cpu_cores": 0.01,
+            "memory_bytes": 0,
+            "gpu_required": false,
+            "gpu_vram_min_bytes": 0,
+            "integrity": {
+              "kind": "trusted-executor",
+              "allowlist": [
+                "3f408e67969aa1509de26755e5669357"
+              ]
+            }
+          },
+          "elapsed_ms": 4.546,
+          "worker_wasm_completions_before": 0,
+          "worker_wasm_completions_after": 1,
+          "chosen_peer": "3f408e67969aa1509de26755e5669357",
+          "received_output": "Hello, b86f6b67db24a1ebd498ae3e!",
+          "expected_and_actual_sha256": "65530782f6938437517479fd20ff6087c7941220d3f8b470eb16c519a892d423",
+          "preplacement_refusals": []
+        },
+        {
+          "state": "mixed",
+          "source": "east",
+          "target": "west",
+          "source_pid": 339622,
+          "target_pid": 339607,
+          "method": "compute/dispatch",
+          "params": {
+            "plugin_id": "071e7e78262b320f5610259394166e2b/hello-world@0.1.0",
+            "input": [
+              48,
+              57,
+              102,
+              55,
+              49,
+              100,
+              101,
+              53,
+              102,
+              98,
+              49,
+              48,
+              55,
+              57,
+              51,
+              100,
+              49,
+              101,
+              100,
+              98,
+              49,
+              56,
+              51,
+              98
+            ],
+            "timeout_ms": 1500,
+            "cpu_cores": 0.01,
+            "memory_bytes": 0,
+            "gpu_required": false,
+            "gpu_vram_min_bytes": 0,
+            "integrity": {
+              "kind": "trusted-executor",
+              "allowlist": [
+                "071e7e78262b320f5610259394166e2b"
+              ]
+            }
+          },
+          "elapsed_ms": 2.372,
+          "worker_wasm_completions_before": 1,
+          "worker_wasm_completions_after": 2,
+          "chosen_peer": "071e7e78262b320f5610259394166e2b",
+          "received_output": "Hello, 09f71de5fb10793d1edb183b!",
+          "expected_and_actual_sha256": "68333216e4f5f35b97443b4418fa5b173353e315d2b9d5fdee7e6dc9c24110cd",
+          "preplacement_refusals": []
+        }
+      ],
+      "streams": [
+        {
+          "task_id": "160e30ac-a62c-4cd3-b34e-f212219a9aa2",
+          "executor": "3f408e67969aa1509de26755e5669357",
+          "worker_public_key_hex": "b337fa3e3cf5c151861c09e183ddba540cd9e0f8166383345c462314d5e4f147",
+          "chunks": [
+            {
+              "seq": 0,
+              "timestamp_ms": 1796156753644,
+              "payload": "rolling-0-1ec318c3\n",
+              "signature_hex": "307af5c3a886f5baa06a29a52bf22b2e6708148822e10fb56123310b2c2a762f2b0ad0d7689ffd173b1a1a5302ead5b9d664f26776d58ab61ee78484e0eceb04"
+            },
+            {
+              "seq": 1,
+              "timestamp_ms": 1796156753645,
+              "payload": "rolling-1-4b50c94c\n",
+              "signature_hex": "bde90959d01a9c9448b47584db889f2e06e7fe678bd1145cae4ac09b226642c24aeb0ed52491c3564623a61cf0a0c6cab562230178bb171bcb0255d93298dd05"
+            },
+            {
+              "seq": 2,
+              "timestamp_ms": 1796156753645,
+              "payload": "rolling-2-c9245e61\n",
+              "signature_hex": "29172cb2c7e09be88a1a4abbcb8ee037588afe167161612080b9bb4c199b36f4709dde29c64c95b9b09702ae510190750a4956691a51523d501cdc08b654e007"
+            }
+          ]
+        },
+        {
+          "task_id": "087574ea-bff5-4796-99b6-ec2eb68963c3",
+          "executor": "071e7e78262b320f5610259394166e2b",
+          "worker_public_key_hex": "387b37cca8d10e63c0c5e2b8d6566a60de8bfcec18fc4db06a92364b714ef7f0",
+          "chunks": [
+            {
+              "seq": 0,
+              "timestamp_ms": 1796156753656,
+              "payload": "rolling-0-c05f44ee\n",
+              "signature_hex": "518c732b8e888f773cba9f9d030f790ea2eebf3504a543e58262a90a4893cbcfb0f430e6f38e0314d368a93972fc4716bf47e4abfc74f48225d655e470c9db03"
+            },
+            {
+              "seq": 1,
+              "timestamp_ms": 1796156753657,
+              "payload": "rolling-1-0f74a848\n",
+              "signature_hex": "a6232578e72c2e4c1b2f5961e8502f7246ef2f9ba0ed559f9cc3b9747e9c3e8d67abca4a48eecae25846f1a48fbe17dbdf76426b8a5bf3ba8993e8fdc1f3620d"
+            },
+            {
+              "seq": 2,
+              "timestamp_ms": 1796156753657,
+              "payload": "rolling-2-0c211d8c\n",
+              "signature_hex": "c2885f9fc874fa42b57a87767f8f77228f96e07891d682cd9aa745c14b20048f0f0c6b37f522a9f5bd11a4f20c520984de2e5387b26c83f499e0f7fb8613f702"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "state": "both-patched",
+      "nodes": {
+        "west": {
+          "peer": "071e7e78262b320f5610259394166e2b",
+          "pid": 339935,
+          "daemon_sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+          "persisted_state_equal": true
+        },
+        "east": {
+          "peer": "3f408e67969aa1509de26755e5669357",
+          "pid": 339622,
+          "daemon_sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+          "persisted_state_equal": true
+        }
+      },
+      "dispatches": [
+        {
+          "state": "both-patched",
+          "source": "west",
+          "target": "east",
+          "source_pid": 339935,
+          "target_pid": 339622,
+          "method": "compute/dispatch",
+          "params": {
+            "plugin_id": "3f408e67969aa1509de26755e5669357/hello-world@0.1.0",
+            "input": [
+              56,
+              50,
+              53,
+              52,
+              57,
+              100,
+              48,
+              99,
+              48,
+              56,
+              56,
+              99,
+              101,
+              98,
+              100,
+              55,
+              98,
+              48,
+              48,
+              54,
+              99,
+              100,
+              56,
+              50
+            ],
+            "timeout_ms": 1500,
+            "cpu_cores": 0.01,
+            "memory_bytes": 0,
+            "gpu_required": false,
+            "gpu_vram_min_bytes": 0,
+            "integrity": {
+              "kind": "trusted-executor",
+              "allowlist": [
+                "3f408e67969aa1509de26755e5669357"
+              ]
+            }
+          },
+          "elapsed_ms": 6.897,
+          "worker_wasm_completions_before": 1,
+          "worker_wasm_completions_after": 2,
+          "chosen_peer": "3f408e67969aa1509de26755e5669357",
+          "received_output": "Hello, 82549d0c088cebd7b006cd82!",
+          "expected_and_actual_sha256": "feaf1edd91ec3d5c03665604098d5ddf95fd021a593d133b030edab9b3c288cd",
+          "preplacement_refusals": []
+        },
+        {
+          "state": "both-patched",
+          "source": "east",
+          "target": "west",
+          "source_pid": 339622,
+          "target_pid": 339935,
+          "method": "compute/dispatch",
+          "params": {
+            "plugin_id": "071e7e78262b320f5610259394166e2b/hello-world@0.1.0",
+            "input": [
+              49,
+              102,
+              101,
+              54,
+              50,
+              52,
+              100,
+              101,
+              100,
+              99,
+              54,
+              52,
+              54,
+              54,
+              101,
+              54,
+              49,
+              49,
+              98,
+              52,
+              54,
+              48,
+              56,
+              56
+            ],
+            "timeout_ms": 1500,
+            "cpu_cores": 0.01,
+            "memory_bytes": 0,
+            "gpu_required": false,
+            "gpu_vram_min_bytes": 0,
+            "integrity": {
+              "kind": "trusted-executor",
+              "allowlist": [
+                "071e7e78262b320f5610259394166e2b"
+              ]
+            }
+          },
+          "elapsed_ms": 4.78,
+          "worker_wasm_completions_before": 0,
+          "worker_wasm_completions_after": 1,
+          "chosen_peer": "071e7e78262b320f5610259394166e2b",
+          "received_output": "Hello, 1fe624dedc6466e611b46088!",
+          "expected_and_actual_sha256": "f15083ac6921a5d3583f4cc47d4b1f51745d6e44a25edcd8530ca23404d6ea45",
+          "preplacement_refusals": []
+        }
+      ],
+      "streams": [
+        {
+          "task_id": "a36ac984-f8c4-46ae-97b1-359525b9a365",
+          "executor": "3f408e67969aa1509de26755e5669357",
+          "worker_public_key_hex": "b337fa3e3cf5c151861c09e183ddba540cd9e0f8166383345c462314d5e4f147",
+          "chunks": [
+            {
+              "seq": 0,
+              "timestamp_ms": 1796156756914,
+              "payload": "rolling-0-eb372d69\n",
+              "signature_hex": "9c77a8a7dec1dec86419a57ed4caf3d6d0663ba4de54e898c2333765d4b1b848eda74afa6331f3cc7fab32bfb345f2b9ef5f8cd11ffeb408950b53b49b3f8b00"
+            },
+            {
+              "seq": 1,
+              "timestamp_ms": 1796156756915,
+              "payload": "rolling-1-fd29e1a1\n",
+              "signature_hex": "75491f4ff8d71b828e891edef4a63f198f4f102866aad4499f6a4cb7e5a78e84e5d4f3dd8128bad58f3214501cca30703b2a5891f216afcc4c5a2379be532605"
+            },
+            {
+              "seq": 2,
+              "timestamp_ms": 1796156756916,
+              "payload": "rolling-2-4474d34b\n",
+              "signature_hex": "086977466eef2919fe347dfda980822cc3d704f4776a38a73b3164271ec16da79f116d2eb7898b2a018875b5e5b16d42fd50e9f02ef21df76e223fd45035c101"
+            }
+          ]
+        },
+        {
+          "task_id": "f0fbf761-2ac8-4ec6-b690-e476a90b48e3",
+          "executor": "071e7e78262b320f5610259394166e2b",
+          "worker_public_key_hex": "387b37cca8d10e63c0c5e2b8d6566a60de8bfcec18fc4db06a92364b714ef7f0",
+          "chunks": [
+            {
+              "seq": 0,
+              "timestamp_ms": 1796156756930,
+              "payload": "rolling-0-767682d1\n",
+              "signature_hex": "3705ca7ef2866dda908db192aa59b28e0e88405221267e019267a0ebbe3e1c50fda45ecf6b863d319dbb9880fddb65ff9ad901a93b6324e6eeac8cf8a6468909"
+            },
+            {
+              "seq": 1,
+              "timestamp_ms": 1796156756930,
+              "payload": "rolling-1-7717dfcb\n",
+              "signature_hex": "ebe046f2fb714fd21b59fdc384fe6108acba0e70c19e5b99ae80ae6c714d57002254fc6ffa3dd118300672768c68e22c5b772c2890cc150bc57677934aca350c"
+            },
+            {
+              "seq": 2,
+              "timestamp_ms": 1796156756931,
+              "payload": "rolling-2-3e6393a1\n",
+              "signature_hex": "545a75fc8582aae970876070bdcddfab224327a06236edf4d8d53b203653f9074c095a6774283173afe42569ba1a9774d6c03b07d2760dc373caa3867bbd410c"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "source_before": {
+    "commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+    "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317"
+  },
+  "runner_sha256": "91e2664fed446819251f59a81e006ee93b287fb86600790e1853b9eef392b917",
+  "archive_plan_sha256": "1c5accb49647f4a74b1fae2c85a603d45a43a40130f8ddc631bf4ddbee2bb0c7",
+  "archives": {
+    "A": {
+      "archive": "target/release-candidate/58e8db1786fc-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+      "blake3": "bd39bac8ae647c1d655613ebcf5f47fabd2fb0d50387bdc8fd02a9e28d418eee",
+      "receipt": "docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/jammy-linux-archive.json",
+      "receipt_sha256": "f05c99008f803f943447a76b3558fea780af55130fe3ecdca9fb69fe5d847325",
+      "source": {
+        "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+        "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479"
+      },
+      "elf": {
+        "entangle": {
+          "sha256": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4",
+          "max_required_glibc": "2.34",
+          "version": "entangle 0.1.0"
+        },
+        "entangled": {
+          "sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+          "max_required_glibc": "2.34",
+          "version": "entangled 0.1.0"
+        }
+      }
+    },
+    "B": {
+      "archive": "target/release-candidate/e618d002f4c9-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+      "blake3": "b0c84fff81a090228c750495cb73dfb965a427810ad67e46bbd24215dfa83b9f",
+      "receipt": "docs/testing/production-review/evidence/candidate-e618d002/jammy-x86/jammy-linux-archive.json",
+      "receipt_sha256": "94c3271ee8a6d715178958a017bbbd59b89b3b0aaa218ab0e92a1511c5b285f5",
+      "source": {
+        "commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+        "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317"
+      },
+      "elf": {
+        "entangle": {
+          "sha256": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+          "max_required_glibc": "2.34",
+          "version": "entangle 0.1.0"
+        },
+        "entangled": {
+          "sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+          "max_required_glibc": "2.34",
+          "version": "entangled 0.1.0"
+        }
+      }
+    }
+  },
+  "after_revocation": [
+    {
+      "state": "after revocation",
+      "source": "west",
+      "target": "east",
+      "source_pid": 339935,
+      "target_pid": 339622,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "3f408e67969aa1509de26755e5669357/hello-world@0.1.0",
+        "input": [
+          99,
+          55,
+          99,
+          52,
+          98,
+          56,
+          52,
+          48,
+          97,
+          101,
+          54,
+          101,
+          100,
+          48,
+          99,
+          102,
+          98,
+          49,
+          99,
+          48,
+          97,
+          48,
+          53,
+          97
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "3f408e67969aa1509de26755e5669357"
+          ]
+        }
+      },
+      "elapsed_ms": 0.561,
+      "worker_wasm_completions_before": 2,
+      "worker_wasm_completions_after": 2,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0402: remote dispatch to peer 3f408e67969aa1509de26755e5669357 failed: no known network address for this peer (not paired, or no address learned yet)"
+      }
+    },
+    {
+      "state": "after revocation",
+      "source": "east",
+      "target": "west",
+      "source_pid": 339622,
+      "target_pid": 339935,
+      "method": "compute/dispatch",
+      "params": {
+        "plugin_id": "071e7e78262b320f5610259394166e2b/hello-world@0.1.0",
+        "input": [
+          49,
+          100,
+          56,
+          50,
+          48,
+          54,
+          101,
+          48,
+          50,
+          57,
+          52,
+          56,
+          48,
+          51,
+          100,
+          48,
+          55,
+          57,
+          48,
+          101,
+          57,
+          99,
+          100,
+          50
+        ],
+        "timeout_ms": 1500,
+        "cpu_cores": 0.01,
+        "memory_bytes": 0,
+        "gpu_required": false,
+        "gpu_vram_min_bytes": 0,
+        "integrity": {
+          "kind": "trusted-executor",
+          "allowlist": [
+            "071e7e78262b320f5610259394166e2b"
+          ]
+        }
+      },
+      "elapsed_ms": 4.536,
+      "worker_wasm_completions_before": 1,
+      "worker_wasm_completions_after": 1,
+      "rpc_error": {
+        "code": -32000,
+        "message": "dispatch error: ENTANGLE-E0403: peer 071e7e78262b320f5610259394166e2b rejected the task (not-authorized): peer is not in this node's trusted peer allowlist",
+        "data": {
+          "remote_code": "not-authorized"
+        }
+      }
+    }
+  ],
+  "source_after": {
+    "commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+    "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317"
+  },
+  "exit_code": 0,
+  "finished_utc": "2026-12-01T20:25:57.119217+00:00"
+}

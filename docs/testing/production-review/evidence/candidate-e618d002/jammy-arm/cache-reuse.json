@@ -1,0 +1,5428 @@
+{
+  "compile_log_sha256": "a5f5cdb9e81a94ba4270bde1adc55fe47b898400885449cd3972348b4c60f8c7",
+  "source_inputs_sha256": "47c511f02920c0da4d8fa0ffa332abef75cacc782b27e16ae18a09c7add67bad",
+  "compiler_artifact_counts": {
+    "registry_reused": 517,
+    "workspace_built": 24
+  },
+  "workspace_binaries_rebuilt": [
+    "cargo-entangle",
+    "entangle",
+    "entangled",
+    "xtask"
+  ],
+  "cargo_compiler_artifacts": [
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#proc-macro2@1.0.106",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#quote@1.0.45",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#unicode-ident@1.0.24",
+      "target": "unicode_ident",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#proc-macro2@1.0.106",
+      "target": "proc_macro2",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#libc@0.2.186",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#quote@1.0.45",
+      "target": "quote",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#syn@2.0.117",
+      "target": "syn",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#libc@0.2.186",
+      "target": "libc",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cfg-if@1.0.4",
+      "target": "cfg_if",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde_core@1.0.228",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde_derive@1.0.228",
+      "target": "serde_derive",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde_core@1.0.228",
+      "target": "serde_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.228",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#log@0.4.29",
+      "target": "log",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.228",
+      "target": "serde",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#memchr@2.8.0",
+      "target": "memchr",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#smallvec@1.16.6",
+      "target": "smallvec",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zeroize_derive@1.5.0",
+      "target": "zeroize_derive",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zeroize@1.9.0",
+      "target": "zeroize",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#subtle@2.6.1",
+      "target": "subtle",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#libc@0.2.186",
+      "target": "libc",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#pin-project-lite@0.2.17",
+      "target": "pin_project_lite",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rand_core@0.10.1",
+      "target": "rand_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#jobserver@0.1.35",
+      "target": "jobserver",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#typenum@1.20.0",
+      "target": "typenum",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#find-msvc-tools@0.1.9",
+      "target": "find_msvc_tools",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#once_cell@1.21.4",
+      "target": "once_cell",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#shlex@1.3.0",
+      "target": "shlex",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#getrandom@0.4.2",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cc@1.2.61",
+      "target": "cc",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#getrandom@0.4.2",
+      "target": "getrandom",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#bytes@1.11.1",
+      "target": "bytes",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#scopeguard@1.2.0",
+      "target": "scopeguard",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#bitflags@2.11.1",
+      "target": "bitflags",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#lock_api@0.4.14",
+      "target": "lock_api",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#parking_lot_core@0.9.12",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#allocator-api2@0.2.21",
+      "target": "allocator_api2",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#futures-core@0.3.32",
+      "target": "futures_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#parking_lot_core@0.9.12",
+      "target": "parking_lot_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#parking_lot@0.12.5",
+      "target": "parking_lot",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#socket2@0.6.3",
+      "target": "socket2",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#equivalent@1.0.2",
+      "target": "equivalent",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#foldhash@0.2.0",
+      "target": "foldhash",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#hashbrown@0.17.0",
+      "target": "hashbrown",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#mio@1.2.0",
+      "target": "mio",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#errno@0.3.14",
+      "target": "errno",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#futures-sink@0.3.32",
+      "target": "futures_sink",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#signal-hook-registry@1.4.8",
+      "target": "signal_hook_registry",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tokio-macros@2.7.0",
+      "target": "tokio_macros",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#thiserror@2.0.18",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tokio@1.54.1",
+      "target": "tokio",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#thiserror-impl@2.0.18",
+      "target": "thiserror_impl",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#itoa@1.0.18",
+      "target": "itoa",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#thiserror@2.0.18",
+      "target": "thiserror",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#indexmap@2.14.0",
+      "target": "indexmap",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#slab@0.4.12",
+      "target": "slab",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#futures-io@0.3.32",
+      "target": "futures_io",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#futures-channel@0.3.32",
+      "target": "futures_channel",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tracing-core@0.1.36",
+      "target": "tracing_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#futures-macro@0.3.32",
+      "target": "futures_macro",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#futures-task@0.3.32",
+      "target": "futures_task",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#synstructure@0.13.2",
+      "target": "synstructure",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#futures-util@0.3.32",
+      "target": "futures_util",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tracing-attributes@0.1.31",
+      "target": "tracing_attributes",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#anyhow@1.0.105",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tracing@0.1.44",
+      "target": "tracing",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#hybrid-array@0.4.14",
+      "target": "hybrid_array",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zerofrom-derive@0.1.7",
+      "target": "zerofrom_derive",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cmov@0.5.4",
+      "target": "cmov",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#heck@0.5.0",
+      "target": "heck",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ctutils@0.4.8",
+      "target": "ctutils",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zerofrom@0.1.7",
+      "target": "zerofrom",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#yoke-derive@0.8.2",
+      "target": "yoke_derive",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#const-oid@0.10.2",
+      "target": "const_oid",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#stable_deref_trait@1.2.1",
+      "target": "stable_deref_trait",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zmij@1.0.21",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#yoke@0.8.2",
+      "target": "yoke",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#crypto-common@0.2.2",
+      "target": "crypto_common",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#getrandom@0.2.17",
+      "target": "getrandom",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zerovec-derive@0.11.3",
+      "target": "zerovec_derive",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zerovec@0.11.6",
+      "target": "zerovec",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#semver@1.0.28",
+      "target": "semver",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#displaydoc@0.2.5",
+      "target": "displaydoc",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustix@1.1.6",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#version_check@0.9.5",
+      "target": "version_check",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cfg_aliases@0.2.2",
+      "target": "cfg_aliases",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#base64ct@1.8.3",
+      "target": "base64ct",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#semver@1.0.28",
+      "target": "semver",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#generic-array@0.14.9",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#block-buffer@0.12.1",
+      "target": "block_buffer",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#linux-raw-sys@0.12.1",
+      "target": "linux_raw_sys",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#digest@0.11.3",
+      "target": "digest",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustix@1.1.6",
+      "target": "rustix",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ipnet@2.12.0",
+      "target": "ipnet",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#generic-array@0.14.9",
+      "target": "generic_array",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#pem-rfc7468@1.0.0",
+      "target": "pem_rfc7468",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tinystr@0.8.3",
+      "target": "tinystr",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#writeable@0.6.3",
+      "target": "writeable",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#unicode-xid@0.2.6",
+      "target": "unicode_xid",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#litemap@0.8.2",
+      "target": "litemap",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#icu_locale_core@2.2.0",
+      "target": "icu_locale_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#der@0.8.1",
+      "target": "der",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zerotrie@0.2.4",
+      "target": "zerotrie",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#potential_utf@0.1.5",
+      "target": "potential_utf",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#icu_properties_data@2.2.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde_core@1.0.228",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#icu_normalizer_data@2.2.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#utf8_iter@1.0.4",
+      "target": "utf8_iter",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#icu_collections@2.2.0",
+      "target": "icu_collections",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#icu_provider@2.2.0",
+      "target": "icu_provider",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tokio-util@0.7.19",
+      "target": "tokio_util",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#blake3@1.8.5",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#base16ct@1.0.0",
+      "target": "base16ct",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serdect@0.4.3",
+      "target": "serdect",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#icu_properties_data@2.2.0",
+      "target": "icu_properties_data",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde_core@1.0.228",
+      "target": "serde_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#icu_normalizer_data@2.2.0",
+      "target": "icu_normalizer_data",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#spki@0.8.0",
+      "target": "spki",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#crypto-common@0.1.6",
+      "target": "crypto_common",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#chacha20@0.10.2",
+      "target": "chacha20",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#fastrand@2.4.1",
+      "target": "fastrand",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#autocfg@1.5.0",
+      "target": "autocfg",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#arrayvec@0.7.6",
+      "target": "arrayvec",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#constant_time_eq@0.4.2",
+      "target": "constant_time_eq",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#percent-encoding@2.3.2",
+      "target": "percent_encoding",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#arrayref@0.3.9",
+      "target": "arrayref",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#num-traits@0.2.19",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#blake3@1.8.5",
+      "target": "blake3",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rand@0.10.2",
+      "target": "rand",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#icu_normalizer@2.2.0",
+      "target": "icu_normalizer",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#pkcs8@0.11.0",
+      "target": "pkcs8",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#icu_properties@2.2.0",
+      "target": "icu_properties",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#http@1.5.0",
+      "target": "http",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustls-pki-types@1.15.1",
+      "target": "rustls_pki_types",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#base64@0.22.1",
+      "target": "base64",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#foldhash@0.2.0",
+      "target": "foldhash",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#hex@0.4.3",
+      "target": "hex",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustc-hash@2.1.3",
+      "target": "rustc_hash",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#hashbrown@0.17.0",
+      "target": "hashbrown",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#anyhow@1.0.105",
+      "target": "anyhow",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#anyhow@1.0.105",
+      "target": "anyhow",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#idna_adapter@1.2.2",
+      "target": "idna_adapter",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.149",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#equivalent@1.0.2",
+      "target": "equivalent",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#untrusted@0.9.0",
+      "target": "untrusted",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#indexmap@2.14.0",
+      "target": "indexmap",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
+      "target": "ring",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#num-traits@0.2.19",
+      "target": "num_traits",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zmij@1.0.21",
+      "target": "zmij",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#idna@1.1.0",
+      "target": "idna",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#form_urlencoded@1.2.3",
+      "target": "form_urlencoded",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#signature@3.0.0",
+      "target": "signature",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustc_version@0.4.1",
+      "target": "rustc_version",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#uuid@1.23.1",
+      "target": "uuid",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustls@0.23.46",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#httparse@1.10.1",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cpubits@0.1.1",
+      "target": "cpubits",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#log@0.4.29",
+      "target": "log",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-srcgen@0.123.23",
+      "target": "cranelift_srcgen",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-assembler-x64-meta@0.123.23",
+      "target": "cranelift_assembler_x64_meta",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#crypto-bigint@0.7.11",
+      "target": "crypto_bigint",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#curve25519-dalek@5.1.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#url@2.5.9",
+      "target": "url",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.149",
+      "target": "serde_json",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustls-webpki@0.103.17",
+      "target": "webpki",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#http-body@1.1.0",
+      "target": "http_body",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ff@0.14.0",
+      "target": "ff",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cpufeatures@0.3.0",
+      "target": "cpufeatures",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#atomic-waker@1.1.2",
+      "target": "atomic_waker",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zerocopy@0.8.48",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#unicode-segmentation@1.13.3",
+      "target": "unicode_segmentation",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#convert_case@0.10.0",
+      "target": "convert_case",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#sha2@0.11.0",
+      "target": "sha2",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustls@0.23.46",
+      "target": "rustls",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#httparse@1.10.1",
+      "target": "httparse",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zerocopy-derive@0.8.48",
+      "target": "zerocopy_derive",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#pulley-macros@36.0.23",
+      "target": "pulley_macros",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tower-service@0.3.3",
+      "target": "tower_service",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#fnv@1.0.7",
+      "target": "fnv",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#try-lock@0.2.5",
+      "target": "try_lock",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#want@0.3.1",
+      "target": "want",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#h2@0.4.21",
+      "target": "h2",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zerocopy@0.8.48",
+      "target": "zerocopy",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#curve25519-dalek@5.1.0",
+      "target": "curve25519_dalek",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#derive_more-impl@2.1.1",
+      "target": "derive_more_impl",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#group@0.14.0",
+      "target": "group",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ed25519@3.0.0",
+      "target": "ed25519",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#aho-corasick@1.1.4",
+      "target": "aho_corasick",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-bitset@0.123.23",
+      "target": "cranelift_bitset",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#httpdate@1.0.3",
+      "target": "httpdate",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#regex-syntax@0.8.10",
+      "target": "regex_syntax",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-bitset@0.123.23",
+      "target": "cranelift_bitset",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#libm@0.2.16",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-isle@0.123.23",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#foldhash@0.1.5",
+      "target": "foldhash",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#hashbrown@0.15.5",
+      "target": "hashbrown",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#pulley-interpreter@36.0.23",
+      "target": "pulley_interpreter",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#regex-automata@0.4.14",
+      "target": "regex_automata",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#hyper@1.11.0",
+      "target": "hyper",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ed25519-dalek@3.0.0",
+      "target": "ed25519_dalek",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#derive_more@2.1.1",
+      "target": "derive_more",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#sec1@0.8.1",
+      "target": "sec1",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#bumpalo@3.20.2",
+      "target": "bumpalo",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#target-lexicon@0.13.5",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#crc32fast@1.5.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-codegen-shared@0.123.23",
+      "target": "cranelift_codegen_shared",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#io-lifetimes@2.0.4",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-codegen-meta@0.123.23",
+      "target": "cranelift_codegen_meta",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#elliptic-curve@0.14.3",
+      "target": "elliptic_curve",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#hyper-util@0.1.20",
+      "target": "hyper_util",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#libm@0.2.16",
+      "target": "libm",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-isle@0.123.23",
+      "target": "cranelift_isle",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-entity@0.123.23",
+      "target": "cranelift_entity",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#primefield@0.14.0",
+      "target": "primefield",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-assembler-x64@0.123.23",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#inout@0.1.4",
+      "target": "inout",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#hmac@0.13.0",
+      "target": "hmac",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cobs@0.3.0",
+      "target": "cobs",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#postcard-derive@0.2.2",
+      "target": "postcard_derive",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#spez@0.1.2",
+      "target": "spez",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#n0-error-macros@1.0.0",
+      "target": "n0_error_macros",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#unicode-ident@1.0.24",
+      "target": "unicode_ident",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#powerfmt@0.2.0",
+      "target": "powerfmt",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#either@1.15.0",
+      "target": "either",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#itertools@0.14.0",
+      "target": "itertools",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#deranged@0.5.8",
+      "target": "deranged",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#proc-macro2@1.0.106",
+      "target": "proc_macro2",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#n0-error@1.0.0",
+      "target": "n0_error",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#postcard@1.1.3",
+      "target": "postcard",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rfc6979@0.6.0",
+      "target": "rfc6979",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cipher@0.4.4",
+      "target": "cipher",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wnaf@0.14.1",
+      "target": "wnaf",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-codegen@0.123.23",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-math@36.0.23",
+      "target": "wasmtime_internal_math",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#target-lexicon@0.13.5",
+      "target": "target_lexicon",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#crc32fast@1.5.0",
+      "target": "crc32fast",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#io-lifetimes@2.0.4",
+      "target": "io_lifetimes",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tokio-rustls@0.26.4",
+      "target": "tokio_rustls",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#http-body-util@0.1.4",
+      "target": "http_body_util",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#universal-hash@0.5.1",
+      "target": "universal_hash",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#n0-future@0.3.2",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#gimli@0.32.3",
+      "target": "gimli",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#sync_wrapper@1.0.2",
+      "target": "sync_wrapper",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde_spanned@0.6.9",
+      "target": "serde_spanned",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#toml_datetime@0.6.11",
+      "target": "toml_datetime",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#pin-project-internal@1.1.13",
+      "target": "pin_project_internal",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-versioned-export-macros@36.0.23",
+      "target": "wasmtime_internal_versioned_export_macros",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#toml_write@0.1.2",
+      "target": "toml_write",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#openssl-probe@0.2.1",
+      "target": "openssl_probe",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cordyceps@0.3.5",
+      "target": "cordyceps",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#crossbeam-utils@0.8.21",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#time-core@0.1.8",
+      "target": "time_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#leb128fmt@0.1.0",
+      "target": "leb128fmt",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#parking@2.2.1",
+      "target": "parking",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#opaque-debug@0.3.1",
+      "target": "opaque_debug",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#num-conv@0.2.1",
+      "target": "num_conv",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#winnow@0.7.15",
+      "target": "winnow",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#io-extras@0.18.4",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#spin@0.10.1",
+      "target": "spin",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tower-layer@0.3.3",
+      "target": "tower_layer",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#diatomic-waker@0.2.3",
+      "target": "diatomic_waker",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#arbitrary@1.4.2",
+      "target": "arbitrary",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-control@0.123.23",
+      "target": "cranelift_control",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#futures-buffered@0.2.13",
+      "target": "futures_buffered",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tower@0.5.3",
+      "target": "tower",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#toml_edit@0.22.27",
+      "target": "toml_edit",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#time@0.3.47",
+      "target": "time",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#futures-lite@2.6.1",
+      "target": "futures_lite",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustls-native-certs@0.8.4",
+      "target": "rustls_native_certs",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#quote@1.0.45",
+      "target": "quote",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#pin-project@1.1.13",
+      "target": "pin_project",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#pulley-interpreter@36.0.23",
+      "target": "pulley_interpreter",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#primeorder@0.14.0",
+      "target": "primeorder",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-assembler-x64@0.123.23",
+      "target": "cranelift_assembler_x64",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ecdsa@0.17.0",
+      "target": "ecdsa",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#prost-derive@0.14.6",
+      "target": "prost_derive",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-bforest@0.123.23",
+      "target": "cranelift_bforest",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#regalloc2@0.12.2",
+      "target": "regalloc2",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#futures-executor@0.3.32",
+      "target": "futures_executor",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#nom@8.0.0",
+      "target": "nom",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#async-trait@0.1.89",
+      "target": "async_trait",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cpufeatures@0.2.17",
+      "target": "cpufeatures",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cap-primitives@3.4.6",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#object@0.37.3",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#biscuit-auth@7.0.0-alpha.4",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.228",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.149",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ambient-authority@0.0.2",
+      "target": "ambient_authority",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmparser@0.236.1",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustversion@1.0.22",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#crossbeam-epoch@0.9.21",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#winnow@1.0.2",
+      "target": "winnow",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-codegen-shared@0.123.23",
+      "target": "cranelift_codegen_shared",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmparser@0.236.1",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-codegen@0.123.23",
+      "target": "cranelift_codegen",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#toml_parser@1.1.2+spec-1.1.0",
+      "target": "toml_parser",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#biscuit-parser@0.3.0-alpha.2",
+      "target": "biscuit_parser",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#futures@0.3.32",
+      "target": "futures",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zmij@1.0.21",
+      "target": "zmij",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#prost@0.14.6",
+      "target": "prost",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#p256@0.14.0",
+      "target": "p256",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#n0-future@0.3.2",
+      "target": "n0_future",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustls-platform-verifier@0.7.0",
+      "target": "rustls_platform_verifier",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#crossbeam-utils@0.8.21",
+      "target": "crossbeam_utils",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#toml@0.8.23",
+      "target": "toml",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#io-extras@0.18.4",
+      "target": "io_extras",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tower-http@0.6.11",
+      "target": "tower_http",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#hyper-rustls@0.27.9",
+      "target": "hyper_rustls",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#fs-set-times@0.20.3",
+      "target": "fs_set_times",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#regex@1.12.3",
+      "target": "regex",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustix-linux-procfs@0.1.1",
+      "target": "rustix_linux_procfs",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#noq-udp@1.5.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rand_core@0.6.4",
+      "target": "rand_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#maybe-owned@0.3.4",
+      "target": "maybe_owned",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#memchr@2.8.0",
+      "target": "memchr",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#unicode-width@0.2.2",
+      "target": "unicode_width",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasm-encoder@0.236.1",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#bitflags@2.11.1",
+      "target": "bitflags",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#itoa@1.0.18",
+      "target": "itoa",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#toml_datetime@1.1.1+spec-1.1.0",
+      "target": "toml_datetime",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#portable-atomic@1.14.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#toml_edit@0.25.13+spec-1.1.0",
+      "target": "toml_edit",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.149",
+      "target": "serde_json",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmparser@0.236.1",
+      "target": "wasmparser",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cap-primitives@3.4.6",
+      "target": "cap_primitives",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#biscuit-auth@7.0.0-alpha.4",
+      "target": "biscuit_auth",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#reqwest@0.13.4",
+      "target": "reqwest",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#crossbeam-epoch@0.9.21",
+      "target": "crossbeam_epoch",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#object@0.37.3",
+      "target": "object",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.228",
+      "target": "serde",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustversion@1.0.22",
+      "target": "rustversion",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmparser@0.236.1",
+      "target": "wasmparser",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#polyval@0.6.2",
+      "target": "polyval",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#aead@0.5.2",
+      "target": "aead",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rayon-core@1.13.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#termcolor@1.4.1",
+      "target": "termcolor",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#id-arena@2.3.0",
+      "target": "id_arena",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cap-std@3.4.6",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#data-encoding@2.11.1",
+      "target": "data_encoding",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#either@1.15.0",
+      "target": "either",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#netlink-packet-core@0.9.0",
+      "target": "netlink_packet_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#data-encoding-macro-internal@0.1.19",
+      "target": "data_encoding_macro_internal",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wit-parser@0.236.1",
+      "target": "wit_parser",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmprinter@0.236.1",
+      "target": "wasmprinter",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ghash@0.5.1",
+      "target": "ghash",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#crossbeam-deque@0.8.6",
+      "target": "crossbeam_deque",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#noq-udp@1.5.0",
+      "target": "noq_udp",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasm-encoder@0.236.1",
+      "target": "wasm_encoder",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#proc-macro-crate@3.5.0",
+      "target": "proc_macro_crate",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#portable-atomic@1.14.0",
+      "target": "portable_atomic",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#aes@0.8.4",
+      "target": "aes",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasm-encoder@0.248.0",
+      "target": "wasm_encoder",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-fiber@36.0.23",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ctr@0.9.2",
+      "target": "ctr",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tempfile@3.27.0",
+      "target": "tempfile",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#netlink-sys@0.9.0",
+      "target": "netlink_sys",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#netdev@0.47.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tinyvec_macros@0.1.1",
+      "target": "tinyvec_macros",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-component-util@36.0.23",
+      "target": "wasmtime_internal_component_util",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#n0-dns-resolver@0.1.1",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#data-encoding@2.11.1",
+      "target": "data_encoding",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-component-macro@36.0.23",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-unwinder@36.0.23",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#data-encoding-macro@0.1.21",
+      "target": "data_encoding_macro",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-environ@36.0.23",
+      "target": "wasmtime_environ",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tinyvec@1.12.0",
+      "target": "tinyvec",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#aes-gcm@0.10.3",
+      "target": "aes_gcm",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wast@248.0.0",
+      "target": "wast",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#num_enum_derive@0.7.6",
+      "target": "num_enum_derive",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rayon-core@1.13.0",
+      "target": "rayon_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-wit-bindgen@36.0.23",
+      "target": "wasmtime_internal_wit_bindgen",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cap-std@3.4.6",
+      "target": "cap_std",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#netlink-packet-route@0.33.0",
+      "target": "netlink_packet_route",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#itertools@0.14.0",
+      "target": "itertools",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-frontend@0.123.23",
+      "target": "cranelift_frontend",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cranelift-native@0.123.23",
+      "target": "cranelift_native",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime@36.0.23",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ppv-lite86@0.2.21",
+      "target": "ppv_lite86",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#webpki-roots@1.0.12",
+      "target": "webpki_roots",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#netwatch@0.20.2",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#noq@1.5.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#iroh-dns@1.5.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#iroh-metrics-derive@1.0.1",
+      "target": "iroh_metrics_derive",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#strum_macros@0.28.0",
+      "target": "strum_macros",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#lru@0.18.2",
+      "target": "lru",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#simple-dns@0.13.1",
+      "target": "simple_dns",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rand_pcg@0.10.2",
+      "target": "rand_pcg",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-asm-macros@36.0.23",
+      "target": "wasmtime_internal_asm_macros",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#enum-assoc@1.3.0",
+      "target": "enum_assoc",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#xml-rs@0.8.28",
+      "target": "xml",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#utf8parse@0.2.2",
+      "target": "utf8parse",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#sorted-index-buffer@0.2.1",
+      "target": "sorted_index_buffer",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#lru-slab@0.1.2",
+      "target": "lru_slab",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#ryu@1.0.23",
+      "target": "ryu",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#identity-hash@0.1.0",
+      "target": "identity_hash",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustix@0.38.44",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#mac-addr@0.3.0",
+      "target": "mac_addr",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-component-util@36.0.23",
+      "target": "wasmtime_internal_component_util",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-component-macro@36.0.23",
+      "target": "wasmtime_internal_component_macro",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#netdev@0.47.0",
+      "target": "netdev",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#noq-proto@1.5.0",
+      "target": "noq_proto",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#iroh-metrics@1.0.3",
+      "target": "iroh_metrics",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#anstyle-parse@1.0.0",
+      "target": "anstyle_parse",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#xmltree@0.10.3",
+      "target": "xmltree",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-fiber@36.0.23",
+      "target": "wasmtime_internal_fiber",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#n0-dns-resolver@0.1.1",
+      "target": "n0_dns_resolver",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#strum@0.28.0",
+      "target": "strum",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rand_chacha@0.3.1",
+      "target": "rand_chacha",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-cranelift@36.0.23",
+      "target": "wasmtime_internal_cranelift",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rayon@1.12.0",
+      "target": "rayon",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#num_enum@0.7.6",
+      "target": "num_enum",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wat@1.248.0",
+      "target": "wat",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#iroh-base@1.5.0",
+      "target": "iroh_base",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-unwinder@36.0.23",
+      "target": "wasmtime_internal_unwinder",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#netlink-proto@0.13.0",
+      "target": "netlink_proto",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#arc-swap@1.9.2",
+      "target": "arc_swap",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#n0-watcher@1.0.0",
+      "target": "n0_watcher",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-jit-icache-coherence@36.0.23",
+      "target": "wasmtime_internal_jit_icache_coherence",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tokio-stream@0.1.19",
+      "target": "tokio_stream",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#memfd@0.6.5",
+      "target": "memfd",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#iroh-relay@1.5.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#encoding_rs@0.8.35",
+      "target": "encoding_rs",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-internal-slab@36.0.23",
+      "target": "wasmtime_internal_slab",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#sha1_smol@1.0.1",
+      "target": "sha1_smol",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cap-fs-ext@3.4.6",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#system-interface@0.27.3",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#is_terminal_polyfill@1.70.2",
+      "target": "is_terminal_polyfill",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#simdutf8@0.1.5",
+      "target": "simdutf8",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#linux-raw-sys@0.4.15",
+      "target": "linux_raw_sys",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#pkg-config@0.3.34",
+      "target": "pkg_config",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#colorchoice@1.0.5",
+      "target": "colorchoice",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#anstyle-query@1.1.5",
+      "target": "anstyle_query",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#anstyle@1.0.14",
+      "target": "anstyle",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#anstream@1.0.0",
+      "target": "anstream",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zstd-sys@2.2.0+zstd.1.6.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rustix@0.38.44",
+      "target": "rustix",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tokio-websockets@0.13.3",
+      "target": "tokio_websockets",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime@36.0.23",
+      "target": "wasmtime",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#noq@1.5.0",
+      "target": "noq",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#netwatch@0.20.2",
+      "target": "netwatch",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#iroh-dns@1.5.0",
+      "target": "iroh_dns",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#rand@0.8.6",
+      "target": "rand",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#igd-next@0.18.0",
+      "target": "igd_next",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#iroh@1.5.0",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#lru@0.19.2",
+      "target": "lru",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#serde_bytes@0.11.19",
+      "target": "serde_bytes",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#seize@0.5.1",
+      "target": "seize",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#iana-time-zone@0.1.65",
+      "target": "iana_time_zone",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#clap_lex@1.1.0",
+      "target": "clap_lex",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#lazy_static@1.5.0",
+      "target": "lazy_static",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#strsim@0.11.1",
+      "target": "strsim",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#clap_builder@4.6.0",
+      "target": "clap_builder",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#sharded-slab@0.1.7",
+      "target": "sharded_slab",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cap-time-ext@3.4.6",
+      "target": "cap_time_ext",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#papaya@0.2.4",
+      "target": "papaya",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#iroh-relay@1.5.0",
+      "target": "iroh_relay",
+      "kind": [
+        "lib",
+        "cdylib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#portmapper@0.20.2",
+      "target": "portmapper",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cap-rand@3.4.6",
+      "target": "cap_rand",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-wasi-io@36.0.23",
+      "target": "wasmtime_wasi_io",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cap-fs-ext@3.4.6",
+      "target": "cap_fs_ext",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#system-interface@0.27.3",
+      "target": "system_interface",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#cap-net-ext@3.4.6",
+      "target": "cap_net_ext",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#matchers@0.2.0",
+      "target": "matchers",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#backon@1.6.0",
+      "target": "backon",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#clap_derive@4.6.1",
+      "target": "clap_derive",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tracing-log@0.2.0",
+      "target": "tracing_log",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tracing-serde@0.2.0",
+      "target": "tracing_serde",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#spin@0.9.9",
+      "target": "spin",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#thread_local@1.1.9",
+      "target": "thread_local",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#nu-ansi-term@0.50.3",
+      "target": "nu_ansi_term",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#simd-adler32@0.3.9",
+      "target": "simd_adler32",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tracing-subscriber@0.3.23",
+      "target": "tracing_subscriber",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#flume@0.11.1",
+      "target": "flume",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#clap@4.6.1",
+      "target": "clap",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#iroh@1.5.0",
+      "target": "iroh",
+      "kind": [
+        "lib",
+        "cdylib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmtime-wasi@36.0.23",
+      "target": "wasmtime_wasi",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#socket-pktinfo@0.3.2",
+      "target": "socket_pktinfo",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#is-terminal@0.4.17",
+      "target": "is_terminal",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#if-addrs@0.15.0",
+      "target": "if_addrs",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-wit#0.1.0",
+      "target": "entangle_wit",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zstd-safe@7.4.2",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#filetime@0.2.30",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#adler2@2.0.1",
+      "target": "adler2",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#miniz_oxide@0.8.9",
+      "target": "miniz_oxide",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#mdns-sd@0.19.1",
+      "target": "mdns_sd",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-types#0.1.0",
+      "target": "entangle_types",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-observability#0.1.0",
+      "target": "entangle_observability",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-biscuits#0.1.0",
+      "target": "entangle_biscuits",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-manifest#0.1.0",
+      "target": "entangle_manifest",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-signing#0.1.0",
+      "target": "entangle_signing",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-peers#0.1.0",
+      "target": "entangle_peers",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-broker#0.1.0",
+      "target": "entangle_broker",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-ipc#0.1.0",
+      "target": "entangle_ipc",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-mesh-iroh#0.1.0",
+      "target": "entangle_mesh_iroh",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-core#0.1.0",
+      "target": "entangle_core",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zstd-sys@2.2.0+zstd.1.6.0",
+      "target": "zstd_sys",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#option-ext@0.2.0",
+      "target": "option_ext",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#dirs-sys@0.4.1",
+      "target": "dirs_sys",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zstd-safe@7.4.2",
+      "target": "zstd_safe",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-runtime#0.1.0",
+      "target": "entangle_runtime",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-mesh-local#0.1.0",
+      "target": "entangle_mesh_local",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#filetime@0.2.30",
+      "target": "filetime",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#flate2@1.1.9",
+      "target": "flate2",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#block-buffer@0.10.4",
+      "target": "block_buffer",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#thiserror@1.0.69",
+      "target": "build-script-build",
+      "kind": [
+        "custom-build"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#digest@0.10.7",
+      "target": "digest",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#tar@0.4.46",
+      "target": "tar",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-scheduler#0.1.0",
+      "target": "entangle_scheduler",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#zstd@0.13.6",
+      "target": "zstd",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#directories@5.0.1",
+      "target": "directories",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-rpc#0.1.0",
+      "target": "entangle_rpc",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-mesh-tailscale#0.1.0",
+      "target": "entangle_mesh_tailscale",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#thiserror-impl@1.0.69",
+      "target": "thiserror_impl",
+      "kind": [
+        "proc-macro"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#thiserror@1.0.69",
+      "target": "thiserror",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-oci#0.1.0",
+      "target": "entangle_oci",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#blake2@0.10.6",
+      "target": "blake2",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#fdeflate@0.3.7",
+      "target": "fdeflate",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#console@0.15.11",
+      "target": "console",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#password-hash@0.5.0",
+      "target": "password_hash",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#poly1305@0.8.0",
+      "target": "poly1305",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#chacha20@0.9.1",
+      "target": "chacha20",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wasmparser@0.245.1",
+      "target": "wasmparser",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#hashbrown@0.16.1",
+      "target": "hashbrown",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#num_cpus@1.17.0",
+      "target": "num_cpus",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#shell-words@1.1.1",
+      "target": "shell_words",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#id-arena@2.3.0",
+      "target": "id_arena",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#unicode-xid@0.2.6",
+      "target": "unicode_xid",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#wit-parser@0.245.1",
+      "target": "wit_parser",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#dialoguer@0.11.0",
+      "target": "dialoguer",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-host#0.1.0",
+      "target": "entangle_host",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#chacha20poly1305@0.10.1",
+      "target": "chacha20poly1305",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#argon2@0.5.3",
+      "target": "argon2",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#png@0.18.1",
+      "target": "png",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-pairing#0.1.0",
+      "target": "entangle_pairing",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#clap_complete@4.6.8",
+      "target": "clap_complete",
+      "kind": [
+        "lib"
+      ],
+      "workspace": false,
+      "reused": true,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-bin#0.1.0",
+      "target": "entangle_bin",
+      "kind": [
+        "lib"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": null
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-cli#0.1.0",
+      "target": "entangle",
+      "kind": [
+        "bin"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": "/private/58e8db17-arm/target/aarch64-unknown-linux-gnu/release/entangle"
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/entangle-bin#0.1.0",
+      "target": "entangled",
+      "kind": [
+        "bin"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": "/private/58e8db17-arm/target/aarch64-unknown-linux-gnu/release/entangled"
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/tools/xtask#0.1.0",
+      "target": "xtask",
+      "kind": [
+        "bin"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": "/private/58e8db17-arm/target/aarch64-unknown-linux-gnu/release/xtask"
+    },
+    {
+      "package": "path+file:///inputs/58e8db17-arm/source/crates/cargo-entangle#0.1.0",
+      "target": "cargo-entangle",
+      "kind": [
+        "bin"
+      ],
+      "workspace": true,
+      "reused": false,
+      "executable": "/private/58e8db17-arm/target/aarch64-unknown-linux-gnu/release/cargo-entangle"
+    }
+  ]
+}

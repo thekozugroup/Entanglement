@@ -1,0 +1,35 @@
+{
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/real-inference/verify.py",
+    "--server",
+    "/tmp/entanglement-cpu-server-b6910/bin/llama-server",
+    "--model",
+    "/tmp/entangle-llama-cpu-model/TinyLlama-1.1B-Chat-v1.0-IQ2_XXS.gguf",
+    "--bin-dir",
+    "/tmp/ent-llama-release-extract-rkxzi0ua/entanglement-v0.1.0-x86_64-unknown-linux-gnu",
+    "--output",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/real-inference/result.json"
+  ],
+  "started_utc": "2026-12-01T20:10:39.320876+00:00",
+  "finished_utc": "2026-12-01T20:14:49.534107+00:00",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-e618d002/real-inference-run.log",
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "archive_sha256": "94ef71e9bdc2605b697e0e4c460f1ab64ca7140176da3706b518f18d3558f7f7",
+  "binary_sha256": {
+    "entangle": "17272e1cad68b7bb64ffa0c26f8dcc4bf7648a58fc7cd53a354fe9dcb29522da",
+    "entangled": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+  },
+  "evidence_root": "docs/testing/production-review/evidence/candidate-e618d002/real-inference",
+  "result_sha256": "d1479ad0d6d7f12b7f620ba457fed44ff0a6c402046ee43beea1f55332c3757a",
+  "independent_verification_sha256": "75a262768978f66e61098dce5f3f1931e0d35d92ad67e11beb25a885910872af",
+  "server_log_sha256": "6cc69d9a495e1b80c4bd6e0ba392f2c53dffcc950da34b6fa468fed8a4682675",
+  "auth_live_script_sha256": "ef81c99921cff5fcba5c6e08af30432f7ddac294fb7c13daa7f23a015ddaba51",
+  "verified_ed25519_chunks": 139,
+  "verified_direct_completion_tokens": 140
+}

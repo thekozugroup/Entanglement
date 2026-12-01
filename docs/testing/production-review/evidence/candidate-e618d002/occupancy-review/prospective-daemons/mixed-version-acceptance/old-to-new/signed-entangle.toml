@@ -1,0 +1,12 @@
+[build]
+target = "wasm32-wasip2"
+wit_world = "entangle:plugin@0.1.0/plugin"
+
+[capabilities]
+
+[plugin]
+description = "Bounded unary occupancy observer"
+id = "65b52ca0a82b4dd8d0b0c6dfe06ba99c/occupancy-observer@0.1.0"
+runtime = "wasm"
+tier = 1
+version = "0.1.0"

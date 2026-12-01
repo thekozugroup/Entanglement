@@ -1,0 +1,94 @@
++ getconf GNU_LIBC_VERSION
+glibc 2.39
++ git --version
+git version 2.43.0
++ gcc --version
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Copyright (C) 2023 Free Software Foundation, Inc.
+This is free software; see the source for copying conditions.  There is NO
+warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
++ rustc -vV
+rustc 1.91.1 (ed61e7d7e 2025-11-07)
+binary: rustc
+commit-hash: ed61e7d7e242494fb7057f2657300d9e77bb4fcb
+commit-date: 2025-11-07
+host: x86_64-unknown-linux-gnu
+release: 1.91.1
+LLVM version: 21.1.2
++ cargo -vV
+cargo 1.91.1 (ea2d97820 2025-10-10)
+release: 1.91.1
+commit-hash: ea2d97820c16195b0ca3fadb4319fe512c199a43
+commit-date: 2025-10-10
+host: x86_64-unknown-linux-gnu
+libgit2: 1.9.1 (sys:0.20.2 vendored)
+libcurl: 8.15.0-DEV (sys:0.4.83+curl-8.15.0 vendored ssl:OpenSSL/3.5.2)
+ssl: OpenSSL 3.5.2 5 Aug 2025
+os: Ubuntu 24.4.0 [64-bit]
++ cargo entangle --version
+cargo entangle 0.1.0
++ sha256sum /inputs/e618d002-x86/cargo-entangle /seed/toolchain/bin/cargo /seed/toolchain/bin/rustc
+bdac97f34e4ebdc9abb366b83a5134f9cb51827ea86006800f7606799a0d6ab7  /inputs/e618d002-x86/cargo-entangle
+e60b4010303c19a131c058e3f054b4b3311433c4b2ee94ba8e09e165ff2a3b3b  /seed/toolchain/bin/cargo
+5eadaaf4fe086d76547b17dc3c1ba880d0082b93f7d8bc65612770da8e79fe8e  /seed/toolchain/bin/rustc
++ cargo entangle package /private/hello-world-cbfb30916b8b/source/examples/hello-world --source-url https://github.com/thekozugroup/Entanglement.git --key /inputs/e618d002-x86/public-repro-fixture-seed.pem --out /private/hello-world-cbfb30916b8b/hello-world.tar.zst
+   Compiling proc-macro2 v1.0.106
+   Compiling serde_core v1.0.228
+   Compiling quote v1.0.45
+   Compiling unicode-ident v1.0.24
+   Compiling syn v2.0.117
+   Compiling foldhash v0.2.0
+   Compiling hashbrown v0.17.0
+   Compiling equivalent v1.0.2
+   Compiling indexmap v2.14.0
+   Compiling bitflags v2.11.1
+   Compiling anyhow v1.0.103
+   Compiling semver v1.0.28
+   Compiling zmij v1.0.21
+   Compiling wasmparser v0.247.0
+   Compiling serde_json v1.0.149
+   Compiling serde v1.0.228
+   Compiling serde_derive v1.0.228
+   Compiling memchr v2.8.0
+   Compiling prettyplease v0.2.37
+   Compiling itoa v1.0.18
+   Compiling log v0.4.29
+   Compiling id-arena v2.3.0
+   Compiling unicode-xid v0.2.6
+   Compiling leb128fmt v0.1.0
+   Compiling heck v0.5.0
+   Compiling wit-bindgen-rust v0.57.1
+   Compiling wit-parser v0.247.0
+   Compiling wasm-encoder v0.247.0
+   Compiling wasm-metadata v0.247.0
+   Compiling wit-component v0.247.0
+   Compiling wit-bindgen-core v0.57.1
+   Compiling wit-bindgen-rust-macro v0.57.1
+   Compiling wit-bindgen v0.57.1
+   Compiling shlex v1.3.0
+   Compiling find-msvc-tools v0.1.9
+   Compiling cc v1.2.61
+   Compiling getrandom v0.4.2
+   Compiling cfg-if v1.0.4
+   Compiling wasip2 v1.0.3+wasi-0.2.9
+   Compiling blake3 v1.8.5
+   Compiling thiserror v2.0.18
+   Compiling thiserror-impl v2.0.18
+   Compiling arrayvec v0.7.6
+   Compiling constant_time_eq v0.4.2
+   Compiling arrayref v0.3.9
+   Compiling uuid v1.23.1
+   Compiling hex v0.4.3
+   Compiling entangle-types v0.1.0 (/private/hello-world-cbfb30916b8b/tmp/entangle source FINjxd/checkout/crates/entangle-types)
+   Compiling entangle-sdk v0.1.0 (/private/hello-world-cbfb30916b8b/tmp/entangle source FINjxd/checkout/crates/entangle-sdk)
+   Compiling entangle-hello-world v0.1.0 (/private/hello-world-cbfb30916b8b/tmp/entangle source FINjxd/checkout/examples/hello-world)
+    Finished `release` profile [optimized] target(s) in 34.34s
+Package: /private/hello-world-cbfb30916b8b/hello-world.tar.zst
+SHA-256: 37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610
++ cargo entangle sign /private/hello-world-cbfb30916b8b/hello-world.tar.zst --key /inputs/e618d002-x86/public-repro-fixture-seed.pem
+Signed: /private/hello-world-cbfb30916b8b/hello-world.tar.zst.sig (64 bytes)
+Publisher key: fa4834147f6e690c3693eff61336046403cd8ae2a14f31b3c407358569239565
++ sha256sum /private/hello-world-cbfb30916b8b/hello-world.tar.zst /private/hello-world-cbfb30916b8b/hello-world.tar.zst.sig
+37c4451c254ed267f5e492c7b966d1b975ce135eb5eaafcd503ef7324e276610  /private/hello-world-cbfb30916b8b/hello-world.tar.zst
+9619e150bc84ddf6f88cdb7430571c8a02c54f032ef3b871ef9aeca971d011ef  /private/hello-world-cbfb30916b8b/hello-world.tar.zst.sig

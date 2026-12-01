@@ -1,0 +1,7 @@
+version = 2
+publisher_fingerprint = "8ffc7c143a84d82af70b37e7a475b878"
+algorithm = "ed25519"
+signature = "b8cc4910d7ae95cb829580a3d937b26dadef2a68899602167168b3a9347dbc1aeb822e0ea690300fdec23d6cc44baf4f7c23062a8437ac48bb4f6c110fddb60d"
+artifact_blake3 = "42ddd1efffb3834b7c0b1152be55da05ee71519605ae5fdd7f4b807b76091252"
+manifest_blake3 = "2c7768516d923d8518507040b9b125796f033d711dca897abd86bf431d3e4f51"
+created_at = 1796155819

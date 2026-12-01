@@ -1,0 +1,58 @@
+{
+  "started": "2026-12-01T20:17:40.794700+00:00",
+  "converter_sha256": "0f3900d3ec3e30a2734c7d21c94768e680f5b55021486d926b068bc6d554c9f2",
+  "consumer": "junitparser",
+  "version": "5.0.3",
+  "python": "3.12.14",
+  "inputs": [
+    {
+      "name": "distributed-rust-release.json",
+      "sha256": "2d32b5944b7af8b3cccef7253f05177eaef350fead3193022a9b506f5d30e338",
+      "results": [
+        {
+          "counts": {
+            "ignored": 8,
+            "passed": 14
+          },
+          "cases": 22,
+          "input_bytes": 9268,
+          "input_sha256": "86b4744640e626b7dbabc8ec7f948fedda97f8c132add4e05552ec7eb7e25167",
+          "xml_bytes": 11888,
+          "xml_sha256": "a93e44ca3675084cdd33406bc816737f2f323ff3e22b76bde52fcdff15f68e36"
+        },
+        {
+          "counts": {
+            "passed": 5
+          },
+          "cases": 5,
+          "input_bytes": 3263,
+          "input_sha256": "0c807b912bfa2d6018803e0d91084723962cfb80850d6778b836bc5edf87e5c6",
+          "xml_bytes": 3698,
+          "xml_sha256": "01b2ce85a368566df962dbe79251bd724b163acec2a186513765b57941573732"
+        },
+        {
+          "counts": {
+            "failed": 1
+          },
+          "cases": 1,
+          "input_bytes": 1749,
+          "input_sha256": "91ba10d1d6f5da5c86cdaa3b8631769f0a184766aafda4ad2eed7676d92e7c11",
+          "xml_bytes": 1881,
+          "xml_sha256": "2ad8e38dfa5f7ecb547057070ac645ad5275fc7a1f264b5e59c462fd6994b279"
+        },
+        {
+          "counts": {
+            "ignored": 1,
+            "flaky": 1
+          },
+          "cases": 2,
+          "input_bytes": 1734,
+          "input_sha256": "442f82d8346fbbdc2d52d5eacb43dd3d1df3539f90d877c00e78eaaa1480952c",
+          "xml_bytes": 1931,
+          "xml_sha256": "4ea824d03261c8c0b539f936d0eb6d8a5e4ef3ece85f0e5028076a3a655d11d7"
+        }
+      ]
+    }
+  ],
+  "finished": "2026-12-01T20:17:41.528645+00:00"
+}

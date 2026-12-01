@@ -1,0 +1,12 @@
+[build]
+target = "wasm32-wasip2"
+wit_world = "entangle:plugin@0.1.0/plugin"
+
+[capabilities]
+
+[plugin]
+description = "Resample a PNG or JPEG to new dimensions with a choice of filter and fit mode, re-encoding as PNG or JPEG; the compute-heavy flagship for distributed invocation"
+id = "de51d8fa80eca1a66687c286e3b0ee9b/image-resize@0.1.0"
+runtime = "wasm"
+tier = 1
+version = "0.1.0"

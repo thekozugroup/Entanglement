@@ -1,0 +1,88 @@
+{
+  "protocol_sha256": "006b66325ea63f77164a06774da64bc8735c25ed4dc30e74b172c0c82204ffd4",
+  "driver_sha256": "1f297a2277b0c142a3a134b13f2363ec4498d6a1bcdd4d98d24f45acd9b538d8",
+  "observations": [
+    {
+      "direction": "new-to-old",
+      "result_sha256": "563d6bdc754a5e4315998311781df36300106068041e4c7af8552bbff1e09adb",
+      "roles": {
+        "A": {
+          "role": "new",
+          "archive": "b9f5c5d3a125eaae7978f99392636a16b188b5d1817782eeb3dbe468ffc1852c",
+          "commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+          "source": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+          "daemon_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385",
+          "cli_sha256": "de0987bc74e8e9ac4ac85eed7ec8dfc0e6de9c05ddc521d8a70a26d1235f9ec1"
+        },
+        "C": {
+          "role": "new",
+          "archive": "b9f5c5d3a125eaae7978f99392636a16b188b5d1817782eeb3dbe468ffc1852c",
+          "commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+          "source": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+          "daemon_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385",
+          "cli_sha256": "de0987bc74e8e9ac4ac85eed7ec8dfc0e6de9c05ddc521d8a70a26d1235f9ec1"
+        },
+        "W1": {
+          "role": "old",
+          "archive": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+          "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+          "source": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+          "daemon_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+          "cli_sha256": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4"
+        },
+        "W2": {
+          "role": "old",
+          "archive": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+          "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+          "source": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+          "daemon_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+          "cli_sha256": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4"
+        }
+      },
+      "held": "W2",
+      "selected": "W1",
+      "overlap_ms": 968
+    },
+    {
+      "direction": "old-to-new",
+      "result_sha256": "460ff5ebc5dde0538e2c6a12e28a11e194e4fe0df5a368ea8027c539322f597f",
+      "roles": {
+        "A": {
+          "role": "old",
+          "archive": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+          "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+          "source": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+          "daemon_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+          "cli_sha256": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4"
+        },
+        "C": {
+          "role": "old",
+          "archive": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+          "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+          "source": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+          "daemon_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+          "cli_sha256": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4"
+        },
+        "W1": {
+          "role": "new",
+          "archive": "b9f5c5d3a125eaae7978f99392636a16b188b5d1817782eeb3dbe468ffc1852c",
+          "commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+          "source": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+          "daemon_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385",
+          "cli_sha256": "de0987bc74e8e9ac4ac85eed7ec8dfc0e6de9c05ddc521d8a70a26d1235f9ec1"
+        },
+        "W2": {
+          "role": "new",
+          "archive": "b9f5c5d3a125eaae7978f99392636a16b188b5d1817782eeb3dbe468ffc1852c",
+          "commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+          "source": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+          "daemon_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385",
+          "cli_sha256": "de0987bc74e8e9ac4ac85eed7ec8dfc0e6de9c05ddc521d8a70a26d1235f9ec1"
+        }
+      },
+      "held": "W2",
+      "selected": "W1",
+      "overlap_ms": 726
+    }
+  ]
+}

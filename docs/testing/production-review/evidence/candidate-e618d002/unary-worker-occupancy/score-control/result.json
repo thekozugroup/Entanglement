@@ -1,0 +1,150 @@
+{
+  "started_utc": "2026-12-01T20:10:27.570632+00:00",
+  "scope": "Four explicitly paired Linux daemons on one machine. Observational unary selection; no saturation claim.",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "archive_sha256": "94ef71e9bdc2605b697e0e4c460f1ab64ca7140176da3706b518f18d3558f7f7",
+  "manifest_sha256": "83e00505b150e323f9ca0f04f6817195b439502c428228f2d585f40368d36295",
+  "helper_sha256": "a5542e1ece9cad59b3aeaeddb60af6a356051134a98022f5cee67e9d91eb8e78",
+  "driver_sha256": "1a2e639ff4d069705dc807ad8c31cfd041f887a09e705cb43f17888a649d976e",
+  "stages": [
+    {
+      "kind": "brief",
+      "nonce": "0a3fbbb2a15db60cc35b77d3",
+      "worker": "W1",
+      "start_ms": 1796155833509,
+      "end_ms": 1796155833509,
+      "reason": "fit ok, rtt=6ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "rpc_score": 2.196923
+    },
+    {
+      "kind": "brief",
+      "nonce": "9edd473899c0bc022db2770c",
+      "worker": "W2",
+      "start_ms": 1796155833513,
+      "end_ms": 1796155833513,
+      "reason": "fit ok, rtt=6ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "rpc_score": 2.196923
+    },
+    {
+      "kind": "brief",
+      "nonce": "ff1b59883da0e9a383dc9fde",
+      "worker": "W2",
+      "start_ms": 1796155833518,
+      "end_ms": 1796155833518,
+      "reason": "fit ok, rtt=6ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "rpc_score": 2.196923
+    }
+  ],
+  "package_files": {
+    "plugin.wasm.sig": "0fa3421ae1fe337c2a1fdc0e0ed92cbc15cfd4ee5d402a423ccf2134dba4eb72",
+    "plugin.wasm": "7b9ff7af812509ff420ebad077349ab661b4edff22c88969d9b752324d6b2a0e",
+    "entangle.toml": "785249aa8db7bce53deadddb21e74df17df949e6372dfee5c2c7be6c498d11ea"
+  },
+  "plugin_id": "561e55ecf276bf0cfaf08ac365fea5b3/occupancy-observer@0.1.0",
+  "wasm_sha256": "7b9ff7af812509ff420ebad077349ab661b4edff22c88969d9b752324d6b2a0e",
+  "identities": {
+    "A": {
+      "peer": "c88746d13119b1e0f1d2a2ff08cf699b",
+      "public_key": "851051dc4cb543be7d068e6d9e973faa68fc72a544f2dc823c1d360251e332e9",
+      "pid": 309923,
+      "executable_sha256": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+    },
+    "C": {
+      "peer": "fdfb415634c743b39c539800883811fd",
+      "public_key": "b0a0137a56fe5b2ef0ec899fb3c675c230997ce31965d45dc68076de126ada0a",
+      "pid": 309929,
+      "executable_sha256": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+    },
+    "W1": {
+      "peer": "561e55ecf276bf0cfaf08ac365fea5b3",
+      "public_key": "820ccbe4be1ff898dad92afdc8c235a8f3b05c1ec54c6098f27b8dd5c23ec3f5",
+      "pid": 309871,
+      "executable_sha256": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+    },
+    "W2": {
+      "peer": "13f899f3431b90a5a39fab1131cd481e",
+      "public_key": "2a9a6cc5cbaf9f2a5e49e80e838d6e5d0ab7eb7384ad8857901566944a01aada",
+      "pid": 309890,
+      "executable_sha256": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+    }
+  },
+  "live_worker_capacity_inputs": {
+    "W1": {
+      "cpu_max": "400000 100000",
+      "cgroup": "0::/",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "source_derived_capacity_cores": 4.0
+    },
+    "W2": {
+      "cpu_max": "400000 100000",
+      "cgroup": "0::/",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "source_derived_capacity_cores": 4.0
+    }
+  },
+  "before": {
+    "W1": 1,
+    "W2": 2
+  },
+  "fresh_directed_controls": [
+    {
+      "kind": "brief",
+      "nonce": "b87dbced54623ed7f01ff7d1",
+      "worker": "W1",
+      "start_ms": 1796155834377,
+      "end_ms": 1796155834377,
+      "reason": "fit ok, rtt=61ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "rpc_score": 2.0276923
+    },
+    {
+      "kind": "brief",
+      "nonce": "ab1d1e4360ae523b1948edb9",
+      "worker": "W2",
+      "start_ms": 1796155834390,
+      "end_ms": 1796155834390,
+      "reason": "fit ok, rtt=28ms, bw=0 bps, load=0.00, cost=1.00, in_flight=1",
+      "rpc_score": 2.0042307
+    }
+  ],
+  "held": {
+    "kind": "hold",
+    "nonce": "5c1fb965b5c78870b1cb6be4",
+    "worker": "W2",
+    "start_ms": 1796155833568,
+    "end_ms": 1796155839570,
+    "reason": "fit ok, rtt=3ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+    "rpc_score": 2.2
+  },
+  "independent": {
+    "kind": "brief",
+    "nonce": "4a74bdd3e0fdabfb139639cb",
+    "worker": "W1",
+    "start_ms": 1796155834397,
+    "end_ms": 1796155834397,
+    "reason": "fit ok, rtt=61ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+    "rpc_score": 2.0276923
+  },
+  "after": {
+    "W1": 3,
+    "W2": 4
+  },
+  "guest_intervals_overlap": true,
+  "controls_inside_hold": true,
+  "selected_occupied": false,
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "exit_code": 0,
+  "finished_utc": "2026-12-01T20:10:40.633139+00:00"
+}

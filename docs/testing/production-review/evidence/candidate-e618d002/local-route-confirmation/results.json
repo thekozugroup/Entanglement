@@ -1,0 +1,76 @@
+{
+  "host": {
+    "os": "Debian GNU/Linux 13 (trixie)",
+    "kernel": "6.18.64",
+    "libc": "glibc 2.41",
+    "cpu_model": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "cpu_max": "400000 100000",
+    "cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "memory_max": "34359738368"
+  },
+  "started_utc": "2026-12-01T20:37:48.840140+00:00",
+  "plan_sha256": "8751ca4ad2d8de6fbd44fae49ad09590fd9341a707368ffd564f6380ad3ce5f2",
+  "runner_sha256": "340cf72616fd558dba3a6202209c9e1ade1e13375c4dc46e3126608371d6f1e0",
+  "archives": {
+    "A": {
+      "archive": "target/release-candidate/58e8db1786fc-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+      "blake3": "bd39bac8ae647c1d655613ebcf5f47fabd2fb0d50387bdc8fd02a9e28d418eee",
+      "receipt": "docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/jammy-linux-archive.json",
+      "receipt_sha256": "f05c99008f803f943447a76b3558fea780af55130fe3ecdca9fb69fe5d847325",
+      "source": {
+        "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+        "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479"
+      },
+      "elf": {
+        "entangle": {
+          "sha256": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4",
+          "max_required_glibc": "2.34",
+          "version": "entangle 0.1.0"
+        },
+        "entangled": {
+          "sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+          "max_required_glibc": "2.34",
+          "version": "entangled 0.1.0"
+        }
+      }
+    },
+    "B": {
+      "archive": "target/release-candidate/e618d002f4c9-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+      "blake3": "b0c84fff81a090228c750495cb73dfb965a427810ad67e46bbd24215dfa83b9f",
+      "receipt": "docs/testing/production-review/evidence/candidate-e618d002/jammy-x86/jammy-linux-archive.json",
+      "receipt_sha256": "94c3271ee8a6d715178958a017bbbd59b89b3b0aaa218ab0e92a1511c5b285f5",
+      "source": {
+        "commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+        "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317"
+      },
+      "elf": {
+        "entangle": {
+          "sha256": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+          "max_required_glibc": "2.34",
+          "version": "entangle 0.1.0"
+        },
+        "entangled": {
+          "sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+          "max_required_glibc": "2.34",
+          "version": "entangled 0.1.0"
+        }
+      }
+    }
+  },
+  "exit_code": 1,
+  "daemons": [],
+  "error": "Traceback (most recent call last):\n  File \"/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/local-route-confirmation/run.py\", line 244, in main\n    observe(plan, result, raw, temp, binaries, stack)\n  File \"/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/local-route-confirmation/run.py\", line 177, in observe\n    nodes, golden = setup(temp, binaries, plan, stack, result, cases, raw)\n                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/local-route-confirmation/run.py\", line 128, in setup\n    worker.start(stack, directory / 'entangled', 0, [])\n  File \"/workspace/Entanglement/scripts/benchmark_image_batch.py\", line 134, in start\n    raise RuntimeError((self.home / \"daemon.log\").read_text())\nRuntimeError: Error: startup policy check failed (spec \u00a711 #16)\n\nCaused by:\n    ENTANGLE-E0050: daemon is in multi-node mode but peer allowlist is empty\n\n",
+  "finished_utc": "2026-12-01T20:37:51.414281+00:00",
+  "raw_files_sha256": {
+    "greeting-package/entangle.toml": "0a55c331498f8eb2d96701102ea5176d9a61f6820db9853d7819dd76e87575f4",
+    "greeting-package/plugin.wasm.sig": "5f54722ee507bb2fb3aa58d54bba0000e40ff7fc4f7d6d2a0f5a7b27715dbef3"
+  }
+}

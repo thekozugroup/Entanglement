@@ -1,0 +1,13 @@
+{
+  "commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+  "tree": "c046ee16e228475a1a3adc3d4c1ebe5bfc92785b",
+  "parent": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "patch_sha256": "4cb926e94074e63d27f03ee7d35c4c9bfac5e8c5978a789d9ea2543108019d53",
+  "patch_path": "/tmp/entangle-occupancy-evidence/occupancy.patch",
+  "tested_logs_sha256": {
+    "compile-final.log": "9026032a506326c99ae6b2c2365ea71d257572013f5c1bd7d61ab91393242791",
+    "focused-tests-final.log": "2d18b27e37146534c767760ef65c2eb36869da327f28179d9b5d247cc4793cfd",
+    "check-daemon.log": "1ef2c457af20e8c88ce944a501cddb14f94df12b40d230e8d3d0d352b11cbda1"
+  },
+  "accounting_test_scope": "Real signed ordinary invocation overlap, successful completion and typed guest error cleanup. Cancellation and timeout-specific cleanup were not separately exercised. The same kernel-scope RAII guard covers those paths in code."
+}

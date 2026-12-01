@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_utc": "2026-12-01T20:26:06.120120+00:00",
+  "finished_utc": "2026-12-01T20:26:26.786531+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-e618d002/jammy-arm/signed-workload.json",
+  "sha256": "c81a15e8aea91e7ff933c834582792a2e00e8688f56d62614f02d14cd4a94280",
+  "command": "Run the recorded isolated Jammy mixed architecture workload.",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-e618d002/jammy-arm/signed-workload.json",
+  "source_receipt_sha256": "c81a15e8aea91e7ff933c834582792a2e00e8688f56d62614f02d14cd4a94280"
+}

@@ -1,0 +1,13 @@
+{
+  "previous_and_current_serving_processes": {
+    "previous": "cloud-process-initial-check.json",
+    "transition": "cloud-daemon-transition.json",
+    "current": "cloud-process-identity.json"
+  },
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "initial_sandbox_observations": [
+    "A process visibility check in the default shell could not read the serving executable or working directory from /proc. No signal was sent.",
+    "The first updated daemon launch in the default shell could not open its existing RPC socket lock on the read-only cloud profile. The process exited before serving."
+  ],
+  "resolution": "With access to the existing cloud profile and the process metadata, the prior daemon was identified and stopped, and the current verified build was started with the same profile. The socket served version RPC, the running SHA-256 matched the canonical executable, and doctor reported 12 ok, 1 warn and 0 fail. The native plugin runner remains unavailable."
+}

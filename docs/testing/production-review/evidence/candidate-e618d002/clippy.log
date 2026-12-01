@@ -1,0 +1,6 @@
+    Checking entangle-runtime v0.1.0 (/workspace/Entanglement/crates/entangle-runtime)
+    Checking entangle-scheduler v0.1.0 (/workspace/Entanglement/crates/entangle-scheduler)
+    Checking entangle-bench v0.1.0 (/workspace/Entanglement/crates/entangle-bench)
+    Checking entangle-bin v0.1.0 (/workspace/Entanglement/crates/entangle-bin)
+    Checking entangle-cli v0.1.0 (/workspace/Entanglement/crates/entangle-cli)
+    Finished `dev` profile [unoptimized] target(s) in 1m 09s

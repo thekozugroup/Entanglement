@@ -1,0 +1,185 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_at_utc": "2026-12-01T20:25:39+00:00",
+  "finished_at_utc": "2026-12-01T20:26:15+00:00",
+  "exit_code": 0,
+  "scope": "One x86-64 Linux host and four separate rootless containers with network disabled. Candidate archives are unsigned. WASI guest signatures are verified.",
+  "archive_sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+  "archive_blake3": "b0c84fff81a090228c750495cb73dfb965a427810ad67e46bbd24215dfa83b9f",
+  "archive_path": "/workspace/Entanglement/target/release-candidate/e618d002f4c9-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+  "archive_receipt_sha256": "94c3271ee8a6d715178958a017bbbd59b89b3b0aaa218ab0e92a1511c5b285f5",
+  "sidecars_sha256": {
+    "sha256": "f7adc1517aac99930ce4918acf08a08ae76eb3bc4ef238467cc01f6c4f7c7be5",
+    "b3": "931525c60272791751ba273d10c6d07753c68f9f40a8799bf5177e526759de4f"
+  },
+  "fixture": {
+    "component_sha256": "ce0711a821a91f7612bd2337581483bba736f2da6da47b4fd34d492738ae35fb",
+    "manifest_sha256": "7675f1e036b27128efe45ee79779674568c3f944528966bf4857f7ae54627aed",
+    "guest_source_tree": "14a946aac15de3b9952eebe0bba5c82e47565b6a"
+  },
+  "elf": {
+    "entangle": {
+      "sha256": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+      "required_glibc": "2.34"
+    },
+    "entangled": {
+      "sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+      "required_glibc": "2.34"
+    }
+  },
+  "cases": {
+    "ubuntu-22.04": {
+      "image": "ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb",
+      "image_id": "sha256:4c738ec33362ed21d54f5e6ca4eadc9f2707fd6516cd7eb5be2a772dfdfaa938",
+      "os_version": "22.04",
+      "glibc": "2.35",
+      "installation": {
+        "installer_sha256": "193f44c3551c25864ba8641dd714079805b69db24a7bbf9dfa1e304d62335ab0",
+        "local_fixture_requests": 2,
+        "first_exit": 0,
+        "same_version_repeat_exit": 0
+      },
+      "versions": {
+        "entangle": {
+          "exit_code": 0,
+          "stdout": "entangle 0.1.0\n",
+          "stderr": ""
+        },
+        "entangled": {
+          "exit_code": 0,
+          "stdout": "entangled 0.1.0\n",
+          "stderr": ""
+        }
+      },
+      "outcome": "signed_guest_passed",
+      "daemon_exit_code": 0,
+      "daemon_log_sha256": "1377b86b129c9febb9cc2ccf60c144e3782ff27cdcc4a9ff6b40a9d03a8ad58c",
+      "node": "fbcb3f2ef5fc3f5b5371bb5d79997c75",
+      "plugin": "fbcb3f2ef5fc3f5b5371bb5d79997c75/json-pointer@0.1.0",
+      "publisher_public_key": "0b82315ffbdc79ce591e2a04a44ed815a39afffae00cc7f10370bd1d9e5c723f",
+      "untrusted_load_exit": 1,
+      "signed_component_sha256": "ce0711a821a91f7612bd2337581483bba736f2da6da47b4fd34d492738ae35fb",
+      "exact_utf8_output": "\"Caf\u00e9 JSON Pointer e6697f7f2ef08938e32d105d48206c8e\"",
+      "expected_output": "\"Caf\u00e9 JSON Pointer e6697f7f2ef08938e32d105d48206c8e\"",
+      "output_sha256": "b0ef6f456708c30cd243c3c58225a532a338814bd32dfd245661e161456f0564",
+      "null_output": "null",
+      "missing_property_exit": 1
+    },
+    "debian-12": {
+      "image": "debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+      "image_id": "sha256:b1cc73e64d14d8ef890b767427fe0cc67eb4b78ee513cc7166e739f25e2de095",
+      "os_version": "12",
+      "glibc": "2.36",
+      "installation": {
+        "installer_sha256": "193f44c3551c25864ba8641dd714079805b69db24a7bbf9dfa1e304d62335ab0",
+        "local_fixture_requests": 2,
+        "first_exit": 0,
+        "same_version_repeat_exit": 0
+      },
+      "versions": {
+        "entangle": {
+          "exit_code": 0,
+          "stdout": "entangle 0.1.0\n",
+          "stderr": ""
+        },
+        "entangled": {
+          "exit_code": 0,
+          "stdout": "entangled 0.1.0\n",
+          "stderr": ""
+        }
+      },
+      "outcome": "signed_guest_passed",
+      "daemon_exit_code": 0,
+      "daemon_log_sha256": "45adfe6b035eea8edf39fc2a9786628652321bcc4bd2053fd31675d4b96bc2f0",
+      "node": "192f4d7dd6e6f33ff22eae6b281c1081",
+      "plugin": "192f4d7dd6e6f33ff22eae6b281c1081/json-pointer@0.1.0",
+      "publisher_public_key": "190cd701d8c61ea84eed460f04e1ac0d5d27e40d387530a92d54e564a01a2c91",
+      "untrusted_load_exit": 1,
+      "signed_component_sha256": "ce0711a821a91f7612bd2337581483bba736f2da6da47b4fd34d492738ae35fb",
+      "exact_utf8_output": "\"Caf\u00e9 JSON Pointer 1f85bec7094f2ec6d01d71094c71bcd3\"",
+      "expected_output": "\"Caf\u00e9 JSON Pointer 1f85bec7094f2ec6d01d71094c71bcd3\"",
+      "output_sha256": "5a929804ce7104c316ab303853f05386a66606d848bb3971b9d4b9d9e0f6043d",
+      "null_output": "null",
+      "missing_property_exit": 1
+    },
+    "ubuntu-24.04": {
+      "image": "ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b",
+      "image_id": "sha256:2b147973fd863c93ced60f325461fe0e262b91317b008e6a2d961f13e81af0e4",
+      "os_version": "24.04",
+      "glibc": "2.39",
+      "installation": {
+        "installer_sha256": "193f44c3551c25864ba8641dd714079805b69db24a7bbf9dfa1e304d62335ab0",
+        "local_fixture_requests": 2,
+        "first_exit": 0,
+        "same_version_repeat_exit": 0
+      },
+      "versions": {
+        "entangle": {
+          "exit_code": 0,
+          "stdout": "entangle 0.1.0\n",
+          "stderr": ""
+        },
+        "entangled": {
+          "exit_code": 0,
+          "stdout": "entangled 0.1.0\n",
+          "stderr": ""
+        }
+      },
+      "outcome": "signed_guest_passed",
+      "daemon_exit_code": 0,
+      "daemon_log_sha256": "d2390fff107b766a1b148e118430513334f82866b2d11a99ee6d3aa3a23e6fff",
+      "node": "3692d46951565a6c72b60bcf4f1f7dae",
+      "plugin": "3692d46951565a6c72b60bcf4f1f7dae/json-pointer@0.1.0",
+      "publisher_public_key": "5e93614d9df315367c04a923f4be7a76b817b9dc88630e1b996bd1c1b65909eb",
+      "untrusted_load_exit": 1,
+      "signed_component_sha256": "ce0711a821a91f7612bd2337581483bba736f2da6da47b4fd34d492738ae35fb",
+      "exact_utf8_output": "\"Caf\u00e9 JSON Pointer f6fe01029d7d679d872181196785bfcd\"",
+      "expected_output": "\"Caf\u00e9 JSON Pointer f6fe01029d7d679d872181196785bfcd\"",
+      "output_sha256": "7f0c7c53ecaf9a18de34c14095af470d0f417083b82c0995b7692690f1592fa1",
+      "null_output": "null",
+      "missing_property_exit": 1
+    },
+    "debian-13": {
+      "image": "debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "image_id": "sha256:cf7c9dcedc058a74762f2e1f01f6254e2376f3752452ddb347c1bb2a17618fd7",
+      "os_version": "13",
+      "glibc": "2.41",
+      "installation": {
+        "installer_sha256": "193f44c3551c25864ba8641dd714079805b69db24a7bbf9dfa1e304d62335ab0",
+        "local_fixture_requests": 2,
+        "first_exit": 0,
+        "same_version_repeat_exit": 0
+      },
+      "versions": {
+        "entangle": {
+          "exit_code": 0,
+          "stdout": "entangle 0.1.0\n",
+          "stderr": ""
+        },
+        "entangled": {
+          "exit_code": 0,
+          "stdout": "entangled 0.1.0\n",
+          "stderr": ""
+        }
+      },
+      "outcome": "signed_guest_passed",
+      "daemon_exit_code": 0,
+      "daemon_log_sha256": "b510b0f05ab0ec448d1971db362bd965fb44dbef06701c9846eb92c0494c24f2",
+      "node": "0f4b008def8d31235f6489ce6f2b477e",
+      "plugin": "0f4b008def8d31235f6489ce6f2b477e/json-pointer@0.1.0",
+      "publisher_public_key": "a89eb3bfd3ba84cdd9312aa7e19a41c6c98824a2cc353a38e13dd8e2478b8602",
+      "untrusted_load_exit": 1,
+      "signed_component_sha256": "ce0711a821a91f7612bd2337581483bba736f2da6da47b4fd34d492738ae35fb",
+      "exact_utf8_output": "\"Caf\u00e9 JSON Pointer b577a60c5cb2e9b69532a28a9a13d00b\"",
+      "expected_output": "\"Caf\u00e9 JSON Pointer b577a60c5cb2e9b69532a28a9a13d00b\"",
+      "output_sha256": "ff0d41870c17ab26c8fd57443bb1b96c7d313fdad58dfe82cd5d840868404de0",
+      "null_output": "null",
+      "missing_property_exit": 1
+    }
+  },
+  "runner_sha256": "d2b4f87048f1aacb5743020d8a4b57d8aab50ee5b56343851bae23e782cfbb5f",
+  "command_log_sha256": "0595a26512e06ca5126d4f288f8068b6b634b731269205687565319cb193186c"
+}

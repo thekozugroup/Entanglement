@@ -1,0 +1,185 @@
+{
+  "started_utc": "2026-12-01T19:35:25.669327+00:00",
+  "scope": "Four explicitly paired Linux daemons on one machine. Observational unary selection; no saturation claim.",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+  "archive_sha256": "b9f5c5d3a125eaae7978f99392636a16b188b5d1817782eeb3dbe468ffc1852c",
+  "manifest_sha256": "13a5821f7403069b6056ca33e7ce10729a84613063b6825081bfcfd368608b56",
+  "helper_sha256": "a5542e1ece9cad59b3aeaeddb60af6a356051134a98022f5cee67e9d91eb8e78",
+  "driver_sha256": "1f297a2277b0c142a3a134b13f2363ec4498d6a1bcdd4d98d24f45acd9b538d8",
+  "stages": [
+    {
+      "kind": "brief",
+      "nonce": "b73125c119b8100a51563e2d",
+      "worker": "W1",
+      "start_ms": 1796153738809,
+      "end_ms": 1796153738809,
+      "reason": "fit ok, rtt=109ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "rpc_score": 1.8799999
+    },
+    {
+      "kind": "brief",
+      "nonce": "360ab9431016b1c3c7cb110f",
+      "worker": "W2",
+      "start_ms": 1796153738822,
+      "end_ms": 1796153738822,
+      "reason": "fit ok, rtt=98ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "rpc_score": 1.9138463
+    },
+    {
+      "kind": "brief",
+      "nonce": "1aa16be2981cfe43898e126b",
+      "worker": "W2",
+      "start_ms": 1796153738834,
+      "end_ms": 1796153738834,
+      "reason": "fit ok, rtt=98ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "rpc_score": 1.9138463
+    }
+  ],
+  "direction": "new-to-old",
+  "per_node_archives": {
+    "A": {
+      "role": "new",
+      "archive": "b9f5c5d3a125eaae7978f99392636a16b188b5d1817782eeb3dbe468ffc1852c",
+      "commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+      "source": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+      "daemon_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385",
+      "cli_sha256": "de0987bc74e8e9ac4ac85eed7ec8dfc0e6de9c05ddc521d8a70a26d1235f9ec1"
+    },
+    "C": {
+      "role": "new",
+      "archive": "b9f5c5d3a125eaae7978f99392636a16b188b5d1817782eeb3dbe468ffc1852c",
+      "commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+      "source": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+      "daemon_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385",
+      "cli_sha256": "de0987bc74e8e9ac4ac85eed7ec8dfc0e6de9c05ddc521d8a70a26d1235f9ec1"
+    },
+    "W1": {
+      "role": "old",
+      "archive": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+      "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+      "source": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+      "daemon_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+      "cli_sha256": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4"
+    },
+    "W2": {
+      "role": "old",
+      "archive": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+      "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+      "source": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+      "daemon_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a",
+      "cli_sha256": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4"
+    }
+  },
+  "package_files": {
+    "plugin.wasm.sig": "f9be633fc14e63c6b97ac6a6173201a2d273198dad7bd65c16e3aa7a1a7fca2e",
+    "plugin.wasm": "7b9ff7af812509ff420ebad077349ab661b4edff22c88969d9b752324d6b2a0e",
+    "entangle.toml": "466117abb3ed7a8b68434bdf2bdce54db5f491f3d78a78533033c90c19a304df"
+  },
+  "plugin_id": "b60c7e21705dc46206e3406453c28e62/occupancy-observer@0.1.0",
+  "wasm_sha256": "7b9ff7af812509ff420ebad077349ab661b4edff22c88969d9b752324d6b2a0e",
+  "identities": {
+    "A": {
+      "peer": "a1b8ff693955b07edcc8fff60e207ca4",
+      "public_key": "df17ffbc9c81b3f9243e48fd3f689c1fe859c03baf45863588eb4f302278a4b3",
+      "pid": 261613,
+      "executable_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385"
+    },
+    "C": {
+      "peer": "2859776c56b8e9fdfbce53e43bdce760",
+      "public_key": "3d5943e3df1d9e2f4dea6f99de18f9098e1ac14a7c14e62dd9cca8f1199a25c8",
+      "pid": 261620,
+      "executable_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385"
+    },
+    "W1": {
+      "peer": "b60c7e21705dc46206e3406453c28e62",
+      "public_key": "d1d6751c834916d4a9a9545906ed60f725d57efa965fb74504fd404ac098e0a0",
+      "pid": 261597,
+      "executable_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a"
+    },
+    "W2": {
+      "peer": "b42a112c97c0a66a3c35793fbc02ffb3",
+      "public_key": "1274e4227888633718614fe7eff083f62a0f68f1b4b9c3631a3e0bdbc51ea904",
+      "pid": 261605,
+      "executable_sha256": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a"
+    }
+  },
+  "live_worker_capacity_inputs": {
+    "W1": {
+      "cpu_max": "400000 100000",
+      "cgroup": "0::/",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "source_derived_capacity_cores": 4.0
+    },
+    "W2": {
+      "cpu_max": "400000 100000",
+      "cgroup": "0::/",
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "source_derived_capacity_cores": 4.0
+    }
+  },
+  "before": {
+    "W1": 1,
+    "W2": 2
+  },
+  "fresh_directed_controls": [
+    {
+      "kind": "brief",
+      "nonce": "0aa323767179b7ebee50845c",
+      "worker": "W1",
+      "start_ms": 1796153739860,
+      "end_ms": 1796153739860,
+      "reason": "fit ok, rtt=46ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "rpc_score": 2.073846
+    },
+    {
+      "kind": "brief",
+      "nonce": "985073125bd0d7fa129b5c21",
+      "worker": "W2",
+      "start_ms": 1796153739885,
+      "end_ms": 1796153739885,
+      "reason": "fit ok, rtt=74ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "rpc_score": 1.9876924
+    }
+  ],
+  "held": {
+    "kind": "hold",
+    "nonce": "855af21eb341e15a7c98a53b",
+    "worker": "W2",
+    "start_ms": 1796153738927,
+    "end_ms": 1796153744928,
+    "reason": "fit ok, rtt=59ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+    "rpc_score": 2.0338461
+  },
+  "independent": {
+    "kind": "brief",
+    "nonce": "e6d7794267ecf2ae9172d00d",
+    "worker": "W1",
+    "start_ms": 1796153739895,
+    "end_ms": 1796153739895,
+    "reason": "fit ok, rtt=46ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+    "rpc_score": 2.073846
+  },
+  "after": {
+    "W1": 3,
+    "W2": 4
+  },
+  "guest_intervals_overlap": true,
+  "controls_inside_hold": true,
+  "selected_occupied": false,
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "exit_code": 0,
+  "finished_utc": "2026-12-01T19:35:45.400755+00:00"
+}

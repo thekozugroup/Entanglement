@@ -1,0 +1,18 @@
+{
+  "command": [
+    "gh",
+    "api",
+    "--method",
+    "GET",
+    "repos/thekozugroup/Entanglement/rules/branches/main",
+    "--jq",
+    "[.[] | {type, ruleset_source_type, required_checks: ((.parameters.required_status_checks // []) | map(.context))}]"
+  ],
+  "started_utc": "2026-12-01T19:49:21.486258+00:00",
+  "finished_utc": "2026-12-01T19:49:23.608002+00:00",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-e618d002/authority-branch-rules.log",
+  "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+}

@@ -1,0 +1,85 @@
+{
+  "wit_git_tree": "955a8b32cfd7fdb95516e99e92848cb96c887603",
+  "source_files_sha256": {
+    "sensor.py": "69c63fef85944356b0dbaba51ae7aac5a04dac11c927b1e1c13516cc8595f4b4",
+    "entangle.toml": "97078f4d63f7b1b0627d9a243dadec3ed010344a3a02a7426ae9976c9e522288"
+  },
+  "compiler_wheel_sha256": "8623cd8cab8453cb0cd8bf03f3c7103420d06f2f3d360186a280a70a1ca5e89f",
+  "installed_compiler_matches_wheel_sha256": {
+    "componentize_py/__init__.py": "35d962f7e8a77d9d5ed06152fc5fc1eabad7a4ded8887a364f374dcd238a8666",
+    "componentize_py/componentize_py.abi3.so": "260941cadb237f0ae5a19dcbc01220ca48d32dbd58d8e451c6a2f95497e3e291"
+  },
+  "cli_launcher_sha256": "355c00283931a886cd2181d43acf6b3d54157371b49c2b7d43560e5c64f2d302",
+  "commands": [
+    [
+      "/tmp/entangle-58e8-python-component/venv/bin/componentize-py",
+      "-d",
+      "crates/entangle-wit/wit",
+      "-w",
+      "plugin",
+      "componentize",
+      "-p",
+      "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/python-component",
+      "sensor",
+      "-o",
+      "/tmp/entangle-58e8-python-component/sensor.wasm"
+    ],
+    [
+      "/tmp/entangle-58e8-python-component/venv/bin/componentize-py",
+      "-d",
+      "crates/entangle-wit/wit",
+      "-w",
+      "plugin",
+      "componentize",
+      "-p",
+      "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/python-component",
+      "sensor",
+      "-o",
+      "/tmp/entangle-e618d002f4c9-python-component/sensor.wasm"
+    ],
+    [
+      "/tmp/entangle-58e8-python-component/venv/bin/componentize-py",
+      "-d",
+      "crates/entangle-wit/wit",
+      "-w",
+      "plugin",
+      "componentize",
+      "-p",
+      "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/python-component",
+      "sensor",
+      "-o",
+      "/tmp/entangle-e618d002f4c9-python-component/independent-repeat.wasm"
+    ]
+  ],
+  "artifacts": [
+    {
+      "path": "/tmp/entangle-58e8-python-component/sensor.wasm",
+      "size": 18460461,
+      "sha256": "7f780e2db05b682d504415dadaf95a8e3c500655b0ab7e2acd2947508259957c"
+    },
+    {
+      "path": "/tmp/entangle-e618d002f4c9-python-component/sensor.wasm",
+      "size": 18425398,
+      "sha256": "2b7106fad5ca0cc609ae0592695341bfddead59bbac2415cd43a281d49620d12"
+    },
+    {
+      "path": "/tmp/entangle-e618d002f4c9-python-component/independent-repeat.wasm",
+      "size": 18423183,
+      "sha256": "518ecfb6ff5405734144f52e322dd32970e1e17dcf59d3f733ea5d5f5bce3cfc"
+    }
+  ],
+  "changed_top_level_module_indexes_old_current": [
+    76,
+    77
+  ],
+  "changed_top_level_module_indexes_current_repeat": [
+    76,
+    77
+  ],
+  "sections": [
+    443,
+    443,
+    443
+  ],
+  "scope": "Same current compiler installation and command options; per-candidate search/output paths differ across candidates. The old wheel digest is from its recorded provenance. The old installation was not separately binary-hashed at compile time. The current repeat uses the same search directory and a different output filename."
+}

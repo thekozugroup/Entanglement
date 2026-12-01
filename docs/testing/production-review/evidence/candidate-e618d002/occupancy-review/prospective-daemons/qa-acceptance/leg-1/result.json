@@ -1,0 +1,98 @@
+{
+  "started_utc": "2026-12-01T19:30:42.300545+00:00",
+  "scope": "Four explicitly paired Linux daemons on one machine. Observational unary selection; no saturation claim.",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+  "archive_sha256": "b9f5c5d3a125eaae7978f99392636a16b188b5d1817782eeb3dbe468ffc1852c",
+  "manifest_sha256": "13a5821f7403069b6056ca33e7ce10729a84613063b6825081bfcfd368608b56",
+  "helper_sha256": "a5542e1ece9cad59b3aeaeddb60af6a356051134a98022f5cee67e9d91eb8e78",
+  "driver_sha256": "ae2be32c7c1c9a22b602003cc3e411172d57ba689ecda58d49cf83f72bec71fb",
+  "stages": [
+    {
+      "kind": "brief",
+      "nonce": "c2aee02c962a07719f37b09b",
+      "worker": "W1",
+      "start_ms": 1796153456303,
+      "end_ms": 1796153456303,
+      "reason": "fit ok, rtt=53ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+    },
+    {
+      "kind": "brief",
+      "nonce": "d54f4c95c2b31122d323d048",
+      "worker": "W2",
+      "start_ms": 1796153456368,
+      "end_ms": 1796153456368,
+      "reason": "fit ok, rtt=70ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+    },
+    {
+      "kind": "brief",
+      "nonce": "b995532ef1c90e1e655eebe6",
+      "worker": "W1",
+      "start_ms": 1796153456402,
+      "end_ms": 1796153456402,
+      "reason": "fit ok, rtt=53ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+    }
+  ],
+  "package_files": {
+    "plugin.wasm.sig": "fa0c10ac1dbea792cac5362578b286d073e8621f418479c1b2997247e570125b",
+    "plugin.wasm": "7b9ff7af812509ff420ebad077349ab661b4edff22c88969d9b752324d6b2a0e",
+    "entangle.toml": "a7886eca4932431408737f85d3da4d2fa0d784db1879c434b82e4cc4667313f7"
+  },
+  "plugin_id": "b079b2986b131e4bc223c532eac1f089/occupancy-observer@0.1.0",
+  "wasm_sha256": "7b9ff7af812509ff420ebad077349ab661b4edff22c88969d9b752324d6b2a0e",
+  "identities": {
+    "A": {
+      "peer": "a92bdef6c68af22ea989f9891dad7004",
+      "public_key": "4e890350bb2e176e11098bcdf654f728c7f20205e7d2200e408375ad5a315db3",
+      "pid": 259002,
+      "executable_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385"
+    },
+    "C": {
+      "peer": "7e71aa3929a3b1d72fbc947134050bb2",
+      "public_key": "ecce61bc55d5a17b8252127f1eec303eb7f4cdf7a520785b56a894d4af8423ac",
+      "pid": 259008,
+      "executable_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385"
+    },
+    "W1": {
+      "peer": "b079b2986b131e4bc223c532eac1f089",
+      "public_key": "6fdbda6684a9daf88df858913705aafdf902cae2aca720ec5bf27dc2a7b4d732",
+      "pid": 258962,
+      "executable_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385"
+    },
+    "W2": {
+      "peer": "d5d8b42481be2032edd07266bbebaf98",
+      "public_key": "38f7457ab6b4fdea12de1263b5a8b42f5c00e12f486db18a88325748fc8e7801",
+      "pid": 258984,
+      "executable_sha256": "b6fed013ed31205b7f31a85214fd7475a90aee51b0db68768dd76dbdbb246385"
+    }
+  },
+  "before": {
+    "W1": 2,
+    "W2": 1
+  },
+  "held": {
+    "kind": "hold",
+    "nonce": "ea52053aa995df4d554e093f",
+    "worker": "W1",
+    "start_ms": 1796153456493,
+    "end_ms": 1796153462494,
+    "reason": "fit ok, rtt=62ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+  },
+  "independent": {
+    "kind": "brief",
+    "nonce": "fcfaefcb58a1b86eb5c03a02",
+    "worker": "W2",
+    "start_ms": 1796153457265,
+    "end_ms": 1796153457265,
+    "reason": "fit ok, rtt=82ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+  },
+  "after": {
+    "W1": 3,
+    "W2": 2
+  },
+  "guest_intervals_overlap": true,
+  "selected_occupied": false,
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "exit_code": 0,
+  "finished_utc": "2026-12-01T19:31:02.967346+00:00"
+}

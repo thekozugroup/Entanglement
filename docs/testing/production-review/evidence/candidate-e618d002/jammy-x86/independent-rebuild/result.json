@@ -1,0 +1,78 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_utc": "2026-12-01T20:40:20.848893+00:00",
+  "plan_sha256": "da19748433749f12c62d69ff4d65bf92d8ce0afb784bd771fdf603620f44c671",
+  "primary_receipt_sha256": "94c3271ee8a6d715178958a017bbbd59b89b3b0aaa218ab0e92a1511c5b285f5",
+  "primary_archive_sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+  "empty_work_path_before": true,
+  "empty_pid_marker_before": true,
+  "registry_files_verified": 1141,
+  "command": [
+    "docker",
+    "exec",
+    "--user",
+    "65534:65534",
+    "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+    "setsid",
+    "--wait",
+    "sh",
+    "-c",
+    "echo $$ > \"$1\"; shift; exec \"$@\"",
+    "owned-native-process",
+    "/private/entangle-native-a80ca6b25cce.pid",
+    "/usr/bin/timeout",
+    "--signal=TERM",
+    "--kill-after=30s",
+    "50m",
+    "/bin/sh",
+    "/inputs/e618d002-x86/build.sh",
+    "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+    "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+    "ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6",
+    "/private/entangle-native-a80ca6b25cce"
+  ],
+  "container": "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+  "secondary_archive_path": "/workspace/Entanglement/target/release-candidate/e618d002f4c9-ubuntu22-x86-independent/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+  "independent_compilation_same_physical_host": true,
+  "build_exit": 0,
+  "comparisons": {
+    "entangle": {
+      "byte_equal": true,
+      "primary_sha256": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+      "secondary_sha256": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24"
+    },
+    "entangled": {
+      "byte_equal": true,
+      "primary_sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+      "secondary_sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465"
+    },
+    "archive": {
+      "byte_equal": true,
+      "primary_sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+      "secondary_sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59"
+    },
+    ".sha256": {
+      "byte_equal": true,
+      "primary_sha256": "f7adc1517aac99930ce4918acf08a08ae76eb3bc4ef238467cc01f6c4f7c7be5",
+      "secondary_sha256": "f7adc1517aac99930ce4918acf08a08ae76eb3bc4ef238467cc01f6c4f7c7be5"
+    },
+    ".b3": {
+      "byte_equal": true,
+      "primary_sha256": "931525c60272791751ba273d10c6d07753c68f9f40a8799bf5177e526759de4f",
+      "secondary_sha256": "931525c60272791751ba273d10c6d07753c68f9f40a8799bf5177e526759de4f"
+    }
+  },
+  "secondary_sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+  "secondary_blake3": "b0c84fff81a090228c750495cb73dfb965a427810ad67e46bbd24215dfa83b9f",
+  "all_equal": true,
+  "cargo_entangle": {
+    "primary_sha256": "bdac97f34e4ebdc9abb366b83a5134f9cb51827ea86006800f7606799a0d6ab7",
+    "secondary_sha256": "bdac97f34e4ebdc9abb366b83a5134f9cb51827ea86006800f7606799a0d6ab7",
+    "retained_path": "/workspace/Entanglement/target/release-candidate/e618d002f4c9-ubuntu22-x86-independent/cargo-entangle"
+  },
+  "exit_code": 0,
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "finished_utc": "2026-12-01T21:02:48.226823+00:00",
+  "build_log_sha256": "db408af28553b386c1aa9b624f95677b41941a69dc043f309e7c58a82e6e17ea"
+}

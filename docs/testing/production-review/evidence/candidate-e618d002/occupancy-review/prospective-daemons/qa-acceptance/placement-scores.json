@@ -1,0 +1,155 @@
+[
+  {
+    "file": "leg-1/result.json",
+    "sha256": "585092bb2c7902376e14ae14f37c06dafe6350ee9d97629a66261f7962597ebf",
+    "interval": true,
+    "rows": [
+      {
+        "stage": "initial",
+        "worker": "W1",
+        "rtt_ms": 53,
+        "occupancy": 0,
+        "reconstructed_score_at_four_cores": 2.0523076923076924,
+        "recorded_rpc_score": null
+      },
+      {
+        "stage": "hold",
+        "worker": "W1",
+        "rtt_ms": 62,
+        "occupancy": 0,
+        "reconstructed_score_at_four_cores": 2.0246153846153847,
+        "recorded_rpc_score": null
+      },
+      {
+        "stage": "choice",
+        "worker": "W2",
+        "rtt_ms": 82,
+        "occupancy": 0,
+        "reconstructed_score_at_four_cores": 1.9630769230769232,
+        "recorded_rpc_score": null
+      }
+    ],
+    "live_cpu_inputs": null
+  },
+  {
+    "file": "leg-2/result.json",
+    "sha256": "525063595854d90ddbebb04fc914278ba694fa25ec06db6c33a18797343ae3ae",
+    "interval": true,
+    "rows": [
+      {
+        "stage": "initial",
+        "worker": "W2",
+        "rtt_ms": 140,
+        "occupancy": 0,
+        "reconstructed_score_at_four_cores": 1.7846153846153847,
+        "recorded_rpc_score": null
+      },
+      {
+        "stage": "hold",
+        "worker": "W2",
+        "rtt_ms": 131,
+        "occupancy": 0,
+        "reconstructed_score_at_four_cores": 1.8123076923076924,
+        "recorded_rpc_score": null
+      },
+      {
+        "stage": "directed",
+        "worker": "W1",
+        "rtt_ms": 116,
+        "occupancy": 0,
+        "reconstructed_score_at_four_cores": 1.8584615384615384,
+        "recorded_rpc_score": null
+      },
+      {
+        "stage": "directed",
+        "worker": "W2",
+        "rtt_ms": 37,
+        "occupancy": 1,
+        "reconstructed_score_at_four_cores": 1.9765384615384616,
+        "recorded_rpc_score": null
+      },
+      {
+        "stage": "choice",
+        "worker": "W2",
+        "rtt_ms": 37,
+        "occupancy": 1,
+        "reconstructed_score_at_four_cores": 1.9765384615384616,
+        "recorded_rpc_score": null
+      }
+    ],
+    "live_cpu_inputs": null
+  },
+  {
+    "file": "score-control/result.json",
+    "sha256": "ad9ee17374718710e331aa8194e1630170b7cc1c907d4ba214de626bb2aeab21",
+    "interval": true,
+    "rows": [
+      {
+        "stage": "initial",
+        "worker": "W1",
+        "rtt_ms": 73,
+        "occupancy": 0,
+        "reconstructed_score_at_four_cores": 1.9907692307692308,
+        "recorded_rpc_score": 1.9907691
+      },
+      {
+        "stage": "hold",
+        "worker": "W1",
+        "rtt_ms": 136,
+        "occupancy": 0,
+        "reconstructed_score_at_four_cores": 1.796923076923077,
+        "recorded_rpc_score": 1.7969229
+      },
+      {
+        "stage": "directed",
+        "worker": "W1",
+        "rtt_ms": 109,
+        "occupancy": 1,
+        "reconstructed_score_at_four_cores": 1.7550000000000001,
+        "recorded_rpc_score": 1.7549999
+      },
+      {
+        "stage": "directed",
+        "worker": "W2",
+        "rtt_ms": 88,
+        "occupancy": 0,
+        "reconstructed_score_at_four_cores": 1.9446153846153844,
+        "recorded_rpc_score": 1.9446154
+      },
+      {
+        "stage": "choice",
+        "worker": "W2",
+        "rtt_ms": 88,
+        "occupancy": 0,
+        "reconstructed_score_at_four_cores": 1.9446153846153844,
+        "recorded_rpc_score": 1.9446154
+      }
+    ],
+    "live_cpu_inputs": {
+      "W1": {
+        "cpu_max": "400000 100000",
+        "cgroup": "0::/",
+        "affinity": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "source_derived_capacity_cores": 4.0
+      },
+      "W2": {
+        "cpu_max": "400000 100000",
+        "cgroup": "0::/",
+        "affinity": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "source_derived_capacity_cores": 4.0
+      }
+    }
+  }
+]

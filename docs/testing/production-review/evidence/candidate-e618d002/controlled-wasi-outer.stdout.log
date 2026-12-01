@@ -1,0 +1,63 @@
+UTC start 2026-12-01T20:14:14Z
+source before sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317
+commit e618d002f4c9b2cea6ee64d98bd475f14dc23e32
+rustc 1.91.1 (ed61e7d7e 2025-11-07)
+Linux 6.18.64 x86_64
+command tar -xzf /workspace/Entanglement/target/release-candidate/e618d002f4c9/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz -C /tmp/entangle-successor-libtest.4DwRfn
+17272e1cad68b7bb64ffa0c26f8dcc4bf7648a58fc7cd53a354fe9dcb29522da  /tmp/entangle-successor-libtest.4DwRfn/entanglement-v0.1.0-x86_64-unknown-linux-gnu/entangle
+5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3  /tmp/entangle-successor-libtest.4DwRfn/entanglement-v0.1.0-x86_64-unknown-linux-gnu/entangled
+command cargo test --offline --locked --target wasm32-wasip2 --target-dir /tmp/entangle-wasip2-libtest-target --no-run --test atc_spec -p entangle-types -p entangle-manifest --message-format=json
+command rustc --target wasm32-wasip2 --test scripts/tests/fixtures/libtest_retry.rs -o /tmp/entangle-successor-libtest.4DwRfn/libtest_retry.wasm
+4d7e2d5b7371b6cb50971e61894e166c62c5999029fc27d55b5b048b7bb534ca  /tmp/entangle-wasip2-libtest-target/wasm32-wasip2/debug/deps/atc_spec-2645d963939b5c9c.wasm
+f99bee18fb23617532b1599ef21198b13d4c53706ecbb486ee382669cdbc2703  /tmp/entangle-wasip2-libtest-target/wasm32-wasip2/debug/deps/atc_spec-391741bfafdebd84.wasm
+b83bd884c88d0e3f3a54b1b70cc91e88f4ee74a1d91b39f7fa7f6d6edf7fe3bb  /tmp/entangle-successor-libtest.4DwRfn/libtest_retry.wasm
+command python3 scripts/tests/distributed-rust-tests.py --bin-dir /tmp/entangle-successor-libtest.4DwRfn/entanglement-v0.1.0-x86_64-unknown-linux-gnu --types-wasm /tmp/entangle-wasip2-libtest-target/wasm32-wasip2/debug/deps/atc_spec-2645d963939b5c9c.wasm --manifest-wasm /tmp/entangle-wasip2-libtest-target/wasm32-wasip2/debug/deps/atc_spec-391741bfafdebd84.wasm --retry-wasm /tmp/entangle-successor-libtest.4DwRfn/libtest_retry.wasm
+exit 0
+source after sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317
+UTC finish 2026-12-01T20:14:48Z
+{
+  "full": {
+    "counts": {
+      "passed": 14,
+      "flaky": 0,
+      "failed": 0,
+      "ignored": 8,
+      "error": 0
+    },
+    "filtered": 0,
+    "elapsed_ms": 204
+  },
+  "filtered": {
+    "counts": {
+      "passed": 5,
+      "flaky": 0,
+      "failed": 0,
+      "ignored": 0,
+      "error": 0
+    },
+    "filtered": 11,
+    "elapsed_ms": 89
+  },
+  "failure": {
+    "counts": {
+      "passed": 0,
+      "flaky": 0,
+      "failed": 1,
+      "ignored": 0,
+      "error": 0
+    },
+    "filtered": 1,
+    "elapsed_ms": 78
+  },
+  "retry_fixture": {
+    "counts": {
+      "passed": 0,
+      "flaky": 1,
+      "failed": 0,
+      "ignored": 1,
+      "error": 0
+    },
+    "filtered": 0,
+    "elapsed_ms": 101
+  }
+}

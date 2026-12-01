@@ -1,0 +1,11 @@
+{"timestamp":"2026-12-01T20:26:17.646897Z","level":"INFO","fields":{"message":"entangled starting","version":"0.1.0","socket":"/state/.entangle/sock","pid":83},"target":"entangled"}
+{"timestamp":"2026-12-01T20:26:17.647117Z","level":"INFO","fields":{"message":"RPC server listening","socket_path":"/state/.entangle/sock"},"target":"entangle_bin::server"}
+{"timestamp":"2026-12-01T20:26:17.669381Z","level":"INFO","fields":{"message":"mesh.iroh scheduler transport listening","peer_id":"46ada016031fa14b6019f0ba4b737ecd","addrs":"[127.0.0.1:28443]","relay":false},"target":"entangle_bin::remote"}
+{"timestamp":"2026-12-01T20:26:17.669477Z","level":"INFO","fields":{"message":"daemon identity ready","local_peer_id":"46ada016031fa14b6019f0ba4b737ecd"},"target":"entangled"}
+{"timestamp":"2026-12-01T20:26:17.671500Z","level":"WARN","fields":{"message":"maintenance: identity has no backup sentinel — after backing up, run: touch ~/.entangle/.identity_backed_up","identity":"/state/.entangle/identity.key"},"target":"entangle_bin::maintenance"}
+{"timestamp":"2026-12-01T20:26:23.222315Z","level":"INFO","fields":{"message":"broker audit","event":"PluginRegistered { plugin: PluginId { publisher: \"46ada016031fa14b6019f0ba4b737ecd\", name: \"json-pointer\", version: Version { major: 0, minor: 1, patch: 0 } }, declared_tier: Pure, implied_tier: Pure, effective_tier: Pure, at: SystemTime { tv_sec: 1796156783, tv_nsec: 222295782 } }"},"target":"entangle::audit"}
+{"timestamp":"2026-12-01T20:26:24.831523Z","level":"INFO","fields":{"message":"scheduler: executing task for remote peer","peer":"f534ccf1e78ce7cc089a5ff6513f69e4","plugin":"46ada016031fa14b6019f0ba4b737ecd/json-pointer@0.1.0","input_bytes":97,"timeout_ms":29962},"target":"entangle_scheduler::remote"}
+{"timestamp":"2026-12-01T20:26:25.475386Z","level":"INFO","fields":{"message":"received SIGTERM"},"target":"entangled"}
+{"timestamp":"2026-12-01T20:26:25.475417Z","level":"INFO","fields":{"message":"shutting down entangled"},"target":"entangled"}
+{"timestamp":"2026-12-01T20:26:25.475795Z","level":"INFO","fields":{"message":"maintenance loop shut down cleanly"},"target":"entangle_bin::maintenance"}
+{"timestamp":"2026-12-01T20:26:25.476648Z","level":"INFO","fields":{"message":"entangled stopped"},"target":"entangled"}

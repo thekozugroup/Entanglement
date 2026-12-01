@@ -1,0 +1,29 @@
+{
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "reviewer": "independent QA (/root/independent_qa)",
+  "reviewed_utc": "2026-12-01T20:11:59.200525+00:00",
+  "exit_code": 0,
+  "report": "qa-security-review.md",
+  "report_sha256": "650e9dc1e11778a4f93fa4dc4726ae5f3b92e5e296b7d69bd6c8a36e24e8f42f",
+  "evidence_sha256": {
+    "qa-source-review.md": "b01ba47f293b7424a9675a6d150acf8401df756d42bd7e75edf5b39a188da2bb",
+    "dependencies.json": "b253826d06ba66745727c39d0b958fe076ca6ad4254faee48b40f8c3134bcc16",
+    "workspace-tests/index.json": "27190acc80d86b76b8cbcf2f06032fdff84ccb05a94d76305026dceb054bcca6",
+    "independent-transition/receipt.json": "d6891847e74530828a2371207f60fed411bbcb3e2ddb18fd8a89521856992258",
+    "independent-transition/legacy-check-receipt.json": "8c59daa520a5db41ca7655acab81ae69247086f82dfb6119dce1fc655879fd73",
+    "qa-publisher-incident.json": "5b6fcdf66412373447adab3b97d51e17b32a64b79fcb8ad39c9a8546cd157703",
+    "auth-live-scorer-receipt.json": "61da115d3702e8e954a727c25e494a77cfc1071b7c92152680c8958ebee1ea8d",
+    "auth-live-linux.json": "938bed686101618cca0e24ef89696dcb3cafdef8dc3d8cd2c3fe9fc4518ad6ea",
+    "recovery-linux.json": "f2e9e826f7cb5489101459c6651ec57e5f3521fd381e5bcdd573ed51cf147221",
+    "oci-distribution-https.json": "d7c595d80e63dfd45d1d8c0d22bc876c2fe073c32a7fda8b25704ebba7f283ed",
+    "live-publisher.json": "1cb6c0a7525c2bff097d77f25dc4928b38210603d049aa7ac22391affe963dac",
+    "scheduler-regressions.json": "22650afe5c2f6aebd9b839e019af93ba2d6a27f663008a3d65f8feb47ac86f2a",
+    "scheduler-daemon-acceptance/result.json": "16c22fb9937ac97e13fb43bd327e81c3bbca139c36b11d9fb335e5fd47174497",
+    "unary-worker-occupancy/independent-review.json": "868c8a2844f422d3c2f81ac6c79ef30eeae29761c313ad771267f67cfad3bb62",
+    "main-branch-metadata.json": "6aca19f3def7dd66b2dc7f1c78b78be9901f753f537931bcd803a1dfeddef4d2",
+    "authority-branch-recheck.json": "dec3f9b0c259ded485a1ae512a25bfac8625b3eadd5b50981e15bd6481968635",
+    "authority-branch-rules.json": "96908e995d70a96511d19da146d58acf762de9beb557d90fecc1e3a50bb5fd24"
+  },
+  "scope": "Authenticated unary telemetry, signed compatibility, Linux trust and recovery, scoped dependency policy and publisher incident response; separately identified missing hosted enforcement."
+}

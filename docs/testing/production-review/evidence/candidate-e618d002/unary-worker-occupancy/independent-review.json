@@ -1,0 +1,124 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "archive_sha256": "94ef71e9bdc2605b697e0e4c460f1ab64ca7140176da3706b518f18d3558f7f7",
+  "protocol_sha256": "ac3df4e0e7cc7d3e8a1ee7f3ae076c01fe1152f6409a97d97560ff5c77d8a1cc",
+  "legs": [
+    {
+      "leg": "directed-1",
+      "sha256": "4f71eb4a1a7a1d4a6e52400439d5e9c933634e17c550daff7de5b3be05761132",
+      "held": "W2",
+      "choice": "W1",
+      "guest_hold_ms": 6001,
+      "placements": [
+        {
+          "kind": "brief",
+          "nonce": "cb2cec5cacfb9e2b8f9e03fa",
+          "worker": "W1",
+          "start_ms": 1796155807301,
+          "end_ms": 1796155807301,
+          "reason": "fit ok, rtt=16ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+        },
+        {
+          "kind": "brief",
+          "nonce": "cb5c9cc8cabfcb8eeed26a01",
+          "worker": "W2",
+          "start_ms": 1796155807363,
+          "end_ms": 1796155807363,
+          "reason": "fit ok, rtt=16ms, bw=0 bps, load=0.00, cost=1.00, in_flight=1"
+        },
+        {
+          "kind": "brief",
+          "nonce": "607684d31563f3cca6b5ba17",
+          "worker": "W1",
+          "start_ms": 1796155807379,
+          "end_ms": 1796155807379,
+          "reason": "fit ok, rtt=16ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+        }
+      ],
+      "delta": {
+        "W2": 2,
+        "W1": 2
+      }
+    },
+    {
+      "leg": "directed-2",
+      "sha256": "09cc6761b253fa2b92207118ea731016487b1661613a21efff7fa327c3698645",
+      "held": "W2",
+      "choice": "W1",
+      "guest_hold_ms": 6001,
+      "placements": [
+        {
+          "kind": "brief",
+          "nonce": "c72ba5fa27f5d06462631c58",
+          "worker": "W1",
+          "start_ms": 1796155821401,
+          "end_ms": 1796155821401,
+          "reason": "fit ok, rtt=11ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+        },
+        {
+          "kind": "brief",
+          "nonce": "18001eca364a225a400def49",
+          "worker": "W2",
+          "start_ms": 1796155821423,
+          "end_ms": 1796155821423,
+          "reason": "fit ok, rtt=9ms, bw=0 bps, load=0.00, cost=1.00, in_flight=1"
+        },
+        {
+          "kind": "brief",
+          "nonce": "bab256120ab5df0fef78a444",
+          "worker": "W1",
+          "start_ms": 1796155821462,
+          "end_ms": 1796155821462,
+          "reason": "fit ok, rtt=11ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+        }
+      ],
+      "delta": {
+        "W2": 2,
+        "W1": 2
+      }
+    },
+    {
+      "leg": "score-control",
+      "sha256": "282e546433ca6b0bb81b855358fa331c13ad0e307add44949581c0f5312a1a1f",
+      "held": "W2",
+      "choice": "W1",
+      "guest_hold_ms": 6002,
+      "placements": [
+        {
+          "kind": "brief",
+          "nonce": "b87dbced54623ed7f01ff7d1",
+          "worker": "W1",
+          "start_ms": 1796155834377,
+          "end_ms": 1796155834377,
+          "reason": "fit ok, rtt=61ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+          "rpc_score": 2.0276923
+        },
+        {
+          "kind": "brief",
+          "nonce": "ab1d1e4360ae523b1948edb9",
+          "worker": "W2",
+          "start_ms": 1796155834390,
+          "end_ms": 1796155834390,
+          "reason": "fit ok, rtt=28ms, bw=0 bps, load=0.00, cost=1.00, in_flight=1",
+          "rpc_score": 2.0042307
+        },
+        {
+          "kind": "brief",
+          "nonce": "4a74bdd3e0fdabfb139639cb",
+          "worker": "W1",
+          "start_ms": 1796155834397,
+          "end_ms": 1796155834397,
+          "reason": "fit ok, rtt=61ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+          "rpc_score": 2.0276923
+        }
+      ],
+      "delta": {
+        "W2": 2,
+        "W1": 2
+      }
+    }
+  ],
+  "reviewer": "independent QA (/root/independent_qa)",
+  "scope": "independent one-host real-daemon execution, conditional placement preference"
+}

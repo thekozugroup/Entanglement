@@ -1,0 +1,352 @@
+{
+  "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 /tmp/entangle-final-package-operator.py --candidate-root /workspace/Entanglement --cargo-entangle /workspace/Entanglement/target/release/cargo-entangle --output /workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/package-operator --expected-source sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_at_utc": "2026-12-01T20:12:24+00:00",
+  "host": {
+    "kernel": "6.18.64",
+    "os": "Linux",
+    "arch": "x86_64"
+  },
+  "binary": "/workspace/Entanglement/target/release/cargo-entangle",
+  "binary_before": "d3d6eda6b02609ab8a596a34e2ec72e1c9ddccde01a4a2405edb41f0caf51ee0",
+  "candidate_lock_sha256": "ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6",
+  "explicit_env": {
+    "CARGO_HOME": "/workspace/.entanglement-dev/cargo",
+    "CARGO_BUILD_JOBS": "2",
+    "CARGO_NET_OFFLINE": null,
+    "RUSTUP_HOME": "/workspace/.entanglement-dev/rustup",
+    "RUSTUP_TOOLCHAIN": null
+  },
+  "stages": [
+    {
+      "name": "Source before the suite",
+      "argv": [
+        "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+        "scripts/production_score.py",
+        "--source-id"
+      ],
+      "cwd": "/workspace/Entanglement",
+      "exit_code": 0
+    },
+    {
+      "name": "Frozen Git commit",
+      "argv": [
+        "git",
+        "rev-parse",
+        "HEAD"
+      ],
+      "cwd": "/workspace/Entanglement",
+      "exit_code": 0
+    },
+    {
+      "name": "Git source timestamp",
+      "argv": [
+        "git",
+        "show",
+        "-s",
+        "--format=%ct",
+        "e618d002f4c9b2cea6ee64d98bd475f14dc23e32"
+      ],
+      "cwd": "/workspace/Entanglement",
+      "exit_code": 0
+    },
+    {
+      "name": "Tool version",
+      "argv": [
+        "cargo",
+        "-Vv"
+      ],
+      "cwd": "/workspace/Entanglement",
+      "exit_code": 0
+    },
+    {
+      "name": "Tool version",
+      "argv": [
+        "rustc",
+        "-Vv"
+      ],
+      "cwd": "/workspace/Entanglement",
+      "exit_code": 0
+    },
+    {
+      "name": "Tool version",
+      "argv": [
+        "git",
+        "--version"
+      ],
+      "cwd": "/workspace/Entanglement",
+      "exit_code": 0
+    },
+    {
+      "name": "Tool version",
+      "argv": [
+        "zstd",
+        "--version"
+      ],
+      "cwd": "/workspace/Entanglement",
+      "exit_code": 0
+    },
+    {
+      "name": "Tool version",
+      "argv": [
+        "openssl",
+        "version"
+      ],
+      "cwd": "/workspace/Entanglement",
+      "exit_code": 0
+    },
+    {
+      "name": "Cargo resolves the candidate subcommand",
+      "argv": [
+        "cargo",
+        "entangle",
+        "--version"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Clone frozen source",
+      "argv": [
+        "git",
+        "clone",
+        "--no-local",
+        "--no-checkout",
+        "--",
+        "/workspace/Entanglement",
+        "/tmp/entangle final signed package dx29gl56/first source checkout"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Check out exact candidate commit",
+      "argv": [
+        "git",
+        "checkout",
+        "--detach",
+        "e618d002f4c9b2cea6ee64d98bd475f14dc23e32"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56/first source checkout",
+      "exit_code": 0
+    },
+    {
+      "name": "Clone frozen source",
+      "argv": [
+        "git",
+        "clone",
+        "--no-local",
+        "--no-checkout",
+        "--",
+        "/workspace/Entanglement",
+        "/tmp/entangle final signed package dx29gl56/independent rebuild checkout"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Check out exact candidate commit",
+      "argv": [
+        "git",
+        "checkout",
+        "--detach",
+        "e618d002f4c9b2cea6ee64d98bd475f14dc23e32"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56/independent rebuild checkout",
+      "exit_code": 0
+    },
+    {
+      "name": "Generate ephemeral fixture publisher",
+      "argv": [
+        "openssl",
+        "genpkey",
+        "-algorithm",
+        "Ed25519",
+        "-out",
+        "/tmp/entangle final signed package dx29gl56/ephemeral publisher.pem"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Derive fixture verifying key",
+      "argv": [
+        "openssl",
+        "pkey",
+        "-in",
+        "/tmp/entangle final signed package dx29gl56/ephemeral publisher.pem",
+        "-pubout",
+        "-out",
+        "/tmp/entangle final signed package dx29gl56/publisher public.pem"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Read verifying key bytes",
+      "argv": [
+        "openssl",
+        "pkey",
+        "-pubin",
+        "-in",
+        "/tmp/entangle final signed package dx29gl56/publisher public.pem",
+        "-outform",
+        "DER"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Package pinned hello-world source in a clean build",
+      "argv": [
+        "cargo",
+        "entangle",
+        "package",
+        "/tmp/entangle final signed package dx29gl56/first source checkout/examples/hello-world",
+        "--source-url",
+        "https://github.com/thekozugroup/Entanglement.git",
+        "--key",
+        "/tmp/entangle final signed package dx29gl56/ephemeral publisher.pem",
+        "--out",
+        "/tmp/entangle final signed package dx29gl56/first package.tar.zst"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Package pinned hello-world source in a clean build",
+      "argv": [
+        "cargo",
+        "entangle",
+        "package",
+        "/tmp/entangle final signed package dx29gl56/first source checkout/examples/hello-world",
+        "--source-url",
+        "https://github.com/thekozugroup/Entanglement.git",
+        "--key",
+        "/tmp/entangle final signed package dx29gl56/ephemeral publisher.pem",
+        "--out",
+        "/tmp/entangle final signed package dx29gl56/second package.tar.zst"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Decompress for archive layout inspection",
+      "argv": [
+        "zstd",
+        "-dc",
+        "--",
+        "/tmp/entangle final signed package dx29gl56/first package.tar.zst"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Sign the compressed archive",
+      "argv": [
+        "cargo",
+        "entangle",
+        "sign",
+        "/tmp/entangle final signed package dx29gl56/first package.tar.zst",
+        "--key",
+        "/tmp/entangle final signed package dx29gl56/ephemeral publisher.pem"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Independently verify detached Ed25519 over archive SHA-256",
+      "argv": [
+        "openssl",
+        "pkeyutl",
+        "-verify",
+        "-pubin",
+        "-inkey",
+        "/tmp/entangle final signed package dx29gl56/publisher public.pem",
+        "-sigfile",
+        "/tmp/entangle final signed package dx29gl56/first package.tar.zst.sig",
+        "-rawin",
+        "-in",
+        "/tmp/entangle final signed package dx29gl56/archive digest.bin"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Rebuild from an independently checked-out source",
+      "argv": [
+        "cargo",
+        "entangle",
+        "verify",
+        "--rebuild",
+        "/tmp/entangle final signed package dx29gl56/first package.tar.zst",
+        "--keyring",
+        "/tmp/entangle final signed package dx29gl56/fixture keyring.toml",
+        "--source",
+        "/tmp/entangle final signed package dx29gl56/independent rebuild checkout"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 0
+    },
+    {
+      "name": "Reject tampering before resolving source",
+      "argv": [
+        "cargo",
+        "entangle",
+        "verify",
+        "--rebuild",
+        "/tmp/entangle final signed package dx29gl56/first package.tar.zst",
+        "--keyring",
+        "/tmp/entangle final signed package dx29gl56/fixture keyring.toml",
+        "--source",
+        "/tmp/entangle final signed package dx29gl56/nonexistent source"
+      ],
+      "cwd": "/tmp/entangle final signed package dx29gl56",
+      "exit_code": 1
+    },
+    {
+      "name": "Source after the suite",
+      "argv": [
+        "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+        "scripts/production_score.py",
+        "--source-id"
+      ],
+      "cwd": "/workspace/Entanglement",
+      "exit_code": 0
+    }
+  ],
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "serial_archive_sha256": [
+    "f3be1d4717b68597cc5c44e5b0fd9984fca021f864c3c3a3551cba8828447b9a",
+    "f3be1d4717b68597cc5c44e5b0fd9984fca021f864c3c3a3551cba8828447b9a"
+  ],
+  "archive_entry_sha256": {
+    "entangle.toml": "ce253a2a03f23a21fb68b59f69674f748291c575d978db04f7d0b131754112a6",
+    "plugin.wasm": "163fcf6985680660fcce7d30027ff6a013f32575bf5c2e8752d3492e9b3d01bc",
+    "plugin.wasm.sig": "11750abaee9ab1bc8d43faccc2ee85f2688a63ebe747f9eaf1deeebbdd220b48",
+    "rebuild.json": "904ff751081007c7882de2e1ef749bd1c81bdace5ccbe6d3934c60ce7ee7fa0c"
+  },
+  "plugin_id": "e78e8701a3b2e74ce690a5f544cbf888/hello-world@0.1.0",
+  "provenance": {
+    "version": 1,
+    "source_url": "https://github.com/thekozugroup/Entanglement.git",
+    "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+    "project": "examples/hello-world",
+    "source_date_epoch": 1796154391,
+    "rust_toolchain": "1.91.1",
+    "lock_sha256": "f39de25a8789fe8c9b12e2b86c1f334223210aafc2ec8598d2a0c7055b8edea1",
+    "zstd_version": "1.6.0",
+    "zstd_threads": 1
+  },
+  "detached_signature_sha256": "581a854be4ff11c179294a734fa638b53da57687ddd6cf9b2d0d8bc45c5969de",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "binary_after": "d3d6eda6b02609ab8a596a34e2ec72e1c9ddccde01a4a2405edb41f0caf51ee0",
+  "source_matches": true,
+  "binary_matches": true,
+  "path": "docs/testing/production-review/evidence/candidate-e618d002/package-operator/package-operator.log",
+  "sha256": "a7d9c102abc03aa1a6063a693c16112746cbf9704304e75f6429929ef2e86093",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "exit_code": 0,
+  "observed_at_utc": "2026-12-01T20:17:20+00:00",
+  "claim": "Linux serial reproducibility and authenticated rebuild from an independent checkout with the final candidate operator binary and Git commit."
+}

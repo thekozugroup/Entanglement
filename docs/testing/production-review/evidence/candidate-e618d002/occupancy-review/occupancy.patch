@@ -1,0 +1,771 @@
+diff --git a/crates/entangle-bin/src/capabilities.rs b/crates/entangle-bin/src/capabilities.rs
+index b4efebc..19c4579 100644
+--- a/crates/entangle-bin/src/capabilities.rs
++++ b/crates/entangle-bin/src/capabilities.rs
+@@ -3,7 +3,7 @@
+ use crate::remote::LanRoutes;
+ use async_trait::async_trait;
+ use entangle_scheduler::{
+-    worker::{WorkerSnapshot, CAPABILITY_POLL_INTERVAL},
++    worker::{WorkerCapabilityReport, CAPABILITY_POLL_INTERVAL},
+     PeerAddressBook, PlacementRefresh, RemoteDispatch, WorkerPool,
+ };
+ use entangle_types::{
+@@ -274,14 +274,15 @@ impl Queries {
+         peer: PeerId,
+         version: u64,
+         expedited: bool,
+-        report: Option<WorkerSnapshot>,
++        report: Option<WorkerCapabilityReport>,
+     ) -> bool {
+         let mut state = self.0.lock().expect("capability query lock");
+         let active = state.active.get_mut(&peer).expect("query started");
+         let latest = if version >= active.published {
+-            if let Some(report) = report.filter(|report| report.capabilities.worker.peer_id == peer)
++            if let Some(report) =
++                report.filter(|report| report.snapshot.capabilities.worker.peer_id == peer)
+             {
+-                let refreshed = pool.upsert_authenticated_snapshot(report);
++                let refreshed = pool.upsert_authenticated_report(report);
+                 if refreshed {
+                     active.published = version;
+                 }
+@@ -391,7 +392,7 @@ async fn probe(
+         let queries = queries.clone();
+         let demand = demand.cloned();
+         probes.spawn(async move {
+-            let query = client.capability_snapshot(peer);
++            let query = client.capability_report(peer);
+             let result = if expedited {
+                 time::timeout(DEMAND_PROBE_TIMEOUT, query).await.ok()
+             } else {
+@@ -419,7 +420,7 @@ mod tests {
+     use super::*;
+     use entangle_mesh_iroh::{IrohPeer, MeshConn, MeshIrohError, MeshTransport};
+     use entangle_runtime::{Kernel, KernelConfig};
+-    use entangle_scheduler::worker::WorkerCapabilities;
++    use entangle_scheduler::worker::{WorkerCapabilities, WorkerSnapshot};
+     use entangle_scheduler::{
+         wire::encode_response, DispatchError, Dispatcher, PeerDirectory, RemoteTaskResponse,
+         WorkerInfo,
+@@ -473,14 +474,14 @@ mod tests {
+             worker,
+             expedited,
+             true,
+-            Some(report(worker, true).into())
++            Some(WorkerSnapshot::from(report(worker, true)).into())
+         ));
+         queries.complete(
+             &pool,
+             worker,
+             periodic,
+             false,
+-            Some(report(worker, false).into()),
++            Some(WorkerSnapshot::from(report(worker, false)).into()),
+         );
+         assert!(pool.fits_authenticated(&worker, &task.plugin, &task.resources, DEMAND_WAIT));
+     }
+diff --git a/crates/entangle-runtime/src/kernel.rs b/crates/entangle-runtime/src/kernel.rs
+index b6be798..cf1a12e 100644
+--- a/crates/entangle-runtime/src/kernel.rs
++++ b/crates/entangle-runtime/src/kernel.rs
+@@ -13,7 +13,7 @@ use entangle_signing::{verify_artifact, Keyring, SignatureBundle};
+ use entangle_types::{plugin_id::PluginId, tier::Tier};
+ use parking_lot::RwLock;
+ use std::collections::{BTreeSet, HashMap, HashSet};
+-use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+ 
+ mod tier_change;
+ 
+@@ -91,6 +91,7 @@ pub struct Kernel {
+     plugins: RwLock<HashMap<PluginId, LoadedRecord>>,
+     lifecycle_gate: tokio::sync::RwLock<()>,
+     generation: AtomicU64,
++    active_one_shot_invocations: AtomicUsize,
+     disabled: RwLock<BTreeSet<String>>,
+     bus: Bus<LifecycleEvent>,
+     /// The single topic every lifecycle event is published on. Built once so
+@@ -98,6 +99,14 @@ pub struct Kernel {
+     lifecycle_topic: Topic,
+ }
+ 
++struct InvocationGuard<'a>(&'a AtomicUsize);
++
++impl Drop for InvocationGuard<'_> {
++    fn drop(&mut self) {
++        self.0.fetch_sub(1, Ordering::Relaxed);
++    }
++}
++
+ impl Kernel {
+     /// Construct a new kernel with the given config and trusted keyring.
+     pub fn new(config: KernelConfig, keyring: Keyring) -> Result<Self, RuntimeError> {
+@@ -121,6 +130,7 @@ impl Kernel {
+             plugins: RwLock::new(HashMap::new()),
+             lifecycle_gate: tokio::sync::RwLock::new(()),
+             generation: AtomicU64::new(0),
++            active_one_shot_invocations: AtomicUsize::new(0),
+             disabled: RwLock::new(BTreeSet::new()),
+             config,
+         })
+@@ -139,6 +149,12 @@ impl Kernel {
+         &self.metrics
+     }
+ 
++    /// Ordinary guest invocations currently inside this kernel, including local
++    /// and remote work. This counts calls, not utilization or free capacity.
++    pub fn active_one_shot_invocations(&self) -> usize {
++        self.active_one_shot_invocations.load(Ordering::Relaxed)
++    }
++
+     /// Current number of loaded components.
+     pub fn loaded_plugin_count(&self) -> usize {
+         self.plugins.read().len()
+@@ -486,9 +502,13 @@ impl Kernel {
+         let LoadedArtifact::Compute(plugin) = plugin else {
+             return Err(RuntimeError::NotComputePlugin(plugin_id.clone()));
+         };
++        self.active_one_shot_invocations
++            .fetch_add(1, Ordering::Relaxed);
++        let invocation = InvocationGuard(&self.active_one_shot_invocations);
+         self.emit(plugin_id, effective_tier, LifecyclePhase::Activated);
+         let started = std::time::Instant::now();
+         let result = plugin.run_one_shot(&self.engine, input, timeout_ms).await;
++        drop(invocation);
+         self.metrics.observe_histogram(
+             "entangle_wasm_invocation_seconds",
+             "Time spent running loaded WASI components on this worker",
+diff --git a/crates/entangle-scheduler/src/dispatcher.rs b/crates/entangle-scheduler/src/dispatcher.rs
+index d3ec7b6..5102c95 100644
+--- a/crates/entangle-scheduler/src/dispatcher.rs
++++ b/crates/entangle-scheduler/src/dispatcher.rs
+@@ -291,8 +291,16 @@ impl Dispatcher {
+         let local = self
+             .local_worker
+             .as_ref()
+-            .filter(|_| self.kernel.has_compute_plugin(&task.plugin))
+-            .map(|worker| (worker, &self.local_in_flight));
++            .filter(|_| self.kernel.has_compute_plugin(&task.plugin));
++        let local_candidate = || {
++            local.map(|worker| {
++                (
++                    worker,
++                    &self.local_in_flight,
++                    self.kernel.active_one_shot_invocations(),
++                )
++            })
++        };
+         let local_allowed = self.local_worker.is_none() || local.is_some();
+         let can_fallback_locally = unconstrained && local_allowed;
+         let trusts_local = || {
+@@ -306,7 +314,7 @@ impl Dispatcher {
+                 &task.resources,
+                 &task.plugin,
+                 task.input.len(),
+-                local,
++                local_candidate(),
+                 |peer| {
+                     (*peer != self.local_peer_id || local_allowed)
+                         && trusted.as_ref().is_none_or(|peers| peers.contains(peer))
+@@ -436,7 +444,7 @@ impl Dispatcher {
+                             &task.resources,
+                             &task.plugin,
+                             task.input.len(),
+-                            local,
++                            local_candidate(),
+                             |peer| *peer == self.local_peer_id && local_allowed,
+                         )?
+                     };
+diff --git a/crates/entangle-scheduler/src/remote.rs b/crates/entangle-scheduler/src/remote.rs
+index 9a27f61..70be4f0 100644
+--- a/crates/entangle-scheduler/src/remote.rs
++++ b/crates/entangle-scheduler/src/remote.rs
+@@ -47,7 +47,7 @@ use entangle_types::task::{IntegrityPolicy, OneShotTask};
+ use parking_lot::RwLock;
+ 
+ use crate::dispatcher::DispatchError;
+-use crate::worker::{WorkerCapabilities, WorkerInfo, WorkerSnapshot};
++use crate::worker::{WorkerCapabilities, WorkerCapabilityReport, WorkerInfo, WorkerSnapshot};
+ 
+ const MAX_CAPABILITIES_BYTES: usize = 256 * 1024;
+ 
+@@ -369,6 +369,14 @@ impl RemoteDispatch {
+ 
+     /// Read the same authenticated inventory with the worker's optional admission snapshot.
+     pub async fn capability_snapshot(&self, peer: PeerId) -> Result<WorkerSnapshot, DispatchError> {
++        Ok(self.capability_report(peer).await?.snapshot)
++    }
++
++    /// Read the authenticated snapshot and optional ordinary invocation count.
++    pub async fn capability_report(
++        &self,
++        peer: PeerId,
++    ) -> Result<WorkerCapabilityReport, DispatchError> {
+         let addr = self.address(peer).await?;
+         let invalid = |reason: String| DispatchError::RemoteTransport { peer, reason };
+         let start = std::time::Instant::now();
+@@ -394,20 +402,17 @@ impl RemoteDispatch {
+                 })
+             }
+         };
+-        let mut snapshot: WorkerSnapshot =
++        let mut report: WorkerCapabilityReport =
+             serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
+-        let report = &mut snapshot.capabilities;
+-        if report.worker.peer_id != peer {
++        let worker = &mut report.snapshot.capabilities.worker;
++        if worker.peer_id != peer {
+             return Err(invalid(
+                 "capability report identifies a different peer".into(),
+             ));
+         }
+-        report
+-            .worker
+-            .validate()
+-            .map_err(|e| invalid(e.to_string()))?;
+-        report.worker.rtt_ms = start.elapsed().as_millis().min(u32::MAX.into()) as u32;
+-        Ok(snapshot)
++        worker.validate().map_err(|e| invalid(e.to_string()))?;
++        worker.rtt_ms = start.elapsed().as_millis().min(u32::MAX.into()) as u32;
++        Ok(report)
+     }
+ 
+     /// Ship `task` to `peer` and return the output bytes it produced.
+@@ -592,10 +597,16 @@ impl PeerAllowlist for StaticAllowlist {
+ /// A remote caller must not be able to pin a worker indefinitely.
+ pub const MAX_REMOTE_TASK_TIMEOUT_MS: u64 = 5 * 60 * 1_000;
+ 
+-fn encode_capability_snapshot(snapshot: &WorkerSnapshot) -> Result<Vec<u8>, serde_json::Error> {
++fn encode_capability_report(report: &WorkerCapabilityReport) -> Result<Vec<u8>, serde_json::Error> {
++    let bytes = serde_json::to_vec(report)?;
++    if bytes.len() <= MAX_CAPABILITIES_BYTES {
++        return Ok(bytes);
++    }
++    // Preserve the original wire budget. Optional occupancy is dropped before
++    // the existing stream admission hint, which is dropped before inventory.
++    let snapshot = &report.snapshot;
+     let bytes = serde_json::to_vec(snapshot)?;
+     if bytes.len() > MAX_CAPABILITIES_BYTES && snapshot.available_stream_slots.is_some() {
+-        // Preserve an inventory that fit the original wire budget without telemetry.
+         return serde_json::to_vec(&snapshot.capabilities);
+     }
+     Ok(bytes)
+@@ -796,16 +807,22 @@ impl RemoteTaskServer {
+                 streaming_plugins.clear();
+             }
+             return match &self.capabilities {
+-                Some(worker) => match encode_capability_snapshot(&WorkerSnapshot {
+-                    capabilities: WorkerCapabilities {
+-                        worker: worker.clone(),
+-                        plugins,
+-                        streaming_plugins,
++                Some(worker) => match encode_capability_report(&WorkerCapabilityReport {
++                    snapshot: WorkerSnapshot {
++                        capabilities: WorkerCapabilities {
++                            worker: worker.clone(),
++                            plugins,
++                            streaming_plugins,
++                        },
++                        available_stream_slots: self
++                            .streaming
++                            .as_ref()
++                            .map(|_| self.stream_slots.available_permits()),
+                     },
+-                    available_stream_slots: self
+-                        .streaming
+-                        .as_ref()
+-                        .map(|_| self.stream_slots.available_permits()),
++                    active_one_shot_invocations: Some(
++                        u32::try_from(self.kernel.active_one_shot_invocations())
++                            .unwrap_or(u32::MAX),
++                    ),
+                 }) {
+                     Ok(bytes) if bytes.len() <= MAX_CAPABILITIES_BYTES => {
+                         RemoteTaskResponse::ok(bytes)
+@@ -1038,18 +1055,41 @@ mod tests {
+             },
+             available_stream_slots: Some(32),
+         };
++        let report = |snapshot| WorkerCapabilityReport {
++            snapshot,
++            active_one_shot_invocations: Some(9),
++        };
++        let bytes = encode_capability_report(&report(snapshot.clone())).unwrap();
++        let old: WorkerSnapshot = serde_json::from_slice(&bytes).unwrap();
++        assert_eq!(old.available_stream_slots, Some(32));
++        let new: WorkerCapabilityReport = serde_json::from_slice(&bytes).unwrap();
++        assert_eq!(new.active_one_shot_invocations, Some(9));
++
++        let overhead = serde_json::to_vec(&snapshot).unwrap().len();
++        snapshot.capabilities.worker.display_name = "a".repeat(MAX_CAPABILITIES_BYTES - overhead);
++        let stream_only = encode_capability_report(&report(snapshot.clone())).unwrap();
++        assert_eq!(stream_only.len(), MAX_CAPABILITIES_BYTES);
++        let new: WorkerCapabilityReport = serde_json::from_slice(&stream_only).unwrap();
++        assert_eq!(new.snapshot.available_stream_slots, Some(32));
++        assert_eq!(new.active_one_shot_invocations, None);
++
++        snapshot.capabilities.worker.display_name.clear();
+         let overhead = serde_json::to_vec(&snapshot.capabilities).unwrap().len();
+         snapshot.capabilities.worker.display_name = "a".repeat(MAX_CAPABILITIES_BYTES - overhead);
+-        let legacy = encode_capability_snapshot(&snapshot).unwrap();
++        let legacy = encode_capability_report(&report(snapshot.clone())).unwrap();
+         assert_eq!(legacy.len(), MAX_CAPABILITIES_BYTES);
+         let decoded: WorkerSnapshot = serde_json::from_slice(&legacy).unwrap();
+         assert_eq!(decoded.available_stream_slots, None);
++        let extended: WorkerCapabilityReport = serde_json::from_slice(&legacy).unwrap();
++        assert_eq!(extended.active_one_shot_invocations, None);
+         assert_eq!(
+             decoded.capabilities.worker.display_name,
+             snapshot.capabilities.worker.display_name
+         );
+         snapshot.capabilities.worker.display_name.push('a');
+-        assert!(encode_capability_snapshot(&snapshot).unwrap().len() > MAX_CAPABILITIES_BYTES);
++        assert!(
++            encode_capability_report(&report(snapshot)).unwrap().len() > MAX_CAPABILITIES_BYTES
++        );
+     }
+ 
+     #[derive(Debug)]
+diff --git a/crates/entangle-scheduler/src/worker.rs b/crates/entangle-scheduler/src/worker.rs
+index 8d0e8e2..be79abc 100644
+--- a/crates/entangle-scheduler/src/worker.rs
++++ b/crates/entangle-scheduler/src/worker.rs
+@@ -102,8 +102,7 @@ pub struct WorkerCapabilities {
+     pub streaming_plugins: HashSet<PluginId>,
+ }
+ 
+-/// Normal capability polling interval. Slot availability is a transient observation
+-/// and loses its scheduling preference after one interval.
++/// Normal capability polling interval and maximum age of occupancy and slot hints.
+ pub const CAPABILITY_POLL_INTERVAL: Duration = Duration::from_secs(15);
+ 
+ /// An authenticated inventory report with optional admission telemetry.
+@@ -117,6 +116,19 @@ pub struct WorkerSnapshot {
+     pub available_stream_slots: Option<usize>,
+ }
+ 
++#[derive(Clone, Debug, Serialize, Deserialize)]
++#[non_exhaustive]
++/// An authenticated capability snapshot with optional one-shot occupancy.
++pub struct WorkerCapabilityReport {
++    /// Original hardware, inventory and stream admission snapshot.
++    #[serde(flatten)]
++    pub snapshot: WorkerSnapshot,
++    /// Ordinary calls executing in the receiver's kernel at sampling time.
++    /// This includes other coordinators and local calls. Older peers omit it.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub active_one_shot_invocations: Option<u32>,
++}
++
+ impl From<WorkerCapabilities> for WorkerSnapshot {
+     fn from(capabilities: WorkerCapabilities) -> Self {
+         Self {
+@@ -126,6 +138,15 @@ impl From<WorkerCapabilities> for WorkerSnapshot {
+     }
+ }
+ 
++impl From<WorkerSnapshot> for WorkerCapabilityReport {
++    fn from(snapshot: WorkerSnapshot) -> Self {
++        Self {
++            snapshot,
++            active_one_shot_invocations: None,
++        }
++    }
++}
++
+ /// Shared only by dispatches using this observation (or the permanent local worker).
+ #[derive(Clone, Default)]
+ pub(crate) struct InFlight(Arc<AtomicUsize>);
+@@ -161,15 +182,15 @@ struct Observations {
+     discovered: Option<(WorkerInfo, Instant)>,
+     authenticated: Option<(WorkerCapabilities, Instant)>,
+     available_stream_slots: Option<usize>,
++    active_one_shot_invocations: Option<u32>,
+     inventory_revision: u64,
+ }
+ 
+ impl Observations {
+-    fn recently_full(&self, now: Instant, ttl: Duration) -> bool {
+-        self.available_stream_slots == Some(0)
+-            && self.authenticated.as_ref().is_some_and(|(_, seen)| {
+-                now.duration_since(*seen) < ttl.min(CAPABILITY_POLL_INTERVAL)
+-            })
++    fn telemetry_is_fresh(&self, now: Instant, ttl: Duration) -> bool {
++        self.authenticated
++            .as_ref()
++            .is_some_and(|(_, seen)| now.duration_since(*seen) < ttl.min(CAPABILITY_POLL_INTERVAL))
+     }
+ 
+     fn upload_bps(&self, now: Instant) -> Option<u64> {
+@@ -254,14 +275,21 @@ impl WorkerPool {
+ 
+     /// Record the permit count and inventory from the same authenticated response.
+     pub fn upsert_authenticated_snapshot(&self, snapshot: WorkerSnapshot) -> bool {
+-        let report = snapshot.capabilities;
+-        if report.worker.validate().is_err() {
++        self.upsert_authenticated_report(snapshot.into())
++    }
++
++    /// Record the inventory and transient telemetry from the same authenticated response.
++    pub fn upsert_authenticated_report(&self, report: WorkerCapabilityReport) -> bool {
++        let snapshot = report.snapshot;
++        let capabilities = snapshot.capabilities;
++        if capabilities.worker.validate().is_err() {
+             return false;
+         }
+-        self.record(report.worker.peer_id, |entry| {
++        self.record(capabilities.worker.peer_id, |entry| {
+             entry.inventory_revision += 1;
+             entry.available_stream_slots = snapshot.available_stream_slots;
+-            entry.authenticated = Some((report, Instant::now()))
++            entry.active_one_shot_invocations = report.active_one_shot_invocations;
++            entry.authenticated = Some((capabilities, Instant::now()))
+         })
+     }
+ 
+@@ -393,7 +421,7 @@ impl WorkerPool {
+         spec: &ResourceSpec,
+         plugin: &PluginId,
+         upload_bytes: usize,
+-        local: Option<(&WorkerInfo, &InFlight)>,
++        local: Option<(&WorkerInfo, &InFlight, usize)>,
+         eligible: impl Fn(&PeerId) -> bool,
+     ) -> Result<(PlacementChoice, Reservation), PlacementError> {
+         self.choose_for(ttl, spec, (plugin, false), upload_bytes, local, eligible)
+@@ -415,7 +443,7 @@ impl WorkerPool {
+         spec: &ResourceSpec,
+         plugin: (&PluginId, bool),
+         upload_bytes: usize,
+-        local: Option<(&WorkerInfo, &InFlight)>,
++        local: Option<(&WorkerInfo, &InFlight, usize)>,
+         eligible: impl Fn(&PeerId) -> bool,
+     ) -> Result<(PlacementChoice, Reservation), PlacementError> {
+         // Only one upgradable reader can select/reserve at once. Ordinary pool
+@@ -426,35 +454,43 @@ impl WorkerPool {
+         // Capability, trust, cost, load, locality and reservations all still apply.
+         let explore = upload_bytes >= MIN_UPLOAD_BYTES
+             && self.large_placements.fetch_add(1, Ordering::Relaxed) % 16 == 15;
+-        let candidates = workers
+-            .values()
+-            .filter_map(|entry| {
+-                let info = entry.live(now, ttl, Some(plugin))?;
+-                if local.is_some_and(|(own, _)| own.peer_id == info.peer_id) {
+-                    return None;
+-                }
+-                let link = entry
+-                    .upload_bps(now)
+-                    .map_or(UploadLink::Unknown, UploadLink::Measured);
+-                let ready = !plugin.1 || !entry.recently_full(now, ttl);
+-                Some((
+-                    info,
+-                    &entry.in_flight,
+-                    link,
+-                    entry.inventory_revision,
+-                    ready,
+-                ))
+-            })
+-            .chain(local.map(|(info, counter)| (info, counter, UploadLink::Local, 0, true)))
+-            .filter(|(info, _, _, _, _)| eligible(&info.peer_id))
+-            .map(|(info, counter, link, revision, ready)| {
+-                (
+-                    info,
+-                    counter.0.load(Ordering::Relaxed),
+-                    link,
+-                    (counter, revision, ready),
+-                )
+-            });
++        let candidates =
++            workers
++                .values()
++                .filter_map(|entry| {
++                    let info = entry.live(now, ttl, Some(plugin))?;
++                    if local.is_some_and(|(own, ..)| own.peer_id == info.peer_id) {
++                        return None;
++                    }
++                    let link = entry
++                        .upload_bps(now)
++                        .map_or(UploadLink::Unknown, UploadLink::Measured);
++                    let current = entry.telemetry_is_fresh(now, ttl);
++                    let ready = !plugin.1 || !current || entry.available_stream_slots != Some(0);
++                    let active = if !plugin.1 && current {
++                        entry.active_one_shot_invocations.unwrap_or(0) as usize
++                    } else {
++                        0
++                    };
++                    Some((
++                        info,
++                        &entry.in_flight,
++                        link,
++                        entry.inventory_revision,
++                        ready,
++                        active,
++                    ))
++                })
++                .chain(local.map(|(info, counter, active)| {
++                    (info, counter, UploadLink::Local, 0, true, active)
++                }))
++                .filter(|(info, ..)| eligible(&info.peer_id))
++                .map(|(info, counter, link, revision, ready, active)| {
++                    // Some of our reservations may already be executing remotely.
++                    // Use the larger count instead of charging that work twice.
++                    let pending = counter.0.load(Ordering::Relaxed);
++                    (info, pending.max(active), link, (counter, revision, ready))
++                });
+         let (choice, (counter, revision, _)) =
+             choose_from(candidates, spec, upload_bytes, explore, |(_, _, ready)| {
+                 *ready
+@@ -566,6 +602,75 @@ mod tests {
+         assert_eq!(choose_stream(), cheap);
+     }
+ 
++    #[test]
++    fn occupancy_prefers_less_busy_workers_without_double_counting_or_expiring_inventory() {
++        let pool = WorkerPool::new();
++        let plugin: PluginId = "aabbccddeeff00112233445566778899/fixture@1.0.0"
++            .parse()
++            .unwrap();
++        let cheap = make_peer(1);
++        let alternative = make_peer(2);
++        let inventory = |peer, cost| WorkerCapabilities {
++            worker: WorkerInfo {
++                cost,
++                cpu_cores: 1.0,
++                ..make_worker(peer)
++            },
++            plugins: [plugin.clone()].into(),
++            streaming_plugins: Default::default(),
++        };
++        assert!(pool.upsert_authenticated(inventory(cheap, 1.0)));
++        assert!(pool.upsert_authenticated(inventory(alternative, 1.1)));
++        let ttl = Duration::from_secs(60);
++        let spec = ResourceSpec::default();
++        let choose = || {
++            pool.choose(ttl, &spec, &plugin, 0, None, |id| *id == cheap)
++                .unwrap()
++        };
++        let (baseline, own) = choose();
++        let (own_pressure, _) = choose();
++        assert!(own_pressure.score < baseline.score);
++        assert!(pool.upsert_authenticated_report(WorkerCapabilityReport {
++            snapshot: inventory(cheap, 1.0).into(),
++            active_one_shot_invocations: Some(1),
++        }));
++        let (overlapping, _) = choose();
++        assert_eq!(overlapping.score, own_pressure.score);
++        drop(own);
++        assert_eq!(choose().0.score, own_pressure.score);
++        assert_eq!(
++            pool.choose(ttl, &spec, &plugin, 0, None, |_| true)
++                .unwrap()
++                .0
++                .peer_id,
++            alternative
++        );
++        assert_eq!(
++            pool.choose_stream(ttl, &spec, &plugin, |_| true)
++                .unwrap()
++                .0
++                .peer_id,
++            cheap
++        );
++
++        pool.inner
++            .write()
++            .get_mut(&cheap)
++            .unwrap()
++            .authenticated
++            .as_mut()
++            .unwrap()
++            .1 -= CAPABILITY_POLL_INTERVAL;
++        assert_eq!(choose().0.score, baseline.score);
++        assert_eq!(
++            pool.choose(ttl, &spec, &plugin, 0, None, |_| true)
++                .unwrap()
++                .0
++                .peer_id,
++            cheap
++        );
++    }
++
+     #[test]
+     fn large_placement_uses_fresh_passive_uploads_and_retains_unknown_routes() {
+         let pool = WorkerPool::new();
+diff --git a/crates/entangle-scheduler/tests/remote_dispatch.rs b/crates/entangle-scheduler/tests/remote_dispatch.rs
+index d0d7b7d..6f3093f 100644
+--- a/crates/entangle-scheduler/tests/remote_dispatch.rs
++++ b/crates/entangle-scheduler/tests/remote_dispatch.rs
+@@ -160,8 +160,12 @@ impl Node {
+ 
+     /// Load the hello-pong fixture into this node's kernel.
+     async fn load_hello_pong(&mut self, publisher: &IdentityKeyPair) -> PluginId {
++        self.load_plugin(publisher, &hello_pong_wasm()).await
++    }
++
++    async fn load_plugin(&mut self, publisher: &IdentityKeyPair, wasm: &[u8]) -> PluginId {
+         let dir = tempfile::tempdir().expect("tempdir");
+-        let plugin_id = write_plugin_package(dir.path(), publisher, &hello_pong_wasm());
++        let plugin_id = write_plugin_package(dir.path(), publisher, wasm);
+         self.kernel
+             .load_plugin_from_dir(dir.path())
+             .await
+@@ -224,17 +228,18 @@ fn dispatcher_for(local: &Node, remote: &Node) -> Dispatcher {
+     let pool = WorkerPool::new();
+     pool.upsert(worker_for(remote.peer_id));
+ 
++    Dispatcher::new(pool, Arc::clone(&local.kernel), local.peer_id)
++        .with_strict_remote(true)
++        .with_remote(Arc::new(remote_client_for(local, remote)))
++}
++
++fn remote_client_for(local: &Node, remote: &Node) -> RemoteDispatch {
+     let directory = PeerDirectory::new();
+     directory.insert(remote.address());
+-
+-    let client = RemoteDispatch::new(
++    RemoteDispatch::new(
+         Arc::clone(&local.transport) as Arc<dyn MeshTransport>,
+         Arc::new(directory),
+-    );
+-
+-    Dispatcher::new(pool, Arc::clone(&local.kernel), local.peer_id)
+-        .with_strict_remote(true)
+-        .with_remote(Arc::new(client))
++    )
+ }
+ 
+ fn task_for(plugin: PluginId, input: &[u8]) -> OneShotTask {
+@@ -428,6 +433,120 @@ async fn task_executes_on_the_other_node_and_output_comes_back() {
+     );
+ }
+ 
++/// Independent submitters see ordinary worker occupancy and may still run
++/// concurrently when the occupied worker is their only eligible executor.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn ordinary_invocation_occupancy_is_visible_to_another_coordinator() {
++    let publisher = IdentityKeyPair::generate();
++    let first = Node::start(&publisher).await;
++    let second = Node::start(&publisher).await;
++    let mut worker = Node::start(&publisher).await;
++    let wasm = include_bytes!("../../entangle-host/tests/fixtures/stress.wasm");
++    let plugin = worker.load_plugin(&publisher, wasm).await;
++    assert!(first.kernel.list_plugins().is_empty());
++    assert!(second.kernel.list_plugins().is_empty());
++    let trust = StaticAllowlist::new()
++        .allow(first.peer_id)
++        .allow(second.peer_id);
++    worker.serve_with(
++        RemoteTaskServer::new(worker.kernel.clone(), Arc::new(trust), worker.peer_id)
++            .with_capabilities(worker_for(worker.peer_id)),
++    );
++
++    let client = remote_client_for(&second, &worker);
++    let snapshot = || async {
++        deadline(
++            "authenticated worker snapshot",
++            client.capability_report(worker.peer_id),
++        )
++        .await
++        .expect("worker capabilities")
++    };
++    let idle_count = snapshot().await.active_one_shot_invocations;
++    use entangle_scheduler::worker::WorkerSnapshot;
++    let WorkerSnapshot {
++        capabilities,
++        available_stream_slots,
++    } = deadline(
++        "legacy inventory snapshot",
++        client.capability_snapshot(worker.peer_id),
++    )
++    .await
++    .unwrap();
++    assert!(
++        WorkerPool::new().upsert_authenticated_snapshot(WorkerSnapshot {
++            capabilities,
++            available_stream_slots,
++        })
++    );
++
++    let mut events = worker.kernel.bus().subscribe();
++    let first_dispatcher = dispatcher_for(&first, &worker);
++    let first_task = task_for(plugin.clone(), b"spin:1500");
++    let pending = tokio::spawn(async move { first_dispatcher.dispatch_one_shot(first_task).await });
++    let active = deadline("first guest activation", events.recv())
++        .await
++        .unwrap();
++    assert_eq!(active.payload.plugin, plugin);
++    assert_eq!(active.payload.phase, LifecyclePhase::Activated);
++
++    let occupied = snapshot().await;
++    let occupied_count = occupied.active_one_shot_invocations;
++    assert_eq!(occupied.snapshot.capabilities.worker.load, 0.0);
++    assert_eq!(occupied.snapshot.available_stream_slots, None);
++
++    let pool = WorkerPool::new();
++    assert!(pool.upsert_authenticated_report(occupied));
++    let dispatcher = Dispatcher::new(pool, second.kernel.clone(), second.peer_id)
++        .with_strict_remote(true)
++        .with_remote(Arc::new(remote_client_for(&second, &worker)));
++    let second_output = deadline(
++        "ordinary invocation concurrent with the first coordinator",
++        dispatcher.dispatch_one_shot(task_for(plugin.clone(), b"second-coordinator")),
++    )
++    .await
++    .expect("an occupied worker can still accept ordinary work");
++    assert_eq!(second_output.chosen.peer_id, worker.peer_id);
++    assert_eq!(second_output.output, b"second-coordinator");
++    let local = Dispatcher::new(WorkerPool::new(), worker.kernel.clone(), worker.peer_id)
++        .with_local_worker(worker_for(worker.peer_id));
++    let local_output = deadline(
++        "worker submitting local work while serving another coordinator",
++        local.dispatch_one_shot(task_for(plugin.clone(), b"local-coordinator")),
++    )
++    .await
++    .expect("the local worker can also run work");
++    assert_eq!(local_output.chosen.peer_id, worker.peer_id);
++    assert_eq!(local_output.output, b"local-coordinator");
++    assert!(!pending.is_finished(), "requests must actually overlap");
++
++    let first_output = deadline("first response", pending).await.unwrap().unwrap();
++    assert_eq!(first_output.chosen.peer_id, worker.peer_id);
++    assert_eq!(first_output.output, b"spun");
++    let drained_count = snapshot().await.active_one_shot_invocations;
++    assert_eq!(
++        [idle_count, occupied_count, drained_count],
++        [Some(0), Some(1), Some(0)],
++        "separate submitter must see the ordinary guest enter and leave the worker"
++    );
++    assert!(second_output.chosen.reason.contains("in_flight=1"));
++    assert!(local_output.chosen.reason.contains("in_flight=1"));
++
++    let rejected = deadline(
++        "worker response for ordinary guest error",
++        dispatcher.dispatch_one_shot(task_for(plugin, b"spin:not-an-integer")),
++    )
++    .await;
++    assert!(matches!(
++        rejected,
++        Err(DispatchError::RemoteRejected {
++            code: RemoteErrorCode::Execution,
++            ..
++        })
++    ));
++    assert_eq!(snapshot().await.active_one_shot_invocations, Some(0));
++}
++
+ /// The best advertised score can belong to a peer outside the task allowlist.
+ #[tokio::test(flavor = "multi_thread")]
+ async fn trusted_executor_places_on_the_allowed_worker() {
+diff --git a/docs/operations.md b/docs/operations.md
+index 2f0bfad..59a31b4 100644
+--- a/docs/operations.md
++++ b/docs/operations.md
+@@ -316,6 +316,8 @@ After a successful initial bind, a Tailscale-only daemon can recover from a late
+ 
+ The daemon polls worker inventory at startup and every 15 seconds. After a placement miss, an ordinary local `compute dispatch` can request an earlier authenticated report from explicitly configured peers with current trusted routes. A trusted-executor request queries only its allowed peers. The daemon waits up to 2.5 seconds, within the original task timeout. When a usable report arrives, it selects once more before execution and subtracts the wait from the task's timeout. A failed selection returns to the caller. An invocation that has already started, including a request whose connection failed before returning output, is never replayed by this refresh.
+ 
++Authenticated workers can report how many ordinary guest calls are running in their kernel, including calls submitted locally and by other coordinators. For one-shot placement, `in_flight` is the larger of that count and the submitting coordinator's outstanding reservations. The reported count expires 15 seconds after receipt or at the worker inventory TTL if sooner. Older workers and expired samples use the coordinator's reservations alone. The count includes calls waiting on I/O and the duration of ordinary guest calls made by a streaming adapter. CPU utilization and open stream counts are separate. Trust and resource eligibility still apply, and an occupied worker can accept work when it is the only eligible choice.
++
+ Demand inventory refreshes share route checks and queries by peer. The daemon keeps up to eight pending peers and probes up to eight concurrently with a two-second deadline per demand query. Extra waves start at least two seconds apart. The ordinary polling lane retains its limit of eight queries, for a combined maximum of 16 during overlap. A usable cached worker report avoids demand inventory refresh. LAN-only discovery, streaming, and replicated operations keep their existing behavior.
+ 
+ Tailnet policy controls network reachability. Applying a narrower ACL can leave an established UDP flow usable for a time. To withdraw a peer's permission to submit jobs, run `entangle mesh revoke <peer-id>` on the worker. The worker enforces its current trust store when the link returns.

@@ -1,0 +1,692 @@
+{
+  "release": "B",
+  "binding": {
+    "commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+    "source": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+    "archive": "/workspace/Entanglement/target/release-candidate/e618d002f4c9-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+    "elf": {
+      "entangle": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+      "entangled": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465"
+    },
+    "manifest": "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/jammy-x86/jammy-linux-archive.json",
+    "manifest_sha256": "94c3271ee8a6d715178958a017bbbd59b89b3b0aaa218ab0e92a1511c5b285f5"
+  },
+  "driver_sha256": "50f172ac71f820b2fb70a2fda5105c5914fd176643689c5de052527406b4341b",
+  "plan_sha256": "5c2c1c37336a873d98a8dd5a7bb4a9745529fb64192b14b6606faf131a6d4d6b",
+  "thumb_sha256": "8f9473fba4ab46b8e42cea3bb82a3e38953d4316df9a9cd244bb9f6969b00fbb",
+  "cpu_stat_before": "usage_usec 44943631387\nuser_usec 40016496726\nsystem_usec 4927134661\nnice_usec 19620273\nnr_periods 139453\nnr_throttled 80001\nthrottled_usec 6790600638\nnr_bursts 0\nburst_usec 0\n",
+  "packages": {
+    "image-resize": {
+      "plugin.wasm.sig": "5c99d66f45122623a9e53dcf96987ca5ae5c73b8dc142cdc60c1b21bf4f42e8a",
+      "plugin.wasm": "b3ad4285a7f71a0377291a4e13676883bb419e815f7fe7e44b9771e615e44983",
+      "entangle.toml": "784202e30a2ecf5974e09b20859c23f09e16aea693ee78abc36c62d030270350"
+    },
+    "histogram-package": {
+      "plugin.wasm.sig": "4349bdb14582bf1eb2895a7431bb3df87e3a9830790b2a29bfa334134a753b61",
+      "plugin.wasm": "d5b07e45b9308144152bd60c9370d07b69b1f0619d3ab8fcbe9bcbd2cdb09ffe",
+      "entangle.toml": "b91a51aeba17f0575a8a95c9413cd33b870b0ab0fdcf5b649e18a86636d26ed6"
+    }
+  },
+  "live_processes": {
+    "W1": {
+      "peer": "4a27040ada386288934b7b7445715a4f",
+      "pid": 352250,
+      "thread_affinity": {
+        "352250": [
+          0
+        ],
+        "352251": [
+          0
+        ],
+        "352252": [
+          0
+        ],
+        "352253": [
+          0
+        ],
+        "352254": [
+          0
+        ],
+        "352255": [
+          0
+        ],
+        "352256": [
+          0
+        ]
+      },
+      "requested_core": 0,
+      "live_elf_sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+      "recorded_ns": 1796157322110582023
+    },
+    "W2": {
+      "peer": "95451917b9673451ceffc1ccbb3b0318",
+      "pid": 352271,
+      "thread_affinity": {
+        "352271": [
+          1
+        ],
+        "352272": [
+          1
+        ],
+        "352273": [
+          1
+        ],
+        "352274": [
+          1
+        ],
+        "352275": [
+          1
+        ],
+        "352276": [
+          1
+        ],
+        "352277": [
+          1
+        ],
+        "352278": [
+          1
+        ]
+      },
+      "requested_core": 1,
+      "live_elf_sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+      "recorded_ns": 1796157323528965123
+    },
+    "A": {
+      "peer": "7cd6cd5b264dfceed5a8b9a3f8dca28a",
+      "pid": 352293,
+      "thread_affinity": {
+        "352293": [
+          2
+        ],
+        "352294": [
+          2
+        ],
+        "352295": [
+          2
+        ],
+        "352296": [
+          2
+        ],
+        "352297": [
+          2
+        ],
+        "352298": [
+          2
+        ],
+        "352299": [
+          2
+        ],
+        "352300": [
+          2
+        ]
+      },
+      "requested_core": 2,
+      "live_elf_sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+      "recorded_ns": 1796157324798737931
+    },
+    "C": {
+      "peer": "0ba941be33b7c18b1f47fb3185712472",
+      "pid": 352302,
+      "thread_affinity": {
+        "352302": [
+          3
+        ],
+        "352303": [
+          3
+        ],
+        "352304": [
+          3
+        ],
+        "352305": [
+          3
+        ],
+        "352306": [
+          3
+        ],
+        "352307": [
+          3
+        ],
+        "352308": [
+          3
+        ],
+        "352309": [
+          3
+        ]
+      },
+      "requested_core": 3,
+      "live_elf_sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+      "recorded_ns": 1796157327898688900
+    }
+  },
+  "warmup": [
+    {
+      "peer": "4a27040ada386288934b7b7445715a4f",
+      "send_ns": 1796157324983302621,
+      "received_ns": 1796157325095932915,
+      "sha256": "8c579aa42512a5495f8de7b86fdb1eff369e877f383f333f365dbc307de88d53"
+    },
+    {
+      "peer": "95451917b9673451ceffc1ccbb3b0318",
+      "send_ns": 1796157325099688340,
+      "received_ns": 1796157325217709105,
+      "sha256": "8c579aa42512a5495f8de7b86fdb1eff369e877f383f333f365dbc307de88d53"
+    }
+  ],
+  "idle": {
+    "jobs": [
+      {
+        "send_ns": 1796157325221446446,
+        "received_ns": 1796157325307678413,
+        "latency_ms": 86.22416000071098,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "8c579aa42512a5495f8de7b86fdb1eff369e877f383f333f365dbc307de88d53",
+        "pixel_error": 0.23432849702380953
+      },
+      {
+        "send_ns": 1796157325307686004,
+        "received_ns": 1796157325387078417,
+        "latency_ms": 79.38593299877539,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "d1be1dd9d76afc79653c3c61657556c28248fb49bcd41ac567c867f8d880cfa3",
+        "pixel_error": 0.2352353050595238
+      },
+      {
+        "send_ns": 1796157325387086155,
+        "received_ns": 1796157325464482168,
+        "latency_ms": 77.38786799927766,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "2595a1957face69754dcb51cf54418a287bc82ea16e8937d2d8d16eba73925dd",
+        "pixel_error": 0.23390997023809523
+      },
+      {
+        "send_ns": 1796157325464490474,
+        "received_ns": 1796157325596163221,
+        "latency_ms": 131.6649939999479,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "ed45f13cdc5261d0c143e15097a303a43b6f59bf0be8f31e62dd724de72a7288",
+        "pixel_error": 0.2330264136904762
+      },
+      {
+        "send_ns": 1796157325596171130,
+        "received_ns": 1796157325678124669,
+        "latency_ms": 81.94628199998988,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "d26808256375d1fdf5ff4e885d4337fbc0e552a433388d59a2d7439042ea08aa",
+        "pixel_error": 0.2314453125
+      },
+      {
+        "send_ns": 1796157325678132628,
+        "received_ns": 1796157325758109522,
+        "latency_ms": 79.96875299977546,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "57e8381e4b3fcd05a0560f04579ade3b3afa7469e06d89e4d77dcd053d038cea",
+        "pixel_error": 0.23118954613095238
+      },
+      {
+        "send_ns": 1796157325758117719,
+        "received_ns": 1796157325839103557,
+        "latency_ms": 80.97819500108017,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "df42a374f77bf5573d41c87b7f14cc07952ac68d741ce8890fa4d314bfd7388f",
+        "pixel_error": 0.23044549851190477
+      },
+      {
+        "send_ns": 1796157325839111347,
+        "received_ns": 1796157325917204586,
+        "latency_ms": 78.08521800143353,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "ffec7f73f8249a8b2069a0b44efe51cb0b4173b4a1b9842107ccf653d561f573",
+        "pixel_error": 0.2347470238095238
+      },
+      {
+        "send_ns": 1796157325917211019,
+        "received_ns": 1796157326011106133,
+        "latency_ms": 93.88589799891633,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "bc10435738e498f9de8aaed2473cf07b3b019ba8561663bb18257c42353e1a60",
+        "pixel_error": 0.23446800595238096
+      },
+      {
+        "send_ns": 1796157326011115707,
+        "received_ns": 1796157326091172420,
+        "latency_ms": 80.04750200052513,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "917eeaf5e2fc6e723ec28a248e8d60c50d4d08a6afbddf479585f381e3800451",
+        "pixel_error": 0.23265438988095238
+      },
+      {
+        "send_ns": 1796157326091181313,
+        "received_ns": 1796157326173397242,
+        "latency_ms": 82.20815200002107,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "01025e5696f2aa8ecfc35042217ba5bc778610c55039092bbf0c4f7ce04d3e4f",
+        "pixel_error": 0.23370070684523808
+      },
+      {
+        "send_ns": 1796157326173404059,
+        "received_ns": 1796157326254386927,
+        "latency_ms": 80.97501200063562,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "161a68845ca55cef022c33a9a2be28cf2aefd7103c5947669cb2351e651a4155",
+        "pixel_error": 0.22793433779761904
+      },
+      {
+        "send_ns": 1796157326254394012,
+        "received_ns": 1796157326343084027,
+        "latency_ms": 88.6814300010883,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "86c37eda8a7e36624e088fd3437df637e4d97015ad19998c08ecac830eab7775",
+        "pixel_error": 0.22956194196428573
+      },
+      {
+        "send_ns": 1796157326343091928,
+        "received_ns": 1796157326424232660,
+        "latency_ms": 81.13287299966032,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "b13698fa99bd62c28acd4805cce931334fd83c771e2bc3f72fd19e5e7099d5a9",
+        "pixel_error": 0.2349795386904762
+      },
+      {
+        "send_ns": 1796157326424240315,
+        "received_ns": 1796157326501093906,
+        "latency_ms": 76.8454400003975,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "6ffeef648b6bd42a743f06fa0fbe866e22ceb8ac30d697b75d58e31931e952b5",
+        "pixel_error": 0.23267764136904762
+      },
+      {
+        "send_ns": 1796157326501100987,
+        "received_ns": 1796157326725495087,
+        "latency_ms": 224.3768150001415,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "28b90f2a856a76646ef1e06c439040ab104f982f28d1f40e1b1bc510e7d223b1",
+        "pixel_error": 0.23318917410714285
+      },
+      {
+        "send_ns": 1796157326725506197,
+        "received_ns": 1796157326805321791,
+        "latency_ms": 79.80578199931188,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "ea8c11574925218fcbd783940c0e039d817e6b21cc4f00a9543905169c688b28",
+        "pixel_error": 0.23379371279761904
+      },
+      {
+        "send_ns": 1796157326805330199,
+        "received_ns": 1796157326883532188,
+        "latency_ms": 78.19295999979659,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "b2934d2e96f55291c32342a56d32787ecb757831b94e87239f1b7e4f4f388651",
+        "pixel_error": 0.23098028273809523
+      },
+      {
+        "send_ns": 1796157326883541980,
+        "received_ns": 1796157326966088346,
+        "latency_ms": 82.51595000001544,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "b4ed5ad57d6175dfd274163e1355cdd2b9468a4f5c4e4f16982f1de9d96ce26d",
+        "pixel_error": 0.23177083333333334
+      },
+      {
+        "send_ns": 1796157326966098277,
+        "received_ns": 1796157327048190566,
+        "latency_ms": 82.08439099871612,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "d8e6b6e241d9e3144e1e1b8ea3e52b40f081bd2ae9901b80d8010f5da029d83c",
+        "pixel_error": 0.23435174851190477
+      },
+      {
+        "send_ns": 1796157327048197867,
+        "received_ns": 1796157327129135946,
+        "latency_ms": 80.930444999467,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "2aaba89918c7e79fde58d37adf7e96d347d9fc8c35d9dc701a8a0bd6f336caea",
+        "pixel_error": 0.23235212053571427
+      },
+      {
+        "send_ns": 1796157327129144311,
+        "received_ns": 1796157327211516746,
+        "latency_ms": 82.36442400084343,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "9d1f4b6fadd1242ad0822a14195f4639455f0d0879eaca178bf256efadf4ea3d",
+        "pixel_error": 0.22881789434523808
+      },
+      {
+        "send_ns": 1796157327211525945,
+        "received_ns": 1796157327302897062,
+        "latency_ms": 91.36371099884855,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "a5ddbaf10aa05d46828bbb050910764f091be94a0ef7413147484ab0f80fb620",
+        "pixel_error": 0.23137555803571427
+      },
+      {
+        "send_ns": 1796157327302904748,
+        "received_ns": 1796157327381832430,
+        "latency_ms": 78.9218810004968,
+        "peer": "4a27040ada386288934b7b7445715a4f",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "18644b1d51b37b2a1211a3efd10a2a415c61621983bd906eb5fbc7e907e0fdac",
+        "pixel_error": 0.22872488839285715
+      }
+    ],
+    "cpu_seconds_before": {
+      "4a27040ada386288934b7b7445715a4f": 1.11,
+      "95451917b9673451ceffc1ccbb3b0318": 1.21
+    },
+    "start_ns": 1796157325221444765,
+    "finish_ns": 1796157327381842747,
+    "cpu_seconds_after": {
+      "4a27040ada386288934b7b7445715a4f": 2.94,
+      "95451917b9673451ceffc1ccbb3b0318": 1.21
+    },
+    "worker_cpu_delta_s": {
+      "4a27040ada386288934b7b7445715a4f": 1.8299999999999998,
+      "95451917b9673451ceffc1ccbb3b0318": 0.0
+    },
+    "wall_s": 2.160394029,
+    "images_s": 11.109084582643975,
+    "max_clock_error_ns": 30416,
+    "p95_ms": 131.6649939999479,
+    "png_sha256": "cc355f03ea0cd50472e113b2b92509bca56458ad637152b33f5fbb28eeac441b"
+  },
+  "background_peer": "4a27040ada386288934b7b7445715a4f",
+  "background_cpu_samples": [
+    {
+      "at_ns": 1796157327566938389,
+      "cpu_s": 2.94
+    },
+    {
+      "at_ns": 1796157327745044086,
+      "cpu_s": 3.12
+    },
+    {
+      "at_ns": 1796157347579642425,
+      "cpu_s": 22.4
+    }
+  ],
+  "live_controls": [
+    {
+      "peer": "4a27040ada386288934b7b7445715a4f",
+      "send_ns": 1796157327899067976,
+      "received_ns": 1796157328070044525,
+      "sha256": "8c579aa42512a5495f8de7b86fdb1eff369e877f383f333f365dbc307de88d53"
+    },
+    {
+      "peer": "95451917b9673451ceffc1ccbb3b0318",
+      "send_ns": 1796157328073438364,
+      "received_ns": 1796157328230371607,
+      "sha256": "8c579aa42512a5495f8de7b86fdb1eff369e877f383f333f365dbc307de88d53"
+    }
+  ],
+  "loaded": {
+    "jobs": [
+      {
+        "send_ns": 1796157328233619902,
+        "received_ns": 1796157328374677314,
+        "latency_ms": 141.04897099969094,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "8c579aa42512a5495f8de7b86fdb1eff369e877f383f333f365dbc307de88d53",
+        "pixel_error": 0.23432849702380953
+      },
+      {
+        "send_ns": 1796157328374687168,
+        "received_ns": 1796157328529581485,
+        "latency_ms": 154.88507299960474,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "d1be1dd9d76afc79653c3c61657556c28248fb49bcd41ac567c867f8d880cfa3",
+        "pixel_error": 0.2352353050595238
+      },
+      {
+        "send_ns": 1796157328529591419,
+        "received_ns": 1796157328672384134,
+        "latency_ms": 142.78335500057437,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "2595a1957face69754dcb51cf54418a287bc82ea16e8937d2d8d16eba73925dd",
+        "pixel_error": 0.23390997023809523
+      },
+      {
+        "send_ns": 1796157328672393376,
+        "received_ns": 1796157328809650008,
+        "latency_ms": 137.2473169994919,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "ed45f13cdc5261d0c143e15097a303a43b6f59bf0be8f31e62dd724de72a7288",
+        "pixel_error": 0.2330264136904762
+      },
+      {
+        "send_ns": 1796157328809658976,
+        "received_ns": 1796157328943571947,
+        "latency_ms": 133.88044400016952,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "d26808256375d1fdf5ff4e885d4337fbc0e552a433388d59a2d7439042ea08aa",
+        "pixel_error": 0.2314453125
+      },
+      {
+        "send_ns": 1796157328943582755,
+        "received_ns": 1796157329087333066,
+        "latency_ms": 143.73801599867875,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "57e8381e4b3fcd05a0560f04579ade3b3afa7469e06d89e4d77dcd053d038cea",
+        "pixel_error": 0.23118954613095238
+      },
+      {
+        "send_ns": 1796157329087344789,
+        "received_ns": 1796157329228084086,
+        "latency_ms": 140.72874799967394,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "df42a374f77bf5573d41c87b7f14cc07952ac68d741ce8890fa4d314bfd7388f",
+        "pixel_error": 0.23044549851190477
+      },
+      {
+        "send_ns": 1796157329228094793,
+        "received_ns": 1796157329394405675,
+        "latency_ms": 166.28688799937663,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "ffec7f73f8249a8b2069a0b44efe51cb0b4173b4a1b9842107ccf653d561f573",
+        "pixel_error": 0.2347470238095238
+      },
+      {
+        "send_ns": 1796157329394427706,
+        "received_ns": 1796157329539243462,
+        "latency_ms": 144.80416900005366,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "bc10435738e498f9de8aaed2473cf07b3b019ba8561663bb18257c42353e1a60",
+        "pixel_error": 0.23446800595238096
+      },
+      {
+        "send_ns": 1796157329539255078,
+        "received_ns": 1796157329672932861,
+        "latency_ms": 133.66591499834612,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "917eeaf5e2fc6e723ec28a248e8d60c50d4d08a6afbddf479585f381e3800451",
+        "pixel_error": 0.23265438988095238
+      },
+      {
+        "send_ns": 1796157329672944413,
+        "received_ns": 1796157329808226267,
+        "latency_ms": 135.2712589996372,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "01025e5696f2aa8ecfc35042217ba5bc778610c55039092bbf0c4f7ce04d3e4f",
+        "pixel_error": 0.23370070684523808
+      },
+      {
+        "send_ns": 1796157329808238763,
+        "received_ns": 1796157329941363619,
+        "latency_ms": 133.11370900009933,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "161a68845ca55cef022c33a9a2be28cf2aefd7103c5947669cb2351e651a4155",
+        "pixel_error": 0.22793433779761904
+      },
+      {
+        "send_ns": 1796157329941374573,
+        "received_ns": 1796157330080612186,
+        "latency_ms": 139.22613500108127,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "86c37eda8a7e36624e088fd3437df637e4d97015ad19998c08ecac830eab7775",
+        "pixel_error": 0.22956194196428573
+      },
+      {
+        "send_ns": 1796157330080624032,
+        "received_ns": 1796157330219861388,
+        "latency_ms": 139.2261069995584,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "b13698fa99bd62c28acd4805cce931334fd83c771e2bc3f72fd19e5e7099d5a9",
+        "pixel_error": 0.2349795386904762
+      },
+      {
+        "send_ns": 1796157330219872360,
+        "received_ns": 1796157330356398185,
+        "latency_ms": 136.51603200014506,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "6ffeef648b6bd42a743f06fa0fbe866e22ceb8ac30d697b75d58e31931e952b5",
+        "pixel_error": 0.23267764136904762
+      },
+      {
+        "send_ns": 1796157330356407922,
+        "received_ns": 1796157330490566390,
+        "latency_ms": 134.12778800011438,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "28b90f2a856a76646ef1e06c439040ab104f982f28d1f40e1b1bc510e7d223b1",
+        "pixel_error": 0.23318917410714285
+      },
+      {
+        "send_ns": 1796157330490575772,
+        "received_ns": 1796157330626729209,
+        "latency_ms": 136.14434500050265,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "ea8c11574925218fcbd783940c0e039d817e6b21cc4f00a9543905169c688b28",
+        "pixel_error": 0.23379371279761904
+      },
+      {
+        "send_ns": 1796157330626739122,
+        "received_ns": 1796157330764305928,
+        "latency_ms": 137.5580589992751,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "b2934d2e96f55291c32342a56d32787ecb757831b94e87239f1b7e4f4f388651",
+        "pixel_error": 0.23098028273809523
+      },
+      {
+        "send_ns": 1796157330764314977,
+        "received_ns": 1796157330904459016,
+        "latency_ms": 140.13376100047026,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "b4ed5ad57d6175dfd274163e1355cdd2b9468a4f5c4e4f16982f1de9d96ce26d",
+        "pixel_error": 0.23177083333333334
+      },
+      {
+        "send_ns": 1796157330904470894,
+        "received_ns": 1796157331042110376,
+        "latency_ms": 137.62947999930475,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "d8e6b6e241d9e3144e1e1b8ea3e52b40f081bd2ae9901b80d8010f5da029d83c",
+        "pixel_error": 0.23435174851190477
+      },
+      {
+        "send_ns": 1796157331042119443,
+        "received_ns": 1796157331179622093,
+        "latency_ms": 137.493952001023,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "2aaba89918c7e79fde58d37adf7e96d347d9fc8c35d9dc701a8a0bd6f336caea",
+        "pixel_error": 0.23235212053571427
+      },
+      {
+        "send_ns": 1796157331179632765,
+        "received_ns": 1796157331317571889,
+        "latency_ms": 137.9071320006915,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "9d1f4b6fadd1242ad0822a14195f4639455f0d0879eaca178bf256efadf4ea3d",
+        "pixel_error": 0.22881789434523808
+      },
+      {
+        "send_ns": 1796157331317583816,
+        "received_ns": 1796157331456152024,
+        "latency_ms": 138.54438999987906,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "a5ddbaf10aa05d46828bbb050910764f091be94a0ef7413147484ab0f80fb620",
+        "pixel_error": 0.23137555803571427
+      },
+      {
+        "send_ns": 1796157331456167173,
+        "received_ns": 1796157331692415059,
+        "latency_ms": 236.2388439996721,
+        "peer": "95451917b9673451ceffc1ccbb3b0318",
+        "reason": "fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+        "sha256": "18644b1d51b37b2a1211a3efd10a2a415c61621983bd906eb5fbc7e907e0fdac",
+        "pixel_error": 0.22872488839285715
+      }
+    ],
+    "cpu_seconds_before": {
+      "4a27040ada386288934b7b7445715a4f": 3.6,
+      "95451917b9673451ceffc1ccbb3b0318": 1.35
+    },
+    "start_ns": 1796157328233618021,
+    "finish_ns": 1796157331692429110,
+    "cpu_seconds_after": {
+      "4a27040ada386288934b7b7445715a4f": 6.79,
+      "95451917b9673451ceffc1ccbb3b0318": 4.46
+    },
+    "worker_cpu_delta_s": {
+      "4a27040ada386288934b7b7445715a4f": 3.19,
+      "95451917b9673451ceffc1ccbb3b0318": 3.11
+    },
+    "wall_s": 3.458806805,
+    "images_s": 6.9388090613520115,
+    "max_clock_error_ns": 32527,
+    "p95_ms": 166.28688799937663,
+    "png_sha256": "cc355f03ea0cd50472e113b2b92509bca56458ad637152b33f5fbb28eeac441b"
+  },
+  "background": {
+    "start_ns": 1796157327570894379,
+    "end_ns": 1796157347570928677,
+    "passes": 979439,
+    "sha256": "9542f82f5a51db4042365a8275c77ab7cf706f59898c0c2bf4f60ae51f8df65a",
+    "cpu_ratio": 0.9723812667987355
+  },
+  "valid": true,
+  "cpu_stat_after": "usage_usec 44974334065\nuser_usec 40045386810\nsystem_usec 4928947254\nnice_usec 19620273\nnr_periods 139721\nnr_throttled 80001\nthrottled_usec 6790600638\nnr_bursts 0\nburst_usec 0\n"
+}

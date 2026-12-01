@@ -1,0 +1,11 @@
+# Independent adjudication of the 57 production gates
+
+Independent QA reviewed commit `e618d002f4c9b2cea6ee64d98bd475f14dc23e32`, source `sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317`, on December 1, 2026. The literal result is 32 passed, 4 failed and 21 without sufficient evidence. The conservative result is 31 passed, 4 failed and 22 without sufficient evidence. Both scorecards block release.
+
+Five governance roles each have one named holder and the rotations document is missing. ATC-BUS-1, ATC-BUS-2 and OPS-GOVERNANCE consequently fail. OPS-CI also fails because the authoritative main branch reports no protection, no required checks and no applicable rules. The frozen lockfile passed the current dependency policy across all 16 graphs. Both independently checked signing-library directions, persisted package verification and eighteen public rolling-upgrade signatures support the security migration.
+
+The only lane difference is PERF-TEST. All 224 named results match in the nine-crate parity run. One natural cross-peer recovery was observed in a separate fixed jaq campaign. The conservative plan requires both in the same workspace. The physical Linux and macOS matrix, production custody, external hosted authority controls and approved performance baseline remain incomplete.
+
+The packaged candidate preserved remote stream-capacity and plugin-unload controls. In three further four-daemon exercises a newly started coordinator correctly observed one unary invocation on the occupied worker and zero at its eligible alternate. All three joint requests selected the alternate. A separate CPU comparison found both releases selecting the alternate on every loaded foreground job, with substantial within-release timing variability. The supplement records the short-window local route timing misses, longer diagnostic controls, physical-platform limits and precise scope of the release measurements.
+
+QA checked all 57 dispositions in each lane, rehashed the source assertions, execution evidence and 33 normalized receipt entries and independently reproduced both scorer outputs byte-for-byte. Both reruns exited 1 in the presence of unmet mandatory gates. The declaration records exact SHA-256 bindings for the drafts, normalized index, scoped security review and scorer outputs.

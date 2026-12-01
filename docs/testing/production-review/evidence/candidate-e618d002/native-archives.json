@@ -1,0 +1,104 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "archives": {
+    "94ef71e9bdc2605b697e0e4c460f1ab64ca7140176da3706b518f18d3558f7f7": {
+      "filename": "entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "archive_path": "target/release-candidate/e618d002f4c9/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "target": "x86_64-unknown-linux-gnu",
+      "label": "Debian 13 host development x86_64",
+      "meets_glibc_ceiling": false,
+      "receipt": "linux-archive.json",
+      "receipt_sha256": "83e00505b150e323f9ca0f04f6817195b439502c428228f2d585f40368d36295",
+      "blake3": "e5fd2166f3c708f6a772a7523a00b2b4bfa0e24c0a9cef7a8153bbc832189ab4",
+      "sidecars_sha256": {
+        ".sha256": "0d54ac3747b99ac435781e33eb83ddb085efb0a8e5417fcfc4878f1ad1ec554f",
+        ".b3": "9732dd3243b292ca742baae3f4dbeeec0bea9477ee07085ee1becda16569e0bf"
+      },
+      "size": 28847372,
+      "generic_layout": "passed",
+      "official_gate": "rejected",
+      "diagnostic": "entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz: entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz member 'entanglement-v0.1.0-x86_64-unknown-linux-gnu/entangle': requires GLIBC_2.39, exceeding the official GLIBC_2.35 ceiling",
+      "elf": {
+        "entangle": {
+          "sha256": "17272e1cad68b7bb64ffa0c26f8dcc4bf7648a58fc7cd53a354fe9dcb29522da",
+          "machine": "Advanced Micro Devices X86-64",
+          "interpreter": "/lib64/ld-linux-x86-64.so.2",
+          "highest_required_glibc": "2.39"
+        },
+        "entangled": {
+          "sha256": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3",
+          "machine": "Advanced Micro Devices X86-64",
+          "interpreter": "/lib64/ld-linux-x86-64.so.2",
+          "highest_required_glibc": "2.39"
+        }
+      }
+    },
+    "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59": {
+      "filename": "entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "archive_path": "target/release-candidate/e618d002f4c9-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "target": "x86_64-unknown-linux-gnu",
+      "label": "Ubuntu 22.04 native x86_64",
+      "meets_glibc_ceiling": true,
+      "receipt": "jammy-x86/jammy-linux-archive.json",
+      "receipt_sha256": "94c3271ee8a6d715178958a017bbbd59b89b3b0aaa218ab0e92a1511c5b285f5",
+      "blake3": "b0c84fff81a090228c750495cb73dfb965a427810ad67e46bbd24215dfa83b9f",
+      "sidecars_sha256": {
+        ".sha256": "f7adc1517aac99930ce4918acf08a08ae76eb3bc4ef238467cc01f6c4f7c7be5",
+        ".b3": "931525c60272791751ba273d10c6d07753c68f9f40a8799bf5177e526759de4f"
+      },
+      "size": 28846687,
+      "generic_layout": "passed",
+      "official_gate": "passed",
+      "diagnostic": null,
+      "elf": {
+        "entangle": {
+          "sha256": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+          "machine": "Advanced Micro Devices X86-64",
+          "interpreter": "/lib64/ld-linux-x86-64.so.2",
+          "highest_required_glibc": "2.34"
+        },
+        "entangled": {
+          "sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+          "machine": "Advanced Micro Devices X86-64",
+          "interpreter": "/lib64/ld-linux-x86-64.so.2",
+          "highest_required_glibc": "2.34"
+        }
+      }
+    },
+    "69b0038aecdf825004541115d7de9cff57824703a81447711dd58803ee0a3c1f": {
+      "filename": "entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+      "archive_path": "target/release-candidate/e618d002f4c9-ubuntu22-aarch64/entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+      "target": "aarch64-unknown-linux-gnu",
+      "label": "Ubuntu 22.04 cross-compiled AArch64",
+      "meets_glibc_ceiling": true,
+      "receipt": "jammy-arm/arm-archive.json",
+      "receipt_sha256": "b1d43dd7ab822f51eade9b0c9bdd3faf6da50a142b796583cde9e68253f0cef5",
+      "blake3": "7496e2ec2df601a684abc48b10a092d31ff26c99969e802884a90a9b6cc34bba",
+      "sidecars_sha256": {
+        ".sha256": "92fa72a19330baa03bbb32541c358921ee3d87a69259e68e203d43477d6b6b64",
+        ".b3": "ceb8403cbabff4c37d55408819bdaa22ae34f2491516d8e54d1881b750cfd4d6"
+      },
+      "size": 26036797,
+      "generic_layout": "passed",
+      "official_gate": "passed",
+      "diagnostic": null,
+      "elf": {
+        "entangle": {
+          "sha256": "a7a66c935382ba1024ef00f3cec075db5ac9174a6f9b6008d7e1fcd69b6ba760",
+          "machine": "AArch64",
+          "interpreter": "/lib/ld-linux-aarch64.so.1",
+          "highest_required_glibc": "2.34"
+        },
+        "entangled": {
+          "sha256": "37a66b954f2c79af02075057d8d5ed5cf06a5ffb66ccdbcc0d5414eb180c1a26",
+          "machine": "AArch64",
+          "interpreter": "/lib/ld-linux-aarch64.so.1",
+          "highest_required_glibc": "2.34"
+        }
+      }
+    }
+  }
+}

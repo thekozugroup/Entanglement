@@ -1,0 +1,117 @@
+{
+  "started_utc": "2026-12-01T20:09:59.794174+00:00",
+  "scope": "Four explicitly paired Linux daemons on one machine. Observational unary selection; no saturation claim.",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "archive_sha256": "94ef71e9bdc2605b697e0e4c460f1ab64ca7140176da3706b518f18d3558f7f7",
+  "manifest_sha256": "83e00505b150e323f9ca0f04f6817195b439502c428228f2d585f40368d36295",
+  "helper_sha256": "a5542e1ece9cad59b3aeaeddb60af6a356051134a98022f5cee67e9d91eb8e78",
+  "driver_sha256": "d6fa68f761d76bfa2f6c288b5b6812bd406beb03177290ced6a0f597f2d0e7b2",
+  "stages": [
+    {
+      "kind": "brief",
+      "nonce": "464d529db6554648dc2a6398",
+      "worker": "W1",
+      "start_ms": 1796155806433,
+      "end_ms": 1796155806433,
+      "reason": "fit ok, rtt=9ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+    },
+    {
+      "kind": "brief",
+      "nonce": "b8eb4959bb63cfceaf397d33",
+      "worker": "W2",
+      "start_ms": 1796155806478,
+      "end_ms": 1796155806478,
+      "reason": "fit ok, rtt=6ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+    },
+    {
+      "kind": "brief",
+      "nonce": "90e835562e51864a31bcdeb2",
+      "worker": "W2",
+      "start_ms": 1796155806489,
+      "end_ms": 1796155806489,
+      "reason": "fit ok, rtt=6ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+    }
+  ],
+  "package_files": {
+    "plugin.wasm.sig": "87cbc43f4effa78344fbbf0e969af31282582b5588b5fbfff1045db8b090be92",
+    "plugin.wasm": "7b9ff7af812509ff420ebad077349ab661b4edff22c88969d9b752324d6b2a0e",
+    "entangle.toml": "4d855eaf6a130baeefd9be7319a085a1d40319ecb5a92240cd2f26d768d4dcfa"
+  },
+  "plugin_id": "b428d8284533fc9ef1a170e2660369bb/occupancy-observer@0.1.0",
+  "wasm_sha256": "7b9ff7af812509ff420ebad077349ab661b4edff22c88969d9b752324d6b2a0e",
+  "identities": {
+    "A": {
+      "peer": "5f16ac26d9ae372559edbd7c1652d21b",
+      "public_key": "20a92984620f110727f08b7d0307a8ac7d70b0c39cc6fa8f64171f80c8e14128",
+      "pid": 308485,
+      "executable_sha256": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+    },
+    "C": {
+      "peer": "53d85daab6c7d543866ab56b7ac22690",
+      "public_key": "334a8acb572cbdfe34a91720179b012f9755b6fac43c31dbba34dec847ac1ae9",
+      "pid": 308499,
+      "executable_sha256": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+    },
+    "W1": {
+      "peer": "b428d8284533fc9ef1a170e2660369bb",
+      "public_key": "82abe43542f79c743e20e696c6d223a76d58c50705cc940571d2b685b228439e",
+      "pid": 308462,
+      "executable_sha256": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+    },
+    "W2": {
+      "peer": "a7fb8c509464af20ad65104966f4b683",
+      "public_key": "7cf01bd14ae53fcec34c45dc153ce041ba647dd2b2074e3a6c1d8bffe717e6f2",
+      "pid": 308471,
+      "executable_sha256": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+    }
+  },
+  "before": {
+    "W1": 1,
+    "W2": 2
+  },
+  "fresh_directed_controls": [
+    {
+      "kind": "brief",
+      "nonce": "cb2cec5cacfb9e2b8f9e03fa",
+      "worker": "W1",
+      "start_ms": 1796155807301,
+      "end_ms": 1796155807301,
+      "reason": "fit ok, rtt=16ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+    },
+    {
+      "kind": "brief",
+      "nonce": "cb5c9cc8cabfcb8eeed26a01",
+      "worker": "W2",
+      "start_ms": 1796155807363,
+      "end_ms": 1796155807363,
+      "reason": "fit ok, rtt=16ms, bw=0 bps, load=0.00, cost=1.00, in_flight=1"
+    }
+  ],
+  "held": {
+    "kind": "hold",
+    "nonce": "7e3e4bc4e19b8c414790651c",
+    "worker": "W2",
+    "start_ms": 1796155806517,
+    "end_ms": 1796155812518,
+    "reason": "fit ok, rtt=4ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+  },
+  "independent": {
+    "kind": "brief",
+    "nonce": "607684d31563f3cca6b5ba17",
+    "worker": "W1",
+    "start_ms": 1796155807379,
+    "end_ms": 1796155807379,
+    "reason": "fit ok, rtt=16ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+  },
+  "after": {
+    "W1": 3,
+    "W2": 4
+  },
+  "guest_intervals_overlap": true,
+  "controls_inside_hold": true,
+  "selected_occupied": false,
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "exit_code": 0,
+  "finished_utc": "2026-12-01T20:10:13.094837+00:00"
+}

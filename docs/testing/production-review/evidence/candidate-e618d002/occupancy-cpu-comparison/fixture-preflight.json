@@ -1,0 +1,16 @@
+{
+  "workload": "single correctness check; independent historical developer binary",
+  "host_commit": "3a2a1cbff77ef81be0c55533b10e33deae0da6af",
+  "host_archive": "7c2cccc018bc919fefe4406897356dd59a225fb90a67d7d7e6b9e7753a0d2844",
+  "component_sha256": "d5b07e45b9308144152bd60c9370d07b69b1f0619d3ab8fcbe9bcbd2cdb09ffe",
+  "source_sha256": "0c687f720ff9f42a8891418bdb2adbbeb9c8135fc49665477543496e29e41135",
+  "package_files": {
+    "plugin.wasm.sig": "d01f5f918061b0397cc45aacf02c07fee3bc9860c5528c0903f6614708ab7c93",
+    "plugin.wasm": "d5b07e45b9308144152bd60c9370d07b69b1f0619d3ab8fcbe9bcbd2cdb09ffe",
+    "entangle.toml": "ad8e9daa836d40ef09215f9799d418f20f134832ef290b4c8bca4f3a5eaeb39e"
+  },
+  "input_sha256": "2ffe74f47a7bb7350e913f6b9259080cbe3cee97b2d313d5e2fe2942108d98e9",
+  "returned_sha256": "45474ebbcec63ae243300dc87dfc992454c02631f0c51239bd7896aafbaa7ca9",
+  "all_768_bins_correct": true,
+  "sum_correct": true
+}

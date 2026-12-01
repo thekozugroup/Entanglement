@@ -1,0 +1,59 @@
+{
+  "reviewer": "independent QA (/root/independent_qa)",
+  "checks": [
+    {
+      "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+      "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+      "receipt_sha256": "5bb44051de8fc7c46e1030978cc155798a183a4bd621d4068419759a247fafb0",
+      "key": "public",
+      "spki_sha256": "a57b2e0aae5fb2e01af2edbcbaccd7efca7cae89a162e7835ed4461880665709",
+      "blake3_16_fingerprint": "863f6c8abba37da850375c08e2c4667d",
+      "challenge_sha256": "2d105aa79fae605dc7d98432ea11a5ddd520e54ccc0b8f35243ffc818adff784",
+      "signature_sha256": "3fd81a66364cb38c26f530e348433d2efc790d7eede322e9b60342bd839ac828",
+      "verified": true,
+      "two_altered_challenges_rejected": true
+    },
+    {
+      "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+      "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+      "receipt_sha256": "5bb44051de8fc7c46e1030978cc155798a183a4bd621d4068419759a247fafb0",
+      "key": "new-public.pem",
+      "spki_sha256": "191794862224333496add1a0c9a819ecf8ac4f61d9fa6647ff3ac235492614dc",
+      "blake3_16_fingerprint": "358e5fb6432917c169325b5cca178fc3",
+      "challenge_sha256": "2d105aa79fae605dc7d98432ea11a5ddd520e54ccc0b8f35243ffc818adff784",
+      "signature_sha256": "64e6744b132971f2eca53989bd61711e5d407cc41b49c95ba6bc72733c101256",
+      "verified": true,
+      "two_altered_challenges_rejected": true
+    },
+    {
+      "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+      "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+      "receipt_sha256": "d6891847e74530828a2371207f60fed411bbcb3e2ddb18fd8a89521856992258",
+      "key": "public",
+      "spki_sha256": "a57b2e0aae5fb2e01af2edbcbaccd7efca7cae89a162e7835ed4461880665709",
+      "blake3_16_fingerprint": "863f6c8abba37da850375c08e2c4667d",
+      "challenge_sha256": "f3c8ed8876d255ea8caa9eef6e7ccc85a9d534827360cd175a35e1d5abc7a58b",
+      "signature_sha256": "286cfd5d6ee4ae05198da17deb9a19bb8220769cafd1c3f4e3e63036c6e1036f",
+      "verified": true,
+      "two_altered_challenges_rejected": true
+    },
+    {
+      "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+      "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+      "receipt_sha256": "d6891847e74530828a2371207f60fed411bbcb3e2ddb18fd8a89521856992258",
+      "key": "new-public.pem",
+      "spki_sha256": "eafa2165bdebf97ba3bb4aab076d3341cdff317fd99d1fe38af3a610fd653b07",
+      "blake3_16_fingerprint": "7d97eb2681f97baa5188b848b5508d46",
+      "challenge_sha256": "f3c8ed8876d255ea8caa9eef6e7ccc85a9d534827360cd175a35e1d5abc7a58b",
+      "signature_sha256": "239ecd8262ef4e524bafec95742b81632638d4afd51a0e1017d43173492ceea1",
+      "verified": true,
+      "two_altered_challenges_rejected": true
+    }
+  ],
+  "historical_commit_ref_verified": "4ed129caa537edc236ce452281f8e342b42cd95e",
+  "historical_signed_artifacts_match_git_blobs": true,
+  "current_pem_matches_index_blob": true,
+  "historical_alias_git_ignored": false,
+  "driver_sha256": "d22150285e53b6c95102af2abbebe365b7e0cf7eef2f57b0c3ee1bb68b44a0d1",
+  "root_replay_sha256": "219d071b59b9d41b5c3ad86b946bf8fc3f5c5c9a3bcfdd5f08d1dc78c39648c4"
+}

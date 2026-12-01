@@ -1,0 +1,33 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_utc": "2026-12-01T20:25:45.705445+00:00",
+  "finished_utc": "2026-12-01T20:25:48.096748+00:00",
+  "exit_code": 0,
+  "archive_sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+  "policy": "Native x86-64 local installer. Only the HTTPS fetch was replaced with the exact archive and sidecar fixture. It did not fetch a production release.",
+  "installer_sha256": "193f44c3551c25864ba8641dd714079805b69db24a7bbf9dfa1e304d62335ab0",
+  "runs": [
+    {
+      "operation": "install",
+      "exit_code": 0,
+      "total_requests": 2
+    },
+    {
+      "operation": "same-version repeat",
+      "exit_code": 0,
+      "total_requests": 2
+    }
+  ],
+  "installed": {
+    "entangle": {
+      "sha256": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+      "version": "entangle 0.1.0"
+    },
+    "entangled": {
+      "sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+      "version": "entangled 0.1.0"
+    }
+  }
+}

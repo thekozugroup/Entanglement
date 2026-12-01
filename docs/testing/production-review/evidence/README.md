@@ -1,6 +1,8 @@
 # Production qualification evidence
 
-The latest complete assessment covers **58e8db17**. The scheduler now accounts for authenticated worker feedback after plugin unload and when selecting a worker for a stream. The production release remains on hold. Independent reviewers credited 32 of 57 mandatory checks under the literal interpretation and 31 under the conservative interpretation. [Current assessment](candidate-58e8db17/README.md) · [Independent adjudication](candidate-58e8db17/qa-rubric-adjudication.md)
+The latest complete assessment covers **e618d002**. Authenticated workers report active ordinary invocations so a coordinator can account for work from other submitters. Independent reviewers credited 32 of 57 mandatory checks under the literal interpretation and 31 under the conservative interpretation. The production release remains on hold. [Current assessment](candidate-e618d002/README.md) · [Independent adjudication](candidate-e618d002/qa-rubric-adjudication.md)
+
+The previous full assessment covered **58e8db17**. The scheduler now accounts for authenticated worker feedback after plugin unload and when selecting a worker for a stream. The production release remains on hold. Independent reviewers credited 32 of 57 mandatory checks under the literal interpretation and 31 under the conservative interpretation. [Current assessment](candidate-58e8db17/README.md) · [Independent adjudication](candidate-58e8db17/qa-rubric-adjudication.md)
 
 The previous full assessment covered **3a2a1cbf**. The patched signing library passed all 16 dependency audits and retained compatibility with existing keys, packages and signatures. The production release remains on hold. Independent reviewers credited 32 of 57 gates under the literal interpretation and 31 under the conservative interpretation. [Current report](candidate-3a2a1cbf/README.md) · [Independent adjudication](candidate-3a2a1cbf/qa-rubric-adjudication.md)
 

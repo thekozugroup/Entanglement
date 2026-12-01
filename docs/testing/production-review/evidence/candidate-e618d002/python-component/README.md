@@ -1,0 +1,7 @@
+# Python sensor component qualification
+
+The tier-1 guest consumes a JSON batch with a Unicode series name, nonce and integer readings. Successful calls return the count, sum, minimum, maximum, nonce and the plugin ID provided by the worker. A boolean reading exercises the WIT invalid-input variant. [Guest source](sensor.py) · [Manifest](entangle.toml)
+
+The e618d002 build used componentize-py 0.25.1 with the source checkout's plugin WIT world. Its SHA-256 is `2b7106fad5ca0cc609ae0592695341bfddead59bbac2415cd43a281d49620d12`. All qualification runs use this first build. A repeat produced different component bytes. An independent same-input, same-path comparison located changes in preinitialized data and global state, with identical executable code sections. This qualification therefore tests execution of the same signed component on different CPU architectures. [Compiler receipt](../python-guest-build.json) · [Build comparison](build-comparison/result.json) · [Same-path control](build-comparison/identical-path)
+
+The local protocol verifies the exact result and selected worker, measures the worker's invocation count, and checks publisher trust before admission. Cross-architecture verification adds a fresh disposable publisher, reciprocal execution on Jammy x86-64 and emulated AArch64, and independent public signature checks. [Local protocol](protocol.md) · [Cross-architecture protocol](cross-architecture/protocol.md)

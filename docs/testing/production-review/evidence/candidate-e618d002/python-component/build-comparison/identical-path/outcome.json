@@ -1,0 +1,73 @@
+{
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "command": [
+    "/tmp/entangle-58e8-python-component/venv/bin/componentize-py",
+    "-d",
+    "crates/entangle-wit/wit",
+    "-w",
+    "plugin",
+    "componentize",
+    "-p",
+    "/tmp/entangle-python-byte-repro-n3ig3uqf/inputs",
+    "sensor",
+    "-o",
+    "/tmp/entangle-python-byte-repro-n3ig3uqf/output.wasm"
+  ],
+  "preregistration_sha256": "5d975d342c3bdba9ccd59ef996862858abae6f92fb1784cd95d868a6a0daaaa3",
+  "compiler_wheel_sha256": "8623cd8cab8453cb0cd8bf03f3c7103420d06f2f3d360186a280a70a1ca5e89f",
+  "trials": [
+    {
+      "leg": 1,
+      "started_utc": "2026-12-01T20:02:50.505809+00:00",
+      "finished_utc": "2026-12-01T20:03:38.466129+00:00",
+      "exit_code": 0,
+      "log_sha256": "09d1b72282100eae0cff1900cd3f16973dada0ef52f6baabdad98f8996ea7075",
+      "size": 18484035,
+      "sha256": "a79eb2e78bdb1e41b9240022d844eb1debe055e52e360befe4d0c073eb5558a5"
+    },
+    {
+      "leg": 2,
+      "started_utc": "2026-12-01T20:03:38.614846+00:00",
+      "finished_utc": "2026-12-01T20:04:35.065964+00:00",
+      "exit_code": 0,
+      "log_sha256": "09d1b72282100eae0cff1900cd3f16973dada0ef52f6baabdad98f8996ea7075",
+      "size": 18436347,
+      "sha256": "70101523fef136d961f445cada7aee541c11d0ebb2bda9d2ea51cceffaf66058"
+    }
+  ],
+  "identical": false,
+  "top_level_section_counts": [
+    443,
+    443
+  ],
+  "differing_component_sections": [
+    {
+      "index": 76,
+      "section_id": 1,
+      "left_size": 11245394,
+      "right_size": 11197706,
+      "left_sha256": "2ed84e0ef2a9db55f81c9ba448bd4949fbb94de668dedd8b46a2a9723d96c4e8",
+      "right_sha256": "9a4bed8ada93a463e3032e40fdcff0f9f4b3be037f7eed0d83c600511c5809ac",
+      "differing_core_sections": [
+        {
+          "index": 9,
+          "section_id": 11
+        }
+      ]
+    },
+    {
+      "index": 77,
+      "section_id": 1,
+      "left_size": 4892,
+      "right_size": 4892,
+      "left_sha256": "89417aa11a554151d53ec9590e22486e43c8f6a97d3bc33a54366204652e9a2e",
+      "right_sha256": "0a09a3f911e10b711dc9bff6f20a76ea8e2492aab6c1745ed84f228532c30b3e",
+      "differing_core_sections": [
+        {
+          "index": 3,
+          "section_id": 6
+        }
+      ]
+    }
+  ]
+}

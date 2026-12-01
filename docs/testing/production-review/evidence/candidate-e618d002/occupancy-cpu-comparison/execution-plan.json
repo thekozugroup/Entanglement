@@ -1,0 +1,32 @@
+{
+  "A": {
+    "commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "source": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+    "archive": "/workspace/Entanglement/target/release-candidate/58e8db1786fc-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+    "elf": {
+      "entangle": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4",
+      "entangled": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a"
+    },
+    "manifest": "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/jammy-linux-archive.json",
+    "manifest_sha256": "f05c99008f803f943447a76b3558fea780af55130fe3ecdca9fb69fe5d847325"
+  },
+  "B": {
+    "commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+    "source": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+    "archive": "/workspace/Entanglement/target/release-candidate/e618d002f4c9-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+    "elf": {
+      "entangle": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+      "entangled": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465"
+    },
+    "manifest": "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/jammy-x86/jammy-linux-archive.json",
+    "manifest_sha256": "94c3271ee8a6d715178958a017bbbd59b89b3b0aaa218ab0e92a1511c5b285f5"
+  },
+  "histogram_component": "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/occupancy-cpu-comparison/histogram.wasm",
+  "histogram_sha256": "d5b07e45b9308144152bd60c9370d07b69b1f0619d3ab8fcbe9bcbd2cdb09ffe",
+  "timing_clearance": true,
+  "at_utc": "2026-12-01T20:34:52.278522+00:00",
+  "handoff": "coordinated explicit exclusive slot from primary performance owner; cold builds held",
+  "pinned_plan_sha256": "ee93681e7aa9a54ba8254563b4dfbecdb745796d7e557035802626a94706cdd5"
+}

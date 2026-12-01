@@ -1,0 +1,235 @@
+{
+  "cli_sha256": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+  "daemon_sha256": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465",
+  "guest_sha256": "ce0711a821a91f7612bd2337581483bba736f2da6da47b4fd34d492738ae35fb",
+  "guest": "b3426e5e761a67caf15f4dea4ce9a632/json-pointer@0.1.0",
+  "coordinator": "c20d251149dc30f7e48b4ec002983ce7",
+  "coordinator_loaded_plugins": [],
+  "chosen_worker": "b3426e5e761a67caf15f4dea4ce9a632",
+  "allowlist": [
+    "b3426e5e761a67caf15f4dea4ce9a632"
+  ],
+  "publisher_pretrust_refusal_exit": 1,
+  "invocations_before": {
+    "worker": 0,
+    "coordinator": 0
+  },
+  "invocations_after": {
+    "worker": 1,
+    "coordinator": 0
+  },
+  "expected": "\"599154a254c9a524d2c3d42fd73af505\"",
+  "received": "\"599154a254c9a524d2c3d42fd73af505\"",
+  "route": "Chosen: b3426e5e761a67caf15f4dea4ce9a632 (score=2.20)\nReason: fit ok, rtt=2ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+  "commands": [
+    {
+      "role": "worker",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "init",
+        "--non-interactive"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "worker",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "plugins",
+        "build",
+        "/inputs/e618d002-x86/json-pointer",
+        "--wasm",
+        "/inputs/e618d002-x86/json-pointer.wasm",
+        "--out",
+        "/private/native-signed-75hgqjpu/signed-worker"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "coordinator",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "init",
+        "--non-interactive"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "coordinator",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "plugins",
+        "build",
+        "/inputs/e618d002-x86/json-pointer",
+        "--wasm",
+        "/inputs/e618d002-x86/json-pointer.wasm",
+        "--out",
+        "/private/native-signed-75hgqjpu/signed-coordinator"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "worker",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "mesh",
+        "trust",
+        "c20d251149dc30f7e48b4ec002983ce7",
+        "--public-key-hex",
+        "f1c87fe4acaf42d5a23af4c9803fc27940fe23ca825cb6d63fcf75e5b94c500c",
+        "--display-name",
+        "coordinator"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "worker",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "mesh",
+        "status",
+        "--json"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "coordinator",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "mesh",
+        "trust",
+        "b3426e5e761a67caf15f4dea4ce9a632",
+        "--public-key-hex",
+        "5ec81fb50e19104fe33609787cda9d1ff8ad5f0e1e1a68157566be851b2c3196",
+        "--display-name",
+        "worker"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "coordinator",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "mesh",
+        "status",
+        "--json"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "worker",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "plugins",
+        "load",
+        "/private/native-signed-75hgqjpu/signed-worker"
+      ],
+      "returncode": 1
+    },
+    {
+      "role": "worker",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "keyring",
+        "add",
+        "5ec81fb50e19104fe33609787cda9d1ff8ad5f0e1e1a68157566be851b2c3196",
+        "--name",
+        "Portable local test publisher"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "worker",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "plugins",
+        "load",
+        "/private/native-signed-75hgqjpu/signed-worker"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "coordinator",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "plugins",
+        "list",
+        "--json"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "worker",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "plugins",
+        "list",
+        "--json"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "worker",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "metrics"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "coordinator",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "metrics"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "coordinator",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "compute",
+        "dispatch",
+        "b3426e5e761a67caf15f4dea4ce9a632/json-pointer@0.1.0",
+        "--raw",
+        "--input",
+        "{\"pointer\": \"/items/0/value\", \"data\": {\"items\": [{\"value\": \"599154a254c9a524d2c3d42fd73af505\"}]}}",
+        "--timeout-ms",
+        "30000",
+        "--cpu-cores",
+        "0.01",
+        "--integrity",
+        "trusted-executor",
+        "--allow",
+        "b3426e5e761a67caf15f4dea4ce9a632"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "worker",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "metrics"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "coordinator",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "metrics"
+      ],
+      "returncode": 0
+    },
+    {
+      "role": "coordinator",
+      "argv": [
+        "/private/native-signed-75hgqjpu/entangle",
+        "plugins",
+        "list",
+        "--json"
+      ],
+      "returncode": 0
+    }
+  ]
+}

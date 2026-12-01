@@ -1,0 +1,18 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "exit_code": 0,
+  "started_utc": "2026-12-01T20:09:57.730438+00:00",
+  "finished_utc": "2026-12-01T20:10:21.798853+00:00",
+  "archive_sha256": "94ef71e9bdc2605b697e0e4c460f1ab64ca7140176da3706b518f18d3558f7f7",
+  "manifest_sha256": "83e00505b150e323f9ca0f04f6817195b439502c428228f2d585f40368d36295",
+  "runner_sha256": "bbe591623abe3078d799ce26cd43c359d575fdfbff1784f7dfa8562e42587c21",
+  "log": "docs/testing/production-review/evidence/candidate-e618d002/scheduler-daemon-acceptance/result.json",
+  "sha256": "16c22fb9937ac97e13fb43bd327e81c3bbca139c36b11d9fb335e5fd47174497",
+  "protocol_sha256": "6e57a408df061f81cfad484fcd738ff0e57db14a0b851aba2b5cda6e5479ebdc",
+  "elf_sha256": {
+    "entangle": "17272e1cad68b7bb64ffa0c26f8dcc4bf7648a58fc7cd53a354fe9dcb29522da",
+    "entangled": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+  }
+}

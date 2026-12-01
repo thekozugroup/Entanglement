@@ -1,0 +1,171 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started": "2026-12-01T20:07:41.757645+00:00",
+  "finished": "2026-12-01T20:07:50.658665+00:00",
+  "prior_scored_revision": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "plan_sha256": "10c035ea2192901522eec8251caa38a72e51e7885de0311eef88513105d5e0e0",
+  "checks": {
+    "previous-canonical-x86": {
+      "command": [
+        "python3",
+        "scripts/official_native_release.py",
+        "x86_64-unknown-linux-gnu",
+        "/workspace/Entanglement/target/release-candidate/58e8db1786fc/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+      ],
+      "start": "2026-12-01T20:07:41.757782+00:00",
+      "end": "2026-12-01T20:07:43.370690+00:00",
+      "exit_code": 1,
+      "expected_exit": 1,
+      "accepted": true,
+      "log": "previous-canonical-x86.log",
+      "sha256": "234435f77b0f6b1b0dd7f93462c6720f9749284c8a2ccc80a3f0daf7f7665a0d"
+    },
+    "previous-jammy-x86": {
+      "command": [
+        "python3",
+        "scripts/official_native_release.py",
+        "x86_64-unknown-linux-gnu",
+        "/workspace/Entanglement/target/release-candidate/58e8db1786fc-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+      ],
+      "start": "2026-12-01T20:07:43.375122+00:00",
+      "end": "2026-12-01T20:07:45.140336+00:00",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "accepted": true,
+      "log": "previous-jammy-x86.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "previous-jammy-arm": {
+      "command": [
+        "python3",
+        "scripts/official_native_release.py",
+        "aarch64-unknown-linux-gnu",
+        "/workspace/Entanglement/target/release-candidate/58e8db1786fc-ubuntu22-aarch64/entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz"
+      ],
+      "start": "2026-12-01T20:07:45.140540+00:00",
+      "end": "2026-12-01T20:07:46.204029+00:00",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "accepted": true,
+      "log": "previous-jammy-arm.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "previous-debian-arm": {
+      "command": [
+        "python3",
+        "scripts/official_native_release.py",
+        "aarch64-unknown-linux-gnu",
+        "/workspace/Entanglement/target/release-candidate/f499e3edf84e-aarch64/entanglement-v0.1.0-aarch64-unknown-linux-gnu.tar.gz"
+      ],
+      "start": "2026-12-01T20:07:46.204183+00:00",
+      "end": "2026-12-01T20:07:46.682419+00:00",
+      "exit_code": 1,
+      "expected_exit": 1,
+      "accepted": true,
+      "log": "previous-debian-arm.log",
+      "sha256": "644358ea52c6ae70a42def54ac7825c248961bcc739f475e2fd72c4b00b08e2e"
+    },
+    "format": {
+      "accepted": true,
+      "exit_code": 0,
+      "expected_exit": 0,
+      "command": "cargo fmt --all -- --check",
+      "current_source_execution_receipt": "../format.json",
+      "receipt_sha256": "2967dec463da0f254491fc3b51e5bf63729c6bd829ecf83dbb9c0467d5ce58bc",
+      "log": "../format.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "source-diff": {
+      "accepted": true,
+      "exit_code": 0,
+      "expected_exit": 0,
+      "command": "git diff --check 'HEAD^' HEAD",
+      "current_source_execution_receipt": "../diff-check.json",
+      "receipt_sha256": "e3b0fec74d769c40841ddc9884383d685650be62da67b32b150cd5f494c90060",
+      "log": "../diff-check.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "workflow-static": {
+      "accepted": true,
+      "exit_code": 0,
+      "expected_exit": 0,
+      "command": "/tmp/entanglement-actionlint.CUzrbA/actionlint -shellcheck= -pyflakes= .github/workflows/bus-factor.yml .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/reproducibility.yml",
+      "current_source_execution_receipt": "../workflows.json",
+      "receipt_sha256": "ff97520001091637cac760bb7ace5c78a98b1de8a720ee52193ec966f0697cb1",
+      "log": "../workflows.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "python-suite": {
+      "accepted": true,
+      "exit_code": 0,
+      "expected_exit": 0,
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "scripts/tests",
+        "-p",
+        "test_*.py",
+        "-v"
+      ],
+      "current_source_execution_receipt": "../tooling-regressions.json",
+      "receipt_sha256": "8c3f371c7eb6328941bcaef98306f80cf2cb94335d1aa814da69e0f48dd6994d",
+      "log": "../tooling-regressions.log",
+      "sha256": "6153b1e2debb74da120e642d0e9f1d85389d740807c4ed1cb147624f7765677c"
+    },
+    "clippy": {
+      "accepted": true,
+      "exit_code": 0,
+      "expected_exit": 0,
+      "command": "cargo clippy --workspace --locked --all-targets -- -D warnings",
+      "current_source_execution_receipt": "../clippy.json",
+      "receipt_sha256": "04f5d87e09e1400d64ae472ceaeb2d2179182dd44b3a0e91f4071e3239e71f38",
+      "log": "../clippy.log",
+      "sha256": "a43bda09bbcc54033fc387b9e55600aef8106e71bb0c1ed373aaa75e85d60e0e"
+    },
+    "documentation": {
+      "accepted": true,
+      "exit_code": 0,
+      "expected_exit": 0,
+      "command": "cargo doc --workspace --locked --no-deps",
+      "current_source_execution_receipt": "../rustdoc.json",
+      "receipt_sha256": "8cf3f29a47c610f882e968553fd50622fa245f19b554e582f37e7a8799230f75",
+      "log": "../rustdoc.log",
+      "sha256": "060fd17bd929d026116a57ecce0e35e5967aaa7eda45781c39f5dbce758d59ea"
+    }
+  },
+  "archive_controls": {
+    "previous-canonical-x86": {
+      "archive_sha256": "357cdff3d11685edfad76a6918e3bd744b7e3d28e11b7b36008b3e7a957492b7",
+      "target": "x86_64-unknown-linux-gnu",
+      "accepted": false,
+      "prerequisite_revision": "58e8db1786fc"
+    },
+    "previous-jammy-x86": {
+      "archive_sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+      "target": "x86_64-unknown-linux-gnu",
+      "accepted": true,
+      "prerequisite_revision": "58e8db1786fc-ubuntu22-x86"
+    },
+    "previous-jammy-arm": {
+      "archive_sha256": "00f333302045892e11765eda407264cb6aaa0da6fe93d3fb343591a70b2b69ac",
+      "target": "aarch64-unknown-linux-gnu",
+      "accepted": true,
+      "prerequisite_revision": "58e8db1786fc-ubuntu22-aarch64"
+    },
+    "previous-debian-arm": {
+      "archive_sha256": "6298d96c7cd1ce59020e1ecc35b0bdc9b51f9a33e1b20267601acb95e75ee0ef",
+      "target": "aarch64-unknown-linux-gnu",
+      "accepted": false,
+      "prerequisite_revision": "f499e3edf84e-aarch64"
+    }
+  },
+  "all_passed": true,
+  "static_format_controls": "../native-format/controls.json",
+  "format_control_sha256": "48b0316fc003ccb38277ac6fdbe1c9b90dab713464907ee9a8a476579da56eeb",
+  "scope": "Current-source policy evaluated against four earlier release archives. Positive and negative Mach-O cases are static. Previously captured current-source lint and test executions are referenced by SHA-256."
+}

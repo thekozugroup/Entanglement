@@ -1,0 +1,12 @@
+[build]
+target = "wasm32-wasip2"
+wit_world = "entangle:plugin@0.1.0/plugin"
+
+[capabilities]
+
+[plugin]
+description = "Resolve RFC 6901 JSON Pointers against JSON documents"
+id = "46ada016031fa14b6019f0ba4b737ecd/json-pointer@0.1.0"
+runtime = "wasm"
+tier = 1
+version = "0.1.0"

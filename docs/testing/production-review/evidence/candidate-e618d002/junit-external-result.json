@@ -1,0 +1,26 @@
+{
+  "started": "2026-12-01T20:14:54.466746+00:00",
+  "converter_sha256": "0f3900d3ec3e30a2734c7d21c94768e680f5b55021486d926b068bc6d554c9f2",
+  "consumer": "junitparser",
+  "version": "5.0.3",
+  "python": "3.12.14",
+  "inputs": [
+    {
+      "name": "multi-suite.json.gz",
+      "sha256": "7c629e8b5c7f49a711d0c9c0727c349a86a818562092d276148957a1c9397e0a",
+      "results": [
+        {
+          "counts": {
+            "passed": 198
+          },
+          "cases": 198,
+          "input_bytes": 112684,
+          "input_sha256": "be83aa6c352faf5d0f331bccbafb8daa8ec9fcb22ee7cd36de58e4bdd79b89e8",
+          "xml_bytes": 135183,
+          "xml_sha256": "1dc5371c7f89ba6e4cc2d32de3e88ebacba859276023772ee69e317724e75539"
+        }
+      ]
+    }
+  ],
+  "finished": "2026-12-01T20:14:54.597217+00:00"
+}

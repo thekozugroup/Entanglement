@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_utc": "2026-12-01T19:47:33+00:00",
+  "finished_utc": "2026-12-01T19:47:35+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-e618d002/deny-docs-testing-production-review-evidence-candidate-864ae27b-wasi-fs-conformance-fs-probe.log.gz",
+  "sha256": "96ebab481b4b43f4be848cec0952666e066a1b52378744eefbb0f516a4b3ec97",
+  "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path docs/testing/production-review/evidence/candidate-864ae27b/wasi-fs-conformance/fs-probe/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/dependency-policy.toml advisories bans licenses sources",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-e618d002/deny-docs-testing-production-review-evidence-candidate-864ae27b-wasi-fs-conformance-fs-probe.json",
+  "source_receipt_sha256": "c0cc3e4c45d03e0898396587b19573fc83f0ee4110c13ded32a965c85c4e430b"
+}

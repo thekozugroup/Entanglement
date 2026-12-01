@@ -1,0 +1,23 @@
+{
+  "started_utc": "2026-12-01T19:55:48.811687+00:00",
+  "scope": "Bounded source-only search for a previously documented natural test in an unchanged duplicate-free Rust workspace. No upstream mutations, restricted test selection, timing perturbation or scoring credit from this search.",
+  "repositories": [
+    "jaemk/cached",
+    "dylanhart/ulid-rs",
+    "indexmap-rs/indexmap",
+    "reem/rust-ordered-float",
+    "moka-rs/moka"
+  ],
+  "depth": 320,
+  "signals": [
+    "flaky",
+    "intermittent",
+    "order-dependent",
+    "sometimes fails",
+    "nondeterminis",
+    "non-determinis",
+    "unreliable test",
+    "racy test"
+  ],
+  "requirement": "At least two real workspace members; identify a concrete upstream case present before its documented fix, with plausible unmodified native/WASI full-workspace parity under supported features and no simulated failure. Stop after these five sources."
+}

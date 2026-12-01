@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_utc": "2026-12-01T20:12:24+00:00",
+  "finished_utc": "2026-12-01T20:17:20+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-e618d002/package-operator/package-operator.log",
+  "sha256": "a7d9c102abc03aa1a6063a693c16112746cbf9704304e75f6429929ef2e86093",
+  "command": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3 /tmp/entangle-final-package-operator.py --candidate-root /workspace/Entanglement --cargo-entangle /workspace/Entanglement/target/release/cargo-entangle --output /workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/package-operator --expected-source sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-e618d002/package-operator/package-operator.json",
+  "source_receipt_sha256": "8055f618c7cd5fbe490d19c1993c7bc5d63b1aa825c6b1f9222c8de877d09295"
+}

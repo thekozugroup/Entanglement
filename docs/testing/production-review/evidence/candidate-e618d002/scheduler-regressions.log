@@ -1,0 +1,124 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling entangle-runtime v0.1.0 (/workspace/Entanglement/crates/entangle-runtime)
+   Compiling entangle-scheduler v0.1.0 (/workspace/Entanglement/crates/entangle-scheduler)
+    Finished `test` profile [unoptimized] target(s) in 40.07s
+     Running unittests src/lib.rs (target/debug/deps/entangle_scheduler-fd69d6c91e10c20f)
+
+running 54 tests
+test placement::tests::bandwidth_minimum_is_required_even_when_the_slower_worker_scores_better ... ok
+test placement::tests::choose_filters_workers_lacking_gpu_when_required ... ok
+test placement::tests::choose_filters_workers_with_insufficient_memory ... ok
+test placement::tests::choose_filters_nan_cpu_worker ... ok
+test placement::tests::choose_no_workers_returns_no_workers_error ... ok
+test placement::tests::choose_npu_vendor_match_is_case_insensitive ... ok
+test placement::tests::choose_picks_lowest_rtt_when_resources_equal ... ok
+test placement::tests::choose_poisoned_worker_cannot_outrank_honest ... ok
+test placement::tests::choose_filters_workers_with_wrong_gpu_backend ... ok
+test placement::tests::choose_prefers_low_load_among_equal_locality ... ok
+test placement::tests::choose_rejects_npu_vendor_mismatch_case_insensitive ... ok
+test placement::tests::choose_rejects_worker_with_too_little_vram ... ok
+test placement::tests::choose_is_stable_lowest_peer_id_on_tie ... ok
+test remote::tests::allowlist_admits_only_named_peers ... ok
+test placement::tests::choose_returns_no_match_when_pool_empty_after_filter ... ok
+test placement::tests::gpu_any_backend_matches_metal_and_cuda ... ok
+test remote::tests::directory_round_trips_and_forgets ... ok
+test remote::tests::empty_allowlist_authorizes_nobody ... ok
+test remote::tests::directory_lookup_is_keyed_by_identity ... ok
+test wire::tests::bulk_payloads_match_v1_sequence_encoding_in_both_directions ... ok
+test remote::tests::ceilings_clamp_downward_only ... ok
+test wire::tests::err_response_round_trips ... ok
+test wire::tests::error_codes_have_distinct_labels ... ok
+test wire::tests::error_response_is_not_output_capped ... ok
+test wire::tests::future_response_version_is_detected ... ok
+test wire::tests::future_version_is_detected_not_misparsed ... ok
+test wire::tests::garbage_never_panics ... ok
+test wire::tests::oversize_frame_is_refused_before_decoding ... ok
+test wire::tests::oversize_input_is_refused_at_decode ... ok
+test wire::tests::ok_response_round_trips ... ok
+test remote::tests::only_one_shot_route_misses_refresh_and_pairing_is_rechecked ... ok
+test wire::tests::remote_error_discriminants_are_append_only ... ok
+test wire::tests::oversize_output_is_refused_by_the_caller ... ok
+test wire::tests::truncated_frame_is_malformed_not_a_panic ... ok
+test wire::tests::request_round_trips ... ok
+test wire::tests::trailing_bytes_are_rejected ... ok
+test worker::tests::dropping_a_reservation_after_expiry_cannot_release_a_new_workers_slot ... ok
+test worker::tests::failed_cancelled_and_obsolete_reservations_leave_no_upload_observation ... ok
+test worker::tests::large_placement_uses_fresh_passive_uploads_and_retains_unknown_routes ... ok
+test worker::tests::live_filters_by_ttl ... ok
+test worker::tests::missing_plugin_feedback_only_updates_the_selected_inventory ... ok
+test worker::tests::occupancy_prefers_less_busy_workers_without_double_counting_or_expiring_inventory ... ok
+test worker::tests::pool_remove_drops_worker ... ok
+test worker::tests::authenticated_inventory_controls_placement_across_lan_updates ... ok
+test worker::tests::pool_upsert_and_live_returns_recent_only ... ok
+test worker::tests::remove_stale_keeps_fresh_workers ... ok
+test worker::tests::stream_slots_are_a_short_lived_stream_only_preference ... ok
+test worker::tests::upsert_enforces_max_workers_cap ... ok
+test worker::tests::upsert_rejects_poisoned_worker ... ok
+test worker::tests::validate_flags_poisoned_numeric_fields ... ok
+test worker::tests::worker_info_json_roundtrip_preserves_all_fields ... ok
+test worker::tests::remove_stale_drops_old_workers_returns_count ... ok
+test work_unit::tests::atc_int_3_cannot_mutate_policy_until_replica_returns ... ok
+test remote::tests::admission_metadata_preserves_the_legacy_inventory_size_limit ... ok
+
+test result: ok. 54 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests/dispatcher.rs (target/debug/deps/dispatcher-365f873ed7f8828d)
+
+running 9 tests
+test oversized_input_is_rejected ... ok
+test fallback_requires_evidence_of_local_resources ... ok
+test attested_policy_returns_e0304_not_implemented ... ok
+test strict_remote_returns_not_implemented_when_placement_picks_remote_peer ... ok
+test trusted_executor_empty_allowlist_refused_e0303 ... ok
+test trusted_executor_without_remote_transport_refuses_local_fallback_e0303 ... ok
+test placement_scores_local_hardware_only_while_the_requested_plugin_is_loaded ... ok
+test dispatch_with_empty_pool_falls_back_to_local_when_no_resources_required ... ok
+test oversized_output_is_rejected_e0300 ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.67s
+
+     Running tests/remote_dispatch.rs (target/debug/deps/remote_dispatch-e3638ca69b8271bc)
+
+running 37 tests
+test a_caller_cannot_raise_the_executors_timeout_ceiling ... ok
+test a_peer_with_no_known_address_is_a_typed_error ... ok
+test a_plugin_missing_on_the_executor_surfaces_as_a_typed_error ... ok
+test a_future_wire_version_is_refused_not_misparsed ... ok
+test a_peer_outside_the_allowlist_cannot_make_this_node_execute_anything ... ok
+test a_node_not_serving_the_scheduler_alpn_executes_nothing ... ok
+test a_self_inconsistent_frame_is_rejected_by_the_executor ... ok
+test an_empty_allowlist_refuses_every_peer ... ok
+test direct_client_checks_integrity_before_resolving_the_peer ... ok
+test an_unreachable_peer_fails_with_a_typed_error_under_a_deadline ... ok
+test authorization_follows_the_authenticated_identity_not_the_payload ... ok
+test garbage_from_an_authorized_peer_is_answered_not_fatal ... ok
+test large_authenticated_upload_only_trains_after_a_successful_response ... ok
+test an_unloaded_plugin_stops_attracting_subsequent_dispatches ... ok
+test oversize_input_is_refused_by_the_executor ... ok
+test ordinary_invocation_occupancy_is_visible_to_another_coordinator ... ok
+test remote_descriptor_must_name_the_selected_key ... ok
+test oversize_output_is_refused ... ok
+test oversize_input_never_leaves_the_caller ... ok
+test repeated_remote_dispatches_stay_independent ... ok
+test overlapping_dispatches_spread_and_release_their_slots ... ok
+test stream_acceptance::completed_stream_drains_receipt_when_peer_stops_receiving_credit ... ok
+test semantic_acceptance::authenticated_inventory_distinguishes_metric_one_shot_and_progressive_worlds ... ok
+test stream_acceptance::legacy_inventory_decodes_an_additive_stream_capacity_field ... ok
+test stream_acceptance::only_authenticated_worker_signatures_deliver_chunks ... ok
+test stream_acceptance::reduced_active_cap_interrupts_compute_wasm_adapted_to_a_stream ... ok
+test stream_acceptance::replicated_stream_integrity_fails_before_route_lookup ... ok
+test stream_acceptance::credit_exhaustion_stalls_at_timeout_and_verified_credit_resumes ... ok
+test semantic_acceptance::atc_int_1_2_3_5_submitter_only_signed_metric_and_output_guard ... ok
+test stream_acceptance::signed_wasm_guest_lines_cross_quic_under_credit ... ok
+test task_executes_on_the_other_node_and_output_comes_back ... ok
+test the_wire_refuses_to_encode_a_frame_over_the_transport_cap ... ok
+test stream_acceptance::independent_coordinator_uses_an_idle_worker_when_preferred_worker_is_full ... ok
+test without_a_transport_strict_mode_still_refuses_remote_placement ... ok
+test without_a_transport_non_strict_mode_still_falls_back_to_local ... ok
+test trusted_executor_places_on_the_allowed_worker ... ok
+test stream_acceptance::three_missed_pings_close_channel ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 51.28s
+

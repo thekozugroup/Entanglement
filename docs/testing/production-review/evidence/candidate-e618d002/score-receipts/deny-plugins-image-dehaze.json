@@ -1,0 +1,12 @@
+{
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_utc": "2026-12-01T19:47:54+00:00",
+  "finished_utc": "2026-12-01T19:47:56+00:00",
+  "exit_code": 0,
+  "log": "docs/testing/production-review/evidence/candidate-e618d002/deny-plugins-image-dehaze.log.gz",
+  "sha256": "57b32dcd4ef5ae9d7aa7e55362857bd0746992aadce673e1d207be2b7b44c594",
+  "command": "/tmp/entanglement-supply-tools/bin/cargo-deny --locked --all-features --manifest-path plugins/image-dehaze/Cargo.toml check --disable-fetch --config /workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/dependency-policy.toml advisories bans licenses sources",
+  "source_receipt": "docs/testing/production-review/evidence/candidate-e618d002/deny-plugins-image-dehaze.json",
+  "source_receipt_sha256": "ae02e8a8a54a655c9792038959aceecad45874028e3004efd21aa2655081272a"
+}

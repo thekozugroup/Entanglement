@@ -1,0 +1,56 @@
+{
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "command": [
+    "docker",
+    "exec",
+    "--user",
+    "65534:65534",
+    "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+    "setsid",
+    "--wait",
+    "sh",
+    "-ec",
+    "echo $$ > /private/58e8db17-arm/build.pgid; exec /usr/bin/timeout --signal=TERM --kill-after=30s 55m sh /inputs/58e8db17-arm/cross-build.sh"
+  ],
+  "exit_code": 0,
+  "started_utc": "2026-12-01T20:40:50.462137+00:00",
+  "finished_utc": "2026-12-01T21:04:04.739308+00:00",
+  "elapsed_seconds": 1394.025,
+  "builder_image": "sha256:4c738ec33362ed21d54f5e6ca4eadc9f2707fd6516cd7eb5be2a772dfdfaa938",
+  "container_id": "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+  "builder_user": 65534,
+  "network": "disconnected",
+  "fresh_target": true,
+  "guard_reason": null,
+  "aggregate_cgroup_memory_max": 34359738368,
+  "initial_memory_events": {
+    "low": 0,
+    "high": 0,
+    "max": 0,
+    "oom": 0,
+    "oom_kill": 0,
+    "oom_group_kill": 0
+  },
+  "final_memory_events": {
+    "low": 0,
+    "high": 0,
+    "max": 0,
+    "oom": 0,
+    "oom_kill": 0,
+    "oom_group_kill": 0
+  },
+  "source_inputs_sha256": "b78f809c7a93e8d8c9e6a1cee9592948a31241badbeba55f10bf28695c693f4b",
+  "build_script_sha256": "fa871281a15465a8e2a5c5dbc0aac18366866f15119afd8d66f82adbec881728",
+  "log_sha256": "90a7fbeb9614087abe1c06057fdfd4762cd8021a8fdb1a522f3cf26a1002fd2a",
+  "resources_sha256": "e65d7e26b9bf1f09dd30d07a3182ca68dcdedbc20f36f737d75a7f8645fa9d63",
+  "executables_sha256": {
+    "entangle": "a7a66c935382ba1024ef00f3cec075db5ac9174a6f9b6008d7e1fcd69b6ba760",
+    "entangled": "37a66b954f2c79af02075057d8d5ed5cf06a5ffb66ccdbcc0d5414eb180c1a26"
+  },
+  "highest_required_glibc": {
+    "entangle": "2.34",
+    "entangled": "2.34"
+  }
+}

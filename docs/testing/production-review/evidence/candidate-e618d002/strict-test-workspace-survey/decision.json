@@ -1,0 +1,20 @@
+{
+  "reviewed_source": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "purpose": "Source-only triage for PERF-TEST. Zero execution credit.",
+  "additional_source_context": {
+    "jaemk/cached": {
+      "upstream_fix": "2d8c83d8c66388c250159be49e21bc566e57aadd",
+      "before_fix": "a41fbfd5fe66adaa8ce578053243570001b9ff64",
+      "test_path": "tests/v3_redb_races_async.rs",
+      "test_blob_sha256": "308be90cacb71cacebe3c55cb096672b12ba4ef1908459075194ca426ce9fbec",
+      "facts": "The upstream report documents a real expiry failure. The exact case uses a four-thread Tokio runtime, blocking thread pool, temporary writable filesystem and disk database. Removing required features removes the test."
+    },
+    "moka-rs/moka": {
+      "upstream_fix": "65ff43316d0f78f0050659ba2a943f625471ec95",
+      "before_fix": "fd103ad11c50097537259673e6bc141e7597e84a",
+      "cargo_toml_sha256": "ce47bd20d30f20f5a4b0593c3e9f440e59572383d959357eaa6d443c66c3d04a",
+      "facts": "The upstream test depended on a CPU-dependent segment count. The affected revision declares no workspace members."
+    }
+  },
+  "disposition": "The five-repository search found no additional selected workspace with documented natural intermittency and plausible complete native and restricted WASI parity. The recorded upper bounds apply to searched history and predeclared signals only. No test ran and no release gate changed."
+}

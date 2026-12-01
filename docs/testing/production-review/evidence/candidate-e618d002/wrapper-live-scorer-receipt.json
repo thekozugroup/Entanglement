@@ -1,0 +1,32 @@
+{
+  "command": [
+    "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+    "-B",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/wrapper-live.py",
+    "--cli",
+    "/tmp/ent-succ-ops-2p2skwvj/entangle",
+    "--fixture",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-761485d7/package-operator/published-fixture",
+    "--fish-tree",
+    "/tmp/entangle-fish-check/extract",
+    "--out",
+    "/workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/wrapper-live-linux.json"
+  ],
+  "started_utc": "2026-12-01T20:19:35.555743+00:00",
+  "finished_utc": "2026-12-01T20:19:51.047496+00:00",
+  "exit_code": 0,
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "log": "docs/testing/production-review/evidence/candidate-e618d002/wrapper-live-linux.json",
+  "sha256": "e027c2ee6223d24d4f44d3b8f9286b0ff151d783a87b7359db22fe0673d5d293",
+  "diagnostic_sha256": "a4f4af3f231f90a2b4c8e36b609631df61247af9f2cabd8b945eef9aae6c12f0",
+  "archive_sha256": "94ef71e9bdc2605b697e0e4c460f1ab64ca7140176da3706b518f18d3558f7f7",
+  "archive_receipt_sha256": "83e00505b150e323f9ca0f04f6817195b439502c428228f2d585f40368d36295",
+  "binary_sha256": {
+    "entangle": "17272e1cad68b7bb64ffa0c26f8dcc4bf7648a58fc7cd53a354fe9dcb29522da",
+    "entangled": "5749a93c6b5cc4887fe45ded0c092887436b21b5aa850fcef300bc67ddf544a3"
+  },
+  "runner_sha256": "102648d90c5dbbf209a549330c8b5ee9941f196f5ba8fdd797eea4bc631cadd6"
+}

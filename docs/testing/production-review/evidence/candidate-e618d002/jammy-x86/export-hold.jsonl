@@ -1,0 +1,11 @@
+{"utc": "2026-12-01T20:13:58.274171+00:00", "overlay_free": 2050002944, "tmpfs_free": 2075561984, "memory_events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"}
+{"utc": "2026-12-01T20:14:08.902900+00:00", "overlay_free": 1784844288, "tmpfs_free": 2075348992, "memory_events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"}
+{"utc": "2026-12-01T20:14:19.330711+00:00", "overlay_free": 1609871360, "tmpfs_free": 2068783104, "memory_events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"}
+{"utc": "2026-12-01T20:14:30.111346+00:00", "overlay_free": 1484496896, "tmpfs_free": 2053271552, "memory_events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"}
+{"utc": "2026-12-01T20:14:40.493368+00:00", "overlay_free": 1378574336, "tmpfs_free": 2050850816, "memory_events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"}
+{"utc": "2026-12-01T20:14:51.076336+00:00", "overlay_free": 1591111680, "tmpfs_free": 2049564672, "memory_events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"}
+{"utc": "2026-12-01T20:15:01.296593+00:00", "overlay_free": 1419026432, "tmpfs_free": 2048929792, "memory_events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"}
+{"utc": "2026-12-01T20:15:11.772505+00:00", "overlay_free": 1581694976, "tmpfs_free": 2047926272, "memory_events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"}
+{"utc": "2026-12-01T20:15:22.131306+00:00", "overlay_free": 1600630784, "tmpfs_free": 2031288320, "memory_events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"}
+{"utc": "2026-12-01T20:15:32.487098+00:00", "overlay_free": 2235711488, "tmpfs_free": 2094063616, "memory_events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"}
+{"utc": "2026-12-01T20:15:42.773832+00:00", "overlay_free": 2200797184, "tmpfs_free": 2082107392, "memory_events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"}

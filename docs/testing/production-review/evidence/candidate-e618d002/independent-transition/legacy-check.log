@@ -1,0 +1,9 @@
+$ rustc --edition=2021 /workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/independent-transition/legacy-verify.rs --extern ed25519_dalek=/workspace/Entanglement/target/debug/deps/libed25519_dalek-2fcff85d7f6ee66b.rlib -L dependency=/workspace/Entanglement/target/debug/deps -o /tmp/tmpy4xnd5fu/old
+$ /tmp/tmpy4xnd5fu/old /workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/independent-transition
+Legacy verifier accepted both current challenge signatures and rejected modified messages.
+$ cargo build --locked --offline -p entangle-oci -p entangle-signing --message-format json
+    Blocking waiting for file lock on build directory
+    Finished `dev` profile [unoptimized] target(s) in 2m 30s
+$ rustc --edition=2021 /workspace/Entanglement/docs/testing/production-review/evidence/candidate-e618d002/independent-transition/verify-stored-package.rs --extern entangle_signing=/workspace/Entanglement/target/debug/libentangle_signing.rlib --extern entangle_oci=/workspace/Entanglement/target/debug/libentangle_oci.rlib -L dependency=/workspace/Entanglement/target/debug/deps -o /tmp/tmpy4xnd5fu/verify-package
+$ /tmp/tmpy4xnd5fu/verify-package
+Verified b7f8ba591af7a3edef4f428b7dd0a75c/hello-world@0.1.0

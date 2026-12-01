@@ -1,0 +1,25 @@
+{
+  "warm_counts": {
+    "registry_reused": 517,
+    "workspace_built": 24
+  },
+  "cold_counts": {
+    "registry_built": 516,
+    "workspace_built": 24
+  },
+  "warm_only_compiler_artifact_reports": [
+    {
+      "package": "registry+https://github.com/rust-lang/crates.io-index#colorchoice@1.0.5",
+      "target": "colorchoice",
+      "kind": [
+        "lib"
+      ],
+      "rows": 1
+    }
+  ],
+  "cold_only_compiler_artifact_reports": [],
+  "whole_release_bytes_equal": true,
+  "result_sha256": "737a93d2b26277ae69918e87ee7a27bba14640e8e9202fdf78f84d6bf7830913",
+  "cold_freshness_receipt_sha256": "a86dfe162d0ceed1a3d1022ebfff07ce35ccff9101f2287fadf10298ab8b5f67",
+  "warm_freshness_receipt_sha256": "6430b052159d130eb4920b90ba8e04cab35227950119971767c6e8f19ac38196"
+}

@@ -1,0 +1,40 @@
+[
+  {
+    "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "receipt_sha256": "5bb44051de8fc7c46e1030978cc155798a183a4bd621d4068419759a247fafb0",
+    "bound_items": 8,
+    "signature_checks": [
+      {
+        "public_key_sha256": "a57b2e0aae5fb2e01af2edbcbaccd7efca7cae89a162e7835ed4461880665709",
+        "signature_sha256": "3fd81a66364cb38c26f530e348433d2efc790d7eede322e9b60342bd839ac828",
+        "original_exit": 0,
+        "altered_exit": 1
+      },
+      {
+        "public_key_sha256": "191794862224333496add1a0c9a819ecf8ac4f61d9fa6647ff3ac235492614dc",
+        "signature_sha256": "64e6744b132971f2eca53989bd61711e5d407cc41b49c95ba6bc72733c101256",
+        "original_exit": 0,
+        "altered_exit": 1
+      }
+    ]
+  },
+  {
+    "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+    "receipt_sha256": "d6891847e74530828a2371207f60fed411bbcb3e2ddb18fd8a89521856992258",
+    "bound_items": 8,
+    "signature_checks": [
+      {
+        "public_key_sha256": "a57b2e0aae5fb2e01af2edbcbaccd7efca7cae89a162e7835ed4461880665709",
+        "signature_sha256": "286cfd5d6ee4ae05198da17deb9a19bb8220769cafd1c3f4e3e63036c6e1036f",
+        "original_exit": 0,
+        "altered_exit": 1
+      },
+      {
+        "public_key_sha256": "eafa2165bdebf97ba3bb4aab076d3341cdff317fd99d1fe38af3a610fd653b07",
+        "signature_sha256": "239ecd8262ef4e524bafec95742b81632638d4afd51a0e1017d43173492ceea1",
+        "original_exit": 0,
+        "altered_exit": 1
+      }
+    ]
+  }
+]

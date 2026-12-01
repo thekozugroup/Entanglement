@@ -1,0 +1,117 @@
+{
+  "registered_utc": "2026-12-01T20:25:48.747703+00:00",
+  "scope": "Engineering comparison of the sealed 58e8db17 and frozen occupancy candidate Jammy x86 releases on one shared host. No approved production baseline or physical worker claim.",
+  "archives": {
+    "A": {
+      "label": "58e8db17 official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+      "source_id": "sha256:8bce29798d39c26fac3b685b417601e0cfc9c97fbe3f87d31a57b6bf5af63479",
+      "archive": "target/release-candidate/58e8db1786fc-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-58e8db17/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build.",
+      "sha256": "c39f3c984d75dd33bf15b8a08c75fc64e2e17ad9124383b957226e7f7a403a80",
+      "blake3": "bd39bac8ae647c1d655613ebcf5f47fabd2fb0d50387bdc8fd02a9e28d418eee",
+      "release_receipt_sha256": "f05c99008f803f943447a76b3558fea780af55130fe3ecdca9fb69fe5d847325",
+      "files_sha256": {
+        "entangle": "38d5104081c71edd0e22307c4d979da1048492843fadd625029386f7f62e29f4",
+        "entangled": "8f82002029486c9e1e07f29ee940bbd43fc746b3e5b7b3a2e934824d3db1494a"
+      }
+    },
+    "B": {
+      "label": "e618d002 official-path native Ubuntu 22.04 GNU/Linux release",
+      "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+      "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+      "archive": "target/release-candidate/e618d002f4c9-ubuntu22-x86/entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+      "release_receipt": "docs/testing/production-review/evidence/candidate-e618d002/jammy-x86/jammy-linux-archive.json",
+      "identity_rule": "Accept only scheduler\u2019s actual exported candidate archive and source-bound receipt, checked against both extracted ELFs and archive SHA-256 before timings. No fallback to another build.",
+      "release_receipt_sha256": "94c3271ee8a6d715178958a017bbbd59b89b3b0aaa218ab0e92a1511c5b285f5",
+      "sha256": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+      "blake3": "b0c84fff81a090228c750495cb73dfb965a427810ad67e46bbd24215dfa83b9f",
+      "files_sha256": {
+        "entangle": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+        "entangled": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465"
+      }
+    }
+  },
+  "same_binary_rule": "Run this exact schedule if hashes unexpectedly match. Identify any byte-identical daemon comparison as a repeat control for the greeting; treat image as a full same-binary repeat only when both CLI and daemon match. Archive equality also means no build-effect estimate. Preserve hashes and report the distinction.",
+  "launch_requirement": "Both native Jammy builds, all cross-architecture smoke and all competing workloads must finish first. Require explicit releases and no active compiler or competing workload at launch. Observe process activity and cgroup usage through timing. Any competing workload leaves the series contended. Use the same Debian 13 x86-64/glibc 2.41 VM and cgroup with no affinity override. One fresh cluster per greeting arm and per image version. Each archive supplies its own CLI for image setup. The fixed UDS client measures daemon RPC.",
+  "greeting": {
+    "driver": "/tmp/entangle-compact-ordinary-perf/greeting-driver",
+    "driver_sha256": "f8392b8aa540ddaa89b81b01eaefb3c5f7b5eee494ea883e7ceb4497b5ffbea0",
+    "source_sha256": {
+      "crates/entangle-bin/tests/common/dispatch_benchmark.rs": "5806dfc15a38405b03c775e5a9457d9bd99715ef9b7d989c57b33a261caaef63",
+      "crates/entangle-bin/tests/common/plugin.rs": "04eb58e5fb391cd543e997b2024b9a2f42d67d47907c5591c10ccf874223cfc0"
+    },
+    "order": [
+      [
+        "A",
+        "B"
+      ],
+      [
+        "B",
+        "A"
+      ],
+      [
+        "A",
+        "B"
+      ]
+    ],
+    "routes": [
+      "local / 1",
+      "local / 4",
+      "remote / 1",
+      "remote / 4"
+    ],
+    "requests_per_route": 1024,
+    "warmups_per_route": 16,
+    "oracle": "Existing signed embedded greeting asserts exact returned answer and expected executor fingerprint for every request. The driver validates the identity and Iroh-only transport of both daemons and asserts the coordinator lacks the plugin. The existing driver records assertion status rather than listing ephemeral peer IDs."
+  },
+  "image": {
+    "order": [
+      "B",
+      "A"
+    ],
+    "route_order_by_trial": [
+      [
+        "local",
+        "one_remote",
+        "three_remote"
+      ],
+      [
+        "one_remote",
+        "three_remote",
+        "local"
+      ],
+      [
+        "three_remote",
+        "local",
+        "one_remote"
+      ]
+    ],
+    "images_per_batch": 24,
+    "clients": 4,
+    "script": "scripts/benchmark_image_batch.py",
+    "script_sha256": "c181ac3f2d63b4c2696aa38c1a87eaf3cfc6340a1d69f41ceeca67b4ceda2daf",
+    "wasm": "target/catalog-smoke/wasm32-wasip2/release/entangle_image_resize.wasm",
+    "wasm_sha256": "b3ad4285a7f71a0377291a4e13676883bb419e815f7fe7e44b9771e615e44983",
+    "jpg": "/usr/share/matplotlib/mpl-data/sample_data/grace_hopper.jpg",
+    "source_sha256": "a8ca6d734765703b09728ab47fe59f473d93ae3967fc24c7c0288c3c7adb7130",
+    "input_sha256": "ad7339e9a76e3f5778f0a97a55bd77620a54fcab30324e9458282b5fad1ee5ac",
+    "png_digest_list_sha256": "cc355f03ea0cd50472e113b2b92509bca56458ad637152b33f5fbb28eeac441b",
+    "pillow_version": "12.2.0",
+    "python": "target/catalog-smoke-python/bin/python",
+    "oracle": "Both releases individually produce the pinned ordered PNG hash from the f499 results, and pass PNG dimensions, pixel-error and exact worker-ID checks. Retain the exact observed executor distribution and all per-input latencies. Image order is intentionally the same candidate-first design as f499 and can bias version comparisons."
+  },
+  "judgment": {
+    "p95_candidate_over_comparator_max": 1.05,
+    "throughput_candidate_over_comparator_min": 0.95,
+    "aggregation": "Divide the three-trial median per version for each of seven routes. Both inequalities must hold per route. Keep all p50, p95, rate observations, units and arm times. Report image three-worker versus one-worker rate separately.",
+    "one_series": "No adaptive reruns or dropped arms. Preserve nonzero exits, malformed outputs and contention with raw command logs. Any correctness or provenance failure leaves an incomplete engineering comparison; a known concurrent compiler makes the result contended. One quiet series does not isolate a build cause.",
+    "scope": "Both archives follow the Ubuntu 22.04 build path. Source changes are scoped to the candidate fix and tests. Linker, scheduling, and order can affect observations. No causal attribution from one series."
+  },
+  "prior_cohort": {
+    "performance_results": "docs/testing/production-review/evidence/candidate-58e8db17/performance/results.json",
+    "performance_results_sha256": "80332b383418f3d38661a5831cc75f961719579dfbd429b073c7d5b7bc975330"
+  },
+  "planned_runner_sha256": "7bfc14f5e9acede63bce3e9b3ce882a4f191d9558738d16d5f10bee720cc1de1"
+}

@@ -1,0 +1,156 @@
+{
+  "arms": [
+    {
+      "arm": "1-A",
+      "sha256": "edadfc3d5278ec70d1fcaeb77659075917e2a74baafb9ff454710cb1e4a5b4cd",
+      "background_cpu_ratio": 0.9630330558161831,
+      "holder": "57b246acf129337eb747dfee3aac546f",
+      "idle": {
+        "p95_ms": 100.94192399992608,
+        "images_s": 10.676681104085612,
+        "held_worker_jobs": 24,
+        "alternate_jobs": 0,
+        "cpu": {
+          "57b246acf129337eb747dfee3aac546f": 1.81,
+          "da0fec2d106c3019052c17423b88e05e": 0.0
+        }
+      },
+      "loaded": {
+        "p95_ms": 166.34578499906638,
+        "images_s": 6.9205499182116,
+        "held_worker_jobs": 0,
+        "alternate_jobs": 24,
+        "cpu": {
+          "57b246acf129337eb747dfee3aac546f": 3.3100000000000005,
+          "da0fec2d106c3019052c17423b88e05e": 3.1500000000000004
+        }
+      }
+    },
+    {
+      "arm": "2-B",
+      "sha256": "eec0e5c0971669fde4d4ae6441b130e9666c40fbabee043b5a15c93d337c1963",
+      "background_cpu_ratio": 0.9723812667987355,
+      "holder": "4a27040ada386288934b7b7445715a4f",
+      "idle": {
+        "p95_ms": 131.6649939999479,
+        "images_s": 11.109084582643975,
+        "held_worker_jobs": 24,
+        "alternate_jobs": 0,
+        "cpu": {
+          "4a27040ada386288934b7b7445715a4f": 1.8299999999999998,
+          "95451917b9673451ceffc1ccbb3b0318": 0.0
+        }
+      },
+      "loaded": {
+        "p95_ms": 166.28688799937663,
+        "images_s": 6.9388090613520115,
+        "held_worker_jobs": 0,
+        "alternate_jobs": 24,
+        "cpu": {
+          "4a27040ada386288934b7b7445715a4f": 3.19,
+          "95451917b9673451ceffc1ccbb3b0318": 3.11
+        }
+      }
+    },
+    {
+      "arm": "3-B",
+      "sha256": "d089c8c98dc832c155e9a8c6fea9eeeaf9581226209a8deafb003df55c861683",
+      "background_cpu_ratio": 0.9740120507621325,
+      "holder": "0ba345f9d2a845cb38f31ce29a3856f4",
+      "idle": {
+        "p95_ms": 98.44621200136316,
+        "images_s": 11.619404854422257,
+        "held_worker_jobs": 24,
+        "alternate_jobs": 0,
+        "cpu": {
+          "0ba345f9d2a845cb38f31ce29a3856f4": 1.8499999999999999,
+          "2ad3c15f84d93b552b74d8a58b95684a": 0.0
+        }
+      },
+      "loaded": {
+        "p95_ms": 220.07933300119475,
+        "images_s": 6.704033259008445,
+        "held_worker_jobs": 0,
+        "alternate_jobs": 24,
+        "cpu": {
+          "0ba345f9d2a845cb38f31ce29a3856f4": 3.45,
+          "2ad3c15f84d93b552b74d8a58b95684a": 3.3
+        }
+      }
+    },
+    {
+      "arm": "4-A",
+      "sha256": "3521a55a987b90f52721cbf45e3abc4732d93a6882a753caaad87fea4044b46e",
+      "background_cpu_ratio": 0.9703681776557327,
+      "holder": "3be8ad494c9aa6bde52d0ec52f7d6706",
+      "idle": {
+        "p95_ms": 112.55025299942645,
+        "images_s": 10.277087924206642,
+        "held_worker_jobs": 24,
+        "alternate_jobs": 0,
+        "cpu": {
+          "e280093c1aa3d7638f029756aa0a80df": 0.0,
+          "3be8ad494c9aa6bde52d0ec52f7d6706": 1.92
+        }
+      },
+      "loaded": {
+        "p95_ms": 247.14074099938443,
+        "images_s": 5.750553564279825,
+        "held_worker_jobs": 0,
+        "alternate_jobs": 24,
+        "cpu": {
+          "e280093c1aa3d7638f029756aa0a80df": 3.76,
+          "3be8ad494c9aa6bde52d0ec52f7d6706": 3.879999999999999
+        }
+      }
+    }
+  ],
+  "ratios": {
+    "B1/A1": {
+      "idle": {
+        "p95_ms": 1.3043638240939843,
+        "images_s": 1.0404998027329764
+      },
+      "loaded": {
+        "p95_ms": 0.9996459363266098,
+        "images_s": 1.0026383948322317
+      }
+    },
+    "B2/A2": {
+      "idle": {
+        "p95_ms": 0.8746867232885283,
+        "images_s": 1.1306125762584869
+      },
+      "loaded": {
+        "p95_ms": 0.8905020358490505,
+        "images_s": 1.165806593064581
+      }
+    },
+    "A2/A1": {
+      "idle": {
+        "p95_ms": 1.1150000766728885,
+        "images_s": 0.9625732775959696
+      },
+      "loaded": {
+        "p95_ms": 1.485704858712059,
+        "images_s": 0.8309388173253544
+      }
+    },
+    "B2/B1": {
+      "idle": {
+        "p95_ms": 0.7477022480356632,
+        "images_s": 1.0459372028344773
+      },
+      "loaded": {
+        "p95_ms": 1.3234918017229342,
+        "images_s": 0.9661648273835307
+      }
+    }
+  },
+  "runner_summary_sha256": "a753fc9d673ad266128b5d94d8aed7ce89d2d1129047459e9f1a79533ed0c817",
+  "source_commits": [
+    "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+    "e618d002f4c9b2cea6ee64d98bd475f14dc23e32"
+  ],
+  "scope": "All 96 loaded decisions and 96 idle controls; one host, single foreground client."
+}

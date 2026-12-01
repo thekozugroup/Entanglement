@@ -1,0 +1,90 @@
+[
+  {
+    "repository": "jaemk/cached",
+    "clone_exit": 0,
+    "ref": "be8984aac06401c96e050b0dca727078250d5281",
+    "history_count": 658,
+    "members": [
+      "cached_proc_macro",
+      "examples/wasm"
+    ],
+    "signals": [],
+    "other_test_fixes": [
+      "9a556d867a86fee3b00f71448ed0476a8ff6eebe Capability traits, and borrowed keys on the sharded lookups (#324)",
+      "6b2d5638fef222d2df349571683890289b85b5c2 perf: in-memory and sharded store speedups; promote on `cache_set` overwrite (#299)",
+      "a5e41daf307c95e049efe6c6c11da368f5042169 feat: require unbounded `cache_contains`, peek-based `contains` parity, remove inherent `TtlSortedCache::set_ttl` (#291)",
+      "2d8c83d8c66388c250159be49e21bc566e57aadd test: widen the async redb eviction race ttl to match the sync test (#282)",
+      "0e9c2372599d1e2196c137546e3f74eaa7fe685c 3.0.0-rc.5: v3 review fixes (behavior, breaking API, docs, specs) (#279)",
+      "84aa522f767593346b3322b49d4163cb828978dc 3.0.0-rc.3: freeze the v3 API, behavior and docs fixes, test/CI hardening (#277)",
+      "dc3ca77d501076f1b8c928a473f57ad17648c699 test: cover redis backward-read, custom hashers, and aggregated concurrent metrics",
+      "988b374f3f91a655e78efbfa2ca1e5159a908c6f feat: rename CachedAsync get/set/remove/clear_async to async_cache_*; unify TtlSortedCacheError into CacheSetError; make set_ttl(0) mean never-expires in TtlSortedCache",
+      "2ac10d901ff29595e422be54956957ea606f1759 feat: store per-entry expires_at, hide TimedEntry; set_ttl is future-only",
+      "431449cda8d9b60ab96aa9094f0ae142bd133a4c feat: macros, stores/traits, redis TLS split, constructor and ttl consistency",
+      "817301b8ff10809ee9bcaf8de00f37f3c1af1d60 release: 2.0.2, document dynamic per-entry TTL via Expires; test #246 (#268)",
+      "ee68f6840d9c1c6f32d81de0234b555f787ebd45 feat: sharded stores, Option/Result unification, edition 2024 (v2.0.0) (#264)",
+      "70cb5ac164f4f173d89162d42bc58b2a9aa41bae feat: add ExpiringCache, ExpiringLruCache, and expires = true macro attribute (#263)",
+      "eb3bef4a2685bba6325d693724903e71d29c21a6 Timed LRU cache (#54)",
+      "d581e97ca2b50c7803bbe8cfe40f436fc70cabf7 sized/lru-cache tests"
+    ]
+  },
+  {
+    "repository": "dylanhart/ulid-rs",
+    "clone_exit": 0,
+    "ref": "6018cb8d158a74092d386b529a1402ef0ae919e5",
+    "history_count": 167,
+    "members": [
+      "cli"
+    ],
+    "signals": [],
+    "other_test_fixes": []
+  },
+  {
+    "repository": "indexmap-rs/indexmap",
+    "clone_exit": 0,
+    "ref": "41a870887c4c77adf665886e63df08f406bfe37a",
+    "history_count": 900,
+    "members": [
+      "test-nostd",
+      "test-serde",
+      "test-sval"
+    ],
+    "signals": [],
+    "other_test_fixes": [
+      "741708617512407c482dd99849883ca4265a0897 TEST: Add benchmarks for retain_unordered",
+      "5c5cd22d399e3d301250b0f6c112058d1a84bf47 TEST: Add test for order-preserving retain",
+      "24df0d1e6574d94cf5904c1cc61364e6f0d4366e Test OrderSet comparisons"
+    ]
+  },
+  {
+    "repository": "reem/rust-ordered-float",
+    "clone_exit": 0,
+    "ref": "aa4c4f2deb34472828e27c61218e6a60abe42c86",
+    "history_count": 302,
+    "members": [],
+    "signals": [],
+    "other_test_fixes": []
+  },
+  {
+    "repository": "moka-rs/moka",
+    "clone_exit": 0,
+    "ref": "a616ec19e8d4ed938caf8b2c88090331d778d5da",
+    "history_count": 1449,
+    "members": [],
+    "signals": [
+      "616473ee923f4cd1429b3d8eb3be7df3eb9906b1 Merge pull request #586 from moka-rs/fix-flaky-cht-test-on-many-core-machines",
+      "65ff43316d0f78f0050659ba2a943f625471ec95 Fix flaky test `cht::segment::tests::drop_many_values` on many-core machines",
+      "5baf38ca4e31d96a1c7c0de1cd69cf726aac8ca5 Fix flaky test `cht::segment::tests::drop_many_values_concurrent`",
+      "4c37fd4e2f8679240e5c33750301e0bf3863472c Merge pull request #584 from moka-rs/chore/disable-flaky-tests-by-default",
+      "58734809a26b75f3b5c12afbe7f99212d88a966e Add CI steps for `future::Cache` flaky tests",
+      "cfd0da2ec399ad134720dbfb2912c8b06ec4a79d Disable flaky GC-dependent tests by default",
+      "1c1d32e5e6c199c750ec9b437f5b36b0906667b3 Merge pull request #387 from moka-rs/stabilize-flaky-drop-cache-test",
+      "5bdd1f31ee6b90af6c2d407543d9f59e1fafefe8 Fix flaky tests on GitHub Actions (#198)",
+      "c617ecfb51e5c176909e192d33d93f87d3bbbc3c Fix flaky tests on GitHub Actions (#198)",
+      "6cf464ac64e713e7c3f8e2518f7c8e07b4df2c4d Support notification on eviction",
+      "e8f75ac334948cc8ea19cf82475e60037b02b000 Support notification on eviction"
+    ],
+    "other_test_fixes": [
+      "4900482b39c9857130a99a24a59fe7990366e077 chore(CI/miri): Update the GHA workflow definition for Miri tests"
+    ]
+  }
+]

@@ -1,0 +1,11 @@
+# Independent review of the frozen scheduling change
+
+Commit e618d002f4c9b2cea6ee64d98bd475f14dc23e32 has source identity sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317. The seven-file binary Git diff from its first parent hashes to 4cb926e94074e63d27f03ee7d35c4c9bfac5e8c5978a789d9ea2543108019d53.
+
+The receiver checks the authenticated transport peer's allowlist before responding to a capability request. The additional field is an optional unsigned aggregate count of ordinary invocations across the current kernel. The reply has the existing size ceiling. The encoder first drops the new field when necessary, then optional stream capacity, retaining the legacy representation. An old sender can omit the field; a new sender can report a stale or inaccurate count, affecting preference among otherwise eligible trusted peers.
+
+Kernel::invoke increments after the plugin exists, the shared invocation guard is obtained and the artifact is confirmed as compute. The drop guard releases the count on completion, guest error and cancellation of that execution future. Genuine receiving execution can outlive a sender's disconnection. The ordinary compute-to-stream adapter calls through this kernel while it computes. Output delivery and the independent progressive stream paths have their own existing admission.
+
+The pool records counts with authenticated inventory and caps hint lifetime at the shorter of worker TTL and the 15-second poll interval. Placement applies the maximum of local reservations and a fresh reported count to an eligible unary worker. This can undercount disjoint work and does not reserve a worker or require steering to idle peers. Existing plugin, resource and integrity filtering, stream-slot controls, receiver ceilings and one-shot non-replay remain visible in the source. The aggregate necessarily reveals some activity to previously trusted peers permitted to query capabilities. I found no new authority grant, untrusted capability disclosure or changed signing boundary in this diff.
+
+This review is source inspection for the exact release. Developer runs on another commit sharing the source identity remain separate. Packaged runtime controls and the security execution receipt provide their own source and process bindings.

@@ -1,0 +1,12 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "recorded_utc": "2026-12-01T20:17:50.207854+00:00",
+  "completed_cargo_output_original_guard_wait_free_bytes": [
+    1688100864,
+    1453117440
+  ],
+  "original_build_export_min_bytes": 2252341248,
+  "observed_repack_guard_failure": "AssertionError in repack.py before producing the two-repeat receipt",
+  "observed_overlay_free_bytes_after_repack_guard_failure": 1760444416,
+  "primary_archive_preserved": true
+}

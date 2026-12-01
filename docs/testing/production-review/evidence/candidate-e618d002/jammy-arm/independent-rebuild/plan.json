@@ -1,0 +1,34 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_id": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "lock_sha256": "ae0dfa3ca7622d94cd66b354543a74af9e4d3184273a685d7e2a8dc8ef9e87a6",
+  "registry_manifest_sha256": "178e8f3f4a2028da404e572a79fc7af81cf7e556f3b4d604e4c59b97b01e56ea",
+  "crates_verified": 605,
+  "container": "9506d4070613f80295466a10e2961a1ed0a329e3977f51aee6abe15815d690d6",
+  "base_image_id": "sha256:4c738ec33362ed21d54f5e6ca4eadc9f2707fd6516cd7eb5be2a772dfdfaa938",
+  "container_source": "/inputs/58e8db17-arm/source",
+  "build_root": "/private/58e8db17-arm",
+  "cargo_home": "/private/58e8db17-arm/cargo",
+  "cargo_target": "/private/58e8db17-arm/target",
+  "compiler_sha256": {
+    "cargo": "e60b4010303c19a131c058e3f054b4b3311433c4b2ee94ba8e09e165ff2a3b3b",
+    "rustc": "5eadaaf4fe086d76547b17dc3c1ba880d0082b93f7d8bc65612770da8e79fe8e"
+  },
+  "target_std_receipt_sha256": "f9aa5e2eb1d7e9ff76bab66a93abbe8109109cdc9102159aae75acf46dada92e",
+  "cross_build_script_sha256": "5ea540aba58783550315b704fb15fb23541b18b069e51b24ff4465df3ad2f010",
+  "build_driver_sha256": "2f201c9371c43658998b34eb3c469b863a271bdec039cb3d74efa550c3ec41c6",
+  "scope": "Second clean source checkout, offline compilation and packaging for Ubuntu 22.04 AArch64 on the same physical x86 host.",
+  "start_condition": "Primary ARM archive, repacks and signed mixed workload complete. Performance owner explicitly releases all timing windows. Verify the old archive and both sidecars before reclaiming only the previous ARM-private tmpfs tree. Verify that the source checkout path and container build root, Cargo home and target paths are absent before recreating.",
+  "method": "Fresh checkout and empty Cargo home/target to independently verify the initial dependency-cache-only archive. Retain the same absolute paths, toolchain, builder, package epoch and effective Cargo command. Warm and cold launcher setup differ only as required to remove cache reuse.",
+  "checks": [
+    "Both AArch64 ELF payloads bytes, SHA-256 and BLAKE3",
+    "Compressed archive bytes, SHA-256 and BLAKE3",
+    "SHA-256 and BLAKE3 sidecar bytes, separately hashed",
+    "Official Ubuntu 22.04 ABI gate for the independently packed tarball"
+  ],
+  "expected": "All payloads, archive and sidecars byte-identical. Preserve both artifacts and report any mismatch.",
+  "preregistered_utc": "2026-12-01T19:50:30.637663+00:00",
+  "cold_build_driver_sha256": "af536565ff04b95a5565544f432d0b110f691c61c29d78eb26463d27f5ee096c",
+  "cold_cross_build_script_sha256": "fa871281a15465a8e2a5c5dbc0aac18366866f15119afd8d66f82adbec881728",
+  "cargo_command": "cargo build --message-format=json-render-diagnostics --release --workspace --bins --locked --target aarch64-unknown-linux-gnu --offline"
+}

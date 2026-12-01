@@ -1,0 +1,1266 @@
+{
+  "source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "source_before": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "source_after": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "started_utc": "2026-12-01T20:26:06.120120+00:00",
+  "finished_utc": "2026-12-01T20:26:26.786531+00:00",
+  "exit_code": 0,
+  "host_machine": "x86_64",
+  "physical_hosts": 1,
+  "scope": "One x86_64 Linux host. Two Ubuntu 22.04 userspaces, x86 native and AArch64 explicitly emulated using QEMU, private loopback QUIC.",
+  "role_images": {
+    "arm": "ubuntu@sha256:2926e8e6ef0b816e19849e33ccc728c72b921a428286e6595d52fa92c5716626",
+    "x86": "sha256:4c738ec33362ed21d54f5e6ca4eadc9f2707fd6516cd7eb5be2a772dfdfaa938"
+  },
+  "container_ids": {
+    "x86": "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+    "arm": "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5"
+  },
+  "containers": {
+    "x86": {
+      "image_id": "sha256:4c738ec33362ed21d54f5e6ca4eadc9f2707fd6516cd7eb5be2a772dfdfaa938",
+      "network_mode": "none",
+      "readonly_rootfs": true,
+      "network_namespace": "net:[4026532384]"
+    },
+    "arm": {
+      "image_id": "sha256:c6ba99469732c44e19b2d13750adde7d93a4e2a188caf797578c42356313280f",
+      "network_mode": "container:47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+      "readonly_rootfs": true,
+      "network_namespace": "net:[4026532384]"
+    }
+  },
+  "container_commands": [
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/usr/bin/getconf",
+        "GNU_LIBC_VERSION"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/usr/bin/uname",
+        "-m"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/usr/bin/cat",
+        "/etc/os-release"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/usr/bin/dpkg",
+        "--print-architecture"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/usr/bin/cat",
+        "/proc/net/route"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/usr/bin/readlink",
+        "/proc/self/ns/net"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "--version"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangled",
+        "--version"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "init",
+        "--non-interactive"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "plugins",
+        "build",
+        "/fixtures/json-pointer",
+        "--wasm",
+        "/fixtures/json-pointer.wasm",
+        "--out",
+        "/state/signed"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/usr/bin/getconf",
+        "GNU_LIBC_VERSION"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/usr/bin/uname",
+        "-m"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/usr/bin/cat",
+        "/etc/os-release"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/usr/bin/dpkg",
+        "--print-architecture"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/usr/bin/cat",
+        "/proc/net/route"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/usr/bin/readlink",
+        "/proc/self/ns/net"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "--version"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangled",
+        "--version"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "init",
+        "--non-interactive"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "plugins",
+        "build",
+        "/fixtures/json-pointer",
+        "--wasm",
+        "/fixtures/json-pointer.wasm",
+        "--out",
+        "/state/signed"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "mesh",
+        "trust",
+        "46ada016031fa14b6019f0ba4b737ecd",
+        "--public-key-hex",
+        "59e0e6b39159b8557244acef7217edd1aa322998ec4f9ccf485bf8078fe85fd0",
+        "--display-name",
+        "x86"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "mesh",
+        "trust",
+        "f534ccf1e78ce7cc089a5ff6513f69e4",
+        "--public-key-hex",
+        "2e18f55c2f4364511484fe71ec86e70c23375a7d5c0f57c388f2682ee32c2065",
+        "--display-name",
+        "arm"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/bin/dash",
+        "-ec",
+        "echo $$ > /state/daemon.pid; exec \"$@\"",
+        "daemon",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangled",
+        "run"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "mesh",
+        "status",
+        "--json"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/bin/dash",
+        "-ec",
+        "echo $$ > /state/daemon.pid; exec \"$@\"",
+        "daemon",
+        "/app/entangled",
+        "run"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "mesh",
+        "status",
+        "--json"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/usr/bin/cat",
+        "/proc/net/udp"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "plugins",
+        "load",
+        "/state/signed"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "plugins",
+        "list",
+        "--json"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "keyring",
+        "add",
+        "2e18f55c2f4364511484fe71ec86e70c23375a7d5c0f57c388f2682ee32c2065",
+        "--name",
+        "Signed ARM test publisher"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "plugins",
+        "load",
+        "/state/signed"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "plugins",
+        "invoke",
+        "f534ccf1e78ce7cc089a5ff6513f69e4/json-pointer@0.1.0",
+        "--input",
+        "{\"pointer\": \"/items/0/value\", \"data\": {\"items\": [{\"value\": \"267b14df3715c27797d899507f97515b\"}]}}",
+        "--raw"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "metrics"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "metrics"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "metrics"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "metrics"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "plugins",
+        "list",
+        "--json"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "compute",
+        "dispatch",
+        "f534ccf1e78ce7cc089a5ff6513f69e4/json-pointer@0.1.0",
+        "--raw",
+        "--input",
+        "{\"pointer\": \"/items/0/value\", \"data\": {\"items\": [{\"value\": \"f61d65b6c64ed7d2a7e431cb37a31308\"}]}}",
+        "--timeout-ms",
+        "30000",
+        "--cpu-cores",
+        "0.01",
+        "--integrity",
+        "trusted-executor",
+        "--allow",
+        "f534ccf1e78ce7cc089a5ff6513f69e4"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "metrics"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "metrics"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "keyring",
+        "add",
+        "59e0e6b39159b8557244acef7217edd1aa322998ec4f9ccf485bf8078fe85fd0",
+        "--name",
+        "Signed x86 test publisher"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "plugins",
+        "load",
+        "/state/signed"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "metrics"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "metrics"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "plugins",
+        "list",
+        "--json"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "compute",
+        "dispatch",
+        "46ada016031fa14b6019f0ba4b737ecd/json-pointer@0.1.0",
+        "--raw",
+        "--input",
+        "{\"pointer\": \"/items/0/value\", \"data\": {\"items\": [{\"value\": \"598030fe7571ee92f92990a6a54d4e21\"}]}}",
+        "--timeout-ms",
+        "30000",
+        "--cpu-cores",
+        "0.01",
+        "--integrity",
+        "trusted-executor",
+        "--allow",
+        "46ada016031fa14b6019f0ba4b737ecd"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/app/entangle",
+        "metrics"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/app/entangle",
+        "metrics"
+      ]
+    },
+    {
+      "role": "x86",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "47e3fd938a4a1f01838c7d50cd7cc11baea4c4485c7e6250602ca5ea6f2fa063",
+        "/bin/dash",
+        "-c",
+        "kill -TERM \"$1\"",
+        "stop",
+        "83"
+      ]
+    },
+    {
+      "role": "arm",
+      "argv": [
+        "docker",
+        "exec",
+        "-e",
+        "HOME=/state",
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-e",
+        "RAYON_NUM_THREADS=2",
+        "-e",
+        "ENTANGLE_ALLOW_LOCAL=0",
+        "5750473b64e8b5a46a0b831503fac1d1f3fde35a972e8c8582c8709d91055fd5",
+        "/qemu-aarch64",
+        "-L",
+        "/",
+        "/bin/dash",
+        "-c",
+        "kill -TERM \"$1\"",
+        "stop",
+        "96"
+      ]
+    }
+  ],
+  "archive_receipts_sha256": {
+    "x86": "94c3271ee8a6d715178958a017bbbd59b89b3b0aaa218ab0e92a1511c5b285f5",
+    "arm": "b1d43dd7ab822f51eade9b0c9bdd3faf6da50a142b796583cde9e68253f0cef5"
+  },
+  "archives_sha256": {
+    "x86": "38992088261b1cf1454bc4694f7aedfb6d8a21a91ac809f0a9153ac613c39f59",
+    "arm": "69b0038aecdf825004541115d7de9cff57824703a81447711dd58803ee0a3c1f"
+  },
+  "archive_executables_sha256": {
+    "x86": {
+      "entangle": "e910a3e9ae2b2e4cca7315e8d5b29377579851db22a820c48b8cfc2b72bc6b24",
+      "entangled": "3d92a65a8e4b596b2ddd296a2cf64a146fb57bc7df14a7b4ca3893b1e1b8a465"
+    },
+    "arm": {
+      "entangle": "a7a66c935382ba1024ef00f3cec075db5ac9174a6f9b6008d7e1fcd69b6ba760",
+      "entangled": "37a66b954f2c79af02075057d8d5ed5cf06a5ffb66ccdbcc0d5414eb180c1a26"
+    }
+  },
+  "qemu_sha256": "73cc2584f119f9e74c85c0a8549dbb6fd104ae3897a06a7500797f9e5b4d0943",
+  "qemu_version": "qemu-aarch64 version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)",
+  "daemon_logs_sha256": {
+    "x86": "78bb31c052d2cadbd45eb0ac310c869ac5cf11759a0815eed58fb78b6f91e7e1",
+    "arm": "028d0d44c20c2ca87239ab3edc97ff215c9935299eec545bc5d659324ab6536a"
+  },
+  "wasm_sha256": "ce0711a821a91f7612bd2337581483bba736f2da6da47b4fd34d492738ae35fb",
+  "nodes": {
+    "x86": {
+      "public": "59e0e6b39159b8557244acef7217edd1aa322998ec4f9ccf485bf8078fe85fd0",
+      "peer": "46ada016031fa14b6019f0ba4b737ecd",
+      "plugin": "46ada016031fa14b6019f0ba4b737ecd/json-pointer@0.1.0",
+      "glibc": "glibc 2.35",
+      "target": "x86_64",
+      "dpkg_arch": "amd64",
+      "os_release": "PRETTY_NAME=\"Ubuntu 22.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"22.04\"\nVERSION=\"22.04.5 LTS (Jammy Jellyfish)\"\nVERSION_CODENAME=jammy\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=jammy\n",
+      "route_table": [
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT                                                       "
+      ],
+      "cli_version": "entangle 0.1.0",
+      "daemon_version": "entangled 0.1.0",
+      "signature_evidence": {
+        "x86-signed-entangle.toml": "f88648f4ab086c911a4e2a04a1bd42a4cdf440b5d091504090b2f7a60879558f",
+        "x86-signed-plugin.wasm.sig": "53dcfde3756fc2f3fb98b9511013f89a3070f74cac296581fe67c9efb54e0142"
+      },
+      "port": 28443,
+      "rpc_socket": {
+        "container_path": "/state/.entangle/sock",
+        "inode": 577682,
+        "device": 27,
+        "mode": "0o600",
+        "uid": 1000,
+        "gid": 1000
+      },
+      "status": {
+        "libtest_remote_codes": 1,
+        "local_peer_id": "46ada016031fa14b6019f0ba4b737ecd",
+        "local_display_name": "47e3fd938a4a",
+        "transports_active": [
+          "iroh"
+        ],
+        "seen_peer_count": 0,
+        "trusted_peer_count": 1
+      },
+      "scheduler_udp_local_endpoint": "127.0.0.1:28443",
+      "daemon_exit": 0
+    },
+    "arm": {
+      "public": "2e18f55c2f4364511484fe71ec86e70c23375a7d5c0f57c388f2682ee32c2065",
+      "peer": "f534ccf1e78ce7cc089a5ff6513f69e4",
+      "plugin": "f534ccf1e78ce7cc089a5ff6513f69e4/json-pointer@0.1.0",
+      "glibc": "glibc 2.35",
+      "target": "aarch64",
+      "dpkg_arch": "arm64",
+      "os_release": "PRETTY_NAME=\"Ubuntu 22.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"22.04\"\nVERSION=\"22.04.5 LTS (Jammy Jellyfish)\"\nVERSION_CODENAME=jammy\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=jammy\n",
+      "route_table": [
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT                                                       "
+      ],
+      "cli_version": "entangle 0.1.0",
+      "daemon_version": "entangled 0.1.0",
+      "signature_evidence": {
+        "arm-signed-entangle.toml": "bfc0dec897e65a7706f4a4f82674b16e77d451d767de71ec226f00d2d125008f",
+        "arm-signed-plugin.wasm.sig": "ec1dec453e577fd038a7fdaf466694543b13ecabfc356bcce2248a9b9e35d989"
+      },
+      "port": 18443,
+      "rpc_socket": {
+        "container_path": "/state/.entangle/sock",
+        "inode": 581712,
+        "device": 27,
+        "mode": "0o600",
+        "uid": 1000,
+        "gid": 1000
+      },
+      "status": {
+        "libtest_remote_codes": 1,
+        "local_peer_id": "f534ccf1e78ce7cc089a5ff6513f69e4",
+        "local_display_name": "47e3fd938a4a",
+        "transports_active": [
+          "iroh"
+        ],
+        "seen_peer_count": 0,
+        "trusted_peer_count": 1
+      },
+      "scheduler_udp_local_endpoint": "127.0.0.1:18443",
+      "daemon_exit": 0
+    }
+  },
+  "assertions": {
+    "local_arm": {
+      "before_trust_denied_exit": 1,
+      "before_trust_diagnostic": "error: rpc -32000: server error: signature: ENTANGLE-E0101: publisher fingerprint not in keyring",
+      "actual": "\"267b14df3715c27797d899507f97515b\"",
+      "expected": "\"267b14df3715c27797d899507f97515b\"",
+      "plugin": "f534ccf1e78ce7cc089a5ff6513f69e4/json-pointer@0.1.0",
+      "worker_counts_after": {
+        "x86": 0,
+        "arm": 1
+      }
+    },
+    "x86_to_arm": {
+      "plugin": "f534ccf1e78ce7cc089a5ff6513f69e4/json-pointer@0.1.0",
+      "requested_peer": "f534ccf1e78ce7cc089a5ff6513f69e4",
+      "chosen_peer": "f534ccf1e78ce7cc089a5ff6513f69e4",
+      "selection_retries": [],
+      "route": "Chosen: f534ccf1e78ce7cc089a5ff6513f69e4 (score=2.14)\nReason: fit ok, rtt=25ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "actual": "\"f61d65b6c64ed7d2a7e431cb37a31308\"",
+      "expected": "\"f61d65b6c64ed7d2a7e431cb37a31308\"",
+      "worker_counts_before": {
+        "x86": 0,
+        "arm": 1
+      },
+      "worker_counts_after": {
+        "x86": 0,
+        "arm": 2
+      },
+      "workload_missing_on_coordinator": true
+    },
+    "arm_to_x86": {
+      "plugin": "46ada016031fa14b6019f0ba4b737ecd/json-pointer@0.1.0",
+      "requested_peer": "46ada016031fa14b6019f0ba4b737ecd",
+      "chosen_peer": "46ada016031fa14b6019f0ba4b737ecd",
+      "selection_retries": [],
+      "route": "Chosen: 46ada016031fa14b6019f0ba4b737ecd (score=2.15)\nReason: fit ok, rtt=22ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "actual": "\"598030fe7571ee92f92990a6a54d4e21\"",
+      "expected": "\"598030fe7571ee92f92990a6a54d4e21\"",
+      "worker_counts_before": {
+        "x86": 0,
+        "arm": 2
+      },
+      "worker_counts_after": {
+        "x86": 1,
+        "arm": 2
+      },
+      "workload_missing_on_coordinator": true
+    }
+  },
+  "driver_sha256": "972c986e22a144ca070e51a14909b4a8eb3f99ae5f7b7be9b9c4817ac653a8fc"
+}

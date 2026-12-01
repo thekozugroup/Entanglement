@@ -1,0 +1,9 @@
+{
+  "revision": 12,
+  "status": "saved for review",
+  "requires_publish": true,
+  "installation_script_sha256": "87eb576bc7425d3548c89f9f5a5626e6a9adf884f1bade7c180ad27e819c882e",
+  "startup_instructions_sha256": "de5d3e2e7b3038d9ce6779b6f7e0f893d49cac8edce1b3c7b8ff6450c1fc2135",
+  "confirmation": "Read back the onboarding draft from the backend. Its installation and startup checksums match revision 12. Environment settings require owner review, save and publication to initialize future snapshots.",
+  "verified_utc": "2026-12-01T19:50:41.319097+00:00"
+}

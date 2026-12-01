@@ -1,0 +1,10 @@
+{
+  "transition": "Graceful restart of the task-owned development daemon after a candidate source change",
+  "previous_source_commit": "58e8db1786fc24ddf44a1b5573f2df00f7d3956b",
+  "verified_pid": 199579,
+  "previous_serving_binary_sha256": "c5ddf36afe064567f87873d7519f1a64d16e90994422bec166551bb2d9f52616",
+  "previous_loaded_plugins": 0,
+  "new_source_commit": "e618d002f4c9b2cea6ee64d98bd475f14dc23e32",
+  "signal": "SIGTERM",
+  "utc": "2026-12-01T20:15:54.993592+00:00"
+}

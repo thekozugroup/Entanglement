@@ -1,0 +1,44 @@
+{
+  "commit": "7168b00ac4d0ef98361686cbad59d47dfa0586ba",
+  "source": "sha256:7f3b694d9292a7d47e4ee5f1e3c34356b225ea7019540a8dc0230cc53d4a8317",
+  "archive": "b9f5c5d3a125eaae7978f99392636a16b188b5d1817782eeb3dbe468ffc1852c",
+  "reviewer": "independent QA (/root/independent_qa)",
+  "scope": "prospective developer binaries, one host, semantic only",
+  "legs": [
+    {
+      "file": "leg-1/result.json",
+      "sha256": "585092bb2c7902376e14ae14f37c06dafe6350ee9d97629a66261f7962597ebf",
+      "held": "W1",
+      "chosen": "W2",
+      "placement": "fit ok, rtt=82ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0",
+      "matched_guest_intervals": true,
+      "controls": []
+    },
+    {
+      "file": "leg-2/result.json",
+      "sha256": "525063595854d90ddbebb04fc914278ba694fa25ec06db6c33a18797343ae3ae",
+      "held": "W2",
+      "chosen": "W2",
+      "placement": "fit ok, rtt=37ms, bw=0 bps, load=0.00, cost=1.00, in_flight=1",
+      "matched_guest_intervals": true,
+      "controls": [
+        {
+          "kind": "brief",
+          "nonce": "95cb1dd6cfb8f86ca33be532",
+          "worker": "W1",
+          "start_ms": 1796153478788,
+          "end_ms": 1796153478788,
+          "reason": "fit ok, rtt=116ms, bw=0 bps, load=0.00, cost=1.00, in_flight=0"
+        },
+        {
+          "kind": "brief",
+          "nonce": "1a8491e6c740f0f0f17ec61c",
+          "worker": "W2",
+          "start_ms": 1796153480690,
+          "end_ms": 1796153480690,
+          "reason": "fit ok, rtt=37ms, bw=0 bps, load=0.00, cost=1.00, in_flight=1"
+        }
+      ]
+    }
+  ]
+}
