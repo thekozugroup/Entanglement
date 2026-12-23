@@ -121,14 +121,12 @@ impl TestCa {
     pub fn acceptor(&self) -> tokio_rustls::TlsAcceptor {
         use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.server_key_pkcs8.clone()));
-        let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("protocol versions")
-        .with_no_client_auth()
-        .with_single_cert(vec![self.server_cert.clone()], key)
-        .expect("server certificate");
+        let cfg = rustls::ServerConfig::builder_with_provider(crate::http::crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![self.server_cert.clone()], key)
+            .expect("server certificate");
         tokio_rustls::TlsAcceptor::from(Arc::new(cfg))
     }
 }

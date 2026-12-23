@@ -586,6 +586,17 @@ where
         .map_err(|e| HttpError::Failed(format!("request: {e}")))
 }
 
+/// The TLS crypto backend: *ring*, the only one in the dependency tree.
+///
+/// rustls 0.23.48 deprecated this constructor because ring has no
+/// post-quantum key exchange. The replacement, aws-lc-rs, needs a C toolchain
+/// (see the iroh entry in the workspace Cargo.toml), so TLS connections made
+/// here use classical key exchange only, as they did before the deprecation.
+#[allow(deprecated)]
+fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 fn tls_config() -> Result<rustls::ClientConfig, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -593,11 +604,9 @@ fn tls_config() -> Result<rustls::ClientConfig, String> {
     for cert in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(cert);
     }
-    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| e.to_string())?;
+    let builder = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?;
     Ok(builder.with_root_certificates(roots).with_no_client_auth())
 }
 
