@@ -114,6 +114,25 @@ impl ChunkAck {
     }
 }
 
+/// The driver's answer to a chunk sent on `chunks`, or `None` if the driver
+/// is gone without having answered.
+///
+/// Waiting on `ack` alone is not enough: a chunk sent at the moment the
+/// driver drops its receiver can land in the channel after tokio has emptied
+/// it. Nobody will read it, and it (with its [`ChunkAck`]) lives as long as
+/// `chunks` does, so the guest would stay blocked.
+async fn chunk_ack(
+    chunks: &mpsc::Sender<PluginChunk>,
+    mut ack: oneshot::Receiver<Result<(), String>>,
+) -> Option<Result<(), String>> {
+    tokio::select! {
+        biased;
+        answer = &mut ack => answer.ok(),
+        // An answer given just before the driver went away still counts.
+        () = chunks.closed() => ack.try_recv().ok(),
+    }
+}
+
 /// One item of a streaming invocation's input stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamInput {
@@ -213,7 +232,9 @@ impl StreamPort {
             })
             .await;
         let acked = match sent {
-            Ok(()) => rx.await.unwrap_or_else(|_| Err(STREAM_CLOSED.to_owned())),
+            Ok(()) => chunk_ack(&self.chunks, rx)
+                .await
+                .unwrap_or_else(|| Err(STREAM_CLOSED.to_owned())),
             Err(_) => Err(STREAM_CLOSED.to_owned()),
         };
         // A refusal (or no driver to answer) means the stream is over.
@@ -519,6 +540,26 @@ mod tests {
             port.yield_chunk(OUTPUT_HANDLE, vec![1]).await,
             Err(STREAM_CLOSED.to_owned())
         );
+    }
+
+    /// A chunk that reaches the channel just after the driver dropped its
+    /// receiver is never read; the guest must not wait for its ack.
+    #[tokio::test]
+    async fn a_chunk_stranded_in_the_channel_is_not_waited_for() {
+        let (port, driver) = stream_port(4);
+        let (tx, rx) = oneshot::channel();
+        // `yield_chunk`'s send, one step at a time: it gets its slot, the
+        // driver goes away, it writes the chunk.
+        let slot = port.chunks.reserve().await.unwrap();
+        drop(driver);
+        slot.send(PluginChunk {
+            bytes: vec![1],
+            ack: ChunkAck(tx),
+        });
+        let answer = tokio::time::timeout(Duration::from_secs(5), chunk_ack(&port.chunks, rx))
+            .await
+            .expect("the driver is gone, so the wait ends");
+        assert_eq!(answer, None);
     }
 
     #[tokio::test]

@@ -1515,3 +1515,166 @@ async fn a_pong_overtakes_chunks_queued_for_a_slow_link() {
     );
     executor.abort();
 }
+
+/// The write side of a stream whose peer went away: it takes the `Open`,
+/// then every write fails. The driver's writer task drops it then, which the
+/// other end of `gone` sees.
+struct BreaksAfterOpen {
+    opened: bool,
+    #[allow(dead_code)]
+    gone: tokio::sync::oneshot::Sender<()>,
+}
+
+#[async_trait::async_trait]
+impl crate::transport::FrameSend for BreaksAfterOpen {
+    async fn send(&mut self, _: &[u8]) -> Result<(), crate::transport::FrameError> {
+        if std::mem::replace(&mut self.opened, true) {
+            return Err(crate::transport::FrameError::Io("broken pipe".into()));
+        }
+        Ok(())
+    }
+    async fn finish(&mut self) -> Result<(), crate::transport::FrameError> {
+        Ok(())
+    }
+}
+
+/// The read side of the same stream: `Accepted`, and once `go` is given,
+/// the frames that were already on their way. Then the end of the stream,
+/// or silence.
+struct ArrivesLate {
+    frames: std::collections::VecDeque<Vec<u8>>,
+    go: Option<tokio::sync::oneshot::Receiver<()>>,
+    accepted: bool,
+    then_silent: bool,
+}
+
+#[async_trait::async_trait]
+impl crate::transport::FrameRecv for ArrivesLate {
+    async fn recv_capped(
+        &mut self,
+        _: usize,
+    ) -> Result<Option<Vec<u8>>, crate::transport::FrameError> {
+        if std::mem::replace(&mut self.accepted, true) {
+            if let Some(go) = self.go.take() {
+                let _ = go.await;
+            }
+        }
+        match self.frames.pop_front() {
+            None if self.then_silent => std::future::pending().await,
+            next => Ok(next),
+        }
+    }
+    async fn recv_capped_by(
+        &mut self,
+        cap: usize,
+        _: usize,
+        _: &mut (dyn for<'p> FnMut(&'p [u8]) -> usize + Send),
+    ) -> Result<Option<Vec<u8>>, crate::transport::FrameError> {
+        self.recv_capped(cap).await
+    }
+}
+
+/// Collect a stream whose write side breaks after `Open`, while two chunks
+/// (and, if `end`, the signed `End`) are still to be read.
+async fn collect_after_the_writer_broke(end: bool, then_silent: bool) -> StreamResult {
+    let mut task = task_with(channel());
+    task.partial_result = PartialResultPolicy::Keep;
+    let key = exec_key();
+    // The task id fixes the `Open` frame, so its digest can be computed
+    // before the driver sends it.
+    let (_, open) = fresh_submitter(&task);
+    let digest = request_digest(&open);
+    let signer = ChunkSigner::new(exec_key(), open.task_id, open.policy_hash, digest);
+    let mut frames = vec![Frame::Accepted(AcceptedFrame {
+        observed_policy_hash: open.policy_hash,
+        channel: open.channel,
+        input_window: 4,
+        timeout_ms: open.timeout_ms,
+    })];
+    let mut transcript = transcript_start(&open.task_id, &open.policy_hash, &digest);
+    for (seq, bytes) in [b"one".to_vec(), b"two".to_vec()].into_iter().enumerate() {
+        let hash = *blake3::hash(&bytes).as_bytes();
+        transcript = transcript_next(&transcript, seq as u64, &hash);
+        frames.push(Frame::Chunk(ChunkFrame {
+            seq: seq as u64,
+            signature: signer.sign_chunk(seq as u64, &hash),
+            bytes,
+        }));
+    }
+    if end {
+        frames.push(Frame::End(EndFrame {
+            chunks: 2,
+            bytes: 6,
+            transcript,
+            signature: signer.sign_end(2, 6, &transcript),
+        }));
+    }
+    let (gone, writer_gone) = tokio::sync::oneshot::channel();
+    let (go, wait_for_go) = tokio::sync::oneshot::channel();
+    let io = crate::transport::StreamIo::new(
+        Box::new(BreaksAfterOpen {
+            opened: false,
+            gone,
+        }),
+        Box::new(ArrivesLate {
+            frames: frames.iter().map(|f| encode_frame(f).unwrap()).collect(),
+            go: Some(wait_for_go),
+            accepted: false,
+            then_silent,
+        }),
+        *key.public().as_bytes(),
+        crate::transport::TransportKind::Local,
+    );
+    let mut handle = StreamHandle::start(io, &task, StreamOptions::default()).unwrap();
+    // The first write after `Open` breaks the writer; the next one is how the
+    // driver finds out. Only then may the executor's frames arrive.
+    handle.send_input(b"x".to_vec()).await.unwrap();
+    let _ = writer_gone.await;
+    let _ = handle.finish_input().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = go.send(());
+    tokio::time::timeout(Duration::from_secs(20), handle.collect())
+        .await
+        .expect("a stream with a broken write side ends")
+}
+
+/// The executor finished its output and went away before this end had read
+/// it: the write side breaks first, but the stream is complete.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_stream_is_complete_although_the_writer_broke_first() {
+    let r = collect_after_the_writer_broke(true, false).await;
+    assert!(r.is_complete(), "{:?}", r.outcome);
+    assert_eq!(r.bytes(), b"onetwo");
+}
+
+/// The executor crashed: every chunk it had sent is still delivered, then
+/// the stream fails as lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chunks_sent_before_a_crash_are_delivered_although_the_writer_broke_first() {
+    let r = collect_after_the_writer_broke(false, false).await;
+    assert_eq!(r.received_chunks, 2);
+    assert_eq!(r.bytes(), b"onetwo");
+    assert!(
+        matches!(
+            &r.outcome,
+            StreamOutcome::Interrupted(StreamError::Transport(_))
+        ),
+        "{:?}",
+        r.outcome
+    );
+}
+
+/// An executor that no longer reads and no longer sends does not hold the
+/// stream open until its deadline (ten minutes here; the heartbeat is 5 s).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_broken_writer_and_a_silent_reader_end_the_stream_soon() {
+    let started = Instant::now();
+    let r = collect_after_the_writer_broke(false, true).await;
+    assert_eq!(r.received_chunks, 2);
+    assert_eq!(
+        r.outcome,
+        StreamOutcome::Interrupted(StreamError::Transport("stream writer stopped".into()))
+    );
+    // Giving up on the reader, then flushing and draining: one linger each.
+    assert!(started.elapsed() < 4 * driver::LINGER);
+}

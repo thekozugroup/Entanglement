@@ -28,6 +28,10 @@
 //! When a stream ends, each side flushes, finishes its send half, and waits
 //! briefly ([`LINGER`]) for the other side to finish too, so a final `End`,
 //! `Error` or `Cancel` is delivered rather than cut off.
+//!
+//! On the submitter, a write that fails does not end the stream by itself:
+//! frames the executor sent before it went away are read first, for at most
+//! [`LINGER`].
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -649,6 +653,22 @@ enum Cmd {
     Cancel,
 }
 
+/// The driver's answer to a command sent on `cmds`, or `None` if the driver
+/// ended without answering it.
+///
+/// Waiting on `rx` alone is not enough. A command sent at the moment the
+/// driver drops its receiver can land in the channel after tokio has emptied
+/// it. Nobody will read it, and it (with the reply sender inside) lives as
+/// long as `cmds` does, so `rx` would stay pending forever.
+async fn reply<C, T>(cmds: &mpsc::Sender<C>, mut rx: oneshot::Receiver<T>) -> Option<T> {
+    tokio::select! {
+        biased;
+        answer = &mut rx => answer.ok(),
+        // An answer given just before the driver ended still counts.
+        () = cmds.closed() => rx.try_recv().ok(),
+    }
+}
+
 struct Finished {
     report: SubmitterReport,
     remaining: VecDeque<VerifiedChunk>,
@@ -768,7 +788,7 @@ impl StreamHandle {
                 HandleState::Running { cmds, .. } => {
                     let (tx, rx) = oneshot::channel();
                     if cmds.send(Cmd::Next(tx)).await.is_ok() {
-                        if let Ok(poll) = rx.await {
+                        if let Some(poll) = reply(cmds, rx).await {
                             return poll;
                         }
                     }
@@ -833,7 +853,7 @@ impl StreamHandle {
     ) -> Result<T, StreamError> {
         if let HandleState::Running { cmds, .. } = &self.state {
             if cmds.send(cmd).await.is_ok() {
-                if let Ok(result) = rx.await {
+                if let Some(result) = reply(cmds, rx).await {
                     return result;
                 }
             }
@@ -992,6 +1012,12 @@ async fn drive_submitter(
     let mut pending_finish: Option<Reply> = None;
     let mut cmds_open = true;
     let mut extensions: u32 = 0;
+    // Set once the writer has stopped: when to give up on the reader too.
+    // An executor that sends its last frames and goes away breaks the write
+    // side first, while those frames still wait to be read, so the stream
+    // ends when the reader does, not when the writer does. The credit window
+    // bounds what can still arrive: no further credit can be sent.
+    let mut writer_lost: Option<Instant> = None;
 
     loop {
         // Timers first (see the executor loop): a flooding executor cannot
@@ -999,6 +1025,9 @@ async fn drive_submitter(
         let now = Instant::now();
         if m.poll_timeout().is_some_and(|at| at <= now) {
             m.on_timeout(now);
+        }
+        if writer_lost.is_some_and(|give_up| give_up <= now) {
+            m.on_transport_lost("stream writer stopped".into());
         }
         if let Some(tx) = pending_next.take() {
             match m.next_chunk() {
@@ -1054,11 +1083,15 @@ async fn drive_submitter(
         if m.is_terminal() {
             break;
         }
+        if writer_lost.is_some() {
+            // Nothing queued can be sent any more.
+            out = Outbound::default();
+        }
         if out.len() > MAX_PENDING_FRAMES {
             m.on_transport_lost("the executor stopped reading the stream".into());
             continue;
         }
-        let deadline = m.poll_timeout();
+        let deadline = [m.poll_timeout(), writer_lost].into_iter().flatten().min();
 
         tokio::select! {
             biased;
@@ -1084,7 +1117,7 @@ async fn drive_submitter(
                         permit.send(frame);
                     }
                 }
-                Err(_) => m.on_transport_lost("stream writer stopped".into()),
+                Err(_) => writer_lost = Some(Instant::now() + LINGER),
             },
             permit = wq.data.reserve(), if !out.data.is_empty() => match permit {
                 Ok(permit) => {
@@ -1092,7 +1125,7 @@ async fn drive_submitter(
                         permit.send(frame);
                     }
                 }
-                Err(_) => m.on_transport_lost("stream writer stopped".into()),
+                Err(_) => writer_lost = Some(Instant::now() + LINGER),
             },
             () = sleep_until(deadline) => m.on_timeout(Instant::now()),
             cmd = cmds.recv(), if cmds_open => match cmd {
@@ -1191,5 +1224,37 @@ async fn drive_submitter(
         },
         remaining,
         terminal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A command that reaches the channel just after the driver dropped its
+    /// receiver is never read. The caller must still get an answer.
+    #[tokio::test]
+    async fn a_command_stranded_in_the_channel_is_not_waited_for() {
+        let (cmds, driver) = mpsc::channel::<oneshot::Sender<u8>>(1);
+        let (tx, rx) = oneshot::channel();
+        // The race, one step at a time: `send` gets its slot, the driver
+        // goes away and empties the channel, `send` writes the command.
+        let slot = cmds.reserve().await.unwrap();
+        drop(driver);
+        slot.send(tx);
+        let answer = tokio::time::timeout(Duration::from_secs(5), reply(&cmds, rx))
+            .await
+            .expect("the driver is gone, so the wait ends");
+        assert_eq!(answer, None);
+    }
+
+    /// An answer the driver gave before it went away is not lost.
+    #[tokio::test]
+    async fn an_answer_given_before_the_driver_ended_counts() {
+        let (cmds, driver) = mpsc::channel::<oneshot::Sender<u8>>(1);
+        let (tx, rx) = oneshot::channel();
+        tx.send(7).unwrap();
+        drop(driver);
+        assert_eq!(reply(&cmds, rx).await, Some(7));
     }
 }
