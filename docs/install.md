@@ -191,6 +191,10 @@ builder stage. It builds both binaries and runs `entangled` as a non-root
 Note there is **no published image to pull yet** either (the GHCR push happens
 on a release tag), so build it locally.
 
+Both stages of [`docker/Dockerfile`](../docker/Dockerfile) use Debian trixie
+(glibc 2.41), and the build ends by running `entangle --version` and
+`entangled --version` as the `entangle` user.
+
 ### docker compose
 
 ```bash
@@ -350,9 +354,28 @@ What it will do:
 2. Resolves the latest release tag, or the one you passed with `--version`.
 3. Downloads `entanglement-<tag>-<target>.tar.gz` **and** its `.sha256`.
 4. Verifies the SHA-256 digest. On a mismatch it deletes the archive and exits
-   non-zero — nothing is ever extracted before the checksum passes.
-5. Installs `entangle` and `entangled` into `$HOME/.local/bin` (or your
-   `--prefix`), then runs `entangle --version` to prove the binary works.
+   non-zero.
+5. With `cosign` on `PATH`, downloads `<tarball>.sigstore` and verifies that the
+   release workflow signed the tarball when it ran on the requested tag. A
+   missing or rejected signature stops the install. **Without `cosign` only the
+   checksum is verified**, and the script says so. The checksum is downloaded
+   from the same release as the tarball, so it detects a damaged download, not a
+   replaced release. Nothing is extracted before these checks pass.
+6. Copies both binaries into a lock directory in the destination,
+   `.entangle-install.lock`, and requires `entangle --version` and
+   `entangled --version` to report the requested version.
+7. Renames both into `$HOME/.local/bin` (or your `--prefix`). If that fails, or
+   the script gets `HUP`, `INT` or `TERM`, the previous files are put back.
+
+It does nothing when both binaries already report the requested version. The
+Ed25519 release signature is not checked by the installer: see
+[Verify the release yourself](#verify-the-release-yourself).
+
+If the script is killed with `SIGKILL` or the machine loses power, the lock
+directory stays and the next run refuses to start. Check `entangle --version`
+and `entangled --version`; if one fails or is wrong, copy the files in
+`.entangle-install.lock/previous` back into the bin directory. Then remove the
+lock directory.
 
 ### Options
 
@@ -387,11 +410,12 @@ If `$HOME/.local/bin` is not on your `PATH`, the script prints the line to add:
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
 ```
 
-### Verify the release yourself (stronger than the checksum)
+### Verify the release yourself
 
-Every release asset is also signed with cosign (keyless / sigstore, with SLSA
-build provenance) and carries a BLAKE3 sidecar. The installer checks SHA-256;
-[`scripts/verify-release.sh`](../scripts/verify-release.sh) checks all three.
+Every release tarball is signed with cosign (keyless / sigstore, with SLSA
+build provenance) and has SHA-256 and BLAKE3 sidecars.
+[`scripts/verify-release.sh`](../scripts/verify-release.sh) checks a downloaded
+tarball and fails when it cannot check the cosign signature.
 
 ```bash
 TAG=v0.1.0
@@ -404,15 +428,31 @@ curl -fsSLO "${BASE}/${TARBALL}.sha256"
 curl -fsSLO "${BASE}/${TARBALL}.b3"
 curl -fsSLO "${BASE}/${TARBALL}.sigstore"
 
-./scripts/verify-release.sh "${TARBALL}"   # from a repo checkout
+./scripts/verify-release.sh "${TARBALL}"   # from a repo checkout; continue only if it succeeds
 tar -xzf "${TARBALL}"
 install -m0755 "entanglement-${TAG}-${TARGET}/entangle"  ~/.local/bin/
 install -m0755 "entanglement-${TAG}-${TARGET}/entangled" ~/.local/bin/
 ```
 
-`verify-release.sh` needs `sha256sum` (coreutils), plus `b3sum` and `cosign` for
-the BLAKE3 and signature checks — it warns and skips those two if the tools are
-missing, so install them if you want the full check to actually run.
+`verify-release.sh` needs `bash`, `sha256sum` or `shasum`, and `cosign`:
+
+- It compares the SHA-256 of the file you name with the digest in
+  `<tarball>.sha256`. The file name inside the sidecar is not used.
+- It requires `cosign` and `<tarball>.sigstore`. The certificate identity is
+  pinned to the release workflow run on one tag, taken from the file name
+  `entanglement-<tag>-<target>.tar.gz`, so an older release renamed to a newer
+  version fails. Pass `--tag vX.Y.Z` for a file with another name.
+- It checks BLAKE3 when `<tarball>.b3` and `b3sum` are present, and says when
+  it did not.
+- It checks the Ed25519 release signature with `entangle release verify` when
+  `<tarball>.ed25519` and an `entangle` binary are present, and says when it did
+  not. That needs the release public key, either in your release keyring
+  (`entangle release key add`) or as `--release-key <hex>`; with
+  `--release-key` the check must run. Set `ENTANGLE` to choose the binary, and
+  use one you already trust, not one from the tarball being verified.
+
+A run without the Ed25519 check is weaker than `entangle release verify`, which
+requires both signatures.
 
 ---
 
@@ -762,7 +802,8 @@ with no further doc changes:
   and copies it into the tap.
 - `docker pull ghcr.io/thekozugroup/entanglement:<version>`.
 - `scripts/verify-release.sh` against real `.sha256` / `.b3` / `.sigstore`
-  sidecars.
+  sidecars. The release workflow does not produce `.ed25519` files; the holder
+  of the release key adds them (`docs/governance/key-ceremony.md`).
 
 A release does **not** fix `cargo install --git` — that needs the
 `tools/graphify` gitlink removed (or a `.gitmodules` entry added) in a separate

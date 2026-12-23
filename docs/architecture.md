@@ -28,6 +28,8 @@ Cross-platform support per OS: sandbox primitive and install path:
 | Linux | x86_64, aarch64, riscv64 | Landlock (≥6.7) + seccomp-bpf + user namespaces; bubblewrap as fallback wrapper for older kernels | `curl -fsSL get.entanglement.dev \| sh` (script verifies signed checksum) and `apt`/`dnf` repo | 1 |
 | Windows | x86_64, aarch64 | **WSL2 only** for Phase 1–3. Native Windows (AppContainer + Job Objects) deferred to Phase 5. | `winget install Entanglement.Entanglement` (installs WSL2 distro + daemon inside) | 1 (WSL2), 5 (native) |
 
+*Implementation note (deviation, Linux install path): `get.entanglement.dev` is not set up and nothing is released; `scripts/install.sh` is fetched from the repository. It always checks a SHA-256 file, which is not signed, and verifies the release's keyless cosign signature only when `cosign` is installed. Without it the script says that only the checksum was verified. It does not check the Ed25519 release signature. There is no `apt` or `dnf` repository.*
+
 Native Windows is rejected for MVP because AppContainer + Job Objects do not give equivalent rigor to Landlock/Seatbelt without significant kernel-driver-class work. Telling Windows users "use WSL2" is honest; promising "AppContainer parity" would not be. `entangle print-platform` prints the detected platform and which sandbox primitive it will use. **Tailscale availability per OS** (relevant because §6 elevates Tailscale to a first-class transport):
 
 | OS | Tailscale client | Entanglement daemon? | Notes |
@@ -1084,6 +1086,8 @@ curl -fsSL https://get.entanglement.dev | sh
 sudo systemctl enable --now entangled
 entangle init
 ```
+
+*Implementation note (deviation): `scripts/install.sh` puts both binaries in `$HOME/.local/bin` (or `--prefix`). It creates no user and installs no systemd unit; `docs/install.md` §4 has the manual steps. What it verifies is described in the note in §0.2.*
 
 Or via package managers: `apt install entangle` (our PPA), `dnf install entangle` (our COPR), `pacman -S entangle` (AUR), as Phase-3 deliverables. **Docker:**
 ```
