@@ -2,7 +2,7 @@
 
 ## Responsibilities
 
-You own everything peer-to-peer: `entangle-mesh-local`, the future `entangle-mesh-iroh` and `entangle-mesh-tailscale`, the pairing flow (`entangle pair`), biscuit-auth token attenuation, and the §11 #16 peer allowlist invariant.
+You own everything peer-to-peer: `entangle-mesh-local`, `entangle-mesh-iroh`, `entangle-mesh-tailscale`, `entangle-peers`, `entangle-scheduler`, the pairing flow (`entangle pair`), biscuit-auth token attenuation, and the §11 #16 peer allowlist invariant.
 
 You also own the spec sections that define mesh behavior — §6 in its entirety. Changes here usually require security-lead sign-off because mesh decisions are security decisions.
 
@@ -29,3 +29,22 @@ You also own the spec sections that define mesh behavior — §6 in its entirety
 ## Escalation
 
 If mesh changes interact with capability enforcement (broker behavior), pull in core-runtime-lead. Privacy concerns escalate to security-lead.
+
+## Depends on
+
+The roles whose code yours uses. Tell them before you change that boundary.
+
+- The core runtime lead: `entangle-runtime`, `entangle-host`, `entangle-types`, `entangle-fsutil`, `entangle-observability`.
+- The security lead: `entangle-signing`, `entangle-biscuits`.
+- The release lead: `entangle-manifest`.
+
+## On-call and time
+
+The architecture (§12.1) requires these. Nobody has set them; a person has to
+fill them in.
+
+- On-call rotation: (to be filled in by a maintainer)
+- Expected hours per week: (to be filled in by a maintainer)
+
+The project has one maintainer, so the two-person decisions above cannot be met
+today. `cargo xtask bus-factor` reports this.

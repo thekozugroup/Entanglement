@@ -2,7 +2,7 @@
 
 ## Responsibilities
 
-You own the release pipeline: `.github/workflows/release.yml`, the `docker/Dockerfile`, the planned Homebrew tap (`entanglement-dev/tap`), sigstore signing on release artifacts, the changelog discipline, and the version cadence.
+You own the crates `entangle-manifest`, `entangle-oci`, `entangle-bin`, `entangle-cli`, `entangle-bench`, `entangle-atc-matrix`, and the release pipeline: `.github/workflows/release.yml`, the `docker/Dockerfile`, the planned Homebrew tap (`entanglement-dev/tap`), sigstore signing on release artifacts, the changelog discipline, and the version cadence.
 
 You sign releases with the project's release key (2-of-3 Shamir per spec §12.1). You're the final go/no-go on shipping.
 
@@ -30,3 +30,23 @@ You sign releases with the project's release key (2-of-3 Shamir per spec §12.1)
 ## Escalation
 
 If a release would slip its declared date by more than 30 days, post a slip notice (per §12.2) and move the public date. Don't ship under pressure that compromises the §11 invariants — if the choice is "ship late or ship insecure," ship late.
+
+## Depends on
+
+The roles whose code yours uses. Tell them before you change that boundary.
+
+- The core runtime lead: the daemon and CLI link the kernel crates.
+- The mesh lead: the daemon and CLI link the mesh, pairing and scheduler crates.
+- The agent lead: `entangle-agent-host`, `entangle-sandbox`.
+- The security lead: `entangle-signing`, `entangle-biscuits`.
+
+## On-call and time
+
+The architecture (§12.1) requires these. Nobody has set them; a person has to
+fill them in.
+
+- On-call rotation: (to be filled in by a maintainer)
+- Expected hours per week: (to be filled in by a maintainer)
+
+The project has one maintainer, so the two-person decisions above cannot be met
+today. `cargo xtask bus-factor` reports this.
