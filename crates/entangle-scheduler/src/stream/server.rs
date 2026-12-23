@@ -485,7 +485,9 @@ async fn refuse(send: &mut Box<dyn FrameSend>, reason: Reason, message: &str) {
 /// Serve `entangle/stream/1` on `transport` until it is shut down.
 ///
 /// `transport` must accept [`ALPN_STREAM`] (as its primary ALPN or in
-/// `extra_alpns`), and its identity must be `server`'s signing identity.
+/// `extra_alpns`), and its identity must be `server`'s signing identity. A
+/// connection that opens no stream in time is closed (see
+/// [`entangle_mesh_iroh::ServerLimits`]).
 pub async fn serve_streams(transport: Arc<MeshIroh>, server: Arc<StreamServer>) {
     use entangle_mesh_iroh::MeshTransport as _;
     if transport.local_public_key() != server.local_public_key() {
@@ -511,23 +513,35 @@ pub async fn serve_streams(transport: Arc<MeshIroh>, server: Arc<StreamServer>) 
         };
         let server = Arc::clone(&server);
         tokio::spawn(async move {
+            let mut running = tokio::task::JoinSet::new();
+            let mut first = true;
             loop {
-                match conn.accept_stream().await {
+                // A connection is idle only while no stream runs on it.
+                let next = tokio::select! {
+                    next = conn.accept_stream(), if !running.is_empty() => next,
+                    Some(_) = running.join_next() => continue,
+                    next = conn.accept_stream_in_time(first), if running.is_empty() => next,
+                };
+                first = false;
+                match next {
                     Ok(Some(io)) => {
                         let server = Arc::clone(&server);
-                        tokio::spawn(async move {
+                        running.spawn(async move {
                             if let Err(e) = server.handle(io).await {
                                 tracing::debug!(target: STREAM_TRACE_TARGET, error = %e, "stream refused");
                             }
                         });
                     }
-                    Ok(None) => return,
+                    Ok(None) => break,
                     Err(e) => {
                         tracing::debug!(target: STREAM_TRACE_TARGET, error = %e, "stream connection ended");
-                        return;
+                        break;
                     }
                 }
             }
+            // The handlers see the closed connection themselves and finish
+            // their own accounting.
+            running.detach_all();
         });
     }
 }

@@ -75,6 +75,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod admission;
 mod error;
 mod framing;
 mod peer;
@@ -87,7 +88,10 @@ use std::time::Duration;
 use entangle_types::peer_id::PeerId;
 use entangle_types::task::OneShotTask;
 
-pub use crate::error::MeshIrohError;
+pub use crate::admission::{
+    PeerAdmission, RefusalReason, ServerLimits, CLOSE_BUSY, CLOSE_IDLE, CLOSE_NOT_ALLOWED,
+};
+pub use crate::error::{MeshIrohError, REFUSED_CODE};
 pub use crate::peer::{format_node_addr, parse_node_addr, IrohPeer};
 pub use crate::stream::{
     duplex_pair, FramedRecv, FramedSend, FramedStream, DEFAULT_DUPLEX_BUFFER, STREAM_ABANDONED,
@@ -158,6 +162,13 @@ pub struct MeshIrohConfig {
     /// Per-frame payload cap. Clamped to [`MAX_FRAME_BYTES`]; a smaller value
     /// is honoured, a larger one is not.
     pub max_frame_bytes: usize,
+    /// What inbound connections can hold: numbers and timeouts.
+    pub limits: ServerLimits,
+    /// Which peers may connect, asked right after the handshake and before
+    /// anything the peer sent is read. `None` (the default) lets every
+    /// authenticated peer connect, which only a listener that expects
+    /// strangers, such as pairing, wants.
+    pub admission: Option<std::sync::Arc<dyn PeerAdmission>>,
 }
 
 impl Default for MeshIrohConfig {
@@ -170,6 +181,8 @@ impl Default for MeshIrohConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_frame_bytes: MAX_FRAME_BYTES,
+            limits: ServerLimits::default(),
+            admission: None,
         }
     }
 }

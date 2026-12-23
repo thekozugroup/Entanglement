@@ -361,7 +361,16 @@ fn classify(
         Err(DispatchError::RemoteRejected { code, .. }) => {
             ProbeOutcome::ReachedButRefused(ms(started), format!("reached; peer answered {code}"))
         }
-        Err(e) => ProbeOutcome::Failed(e.to_string()),
+        Err(e) => {
+            let text = e.to_string();
+            // The peer's endpoint closed the connection after the handshake:
+            // it was reached, and the text says why it refused.
+            if text.contains(entangle_mesh_iroh::REFUSED_CODE) {
+                ProbeOutcome::ReachedButRefused(ms(started), text)
+            } else {
+                ProbeOutcome::Failed(text)
+            }
+        }
     }
 }
 

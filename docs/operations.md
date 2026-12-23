@@ -371,6 +371,7 @@ canonical range table, maintained in
 | E0300–E0301 | Task execution (output-size limit, timeout) |
 | E0302–E0305 | Integrity policy enforcement (`entangle-runtime`) |
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
+| E0320–E0327 | (inside the range above) `mesh.iroh` connections (`entangle_mesh_iroh::MeshIrohError`): the peer closed the connection right after the handshake without reading anything, because it does not trust this node or is at its connection limit (E0320; see §20) |
 | E0350–E0399 | Streaming tasks (`entangle_scheduler::stream::StreamError`; see §17): integrity policy not usable for a stream (E0350), invalid task field or limit (E0351), chunk signature or sequence rejected (E0352), `max_total_bytes` (E0353) or `max_chunk_bytes` (E0354) exceeded, credit violation (E0355), peer lost after missed heartbeats (E0356), submitter unresponsive (E0357), cancelled (E0358), protocol violation (E0359), unsupported stream wire version (E0360), the other end closed the stream and said why (E0361), bad end-of-stream frame (E0362), transport failure under the stream (E0363; carries an E0430–E0433 routing error; E0434/E0435 are config errors raised before any stream exists), wall-clock timeout (E0364), input over `max_input_bytes` (E0365), operation on a closed stream (E0366), executor observed another policy hash (E0367), executor outside the `TrustedExecutor` allowlist (E0368), plugin failure (E0369), policy envelope rejected (E0370), chunk-count allowance exceeded (E0371) |
 | E0470–E0489 | Scheduler failure handling and submit-time checks (see §11, §17): a `Deterministic` task for a plugin whose manifest declares non-determinism (E0470; also answered by an executor as `nondeterministic`), an unknown `--workload` (E0471), workload `a` without the executors to trust (E0472), a one-shot-only workload used for a stream (E0473), a stalled stream preempted by the scheduler (E0474), a supervised stream that ran out of attempts (E0475, carrying the last attempt's error) |
 | E0430–E0449 | Scheduler transport selection (`entangle_scheduler::transport::RouteError`; see §20): no route to the peer on any usable transport (E0430), every candidate failed to connect (E0431), a transport failed after the request was sent and it was not retried (E0432), a frame over the transport cap (E0433), an unknown transport name in `[mesh] preferred` / `[mesh.overrides]` (E0434), an unusable `[mesh.overrides]` entry (E0435) |
@@ -2519,6 +2520,29 @@ stream server behind `peers.toml` — so a peer may reach this node over
 whichever transport it picks. The serving side's `transport` label is the
 transport that carried the frame (`iroh` covers LAN dialling).
 
+**What a connection to the iroh endpoint can hold.** A peer that is not in
+`peers.toml`, or is revoked there, is closed right after the QUIC handshake:
+nothing it sends is read, and it takes none of the places below. The numbers
+are fixed:
+
+| Limit | Value | Past it |
+|---|---|---|
+| Open connections, for tasks and for streams separately | 256 in total, 16 per peer | the connection is closed as "busy"; the caller reports `ENTANGLE-E0320` and may use another transport |
+| Handshakes in progress | 64 in total, 8 per source (one IPv4 address, one IPv6 /64, or one key behind a relay) | the packet is refused. From 32 on, a source must first prove that it receives packets at its address |
+| Handshake | 10 s | dropped |
+| First request on a connection, and the header of every request | 10 s | the connection is closed |
+| Body of a request | 10 s plus its size at 64 KiB/s | the connection is closed |
+| Pause between requests on a connection (for streams: with no stream open) | 300 s | the connection is closed |
+
+This node keeps under the peer's limits itself: it opens at most 12
+connections for tasks and 12 for streams to one peer over iroh, and further
+work for that peer waits for up to 30 s for one of them.
+
+Not covered: a host that completes handshakes from many addresses can keep
+the handshake places busy, which delays new connections of paired peers but
+not the open ones. Limit who can reach the UDP port with a firewall if that
+matters to you.
+
 During a rolling upgrade, a node from before protocol selection that probes
 the tailnet path (`entangle diag mesh --probe` sends a plain ping) gets a
 fixed answer and still reports the path reachable; nothing it sends reaches
@@ -2535,6 +2559,8 @@ the task or stream server.
 | `ENTANGLE-E0431 ... tailscale: ... rejected us (we are not in its allowlist)` | The peer runs `entangle-on-top` and has not trusted this node: pair the two (`entangle pair`) or `entangle mesh trust` this node on the peer. |
 | `... does not serve entangle/scheduler/1 over mesh.tailscale` | The peer's tailnet listener predates this release (it answered without protocol selection). Upgrade it; until then the router falls back to the next transport. |
 | Traffic uses a slower transport than expected | Check the `route:` line in `entangle diag mesh` (order, skips, last used) and `[mesh] preferred` / `[mesh.overrides]`. A connect failure on the first candidate (e.g. a stale tailnet address) silently falls back; `RUST_LOG=entangle_scheduler=debug` logs each failed attempt. |
+| `ENTANGLE-E0320 ... it does not trust this node` | The peer was reached and closed the connection because this node is not in its `peers.toml` (or is revoked there). Pair the two (`entangle pair`). |
+| `ENTANGLE-E0320 ... it is at its connection limit` | The peer already has 16 connections from this node, or 256 in all. Work in progress frees them. |
 | `ENTANGLE-E0432` | The connection broke after the request was sent; the task may or may not have run on the peer, so it was not retried. Re-submit if the task is idempotent. |
 
 ---

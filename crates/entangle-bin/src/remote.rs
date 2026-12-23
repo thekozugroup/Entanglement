@@ -3,9 +3,9 @@
 //! Two halves, both **off unless `[mesh] transports` contains `"iroh"`**:
 //!
 //! * **server** — [`spawn_task_server`] serves
-//!   [`ALPN_SCHEDULER`] so trusted peers
+//!   [`ALPN_SCHEDULER`](entangle_mesh_iroh::ALPN_SCHEDULER) so trusted peers
 //!   can run work on this node's kernel, and [`spawn_stream_server`] serves
-//!   streaming tasks ([`ALPN_STREAM`], spec §7.1) on the **same endpoint and
+//!   streaming tasks ([`ALPN_STREAM`](entangle_mesh_iroh::ALPN_STREAM), spec §7.1) on the **same endpoint and
 //!   port**, behind the same allowlist;
 //! * **client** — [`directory_from_config`] turns configured peer addresses
 //!   into an address book so this node can send work out.
@@ -43,13 +43,10 @@
 //! requests find the token to present to each peer (the one it minted for
 //! this node, stored in `peers.toml`).
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use entangle_biscuits::templates::RevocationList;
-use entangle_mesh_iroh::{
-    parse_node_addr, MeshIroh, MeshIrohConfig, MeshTransport, ALPN_SCHEDULER, ALPN_STREAM,
-};
+use entangle_mesh_iroh::{parse_node_addr, MeshIroh};
 use entangle_peers::{PeerStore, RevocationStore, TrustLevel};
 use entangle_runtime::Kernel;
 use entangle_scheduler::capability::{CapabilityGate, CapabilityTokens, HeldToken};
@@ -191,40 +188,14 @@ pub fn capability_gate(
     Ok(Arc::new(gate))
 }
 
-/// Start the QUIC endpoint that carries scheduler traffic.
-///
-/// Bound to `cfg.bind` and speaking [`ALPN_SCHEDULER`], plus
-/// [`ALPN_STREAM`] for streaming tasks on the same socket — never
-/// `ALPN_CONTROL`, so scheduler traffic cannot arrive on, or be confused
-/// with, the membership protocol. One port and one long address serve both.
+/// Start the QUIC endpoint that carries scheduler traffic, open to every
+/// authenticated peer: whoever serves on it must check each request. The
+/// daemon uses [`crate::mesh_iroh::start_endpoint`] with an admission check.
 pub async fn start_scheduler_transport(
     cfg: &SchedulerConfig,
     identity: &IdentityKeyPair,
 ) -> anyhow::Result<Arc<MeshIroh>> {
-    let bind: SocketAddr = cfg
-        .bind
-        .parse()
-        .map_err(|e| anyhow::anyhow!("[scheduler] bind = {:?} is not host:port: {e}", cfg.bind))?;
-
-    let transport = MeshIroh::start(
-        MeshIrohConfig {
-            bind,
-            allow_derp_relay: cfg.relay,
-            alpn: ALPN_SCHEDULER.to_vec(),
-            extra_alpns: vec![ALPN_STREAM.to_vec()],
-            ..MeshIrohConfig::default()
-        },
-        identity,
-    )
-    .await?;
-
-    tracing::info!(
-        peer_id = %transport.local_peer_id(),
-        addrs = ?transport.local_addrs(),
-        relay = cfg.relay,
-        "mesh.iroh scheduler transport listening",
-    );
-    Ok(Arc::new(transport))
+    crate::mesh_iroh::start_endpoint(cfg, identity, None, cfg.relay).await
 }
 
 /// Serve scheduler work on `transport` for peers `store` authorizes and

@@ -1,12 +1,17 @@
 //! Error type for the `mesh.iroh` transport.
 //!
-//! Every variant carries a stable `ENTANGLE-E06xx` code. `E0630`/`E0631` were
+//! Every variant carries a stable `ENTANGLE-Exxxx` code. `E0630`/`E0631` were
 //! minted by the Phase-1 scaffold and keep their meaning; `E0632`–`E0639` are
 //! the transport's own, taken from the free part of the `E0600–E0699` block
 //! documented in `entangle_types::errors` (`E0600–E0602`, `E0610`, `E0620–E0622`,
 //! `E0640–E0641` and `E0650–E0652` are claimed elsewhere in the workspace).
+//! That block has no room left, so later variants use `E0320`–`E0327`.
 
 use std::time::Duration;
+
+/// The code of [`MeshIrohError::Refused`], for callers that only have the
+/// error's text.
+pub const REFUSED_CODE: &str = "ENTANGLE-E0320";
 
 /// Errors emitted by the `mesh.iroh` transport.
 #[derive(Debug, thiserror::Error)]
@@ -88,10 +93,21 @@ pub enum MeshIrohError {
     /// node identity, or a peer presented an identity we cannot represent.
     #[error("ENTANGLE-E0639: mesh.iroh identity error: {0}")]
     Identity(String),
+
+    /// `ENTANGLE-E0320` — the peer completed the handshake and then closed
+    /// the connection without reading anything from it. The request was not
+    /// delivered.
+    #[error("ENTANGLE-E0320: peer {peer} refused this node: {reason}")]
+    Refused {
+        /// The peer that refused.
+        peer: entangle_types::peer_id::PeerId,
+        /// Why.
+        reason: crate::RefusalReason,
+    },
 }
 
 impl MeshIrohError {
-    /// The stable `ENTANGLE-E06xx` code for this error.
+    /// The stable `ENTANGLE-Exxxx` code for this error.
     ///
     /// Provided so callers (CLI, observability) can branch or aggregate on the
     /// code without string-matching the `Display` output.
@@ -107,6 +123,7 @@ impl MeshIrohError {
             Self::Protocol(_) => "ENTANGLE-E0637",
             Self::RequestTimeout(_) => "ENTANGLE-E0638",
             Self::Identity(_) => "ENTANGLE-E0639",
+            Self::Refused { .. } => REFUSED_CODE,
         }
     }
 }
@@ -144,6 +161,10 @@ mod tests {
             MeshIrohError::Protocol("boom".into()),
             MeshIrohError::RequestTimeout(Duration::from_millis(5)),
             MeshIrohError::Identity("boom".into()),
+            MeshIrohError::Refused {
+                peer,
+                reason: crate::RefusalReason::Busy,
+            },
         ];
         for err in &all {
             let rendered = err.to_string();
@@ -187,10 +208,15 @@ mod tests {
             MeshIrohError::Protocol(String::new()).code(),
             MeshIrohError::RequestTimeout(Duration::ZERO).code(),
             MeshIrohError::Identity(String::new()).code(),
+            MeshIrohError::Refused {
+                peer,
+                reason: crate::RefusalReason::Busy,
+            }
+            .code(),
         ];
         let mut sorted = codes.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), codes.len(), "duplicate ENTANGLE-E06xx code");
+        assert_eq!(sorted.len(), codes.len(), "duplicate ENTANGLE code");
     }
 }

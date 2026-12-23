@@ -87,7 +87,7 @@ use entangle_types::task::StreamingTask;
 use parking_lot::Mutex;
 
 pub use error::RouteError;
-pub use links::{IrohLink, TailscaleLink};
+pub use links::{IrohLink, IrohSlots, TailscaleLink};
 pub use serve::serve_tailscale;
 pub use stream_io::{FrameError, FrameRecv, FrameSend, StreamIo};
 
@@ -484,15 +484,20 @@ pub fn build_router(local_peer_id: PeerId, inputs: RouterInputs) -> Option<Trans
     let mut any = false;
     if let Some(iroh) = &inputs.iroh {
         let dyn_transport = Arc::clone(iroh) as Arc<dyn MeshTransport>;
+        // One endpoint, so one set of connection places for both links.
+        let slots = IrohSlots::default();
         if let Some(sightings) = inputs.local_sightings {
             router = router.with_link(Arc::new(
                 IrohLink::local(Arc::clone(&dyn_transport), Arc::new(sightings))
-                    .with_streams(Arc::clone(iroh)),
+                    .with_streams(Arc::clone(iroh))
+                    .with_slots(slots.clone()),
             ));
         }
         let book = inputs.iroh_directory.unwrap_or_default();
         router = router.with_link(Arc::new(
-            IrohLink::new(dyn_transport, Arc::new(book)).with_streams(Arc::clone(iroh)),
+            IrohLink::new(dyn_transport, Arc::new(book))
+                .with_streams(Arc::clone(iroh))
+                .with_slots(slots),
         ));
         any = true;
     }

@@ -32,6 +32,7 @@ pub mod config;
 pub mod diag;
 pub mod maintenance;
 pub mod mesh;
+pub mod mesh_iroh;
 pub mod methods;
 pub mod metrics_server;
 pub mod obs;

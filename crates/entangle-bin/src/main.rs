@@ -185,7 +185,16 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // Optional `mesh.iroh` scheduler transport. Absent it, the dispatcher is
     // local-only and this daemon behaves exactly as a single-machine node.
     let scheduler_mesh = if remote::scheduler_transport_enabled(&cfg.mesh.transports) {
-        match remote::start_scheduler_transport(&cfg.scheduler, &identity).await {
+        let admission = Arc::new(remote::PeerStoreAllowlist::new(peer_store.clone()));
+        let relay = cfg.scheduler.relay;
+        match entangle_bin::mesh_iroh::start_endpoint(
+            &cfg.scheduler,
+            &identity,
+            Some(admission),
+            relay,
+        )
+        .await
+        {
             Ok(t) => Some(t),
             Err(e) => {
                 // A transport that will not bind is a degraded node, not a

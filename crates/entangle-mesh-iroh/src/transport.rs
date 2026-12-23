@@ -7,14 +7,15 @@ use std::time::Duration;
 
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
-use iroh::endpoint::{Connection, SendStream};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
+use crate::admission::{refusal, Admitted, Gate, Slot, CLOSE_BUSY, CLOSE_IDLE};
 use crate::error::MeshIrohError;
-use crate::framing::{read_frame, write_frame};
+use crate::framing::{read_frame, read_frame_within, write_frame};
 use crate::peer::IrohPeer;
 use crate::stream::FramedStream;
 use crate::{MeshIrohConfig, MeshTransport};
@@ -29,7 +30,7 @@ const ROUTED_QUEUE_DEPTH: usize = 64;
 /// A live `mesh.iroh` transport.
 ///
 /// Cheap to clone-by-`Arc`; the underlying [`Endpoint`] is itself a handle.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MeshIroh {
     config: MeshIrohConfig,
     endpoint: Endpoint,
@@ -39,6 +40,19 @@ pub struct MeshIroh {
     /// task completes handshakes and routes each connection to the queue of
     /// its negotiated ALPN.
     router: Option<Arc<Router>>,
+    /// The checks every inbound connection passes; shared with the router.
+    gate: Arc<Gate>,
+}
+
+impl std::fmt::Debug for MeshIroh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MeshIroh")
+            .field("config", &self.config)
+            .field("peer_id", &self.peer_id)
+            .field("bound", &self.endpoint.bound_sockets())
+            .field("router", &self.router)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Routes inbound connections to per-ALPN queues.
@@ -71,7 +85,7 @@ impl Drop for Router {
 }
 
 impl Router {
-    fn spawn(endpoint: Endpoint, config: &MeshIrohConfig) -> Self {
+    fn spawn(endpoint: Endpoint, config: &MeshIrohConfig, gate: Arc<Gate>) -> Self {
         let mut queues = Vec::new();
         let mut senders = Vec::new();
         for alpn in config.accepted_alpns() {
@@ -80,26 +94,25 @@ impl Router {
             queues.push((alpn, tokio::sync::Mutex::new(rx)));
         }
         let senders = Arc::new(senders);
-        let config = config.clone();
+        let config = Arc::new(config.clone());
         let task = tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
+                let Some(opening) = gate.open(incoming) else {
+                    continue;
+                };
                 let senders = Arc::clone(&senders);
-                let config = config.clone();
+                let config = Arc::clone(&config);
+                let gate = Arc::clone(&gate);
                 // Handshake on its own task: one slow peer must not hold up
                 // every other inbound connection.
                 tokio::spawn(async move {
-                    let conn = match incoming.await {
-                        Ok(conn) => MeshConn::wrap(conn, &config),
-                        Err(e) => {
-                            debug!(error = %e, "mesh.iroh: inbound handshake failed");
-                            return;
-                        }
+                    let Some(admitted) = gate.admit(opening).await else {
+                        return;
                     };
+                    let conn = MeshConn::admitted(admitted, &config);
+                    // The gate admits only ALPNs of this config.
                     let Some((_, tx)) = senders.iter().find(|(a, _)| a.as_slice() == conn.alpn())
                     else {
-                        // The TLS layer only negotiates configured ALPNs, so
-                        // this is unreachable in practice; close, never guess.
-                        conn.inner.close(1u32.into(), b"entangle: unsupported alpn");
                         return;
                     };
                     if let Err(mpsc::error::TrySendError::Full(conn)) = tx.try_send(conn) {
@@ -108,7 +121,7 @@ impl Router {
                             alpn = %String::from_utf8_lossy(conn.alpn()),
                             "mesh.iroh: accept queue full, refusing connection"
                         );
-                        conn.inner.close(2u32.into(), b"entangle: busy");
+                        conn.inner.close(CLOSE_BUSY.into(), b"entangle: busy");
                     }
                 });
             }
@@ -183,14 +196,16 @@ impl MeshIroh {
             extra_alpns = config.extra_alpns.len(),
             "mesh.iroh endpoint bound"
         );
+        let gate = Arc::new(Gate::new(&config));
         let router = (!config.extra_alpns.is_empty())
-            .then(|| Arc::new(Router::spawn(endpoint.clone(), &config)));
+            .then(|| Arc::new(Router::spawn(endpoint.clone(), &config, Arc::clone(&gate))));
         Ok(Self {
             config,
             endpoint,
             public_key,
             peer_id,
             router,
+            gate,
         })
     }
 
@@ -255,14 +270,18 @@ impl MeshIroh {
 
     /// Accept straight from the endpoint (single-ALPN transports).
     async fn accept_direct(&self) -> Result<Option<MeshConn>, MeshIrohError> {
-        let Some(incoming) = self.endpoint.accept().await else {
-            // `accept()` yields `None` only once the endpoint is closed.
-            return Ok(None);
-        };
-        let conn = incoming
-            .await
-            .map_err(|e| MeshIrohError::Stream(format!("accepting connection: {e}")))?;
-        Ok(Some(MeshConn::wrap(conn, &self.config)))
+        loop {
+            let Some(incoming) = self.endpoint.accept().await else {
+                // `accept()` yields `None` only once the endpoint is closed.
+                return Ok(None);
+            };
+            let Some(opening) = self.gate.open(incoming) else {
+                continue;
+            };
+            if let Some(admitted) = self.gate.admit(opening).await {
+                return Ok(Some(MeshConn::admitted(admitted, &self.config)));
+            }
+        }
     }
 
     /// Borrow the active (normalized) config.
@@ -393,9 +412,20 @@ pub struct MeshConn {
     alpn: Vec<u8>,
     max_frame_bytes: usize,
     request_timeout: Duration,
+    limits: crate::ServerLimits,
+    /// Inbound connections: the place in the endpoint's connection budget,
+    /// freed with the last clone.
+    _slot: Option<Arc<Slot<PeerId>>>,
 }
 
 impl MeshConn {
+    fn admitted(admitted: Admitted, config: &MeshIrohConfig) -> Self {
+        Self {
+            _slot: Some(Arc::new(admitted.slot)),
+            ..Self::wrap(admitted.conn, config)
+        }
+    }
+
     fn wrap(inner: Connection, config: &MeshIrohConfig) -> Self {
         // QUIC has already proven possession of the remote secret key during
         // the handshake, so this id is authenticated, not merely claimed.
@@ -407,6 +437,20 @@ impl MeshConn {
             inner,
             max_frame_bytes: config.max_frame_bytes,
             request_timeout: config.request_timeout,
+            limits: config.limits,
+            _slot: None,
+        }
+    }
+
+    /// `error`, or the refusal the peer closed this connection with before
+    /// it read anything.
+    fn or_refusal(&self, error: MeshIrohError) -> MeshIrohError {
+        match self.inner.close_reason().as_ref().and_then(refusal) {
+            Some(reason) => MeshIrohError::Refused {
+                peer: self.remote_peer_id,
+                reason,
+            },
+            None => error,
         }
     }
 
@@ -470,7 +514,7 @@ impl MeshConn {
     /// requests on one connection do not head-of-line block each other.
     pub async fn request(&self, payload: &[u8]) -> Result<Vec<u8>, MeshIrohError> {
         match timeout(self.request_timeout, self.request_inner(payload)).await {
-            Ok(result) => result,
+            Ok(result) => result.map_err(|e| self.or_refusal(e)),
             Err(_elapsed) => Err(MeshIrohError::RequestTimeout(self.request_timeout)),
         }
     }
@@ -503,6 +547,66 @@ impl MeshConn {
             peer: self.remote_peer_id,
             max_frame_bytes: self.max_frame_bytes,
         }))
+    }
+
+    /// [`MeshConn::accept_request`] for a server loop, bounded by the
+    /// endpoint's [`ServerLimits`](crate::ServerLimits): the `served`-th
+    /// request must begin within the opening timeout (the first) or the idle
+    /// timeout (any later one), and once begun must arrive at a minimum
+    /// rate. A connection without a request in time is closed and reported
+    /// as `Ok(None)`.
+    pub async fn accept_request_in_time(
+        &self,
+        served: usize,
+    ) -> Result<Option<MeshRequest>, MeshIrohError> {
+        let Some((send, mut recv)) = self.accept_bi_in_time(served == 0).await? else {
+            return Ok(None);
+        };
+        let payload =
+            read_frame_within(&mut recv, self.max_frame_bytes, self.limits.opening_timeout).await?;
+        Ok(Some(MeshRequest {
+            payload,
+            send,
+            peer: self.remote_peer_id,
+            max_frame_bytes: self.max_frame_bytes,
+        }))
+    }
+
+    /// [`MeshConn::accept_stream`] for a server loop: the stream must be
+    /// opened within the opening timeout (`first`) or the idle timeout, or
+    /// the connection is closed and `Ok(None)` returned.
+    pub async fn accept_stream_in_time(
+        &self,
+        first: bool,
+    ) -> Result<Option<FramedStream>, MeshIrohError> {
+        Ok(self.accept_bi_in_time(first).await?.map(|(send, recv)| {
+            FramedStream::from_quic(send, recv, self.remote_public_key, self.max_frame_bytes)
+        }))
+    }
+
+    async fn accept_bi_in_time(
+        &self,
+        first: bool,
+    ) -> Result<Option<(SendStream, RecvStream)>, MeshIrohError> {
+        let limit = if first {
+            self.limits.opening_timeout
+        } else {
+            self.limits.idle_timeout
+        };
+        match timeout(limit, self.inner.accept_bi()).await {
+            Ok(Ok(pair)) => Ok(Some(pair)),
+            Ok(Err(e)) if is_clean_close(&e) => Ok(None),
+            Ok(Err(e)) => Err(MeshIrohError::Stream(format!("accepting stream: {e}"))),
+            Err(_) => {
+                debug!(
+                    peer = %self.remote_peer_id,
+                    after_ms = limit.as_millis() as u64,
+                    "mesh.iroh: no request in time, closing the connection"
+                );
+                self.inner.close(CLOSE_IDLE.into(), b"entangle: idle");
+                Ok(None)
+            }
+        }
     }
 
     /// Close the connection, telling the peer it was deliberate.
@@ -604,7 +708,8 @@ impl MeshRequest {
 /// handler that decodes an RPC envelope.
 ///
 /// Each connection is served on its own task; a failing connection is logged
-/// and dropped rather than taking the listener down.
+/// and dropped rather than taking the listener down. A connection that sends
+/// no request in time is closed (see [`ServerLimits`](crate::ServerLimits)).
 pub async fn serve<H, F>(transport: std::sync::Arc<MeshIroh>, handler: H)
 where
     H: Fn(PeerId, Vec<u8>) -> F + Clone + Send + Sync + 'static,
@@ -621,9 +726,11 @@ where
         };
         let handler = handler.clone();
         tokio::spawn(async move {
+            let mut served = 0usize;
             loop {
-                match conn.accept_request().await {
+                match conn.accept_request_in_time(served).await {
                     Ok(Some(mut req)) => {
+                        served = served.saturating_add(1);
                         let peer = req.peer_id();
                         let response = handler(peer, req.take_payload()).await;
                         if let Err(e) = req.respond(&response).await {
