@@ -243,3 +243,9 @@ panic = "unwind"
 
 [profile.dev]
 split-debuginfo = "unpacked"
+
+# Third-party crates only. The tests compile guest components with Cranelift
+# and derive keys with Argon2; without optimisation that takes most of the
+# suite's run time.
+[profile.dev.package."*"]
+opt-level = 1
