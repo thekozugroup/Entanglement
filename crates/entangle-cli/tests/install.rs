@@ -1,5 +1,6 @@
 //! `entangle install`, `entangle uninstall` and `entangle agent host
-//! cleanup` (spec §8.3 cleanup-on-uninstall and wrapper item 2, §9.2).
+//! cleanup` (spec §8.3 cleanup-on-uninstall and wrapper item 2, §9.2), and the
+//! tests of `scripts/install.sh`.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -492,4 +493,32 @@ fn declining_the_wrapper_question_records_the_opt_out() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Wrappers stay off: you opted out"));
+}
+
+/// The script tests are Python (`scripts/tests/`); running them here makes
+/// them part of `cargo test`.
+#[cfg(unix)]
+fn run_script_tests(file: &str) {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/tests")
+        .join(file);
+    let out = std::process::Command::new("python3")
+        // No __pycache__ in the source tree.
+        .arg("-B")
+        .arg(&script)
+        .output()
+        .expect("python3 is needed to run the script tests");
+    assert!(
+        out.status.success(),
+        "{file} failed:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `scripts/install.sh`: checksum and signature checks, replace and rollback.
+#[cfg(unix)]
+#[test]
+fn install_script_tests_pass() {
+    run_script_tests("test_install.py");
 }
