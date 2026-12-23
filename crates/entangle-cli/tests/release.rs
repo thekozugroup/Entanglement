@@ -507,7 +507,7 @@ fn atc_rel_1_release_workflow_signs_only_tag_runs_and_verifies_with_the_pinned_i
     let job = &doc["jobs"]["sigstore-attest"];
     assert_eq!(
         job["if"].as_str(),
-        Some("startsWith(github.ref, 'refs/tags/v')"),
+        Some("github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"),
         "sigstore-attest must not sign branch or dispatch runs"
     );
     let verify = job["steps"]

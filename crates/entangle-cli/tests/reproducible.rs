@@ -642,7 +642,7 @@ fn run_compare_script(script: &str, digests: &[(&str, &str)]) -> std::process::O
 
 /// Structural check of `.github/workflows/reproducibility.yml`.
 ///
-/// This cannot run the build on macOS-14, Ubuntu-22.04 and Ubuntu-24.04 from a
+/// This cannot run the build on macOS 15, Ubuntu 22.04 and Ubuntu 24.04 from a
 /// single test process; the cross-host comparison itself only happens when the
 /// workflow runs in CI. What this test pins is that the workflow exists, builds
 /// hello-world on exactly those three hosts with the pinned toolchain, uploads
@@ -664,7 +664,7 @@ fn atc_pkg_2_workflow_builds_on_three_hosts_and_compares_digests() {
         .filter_map(|v| v.as_str())
         .collect();
     oses.sort_unstable();
-    assert_eq!(oses, ["macos-14", "ubuntu-22.04", "ubuntu-24.04"]);
+    assert_eq!(oses, ["macos-15", "ubuntu-22.04", "ubuntu-24.04"]);
 
     let build = serde_yaml::to_string(&jobs["cross_host_matrix"]).unwrap();
     assert!(build.contains("examples/hello-world"), "{build}");
@@ -763,7 +763,7 @@ fn atc_pkg_2_workflow_builds_on_three_hosts_and_compares_digests() {
     let script = check["run"].as_str().unwrap();
     let a = "a".repeat(64);
     let b = "b".repeat(64);
-    let hosts = ["macos-14", "ubuntu-22.04", "ubuntu-24.04"];
+    let hosts = ["macos-15", "ubuntu-22.04", "ubuntu-24.04"];
 
     let same = run_compare_script(script, &hosts.map(|h| (h, a.as_str())));
     assert!(
@@ -831,7 +831,7 @@ fn atc_pkg_1_workflow_serial_double_build_uses_different_directories() {
         .find(|r| r.contains("plugins build"))
         .expect("a step runs plugins build");
     assert!(
-        script.contains("cp -r examples/hello-world"),
+        script.contains("cp -R examples/hello-world"),
         "each build needs its own copy of the source:\n{script}"
     );
     let build_line = script
@@ -856,6 +856,47 @@ fn atc_pkg_1_workflow_serial_double_build_uses_different_directories() {
             .any(|r| r.contains("cargo build --release --locked")),
         "the CLI is built locked"
     );
+}
+
+/// A pull request that changes anything a package's bytes depend on runs the
+/// comparison: the packaging code, the crates it and the SDK are built from,
+/// the compiler, the lockfile and the build settings.
+#[test]
+fn reproducibility_workflow_runs_for_every_input_of_a_package() {
+    let text =
+        std::fs::read_to_string(repo_root().join(".github/workflows/reproducibility.yml")).unwrap();
+    let doc: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    let paths: Vec<&str> = doc["on"]["pull_request"]["paths"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    for needed in [
+        ".cargo/**",
+        "Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        "crates/entangle-cli/**",
+        "crates/entangle-manifest/**",
+        "crates/entangle-oci/**",
+        "crates/entangle-sdk/**",
+        "crates/entangle-signing/**",
+        "crates/entangle-types/**",
+        "crates/entangle-wit/**",
+        "examples/hello-world/**",
+        ".github/workflows/reproducibility.yml",
+    ] {
+        assert!(
+            paths.contains(&needed),
+            "the filter lacks {needed}: {paths:?}"
+        );
+    }
+    // Each entry names something that is there.
+    for path in paths {
+        let path = path.trim_end_matches("/**");
+        assert!(repo_root().join(path).exists(), "{path} does not exist");
+    }
 }
 
 /// The reproducibility workflow only reads the repository.

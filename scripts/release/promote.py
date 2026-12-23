@@ -134,7 +134,10 @@ def download(repository, asset, path):
            f"repos/{repository}/releases/assets/{asset['id']}", stdout=file)
 
 
-def fetch(repository, tag, directory):
+def fetch(repository, tag, directory, commit):
+    # `gate` checked this commit. A tag moved since then names another one.
+    if tagged_commit(repository, tag) != commit:
+        raise ReleaseError(f"{tag} was moved after its checks were read")
     draft = find_draft(repository, tag)
     check_assets([asset["name"] for asset in draft["assets"]], tag)
     assets = directory / "assets"
@@ -144,7 +147,7 @@ def fetch(repository, tag, directory):
         download(repository, asset, assets / asset["name"])
         digests[asset["name"]] = sha256(assets / asset["name"])
     description = {
-        "tag": tag, "commit": tagged_commit(repository, tag), "release": draft["id"],
+        "tag": tag, "commit": commit, "release": draft["id"],
         "sha256": digests,
     }
     (directory / "draft.json").write_text(json.dumps(description, indent=2) + "\n")
@@ -226,6 +229,7 @@ def run():
     parser.add_argument("step", choices=("gate", "fetch", "verify", "publish"))
     parser.add_argument("--tag", required=True)
     parser.add_argument("--directory", type=Path, default=Path("release"))
+    parser.add_argument("--commit", help="the commit that gate printed (step fetch)")
     parser.add_argument("--entangle", type=Path, help="the program that verifies (step verify)")
     options = parser.parse_args()
     repository = os.environ["GITHUB_REPOSITORY"]
@@ -233,7 +237,9 @@ def run():
     if options.step == "gate":
         print(f"commit={gate(repository, tag)}")
     elif options.step == "fetch":
-        fetch(repository, tag, options.directory)
+        if options.commit is None:
+            parser.error("fetch needs --commit")
+        fetch(repository, tag, options.directory, options.commit)
     elif options.step == "verify":
         if options.entangle is None:
             parser.error("verify needs --entangle")

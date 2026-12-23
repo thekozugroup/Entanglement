@@ -3,8 +3,9 @@ name: Reproducibility
 # ATC-PKG-1 (serial_double_build) and ATC-PKG-2 (cross_host_matrix).
 #
 # `entangle plugins build` must turn the same plugin source into byte-identical
-# package archives: twice in a row on one host, and across macOS-14,
-# Ubuntu-22.04 and Ubuntu-24.04 with the pinned toolchain. The signing key is
+# package archives: twice in a row on one host, and across macOS 15,
+# Ubuntu 22.04 and Ubuntu 24.04 with the pinned toolchain. (ATC-PKG-2 names
+# macOS 14, whose runner image GitHub retired on 2 November 2026.) The signing key is
 # the public, test-only key in tests/fixtures/repro-ci-key.pem (never a real
 # publisher key) so that every host signs as the same publisher.
 
@@ -13,10 +14,20 @@ on:
     branches: [main]
   pull_request:
     paths:
+      # The packaging code and the first-party crates that a package's bytes
+      # depend on.
       - "crates/entangle-cli/**"
+      - "crates/entangle-manifest/**"
       - "crates/entangle-oci/**"
-      - "crates/entangle-signing/**"
       - "crates/entangle-sdk/**"
+      - "crates/entangle-signing/**"
+      - "crates/entangle-types/**"
+      - "crates/entangle-wit/**"
+      # The compiler, the dependencies and the build settings.
+      - ".cargo/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
       - "examples/hello-world/**"
       - "tests/fixtures/repro-ci-key.pem"
       - ".github/workflows/reproducibility.yml"
@@ -35,7 +46,7 @@ jobs:
     name: serial_double_build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -53,7 +64,7 @@ jobs:
             # a different project directory (and so target directory) each time
             dir="$RUNNER_TEMP/build$n/project-$n"
             mkdir -p "$dir"
-            cp -r examples/hello-world "$dir/"
+            cp -R examples/hello-world "$dir/"
             rm -rf "$dir/hello-world/target"
             sed -i.bak "s|../../crates/entangle-sdk|$sdk|" "$dir/hello-world/Cargo.toml"
             rm "$dir/hello-world/Cargo.toml.bak"
@@ -71,10 +82,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-22.04, ubuntu-24.04]
+        os: [macos-15, ubuntu-22.04, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -95,7 +106,7 @@ jobs:
             shasum -a 256 out/hello-world-*.tar.zst | cut -d' ' -f1 > sha256.txt
           fi
           echo "${{ matrix.os }}: $(cat sha256.txt)"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sha256-${{ matrix.os }}
           path: sha256.txt
@@ -106,14 +117,14 @@ jobs:
     needs: cross_host_matrix
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: sha256-*
       - name: All three hosts must agree
         shell: bash
         run: |
           set -euo pipefail
-          n=$(ls -d sha256-*/ | wc -l)
+          n=$(find . -maxdepth 1 -type d -name 'sha256-*' | wc -l)
           if [ "$n" -ne 3 ]; then
             echo "expected 3 host digests, found $n" >&2
             exit 1

@@ -103,7 +103,7 @@ class Promote(ReleaseTest):
         self.assertFalse((self.root / "patched").exists(), "the draft was published")
 
     def fetch(self):
-        promote.fetch(REPOSITORY, TAG, self.work)
+        promote.fetch(REPOSITORY, TAG, self.work, COMMIT)
 
     def verify(self):
         promote.verify(REPOSITORY, TAG, self.work, self.bin / "entangle")
@@ -150,17 +150,20 @@ class Promote(ReleaseTest):
     def test_fetch_needs_the_key_signatures(self):
         del self.files[archive_names(TAG)[0] + ".ed25519"]
         self.set_draft()
-        self.refused("sign the archives with the release key", promote.fetch, self.work)
+        self.refused("sign the archives with the release key", promote.fetch, self.work, COMMIT)
+
+    def test_fetch_refuses_a_tag_that_moved_after_the_gate(self):
+        self.refused("was moved after its checks", promote.fetch, self.work, "d" * 40)
 
     def test_fetch_refuses_unknown_files_and_published_releases(self):
         self.files["install.sh"] = b"x"
         self.set_draft()
-        self.refused("unknown files install.sh", promote.fetch, self.work)
+        self.refused("unknown files install.sh", promote.fetch, self.work, COMMIT)
         del self.files["install.sh"]
         self.set_draft(draft=False)
-        self.refused("published already", promote.fetch, self.work)
+        self.refused("published already", promote.fetch, self.work, COMMIT)
         self.set_draft(tag_name="v9.9.9")
-        self.refused("found 0", promote.fetch, self.work)
+        self.refused("found 0", promote.fetch, self.work, COMMIT)
 
     # verify
 
@@ -198,7 +201,7 @@ class Promote(ReleaseTest):
             self.files[name] = b"0" * 64 + good[64:]
             self.set_draft()
             work = self.root / f"work{suffix}"
-            promote.fetch(REPOSITORY, TAG, work)
+            promote.fetch(REPOSITORY, TAG, work, COMMIT)
             self.refused("does not match the archive", promote.verify, work, self.bin / "entangle")
             self.files[name] = good
 

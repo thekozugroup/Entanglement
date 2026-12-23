@@ -1,0 +1,83 @@
+name: Advisories
+
+# Checks every tracked Cargo.lock against the RustSec advisory database. The
+# plugins, examples and test fixtures are workspaces of their own, so a check of
+# the root lockfile says nothing about them.
+#
+# The daily run finds advisories that are published after a merge. What to do
+# about one is in docs/release/advisories.md.
+on:
+  schedule:
+    - cron: '43 5 * * *'
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lockfiles:
+    name: List the lockfiles
+    runs-on: ubuntu-24.04
+    outputs:
+      directories: ${{ steps.list.outputs.directories }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: list
+        shell: bash
+        run: |
+          directories=$(python3 scripts/lockfile-directories.py)
+          echo "directories=$directories" | tee -a "$GITHUB_OUTPUT"
+
+  audit:
+    name: advisories (${{ matrix.directory }})
+    needs: lockfiles
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: ${{ fromJSON(needs.lockfiles.outputs.directories) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: ./${{ matrix.directory }}/Cargo.toml
+          # The rules of the root deny.toml apply to every lockfile. --locked
+          # fails when a lockfile does not match its Cargo.toml.
+          arguments: --all-features --locked --config deny.toml
+          command: check advisories
+
+  report:
+    name: Open an issue
+    # A failed push or pull request run is seen by its author. A failed daily
+    # run needs an issue, or nobody looks.
+    needs: audit
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Open an issue unless one is open
+        run: |
+          set -euo pipefail
+          gh label create advisory --color B60205 \
+            --description "A dependency has a published advisory" 2>/dev/null || true
+          existing=$(gh issue list --label advisory --state open --json number --jq 'length')
+          if [ "$existing" -gt 0 ]; then
+            echo "An advisory issue is open already."
+            exit 0
+          fi
+          {
+            echo "The daily advisory check failed. The jobs of this run name the lockfiles and the advisories:"
+            echo
+            echo "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo "The steps and the deadlines are in docs/release/advisories.md."
+          } > body.md
+          gh issue create --title "Advisory check failed: a dependency needs an update" \
+            --label advisory --body-file body.md

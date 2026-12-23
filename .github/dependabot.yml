@@ -11,6 +11,30 @@ updates:
       day: monday
     open-pull-requests-limit: 10
 
+  # The plugins, examples and test fixtures are workspaces of their own.
+  # Several of them build the .wasm fixtures that are committed, so such an
+  # update needs the fixture's build.sh as well: the metric-plugins job of
+  # ci.yml fails until the committed file matches.
+  - package-ecosystem: cargo
+    directories:
+      - "/plugins/*"
+      - "/examples/*"
+      - "/crates/entangle-host/fixtures-src/*"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    groups:
+      standalone:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: "/docker"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
