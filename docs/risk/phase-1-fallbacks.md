@@ -74,7 +74,7 @@ be scheduled or cut for a 1.0.
 | `entangled` drops privileges | Deferred | No setuid/setgid code. `packaging/entangled.service` runs it as `User=entangle`. |
 | `entangle-core` skeleton + plugin host shell | Implemented | `entangle-core` (fault isolation: panic hook, core-task supervisor), `entangle-host`, `entangle-runtime`. |
 | WIT contracts `entangle:plugin/lifecycle@0.1.0` published as crates 0.0.1 | Deferred | WIT lives in `entangle-wit` (`entangle:plugin@0.1.0`, `entangle:integrity@0.1.0`); nothing is published. The `init` / `activate` / `idle` / `shutdown` lifecycle exports are not implemented (runtime lifecycle is host-side; see STATUS). |
-| CI matrix green on macOS, Ubuntu-24.04, WSL2 | Fell back | `ci.yml` runs ubuntu-24.04 and macos-14. No WSL2 job. |
+| CI matrix green on macOS, Ubuntu-24.04, WSL2 | Fell back | `ci.yml` runs the tests on Ubuntu 24.04 and macOS 15, each on x86_64 and arm64. No WSL2 job. |
 | `crates.io` placeholder reservations | Unverified | Cannot be checked from the repository. |
 
 ### M2 — Manifest + signing

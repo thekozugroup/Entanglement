@@ -1236,14 +1236,17 @@ entangle plugins invoke <fingerprint_hex>/hello-world --input world
 daemon is running; once `entangled run` is up, drop the flag and the CLI
 talks to the daemon over its Unix socket instead. See
 `examples/hello-world/README.md` for the full walkthrough, including the
-`#[ignore]`d end-to-end integration test
-(`cargo test -p entangle-runtime --test hello_world_e2e -- --ignored`).
+end-to-end integration test
+(`cargo test -p entangle-runtime --test hello_world_e2e`), which builds the
+example, invokes it and fails when it cannot be built.
 
 **What CI actually enforces today.** `.github/workflows/ci.yml` runs `cargo
 fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test
---workspace` on Linux and macOS, a `wasm32-wasip2` build check, `cargo doc`,
-and `cargo-deny`. It does **not** re-run this walkthrough as a dedicated
-end-to-end gate, and there is no `reproducibility.yml` job. Everything below
+--workspace` on Linux and macOS (both x86_64 and arm64), a `wasm32-wasip2`
+build check, `cargo doc`, and `cargo-deny`. The end-to-end test above is part of
+the workspace tests; the typed steps of this walkthrough (install, daemon, log
+line) are not run as such. `reproducibility.yml` builds hello-world packages and
+compares them (§16.2), and `advisories.yml` audits every lockfile. Everything below
 this line is the **original Phase 2+ design intent** for a `cargo-entangle`
 scaffolding tool, byte-identical reproducible packaging, a third-party
 `cargo entangle verify --rebuild` path, and CI enforcement of the
@@ -1385,7 +1388,7 @@ The `.tar.zst` exists after `package`; `sign` produces a sibling `.sig` file. Bo
 
 **As implemented (deviations from the text above).** The shipped command is `entangle plugins build` (there is no `cargo-entangle` crate) and the rebuild check is `entangle plugins verify --rebuild <package> [--source <dir>]`. Differences: (a) timestamps use `SOURCE_DATE_EPOCH` when set, else the fixed epoch 2024-01-01T00:00:00Z, not the last git commit time; the only timestamp in a package is `created_at` in the signature bundle, and the wasm is built with `--remap-path-prefix` for the project, path dependencies, the cargo target directory, `$CARGO_HOME`, `$RUSTUP_HOME` and the sysroot; (b) the archive holds `entangle.toml`, `plugin.wasm`, `plugin.wasm.sig` and `provenance.json` (source-tree SHA-256, git commit when available, toolchain, flags) in that (alphabetical) order, written by `entangle-oci::pack`, not `tar-rs`; (c) `provenance.json` is not covered by the publisher signature, `verify --rebuild` is what checks it; (d) `--source` is a local directory, the command does not re-clone, and a git-commit mismatch is reported but does not fail when the source digest matches; (e) the packager validates both rules of the table before compiling: a `rust-toolchain.toml` must be present in the project or its cargo workspace root (a file further up does not count) with `channel` an exact `MAJOR.MINOR.PATCH` release, and `rustc -vV` in the project must report that release, so a `RUSTUP_TOOLCHAIN` or non-rustup override is refused too (`ENTANGLE-E0943`); `[build] wit_world` in `entangle.toml` and every `import`/`export`/`use`/`include` of another package's item in the `.wit` files of the project and of its path dependencies must name an exact `@x.y.z` (`ENTANGLE-E0942`, listing each as `file:line`). The check reads WIT source: the project's, its path dependencies', and the files their `wit_bindgen::generate!` names by `path:` (the SDK reads `crates/entangle-wit/wit` that way; it is not a cargo path dependency), with whitespace between tokens ignored; inline WIT in Rust macros and the component binary's import names are not inspected. A compiler wrapper or other `rustc` (`RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC*`, `[build] rustc`/`rustc-wrapper` in `.cargo/config.toml` up to the workspace root) and a directory with both `rust-toolchain` and `rust-toolchain.toml` are refused (`ENTANGLE-E0943`). These rules are hard errors for `plugins build`; catalog self-builds (`plugins install NAME`, `quickstart`) and the rebuild of `verify --rebuild` only warn. Pre-built artifacts (`--wasm`/`--bin`) skip them and `provenance.json` records `"prebuilt": true`; (f) native plugins (`plugin.bin`) are built with the same recipe and get the same archive (`entangle.toml`, `plugin.bin`, `plugin.bin.sig`, `provenance.json`, the last also recording the host triple). They reproduce byte for byte on the same kind of host (tested from two directories, and by `verify --rebuild`), but not across hosts: the executable is linked by the system linker against the system C runtime, which the packager does not pin, so native packages are outside ATC-PKG-2; (g) `--threads N` compresses the tar stream as N independent zstd frames on N threads (the bundled zstd is built without its multithreading), with the warning the table asks for; the output is stable for a given N and differs between values of N; (h) the build also writes `<name>-<version>.tar.zst.sig`, the detached signature of §3.6 path B: a TOML document (format version 2) with the publisher fingerprint, the plugin id, the archive's SHA-256 and an Ed25519 signature over a domain prefix, the plugin id, a NUL and that hash (not a bare 64-byte file).
 
-**CI verification.** `.github/workflows/reproducibility.yml` runs `cargo entangle package` twice in series in the same workspace and asserts `sha256` of the two `.tar.zst` outputs match. A separate matrix job runs the build on Ubuntu-22.04, Ubuntu-24.04, and macOS-14 with the pinned toolchain and asserts the hashes match across hosts (this catches non-deterministic dependency-tree resolution). A regression that breaks reproducibility is a P0 release-blocker, documented in `docs/release/reproducibility-checklist.md`. **Third-party rebuild surface.** Any user can run `cargo entangle verify --rebuild./hello-world-0.1.0.tar.zst` to:
+**CI verification.** `.github/workflows/reproducibility.yml` runs `cargo entangle package` twice in series in the same workspace and asserts `sha256` of the two `.tar.zst` outputs match. A separate matrix job runs the build on Ubuntu-22.04, Ubuntu-24.04, and macOS-14 with the pinned toolchain and asserts the hashes match across hosts (this catches non-deterministic dependency-tree resolution). *(Implementation note: the matrix uses macOS 15 instead of macOS 14, because GitHub retired the macOS 14 runner image on 2 November 2026.)* A regression that breaks reproducibility is a P0 release-blocker, documented in `docs/release/reproducibility-checklist.md`. **Third-party rebuild surface.** Any user can run `cargo entangle verify --rebuild./hello-world-0.1.0.tar.zst` to:
 1. Extract the source manifest.
 
 2. Re-clone the source at the recorded commit.
@@ -1621,7 +1624,7 @@ LOC count of first-party crates is half the story. The actual security-review su
 | Crate (L1/L2 trust layer) | Critical transitive deps | Trust posture | Notes |
 |---|---|---|---|
 | `entangle-core` | `tokio`, `tracing`, `parking_lot` | tokio `cargo-vet` ✓ (Mozilla-reviewed); `tracing` ✓; `parking_lot` ✓ | All pinned to `~major.minor`; updates require code-review + cargo-vet refresh. |
-| `entangle-host` | **`wasmtime` ≥27** | pinned `~27.x`; **vendored** (committed to monorepo as a git subtree) so a wasmtime CVE is patched on our schedule. cargo-vet partial — wasmtime's deps not all reviewed. | The single largest trust dep. ~hundreds of kLOC including cranelift. We track wasmtime's security advisories list directly; security patches are out-of-cycle releases. |
+| `entangle-host` | **`wasmtime` ≥27** | pinned `~27.x`; **vendored** (committed to monorepo as a git subtree) so a wasmtime CVE is patched on our schedule. cargo-vet partial — wasmtime's deps not all reviewed. | The single largest trust dep. ~hundreds of kLOC including cranelift. We track wasmtime's security advisories list directly; security patches are out-of-cycle releases. *(Implementation note: `advisories.yml` checks every lockfile daily and opens an issue; the procedure is `docs/release/advisories.md`.)* |
 | `entangle-host` | `wasmtime-component-macro`, `wit-bindgen-rt` | bound to `wasmtime` major; pinned together | Per wasmtime |
 | `entangle-host` | `cap-std`, `system-interface` | pinned, cargo-vet ✓ | These provide the WASI host APIs |
 | `entangle-broker` | `parking_lot`, `dashmap` | cargo-vet ✓; pinned `~major.minor` | Broker is small, deps are minimal |
@@ -1733,7 +1736,7 @@ The threat model now distinguishes:
 | **M3** | Capability broker + powerbox | Issue `#P1-M3-1`: `entangle-broker` capability handle issuance + revocation. Issue `#P1-M3-2`: `storage.local`, `system.clock`, `system.entropy` host implementations. Issue `#P1-M3-3`: `entangle-host` Wasmtime embedding with `wasi:io@0.2`, `wasi:filesystem@0.2`. Issue `#P1-M3-4`: powerbox CLI prompt + `[Y]es/[n]o/[c]ustomize/[l]earn-more` flow per §4.6. Issue `#P1-M3-5`: tier-vs-capability check `tier_required = max(cap.min_tier)` property test. | A tier-1 plugin can read its sandboxed dir and cannot read `~/`. Property test passes 10k random manifests. Powerbox prompt rendered + accessible per §9.4.2. |
 | **M4** | Distribution + install + reproducibility | Issue `#P1-M4-1`: `entangle-oci` OCI fetch with sigstore signature verification. Issue `#P1-M4-2`: `entangle-https-fetch` tarball path + detached `.sig`. Issue `#P1-M4-3`: `cargo-entangle` (build/package/sign/publish/verify-rebuild). Issue `#P1-M4-4`: reproducible-packaging CI per §9.3 (`SOURCE_DATE_EPOCH`, deterministic tar). Issue `#P1-M4-5`: `entangle install` + `entangle pack` + `.entanglepack` import. Issue `#P1-M4-6`: bridge-vector test suite scaffolding (deferred to Phase 2 use, scaffolded now). | `cargo entangle package` produces byte-identical output across macOS + Linux for the hello-world fixture. `entangle install` accepts both OCI and tarball paths. |
 | **M5** | Operator DX + hello-world walkthrough + max_tier | Issue `#P1-M5-1`: `entangle logs`, `entangle diag`, `entangle doctor`, `entangle wrapper {enable,disable,repair,status}` per §8.3 wrapper UX. Issue `#P1-M5-2`: Prometheus `/metrics` endpoint + OpenTelemetry exporter. Issue `#P1-M5-3`: `[security] max_tier_allowed` per §9.4.1 incl. lowering workflow with prompts. Issue `#P1-M5-4`: `entangle backup`/`restore`. Issue `#P1-M5-5`: hello-world walkthrough §9.3 CI-tested end-to-end on every commit. Issue `#P1-M5-6`: `entangle init` wizard incl. screen-reader pass on Orca + VoiceOver. | Hello-world walkthrough green in CI on macOS + Linux + WSL2. `entangle doctor` returns clean. `max_tier_allowed` lowering prompts an operator. |
-| **M6** | Hardening + 1.0 release rehearsal | Issue `#P1-M6-1`: 2-of-3 Shamir release-key rehearsal per §12.1 (live key ceremony documented). Issue `#P1-M6-2`: Phase-1 acceptance criteria (§16) all green. Issue `#P1-M6-3`: documentation site `docs.entanglement.dev` + `entanglement-dev.github.io` published. Issue `#P1-M6-4`: `mirror.entanglement.dev` 5-year prepaid hosting contract signed (provenance receipt in `docs/governance/`). Issue `#P1-M6-5`: 1.0 RC published with cosign + Ed25519 sigs; security-disclosure SLA rehearsal. | All §16 acceptance tests pass on CI. RC artifacts verifiable by independent rebuild. Maintainer rotation review notes filed for months 1–6. |
+| **M6** | Hardening + 1.0 release rehearsal | Issue `#P1-M6-1`: 2-of-3 Shamir release-key rehearsal per §12.1 (live key ceremony documented). Issue `#P1-M6-2`: Phase-1 acceptance criteria (§16) all green. Issue `#P1-M6-3`: documentation site `docs.entanglement.dev` + `entanglement-dev.github.io` published. Issue `#P1-M6-4`: `mirror.entanglement.dev` 5-year prepaid hosting contract signed (provenance receipt in `docs/governance/`). Issue `#P1-M6-5`: 1.0 RC published with cosign + Ed25519 sigs; security-disclosure SLA rehearsal. | All §16 acceptance tests pass on CI. RC artifacts verifiable by independent rebuild. Maintainer rotation review notes filed for months 1–6. *(Implementation note: the tag run builds every archive on two machines and stops when they differ; how to rebuild one is in `docs/release/publishing.md`. No release candidate exists yet.)* |
 
 **Slip policy (§12.2).** If at the end of any month the listed deliverables are not green:
 - One-month slip is acceptable and recorded; the team pulls the next month's slack.
@@ -1769,7 +1772,7 @@ The five onboarding docs are **stub files committed in Phase 1** (M1 deliverable
 
 (Letters are placeholders pending team formation; the actual roster is committed at start-of-Phase-0 in `MAINTAINERS.md` and enforced via GitHub `CODEOWNERS`.)
 
-**Monthly maintainer rotation review (Phase-1 deliverable, M6 finalized).** First Monday of each month, the team holds a 30-minute meeting with three outputs: (1) confirm each role has ≥2 active holders; (2) confirm the maintainer roster is still current; (3) identify any crate where one maintainer has done >80% of recent commits, and rebalance via paired work or pair-review for the next month. A short note is written to `docs/governance/rotations.md`. **The spec asserts: a release MUST NOT ship if the most recent rotation note is >35 days old or shows a role with <2 active holders.**
+**Monthly maintainer rotation review (Phase-1 deliverable, M6 finalized).** First Monday of each month, the team holds a 30-minute meeting with three outputs: (1) confirm each role has ≥2 active holders; (2) confirm the maintainer roster is still current; (3) identify any crate where one maintainer has done >80% of recent commits, and rebalance via paired work or pair-review for the next month. A short note is written to `docs/governance/rotations.md`. **The spec asserts: a release MUST NOT ship if the most recent rotation note is >35 days old or shows a role with <2 active holders.** *Implementation note: `release.yml` and `publish-release.yml` stop for an old note. For a role with fewer than two active holders `release.yml` shows a warning and goes on, because the project has one maintainer and the rule would stop every release.*
 
 **Bus-factor as checkable state.** The invariant is one line:
 
@@ -1873,7 +1876,7 @@ The invariant: **the mirror is a CDN, not a CA.** A compromised mirror can refus
 
 ## 15. Acceptance criteria (Phase-1 deliverables, written as testable contracts)
 
-This section converts the spec into a contract. Every Phase-1 deliverable below has 3–5 GIVEN/WHEN/THEN propositions, each written so it can be expressed as a `cargo test` (or `bats` for shell-driven flows). Critics can verify the contracts exist even if implementations don't. CI label: `phase-1-acceptance`.
+This section converts the spec into a contract. Every Phase-1 deliverable below has 3–5 GIVEN/WHEN/THEN propositions, each written so it can be expressed as a `cargo test` (or `bats` for shell-driven flows). Critics can verify the contracts exist even if implementations don't. CI label: `phase-1-acceptance`. *Implementation note: it is a job of `.github/workflows/ci.yml` that passes only when every other job of that workflow passed.*
 
 ### 16.1 Manifest + tier checks (M2 / M3)
 
@@ -1921,6 +1924,7 @@ ATC-PKG-2
   THEN   sha256 is identical across all three hosts
   TEST   .github/workflows/reproducibility.yml::cross_host_matrix + ::compare (the comparison itself runs only in CI);
          structure pinned by crates/entangle-cli/tests/reproducible.rs::atc_pkg_2_workflow_builds_on_three_hosts_and_compares_digests
+  NOTE   the workflow runs on macOS 15: GitHub retired the macOS 14 runner image on 2 November 2026
 
 ATC-PKG-3
   GIVEN  a workspace missing Cargo.lock
@@ -2123,6 +2127,9 @@ ATC-REL-1 (cosign + Ed25519)
   THEN   both Ed25519 (release key, a trust class distinct from plugin publishers) AND cosign (Rekor) signatures pass
   TEST   crates/entangle-cli/tests/release.rs::atc_rel_1_dual_sig_pass (Ed25519 for real, cosign faked; real cosign runs in
          .github/workflows/release.yml, job sigstore-attest)
+  NOTE   the tag run only creates a draft. .github/workflows/publish-release.yml publishes it after `entangle release
+         verify` passed for every archive, so a release without the Ed25519 signature is not published
+         (crates/entangle-cli/tests/workflows.rs::publishing_waits_for_every_check, scripts/release/tests)
 
 ATC-REL-2 (Shamir 2-of-3)
   GIVEN  the release-key ceremony rehearsal recorded in docs/governance/key-ceremony.md
@@ -2138,7 +2145,7 @@ ATC-REL-2 (Shamir 2-of-3)
 ```
 ATC-BUS-1 (INV-BUS-1)
   GIVEN  the git log + CODEOWNERS at HEAD
-  WHEN   .github/workflows/bus-factor.yml runs `cargo xtask bus-factor` (weekly; not yet wired into release.yml)
+  WHEN   .github/workflows/bus-factor.yml runs `cargo xtask bus-factor` (weekly; release.yml runs it too, but only warns)
   THEN   for every role in {core-runtime, mesh, agent, security, release},
          |active_holders(role)| ≥ 2 (active = ≥1 merge in trailing 60d)
   AND    if any role drops below 2, a P0 GitHub issue is opened
