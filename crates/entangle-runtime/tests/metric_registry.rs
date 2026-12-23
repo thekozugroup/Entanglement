@@ -43,7 +43,7 @@ fn wat_metric(body: &str) -> Vec<u8> {
       {body}))
   (core instance $i (instantiate $m))
   (func $compare (param "a" (list u8)) (param "b" (list u8)) (result f64)
-    (canon lift (core func $i "compare") (memory $i "memory") (realloc (func $i "cabi_realloc"))))
+    (canon lift (core func $i "compare") (memory (core memory $i "memory")) (realloc (core func $i "cabi_realloc"))))
   (instance $metric (export "compare" (func $compare)))
   (export "entangle:integrity/metric@0.1.0" (instance $metric)))"#
     );

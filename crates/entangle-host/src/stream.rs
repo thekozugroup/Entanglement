@@ -590,8 +590,8 @@ mod tests {
     (param "input" (list u8))
     (result (result u64 (error $plugin-error-type)))
     (canon lift (core func $i "start-stream")
-      (memory $i "mem")
-      (realloc (func $i "realloc"))))
+      (memory (core memory $i "mem"))
+      (realloc (core func $i "realloc"))))
 )
 "#;
 
