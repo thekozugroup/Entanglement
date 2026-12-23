@@ -15,6 +15,12 @@ Run from the **repository root** (the build context must include `crates/` and `
 docker build -f docker/Dockerfile -t entangledev/entangle .
 ```
 
+The builder stage (`rust:1.91.1-slim-trixie`) and the runtime stage
+(`debian:trixie-slim`) must stay on the same Debian release: a binary linked
+against a newer glibc than the runtime has does not start. The build ends by
+running `entangle --version` and `entangled --version` as the runtime user, so
+such a mismatch fails the build.
+
 ## Run the daemon
 
 ```bash

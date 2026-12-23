@@ -1,6 +1,7 @@
 //! `entangle install`, `entangle uninstall` and `entangle agent host
 //! cleanup` (spec §8.3 cleanup-on-uninstall and wrapper item 2, §9.2), and the
-//! tests of `scripts/install.sh` and `scripts/verify-release.sh`.
+//! tests of `scripts/install.sh`, `scripts/verify-release.sh` and
+//! `docker/Dockerfile`.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -528,6 +529,13 @@ fn install_script_tests_pass() {
 #[test]
 fn verify_release_script_tests_pass() {
     run_script_tests("test_verify_release.py");
+}
+
+/// `docker/Dockerfile`: the two stages fit together.
+#[cfg(unix)]
+#[test]
+fn container_file_tests_pass() {
+    run_script_tests("test_container.py");
 }
 
 /// The script runs the real `entangle release verify` for the Ed25519
