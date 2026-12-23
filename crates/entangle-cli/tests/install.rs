@@ -1,6 +1,6 @@
 //! `entangle install`, `entangle uninstall` and `entangle agent host
 //! cleanup` (spec §8.3 cleanup-on-uninstall and wrapper item 2, §9.2), and the
-//! tests of `scripts/install.sh`.
+//! tests of `scripts/install.sh` and `scripts/verify-release.sh`.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -521,4 +521,88 @@ fn run_script_tests(file: &str) {
 #[test]
 fn install_script_tests_pass() {
     run_script_tests("test_install.py");
+}
+
+/// `scripts/verify-release.sh`: what it refuses, and what it says it checked.
+#[cfg(unix)]
+#[test]
+fn verify_release_script_tests_pass() {
+    run_script_tests("test_verify_release.py");
+}
+
+/// The script runs the real `entangle release verify` for the Ed25519
+/// signature, so a change to that command's arguments breaks this test. cosign
+/// is `true` here: the script tests cover what is passed to it.
+#[cfg(unix)]
+#[test]
+fn verify_release_script_checks_ed25519_with_the_real_binary() {
+    use sha2::{Digest, Sha256};
+
+    let env = Env::new();
+    let dir = TempDir::new().unwrap();
+    let tarball = dir
+        .path()
+        .join("entanglement-v1.2.3-x86_64-unknown-linux-gnu.tar.gz");
+    std::fs::write(&tarball, b"release bytes").unwrap();
+    let sidecar = |ext: &str| {
+        let mut path = tarball.clone().into_os_string();
+        path.push(ext);
+        std::path::PathBuf::from(path)
+    };
+    std::fs::write(
+        sidecar(".sha256"),
+        format!("{}\n", hex::encode(Sha256::digest(b"release bytes"))),
+    )
+    .unwrap();
+    std::fs::write(sidecar(".sigstore"), "bundle").unwrap();
+    std::os::unix::fs::symlink("/usr/bin/true", dir.path().join("cosign")).unwrap();
+
+    let generate = |name: &str| {
+        let key = dir.path().join(name);
+        let out = env
+            .cmd()
+            .args(["release", "key", "generate", "--out"])
+            .arg(&key)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let public = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .find_map(|l| l.strip_prefix("public key:").map(|k| k.trim().to_owned()))
+            .unwrap();
+        (key, public)
+    };
+    let (key, public) = generate("release.pem");
+    let (_, other) = generate("other.pem");
+    env.cmd()
+        .args(["release", "sign"])
+        .arg(&tarball)
+        .arg("--key")
+        .arg(&key)
+        .assert()
+        .success();
+
+    let verify = |release_key: &str| {
+        let mut path = dir.path().as_os_str().to_owned();
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap_or_default());
+        Command::new("bash")
+            .arg(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../scripts/verify-release.sh"),
+            )
+            .args(["--release-key", release_key])
+            .arg(&tarball)
+            .env("HOME", env.home.path())
+            .env("PATH", path)
+            .env("ENTANGLE", assert_cmd::cargo::cargo_bin("entangle"))
+            .assert()
+    };
+    verify(&public).success().stdout(predicate::str::contains(
+        "cosign signature, Ed25519 release signature",
+    ));
+    verify(&other)
+        .failure()
+        .stderr(predicate::str::contains("NOT verified"));
 }
