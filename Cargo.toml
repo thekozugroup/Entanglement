@@ -29,6 +29,7 @@ members = [
     "crates/entangle-bench",
     "crates/entangle-sandbox",
     "crates/entangle-aot",
+    "crates/entangle-fsutil",
 ]
 exclude = [
     "examples/*",
@@ -199,6 +200,7 @@ entangle-scheduler = { path = "crates/entangle-scheduler" }
 entangle-observability = { path = "crates/entangle-observability", default-features = false }
 entangle-sandbox = { path = "crates/entangle-sandbox" }
 entangle-aot = { path = "crates/entangle-aot" }
+entangle-fsutil = { path = "crates/entangle-fsutil" }
 
 [profile.release]
 opt-level = 3

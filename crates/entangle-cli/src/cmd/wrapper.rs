@@ -14,8 +14,8 @@ use anyhow::{bail, Context as _, Result};
 use clap::{Args, Subcommand};
 
 use super::rcblock::{self, BlockState, Dialect, Host};
+use crate::config;
 use crate::configedit::ConfigDoc;
-use crate::{config, fsutil};
 
 /// `entangle wrapper` arguments.
 #[derive(Args)]
@@ -206,14 +206,14 @@ pub fn wrappers_off_in_config() -> bool {
 fn write_rc(rc: &RcFile, text: &str) -> Result<()> {
     if rc.dialect == Dialect::Fish && text.is_empty() {
         // The conf.d snippet is wholly ours: don't leave an empty file.
-        let target = fsutil::resolve_symlink(&rc.path);
+        let target = entangle_fsutil::resolve_symlink(&rc.path);
         match std::fs::remove_file(&target) {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e).with_context(|| format!("removing {}", rc.label)),
         }
     }
-    fsutil::atomic_write(&rc.path, text.as_bytes(), 0o644)
+    entangle_fsutil::atomic_write(&rc.path, text.as_bytes(), 0o644)
         .with_context(|| format!("ENTANGLE-E0756: writing {}", rc.label))
 }
 

@@ -242,7 +242,7 @@ pub async fn run(args: PackArgs) -> Result<()> {
         );
     }
 
-    crate::fsutil::atomic_write(&args.output, &pack_bytes, 0o644)
+    entangle_fsutil::atomic_write(&args.output, &pack_bytes, 0o644)
         .with_context(|| format!("writing {}", args.output.display()))?;
     println!(
         "[entangle] wrote {} ({} bytes, {} package(s))",

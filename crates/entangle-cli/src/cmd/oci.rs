@@ -155,7 +155,7 @@ impl PublisherPins {
     /// a pin that changed since [`Self::check`] (another install) is an
     /// error, not overwritten.
     pub fn record(&self, repository: &str, signer: &str, explicit: bool) -> Result<()> {
-        let _lock = crate::fsutil::lock_exclusive(&self.path)?;
+        let _lock = entangle_fsutil::FileLock::acquire(&self.path)?;
         let mut file = self.load()?;
         match file.repositories.get(repository) {
             Some(p) if p == signer => return Ok(()),
@@ -165,7 +165,7 @@ impl PublisherPins {
         file.repositories
             .insert(repository.to_owned(), signer.to_owned());
         let text = toml::to_string(&file).map_err(|e| self.damaged(e))?;
-        crate::fsutil::write_private_atomically(&self.path, text.as_bytes())
+        entangle_fsutil::write_private_atomically(&self.path, text.as_bytes())
             .with_context(|| format!("writing {}", self.path.display()))
     }
 }

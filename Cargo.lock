@@ -1683,6 +1683,7 @@ dependencies = [
  "entangle-bin",
  "entangle-biscuits",
  "entangle-broker",
+ "entangle-fsutil",
  "entangle-host",
  "entangle-manifest",
  "entangle-mesh-iroh",
@@ -1725,6 +1726,14 @@ dependencies = [
  "thiserror 2.0.24",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "entangle-fsutil"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
 ]
 
 [[package]]
@@ -1900,10 +1909,10 @@ dependencies = [
 name = "entangle-peers"
 version = "0.1.0"
 dependencies = [
+ "entangle-fsutil",
  "entangle-types",
  "hex",
  "parking_lot",
- "rustix 1.1.7",
  "serde",
  "serde_json",
  "tempfile",

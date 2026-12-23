@@ -85,7 +85,7 @@ pub fn record(path: &Path, attempt: Attempt) {
     all.drain(..excess);
     let result = serde_json::to_vec_pretty(&all)
         .map_err(std::io::Error::other)
-        .and_then(|bytes| crate::fsutil::atomic_write(path, &bytes, 0o600));
+        .and_then(|bytes| entangle_fsutil::atomic_write(path, &bytes, 0o600));
     if let Err(e) = result {
         eprintln!(
             "note: could not record this attempt in {} ({e}); `entangle diag pair` will not show it",

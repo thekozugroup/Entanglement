@@ -190,7 +190,7 @@ fn record_checksums(files: &[(String, PathBuf)]) -> Result<ChecksumRecord> {
         });
     }
     let bytes = serde_json::to_vec_pretty(&rec)?;
-    crate::fsutil::atomic_write(&path, &bytes, 0o600)
+    entangle_fsutil::atomic_write(&path, &bytes, 0o600)
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(rec)
 }
@@ -265,7 +265,7 @@ pub fn write_session_owner(dir: &Path, agent: &str) -> Result<()> {
         agent: agent.to_owned(),
         started_unix: crate::cmd::pairlog::now(),
     };
-    crate::fsutil::atomic_write(
+    entangle_fsutil::atomic_write(
         &dir.join(SESSION_OWNER),
         &serde_json::to_vec(&owner)?,
         0o600,

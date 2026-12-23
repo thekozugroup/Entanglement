@@ -1,0 +1,19 @@
+[package]
+name = "entangle-fsutil"
+description = "Atomic writes, advisory locks and bounded reads for the state files that the daemon and the CLI share"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -43,12 +43,13 @@ failed on a fresh checkout because the key was gitignored.
 
 ## Crates
 
-28 workspace members: 27 crates under `crates/` and `tools/xtask`.
+29 workspace members: 28 crates under `crates/` and `tools/xtask`.
 
 | Crate | Purpose |
 |-------|---------|
 | `entangle-types` | Tier, PluginId, PeerId, Task, IntegrityPolicy, resource types, error codes |
 | `entangle-manifest` | `entangle.toml` schema and tier/capability validation |
+| `entangle-fsutil` | Atomic writes, advisory locks, change stamps and bounded reads for the state files that the daemon and the CLI share |
 | `entangle-signing` | Ed25519 publisher signing, BLAKE3 hashing, keyring, Shamir split/combine |
 | `entangle-wit` | WIT packages `entangle:plugin@0.1.0` and `entangle:integrity@0.1.0` (the `metric` interface) |
 | `entangle-sdk` | Guest-side helpers and the `entangle_plugin!` macro |

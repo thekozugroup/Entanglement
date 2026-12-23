@@ -30,13 +30,14 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use entangle_fsutil::{write_private_atomically, FileLock};
 use entangle_types::peer_id::PeerId;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
 use crate::errors::PeerStoreError;
 use crate::peer::{TrustLevel, TrustedPeer};
-use crate::store::{write_atomic, FileLock, PeerStore};
+use crate::store::PeerStore;
 
 /// File name of the revocation set inside `~/.entangle/`.
 pub const REVOCATIONS_FILE: &str = "revoked-tokens.toml";
@@ -184,7 +185,7 @@ impl RevocationStore {
         let added = add(&mut entries);
         if added > 0 {
             let text = toml::to_string(&DiskFormat { entries })?;
-            write_atomic(path, text.as_bytes())?;
+            write_private_atomically(path, text.as_bytes())?;
         }
         drop(_lock);
         self.refresh()?;

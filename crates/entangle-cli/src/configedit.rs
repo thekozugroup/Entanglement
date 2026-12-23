@@ -7,7 +7,7 @@
 //! `entangle config reload|set|unset`, `entangle init`) therefore goes through
 //! [`toml_edit`], which keeps all bytes it was not asked to change. The write
 //! itself is atomic and keeps the file's permissions
-//! ([`crate::fsutil::atomic_write`]).
+//! ([`entangle_fsutil::atomic_write`]).
 //!
 //! Tables are addressed by path (`["mesh", "tailscale"]`). Values are read
 //! through standard (`[mesh.tailscale]`) and inline (`mesh = { ... }`)
@@ -60,9 +60,9 @@ impl ConfigDoc {
         }
     }
 
-    /// Write atomically to `path` (see [`crate::fsutil::atomic_write`]).
+    /// Write atomically to `path` (see [`entangle_fsutil::atomic_write`]).
     pub fn save(&self, path: &Path) -> Result<()> {
-        crate::fsutil::atomic_write(path, self.to_text().as_bytes(), 0o644)
+        entangle_fsutil::atomic_write(path, self.to_text().as_bytes(), 0o644)
             .with_context(|| format!("writing {}", path.display()))
     }
 

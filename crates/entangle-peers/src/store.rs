@@ -2,12 +2,12 @@ use crate::{
     errors::PeerStoreError,
     peer::{TrustLevel, TrustedPeer},
 };
+use entangle_fsutil::{write_private_atomically, FileLock};
 use entangle_types::peer_id::PeerId;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -153,7 +153,7 @@ impl PeerStore {
 }
 
 // ----------------------------------------------------------------------
-// Free helpers: load, save, atomic write, advisory lock
+// Free helpers: load, save
 // ----------------------------------------------------------------------
 
 /// Load and validate the on-disk allowlist.
@@ -195,96 +195,8 @@ fn save_map(path: &Path, map: &HashMap<PeerId, TrustedPeer>) -> Result<(), PeerS
     peers.sort_by_key(|p| p.peer_id.to_hex());
     let disk = DiskFormat { peers };
     let s = toml::to_string(&disk)?;
-    write_atomic(path, s.as_bytes())?;
+    write_private_atomically(path, s.as_bytes())?;
     Ok(())
-}
-
-/// Durably and atomically replace `path` with `contents`.
-///
-/// Writes to a uniquely named sibling temp file (mode `0600` at creation),
-/// `fsync`s it, `rename`s it over the target, then best-effort `fsync`s the
-/// parent directory. A crash before the rename leaves the previous file intact;
-/// on any error the temp file is removed. The temp name incorporates the pid, a
-/// nanosecond timestamp and a counter so a stale temp left by a crashed process
-/// (even after PID reuse) never collides with a fresh write.
-pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let stem = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("peers.toml");
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(".{stem}.tmp.{pid}.{nanos}.{seq}"));
-
-    let attempt = || -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(contents)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
-    };
-
-    match attempt() {
-        Ok(()) => {
-            // Best-effort: fsync the directory so the rename itself is durable.
-            if let Ok(dir_file) = std::fs::File::open(dir) {
-                let _ = dir_file.sync_all();
-            }
-            Ok(())
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
-}
-
-/// Path of the advisory lock file that sits beside the allowlist.
-fn lock_path_for(target: &Path) -> PathBuf {
-    let mut s = target.as_os_str().to_os_string();
-    s.push(".lock");
-    PathBuf::from(s)
-}
-
-/// An advisory exclusive `flock` on the allowlist's sibling lock file.
-///
-/// The lock is advisory (only cooperating `PeerStore` writers honor it) and is
-/// released automatically when the handle drops or the process exits, so it does
-/// not suffer the stale-lock problem of `O_EXCL` lockfiles.
-pub(crate) struct FileLock {
-    _file: std::fs::File,
-}
-
-impl FileLock {
-    pub(crate) fn acquire(target: &Path) -> Result<Self, PeerStoreError> {
-        let lock_path = lock_path_for(target);
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-            .map_err(std::io::Error::from)?;
-        Ok(Self { _file: file })
-    }
 }
 
 impl Default for PeerStore {

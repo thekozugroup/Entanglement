@@ -12,7 +12,6 @@ use clap::{CommandFactory, Parser, Subcommand};
 mod cmd;
 mod config;
 mod configedit;
-mod fsutil;
 mod identity;
 
 use cmd::{

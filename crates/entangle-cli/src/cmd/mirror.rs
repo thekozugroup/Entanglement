@@ -105,7 +105,7 @@ pub async fn run(args: MirrorArgs) -> Result<()> {
             let text = toml::to_string(&MirrorFile {
                 url: Some(url.clone()),
             })?;
-            crate::fsutil::atomic_write(&path, text.as_bytes(), 0o600)
+            entangle_fsutil::atomic_write(&path, text.as_bytes(), 0o600)
                 .with_context(|| format!("writing {}", path.display()))?;
             println!("mirror set to {url}");
             println!(
