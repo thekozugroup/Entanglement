@@ -34,6 +34,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-scheduler/src/transport/error.rs",
     // Submit-time refusals and workload presets (E0470–E0473).
     "../entangle-scheduler/src/submit.rs",
+    // Keyring files (E0436–E0439).
+    "../entangle-signing/src/keyring.rs",
     "../entangle-oci/src/error.rs",
     "../entangle-sandbox/src/error.rs",
     // The agent-session sandbox (E0681, E0682).

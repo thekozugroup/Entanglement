@@ -2020,6 +2020,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "ed25519-dalek 2.2.0",
+ "entangle-fsutil",
  "entangle-types",
  "hex",
  "rand_core 0.6.4",

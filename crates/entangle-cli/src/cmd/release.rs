@@ -476,9 +476,10 @@ fn entry_from_hex(public_key_hex: &str, name: &str) -> Result<TrustEntry> {
 fn add_key(public_key_hex: &str, name: &str, ring_path: &Path) -> Result<()> {
     let entry = entry_from_hex(public_key_hex, name)?;
     let fp = hex::encode(entry.fingerprint);
-    let mut ring = Keyring::load(ring_path)?;
-    ring.add(entry);
-    ring.save(ring_path)?;
+    Keyring::edit(ring_path, |ring| {
+        ring.add(entry);
+        anyhow::Ok(())
+    })?;
     println!(
         "added release key {fp} \"{name}\" to {}",
         ring_path.display()
