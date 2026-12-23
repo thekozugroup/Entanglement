@@ -1,9 +1,48 @@
-# Default reviewers per role (per docs/maintainers/roles.toml).
+# Code owners, per role (docs/maintainers/roles.toml).
 # This file is the source of truth for which role owns which directories.
-*                              @thekozugroup
-/crates/entangle-runtime/      @thekozugroup
-/crates/entangle-broker/       @thekozugroup
-/crates/entangle-signing/      @thekozugroup
-/crates/entangle-host/         @thekozugroup
-/crates/entangle-mesh-*/       @thekozugroup
-/.github/                      @thekozugroup
+#
+# A "# role:" line gives the rules directly below it, up to the next blank line,
+# to the roles it names. `cargo xtask bus-factor` counts a holder's merge for a
+# role only when it changes a file in a crate that one of these rules gives to
+# the role and names the holder as an owner. The last matching rule decides.
+
+*                                    @thekozugroup
+/.github/                            @thekozugroup
+
+# role: core-runtime-lead
+/crates/entangle-core/               @thekozugroup
+/crates/entangle-runtime/            @thekozugroup
+/crates/entangle-host/               @thekozugroup
+/crates/entangle-broker/             @thekozugroup
+/crates/entangle-types/              @thekozugroup
+/crates/entangle-ipc/                @thekozugroup
+/crates/entangle-rpc/                @thekozugroup
+/crates/entangle-wit/                @thekozugroup
+/crates/entangle-sdk/                @thekozugroup
+/crates/entangle-aot/                @thekozugroup
+/crates/entangle-fsutil/             @thekozugroup
+/crates/entangle-observability/      @thekozugroup
+
+# role: mesh-lead
+/crates/entangle-mesh-*/             @thekozugroup
+/crates/entangle-peers/              @thekozugroup
+/crates/entangle-pairing/            @thekozugroup
+/crates/entangle-scheduler/          @thekozugroup
+
+# role: agent-lead
+/crates/entangle-agent-host/         @thekozugroup
+/crates/entangle-sandbox/            @thekozugroup
+
+# role: security-lead
+/crates/entangle-signing/            @thekozugroup
+
+# role: security-lead mesh-lead
+/crates/entangle-biscuits/           @thekozugroup
+
+# role: release-lead
+/crates/entangle-manifest/           @thekozugroup
+/crates/entangle-oci/                @thekozugroup
+/crates/entangle-bin/                @thekozugroup
+/crates/entangle-cli/                @thekozugroup
+/crates/entangle-bench/              @thekozugroup
+/crates/entangle-atc-matrix/         @thekozugroup

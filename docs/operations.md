@@ -2413,10 +2413,20 @@ Actions. `.github/workflows/release.yml` signs only tag runs. The key ceremony (
 ### 18.3 Governance checks
 
 `cargo xtask bus-factor` fails when any role in `docs/maintainers/roles.toml` has fewer than
-two active holders (a merge authored in the last 60 days); the weekly workflow runs it and
-opens the P0 issue. `cargo xtask rotation-note-check` fails when the newest
-`## YYYY-MM-DD` note in `docs/governance/rotations.md` is older than 35 days; the release
-workflow runs it first (`rotation_note_fresh`).
+two active holders; the weekly workflow runs it and opens the P0 issue. A holder is active
+when, in the last 60 days, they authored a merge commit on `HEAD`'s first-parent history that
+changes a crate which `.github/CODEOWNERS` gives to the role and names them as owner. Squash
+and rebase merges leave no merge commit and do not count.
+
+`cargo xtask rotation-note-check` fails when the newest `## YYYY-MM-DD` note in
+`docs/governance/rotations.md` is older than 35 days or does not list two holders of every
+role (`- <role>: @handle, @handle`); the release workflow runs it first
+(`rotation_note_fresh`).
+
+Two commands are for the monthly review and are not run by CI: `cargo xtask commit-share`
+lists each crate's largest author over the last 60 days and flags more than 80 %, and
+`cargo xtask maintainers-check` fails when a trust-footprint crate, `entangle-bin` or
+`entangle-cli` does not name two maintainers in its `MAINTAINERS.md`.
 
 ---
 

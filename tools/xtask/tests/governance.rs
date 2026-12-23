@@ -1,6 +1,7 @@
-//! ATC-BUS-1 (bus factor) and ATC-BUS-2 (rotation-note freshness).
+//! ATC-BUS-1 (bus factor), ATC-BUS-2 (rotation note) and the `commit-share`
+//! and `maintainers-check` reports.
 //!
-//! Both commands are driven as real processes (`cargo xtask ...` equals the
+//! The commands are driven as real processes (`cargo xtask ...` equals the
 //! `xtask` binary) against fixture git repositories and files in temp dirs.
 
 use std::collections::BTreeSet;
@@ -67,56 +68,98 @@ fn git(dir: &Path, args: &[&str], env: &[(&str, String)]) {
     );
 }
 
-/// A repo with a base commit, then one `--no-ff` merge per `(name, email,
-/// unix_time)` entry, each authored (and committed) as that person at that time.
-fn fixture_repo(merges: &[(&str, &str, i64)]) -> TempDir {
+/// One crate per role in the fixtures' CODEOWNERS.
+const ROLE_CRATES: [&str; 5] = [
+    "kernel",
+    "entangle-mesh-x",
+    "gateway",
+    "signing",
+    "packager",
+];
+
+/// A CODEOWNERS that gives `ROLE_CRATES[i]` to `SPEC_ROLES[i]`, owned by
+/// alice and bob.
+fn codeowners() -> String {
+    let mut text = String::from("* @alice @bob\n");
+    for (role, krate) in SPEC_ROLES.iter().zip(ROLE_CRATES) {
+        text.push_str(&format!("\n# role: {role}\n/crates/{krate}/ @alice @bob\n"));
+    }
+    text
+}
+
+fn write(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// The git environment of a commit by `name` at unix time `t`.
+fn who(name: &str, email: &str, t: i64) -> Vec<(&'static str, String)> {
+    vec![
+        ("GIT_AUTHOR_NAME", name.to_string()),
+        ("GIT_AUTHOR_EMAIL", email.to_string()),
+        ("GIT_COMMITTER_NAME", name.to_string()),
+        ("GIT_COMMITTER_EMAIL", email.to_string()),
+        ("GIT_AUTHOR_DATE", format!("@{t} +0000")),
+        ("GIT_COMMITTER_DATE", format!("@{t} +0000")),
+    ]
+}
+
+/// Commit a new version of each of `paths` (an empty commit when none).
+fn commit(dir: &Path, paths: &[String], message: &str, env: &[(&str, String)]) {
+    for path in paths {
+        write(dir, path, message);
+        git(dir, &["add", "--", path], env);
+    }
+    git(dir, &["commit", "-q", "--allow-empty", "-m", message], env);
+}
+
+/// `git merge --no-ff <branch>` into the checked-out branch.
+fn merge(dir: &Path, branch: &str, env: &[(&str, String)]) {
+    let message = format!("merge {branch}");
+    git(
+        dir,
+        &["merge", "-q", "--no-ff", "-m", &message, branch],
+        env,
+    );
+}
+
+/// Branch `branch` off main, commit `paths` there and merge it back, both as
+/// `env`.
+fn merged_branch(dir: &Path, branch: &str, paths: &[String], env: &[(&str, String)]) {
+    git(dir, &["checkout", "-q", "-b", branch, "main"], env);
+    commit(dir, paths, &format!("work on {branch}"), env);
+    git(dir, &["checkout", "-q", "main"], env);
+    merge(dir, branch, env);
+}
+
+/// A new file in each of `crates` for work item `i`.
+fn files_in(crates: &[&str], i: usize) -> Vec<String> {
+    crates
+        .iter()
+        .map(|c| format!("crates/{c}/work-{i}"))
+        .collect()
+}
+
+/// A repo with a base commit and the fixture CODEOWNERS.
+fn base_repo() -> TempDir {
     let d = TempDir::new().unwrap();
     let p = d.path();
     git(p, &["init", "-q"], &[]);
-    let base_env = |t: i64| {
-        vec![
-            ("GIT_AUTHOR_NAME", "base".to_string()),
-            ("GIT_AUTHOR_EMAIL", "base@example.com".to_string()),
-            ("GIT_COMMITTER_NAME", "base".to_string()),
-            ("GIT_COMMITTER_EMAIL", "base@example.com".to_string()),
-            ("GIT_AUTHOR_DATE", format!("@{t} +0000")),
-            ("GIT_COMMITTER_DATE", format!("@{t} +0000")),
-        ]
-    };
-    git(
-        p,
-        &["commit", "-q", "--allow-empty", "-m", "base"],
-        &base_env(NOW - 400 * DAY),
-    );
+    let env = who("base", "base@example.com", NOW - 400 * DAY);
+    commit(p, &[], "base", &env);
+    write(p, ".github/CODEOWNERS", &codeowners());
+    d
+}
+
+/// A repo with one `--no-ff` merge per `(name, email, unix_time)` entry, each
+/// authored as that person at that time and changing every role's crate.
+fn fixture_repo(merges: &[(&str, &str, i64)]) -> TempDir {
+    let d = base_repo();
     for (i, (name, email, t)) in merges.iter().enumerate() {
-        let env = vec![
-            ("GIT_AUTHOR_NAME", (*name).to_string()),
-            ("GIT_AUTHOR_EMAIL", (*email).to_string()),
-            ("GIT_COMMITTER_NAME", (*name).to_string()),
-            ("GIT_COMMITTER_EMAIL", (*email).to_string()),
-            ("GIT_AUTHOR_DATE", format!("@{t} +0000")),
-            ("GIT_COMMITTER_DATE", format!("@{t} +0000")),
-        ];
-        let branch = format!("feature-{i}");
-        git(p, &["checkout", "-q", "-b", &branch, "main"], &env);
-        git(
-            p,
-            &["commit", "-q", "--allow-empty", "-m", &format!("work {i}")],
-            &env,
-        );
-        git(p, &["checkout", "-q", "main"], &env);
-        git(
-            p,
-            &[
-                "merge",
-                "-q",
-                "--no-ff",
-                "-m",
-                &format!("merge {i}"),
-                &branch,
-            ],
-            &env,
-        );
+        let files = files_in(&ROLE_CRATES, i);
+        let env = who(name, email, *t);
+        merged_branch(d.path(), &format!("feature-{i}"), &files, &env);
     }
     d
 }
@@ -322,6 +365,131 @@ fn atc_bus_1_ignores_non_merge_commits() {
     assert!(!bus_factor(repo.path(), &roles, None).status.success());
 }
 
+/// The `VIOLATION` lines of a run.
+fn violations(out: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter_map(|l| l.strip_prefix("VIOLATION "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The roles in violation.
+fn violated(out: &Output) -> BTreeSet<String> {
+    violations(out)
+        .iter()
+        .filter_map(|v| v.split(':').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn all_but(active: &[&str]) -> BTreeSet<String> {
+    SPEC_ROLES
+        .iter()
+        .filter(|r| !active.contains(r))
+        .map(|r| (*r).to_owned())
+        .collect()
+}
+
+/// bob's merges count for the roles that own the crates they change, and for
+/// no other role. A change outside `crates/` counts for none.
+#[test]
+fn atc_bus_1_a_merge_counts_only_for_the_roles_owning_the_crates_it_changes() {
+    let repo = fixture_repo(&[("alice", "alice@example.com", NOW - DAY)]);
+    let env = who("bob", "bob@example.com", NOW - DAY);
+    let roles = roles_file(repo.path(), TWO_HOLDERS);
+
+    merged_branch(repo.path(), "docs", &["docs/x.md".into()], &env);
+    let out = bus_factor(repo.path(), &roles, None);
+    assert_eq!(violated(&out), all_but(&[]), "{out:?}");
+
+    let files = files_in(&["entangle-mesh-x"], 100);
+    merged_branch(repo.path(), "mesh", &files, &env);
+    let out = bus_factor(repo.path(), &roles, None);
+    assert_eq!(violated(&out), all_but(&["mesh-lead"]), "{out:?}");
+}
+
+/// A merge that `HEAD` does not contain does not count.
+#[test]
+fn atc_bus_1_merges_on_other_branches_do_not_count() {
+    let repo = fixture_repo(&[("alice", "alice@example.com", NOW - DAY)]);
+    let p = repo.path();
+    let env = who("bob", "bob@example.com", NOW - DAY);
+    git(p, &["checkout", "-q", "-b", "release", "main"], &env);
+    git(p, &["checkout", "-q", "-b", "topic", "release"], &env);
+    commit(p, &files_in(&ROLE_CRATES, 100), "topic", &env);
+    git(p, &["checkout", "-q", "release"], &env);
+    merge(p, "topic", &env);
+    git(p, &["checkout", "-q", "main"], &env);
+    let roles = roles_file(p, TWO_HOLDERS);
+    let out = bus_factor(p, &roles, None);
+    assert_eq!(violated(&out), all_but(&[]), "{out:?}");
+}
+
+/// Merging main into a branch is not a merge into a crate, although its
+/// difference to the first parent holds main's changes.
+#[test]
+fn atc_bus_1_a_back_merge_inside_a_branch_does_not_count() {
+    let repo = fixture_repo(&[]);
+    let p = repo.path();
+    let alice = who("alice", "alice@example.com", NOW - DAY);
+    let bob = who("bob", "bob@example.com", NOW - DAY);
+    git(p, &["checkout", "-q", "-b", "topic", "main"], &alice);
+    commit(p, &["docs/x.md".into()], "topic", &alice);
+    git(p, &["checkout", "-q", "main"], &alice);
+    commit(p, &files_in(&ROLE_CRATES, 100), "on main", &alice);
+    git(p, &["checkout", "-q", "topic"], &bob);
+    merge(p, "main", &bob);
+    git(p, &["checkout", "-q", "main"], &alice);
+    merge(p, "topic", &alice);
+    let roles = roles_file(p, TWO_HOLDERS);
+    let out = bus_factor(p, &roles, None);
+    // Neither alice (her merge changes only docs/) nor bob is active.
+    assert!(!out.status.success());
+    for v in violations(&out) {
+        assert!(v.contains("0 active holder(s) of 2"), "{v}");
+    }
+}
+
+/// The holder has to be named by the CODEOWNERS rule, and a role that owns no
+/// path has no active holder.
+#[test]
+fn atc_bus_1_ownership_is_read_from_codeowners() {
+    let repo = fixture_repo(&[
+        ("alice", "alice@example.com", NOW - DAY),
+        ("bob", "bob@example.com", NOW - DAY),
+    ]);
+    let roles = roles_file(repo.path(), TWO_HOLDERS);
+    let text = codeowners()
+        .replace(
+            "/crates/entangle-mesh-x/ @alice @bob",
+            "/crates/entangle-mesh-x/ @alice",
+        )
+        .replace("# role: agent-lead\n", "");
+    write(repo.path(), ".github/CODEOWNERS", &text);
+    let out = bus_factor(repo.path(), &roles, None);
+    assert_eq!(
+        violated(&out),
+        BTreeSet::from(["mesh-lead".into(), "agent-lead".into()]),
+        "{out:?}"
+    );
+    let v = violations(&out).join("\n");
+    assert!(v.contains("mesh-lead: 1 active"), "{v}");
+    assert!(
+        v.lines().any(|l| l.starts_with("agent-lead: 0 active")
+            && l.ends_with("CODEOWNERS gives this role no path")),
+        "{v}"
+    );
+
+    std::fs::remove_file(repo.path().join(".github/CODEOWNERS")).unwrap();
+    let out = bus_factor(repo.path(), &roles, None);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("CODEOWNERS"),
+        "{out:?}"
+    );
+}
+
 /// The roles of INV-BUS-1, `{core-runtime, mesh, agent, security, release}`
 /// (spec §12.1 and ATC-BUS-1), as the roster names them.
 const SPEC_ROLES: [&str; 5] = [
@@ -459,6 +627,10 @@ fn atc_bus_1_default_invocation_checks_the_shipped_roster_at_head() {
     if short {
         assert!(!out.status.success(), "{stdout}\n{stderr}");
     }
+    assert!(
+        !stderr.contains("CODEOWNERS gives this role no path"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -658,9 +830,7 @@ fn workflow_checkout(merges: &[(&str, i64)], roster: Option<&str>) -> TempDir {
         .collect();
     let repo = fixture_repo(&entries);
     if let Some(r) = roster {
-        let dir = repo.path().join("docs/maintainers");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("roles.toml"), r).unwrap();
+        write(repo.path(), "docs/maintainers/roles.toml", r);
     }
     repo
 }
@@ -820,6 +990,8 @@ fn atc_bus_1_workflow_opens_an_issue_on_tooling_errors_and_none_when_healthy() {
 // ATC-BUS-2
 // ---------------------------------------------------------------------------
 
+/// Run the check on `text` against a roles file in which alice and bob hold
+/// every role.
 fn rotation(text: &str, today: &str) -> Output {
     let d = TempDir::new().unwrap();
     let f = d.path().join("rotations.md");
@@ -828,18 +1000,36 @@ fn rotation(text: &str, today: &str) -> Output {
         .arg("rotation-note-check")
         .arg("--file")
         .arg(&f)
+        .arg("--roles")
+        .arg(roles_file(d.path(), TWO_HOLDERS))
         .arg("--today")
         .arg(today)
         .output()
         .unwrap()
 }
 
-const NOTES: &str = "# Rotations\n\n## 2026-05-01 - older\n\nx\n\n## 2026-06-01 - newest\n\ny\n";
+/// Notes dated 2026-05-01 and 2026-06-01.
+fn two_notes() -> String {
+    format!(
+        "# Rotations\n\n{}{}",
+        note("2026-05-01"),
+        note("2026-06-01")
+    )
+}
+
+/// A note that lists alice and bob for every role.
+fn note(date: &str) -> String {
+    let lines: String = SPEC_ROLES
+        .iter()
+        .map(|r| format!("  - {r}: @alice, @bob\n"))
+        .collect();
+    format!("## {date} - review\n\n- **Roles:**\n{lines}\n")
+}
 
 #[test]
 fn atc_bus_2_fresh_note_passes_at_the_boundary() {
     // 2026-06-01 + 35 days = 2026-07-06.
-    let out = rotation(NOTES, "2026-07-06");
+    let out = rotation(&two_notes(), "2026-07-06");
     assert!(
         out.status.success(),
         "{}",
@@ -850,7 +1040,7 @@ fn atc_bus_2_fresh_note_passes_at_the_boundary() {
 
 #[test]
 fn atc_bus_2_stale_note_fails_one_day_past_the_limit() {
-    let out = rotation(NOTES, "2026-07-07");
+    let out = rotation(&two_notes(), "2026-07-07");
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -861,11 +1051,9 @@ fn atc_bus_2_stale_note_fails_one_day_past_the_limit() {
 
 #[test]
 fn atc_bus_2_uses_the_newest_note_wherever_it_sits() {
-    let out = rotation(
-        "## 2026-06-01 - newest, listed first\n\n## 2026-01-01 - old\n",
-        "2026-06-20",
-    );
-    assert!(out.status.success());
+    let text = format!("{}{}", note("2026-06-01"), note("2026-01-01"));
+    let out = rotation(&text, "2026-06-20");
+    assert!(out.status.success(), "{out:?}");
 }
 
 #[test]
@@ -886,7 +1074,7 @@ fn atc_bus_2_rejects_missing_notes_and_future_dates() {
 /// That must not block a release; two days ahead is still rejected.
 #[test]
 fn atc_bus_2_accepts_a_note_dated_one_day_ahead_of_utc() {
-    let out = rotation("## 2026-06-21 - written in UTC+9\n", "2026-06-20");
+    let out = rotation(&note("2026-06-21"), "2026-06-20");
     assert!(
         out.status.success(),
         "{}",
@@ -895,6 +1083,57 @@ fn atc_bus_2_accepts_a_note_dated_one_day_ahead_of_utc() {
     let out = rotation("## 2026-06-22 - two days ahead\n", "2026-06-20");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("in the future"));
+}
+
+/// A fresh note that shows fewer than two holders for a role stops a release.
+#[test]
+fn atc_bus_2_the_newest_note_must_list_two_holders_per_role() {
+    let bare = "## 2026-06-01 - nothing listed\n\n- **Roles:** unchanged.\n";
+    // Holders of an older note do not carry over.
+    let text = format!("{}{bare}", note("2026-05-01"));
+    let out = rotation(&text, "2026-06-20");
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    for role in SPEC_ROLES {
+        assert!(
+            err.contains(&format!("lists 0 holder(s) of the roles file for {role} ")),
+            "{err}"
+        );
+    }
+    assert!(!err.contains("days old"), "{err}");
+
+    // One holder, the same holder twice, and a handle the roles file does not
+    // declare for the role are all one holder.
+    for line in [
+        "@alice",
+        "@alice, @Alice",
+        "@alice, @mallory",
+        "@alice, bob",
+    ] {
+        let text =
+            note("2026-06-01").replace("mesh-lead: @alice, @bob", &format!("mesh-lead: {line}"));
+        let out = rotation(&text, "2026-06-20");
+        assert!(!out.status.success(), "{line}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("lists 1 holder(s) of the roles file for mesh-lead "),
+            "{line}: {err}"
+        );
+        assert!(!err.contains("agent-lead"), "{line}: {err}");
+    }
+
+    // A later section of the file is not part of the note.
+    let text = note("2026-06-01").replace("  - mesh-lead: @alice, @bob\n", "")
+        + "## Template\n\n- mesh-lead: @alice, @bob\n";
+    assert!(!rotation(&text, "2026-06-20").status.success());
+
+    // A stale note reports its age and its holders.
+    let out = rotation(bare, "2026-09-01");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("days old") && err.contains("for mesh-lead "),
+        "{err}"
+    );
 }
 
 #[test]
@@ -915,14 +1154,165 @@ fn atc_bus_2_release_workflow_gates_on_the_check_and_the_real_file_parses() {
         wf.contains("needs: rotation_note_fresh"),
         "the build must depend on the gate"
     );
-    // The committed file has at least one parseable, non-future note.
-    let real = std::fs::read_to_string(repo_root().join("docs/governance/rotations.md")).unwrap();
-    let out = rotation(&real, "2026-11-04");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    // The committed file has a parseable note dated 2026-11-04 or later.
+    let out = xtask()
+        .current_dir(repo_root())
+        .args(["rotation-note-check", "--today", "2026-11-04"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("no rotation notes"), "{err}");
+    assert!(!err.contains("days old"), "{err}");
+    // While a role has one declared holder, no note can pass for it.
+    let text = std::fs::read_to_string(repo_root().join("docs/maintainers/roles.toml")).unwrap();
+    for (role, holders) in declared_holders(&text) {
+        if holders.len() < 2 {
+            assert!(!out.status.success());
+            assert!(
+                err.contains(&format!("for {role} ")) || err.contains("in the future"),
+                "{role}: {err}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Commit share (monthly review)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn commit_share_flags_a_crate_with_one_author_over_eighty_percent() {
+    let repo = base_repo();
+    let p = repo.path();
+    let add = |name: &str, krate: &str, n: usize, age: i64| {
+        let env = who(name, &format!("{name}@example.com"), NOW - age);
+        for i in 0..n {
+            let file = format!("crates/{krate}/{name}-{age}-{i}");
+            commit(p, &[file], "c", &env);
+        }
+    };
+    // 9 of 10 recent commits; alice's address maps to her handle.
+    add("alice", "lopsided", 9, DAY);
+    add("bob", "lopsided", 1, DAY);
+    // Exactly 80 % is not over it.
+    add("alice", "at-limit", 4, DAY);
+    add("bob", "at-limit", 1, DAY);
+    // Old commits do not count.
+    add("alice", "old", 5, 61 * DAY);
+    let out = xtask()
+        .arg("commit-share")
+        .arg("--repo")
+        .arg(p)
+        .arg("--roles")
+        .arg(roles_file(p, TWO_HOLDERS))
+        .arg("--now")
+        .arg(NOW.to_string())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "a report does not fail: {out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let line = |krate: &str| {
+        stdout
+            .lines()
+            .find(|l| l.split_whitespace().next() == Some(krate))
+            .map(|l| l.split_whitespace().skip(1).collect::<Vec<_>>().join(" "))
+    };
+    assert_eq!(
+        line("lopsided").as_deref(),
+        Some("9/10 commits by alice (FLAG)"),
+        "{stdout}"
     );
+    assert_eq!(
+        line("at-limit").as_deref(),
+        Some("4/5 commits by alice"),
+        "{stdout}"
+    );
+    assert_eq!(line("old"), None, "{stdout}");
+    assert!(stdout.contains("1 of 2 crate(s)"), "{stdout}");
+}
+
+// ---------------------------------------------------------------------------
+// Per-crate maintainers
+// ---------------------------------------------------------------------------
+
+fn maintainers_check(root: &Path) -> Output {
+    xtask()
+        .arg("maintainers-check")
+        .arg("--root")
+        .arg(root)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn maintainers_check_requires_two_from_the_role_of_each_required_crate() {
+    let d = TempDir::new().unwrap();
+    let p = d.path();
+    let crates = [
+        "crates/kernel",
+        "crates/entangle-bin",
+        "crates/entangle-cli",
+    ];
+    write(p, "docs/maintainers/roles.toml", TWO_HOLDERS);
+    write(
+        p,
+        "docs/trust-footprint.toml",
+        "budget = 1\ncrates = [\"crates/kernel\"]\n",
+    );
+    write(
+        p,
+        ".github/CODEOWNERS",
+        "# role: core-runtime-lead\n/crates/ @alice @bob\n",
+    );
+    for c in crates {
+        write(
+            p,
+            &format!("{c}/MAINTAINERS.md"),
+            "# M\n\n- @alice\n- @Bob (co)\n",
+        );
+    }
+    let out = maintainers_check(p);
+    assert!(out.status.success(), "{out:?}");
+
+    write(p, "crates/kernel/MAINTAINERS.md", "- @alice\n- vacant\n");
+    write(
+        p,
+        "crates/entangle-bin/MAINTAINERS.md",
+        "- @alice\n- @mallory\n",
+    );
+    std::fs::remove_file(p.join("crates/entangle-cli/MAINTAINERS.md")).unwrap();
+    let out = maintainers_check(p);
+    assert!(!out.status.success());
+    assert_eq!(
+        violations(&out),
+        [
+            "crates/kernel: 1 maintainer(s) holding core-runtime-lead (need >= 2)",
+            "crates/entangle-bin: 1 maintainer(s) holding core-runtime-lead (need >= 2)",
+            "crates/entangle-cli: no MAINTAINERS.md",
+        ]
+    );
+
+    write(p, ".github/CODEOWNERS", "* @alice\n");
+    let out = maintainers_check(p);
+    assert!(
+        violations(&out).contains(&"crates/kernel: CODEOWNERS gives it no role".to_owned()),
+        "{out:?}"
+    );
+}
+
+/// Every required crate of this repository has a role and a `MAINTAINERS.md`
+/// naming a holder of it. The check reports the missing second person.
+#[test]
+fn maintainers_check_reports_the_shortfall_of_the_shipped_files() {
+    let out = maintainers_check(&repo_root());
+    for v in violations(&out) {
+        assert!(v.contains(": 1 maintainer(s) holding "), "{v}");
+    }
+    let text = std::fs::read_to_string(repo_root().join("docs/maintainers/roles.toml")).unwrap();
+    if declared_holders(&text).iter().all(|(_, h)| h.len() < 2) {
+        assert!(!out.status.success(), "{out:?}");
+        assert!(!violations(&out).is_empty(), "{out:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------
