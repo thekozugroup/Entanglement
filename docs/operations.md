@@ -1615,7 +1615,7 @@ Local endpoints
 
 Trusted peers (2)
   desk  7a21…  [trusted]
-    mdns       192.168.1.31:7001   sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
+    mdns       192.168.1.31:41641  sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
     iroh       192.168.1.31:41641  address book ([scheduler] peers)  rtt 3.2 ms
     route: local -> iroh  (last used: local, 12s ago)
       skipped tailscale: not running on this node
