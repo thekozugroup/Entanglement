@@ -1,5 +1,20 @@
 use serde::{Deserialize, Serialize};
 
+/// The `data` of a JSON-RPC error object: what a caller can branch on
+/// without reading the message. Absent when the error carries neither field,
+/// and from daemons that predate it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorData {
+    /// The `ENTANGLE-Exxxx` code of the error, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// `compute/dispatch` only: the reason the other node gave for refusing
+    /// or failing the task, as its stable label (`not-authorized`,
+    /// `plugin-not-loaded`, …; `entangle_scheduler::RemoteErrorCode`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_code: Option<String>,
+}
+
 /// Version information returned by the `version` RPC method.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VersionResult {

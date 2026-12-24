@@ -360,7 +360,7 @@ async fn serve_client(
         // without buffering any further client input.
         if buf.last() != Some(&b'\n') && buf.len() > cap {
             let resp = format!(
-                r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":-32600,"message":"ENTANGLE-E0604: invalid request: request exceeds {cap} bytes"}}}}"#
+                r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":-32600,"message":"ENTANGLE-E0604: invalid request: request exceeds {cap} bytes","data":{{"code":"ENTANGLE-E0604"}}}}}}"#
             );
             wr.write_all(resp.as_bytes()).await?;
             wr.write_all(b"\n").await?;

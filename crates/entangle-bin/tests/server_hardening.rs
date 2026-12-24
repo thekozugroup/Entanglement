@@ -160,6 +160,7 @@ async fn other_methods_have_the_small_limit() {
         assert_eq!(v["error"]["code"], -32600, "{method}: {v}");
         let message = v["error"]["message"].as_str().unwrap();
         assert!(message.starts_with("ENTANGLE-E0604: "), "{message}");
+        assert_eq!(v["error"]["data"]["code"], "ENTANGLE-E0604", "{v}");
     }
 
     let v = round_trip(&mut stream, &padded_request(6, "version", "", 100)).await;
@@ -236,6 +237,7 @@ async fn an_unauthenticated_connection_gets_the_small_limit() {
     .unwrap();
     let v: serde_json::Value = serde_json::from_str(&line).expect("response must be valid JSON");
     assert_eq!(v["error"]["code"], -32600, "{v}");
+    assert_eq!(v["error"]["data"]["code"], "ENTANGLE-E0604", "{v}");
 }
 
 /// One byte over the cap gets a JSON-RPC `-32600` error and the connection

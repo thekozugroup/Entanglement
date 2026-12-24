@@ -11,6 +11,7 @@
 //! Errors are `-32602` (a bad parameter or an unknown source, with an
 //! `ENTANGLE-E0920`-`E0924` code in the message) or `-32000` (no such trace).
 
+use crate::methods::error_resp;
 use crate::state::DaemonState;
 use entangle_observability::context::{AttrValue, SpanKind, SpanRecord, SpanStatus};
 use entangle_observability::logs::{
@@ -33,34 +34,14 @@ pub const DEFAULT_LINES: usize = 200;
 struct Resp<'a, T: Serialize> {
     jsonrpc: &'static str,
     id: &'a serde_json::Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<T>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<ErrBody>,
-}
-
-#[derive(Serialize)]
-struct ErrBody {
-    code: i32,
-    message: String,
+    result: T,
 }
 
 fn ok<T: Serialize>(id: serde_json::Value, result: T) -> String {
     serde_json::to_string(&Resp {
         jsonrpc: "2.0",
         id: &id,
-        result: Some(result),
-        error: None,
-    })
-    .unwrap_or_else(|_| r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"internal serialization error"}}"#.to_owned())
-}
-
-fn err(id: serde_json::Value, code: i32, message: String) -> String {
-    serde_json::to_string(&Resp::<serde_json::Value> {
-        jsonrpc: "2.0",
-        id: &id,
-        result: None,
-        error: Some(ErrBody { code, message }),
+        result,
     })
     .unwrap_or_else(|_| r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"internal serialization error"}}"#.to_owned())
 }
@@ -92,14 +73,14 @@ pub async fn handle_logs_read(
 ) -> String {
     let p: LogsReadParams = match serde_json::from_value(params) {
         Ok(v) => v,
-        Err(e) => return err(id, -32602, format!("invalid params: {e}")),
+        Err(e) => return error_resp(id, -32602, format!("invalid params: {e}")),
     };
     let min_level = match p.level.as_deref() {
         None => LogLevel::Trace,
         Some(l) => match LogLevel::parse(l) {
             Some(l) => l,
             None => {
-                return err(
+                return error_resp(
                     id,
                     -32602,
                     QueryError::InvalidQuery(format!(
@@ -111,7 +92,7 @@ pub async fn handle_logs_read(
         },
     };
     if p.limit == Some(0) {
-        return err(
+        return error_resp(
             id,
             -32602,
             QueryError::InvalidQuery("limit must be at least 1".to_owned()).to_string(),
@@ -126,7 +107,7 @@ pub async fn handle_logs_read(
     known.extend(state.logs.plugin_ids());
     let source = match resolve_source(&p.source, known) {
         Ok(s) => s,
-        Err(e) => return err(id, -32602, e.to_string()),
+        Err(e) => return error_resp(id, -32602, e.to_string()),
     };
     let source_name = match &source {
         LogSource::Subsystem(s) => s.name().to_owned(),
@@ -263,14 +244,14 @@ pub fn handle_trace_get(
 ) -> String {
     let p: TraceGetParams = match serde_json::from_value(params) {
         Ok(v) => v,
-        Err(e) => return err(id, -32602, format!("invalid params: {e}")),
+        Err(e) => return error_resp(id, -32602, format!("invalid params: {e}")),
     };
     let given = p.id.trim();
     // A task id is a UUID (32 hex digits, dashes optional) and so is the
     // same shape as a trace id: try it as a task first, then as a trace.
     let plain: String = given.chars().filter(|c| *c != '-').collect();
     if plain.len() != 32 || !plain.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return err(
+        return error_resp(
             id,
             -32602,
             QueryError::InvalidTraceId(given.to_owned()).to_string(),
@@ -285,7 +266,7 @@ pub fn handle_trace_get(
         }
     }
     if traces.is_empty() {
-        return err(
+        return error_resp(
             id,
             -32000,
             QueryError::NoSuchTrace {

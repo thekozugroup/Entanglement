@@ -63,6 +63,43 @@ impl<'de> Deserialize<'de> for Id {
     }
 }
 
+/// Text the daemon and its libraries put in front of the error they wrap.
+const WRAPPERS: &[&str] = &[
+    "server error",
+    "dispatch error",
+    "loading metric",
+    "invalid params",
+    "invalid plugin id",
+    "placement",
+    "local kernel error",
+    "manifest",
+    "manifest validation",
+    "signature",
+    "broker",
+    "host",
+    "integrity",
+    "native",
+    "io",
+];
+
+/// The `ENTANGLE-Exxxx` code of an error message: the code it starts with,
+/// after any [`WRAPPERS`]. A code further inside is not the error's own (it
+/// may be quoted from a peer, a plugin or the request), so it is not taken.
+pub(super) fn error_code(message: &str) -> Option<&str> {
+    for part in message.split(": ") {
+        let is_code = part
+            .strip_prefix("ENTANGLE-E")
+            .is_some_and(|n| n.len() == 4 && n.bytes().all(|b| b.is_ascii_digit()));
+        if is_code {
+            return Some(part);
+        }
+        if !WRAPPERS.contains(&part) {
+            return None;
+        }
+    }
+    None
+}
+
 #[derive(Deserialize)]
 struct Params<P> {
     params: Option<P>,

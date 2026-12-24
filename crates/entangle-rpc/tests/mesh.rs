@@ -125,7 +125,7 @@ async fn mesh_peers_propagates_rpc_error() {
     let client = Client::new(&sock);
     let err = client.mesh_peers().await.expect_err("should fail");
     match err {
-        RpcError::Rpc { code, message } => {
+        RpcError::Rpc { code, message, .. } => {
             assert_eq!(code, -32601);
             assert_eq!(message, "method not found");
         }

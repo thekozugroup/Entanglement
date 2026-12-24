@@ -78,7 +78,7 @@ async fn test_rpc_error_method_not_found() {
     let err = client.version().await.expect_err("should be rpc error");
 
     match err {
-        RpcError::Rpc { code, message } => {
+        RpcError::Rpc { code, message, .. } => {
             assert_eq!(code, -32601);
             assert_eq!(message, "method not found");
         }

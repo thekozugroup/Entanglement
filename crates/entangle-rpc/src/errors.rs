@@ -16,6 +16,8 @@ pub enum RpcError {
         code: i32,
         /// Human-readable error message from the server.
         message: String,
+        /// The error's machine-readable fields, when the daemon sent any.
+        data: Option<crate::methods::ErrorData>,
     },
 
     /// The socket file does not exist; the daemon is not running.

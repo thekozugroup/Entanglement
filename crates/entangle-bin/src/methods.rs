@@ -26,6 +26,10 @@
 //! - `logs/read`    → params `LogsReadParams` → `LogsReadResult` (see [`crate::obs`])
 //! - `trace/get`    → params `TraceGetParams` → `TraceGetResult` (see [`crate::obs`])
 //!
+//! An error carries `error.data.code`, its `ENTANGLE-Exxxx` code, when it
+//! has one, and a `compute/dispatch` refused by another node also
+//! `error.data.remote_code` ([`ErrorData`]).
+//!
 //! A request line longer than its method's limit
 //! ([`entangle_rpc::limits`]) is refused with `ENTANGLE-E0604` before its
 //! parameters are decoded.
@@ -39,12 +43,13 @@ mod envelope;
 use crate::state::DaemonState;
 use entangle_rpc::methods::{
     method, AffectedPlugin, ComputeDispatchParams, ComputeDispatchResult, ComputeIntegrity,
-    DiagMeshParams, MaxTierApplied, MaxTierApplyParams, MaxTierParams, MaxTierPlan,
+    DiagMeshParams, ErrorData, MaxTierApplied, MaxTierApplyParams, MaxTierParams, MaxTierPlan,
     MeshStatusResult, MetricsExportResult, PermsListParams, PermsRevokeParams, PermsRevokeResult,
     PluginsInvokeParams, PluginsInvokeResult, PluginsListResult, PluginsLoadParams,
     PluginsLoadResult, PluginsUnloadParams,
 };
 use entangle_runtime::MaxTierRefusal;
+use entangle_scheduler::DispatchError;
 use serde::{de::DeserializeOwned, Serialize};
 use std::sync::Arc;
 use tracing::Instrument as _;
@@ -77,18 +82,53 @@ struct Resp<T: Serialize> {
 struct RpcError {
     code: i32,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<ErrorData>,
 }
 
 // ── error helpers ────────────────────────────────────────────────────────────
 
-fn error_resp(id: serde_json::Value, code: i32, message: impl Into<String>) -> String {
+/// An error response. `error.data.code` is the message's own
+/// `ENTANGLE-Exxxx` code, when it has one.
+pub(crate) fn error_resp(id: serde_json::Value, code: i32, message: impl Into<String>) -> String {
+    let message = message.into();
+    let data = envelope::error_code(&message).map(|c| ErrorData {
+        code: Some(c.to_owned()),
+        remote_code: None,
+    });
+    error_with_data(id, code, message, data)
+}
+
+/// The error response for a failed `compute/dispatch`: a refusal by another
+/// node also carries that node's reason as `error.data.remote_code`.
+fn dispatch_error_resp(id: serde_json::Value, error: &DispatchError) -> String {
+    let message = format!("dispatch error: {error}");
+    match error {
+        DispatchError::RemoteRejected { code, .. } => {
+            let data = ErrorData {
+                code: envelope::error_code(&message).map(str::to_owned),
+                remote_code: Some(code.as_str().to_owned()),
+            };
+            error_with_data(id, -32000, message, Some(data))
+        }
+        _ => error_resp(id, -32000, message),
+    }
+}
+
+fn error_with_data(
+    id: serde_json::Value,
+    code: i32,
+    message: String,
+    data: Option<ErrorData>,
+) -> String {
     let resp: Resp<serde_json::Value> = Resp {
         jsonrpc: "2.0",
         id,
         result: None,
         error: Some(RpcError {
             code,
-            message: message.into(),
+            message,
+            data,
         }),
     };
     serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"internal serialization error"}}"#.to_owned())
@@ -701,7 +741,7 @@ async fn handle_compute_dispatch(
             wire.task_id = Some(task_id.to_string());
             ok_resp(id, wire)
         }
-        Err(e) => error_resp(id, -32000, format!("dispatch error: {e}")),
+        Err(e) => dispatch_error_resp(id, &e),
     }
 }
 
@@ -997,4 +1037,78 @@ async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> 
             trusted_peer_count,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use entangle_scheduler::RemoteErrorCode;
+    use entangle_types::peer_id::PeerId;
+    use serde_json::{json, Value};
+
+    fn data_of(response: &str) -> Value {
+        serde_json::from_str::<Value>(response).unwrap()["error"]["data"].clone()
+    }
+
+    #[test]
+    fn every_remote_code_reaches_the_error_data() {
+        use RemoteErrorCode::*;
+        let all = [
+            NotAuthorized,
+            UnsupportedVersion,
+            MalformedRequest,
+            PluginNotLoaded,
+            InputTooLarge,
+            OutputTooLarge,
+            Execution,
+            Internal,
+            PolicyHashMismatch,
+            PolicyMutation,
+            UnknownTask,
+            DuplicateTask,
+            CapabilityRequired,
+            CapabilityRejected,
+            Cancelled,
+            Nondeterministic,
+        ];
+        let labels: std::collections::BTreeSet<_> = all.iter().map(|c| c.as_str()).collect();
+        assert_eq!(labels.len(), 16);
+        for code in all {
+            let error = DispatchError::RemoteRejected {
+                peer: PeerId::from_public_key_bytes(&[7; 32]),
+                code,
+                // The peer's text names another code; it is not taken.
+                message: "ENTANGLE-E0001: (internal)".to_owned(),
+            };
+            assert_eq!(
+                data_of(&dispatch_error_resp(json!(1), &error)),
+                json!({ "code": "ENTANGLE-E0403", "remote_code": code.as_str() })
+            );
+        }
+    }
+
+    #[test]
+    fn the_code_of_a_wrapped_error_is_found_and_a_quoted_one_is_not() {
+        let error = DispatchError::RemoteTransport {
+            peer: PeerId::from_public_key_bytes(&[7; 32]),
+            reason: "ENTANGLE-E0001".to_owned(),
+        };
+        assert_eq!(
+            data_of(&dispatch_error_resp(json!(1), &error)),
+            json!({ "code": "ENTANGLE-E0402" })
+        );
+        for (message, code) in [
+            ("ENTANGLE-E0750: would unload", Some("ENTANGLE-E0750")),
+            (
+                "server error: host: ENTANGLE-E0508: x",
+                Some("ENTANGLE-E0508"),
+            ),
+            ("method not found: ENTANGLE-E0001", None),
+            ("invalid plugin id: bad id ENTANGLE-E0001: x", None),
+            ("server error: plugin not loaded: x", None),
+        ] {
+            let data = data_of(&error_resp(json!(1), -32000, message));
+            assert_eq!(data["code"].as_str(), code, "{message}");
+        }
+    }
 }

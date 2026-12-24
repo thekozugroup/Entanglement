@@ -5,6 +5,7 @@
 //! `serde_json::Value` would allocate one node for every byte.
 
 use crate::errors::RpcError;
+use crate::methods::ErrorData;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -94,7 +95,14 @@ fn rpc_error(error: &Value) -> RpcError {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    RpcError::Rpc { code, message }
+    let data = error
+        .get("data")
+        .and_then(|d| ErrorData::deserialize(d).ok());
+    RpcError::Rpc {
+        code,
+        message,
+        data,
+    }
 }
 
 #[cfg(test)]
@@ -143,6 +151,18 @@ mod tests {
                 other => panic!("{reply}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn error_data_is_passed_on() {
+        let reply = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"m",
+            "data":{"code":"ENTANGLE-E0403","remote_code":"not-authorized","new":1}}}"#;
+        let Err(RpcError::Rpc { data, .. }) = decode::<u32>(reply, 7) else {
+            panic!("an error reply");
+        };
+        let data = data.expect("data");
+        assert_eq!(data.code.as_deref(), Some("ENTANGLE-E0403"));
+        assert_eq!(data.remote_code.as_deref(), Some("not-authorized"));
     }
 
     #[test]
