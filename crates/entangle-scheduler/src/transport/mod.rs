@@ -17,10 +17,9 @@
 //! dialled.
 //!
 //! A [`TransportRouter`] holds the links and a [`RoutePolicy`] and, per
-//! peer, builds the candidate list in the §6.1 negotiation order — `local`,
-//! then `tailscale`, then `iroh` — with `[mesh] preferred` moved to the
-//! front, or exactly the per-peer override's list. It tries the candidates
-//! in order:
+//! peer, builds the candidate list in the order of `[mesh] transports`, with
+//! `[mesh] preferred` moved to the front, or exactly the per-peer override's
+//! list. It tries the candidates in order:
 //!
 //! * a failure while **connecting** (dial, handshake, identity, the peer's
 //!   ACL admission, protocol selection) delivered nothing, so the next
@@ -109,7 +108,8 @@ pub enum TransportKind {
 }
 
 impl TransportKind {
-    /// The spec §6.1 negotiation order: cheapest first.
+    /// The spec §6.1 negotiation order: cheapest first. Used where
+    /// `[mesh] transports` gives no order.
     pub const NEGOTIATION_ORDER: [Self; 3] = [Self::Local, Self::Tailscale, Self::Iroh];
 
     /// Config and metric spelling: `local`, `tailscale` or `iroh`.
@@ -339,18 +339,34 @@ pub trait Link: std::fmt::Debug + Send + Sync {
 /// Which transports to try for a peer, in which order (spec §6.1).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoutePolicy {
+    /// The transports `[mesh] transports` lists, in its order.
+    listed: Vec<TransportKind>,
     preferred: Option<TransportKind>,
     overrides: HashMap<PeerId, Vec<TransportKind>>,
 }
 
 impl RoutePolicy {
-    /// The §6.1 order for every peer.
+    /// The §6.1 order (`local`, `tailscale`, `iroh`) for every peer.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// `[mesh] transports`: its order is the preference order (spec §9.4).
+    /// Transports it does not name come after it, in §6.1 order; a name that
+    /// is no transport is ignored.
+    #[must_use]
+    pub fn with_transports<'a>(mut self, names: impl IntoIterator<Item = &'a str>) -> Self {
+        self.listed.clear();
+        for kind in names.into_iter().filter_map(|n| n.parse().ok()) {
+            if !self.listed.contains(&kind) {
+                self.listed.push(kind);
+            }
+        }
+        self
+    }
+
     /// `[mesh] preferred`: try `kind` first for every peer without an
-    /// override; the others stay as fallbacks in §6.1 order.
+    /// override; the others stay as fallbacks in their order.
     #[must_use]
     pub fn with_preferred(mut self, kind: Option<TransportKind>) -> Self {
         self.preferred = kind;
@@ -386,7 +402,12 @@ impl RoutePolicy {
         if let Some(list) = self.overrides.get(peer) {
             return list.clone();
         }
-        let mut order = TransportKind::NEGOTIATION_ORDER.to_vec();
+        let mut order = self.listed.clone();
+        order.extend(
+            TransportKind::NEGOTIATION_ORDER
+                .into_iter()
+                .filter(|k| !self.listed.contains(k)),
+        );
         if let Some(p) = self.preferred {
             order.retain(|k| *k != p);
             order.insert(0, p);
@@ -426,15 +447,18 @@ impl RoutePolicy {
         Ok((peer, kinds))
     }
 
-    /// The policy `[mesh] preferred` and `[mesh.overrides]` describe, given
-    /// as transport names: `preferred` must name a transport, and each
-    /// override passes [`RoutePolicy::parse_override`].
+    /// The policy `[mesh] transports`, `preferred` and `[mesh.overrides]`
+    /// describe, given as transport names: `preferred` must name a
+    /// transport, and each override passes [`RoutePolicy::parse_override`].
     pub fn from_names<'a>(
+        transports: impl IntoIterator<Item = &'a str>,
         preferred: Option<&str>,
         overrides: impl IntoIterator<Item = (&'a str, Vec<&'a str>)>,
     ) -> Result<Self, RouteError> {
         let preferred = preferred.map(str::parse::<TransportKind>).transpose()?;
-        let mut policy = Self::new().with_preferred(preferred);
+        let mut policy = Self::new()
+            .with_transports(transports)
+            .with_preferred(preferred);
         for (key, names) in overrides {
             let (peer, kinds) = Self::parse_override(key, &names)?;
             policy = policy.with_override(peer, kinds);

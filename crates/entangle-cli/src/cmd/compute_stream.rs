@@ -32,9 +32,8 @@
 //!
 //! The executor is reached through the scheduler's [`TransportRouter`],
 //! built by the same [`build_router`] the daemon's dispatcher uses, from the
-//! same `config.toml` (spec §6.1): candidates in the order `local` →
-//! `tailscale` → `iroh`, `[mesh] preferred` first, a `[mesh.overrides]`
-//! entry for the peer as the exact list; a candidate that fails to
+//! same `config.toml` (spec §6.1): candidates in the order of `[mesh]
+//! transports`, `[mesh] preferred` first, a `[mesh.overrides]` entry for the peer as the exact list; a candidate that fails to
 //! *connect* falls back to the next one, and nothing is retried once the
 //! stream's `Open` frame may have been sent. The CLI starts only what the
 //! order for this peer can use:
@@ -312,8 +311,9 @@ impl Routing {
                 overrides.push((key.as_str(), names));
             }
         }
-        let policy = RoutePolicy::from_names(preferred, overrides)
-            .context("[mesh] preferred / [mesh.overrides] in ~/.entangle/config.toml")?;
+        let policy =
+            RoutePolicy::from_names(transports.iter().map(String::as_str), preferred, overrides)
+                .context("[mesh] preferred / [mesh.overrides] in ~/.entangle/config.toml")?;
 
         let scheduler = cfg.get("scheduler");
         let book = scheduler

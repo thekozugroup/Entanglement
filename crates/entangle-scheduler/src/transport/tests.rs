@@ -216,6 +216,38 @@ fn the_default_order_is_local_tailscale_iroh_and_preferred_moves_to_the_front() 
     assert!(!o.clone().with_override(p, vec![]).has_override(&p));
 }
 
+/// Spec §9.4: `[mesh] transports` is an ordered preference.
+#[test]
+fn the_order_of_the_transports_list_is_the_preference_order() {
+    use TransportKind::{Iroh, Local, Tailscale};
+    let p = peer(1);
+    let order = |names: &[&str]| {
+        RoutePolicy::new()
+            .with_transports(names.iter().copied())
+            .order_for(&p)
+    };
+    assert_eq!(order(&[]), [Local, Tailscale, Iroh]);
+    assert_eq!(
+        order(&["iroh", "tailscale", "local"]),
+        [Iroh, Tailscale, Local]
+    );
+    // Not listed: after the listed ones. Unknown or repeated: ignored.
+    assert_eq!(order(&["iroh"]), [Iroh, Local, Tailscale]);
+    assert_eq!(
+        order(&["tailscale", "wifi", "tailscale", "iroh"]),
+        [Tailscale, Iroh, Local]
+    );
+    // `preferred` and an override win over the list.
+    let policy = RoutePolicy::from_names(
+        ["iroh", "tailscale", "local"],
+        Some("local"),
+        [(peer(2).to_hex().as_str(), vec!["tailscale"])],
+    )
+    .unwrap();
+    assert_eq!(policy.order_for(&p), [Local, Iroh, Tailscale]);
+    assert_eq!(policy.order_for(&peer(2)), [Tailscale]);
+}
+
 #[test]
 fn kinds_parse_and_print_their_config_spelling() {
     for k in TransportKind::NEGOTIATION_ORDER {

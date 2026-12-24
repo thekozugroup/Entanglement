@@ -600,7 +600,8 @@ fn de_concurrency<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Er
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MeshConfig {
-    /// Active transports: `"local"` (the LAN), `"iroh"`, `"tailscale"`.
+    /// Active transports: `"local"` (the LAN), `"iroh"`, `"tailscale"`. Their
+    /// order is the order they are tried in.
     /// Example in `config.toml`: `transports = ["local"]`
     pub transports: Vec<String>,
     /// When `true` the daemon requires at least one trusted peer before
@@ -608,7 +609,7 @@ pub struct MeshConfig {
     pub multi_node: bool,
     /// `[mesh] preferred` — the transport tried first for every peer
     /// without an override (`"local"`, `"tailscale"` or `"iroh"`); the
-    /// others stay as fallbacks in the spec §6.1 order. Validated when the
+    /// others stay as fallbacks in the order of `transports`. Validated when the
     /// file is loaded (`ENTANGLE-E0434`).
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -684,8 +685,8 @@ fn parse_override(
 }
 
 impl MeshConfig {
-    /// The routing policy `preferred` and `[mesh.overrides]` describe
-    /// (spec §6.1 order otherwise).
+    /// The routing policy that the order of `transports`, `preferred` and
+    /// `[mesh.overrides]` describe.
     pub fn route_policy(
         &self,
     ) -> Result<entangle_scheduler::RoutePolicy, entangle_scheduler::RouteError> {
@@ -694,7 +695,9 @@ impl MeshConfig {
             .as_deref()
             .map(str::parse::<entangle_scheduler::TransportKind>)
             .transpose()?;
-        let mut policy = entangle_scheduler::RoutePolicy::new().with_preferred(preferred);
+        let mut policy = entangle_scheduler::RoutePolicy::new()
+            .with_transports(self.transports.iter().map(String::as_str))
+            .with_preferred(preferred);
         for (key, value) in &self.overrides {
             let (peer, kinds) = parse_override(key, value)?;
             policy = policy.with_override(peer, kinds);
@@ -1180,11 +1183,12 @@ max_tier_allowed = 2
         let again: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
         assert_eq!(again.mesh.preferred.as_deref(), Some("iroh"));
         assert_eq!(again.mesh.overrides, cfg.mesh.overrides);
-        // Absent: the spec order, and nothing new in what the daemon writes.
+        // Absent: the order of the list, and nothing new in what the daemon
+        // writes.
         let plain: Config = toml::from_str("[mesh]\ntransports = [\"iroh\"]\n").unwrap();
         assert_eq!(
             plain.mesh.route_policy().unwrap().order_for(&other),
-            [K::Local, K::Tailscale, K::Iroh]
+            [K::Iroh, K::Local, K::Tailscale]
         );
         let written = toml::to_string_pretty(&plain).unwrap();
         assert!(

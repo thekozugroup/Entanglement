@@ -171,7 +171,7 @@ service_name = "entangled"
 | `[runtime]` | `aot_cache` | bool | `true` | Keep compiled wasm components in `~/.entangle/aot` so a later load (or a restart) skips compilation (§24). `false` compiles every load. Also honoured by the CLI's `--allow-local` kernel (which shares the directory). |
 | `[runtime]` | `aot_cache_max_mb`, `aot_cache_max_unused_days` | integer, integer | `512`, `30` | AOT cache limits: the maintenance loop removes entries unused this many days, then the least recently used above the size cap (§24). Daemon-only. |
 | `[mesh]` | `transports` | array of strings | `[]` | Active mesh transports: `"local"` (peers on the LAN, found with mDNS on `_entangle._udp.local`), `"iroh"` (peers whose address is in `[scheduler] peers`, and relays), `"tailscale"` (also needs `[mesh.tailscale] enabled = true`, §10). See §20 for how a transport is chosen per peer. |
-| `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the spec order (§20). Anything else fails the load (`ENTANGLE-E0434`). |
+| `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the order of `transports` (§20). Anything else fails the load (`ENTANGLE-E0434`). |
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
 | `[mesh]` | `multi_node` | bool | `false` | When `true`, the daemon requires at least one trusted peer in `peers.toml` **before it will start**. See §5 for the exact failure. |
 | `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, `peers`, `relay` configure the QUIC endpoint of `local` and `iroh`, §20.) |
@@ -2046,7 +2046,7 @@ transport authenticated for the executor (the QUIC handshake, or the
 tailnet's signed key exchange).
 
 It picks the transport exactly as the daemon's dispatcher does (§20), from
-the same `config.toml`: `local`, then `tailscale`, then `iroh`, with
+the same `config.toml`: the order of `[mesh] transports`, with
 `[mesh] preferred` first and a `[mesh.overrides]` entry as the exact list
 for that peer; a candidate that fails to connect falls back to the next, and
 nothing is retried once the stream's `Open` frame may have reached the peer.
@@ -2467,8 +2467,9 @@ reach someone else.
 1. A peer with a `[mesh.overrides]` entry: exactly the transports listed
    there, in that order. One transport forces it; nothing outside the list
    is ever tried for that peer.
-2. Otherwise `local`, then `tailscale`, then `iroh` (cheapest first), with
-   `[mesh] preferred` moved to the front if set.
+2. Otherwise the order of the `[mesh] transports` list, with `[mesh]
+   preferred` moved to the front if set. `entangle init` writes the list
+   with the cheapest first: `local`, `tailscale`, `iroh`.
 
 ```toml
 [mesh]

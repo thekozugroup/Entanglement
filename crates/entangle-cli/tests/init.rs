@@ -388,7 +388,8 @@ fn interactive_wizard_runs_on_plain_line_prompts() {
     let out = output_of(&a);
     let cfg = daemon_config(&tmp);
     assert_eq!(cfg.node_label(), Some("studio-mac"));
-    assert_eq!(cfg.mesh.transports, ["tailscale", "local"]);
+    // In order of preference, not in the order of the questions.
+    assert_eq!(cfg.mesh.transports, ["local", "tailscale"]);
     assert!(cfg.mesh.tailscale.enabled && !cfg.mesh.multi_node);
     assert_eq!(
         cfg.security.max_tier_allowed,

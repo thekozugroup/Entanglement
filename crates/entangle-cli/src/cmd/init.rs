@@ -35,6 +35,7 @@ use entangle_mesh_tailscale::{
 };
 use entangle_signing::{IdentityKeyPair, Keyring};
 use std::path::{Path, PathBuf};
+use std::str::FromStr as _;
 use toml_edit::{Array, Value};
 
 // ---------------------------------------------------------------------------
@@ -491,6 +492,9 @@ async fn run_wizard(args: &InitArgs, existing: bool) -> anyhow::Result<WizardAns
             )? {
                 chosen.push("iroh".to_owned());
             }
+            // The list is a preference order (spec §9.4): cheapest first,
+            // whatever order the questions came in.
+            chosen.sort_by_key(|t| entangle_scheduler::TransportKind::from_str(t).ok());
             if chosen.is_empty() {
                 println!("No transport chosen: this node is single-node.");
             }
