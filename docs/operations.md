@@ -1046,8 +1046,11 @@ unless the operator sets `allow_unsandboxed_native = true`, in which case
 they run with only the process layer (and seccomp/namespaces if available) —
 `entangle doctor` then warns on every run.
 
-**Check a host.** `entangle doctor` (checks 11–12) and `entangle
-print-platform` show the exact layers and run a real trial engagement.
+**Check a host.** `entangle print-platform` prints the operating system and
+architecture, the primitives the host offers, and the layers a tier-5 plugin
+would get with and without network access. It reports what probing found and
+runs nothing under the sandbox. `entangle doctor` shows the plan without
+network access (check 11) and runs a real trial under it (check 12).
 
 Known limits: on a host without seccomp, descendants that call `setsid()`
 escape the timeout kill (they stay sandboxed); no cgroup accounting; Landlock (through ABI 7) does not cover

@@ -314,3 +314,38 @@ fn doctor_config_row_accepts_daemon_only_sections() {
         .unwrap_or_else(|| panic!("no config row in:\n{stdout}"));
     assert!(row.contains("[ok]"), "{row}");
 }
+
+// ---------------------------------------------------------------------------
+// print-platform
+// ---------------------------------------------------------------------------
+
+/// The platform line, the host's primitives and the tier-5 plan with and
+/// without network, under the default policy (spec §3.5).
+#[test]
+fn print_platform_shows_the_host_and_both_tier5_plans() {
+    use entangle_runtime::os_sandbox;
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::cargo_bin("entangle")
+        .unwrap()
+        .arg("print-platform")
+        .env("HOME", dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+
+    let plan = |network| match os_sandbox::plan_for(network, os_sandbox::Policy::default()) {
+        Ok(plan) => plan.describe(),
+        Err(e) => format!("refused — {e}"),
+    };
+    let expected = format!(
+        "{} {} (sandbox: {})\n  host:      {}\n  tier-5 (no network): {}\n  \
+         tier-5 (with network): {}\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        entangle_runtime::probe_os_sandbox().description(),
+        os_sandbox::host_support().describe(),
+        plan(false),
+        plan(true),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+}
