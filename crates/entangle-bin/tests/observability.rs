@@ -869,6 +869,15 @@ async fn diag_mesh_reports_paths_and_probes_round_trips() {
         ["iroh", "tailscale"],
         "local has no discovery handle"
     );
+    // `mesh/status` lists the same transports.
+    let request = r#"{"jsonrpc":"2.0","id":1,"method":"mesh/status"}"#;
+    let status = entangle_bin::methods::dispatch(request, &state).await;
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(
+        status["result"]["transports_active"],
+        serde_json::json!(["iroh", "tailscale"]),
+        "{status}"
+    );
     let transports: Vec<_> = plain
         .endpoints
         .iter()

@@ -132,7 +132,7 @@ pub struct MeshStatusResult {
     pub local_peer_id: String,
     /// This node's display name.
     pub local_display_name: String,
-    /// Active transport names (e.g. `["mesh.local"]` in Phase 1).
+    /// The transports that are running: any of `local`, `iroh`, `tailscale`.
     pub transports_active: Vec<String>,
     /// Number of peers seen via discovery (may include untrusted peers).
     pub seen_peer_count: usize,

@@ -1007,9 +1007,8 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
 /// `local_peer_id` is the real identity-derived hex. `trusted_peer_count` is
 /// the live non-revoked count from the PeerStore, while `seen_peer_count` is
 /// the live count of discovery sightings (which may include untrusted peers) —
-/// the two are distinct and must not be conflated. `transports_active`
-/// reflects what is actually running: `["local"]` when mDNS discovery is up,
-/// `[]` when no transport is configured.
+/// the two are distinct and must not be conflated. `transports_active` is the
+/// list `diag/mesh` reports ([`crate::diag::active_transports`]).
 async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> String {
     use entangle_peers::TrustLevel;
 
@@ -1020,11 +1019,9 @@ async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> 
         .filter(|p| p.trust != TrustLevel::Revoked)
         .count();
 
-    // Derive both the seen count and the transport list from the live
-    // discovery handle rather than hardcoding either.
-    let (seen_peer_count, transports_active) = match &state.discovery {
-        Some(d) => (d.snapshot_peers().await.len(), vec!["local".to_owned()]),
-        None => (0, vec![]),
+    let seen_peer_count = match &state.discovery {
+        Some(d) => d.snapshot_peers().await.len(),
+        None => 0,
     };
 
     ok_resp(
@@ -1032,7 +1029,7 @@ async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> 
         MeshStatusResult {
             local_peer_id: state.local_peer_id.to_hex(),
             local_display_name: state.local_display_name.clone(),
-            transports_active,
+            transports_active: crate::diag::active_transports(state),
             seen_peer_count,
             trusted_peer_count,
         },
