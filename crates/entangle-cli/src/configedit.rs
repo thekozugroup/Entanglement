@@ -193,6 +193,7 @@ impl ConfigDoc {
     }
 
     /// Strings in the array `section.key` (empty when absent).
+    #[cfg(test)]
     pub fn get_str_array(&self, section: &str, key: &str) -> Vec<String> {
         self.get_str_array_at(&[section], key)
     }
