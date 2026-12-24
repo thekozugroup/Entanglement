@@ -2,6 +2,7 @@
 //! and peer store. Constructed once at daemon startup, shared by all RPC
 //! handlers via `Arc<DaemonState>`.
 
+use crate::mesh_iroh::Slot;
 use entangle_mesh_iroh::MeshIroh;
 use entangle_mesh_local::Discovery;
 use entangle_mesh_tailscale::{LivenessSnapshot, MeshTailscale};
@@ -33,12 +34,12 @@ pub struct TailscaleDiag {
 pub struct MeshDiagSources {
     /// `[mesh] transports` as configured.
     pub configured_transports: Vec<String>,
-    /// The `mesh.iroh` scheduler endpoint, when started.
-    pub iroh: Option<Arc<MeshIroh>>,
+    /// The iroh endpoint (`mesh.local` and `mesh.iroh`), while it runs.
+    pub iroh: Slot<Arc<MeshIroh>>,
     /// Addresses of the peers this node may dispatch to over iroh.
     pub iroh_directory: Option<PeerDirectory>,
-    /// The `mesh.tailscale` transport, when started.
-    pub tailscale: Option<TailscaleDiag>,
+    /// The `mesh.tailscale` transport, once it runs.
+    pub tailscale: Slot<TailscaleDiag>,
     /// Where the metrics endpoint listens, when enabled.
     pub metrics_listen: Option<SocketAddr>,
 }

@@ -253,7 +253,8 @@ struct Routing {
     policy: RoutePolicy,
     /// `[scheduler] peers`.
     book: Vec<IrohPeer>,
-    /// `[scheduler] relay` (default `true`).
+    /// Whether relays may be used: `"iroh"` in `[mesh] transports`, and
+    /// `[scheduler] relay` (default `true`), as for the daemon.
     relay: bool,
     /// `[mesh.tailscale]`, when the tailnet transport is on (enabled **and**
     /// listed in `transports`, as for the daemon).
@@ -325,10 +326,11 @@ impl Routing {
                     .collect()
             })
             .unwrap_or_default();
-        let relay = scheduler
-            .and_then(|s| s.get("relay"))
-            .and_then(toml::Value::as_bool)
-            .unwrap_or(true);
+        let relay = transports.iter().any(|t| t == "iroh")
+            && scheduler
+                .and_then(|s| s.get("relay"))
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(true);
 
         let section = mesh.and_then(|m| m.get("tailscale"));
         let enabled = section
@@ -597,6 +599,7 @@ fn stream_router(
             policy: routing.policy.clone(),
             metrics: None,
             capability_tokens: Some(Arc::new(tokens)),
+            await_links: false,
         },
     )
 }
@@ -1108,6 +1111,11 @@ mod tests {
                 .unwrap();
         let r = Routing::from_config(&off).unwrap();
         assert!(r.tailnet.is_none());
+        assert!(r.relay, "on by default for mesh.iroh");
+
+        // A node that uses the LAN only contacts no relay.
+        let lan: toml::Value = toml::from_str("[mesh]\ntransports = [\"local\"]\n").unwrap();
+        assert!(!Routing::from_config(&lan).unwrap().relay);
         assert!(!r.wants_local(&c));
 
         // The daemon's load-time validation, with its codes.

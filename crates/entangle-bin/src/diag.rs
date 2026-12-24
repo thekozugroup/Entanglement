@@ -69,16 +69,24 @@ pub async fn mesh_report(
     if state.discovery.is_some() {
         active.push("local".to_owned());
     }
-    if let Some(iroh) = &diag.iroh {
-        active.push("iroh".to_owned());
+    if let Some(iroh) = diag.iroh.get() {
+        // With only "local" enabled the endpoint serves the LAN.
+        let configured = |name: &str| diag.configured_transports.iter().any(|t| t == name);
+        let transport = if configured("local") && !configured("iroh") {
+            "local"
+        } else {
+            active.push("iroh".to_owned());
+            "iroh"
+        };
         for address in iroh.node_addrs() {
             endpoints.push(DiagEndpoint {
-                transport: "iroh".into(),
+                transport: transport.into(),
                 address,
             });
         }
     }
-    let tailscale = diag.tailscale.as_ref().map(|ts| {
+    let running_tailscale = diag.tailscale.get();
+    let tailscale = running_tailscale.as_ref().map(|ts| {
         active.push("tailscale".to_owned());
         endpoints.push(DiagEndpoint {
             transport: "tailscale".into(),
@@ -121,8 +129,7 @@ pub async fn mesh_report(
             .collect(),
         None => HashMap::new(),
     };
-    let candidates: HashMap<PeerId, _> = diag
-        .tailscale
+    let candidates: HashMap<PeerId, _> = running_tailscale
         .as_ref()
         .map(|ts| {
             ts.transport
@@ -169,7 +176,11 @@ pub async fn mesh_report(
             }
             paths.push(DiagPath {
                 transport: "mdns".into(),
-                address: ips.first().map(|ip| format!("{ip}:{}", seen.port)),
+                address: ips.first().map(|ip| match seen.port {
+                    // Announced without an endpoint that could be dialled.
+                    0 => ip.clone(),
+                    port => format!("{ip}:{port}"),
+                }),
                 detail: format!(
                     "sighted {ago}s ago ({} address{}; unauthenticated, passive)",
                     ips.len(),
@@ -221,7 +232,7 @@ pub async fn mesh_report(
                 probe_error: None,
             });
             if probe {
-                if let Some(ts) = &diag.tailscale {
+                if let Some(ts) = &running_tailscale {
                     let link = TailscaleLink::new(ts.transport.clone(), ts.liveness.clone());
                     let cand = cand.clone();
                     probes.spawn(async move {

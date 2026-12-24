@@ -1,6 +1,6 @@
 //! Cross-node scheduler wiring for the daemon.
 //!
-//! Two halves, both **off unless `[mesh] transports` contains `"iroh"`**:
+//! Two halves, used by the endpoint that [`crate::mesh_iroh`] runs:
 //!
 //! * **server** — [`spawn_task_server`] serves
 //!   [`ALPN_SCHEDULER`](entangle_mesh_iroh::ALPN_SCHEDULER) so trusted peers
@@ -58,10 +58,8 @@ use crate::config::SchedulerConfig;
 
 /// `true` when the daemon should run the `mesh.iroh` scheduler transport.
 ///
-/// Mirrors how the `"local"` (mDNS) transport is selected: a transport is on
-/// only when it is named in `[mesh] transports`. Absent that, this whole
-/// module does nothing and the daemon behaves exactly as a single-machine
-/// node.
+/// A transport is on only when it is named in `[mesh] transports`. The
+/// `"local"` transport uses the same endpoint ([`crate::mesh_iroh`]).
 pub fn scheduler_transport_enabled(transports: &[String]) -> bool {
     transports.iter().any(|t| t == "iroh")
 }

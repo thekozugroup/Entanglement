@@ -74,29 +74,30 @@ pub fn scheduler_servers(
 }
 
 /// Serve `servers` on the iroh scheduler endpoint: `entangle/scheduler/1`
-/// and `entangle/stream/1` on the same socket. Returns the accept loops.
+/// and `entangle/stream/1` on the same socket. Returns the accept loops,
+/// which end when the endpoint is closed.
 pub fn serve_on_iroh(
     transport: &Arc<MeshIroh>,
     servers: &SchedulerServers,
-) -> Vec<tokio::task::JoinHandle<()>> {
+) -> tokio::task::JoinSet<()> {
     let (t, tasks) = (Arc::clone(transport), Arc::clone(&servers.tasks));
     let (s, streams) = (Arc::clone(transport), Arc::clone(&servers.streams));
-    vec![
-        tokio::spawn(async move {
-            // Debug-build fault points (spec §2.1 tests): the supervisor must
-            // turn a panic or an early return of this server into exit 70.
-            entangle_core::fault::inject("mesh-task-server");
-            if !entangle_core::fault::injected("mesh-task-server-return") {
-                entangle_scheduler::serve_tasks(t, tasks).await;
-            }
-        }),
-        tokio::spawn(async move {
-            entangle_core::fault::inject("mesh-stream-server");
-            if !entangle_core::fault::injected("mesh-stream-server-return") {
-                entangle_scheduler::serve_streams(s, streams).await;
-            }
-        }),
-    ]
+    let mut loops = tokio::task::JoinSet::new();
+    loops.spawn(async move {
+        // Debug-build fault points (spec §2.1 tests): the supervisor must
+        // turn a panic or an early return of this server into exit 70.
+        entangle_core::fault::inject("mesh-task-server");
+        if !entangle_core::fault::injected("mesh-task-server-return") {
+            entangle_scheduler::serve_tasks(t, tasks).await;
+        }
+    });
+    loops.spawn(async move {
+        entangle_core::fault::inject("mesh-stream-server");
+        if !entangle_core::fault::injected("mesh-stream-server-return") {
+            entangle_scheduler::serve_streams(s, streams).await;
+        }
+    });
+    loops
 }
 
 fn trusted(store: &PeerStore, peer: &PeerId) -> bool {

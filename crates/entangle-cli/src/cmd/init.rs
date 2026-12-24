@@ -486,9 +486,8 @@ async fn run_wizard(args: &InitArgs, existing: bool) -> anyhow::Result<WizardAns
                 chosen.push("local".to_owned());
             }
             if p.confirm(
-                "Use mesh.iroh (QUIC across networks with NAT traversal; also carries work to \
-                 LAN peers found by mesh.local)?",
-                chosen.iter().any(|t| t == "local"),
+                "Use mesh.iroh (QUIC across networks, by address, with public relays as fallback)?",
+                false,
             )? {
                 chosen.push("iroh".to_owned());
             }
@@ -722,11 +721,11 @@ fn print_firewall_notes(transports: &[String]) {
     println!("init does not change your firewall. If one is on, allow:");
     for t in transports {
         match t.as_str() {
-            "local" => println!("  mesh.local      UDP 5353 (mDNS multicast) on the LAN interface"),
-            "iroh" => println!(
-                "  mesh.iroh       the UDP port of [scheduler] bind (default: a random port; fix \
-                 one with `entangle config set scheduler.bind 0.0.0.0:41641`, then allow UDP 41641)"
+            "local" => println!(
+                "  mesh.local      UDP 5353 (mDNS multicast) and the UDP port of [scheduler] bind, \
+                 on the LAN interface"
             ),
+            "iroh" => println!("  mesh.iroh       the UDP port of [scheduler] bind"),
             "tailscale" => println!(
                 "  mesh.tailscale  nothing on the host firewall: TCP {} arrives over the tailnet \
                  (restrict it with a Tailscale ACL, below)",
@@ -734,6 +733,12 @@ fn print_firewall_notes(transports: &[String]) {
             ),
             _ => {}
         }
+    }
+    if transports.iter().any(|t| t == "local" || t == "iroh") {
+        println!(
+            "                  (that port is random by default; fix one with `entangle config set \
+             scheduler.bind 0.0.0.0:41641`, then allow UDP 41641)"
+        );
     }
     println!(
         "  pairing         a random UDP port, shown by `entangle pair --print-code` (fix it with \

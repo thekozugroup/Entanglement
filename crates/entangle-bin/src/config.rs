@@ -399,10 +399,11 @@ impl TelemetrySection {
 
 /// Cross-node scheduler settings (daemon-only).
 ///
-/// This section only matters when `"iroh"` appears in `[mesh] transports`.
-/// Turning that on does two things, and both are gated on the peer store:
-/// this node begins **serving** work to peers in its allowlist, and it may
-/// **send** work to the peers listed here.
+/// `bind`, `peers` and `relay` configure the QUIC endpoint of the `"local"`
+/// and `"iroh"` transports ([`crate::mesh_iroh`]). It serves work to peers in
+/// the allowlist and sends work to them. With only `"local"` in `[mesh]
+/// transports`, `peers` and `relay` have no effect: work goes to peers on the
+/// LAN, never through a relay.
 ///
 /// ```toml
 /// [mesh]
@@ -423,8 +424,8 @@ impl TelemetrySection {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SchedulerConfig {
-    /// UDP socket for the scheduler QUIC endpoint. `:0` picks an ephemeral
-    /// port.
+    /// UDP socket for the QUIC endpoint. Port 0 picks a free port each time
+    /// the endpoint starts.
     pub bind: String,
     /// Long addresses (`<pubkey-hex>@host:port`) of peers this node may
     /// dispatch work to.
@@ -599,7 +600,7 @@ fn de_concurrency<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Er
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MeshConfig {
-    /// Active transport backends: `"local"` (mDNS), `"iroh"`, `"tailscale"`.
+    /// Active transports: `"local"` (the LAN), `"iroh"`, `"tailscale"`.
     /// Example in `config.toml`: `transports = ["local"]`
     pub transports: Vec<String>,
     /// When `true` the daemon requires at least one trusted peer before

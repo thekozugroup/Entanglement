@@ -10,7 +10,6 @@ use entangle_broker::BrokerPolicy;
 use entangle_mesh_iroh::MeshTransport;
 use entangle_mesh_local::{
     Discovery, DiscoveryConfig, DiscoveryEvent, HardwareAdvert, LocalPeer, PeerSeen,
-    TransportAdvert,
 };
 use entangle_peers::{PeerStore, TrustLevel};
 use entangle_runtime::Kernel;
@@ -182,38 +181,14 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let local_peer_id =
         entangle_types::peer_id::PeerId::from_public_key_bytes(identity.public().as_bytes());
 
-    // Optional `mesh.iroh` scheduler transport. Absent it, the dispatcher is
-    // local-only and this daemon behaves exactly as a single-machine node.
-    let scheduler_mesh = if remote::scheduler_transport_enabled(&cfg.mesh.transports) {
-        let admission = Arc::new(remote::PeerStoreAllowlist::new(peer_store.clone()));
-        let relay = cfg.scheduler.relay;
-        match entangle_bin::mesh_iroh::start_endpoint(
-            &cfg.scheduler,
-            &identity,
-            Some(admission),
-            relay,
-        )
-        .await
-        {
-            Ok(t) => Some(t),
-            Err(e) => {
-                // A transport that will not bind is a degraded node, not a
-                // dead one: keep serving local work rather than refusing to
-                // start.
-                tracing::error!(error = %e, "mesh.iroh scheduler transport failed to start — remote dispatch disabled");
-                None
-            }
-        }
-    } else {
-        None
-    };
-
     // Inbound: one task server and one stream server, shared by every
     // transport that serves the scheduler protocols, gated on the peer
     // store (see `remote::PeerStoreAllowlist`) and then on capability tokens
     // (`[trust] require_capability_tokens`, the local revocation set).
+    let iroh_on = remote::scheduler_transport_enabled(&cfg.mesh.transports);
+    let local_on = cfg.mesh.transports.iter().any(|t| t == "local");
     let tailscale_on = entangle_bin::tailscale::enabled(&cfg.mesh);
-    let servers = if scheduler_mesh.is_some() || tailscale_on {
+    let servers = if iroh_on || local_on || tailscale_on {
         let revocations = Arc::new(entangle_peers::RevocationStore::at(
             config_dir.join(entangle_peers::REVOCATIONS_FILE),
         ));
@@ -238,52 +213,13 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // runs (returning or panicking) is a fault and exits with status 70
     // rather than leaving a half-working daemon (spec §2.1).
     let mut supervisor = entangle_core::fault::Supervisor::new();
-    if let (Some(transport), Some(servers)) = (&scheduler_mesh, &servers) {
-        // entangle/scheduler/1 and entangle/stream/1 on the same endpoint.
-        for task in entangle_bin::mesh::serve_on_iroh(transport, servers) {
-            supervisor.watch("scheduler-server", task);
-        }
-    }
 
-    // ── 3b'. Optional `mesh.tailscale` transport + liveness poller ────────────
-    // Started before the dispatcher (it is one of its outbound transports)
-    // and before the shared state (so `diag/mesh` can see it). It serves the
-    // same task and stream servers.
-    let tailscale_rt = if tailscale_on {
-        match entangle_bin::tailscale::start(
-            &cfg.mesh,
-            &identity,
-            peer_store.clone(),
-            servers.as_ref().map(|s| Arc::clone(&s.tasks)),
-            servers.as_ref().map(|s| Arc::clone(&s.streams)),
-            Some(Arc::new(entangle_bin::tailscale::TailnetWorkers::new(
-                worker_pool.clone(),
-                peer_store.clone(),
-                local_peer_id,
-            ))),
-        )
-        .await
-        {
-            Ok(rt) => {
-                // The state gauge exists only while the transport does.
-                entangle_bin::tailscale::spawn_state_metrics(registry.clone(), rt.liveness.state());
-                Some(rt)
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "mesh.tailscale failed to start — transport disabled");
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    // Outbound: a router picking a transport per peer (spec §6.1).
-    let local_on = cfg.mesh.transports.iter().any(|t| t == "local");
-    let iroh_directory = scheduler_mesh
-        .as_ref()
-        .map(|_| remote::directory_from_config(&cfg.scheduler, &peer_store, local_peer_id));
-    let local_sightings = (scheduler_mesh.is_some() && local_on).then(PeerDirectory::new);
+    // Outbound: a router picking a transport per peer (spec §6.1). It exists
+    // whenever a transport is configured; each link is added when its
+    // transport runs, which may be later (see `entangle_bin::mesh_iroh`).
+    let iroh_directory =
+        iroh_on.then(|| remote::directory_from_config(&cfg.scheduler, &peer_store, local_peer_id));
+    let local_sightings = local_on.then(PeerDirectory::new);
     let route_policy = cfg
         .mesh
         .route_policy()
@@ -291,17 +227,52 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let router = entangle_bin::mesh::build_router(
         local_peer_id,
         entangle_bin::mesh::RouterInputs {
-            iroh: scheduler_mesh.clone(),
-            iroh_directory: iroh_directory.clone(),
-            local_sightings: local_sightings.clone(),
-            tailscale: tailscale_rt
-                .as_ref()
-                .map(|rt| (rt.transport.clone(), rt.liveness.state())),
             policy: route_policy,
             metrics: Some(registry.clone()),
             capability_tokens: Some(Arc::new(remote::PeerStoreTokens::new(peer_store.clone()))),
+            await_links: servers.is_some(),
+            ..Default::default()
         },
-    );
+    )
+    .map(Arc::new);
+
+    // ── 3b'. The transports ──────────────────────────────────────────────────
+    // Started before the shared state, so `diag/mesh` can see them. They all
+    // serve the same task and stream servers.
+    let mut iroh_endpoint = entangle_bin::mesh_iroh::Slot::default();
+    let mut tailscale = entangle_bin::mesh_tailnet::TailnetSlots::default();
+    if let (Some(router), Some(servers)) = (&router, &servers) {
+        if iroh_on || local_on {
+            let mut server =
+                entangle_bin::mesh_iroh::IrohServer::new(entangle_bin::mesh_iroh::IrohSetup {
+                    iroh: iroh_on,
+                    scheduler: cfg.scheduler.clone(),
+                    identity: identity.clone(),
+                    store: peer_store.clone(),
+                    servers: servers.clone(),
+                    router: Arc::clone(router),
+                    book: iroh_directory.clone(),
+                    sightings: local_sightings.clone(),
+                });
+            iroh_endpoint = server.endpoint();
+            server.update().await;
+            supervisor.watch("scheduler-server", tokio::spawn(server.run()));
+        }
+        if tailscale_on {
+            tailscale =
+                entangle_bin::mesh_tailnet::start(entangle_bin::mesh_tailnet::TailnetSetup {
+                    mesh: cfg.mesh.clone(),
+                    identity: identity.clone(),
+                    store: peer_store.clone(),
+                    servers: servers.clone(),
+                    workers: worker_pool.clone(),
+                    router: Arc::clone(router),
+                    metrics: registry.clone(),
+                })
+                .await;
+        }
+    }
+
     let mut dispatcher = Dispatcher::new(worker_pool.clone(), kernel.clone(), local_peer_id)
         .with_metrics(registry.clone())
         .with_spot_checks(cfg.scheduler.spot_checks())
@@ -314,9 +285,16 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             overrides = cfg.mesh.overrides.len(),
             "remote dispatch enabled"
         );
-        entangle_bin::mesh::warn_unavailable_choices(&cfg.mesh, &running);
-        dispatcher =
-            dispatcher.with_remote(Arc::new(RemoteDispatch::with_router(Arc::new(router))));
+        let enabled: Vec<_> = [
+            (entangle_scheduler::TransportKind::Local, local_on),
+            (entangle_scheduler::TransportKind::Tailscale, tailscale_on),
+            (entangle_scheduler::TransportKind::Iroh, iroh_on),
+        ]
+        .into_iter()
+        .filter_map(|(kind, on)| on.then_some(kind))
+        .collect();
+        entangle_bin::mesh::warn_unavailable_choices(&cfg.mesh, &enabled);
+        dispatcher = dispatcher.with_remote(Arc::new(RemoteDispatch::with_router(router)));
     }
     // Measure the round trip to every live worker for placement (spec §7.3),
     // a bounded number per round.
@@ -361,7 +339,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         let local = LocalPeer {
             peer_id: daemon_state.local_peer_id,
             display_name: daemon_state.local_display_name.clone(),
-            port: 7001, // Phase 1 placeholder; real port wiring is Phase 2 transport
+            port: 0, // no endpoint yet; its port is announced when it runs
             version: env!("CARGO_PKG_VERSION").into(),
             hardware: Some(detect_hardware()),
         };
@@ -370,17 +348,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             announce_interval_secs: 30,
             channel_capacity: 256,
         };
-        // Advertise the scheduler endpoint's key and port, so trusted peers
-        // on the LAN can dial it directly (`mesh.local`).
-        let advert = scheduler_mesh.as_ref().and_then(|t| {
-            t.local_addrs()
-                .first()
-                .map(|a| TransportAdvert::new(t.local_public_key(), a.port()))
-        });
-        match Discovery::new(discovery_cfg).map(|d| match advert {
-            Some(a) => d.with_transport_advert(a),
-            None => d,
-        }) {
+        match Discovery::new(discovery_cfg) {
             Ok(d) => {
                 if let Err(e) = d.start_announcing() {
                     tracing::warn!(error = %e, "mDNS announce failed — discovery disabled");
@@ -390,6 +358,19 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
                     }
                     let d = Arc::new(d);
                     daemon_state.set_discovery(d.clone());
+                    // Announce the endpoint's key and port while it runs, so
+                    // that trusted peers on the LAN can dial it.
+                    tokio::spawn(entangle_bin::mesh_iroh::announce_endpoint(
+                        d.clone(),
+                        iroh_endpoint.clone(),
+                    ));
+                    spawn_trust_follower(
+                        d.clone(),
+                        daemon_state.worker_pool.clone(),
+                        daemon_state.peer_store.clone(),
+                        daemon_state.local_peer_id,
+                        local_sightings.clone(),
+                    );
                     spawn_discovery_feeder(
                         d,
                         daemon_state.worker_pool.clone(),
@@ -424,14 +405,9 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     daemon_state = daemon_state.with_config_path(config_path.clone());
     daemon_state = daemon_state.with_diag(entangle_bin::state::MeshDiagSources {
         configured_transports: cfg.mesh.transports.clone(),
-        iroh: scheduler_mesh.clone(),
+        iroh: iroh_endpoint.clone(),
         iroh_directory,
-        tailscale: tailscale_rt
-            .as_ref()
-            .map(|rt| entangle_bin::state::TailscaleDiag {
-                transport: rt.transport.clone(),
-                liveness: rt.liveness.state(),
-            }),
+        tailscale: tailscale.diag.clone(),
         metrics_listen: metrics_server.as_ref().map(|m| m.local_addr()),
     });
 
@@ -489,13 +465,11 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // Close the scheduler endpoint, flushing connection-close frames so peers
     // see a deliberate shutdown rather than a timeout. This also terminates
     // the accept loop (`accept` yields `Ok(None)` once closed).
-    if let Some(transport) = &scheduler_mesh {
+    if let Some(transport) = iroh_endpoint.get() {
         transport.shutdown().await;
     }
 
-    if let Some(rt) = &tailscale_rt {
-        rt.shutdown().await;
-    }
+    tailscale.shutdown().await;
     if let Some(server) = metrics_server {
         server.shutdown().await;
     }
@@ -631,6 +605,28 @@ fn spawn_discovery_feeder(
         }
         tracing::debug!("discovery feeder stopped (event channel closed)");
     });
+}
+
+/// Apply a change of trust to what mDNS already reported: a peer that was
+/// sighted before it was paired becomes a `local` route and a worker, and a
+/// revoked one stops being either.
+fn spawn_trust_follower(
+    discovery: Arc<Discovery>,
+    pool: WorkerPool,
+    peer_store: PeerStore,
+    local_peer: PeerId,
+    sightings: Option<PeerDirectory>,
+) {
+    let store = peer_store.clone();
+    let apply = move |snapshot: &[PeerSeen]| {
+        if let Some(dir) = &sightings {
+            entangle_bin::mesh::resync_sightings(dir, snapshot, &store, local_peer);
+        }
+        resync_pool_from_snapshot(snapshot, &pool, &store, local_peer);
+    };
+    tokio::spawn(entangle_bin::mesh_iroh::on_trust_change(
+        discovery, peer_store, apply,
+    ));
 }
 
 /// Publish the current number of mDNS sightings (trusted or not).

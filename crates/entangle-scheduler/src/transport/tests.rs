@@ -798,3 +798,60 @@ async fn a_frame_is_built_only_for_the_attempt_that_connected() {
     assert_eq!(built.load(Ordering::SeqCst), 1);
     assert_eq!(*slow.sent.lock(), [b"late".to_vec()]);
 }
+
+/// A transport that starts after the router was built is used from the next
+/// request on; one that stops is not, and the plan says why.
+#[tokio::test]
+async fn links_can_be_added_and_removed_while_the_router_is_in_use() {
+    let p = peer(1);
+    let r = TransportRouter::new(peer(0));
+    r.remove_link(
+        TransportKind::Local,
+        "the endpoint failed to start: port taken",
+    );
+    assert!(!r.has_links());
+    let err = r.request(p, b"x", None).await.unwrap_err();
+    assert!(err.to_string().contains("port taken"), "{err}");
+
+    let link = Scripted::answering(TransportKind::Local, p);
+    r.add_link(Arc::clone(&link) as Arc<dyn Link>);
+    assert!(r.has_links());
+    assert!(r
+        .plan(&p)
+        .skipped
+        .iter()
+        .all(|s| s.transport != TransportKind::Local));
+    r.request(p, b"x", None).await.unwrap();
+    assert_eq!(link.calls(), 1);
+
+    // Adding the same kind again replaces the link.
+    let newer = Scripted::answering(TransportKind::Local, p);
+    r.add_link(Arc::clone(&newer) as Arc<dyn Link>);
+    assert_eq!(r.transports(), [TransportKind::Local]);
+    r.request(p, b"x", None).await.unwrap();
+    assert_eq!((link.calls(), newer.calls()), (1, 1));
+
+    r.remove_link(
+        TransportKind::Local,
+        "not listening: no peer is trusted yet",
+    );
+    assert!(!r.has_links());
+    let err = r.request(p, b"x", None).await.unwrap_err();
+    assert!(err.to_string().contains("no peer is trusted yet"), "{err}");
+    assert_eq!(newer.calls(), 1);
+}
+
+/// The failures of a link that was replaced do not demote its successor.
+#[tokio::test]
+async fn a_new_link_does_not_inherit_connect_failures() {
+    let p = peer(1);
+    let dead = Scripted::new(TransportKind::Local, p, || {
+        Err(LinkError::Connect("refused".into()))
+    });
+    let slow = Scripted::answering(TransportKind::Iroh, p);
+    let r = router(&[dead, slow]);
+    r.request(p, b"x", None).await.unwrap();
+    assert_eq!(r.plan(&p).candidates[0].transport, TransportKind::Iroh);
+    r.add_link(Scripted::answering(TransportKind::Local, p));
+    assert_eq!(r.plan(&p).candidates[0].transport, TransportKind::Local);
+}

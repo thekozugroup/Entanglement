@@ -106,7 +106,7 @@ pub struct Discovery {
     /// default; the pairing flow switches it to [`PAIRING_SERVICE_TYPE`].
     service_type: String,
     /// Dialable transport advertisement, when the caller attached one.
-    transport: Option<TransportAdvert>,
+    transport: Mutex<Option<TransportAdvert>>,
     /// Set once [`Discovery::start_announcing`] has registered the service, so
     /// a second call is rejected instead of double-registering.
     announcing: AtomicBool,
@@ -132,7 +132,7 @@ impl Discovery {
             local: config.local,
             instance_name,
             service_type: SERVICE_TYPE.to_string(),
-            transport: None,
+            transport: Mutex::new(None),
             announcing: AtomicBool::new(false),
             browser: Mutex::new(None),
         })
@@ -172,8 +172,27 @@ impl Discovery {
     /// [`Discovery::start_announcing`].
     #[must_use]
     pub fn with_transport_advert(mut self, advert: TransportAdvert) -> Self {
-        self.transport = Some(advert);
+        *self.transport.get_mut() = Some(advert);
         self
+    }
+
+    /// Change what the announcement says about the dialable transport, while
+    /// announcing or before: `Some` once an endpoint runs, `None` when it
+    /// stops. Peers that browse receive the new record.
+    pub fn set_transport_advert(
+        &self,
+        advert: Option<TransportAdvert>,
+    ) -> Result<(), DiscoveryError> {
+        let mut current = self.transport.lock();
+        if *current == advert {
+            return Ok(());
+        }
+        *current = advert;
+        drop(current);
+        if self.announcing.load(Ordering::SeqCst) {
+            self.register_service()?;
+        }
+        Ok(())
     }
 
     /// The mDNS service type this handle uses.
@@ -214,12 +233,16 @@ impl Discovery {
         let host_ip = local_ipv4().unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
         let hostname = format!("{}.local.", hostname(&self.local.peer_id));
         let txt = self.txt_map();
+        // The service is the endpoint, if there is one.
+        let port = (*self.transport.lock())
+            .as_ref()
+            .map_or(self.local.port, |t| t.mesh_port);
         let info = ServiceInfo::new(
             &self.service_type,
             &self.instance_name,
             &hostname,
             host_ip,
-            self.local.port,
+            port,
             txt,
         )
         .map_err(|e| DiscoveryError::Mdns(e.to_string()))?;
@@ -355,7 +378,7 @@ impl Discovery {
         // The two keys that make a sighting dialable (see `TransportAdvert`):
         // the raw Ed25519 public key, which a `peer_id` cannot be inverted
         // back into, and the QUIC port, which need not equal the service port.
-        if let Some(t) = &self.transport {
+        if let Some(t) = &*self.transport.lock() {
             m.insert("public_key".into(), hex::encode(t.public_key));
             m.insert("mesh_port".into(), t.mesh_port.to_string());
         }
@@ -805,6 +828,41 @@ mod tests {
             !no_key.is_dialable(),
             "a sighting without a public key is not dialable"
         );
+    }
+
+    /// The announcement says how to dial this node exactly while an endpoint
+    /// runs: `set_transport_advert` changes the TXT record in both directions.
+    #[test]
+    fn the_transport_advert_can_change_after_construction() {
+        let key = [0x21; 32];
+        let config = DiscoveryConfig {
+            local: LocalPeer {
+                peer_id: PeerId::from_public_key_bytes(&key),
+                display_name: "advert".into(),
+                port: 0,
+                version: "0".into(),
+                hardware: None,
+            },
+            announce_interval_secs: 30,
+            channel_capacity: 4,
+        };
+        let Ok(d) = Discovery::new(config) else {
+            eprintln!("no mDNS socket here");
+            return;
+        };
+        assert!(!d.txt_map().contains_key("mesh_port"));
+        d.set_transport_advert(Some(TransportAdvert {
+            public_key: key,
+            mesh_port: 4242,
+        }))
+        .unwrap();
+        let txt = d.txt_map();
+        assert_eq!(txt.get("mesh_port").map(String::as_str), Some("4242"));
+        assert_eq!(txt.get("public_key"), Some(&hex::encode(key)));
+        d.set_transport_advert(None).unwrap();
+        assert!(!d.txt_map().contains_key("mesh_port"));
+        assert!(!d.txt_map().contains_key("public_key"));
+        let _ = d.shutdown();
     }
 
     #[test]

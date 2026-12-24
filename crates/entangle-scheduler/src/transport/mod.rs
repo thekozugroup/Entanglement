@@ -84,7 +84,7 @@ use entangle_mesh_iroh::IrohPeer;
 use entangle_mesh_tailscale::TailscalePeer;
 use entangle_types::peer_id::PeerId;
 use entangle_types::task::StreamingTask;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 
 pub use error::RouteError;
 pub use links::{IrohLink, IrohSlots, TailscaleLink};
@@ -467,13 +467,41 @@ pub struct RouterInputs {
     /// The capability tokens to present to peers (task frames and stream
     /// `Open`s), see [`crate::capability`].
     pub capability_tokens: Option<Arc<dyn crate::capability::CapabilityTokens>>,
+    /// Return a router even if no transport is running yet, because links
+    /// will be added while it is in use ([`TransportRouter::add_link`]).
+    pub await_links: bool,
+}
+
+/// The links an iroh endpoint gives: `local` to the peers in `sightings` and
+/// `iroh` to the peers in `book`, each only when there is such an address
+/// book. They share one set of connection places ([`IrohSlots`]).
+pub fn iroh_links(
+    iroh: &Arc<entangle_mesh_iroh::MeshIroh>,
+    book: Option<crate::remote::PeerDirectory>,
+    sightings: Option<crate::remote::PeerDirectory>,
+) -> Vec<Arc<dyn Link>> {
+    let transport = Arc::clone(iroh) as Arc<dyn entangle_mesh_iroh::MeshTransport>;
+    let slots = IrohSlots::default();
+    [
+        sightings.map(|b| IrohLink::local(Arc::clone(&transport), Arc::new(b))),
+        book.map(|b| IrohLink::new(Arc::clone(&transport), Arc::new(b))),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|link| {
+        Arc::new(
+            link.with_streams(Arc::clone(iroh))
+                .with_slots(slots.clone()),
+        ) as Arc<dyn Link>
+    })
+    .collect()
 }
 
 /// The outbound router for `inputs`, or `None` when no transport is running
-/// (a dispatcher then stays local-only). The `local` link exists only with
-/// the iroh endpoint (LAN addresses are dialled over it).
+/// (a dispatcher then stays local-only) and none is awaited. The `local`
+/// link exists only with the iroh endpoint (LAN addresses are dialled over
+/// it).
 pub fn build_router(local_peer_id: PeerId, inputs: RouterInputs) -> Option<TransportRouter> {
-    use entangle_mesh_iroh::MeshTransport;
     let mut router = TransportRouter::new(local_peer_id).with_policy(inputs.policy);
     if let Some(registry) = inputs.metrics {
         router = router.with_metrics(registry);
@@ -481,31 +509,15 @@ pub fn build_router(local_peer_id: PeerId, inputs: RouterInputs) -> Option<Trans
     if let Some(tokens) = inputs.capability_tokens {
         router = router.with_capability_tokens(tokens);
     }
-    let mut any = false;
     if let Some(iroh) = &inputs.iroh {
-        let dyn_transport = Arc::clone(iroh) as Arc<dyn MeshTransport>;
-        // One endpoint, so one set of connection places for both links.
-        let slots = IrohSlots::default();
-        if let Some(sightings) = inputs.local_sightings {
-            router = router.with_link(Arc::new(
-                IrohLink::local(Arc::clone(&dyn_transport), Arc::new(sightings))
-                    .with_streams(Arc::clone(iroh))
-                    .with_slots(slots.clone()),
-            ));
+        for link in iroh_links(iroh, inputs.iroh_directory, inputs.local_sightings) {
+            router = router.with_link(link);
         }
-        let book = inputs.iroh_directory.unwrap_or_default();
-        router = router.with_link(Arc::new(
-            IrohLink::new(dyn_transport, Arc::new(book))
-                .with_streams(Arc::clone(iroh))
-                .with_slots(slots),
-        ));
-        any = true;
     }
     if let Some((transport, liveness)) = inputs.tailscale {
         router = router.with_link(Arc::new(TailscaleLink::new(transport, liveness)));
-        any = true;
     }
-    any.then_some(router)
+    (router.has_links() || inputs.await_links).then_some(router)
 }
 
 /// The transport that last carried traffic to a peer (the "chosen
@@ -565,11 +577,19 @@ impl AttemptCell {
 
 type Candidates = (Vec<(Arc<dyn Link>, DialTarget)>, Vec<SkippedRoute>);
 
+/// The transports of a router, and why others are missing.
+#[derive(Debug, Default)]
+struct Links {
+    running: Vec<Arc<dyn Link>>,
+    /// Shown for a transport without a link (`failed to start: ...`).
+    missing: HashMap<TransportKind, String>,
+}
+
 /// Picks a transport per peer and carries requests and streams over it. See
 /// the module docs.
 pub struct TransportRouter {
     local_peer_id: PeerId,
-    links: Vec<Arc<dyn Link>>,
+    links: RwLock<Links>,
     policy: RoutePolicy,
     records: Mutex<HashMap<PeerId, RouteRecord>>,
     metrics: Option<entangle_observability::Registry>,
@@ -597,7 +617,7 @@ impl TransportRouter {
     pub fn new(local_peer_id: PeerId) -> Self {
         Self {
             local_peer_id,
-            links: Vec::new(),
+            links: RwLock::default(),
             policy: RoutePolicy::default(),
             records: Mutex::new(HashMap::new()),
             metrics: None,
@@ -629,8 +649,36 @@ impl TransportRouter {
     /// Add a transport.
     #[must_use]
     pub fn with_link(mut self, link: Arc<dyn Link>) -> Self {
-        self.links.push(link);
+        self.links.get_mut().running.push(link);
         self
+    }
+
+    /// Add a transport to a router in use, or replace the one of its kind.
+    /// The next request may use it.
+    pub fn add_link(&self, link: Arc<dyn Link>) {
+        let kind = link.kind();
+        let mut links = self.links.write();
+        links.running.retain(|l| l.kind() != kind);
+        links.running.push(link);
+        links.missing.remove(&kind);
+        drop(links);
+        // Failures of the previous link say nothing about this one.
+        self.connect_failures.lock().retain(|(_, k), _| *k != kind);
+    }
+
+    /// Take the `kind` transport out of a router in use, if it is there.
+    /// `reason` is what `entangle diag mesh` and `ENTANGLE-E0430` say about
+    /// it until it is added again. A request that already chose the link
+    /// keeps it.
+    pub fn remove_link(&self, kind: TransportKind, reason: impl Into<String>) {
+        let mut links = self.links.write();
+        links.running.retain(|l| l.kind() != kind);
+        links.missing.insert(kind, reason.into());
+    }
+
+    /// Whether any transport is running.
+    pub fn has_links(&self) -> bool {
+        !self.links.read().running.is_empty()
     }
 
     /// Use `policy` to order the transports.
@@ -677,7 +725,7 @@ impl TransportRouter {
 
     /// The transports this router has, in the order they were added.
     pub fn transports(&self) -> Vec<TransportKind> {
-        self.links.iter().map(|l| l.kind()).collect()
+        self.links.read().running.iter().map(|l| l.kind()).collect()
     }
 
     /// The policy in force.
@@ -711,11 +759,12 @@ impl TransportRouter {
             Some(k) => vec![k],
             None => self.policy.order_for(peer),
         };
+        let links = self.links.read();
         let mut out = Vec::new();
         let mut skipped = Vec::new();
         for kind in &order {
             let mut any = false;
-            for link in self.links.iter().filter(|l| l.kind() == *kind) {
+            for link in links.running.iter().filter(|l| l.kind() == *kind) {
                 any = true;
                 if let Availability::Down(reason) = link.availability() {
                     skipped.push(SkippedRoute {
@@ -741,7 +790,10 @@ impl TransportRouter {
             if !any {
                 skipped.push(SkippedRoute {
                     transport: *kind,
-                    reason: "not running on this node".into(),
+                    reason: links
+                        .missing
+                        .get(kind)
+                        .map_or_else(|| "not running on this node".into(), Clone::clone),
                 });
             }
         }
@@ -755,7 +807,7 @@ impl TransportRouter {
             }
         }
         if only.is_none() && self.policy.has_override(peer) {
-            for link in &self.links {
+            for link in &links.running {
                 let kind = link.kind();
                 if !order.contains(&kind) && !skipped.iter().any(|s| s.transport == kind) {
                     skipped.push(SkippedRoute {
