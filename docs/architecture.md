@@ -734,7 +734,7 @@ fn accept_result(env: ResultEnvelope, task: &OneShotTask) -> Result<RawOutput> {
 }
 ```
 
-The metric (a Wasm component) is **never instantiated** for an oversized result. This bounds the verifier's worst-case memory at `N × max_output_bytes` regardless of worker behavior. **Tightening pass — parallel limit audit.** While addressing `A-N1-`,  audited every task-shaped surface for the parallel "missing limit" defect:
+The metric (a Wasm component) is **never instantiated** for an oversized result. This bounds the verifier's worst-case memory at `N × max_output_bytes` regardless of worker behavior. *Implementation note: the submitter reads at most `max_output_bytes` + 64 KiB of an answer, checked against the declared length before anything is allocated. While it decodes an answer it holds both the frame and the output, so up to twice that for a moment.* **Tightening pass — parallel limit audit.** While addressing `A-N1-`,  audited every task-shaped surface for the parallel "missing limit" defect:
 
 - **`max_input_bytes` (OneShotTask):** added (default 16 MiB). Without this, a malicious *submitter* could ask 100 honest workers to fetch 100-GiB blobs and consume their bandwidth — a reverse-direction DoS. Worker validates before fetching `InputRef` blobs from `iroh-blobs`.
 
@@ -966,6 +966,8 @@ The metric CID flows in the envelope so workers know **which** metric the submit
 ### 7.6 Failure handling
 
 Crash → retry per policy. Partition → SWIM marks `dead` after `home`-profile timeout, in-flight tasks reassigned. Deadline miss → cancel. Speculative execution + stragglers are documented in §7.5.
+
+*Implementation note: there is no SWIM membership, so no peer is marked `dead`. A partition is noticed per one-shot task instead: the worker sends a "still running" frame every 5 s on the task's exchange, and after 20 s without any byte the submitter takes it for lost and retries under the task's policy. When the deadline passes, the submitter closes the exchange and sends a `Cancel` frame on a new connection. A worker stops a task whose submitter's connection has ended; behind a silent partition it notices after the QUIC idle timeout (30 s) over `mesh.iroh`, but over `mesh.tailscale` only when the operating system gives up the TCP connection, or at the task's own timeout.*
 
 ---
 

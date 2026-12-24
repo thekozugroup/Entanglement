@@ -39,6 +39,7 @@ use std::time::Duration;
 use entangle_types::peer_id::PeerId;
 
 mod error;
+mod exchange;
 mod framing;
 mod handshake;
 pub mod liveness;
@@ -55,6 +56,7 @@ mod transport_tests;
 mod stream_tests;
 
 pub use error::MeshTailscaleError;
+pub use exchange::{ExchangeLimits, Progress};
 pub use liveness::{
     spawn_liveness, Clock, LivenessConfig, LivenessHandle, LivenessMachine, LivenessSnapshot,
     TokioClock, Transition,
@@ -185,7 +187,9 @@ pub struct MeshTailscaleConfig {
     pub connect_timeout: Duration,
     /// Whole-handshake timeout.
     pub handshake_timeout: Duration,
-    /// Per-request round-trip timeout.
+    /// Round-trip timeout of a [`MeshConn::request`], and how long a server
+    /// waits for a requester that takes no byte of its answer. Requests with
+    /// their own limits ([`MeshConn::request_within`]) do not use it.
     pub request_timeout: Duration,
     /// Server-side idle limit between requests on one connection.
     pub idle_timeout: Duration,

@@ -80,7 +80,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use entangle_mesh_iroh::IrohPeer;
+use entangle_mesh_iroh::{ExchangeLimits, IrohPeer};
 use entangle_mesh_tailscale::TailscalePeer;
 use entangle_types::peer_id::PeerId;
 use entangle_types::task::StreamingTask;
@@ -251,6 +251,7 @@ pub type BuildFrame<'a> = &'a (dyn Fn() -> Vec<u8> + Send + Sync);
 pub struct Outbound<'a> {
     build: BuildFrame<'a>,
     connecting: Connecting,
+    limits: Option<&'a ExchangeLimits>,
 }
 
 impl std::fmt::Debug for Outbound<'_> {
@@ -267,7 +268,22 @@ impl<'a> Outbound<'a> {
         Self {
             build,
             connecting: Connecting::default(),
+            limits: None,
         }
+    }
+
+    /// Run the exchange under `limits` once the connection is set up,
+    /// instead of the link's default request timeout.
+    #[must_use]
+    pub fn within(mut self, limits: Option<&'a ExchangeLimits>) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The limits of the exchange; `None`: the link's default request
+    /// timeout.
+    pub const fn limits(&self) -> Option<&'a ExchangeLimits> {
+        self.limits
     }
 
     /// The connection is set up and nothing has been sent: build the frame
@@ -889,6 +905,21 @@ impl TransportRouter {
         attempt: &AttemptCell,
         budget: Option<Duration>,
     ) -> Result<(Vec<u8>, TransportKind), RouteError> {
+        self.request_within(peer, frame, only, attempt, budget, None)
+            .await
+    }
+
+    /// [`TransportRouter::request_tracked`], each attempt's exchange running
+    /// under `limits` once its link has connected ([`Outbound::within`]).
+    pub async fn request_within(
+        &self,
+        peer: PeerId,
+        frame: BuildFrame<'_>,
+        only: Option<TransportKind>,
+        attempt: &AttemptCell,
+        budget: Option<Duration>,
+        limits: Option<&ExchangeLimits>,
+    ) -> Result<(Vec<u8>, TransportKind), RouteError> {
         let started = tokio::time::Instant::now();
         let (candidates, skipped) = self.candidates(&peer, only);
         if candidates.is_empty() {
@@ -905,7 +936,7 @@ impl TransportRouter {
             attempt.set(kind);
             let left = budget.map(|b| b.saturating_sub(started.elapsed()));
             let limit = self.connect_limit(next.retry, &queue, left);
-            let outbound = Outbound::new(frame);
+            let outbound = Outbound::new(frame).within(limits);
             let sent = link.request(&target, &outbound);
             let result = match within_setup(sent, &outbound.connecting, limit).await {
                 Attempted::Done(result) => result,

@@ -251,16 +251,19 @@ impl LoadedPlugin {
     ///   epoch every `EPOCH_TICK_MS`; this store gets its own absolute
     ///   deadline of `ceil(timeout_ms / EPOCH_TICK_MS)` ticks, so wasm
     ///   execution traps shortly after `timeout_ms` without affecting any
-    ///   concurrent invocation. Every `REVOCATION_CHECK_TICKS` the guest also
-    ///   yields to the async executor, so dropping this future stops even a
-    ///   guest that computes without calling the host. Code that does not
-    ///   run as wasm is not interrupted: one bulk memory instruction, or a
-    ///   file operation already handed to the host, runs to its end first.
+    ///   concurrent invocation.
     /// - **Tokio backstop**: the whole instantiate + call section is wrapped
     ///   in [`tokio::time::timeout`] with a small slack, catching guests
     ///   parked in WASI host futures where no wasm executes.
     ///
     /// Both paths surface as [`HostError::Timeout`].
+    ///
+    /// # Cancellation
+    /// Every `REVOCATION_CHECK_TICKS` (50 ms) a computing guest yields to the
+    /// async executor, so dropping the returned future stops it by then. Code
+    /// that does not run as wasm is not interrupted: one bulk memory
+    /// instruction, or a file operation already handed to the host, runs to
+    /// its end first.
     ///
     /// # Capabilities
     /// The instance's WASI context is built from the plugin's broker grants

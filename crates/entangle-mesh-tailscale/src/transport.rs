@@ -14,6 +14,7 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 
 use crate::error::MeshTailscaleError;
+use crate::exchange::{Activity, ExchangeLimits, Progress, Watched};
 use crate::framing::{read_sealed, read_sealed_opt, write_sealed, Opener, Sealer};
 use crate::handshake::{client_handshake, server_handshake, Admission, Refusal, Remote, Session};
 use crate::protocol::{
@@ -165,6 +166,21 @@ impl PeerAllowlist for StaticAllowlist {
 pub trait RequestHandler: Send + Sync + 'static {
     /// Produce the response for `payload` sent by the authenticated `peer`.
     async fn handle(&self, peer: PeerId, payload: Vec<u8>) -> Vec<u8>;
+
+    /// What to send while [`RequestHandler::handle`] runs; asked once per
+    /// connection.
+    ///
+    /// With `Some`, the frame is sent to the requester each time its
+    /// interval passes before the answer is ready, and the running
+    /// [`RequestHandler::handle`] is dropped as soon as the requester is
+    /// seen to be gone (it closed the connection, or takes no more frames).
+    /// The requester must expect the frame
+    /// ([`ExchangeLimits::progress_frame`]). `None`, the default: the
+    /// requester hears nothing before the answer, and the handler always
+    /// runs to its end.
+    fn progress(&self) -> Option<Progress> {
+        None
+    }
 }
 
 /// Serves connections that selected one sub-protocol (see
@@ -193,12 +209,13 @@ impl<H: RequestHandler> ProtocolHandler for RequestProtocol<H> {
 /// Answer requests on `conn` with `handler` until the peer closes, the
 /// connection idles out or a request fails.
 async fn serve_requests<H: RequestHandler + ?Sized>(conn: &mut MeshConn, handler: &H) {
+    let progress = handler.progress();
     loop {
         match conn.accept_request().await {
-            Ok(Some(req)) => {
+            Ok(Some(mut req)) => {
                 let peer = req.peer();
-                let resp = handler.handle(peer, req.payload().to_vec()).await;
-                if let Err(e) = req.respond(&resp).await {
+                let work = handler.handle(peer, req.take_payload());
+                if let Err(e) = req.answer(work, progress.as_ref()).await {
                     debug!(%peer, error = %e, "mesh.tailscale response failed");
                     return;
                 }
@@ -1009,17 +1026,48 @@ impl MeshConn {
     /// On any error, timeout or cancellation the connection is poisoned (see
     /// the type docs).
     pub async fn request(&mut self, payload: &[u8]) -> Result<Vec<u8>, MeshTailscaleError> {
-        self.begin()?;
-        let max = self.max_frame_bytes;
-        let limit = self.request_timeout;
-        let (stream, sealer, opener) = (&mut self.stream, &mut self.sealer, &mut self.opener);
-        let fut = async {
-            write_sealed(stream, sealer, payload, max).await?;
-            read_sealed(stream, opener, max).await
+        let limits = ExchangeLimits {
+            total: self.request_timeout,
+            silence: None,
+            max_response_bytes: self.max_frame_bytes,
+            progress_frame: None,
         };
-        let resp = match timeout(limit, fut).await {
+        self.request_within(payload, &limits).await
+    }
+
+    /// [`MeshConn::request`] under `limits` instead of the config's
+    /// `request_timeout`.
+    pub async fn request_within(
+        &mut self,
+        payload: &[u8],
+        limits: &ExchangeLimits,
+    ) -> Result<Vec<u8>, MeshTailscaleError> {
+        self.begin()?;
+        let max_sent = self.max_frame_bytes;
+        let max_received = limits.max_response_bytes.min(self.max_frame_bytes);
+        let activity = Activity::new(limits.silence);
+        let mut stream = Watched::new(&mut self.stream, &activity);
+        let (sealer, opener) = (&mut self.sealer, &mut self.opener);
+        let answer = async {
+            write_sealed(&mut stream, sealer, payload, max_sent).await?;
+            activity.request_written(payload.len());
+            loop {
+                let frame = read_sealed(&mut stream, opener, max_received).await?;
+                if limits.progress_frame.as_ref() != Some(&frame) {
+                    return Ok(frame);
+                }
+            }
+        };
+        let exchange = async {
+            tokio::select! {
+                biased;
+                answer = answer => answer,
+                after = activity.silent() => Err(MeshTailscaleError::PeerSilent(after)),
+            }
+        };
+        let resp = match timeout(limits.total, exchange).await {
             Ok(r) => r?,
-            Err(_) => return Err(MeshTailscaleError::request_timeout(limit)),
+            Err(_) => return Err(MeshTailscaleError::request_timeout(limits.total)),
         };
         self.poisoned = false;
         Ok(resp)
@@ -1081,19 +1129,78 @@ impl MeshRequest<'_> {
         self.conn.remote.peer_id
     }
 
-    /// Send the response frame.
-    pub async fn respond(self, payload: &[u8]) -> Result<(), MeshTailscaleError> {
+    /// Take ownership of the payload, keeping the ability to respond.
+    fn take_payload(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.payload)
+    }
+
+    /// Respond with what `work` returns.
+    ///
+    /// With `progress`, its frame is sent each time its interval passes
+    /// before `work` is done, and `work` is dropped, which cancels it, once
+    /// the requester has closed the connection or takes no more frames. A
+    /// requester behind a network that silently drops everything is not
+    /// noticed here until the operating system gives the connection up.
+    async fn answer(
+        self,
+        work: impl std::future::Future<Output = Vec<u8>>,
+        progress: Option<&Progress>,
+    ) -> Result<(), MeshTailscaleError> {
+        let Some(progress) = progress else {
+            let response = work.await;
+            return self.respond(&response).await;
+        };
+        let gone = || {
+            MeshTailscaleError::Stream(
+                "the requester is gone; the work on its answer was stopped".into(),
+            )
+        };
         let max = self.conn.max_frame_bytes;
-        let limit = self.conn.request_timeout;
+        let mut ticks =
+            tokio::time::interval_at(tokio::time::Instant::now() + progress.every, progress.every);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // A requester sends nothing while it waits, so the connection
+        // becomes readable when it closes. If it did send something, the
+        // end of the stream can no longer be seen without reading, and only
+        // a failing progress frame tells that it is gone.
+        let mut watch_end = true;
+        tokio::pin!(work);
+        let response = loop {
+            tokio::select! {
+                response = &mut work => break response,
+                seen = async { self.conn.stream.peek(&mut [0u8; 1]).await }, if watch_end => {
+                    match seen {
+                        Ok(0) | Err(_) => return Err(gone()),
+                        Ok(_) => watch_end = false,
+                    }
+                    continue;
+                }
+                _ = ticks.tick() => {}
+            }
+            let conn = &mut *self.conn;
+            let sent = write_sealed(&mut conn.stream, &mut conn.sealer, &progress.frame, max);
+            match timeout(progress.every, sent).await {
+                Ok(sent) => sent?,
+                Err(_) => return Err(gone()),
+            }
+        };
+        self.respond(&response).await
+    }
+
+    /// Send the response frame. Fails once the requester has taken no byte
+    /// of it for the config's `request_timeout`, or has taken it slower than
+    /// 64 KiB per second after that time.
+    pub async fn respond(self, payload: &[u8]) -> Result<(), MeshTailscaleError> {
         let conn = &mut *self.conn;
-        match timeout(
-            limit,
-            write_sealed(&mut conn.stream, &mut conn.sealer, payload, max),
-        )
-        .await
-        {
-            Ok(r) => r?,
-            Err(_) => return Err(MeshTailscaleError::request_timeout(limit)),
+        let stalled = conn.request_timeout;
+        let total = stalled + Duration::from_secs((payload.len() / (64 * 1024)) as u64);
+        let activity = Activity::new(Some(stalled));
+        let mut stream = Watched::new(&mut conn.stream, &activity);
+        tokio::select! {
+            biased;
+            sent = write_sealed(&mut stream, &mut conn.sealer, payload, conn.max_frame_bytes) => sent?,
+            _ = activity.silent() => return Err(MeshTailscaleError::request_timeout(stalled)),
+            () = tokio::time::sleep(total) => return Err(MeshTailscaleError::request_timeout(total)),
         }
         conn.poisoned = false;
         Ok(())

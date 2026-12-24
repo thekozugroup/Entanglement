@@ -407,6 +407,7 @@ canonical range table, maintained in
 | E0300–E0301 | Task execution (output-size limit, timeout) |
 | E0302–E0305 | Integrity policy enforcement (`entangle-runtime`) |
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
+| E0328–E0334 | Remote one-shot tasks (`entangle-mesh-iroh`, `entangle-mesh-tailscale`, `entangle-scheduler`; see §11 "Failure handling"): the worker sent nothing for 20 s and is taken for lost, over iroh or the LAN (E0328) or the tailnet (E0329), always inside an E0432 that says whether it was retried; the peer speaks another scheduler wire version (E0330, run the same Entanglement version on both nodes); no answer before the task's deadline (E0331) |
 | E0350–E0399 | Streaming tasks (`entangle_scheduler::stream::StreamError`; see §17): integrity policy not usable for a stream (E0350), invalid task field or limit (E0351), chunk signature or sequence rejected (E0352), `max_total_bytes` (E0353) or `max_chunk_bytes` (E0354) exceeded, credit violation (E0355), peer lost after missed heartbeats (E0356), submitter unresponsive (E0357), cancelled (E0358), protocol violation (E0359), unsupported stream wire version (E0360), the other end closed the stream and said why (E0361), bad end-of-stream frame (E0362), transport failure under the stream (E0363; carries an E0430–E0433 routing error; E0434/E0435 are config errors raised before any stream exists), wall-clock timeout (E0364), input over `max_input_bytes` (E0365), operation on a closed stream (E0366), executor observed another policy hash (E0367), executor outside the `TrustedExecutor` allowlist (E0368), plugin failure (E0369), policy envelope rejected (E0370), chunk-count allowance exceeded (E0371) |
 | E0470–E0489 | Scheduler failure handling and submit-time checks (see §11, §17): a `Deterministic` task for a plugin whose manifest declares non-determinism (E0470; also answered by an executor as `nondeterministic`), an unknown `--workload` (E0471), workload `a` without the executors to trust (E0472), a one-shot-only workload used for a stream (E0473), a stalled stream preempted by the scheduler (E0474), a supervised stream that ran out of attempts (E0475, carrying the last attempt's error) |
 | E0430–E0435 | Scheduler transport selection (`entangle_scheduler::transport::RouteError`; see §20): no route to the peer on any usable transport (E0430), every candidate failed to connect (E0431), a transport failed after the request was sent and it was not retried (E0432), a frame over the transport cap (E0433), an unknown transport name in `[mesh] preferred` / `[mesh.overrides]` (E0434), an unusable `[mesh.overrides]` entry (E0435) |
@@ -736,7 +737,7 @@ tailscale-cli = ""             # empty = `tailscale` on $PATH
   or stream to a peer holds one connection (until the answer, or for the
   stream's life), and the node runs at most 4 connection setups and holds
   at most 16 connections per peer at a time. Work beyond that waits for a
-  slot (up to the 30 s request timeout) instead of failing; the wait counts
+  slot (up to 30 s) instead of failing; the wait counts
   as connecting, so a peer also reachable another way may be served there
   meanwhile (§20).
 
@@ -783,6 +784,13 @@ per peer (§20). It is used only while liveness is `active`: in `stopped` or
 transport, so peers also known over iroh or the LAN are re-routed there, and
 peers known only over the tailnet fail fast with `ENTANGLE-E0430` instead of
 dialling.
+
+Discovery probes the nodes that `tailscale status` lists as online every 60 s,
+and earlier when that list changes: a node that comes online is found within a
+few seconds, or within about 15 s if a round has only just begun. A node that
+was already online when `entangled` was started on it is found by the next
+60 s round. The output of the `tailscale` command is limited to 32 MiB and
+10 s; beyond either, the poll fails with `ENTANGLE-E0649`.
 
 The trusted peers that a discovery round finds are also workers a task can be
 placed on, until they leave the tailnet or the tailnet stops being `active`
@@ -937,8 +945,10 @@ Known limitations:
   check from a colluder. Nothing in the code changes this; mitigate with more
   replicas.
 
-Scheduler wire version: v2 (task frames carry the policy and its hash). A
-node running an older build answers `unsupported-version`; upgrade both ends.
+Scheduler wire version: v3 (a worker sends "still running" frames while it
+works; v2 added the policy and its hash). Two nodes with different versions
+refuse each other's tasks at once with `ENTANGLE-E0330` (`unsupported scheduler
+wire version`); upgrade both ends.
 
 ---
 
@@ -949,16 +959,31 @@ back up:
 
 * **What is retried** — only a failure that says nothing about the task: the
   transport failed **after the request was sent and before any answer**
-  (`ENTANGLE-E0432`: the worker crashed or the connection was lost), or the
+  (`ENTANGLE-E0432`: the worker crashed, the connection was lost, or the
+  worker sent nothing for 20 s, see below), or the
   worker **could not be reached** (`E0430`, `E0431`). An answer from the worker
   (a plugin error, a plugin that is not loaded, a policy, capability-token or
   allowlist refusal), an integrity failure (oversized output, policy-hash
-  mismatch) and a **timeout** are final. A timeout is the task running into
-  its own `timeout_ms`, **or the transport's own per-request timeout**
-  (iroh's and the tailnet's `request_timeout`, 30 s by default): the worker
-  may still be running the task, so retrying would run it twice. A remote
-  task that needs longer than the transport's request timeout therefore
-  fails with `E0432` ("request timed out") rather than being re-run.
+  mismatch) and a **timeout** (`E0331`: no answer within the task's own
+  `timeout_ms` plus 10 s for the network) are final.
+* **How long a task may run** — as long as its `timeout_ms` says, on every
+  transport; a worker runs no remote task for longer than 5 minutes. The
+  transports' own request timeout (30 s) is for control traffic and does not
+  apply to tasks.
+* **How a lost worker is noticed** — a worker says every 5 s that it still
+  runs the task. When nothing at all arrives for 20 s, the submitter takes
+  the worker for lost (`E0328`, `E0329`), although the connection reports no
+  error: the worker is frozen, or the network between the two drops
+  everything. After a large input the limit is up to 16 s longer. The 5 s and
+  20 s are fixed.
+* **A missed deadline stops the work** — the submitter closes the connection
+  and sends the worker a `Cancel` control frame on a new one.
+* **A submitter that is gone stops the work** — a worker stops a task when
+  the submitter's connection closes; its `entangle_remote_serve_total` counts
+  it as `abandoned`. When the network silently drops everything, the
+  worker notices after about 30 s over iroh. Over the tailnet it notices only
+  when the operating system gives the connection up, which can take many
+  minutes; until then the task runs on, at most to its own timeout.
 * **The lost copy is cancelled first** — after a failure lost after send,
   the dispatcher sends that attempt's worker a `Cancel` control frame and
   waits for its answer (at most 2 s) before the retry starts: only the
@@ -980,8 +1005,8 @@ back up:
   another eligible worker (same rules). The first **valid** result (within
   `max_output_bytes`, echoing the dispatched policy hash) wins; the other copy
   is cancelled: its request is dropped and a `Cancel` control frame tells its
-  worker, which stops the run at its next await point (a wasm guest busy in a
-  host-call-free loop runs to the end of it) and frees its slot. For a
+  worker, which stops the run at its next await point (for a computing wasm
+  guest within about 50 ms) and frees its slot. For a
   replicated policy the backup only ever **replaces** the slow replica — the
   result still has exactly `N` replicas. `won` / `lost` are counted only
   when a backup was actually launched (with no other eligible worker, no
@@ -1617,7 +1642,7 @@ scrape_configs:
 | `entangle_rpc_requests_total` | counter | `method`, `outcome` (`ok`/`error`) | RPC requests. |
 | `entangle_rpc_request_duration_seconds` | histogram | `method` | RPC handling time. |
 | `entangle_remote_dispatch_total` | counter | `outcome`, `transport` | Tasks this node sent to a peer: `ok`, `transport_error`, `output_too_large`, `error`, or `rejected_<code>` for a peer's refusal (`rejected_not_authorized`, `rejected_plugin_not_loaded`, ...). `transport` is the one that carried it (or was being tried when it failed): `local`, `tailscale`, `iroh`, or `none` when no transport had a route. |
-| `entangle_remote_serve_total` | counter | `outcome`, `transport` | Frames this node answered for peers: `ok`, `ack`, or the refusal code (`not-authorized`, `plugin-not-loaded`, ...). `transport` is the one the frame arrived on: `iroh` (which includes LAN dialling, `local` on the sender's side) or `tailscale`. |
+| `entangle_remote_serve_total` | counter | `outcome`, `transport` | Frames this node answered for peers: `ok`, `ack`, or the refusal code (`not-authorized`, `plugin-not-loaded`, ...), and `abandoned` for a request whose sender was gone before it was answered. `transport` is the one the frame arrived on: `iroh` (which includes LAN dialling, `local` on the sender's side) or `tailscale`. |
 | `entangle_remote_stream_opens_total` | counter | `outcome` (`ok`, `transport_error`, `no_route`), `transport` | Streams this node opened to peers through the transport router (§20). |
 | `entangle_integrity_verdicts_total` | counter | `policy`, `outcome` | One per `compute/dispatch`: `policy` is `none`, `deterministic`, `semantic-equivalent`, `trusted-executor` or `attested`; `outcome` is `accepted`, `rejected` (integrity refusal), `output_size_exceeded` or `failed` (placement/transport/execution). |
 | `entangle_integrity_spot_checks_total` | counter | `policy`, `outcome` (`confirmed`, `mismatch`, `inconclusive`, `skipped_saturated`, `skipped_no_checker`) | Layer-2 spot-checks (§11): finished re-runs by verdict (`mismatch` is an attestation failure, `ENTANGLE-E0319`), and sampled tasks that were not re-run. |
@@ -1729,7 +1754,7 @@ The message of an event the daemon itself logs is sent as it is.
 
 **Across the mesh.** When a remote dispatch happens inside a recorded span,
 the task frame carries a W3C `traceparent` (an optional trailing extension on
-the scheduler wire v2 task frame), over whichever transport carries it. The worker's `remote.task.execute` span
+the scheduler wire task frame), over whichever transport carries it. The worker's `remote.task.execute` span
 joins that trace, so one trace shows the submitter's `remote.dispatch` and the
 worker's execution (and its `plugin.invoke`) as parent and child. The worker
 treats the value as untrusted: it only chooses which trace the span belongs
@@ -2778,8 +2803,10 @@ Everything after the connection is up is final:
 * an answer from the peer — success, or a refusal such as `not-authorized`
   or `plugin-not-loaded` — is the result, never resent elsewhere;
 * a transport failure once the request may have reached the peer (a reset
-  mid-response, a response timeout, an over-cap frame) fails the dispatch
-  with `ENTANGLE-E0432` / `E0433` rather than risking a second execution.
+  mid-response, a silent worker, an over-cap frame) fails the attempt with
+  `ENTANGLE-E0432` / `E0433` instead of trying the peer's next transport,
+  which would risk a second execution there. Whether another attempt follows
+  is the task's retry policy (§11).
 
 When no candidate exists the dispatch fails at once with `ENTANGLE-E0430`
 (naming, per transport, why it had none); when every candidate failed to
@@ -2812,13 +2839,13 @@ the task or stream server.
 | Symptom | Likely cause and fix |
 |---|---|
 | `ENTANGLE-E0430 ... tailscale: tailnet stopped (NeedsLogin)` | The tailnet is down and the peer is known only there. `tailscale up`, or give it a `[scheduler] peers` address. |
-| `... tailscale: not a tailnet discovery candidate` | The peer is not online in the tailnet, does not run `entangled` with `mesh.tailscale`, or uses another `[mesh.tailscale] port`. Discovery runs every 60 s; `entangle diag mesh` shows the candidate count. |
+| `... tailscale: not a tailnet discovery candidate` | The peer is not online in the tailnet, does not run `entangled` with `mesh.tailscale`, or uses another `[mesh.tailscale] port`. Discovery runs every 60 s and when a node comes online; `entangle diag mesh` shows the candidate count. |
 | `... local: no mDNS sighting with a dialable address` | The peer is not on the LAN, mDNS is blocked, or it runs without `"iroh"` (nothing to dial). |
 | `... iroh: not in the address book ([scheduler] peers)` | Add the peer's long address under `[scheduler] peers` (it must also be trusted). |
 | `ENTANGLE-E0431 ... tailscale: ... rejected us (we are not in its allowlist)` | The peer runs `entangle-on-top` and has not trusted this node: pair the two (`entangle pair`) or `entangle mesh trust` this node on the peer. |
 | `... does not serve entangle/scheduler/1 over mesh.tailscale` | The peer's tailnet listener predates this release (it answered without protocol selection). Upgrade it; until then the router falls back to the next transport. |
 | Traffic uses a slower transport than expected | Check the `route:` line in `entangle diag mesh` (order, skips, last used) and `[mesh] preferred` / `[mesh.overrides]`. A connect failure on the first candidate (e.g. a stale tailnet address) silently falls back; `RUST_LOG=entangle_scheduler=debug` logs each failed attempt. |
-| `ENTANGLE-E0432` | The connection broke after the request was sent; the task may or may not have run on the peer, so it was not retried. Re-submit if the task is idempotent. |
+| `ENTANGLE-E0432` | The connection broke after the request was sent, or the worker sent nothing for 20 s (`E0328`, `E0329` in the message). A one-shot task was retried as far as its retry policy allows (§11); it may have run on the peer. |
 
 ---
 

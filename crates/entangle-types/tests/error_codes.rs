@@ -37,6 +37,11 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-scheduler/src/transport/error.rs",
     // Trust files (E0107, E0108).
     "../entangle-peers/src/errors.rs",
+    // Remote one-shot tasks: another wire version (E0330), and a worker that
+    // fell silent (E0328, E0329), next to each transport's own codes.
+    "../entangle-scheduler/src/wire.rs",
+    "../entangle-mesh-iroh/src/error.rs",
+    "../entangle-mesh-tailscale/src/error.rs",
     // Submit-time refusals and workload presets (E0470–E0473).
     "../entangle-scheduler/src/submit.rs",
     // Keyring files (E0436–E0439).

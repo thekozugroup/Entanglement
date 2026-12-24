@@ -1,7 +1,8 @@
 //! Wire format for cross-node one-shot task dispatch.
 //!
-//! One request/response pair travels over a single [`ALPN_SCHEDULER`] frame
-//! (see `entangle-mesh-iroh`). A request frame is either a **task** (run this
+//! One request/response pair travels as one [`ALPN_SCHEDULER`] frame each way
+//! (see `entangle-mesh-iroh`), with [`running_frame`]s before the response
+//! while a task runs. A request frame is either a **task** (run this
 //! plugin once) or a **control** frame about a task already in flight. The encoding is [postcard] — a compact,
 //! non-self-describing binary serde format that is already in this
 //! workspace's dependency tree, so nothing heavy is pulled in for it.
@@ -28,14 +29,20 @@
 //!   [`crate::work_unit`]); a successful response echoes the hash the
 //!   executor observed. v1 peers are refused with
 //!   [`WireError::UnsupportedVersion`] / [`RemoteErrorCode::UnsupportedVersion`].
+//! * **v3** — while a request is being answered the executor sends a
+//!   [`running_frame`] every 5 s, and the submitter takes an executor that
+//!   sent nothing for 20 s for lost. A v2 submitter would take the first such
+//!   frame for the answer, and a v2 executor never sends one, so the two
+//!   refuse each other as v1 and v2 do: at once, with an error that names
+//!   both versions.
 //!
-//! ## Extension blocks (still v2)
+//! ## Extension blocks (since v2)
 //!
 //! A task frame may be followed by tagged extension blocks, each at most
 //! once, in any order: [`TRACE_EXTENSION_TAG`] (the submitter's
 //! `traceparent`) and [`CAPABILITY_EXTENSION_TAG`] (the per-request
 //! capability token, see [`crate::capability`]). A frame without them is
-//! byte-for-byte a plain v2 frame, so nodes that predate a block keep
+//! byte-for-byte a plain frame, so nodes that predate a block keep
 //! talking to nodes that do not send it; a node that predates a block
 //! refuses a frame carrying it as malformed (trailing bytes).
 //!
@@ -99,8 +106,39 @@ pub const COMPONENT_EXTENSION_TAG: u8 = 0xE3;
 pub const MAX_CAPABILITY_EXTENSION_BYTES: usize = 1 + 5 + crate::capability::MAX_TOKEN_BYTES;
 
 /// Current envelope version. Bump on any change to the field layout of
-/// [`RemoteRequest`] or [`RemoteTaskResponse`].
-pub const WIRE_VERSION: u16 = 2;
+/// [`RemoteRequest`] or [`RemoteTaskResponse`], or to what is sent when.
+pub const WIRE_VERSION: u16 = 3;
+
+/// The most bytes a response frame has besides the task's output: envelope,
+/// policy hash, executed-component block, or a refusal with its message
+/// ([`MAX_ERROR_MESSAGE_BYTES`]).
+pub const RESPONSE_OVERHEAD_BYTES: usize = 64 * 1024;
+
+/// The longest [`RemoteOutcome::Err`] message an executor sends; a longer one
+/// (a plugin chooses the text of its errors) is cut, so that every refusal
+/// fits the [`response_cap`] of every task.
+pub const MAX_ERROR_MESSAGE_BYTES: usize = 16 * 1024;
+
+/// The byte after the version in a [`running_frame`]. No [`RemoteOutcome`]
+/// starts with it, so the frame can never be taken for an answer.
+const RUNNING_MARK: u8 = 0xF0;
+
+/// The frame an executor sends while it works on an answer: nothing but
+/// "still running".
+pub fn running_frame() -> Vec<u8> {
+    let mut frame = postcard::to_allocvec(&WIRE_VERSION).unwrap_or_default();
+    frame.push(RUNNING_MARK);
+    frame
+}
+
+/// The largest response frame a submitter reads for a task that may return
+/// `max_output_bytes`: a peer cannot make it hold more than that.
+pub fn response_cap(max_output_bytes: u64) -> usize {
+    usize::try_from(max_output_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(RESPONSE_OVERHEAD_BYTES)
+        .min(MAX_FRAME_BYTES)
+}
 
 /// Every frame a caller sends an executor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,14 +399,22 @@ impl RemoteTaskResponse {
         }
     }
 
-    /// A failure response at the current [`WIRE_VERSION`].
+    /// A failure response at the current [`WIRE_VERSION`]. The message is cut
+    /// to [`MAX_ERROR_MESSAGE_BYTES`].
     pub fn err(code: RemoteErrorCode, message: impl Into<String>) -> Self {
+        let mut message = message.into();
+        if message.len() > MAX_ERROR_MESSAGE_BYTES {
+            const CUT: &str = "... (cut)";
+            let mut end = MAX_ERROR_MESSAGE_BYTES - CUT.len();
+            while !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            message.truncate(end);
+            message.push_str(CUT);
+        }
         Self {
             v: WIRE_VERSION,
-            outcome: RemoteOutcome::Err {
-                code,
-                message: message.into(),
-            },
+            outcome: RemoteOutcome::Err { code, message },
             component: None,
         }
     }
@@ -491,7 +537,10 @@ impl std::fmt::Display for RemoteErrorCode {
 #[non_exhaustive]
 pub enum WireError {
     /// The peer speaks an envelope version this node does not understand.
-    #[error("unsupported scheduler wire version {got} (this node speaks {expected})")]
+    #[error(
+        "ENTANGLE-E0330: unsupported scheduler wire version {got} (this node speaks {expected}); \
+         run the same Entanglement version on both nodes"
+    )]
     UnsupportedVersion {
         /// The version the peer declared.
         got: u16,
@@ -720,6 +769,20 @@ pub fn decode_response(
     bytes: &[u8],
     max_output_bytes: u64,
 ) -> Result<RemoteTaskResponse, WireError> {
+    // An `Ok` response starts with the version, the variant index 0 and the
+    // output's length. Refuse a too-large output from these, before the
+    // decoder copies it out. (A length the frame does not hold is malformed,
+    // which the decoder reports.)
+    if let Ok(((WIRE_VERSION, 0, actual), after)) =
+        postcard::take_from_bytes::<(u16, u32, u64)>(bytes)
+    {
+        if actual > max_output_bytes && actual <= after.len() as u64 {
+            return Err(WireError::OutputTooLarge {
+                declared: max_output_bytes,
+                actual,
+            });
+        }
+    }
     let (mut resp, mut rest) = decode_prefix::<RemoteTaskResponse>(bytes)?;
     if let RemoteOutcome::Ok { output, .. } = &resp.outcome {
         let actual = output.len() as u64;
@@ -1144,7 +1207,7 @@ mod tests {
     }
 
     /// A v1 frame (no policy envelope) is refused as a version mismatch, not
-    /// parsed into a v2 task with a garbage policy.
+    /// parsed into a task with a garbage policy.
     #[test]
     fn a_v1_frame_is_refused_by_version() {
         #[derive(Serialize)]
@@ -1198,6 +1261,74 @@ mod tests {
             }
             other => panic!("expected OutputTooLarge, got {other:?}"),
         }
+    }
+
+    /// The output's length is checked before the output is copied out of the
+    /// frame: the size error is reported although the frame does not decode
+    /// (its policy hash is missing). A length the frame does not hold is not
+    /// a size, and stays malformed.
+    #[test]
+    fn oversize_output_is_refused_from_its_length() {
+        #[derive(Serialize)]
+        struct Prefix(u16, u32, Vec<u8>);
+        let mut bytes = postcard::to_allocvec(&Prefix(WIRE_VERSION, 0, vec![1; 2048])).unwrap();
+        assert!(matches!(
+            decode_response(&bytes, 1024),
+            Err(WireError::OutputTooLarge {
+                declared: 1024,
+                actual: 2048
+            })
+        ));
+        bytes.truncate(bytes.len() - 1);
+        assert!(matches!(
+            decode_response(&bytes, 1024),
+            Err(WireError::Malformed(_))
+        ));
+    }
+
+    /// A running frame is not an answer, and no answer is a running frame.
+    #[test]
+    fn a_running_frame_is_never_taken_for_an_answer() {
+        let running = running_frame();
+        assert_eq!(running, [3, RUNNING_MARK]);
+        assert!(matches!(
+            decode_response(&running, u64::MAX),
+            Err(WireError::Malformed(_))
+        ));
+    }
+
+    /// Every refusal fits the smallest response cap, however long the text a
+    /// plugin gave its error, and the cut keeps the text valid.
+    #[test]
+    fn a_long_error_message_is_cut_to_fit_every_response_cap() {
+        let long = "\u{e9}".repeat(1024 * 1024);
+        let resp = RemoteTaskResponse::err(RemoteErrorCode::Execution, long);
+        let bytes = encode_response(&resp).expect("encode");
+        assert!(bytes.len() <= response_cap(0), "{}", bytes.len());
+        match decode_response(&bytes, 0).expect("decodes").outcome {
+            RemoteOutcome::Err { message, .. } => {
+                assert!(message.len() <= MAX_ERROR_MESSAGE_BYTES);
+                assert!(message.ends_with("\u{e9}... (cut)"));
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// A response with an output of the declared size fits its cap, with the
+    /// executed-component block, and the cap never exceeds a frame.
+    #[test]
+    fn the_response_cap_leaves_room_for_a_full_output() {
+        let hash = policy_hash(&IntegrityPolicy::None);
+        for size in [0usize, 1024, 1024 * 1024] {
+            let resp = RemoteTaskResponse::ok(vec![1; size], hash).with_component(Some([2; 32]));
+            let bytes = encode_response(&resp).expect("encode");
+            assert!(bytes.len() <= response_cap(size as u64));
+        }
+        assert_eq!(response_cap(u64::MAX), MAX_FRAME_BYTES);
+        assert_eq!(
+            response_cap(OneShotTask::DEFAULT_MAX_OUTPUT_BYTES),
+            MAX_FRAME_BYTES
+        );
     }
 
     /// An oversized output followed by a trailing byte is still an oversized

@@ -179,3 +179,21 @@ async fn stress_fixture_echoes_input_under_default_limits() {
         .expect("run");
     assert_eq!(result.output, b"echo-me");
 }
+
+/// A computing guest gives the thread back every few epoch ticks: on a runtime
+/// with one thread, other tasks run beside it, and dropping its future stops
+/// it long before it would have returned (30 s).
+#[tokio::test(flavor = "current_thread")]
+async fn a_spinning_guest_yields_and_stops_when_its_future_is_dropped() {
+    let engine = HostEngine::new().expect("engine");
+    let plugin = load_stress(&engine);
+    let started = Instant::now();
+    let run = plugin.run_one_shot(&engine, b"spin:30000", 60_000);
+    let stopped = tokio::time::timeout(Duration::from_millis(200), run).await;
+    assert!(stopped.is_err(), "the guest cannot have finished");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the timer ran only after {:?}",
+        started.elapsed()
+    );
+}

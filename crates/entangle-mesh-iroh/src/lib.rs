@@ -45,7 +45,9 @@
 //! payload — capped at [`MAX_FRAME_BYTES`]. The cap is enforced against the
 //! header before any allocation; see the threat-model note on the framing
 //! module. Request/response traffic carries one frame each way per QUIC
-//! stream; [`FramedStream`] carries many (see the `stream` module).
+//! stream; [`FramedStream`] carries many (see the `stream` module). A server
+//! whose answer takes long may send [`Progress`] frames before it, which a
+//! client that knows them skips ([`MeshConn::request_within`]).
 //!
 //! # Example
 //!
@@ -76,6 +78,7 @@
 #![warn(missing_docs)]
 
 mod error;
+mod exchange;
 mod framing;
 mod peer;
 mod stream;
@@ -88,11 +91,12 @@ use entangle_types::peer_id::PeerId;
 use entangle_types::task::OneShotTask;
 
 pub use crate::error::MeshIrohError;
+pub use crate::exchange::{ExchangeLimits, Progress};
 pub use crate::peer::{format_node_addr, parse_node_addr, IrohPeer};
 pub use crate::stream::{
     duplex_pair, FramedRecv, FramedSend, FramedStream, DEFAULT_DUPLEX_BUFFER, STREAM_ABANDONED,
 };
-pub use crate::transport::{serve, MeshConn, MeshIroh, MeshRequest};
+pub use crate::transport::{serve, serve_with_progress, MeshConn, MeshIroh, MeshRequest};
 
 /// ALPN for mesh membership / control traffic (spec §6.7). The default.
 pub const ALPN_CONTROL: &[u8] = b"entangle/control/1";
@@ -132,6 +136,9 @@ pub const MAX_FRAME_BYTES: usize = OneShotTask::DEFAULT_MAX_INPUT_BYTES as usize
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Default deadline for one request/response round-trip on a live connection.
+///
+/// For control traffic. A request whose answer may take longer brings its
+/// own limits ([`MeshConn::request_within`]).
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Configuration for the `mesh.iroh` transport.
@@ -153,7 +160,8 @@ pub struct MeshIrohConfig {
     pub extra_alpns: Vec<Vec<u8>>,
     /// Deadline for [`MeshTransport::connect`].
     pub connect_timeout: Duration,
-    /// Deadline for one [`MeshConn::request`] round-trip.
+    /// Deadline for one [`MeshConn::request`] round-trip. Requests with their
+    /// own limits ([`MeshConn::request_within`]) do not use it.
     pub request_timeout: Duration,
     /// Per-frame payload cap. Clamped to [`MAX_FRAME_BYTES`]; a smaller value
     /// is honoured, a larger one is not.
@@ -268,6 +276,22 @@ pub trait MeshTransport: std::fmt::Debug + Send + Sync {
     ) -> Result<Vec<u8>, MeshIrohError> {
         let payload = frame();
         self.request(peer, &payload).await
+    }
+
+    /// [`MeshTransport::request_with`] under `limits` instead of the
+    /// transport's default request timeout.
+    ///
+    /// The default ignores `limits` and calls
+    /// [`MeshTransport::request_with`]: the caller must still bound the
+    /// request and check the size of the answer.
+    async fn request_within(
+        &self,
+        peer: &IrohPeer,
+        frame: &(dyn Fn() -> Vec<u8> + Send + Sync),
+        limits: &ExchangeLimits,
+    ) -> Result<Vec<u8>, MeshIrohError> {
+        let _ = limits;
+        self.request_with(peer, frame).await
     }
 
     /// Wait for the next inbound connection.
