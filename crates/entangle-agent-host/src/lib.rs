@@ -11,6 +11,7 @@
 pub mod adapters;
 pub mod audit;
 pub mod builtin;
+pub mod discovery;
 pub mod errors;
 pub mod gateway;
 mod http_downstream;
@@ -22,6 +23,7 @@ pub use adapters::{
 };
 pub use audit::{AuditEvent, AuditFile, AuditLimits, AuditLine, AuditOptions};
 pub use builtin::{BuiltinServer, EntangleTools, PluginBackend, PluginTool, ENTANGLE_SERVER_NAME};
+pub use discovery::{Discovery, FoundServer, Original, Scope, ServerSettings};
 pub use errors::{AdapterError, SessionError};
 pub use gateway::{
     generate_bearer_token, AuditDecision, AuditOutcome, AuditRecord, AuditSink, Decision, Gateway,

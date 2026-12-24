@@ -110,6 +110,7 @@
 //! (E0669 is `SessionError::NotActivated`.)
 
 use crate::adapters::McpServerSpec;
+use crate::discovery::ServerSettings;
 use crate::http_downstream::{HttpError, HttpTarget};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -778,10 +779,14 @@ impl StdioProc {
         command: &str,
         args: &[String],
         env: &BTreeMap<String, String>,
+        cwd: Option<&camino::Utf8Path>,
         timeout: Duration,
         max_message: usize,
     ) -> Result<Arc<Self>, DsError> {
         let mut cmd = Command::new(command);
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
         cmd.args(args)
             .envs(env)
             .stdin(std::process::Stdio::piped())
@@ -1091,6 +1096,8 @@ struct Downstream {
     name: String,
     spec: McpServerSpec,
     timeout: Duration,
+    /// See [`Gateway::with_server_settings`].
+    settings: ServerSettings,
     proc: tokio::sync::Mutex<Option<Arc<StdioProc>>>,
     /// `protocolVersion` from the latest client `initialize`. A respawned
     /// process is handshaken with it, so its cached result carries the
@@ -1192,6 +1199,23 @@ fn http_err(e: HttpError) -> DsError {
 }
 
 impl Downstream {
+    /// How long the server gets to answer `initialize` (which for a stdio
+    /// server includes starting it).
+    fn startup_timeout(&self) -> Duration {
+        self.settings
+            .startup_timeout
+            .map_or(self.timeout, |t| t.max(self.timeout))
+    }
+
+    /// How long one request may take.
+    fn request_timeout(&self, msg: &Value) -> Duration {
+        let is_call = msg.get("method").and_then(Value::as_str) == Some("tools/call");
+        self.settings
+            .call_timeout
+            .filter(|_| is_call)
+            .unwrap_or(self.timeout)
+    }
+
     /// The `Mcp-Session-Id` to return to clients of an HTTP route.
     fn http_session_id(&self) -> Option<String> {
         self.http.as_ref()?.public_session.lock().clone()
@@ -1225,7 +1249,7 @@ impl Downstream {
         });
         init["id"] = json!(route.next_id());
         let reply = target
-            .post(&init, None, None, self.timeout, self.max_message)
+            .post(&init, None, None, self.startup_timeout(), self.max_message)
             .await
             .map_err(http_err)?;
         let Some(mut resp) = reply.message else {
@@ -1304,6 +1328,7 @@ impl Downstream {
         // client of this session may be using too); the client's id is
         // restored on the reply.
         let client_id = msg.get("id").cloned().unwrap_or(Value::Null);
+        let timeout = self.request_timeout(&msg);
         let id = route.next_id();
         msg["id"] = json!(id);
         let _entry = HttpInFlight::new(route, id, &client_id);
@@ -1312,7 +1337,7 @@ impl Downstream {
                 &msg,
                 session.as_deref(),
                 protocol.as_deref(),
-                self.timeout,
+                timeout,
                 self.max_message,
             )
             .await
@@ -1453,6 +1478,7 @@ impl Downstream {
             command,
             args,
             env,
+            self.settings.cwd.as_deref(),
             self.timeout,
             self.max_message,
         )?;
@@ -1473,7 +1499,7 @@ impl Downstream {
                 }
             })
         });
-        let resp = match p.request(init, self.timeout).await {
+        let resp = match p.request(init, self.startup_timeout()).await {
             Ok(r) => r,
             Err(e) => {
                 p.kill().await;
@@ -1552,7 +1578,8 @@ impl Downstream {
                 return Ok(json!({"jsonrpc": "2.0", "id": msg.get("id"), "result": cached}));
             }
         }
-        p.request(msg, self.timeout).await
+        let timeout = self.request_timeout(&msg);
+        p.request(msg, timeout).await
     }
 
     async fn notify(&self, msg: &Value) {
@@ -2179,7 +2206,11 @@ async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) 
         outcome,
     };
 
-    if let Decision::Deny { reason } = sh.hooks.before_tool(&call) {
+    let decision = match ds.settings.refusal(&call.tool) {
+        Some(why) => Decision::Deny { reason: why.into() },
+        None => sh.hooks.before_tool(&call),
+    };
+    if let Decision::Deny { reason } = decision {
         let text = format!(
             "ENTANGLE-E0661: tool call {}/{} denied by policy: {reason}",
             call.server, call.tool
@@ -2302,6 +2333,8 @@ pub struct Gateway {
     audit_sink: Option<Arc<dyn AuditSink>>,
     /// See [`Gateway::with_builtin_server`].
     builtins: BTreeMap<String, Arc<dyn crate::builtin::BuiltinServer>>,
+    /// See [`Gateway::with_server_settings`].
+    settings: BTreeMap<String, ServerSettings>,
 }
 
 impl Gateway {
@@ -2320,6 +2353,7 @@ impl Gateway {
             max_connections: 128,
             durable_config_hint: None,
             audit_sink: None,
+            settings: BTreeMap::new(),
             builtins: BTreeMap::new(),
         }
     }
@@ -2356,6 +2390,15 @@ impl Gateway {
     #[must_use]
     pub fn with_audit_sink(mut self, sink: Arc<dyn AuditSink>) -> Self {
         self.audit_sink = Some(sink);
+        self
+    }
+
+    /// Per-server working directory, timeouts and tool restrictions, keyed
+    /// by route name. A call to a tool that a server's settings do not allow
+    /// is denied like one the [`Policy`] denies.
+    #[must_use]
+    pub fn with_server_settings(mut self, settings: BTreeMap<String, ServerSettings>) -> Self {
+        self.settings = settings;
         self
     }
 
@@ -2478,6 +2521,7 @@ impl Gateway {
                         name: name.clone(),
                         spec: spec.clone(),
                         timeout: self.request_timeout,
+                        settings: self.settings.get(name).cloned().unwrap_or_default(),
                         proc: tokio::sync::Mutex::new(None),
                         client_version: Mutex::new(None),
                         max_message: self.max_downstream_message,
@@ -2499,6 +2543,7 @@ impl Gateway {
                         name: name.clone(),
                         spec,
                         timeout: self.request_timeout,
+                        settings: ServerSettings::default(),
                         proc: tokio::sync::Mutex::new(None),
                         client_version: Mutex::new(None),
                         max_message: self.max_downstream_message,
@@ -2707,6 +2752,7 @@ mod tests {
             "sh",
             &["-c".into(), "cat >/dev/null".into()],
             &BTreeMap::new(),
+            None,
             Duration::from_secs(5),
             1024,
         )

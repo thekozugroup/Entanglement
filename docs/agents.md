@@ -22,8 +22,8 @@ directly.
 
 ## What happens
 
-1. Your agent's MCP config is read (never written) and every declared MCP
-   server is recorded.
+1. Every file from which your agent takes MCP servers is read (never
+   written), see [Which servers a session has](#which-servers-a-session-has).
 2. A gateway starts in-process on `127.0.0.1:<ephemeral port>` with a fresh
    256-bit bearer token.
 3. A rewritten config is written to a private session directory
@@ -59,21 +59,60 @@ signalling that group would signal the CLI too.
 | Agent | Binary | Session config is passed via |
 |---|---|---|
 | `claude-code` | `claude` | `--mcp-config <file> --strict-mcp-config`; header `Authorization: Bearer ${ENTANGLE_SESSION_TOKEN}` |
-| `codex` | `codex` | `CODEX_HOME=<session>/codex-home` (the other files next to the config that was read, `~/.codex` by default or the directory of `--config`, are symlinked in, e.g. `auth.json`; a failed link is an error); `bearer_token_env_var` |
+| `codex` | `codex` | `CODEX_HOME=<session>/codex-home` (the other files next to the config that was read, `$CODEX_HOME`, `~/.codex` or the directory of `--config`, are symlinked in, e.g. `auth.json`; a failed link is an error; profiles, `*.config.toml`, are copied without their servers); `bearer_token_env_var`; one `-c mcp_servers={...}` argument for the servers of other files |
 | `opencode` | `opencode` | `OPENCODE_CONFIG=<file>`, and its `mcp` section again in `OPENCODE_CONFIG_CONTENT`; header `Bearer {env:ENTANGLE_SESSION_TOKEN}` (see below) |
 
-Use `--config <path>` to read the MCP config from a non-default file and
+Use `--config <path>` for a session with the servers of one file only and
 `--bin <path>` to launch a specific executable.
+
+### Which servers a session has
+
+Without `--config`, the gateway serves the servers of every file the agent
+itself reads, with the agent's own precedence. The locations were checked
+against Claude Code 2.1.357, Codex 0.180.0 and OpenCode 1.19.6.
+
+| Agent | Your files | The project's files (consent needed) |
+|---|---|---|
+| Claude Code | `mcpServers` in `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), and the same key in the project's section there | `.mcp.json` in the current directory and each parent up to the repository root |
+| Codex | `/etc/codex/config.toml`, `config.toml` in `$CODEX_HOME` (default `~/.codex`) | `.codex/config.toml` in the same directories, unless your config marks the project as untrusted |
+| OpenCode | see [OpenCode](#opencode) | see [OpenCode](#opencode) |
+
+* **Disabled servers stay disabled**: `enabled = false`, Claude Code's
+  `disabledMcpServers`, `disabledMcpjsonServers` and `deniedMcpServers`.
+* **Tool restrictions and timeouts are kept.** Codex's `enabled_tools`,
+  `disabled_tools`, approval modes and timeouts and Claude Code's `timeout`
+  are copied to the session config. The gateway applies the tool lists as
+  well (`ENTANGLE-E0661`), and it waits as long as the configured timeout of
+  a tool call. A `cwd` is used when the server is started.
+* **Every server that is left out is named** in a `note:` line with the
+  reason: a disabled server, one without a command or URL, a `.mcp.json` above
+  the repository, a file of an untrusted project.
+* **A Codex server that a project file starts with a command gets another
+  name** in the session, `<name>-project`. Codex merges that file over the
+  session config and refuses an entry with both a command and a URL, so the
+  original entry is turned off and the gateway's is added next to it.
+
+These servers do not go through the gateway:
+
+* The MCP servers of Claude Code plugins and claude.ai connectors. They are
+  turned off in a session (`--strict-mcp-config`), and a note names them.
+* The MCP servers of **Codex plugins** and those in OpenCode's
+  `/etc/opencode/opencode.json(c)`. The session cannot change them, so the
+  agent starts them itself, without policy and audit. A note names them.
+* A server that logs in with OAuth or a helper command: the gateway serves
+  it but does not log in, so the server may refuse the requests. A note says
+  so. A token in a header or an environment variable works.
+
+With `--config`, the servers of the other files are turned off, and a warning
+or note names those that Codex and OpenCode would have merged.
 
 ### Project MCP servers need consent
 
-Claude Code's default config is the `.mcp.json` in the current directory,
-which ships with whatever repository you are in. Claude Code itself asks
-before using a project's servers, but in a session it only sees gateway
-URLs, and it is the gateway that starts the servers' commands and connects
-to the remote ones. So when the config comes from the current directory
-(not from `--config`), `entangle agent run` first lists every stdio server
-it declares (name, command, arguments, and the *names* of its environment
+A project's config file ships with whatever repository you are in. In a
+session the agent only sees gateway URLs, and it is the gateway that starts
+the servers' commands and connects to the remote ones. So `entangle agent
+run` first lists every stdio server that the project's files declare (name,
+command, arguments, directory, and the *names* of its environment
 variables, never their values) and every remote HTTP server, with or
 without headers (name, URL without query or credentials, header *names*),
 and then:
@@ -92,14 +131,15 @@ The sandboxed agent can write its own config (`~/.claude.json`,
 `~/.codex/config.toml`): it keeps its state there. A stdio server it adds
 there would be started by the gateway of your *next* session, outside the
 sandbox. So `entangle agent run` keeps a record of the user-level servers you
-have approved — one SHA-256 digest per server over its command, arguments
-and environment (values included) or its URL and header names, per agent and
-config file — in `~/.entangle/agent-host/approved-servers.json`, which the
-agent cannot reach. At session start, for any config that is not a project
-config:
+have approved — one SHA-256 digest per server over its command, arguments,
+directory and environment (values included) or its URL and header names, per
+agent and config file (for `~/.claude.json`, also per project section) — in
+`~/.entangle/agent-host/approved-servers.json`, which the agent cannot reach.
+At session start, for each file that is not a project file:
 
-* the first session of an agent with a config file lists its servers once
-  (name and command or URL) and records them;
+* the first session of an agent lists the servers once (name and command or
+  URL) and records them. Later, a server in a file or project section that has
+  no record yet counts as new;
 * afterwards an unchanged set (or one with servers removed) starts without a
   prompt;
 * a server that is new or whose definition changed is listed in full (as for
@@ -116,9 +156,16 @@ them. Claude Code keeps hooks in `~/.claude/settings.json`, which is inside
 the writable `~/.claude` directory and is not checked at the end of a
 session.
 
-Note: the spec's example uses `CLAUDE_CONFIG_DIR`; the Claude Code adapter
-reads the project `.mcp.json`, so it uses `--mcp-config` instead (setting
-`CLAUDE_CONFIG_DIR` would also hide the user's login).
+**What the record does not cover.** It covers the definition of a server, not
+the program: a script or package that the command names can change without a
+prompt. When that program is in a directory the agent can write (the project,
+a package cache you granted), the agent can change what your next session
+starts outside the sandbox. Keep the programs of your MCP servers outside
+such directories.
+
+Note: the spec's example sets `CLAUDE_CONFIG_DIR` for the session. The
+adapter uses `--mcp-config` instead, because `CLAUDE_CONFIG_DIR` would also
+hide the user's login.
 
 ### OpenCode
 
@@ -126,18 +173,29 @@ OpenCode's MCP servers are `mcp.<name>` entries: `{"type": "local",
 "command": ["bin", "arg"], "environment": {...}}` or `{"type": "remote",
 "url": "...", "headers": {...}}`, each with an optional `"enabled"`;
 `{env:VAR}` in a value is replaced by the variable. JSONC (comments,
-trailing commas) is accepted. The gateway runs the enabled servers of one
-file: `--config <path>`, else the global config in
-`$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`): `opencode.json`,
-else `opencode.jsonc`, else `config.json`.
+trailing commas) is accepted, and so is the form with the servers in
+`mcp.servers` and `disabled` in place of `enabled`.
 
 OpenCode **deep-merges** every config file it finds instead of using one of
-them, so the session config cannot simply leave the user's servers out.
-Instead, for every server name declared in any file OpenCode merges (the
-global files above; `opencode.json`, `opencode.jsonc` and
-`.opencode/opencode.json(c)` in the current directory and each parent up to
-the repository root; and the `--config` file) it carries an entry with the
-**same name**, which overrides the user's entry:
+them. The gateway serves the merged result. Lowest precedence first:
+
+1. `config.json`, `opencode.json` and `opencode.jsonc` in
+   `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`);
+2. `$OPENCODE_CONFIG`;
+3. the project's `opencode.json(c)`, from the repository root to the current
+   directory (needs consent);
+4. the project's `.opencode/opencode.json(c)`, from the current directory to
+   the repository root (needs consent);
+5. `~/.opencode/opencode.json(c)`;
+6. `opencode.json(c)` in `$OPENCODE_CONFIG_DIR`;
+7. `$OPENCODE_CONFIG_CONTENT`.
+
+A server to which any project file contributes counts as the project's.
+`OPENCODE_DISABLE_PROJECT_CONFIG=1` leaves out 3 and 4, as in OpenCode.
+
+Because of the merge, the session config cannot simply leave the user's
+servers out. For every server name in any of these files it carries an entry
+with the **same name**, which overrides the user's entry:
 
 ```json
 "<name>": {"type": "remote", "url": "http://127.0.0.1:<port>/mcp/<name>",
@@ -149,23 +207,18 @@ With `type: "remote"` OpenCode connects to `url`. Fields the override does
 not set survive the merge (a local entry's `command` and `environment`, a
 remote entry's other `headers`); OpenCode does not use `command` or
 `environment` for a remote server, and extra headers only reach the
-gateway. `enabled` is `true` only for servers the gateway runs: a server
-the user disabled, or one declared only in another file (for example a
-project's `opencode.json`), gets `"enabled": false` and stays off (were it
-`true`, an OpenCode that merges a project's `local` entry after the
-override would end up with that entry's `command` enabled), and
-`entangle agent run` prints a warning naming the file (pass
-`--config <file>` to run that file's servers through the gateway). A config
-file that exists but cannot be parsed stops the session (`ENTANGLE-E0600`),
-so no server can stay outside the gateway unnoticed.
+gateway. `enabled` is `true` only for servers the gateway runs. A server
+that you disabled, or one that is not in the file named with `--config`, gets
+`"enabled": false`; `entangle agent run` prints a note or a warning that names
+the file. A config file that exists but cannot be parsed stops the session
+(`ENTANGLE-E0600`), so no server can stay outside the gateway unnoticed.
 
-Assumption, not verified against a live OpenCode: newer versions merge
-`OPENCODE_CONFIG` *before* the project's `opencode.json` and merge
-`OPENCODE_CONFIG_CONTENT` last, so the overrides are passed in both (the
-inline copy holds only the `mcp` section, so the rest of the user's config
-is not put in the environment). An OpenCode that merges the project file
-last and ignores `OPENCODE_CONFIG_CONTENT` would let a project entry that
-itself sets `type`, `command` and `"enabled": true` win over the override.
+The overrides are passed twice: in the file `OPENCODE_CONFIG` names (with the
+content of your own such file) and in `OPENCODE_CONFIG_CONTENT` (with the
+content of your own variable). Only the second one is merged after the
+project's files. An OpenCode that does not know that variable would let a
+project entry that itself sets `type`, `command` and `"enabled": true` win
+over the override.
 
 ## The OS sandbox
 
@@ -221,8 +274,9 @@ What is enforced:
     file an earlier agent could have rewritten;
   - the temporary directories `/tmp`, `/var/tmp` and `$TMPDIR`, and
     `/dev/shm`;
-  - the agent's own state: `~/.claude` and `~/.claude.json` (claude-code);
-    `~/.codex` and the session directory, which holds its `CODEX_HOME`
+  - the agent's own state: `~/.claude` and `~/.claude.json`, and
+    `$CLAUDE_CONFIG_DIR` (claude-code); `$CODEX_HOME` (default `~/.codex`)
+    and the session directory, which holds its `CODEX_HOME`
     (codex); `~/.local/share/opencode`, `~/.cache/opencode` and
     `~/.local/state/opencode` (opencode — these three are OpenCode's
     documented defaults and were not checked against a live OpenCode);
@@ -234,11 +288,11 @@ What is enforced:
   installed in (the directory of its executable; for an npm-installed agent
   its package directory and the `bin` next to it; for a `<root>/bin/`
   executable also `<root>/lib` and `<root>/libexec`), `~/.gitconfig` and
-  the `config`, `ignore` and `attributes` files in `~/.config/git`, the session
-  config directory, OpenCode's global config directory, and anything you add with `--sandbox-read <path>` (repeatable).
+  the `config`, `ignore` and `attributes` files in `~/.config/git`, the session config directory, OpenCode's config directories
+  (`~/.config/opencode`, `~/.opencode`, `$OPENCODE_CONFIG_DIR`), and anything you add with `--sandbox-read <path>` (repeatable).
   The terminal devices (`/dev/tty`, `/dev/ptmx`, `/dev/pts`) are usable.
   An implicit grant (a `PATH` entry, the agent's install tree, the agent's
-  own state when `CODEX_HOME` moves it) that is or
+  own state when `CODEX_HOME` or `CLAUDE_CONFIG_DIR` moves it) that is or
   contains `/`, the home directory or one of the credential places above is
   skipped with a warning; naming such a path with
   `--sandbox-read`/`--sandbox-write` is allowed but warned about. Home is
@@ -316,7 +370,7 @@ Stated plainly:
   servers it adds there run when you later start that agent *directly*,
   outside any sandbox. `entangle agent run` asks before using new or
   changed user-level MCP servers (see [User-level MCP servers need
-  consent](#user-level-mcp-servers-need-consent)) and reports at the end of a
+  consent](#user-level-mcp-servers-need-consent-when-they-change)) and reports at the end of a
   session which parts of the config changed.
 * **Network egress is not restricted.** The agent keeps normal network
   access to every host. Restricting it to the gateway plus an allowlist of
@@ -326,6 +380,12 @@ Stated plainly:
   way to reach the service.
 * The agent's own state directories are writable, including the files that
   hold its credentials.
+* **MCP servers run without a sandbox.** The gateway starts each stdio server
+  as you, with your environment and full file access. A tool call that the
+  policy allows can do whatever the server can do: a file server with your
+  home directory as its root gives the agent your home directory. The agent
+  can also change files that a server later runs (see [User-level MCP servers
+  need consent](#user-level-mcp-servers-need-consent-when-they-change)).
 * macOS and other platforms: no sandbox is engaged for agents (the Seatbelt
   profile of spec §8.2 is not implemented for them); the session start says
   so.
@@ -475,7 +535,7 @@ as "not supported yet", and the shell wrapper installs no shim for them.
     cannot be handed to another host; a non-2xx status, an unexpected
     content-type or invalid JSON is `ENTANGLE-E0671`. Each request opens its own
     connection (`Connection: close`);
-  - for a **project** config (not `--config`), every HTTP server is listed in
+  - for a **project** file (not `--config`), every HTTP server is listed in
     the consent prompt too (URL without query, header *names*): it is a host
     chosen by the repository, whose tool descriptions and results reach the
     agent, and the environment references in its headers would send your
@@ -485,12 +545,13 @@ as "not supported yet", and the shell wrapper installs no shim for them.
   has been idle that long between keep-alive requests, is closed.
 * Limits: 16 requests in flight (excess get `503`, `ENTANGLE-E0665`), 4 MiB
   body (`413`, E0667), 120 s downstream timeout (E0663, covering both
-  writing the request to the server's stdin and waiting for its reply),
+  writing the request to the server's stdin and waiting for its reply; for a
+  tool call, the timeout configured for the server applies instead),
   unknown server `404` (E0668), bad token `401` (E0670). A request for a
   server that is not in the session config — for example one added by hand
   to the session's temporary config — is refused, and the error names the
-  durable file to edit instead (`~/.claude/settings.json` or the project's
-  `.mcp.json` for claude-code, `~/.codex/config.toml`, OpenCode's
+  durable file to edit instead (`~/.claude.json` or the project's
+  `.mcp.json` for claude-code, Codex's `config.toml`, OpenCode's
   `opencode.json`, or the `--config` file) and says to start a new session. A server whose stdin write
   is cut short (it stopped reading) is killed and restarted on the next
   request, and so is one that writes a single message over 64 MiB (its

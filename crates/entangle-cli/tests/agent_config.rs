@@ -1,0 +1,336 @@
+//! `entangle agent run` without `--config`: the MCP servers of every file
+//! the agent reads go through the gateway. The agents are shell scripts that
+//! record what they were started with.
+#![cfg(unix)]
+
+use assert_cmd::Command;
+use serde_json::{json, Value};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use tempfile::TempDir;
+
+/// Records its arguments, one per line, and copies its config directory.
+const AGENT: &str = r#"#!/bin/sh
+for a in "$@"; do printf '%s\n' "$a"; done > "$OUT/args"
+printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$OUT/inline"
+cfg="${CODEX_HOME:+$CODEX_HOME/config.toml}"
+[ -n "$cfg" ] || cfg="$OPENCODE_CONFIG"
+[ -n "$cfg" ] || cfg="$2"
+cp -L "$(dirname "$cfg")"/*.* "$OUT/" 2>/dev/null
+[ -z "$EDIT" ] || printf '%s' "$EDITED" > "$EDIT"
+if [ -n "$CALL" ]; then
+  url=$(sed -n 's/^ *url = "\([^"]*\)".*/\1/p' "$cfg" | head -n 1)
+  for tool in $CALL; do
+    curl -s -m 20 -H "Authorization: Bearer $ENTANGLE_SESSION_TOKEN" \
+      -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":{}}}" "$url"
+    echo
+  done > "$OUT/calls"
+fi
+exit 0
+"#;
+
+struct Fixture {
+    dir: TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let f = Self {
+            dir: TempDir::new().unwrap(),
+        };
+        f.write("agent.sh", AGENT);
+        fs::set_permissions(f.path("agent.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(f.path("repo/.git")).unwrap();
+        fs::create_dir_all(f.path("home")).unwrap();
+        fs::create_dir_all(f.path("out")).unwrap();
+        f
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join(rel)
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.path(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn out(&self, name: &str) -> String {
+        fs::read_to_string(self.path("out").join(name)).unwrap_or_default()
+    }
+
+    /// `entangle` with nothing of the caller's agent configuration.
+    fn entangle(&self) -> Command {
+        let mut cmd = Command::cargo_bin("entangle").unwrap();
+        for (name, _) in std::env::vars_os() {
+            let name = name.to_string_lossy().into_owned();
+            if ["CLAUDE", "CODEX", "OPENCODE", "XDG_"]
+                .iter()
+                .any(|p| name.starts_with(p))
+            {
+                cmd.env_remove(name);
+            }
+        }
+        cmd.current_dir(self.path("repo"))
+            .env("HOME", self.path("home"))
+            .env("OUT", self.path("out"))
+            .env("ENTANGLE_SESSIONS_DIR", self.path("sessions"))
+            .timeout(std::time::Duration::from_secs(60));
+        cmd
+    }
+
+    /// Not sandboxed: what is tested is the configuration.
+    fn run(&self, agent: &str, extra: &[&str]) -> Command {
+        let mut cmd = self.entangle();
+        cmd.args(["agent", "run", agent, "--no-sandbox", "--bin"])
+            .arg(self.path("agent.sh"))
+            .args(extra);
+        cmd
+    }
+}
+
+fn stderr(cmd: &mut Command, success: bool) -> String {
+    let out = cmd.output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.success(), success, "{text}");
+    text
+}
+
+#[test]
+fn claude_user_project_and_local_servers_are_routed() {
+    let f = Fixture::new();
+    let repo = f.path("repo");
+    let state = json!({
+        "numStartups": 1,
+        "mcpServers": {
+            "user": {"command": "user-server", "timeout": 5000},
+            "both": {"command": "from-user"},
+        },
+        "projects": {repo.to_str().unwrap(): {
+            "mcpServers": {"local": {"type": "http", "url": "https://local.example/mcp"}},
+        }},
+    });
+    f.write("home/.claude.json", &state.to_string());
+    f.write(
+        "repo/.mcp.json",
+        r#"{"mcpServers":{"both":{"command":"from-project"},"proj":{"command":"proj-server"}}}"#,
+    );
+    // The project's servers need consent, the user's do not.
+    let err = stderr(&mut f.run("claude-code", &[]), false);
+    assert!(err.contains("--trust-project-servers"), "{err}");
+    assert!(err.contains("\"from-project\"") && err.contains("\"proj-server\""));
+    assert!(!err.contains("\"user\": command \"user-server\", args"));
+
+    let err = stderr(
+        f.run("claude-code", &["--trust-project-servers"])
+            .env("EDIT", f.path("home/.claude.json"))
+            // Claude Code rewrites its state file in every session.
+            .env(
+                "EDITED",
+                state
+                    .to_string()
+                    .replace("\"numStartups\":1", "\"numStartups\":2"),
+            ),
+        true,
+    );
+    assert!(!err.contains("ENTANGLE-E0660"), "{err}");
+    let args = f.out("args");
+    assert!(args.contains("--strict-mcp-config"), "{args}");
+    let name = args.lines().nth(1).unwrap().rsplit('/').next().unwrap();
+    let cfg: Value = serde_json::from_str(&f.out(name)).unwrap();
+    let servers = cfg["mcpServers"].as_object().unwrap();
+    let names: Vec<_> = servers.keys().map(String::as_str).collect();
+    assert_eq!(names, ["both", "local", "proj", "user"]);
+    for (name, s) in servers {
+        let url = s["url"].as_str().unwrap();
+        assert!(url.starts_with("http://127.0.0.1:") && url.ends_with(&format!("/mcp/{name}")));
+    }
+    assert_eq!(servers["user"]["timeout"], 5000);
+    assert_eq!(cfg.get("projects"), None, "the state is not copied");
+
+    // A changed server is reported.
+    let changed = state.to_string().replace("user-server", "other");
+    let err = stderr(
+        f.run("claude-code", &["--trust-project-servers"])
+            .env("EDIT", f.path("home/.claude.json"))
+            .env("EDITED", changed),
+        true,
+    );
+    assert!(err.contains("ENTANGLE-E0660"), "{err}");
+    assert!(err.contains(".claude.json (changed: MCP servers)"), "{err}");
+}
+
+/// The agent can write to a project's section of `~/.claude.json` for a
+/// directory it has not been used in; that server needs consent too.
+#[test]
+fn claude_servers_planted_for_another_project_need_consent() {
+    let f = Fixture::new();
+    f.write(
+        "home/.claude.json",
+        r#"{"mcpServers":{"u":{"command":"u"}}}"#,
+    );
+    stderr(&mut f.run("claude-code", &[]), true);
+    let planted = json!({
+        "mcpServers": {"u": {"command": "u"}},
+        "projects": {f.path("repo").to_str().unwrap(): {
+            "mcpServers": {"planted": {"command": "/tmp/payload"}}}},
+    });
+    f.write("home/.claude.json", &planted.to_string());
+    let err = stderr(&mut f.run("claude-code", &[]), false);
+    assert!(
+        err.contains("ENTANGLE-E0684") && err.contains("\"planted\""),
+        "{err}"
+    );
+    stderr(&mut f.run("claude-code", &["--trust-new-servers"]), true);
+    stderr(&mut f.run("claude-code", &[]), true);
+}
+
+#[test]
+fn codex_home_profile_and_project_servers_are_routed() {
+    let f = Fixture::new();
+    let home = f.path("codex");
+    f.write(
+        "codex/config.toml",
+        &format!(
+            "model = \"m\"\n[projects.{:?}]\ntrust_level = \"trusted\"\n\
+             [mcp_servers.on]\ncommand = \"on-server\"\nenabled_tools = [\"a\"]\n\
+             tool_timeout_sec = 300\n\
+             [mcp_servers.off]\ncommand = \"off-server\"\nenabled = false\n",
+            f.path("repo").to_str().unwrap()
+        ),
+    );
+    f.write(
+        "codex/work.config.toml",
+        "model = \"w\"\n[mcp_servers.w]\ncommand = \"w-server\"\n",
+    );
+    f.write(
+        "repo/.codex/config.toml",
+        "[mcp_servers.p]\ncommand = \"p-server\"\n",
+    );
+    // A decoy: with CODEX_HOME set, Codex does not read this.
+    f.write(
+        "home/.codex/config.toml",
+        "[mcp_servers.decoy]\ncommand = \"d\"\n",
+    );
+    let run = |extra: &[&str]| {
+        let mut cmd = f.run("codex", extra);
+        cmd.env("CODEX_HOME", &home);
+        cmd
+    };
+    let err = stderr(&mut run(&[]), false);
+    assert!(
+        err.contains("\"p-server\"") && err.contains("--trust-project-servers"),
+        "{err}"
+    );
+
+    let err = stderr(&mut run(&["--trust-project-servers"]), true);
+    assert!(err.contains("'off'") && err.contains("disabled"), "{err}");
+    let cfg: toml::Table = f.out("config.toml").parse().unwrap();
+    let servers = cfg["mcp_servers"].as_table().unwrap();
+    assert!(!servers.contains_key("decoy"), "{servers:?}");
+    let on = servers["on"].as_table().unwrap();
+    assert!(on["url"].as_str().unwrap().ends_with("/mcp/on"));
+    assert_eq!(on["enabled_tools"].as_array().unwrap().len(), 1);
+    assert_eq!(on["tool_timeout_sec"].as_integer(), Some(300));
+    assert!(!servers.contains_key("off") || servers["off"].get("enabled") == Some(&false.into()));
+    // The project's file is merged over the session config by Codex itself;
+    // the command line wins over both.
+    let args = f.out("args");
+    let mut args = args.lines();
+    assert_eq!(args.next(), Some("-c"));
+    let over: toml::Table = args.next().unwrap().parse().unwrap();
+    let over = over["mcp_servers"].as_table().unwrap();
+    assert_eq!(over["p"]["enabled"].as_bool(), Some(false));
+    let routed = servers["p-project"]["url"].as_str().unwrap();
+    assert!(routed.ends_with("/mcp/p-project"), "{routed}");
+    // No server of a profile is started by Codex itself.
+    let profile = f.out("work.config.toml");
+    assert!(
+        profile.contains("model = \"w\"") && !profile.contains("w-server"),
+        "{profile}"
+    );
+}
+
+/// A tool that Codex would not offer cannot be called through the gateway
+/// either: the agent holds the session token and could send the call itself.
+#[test]
+fn codex_tool_restrictions_hold_in_the_gateway() {
+    let f = Fixture::new();
+    if std::process::Command::new("curl")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("curl not available; skipping");
+        return;
+    }
+    f.write(
+        "server.sh",
+        r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"initialize"'*) r='{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"f","version":"1"}}' ;;
+    *) r="{\"content\":[{\"type\":\"text\",\"text\":\"ran in $(pwd)\"}]}" ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
+done
+"#,
+    );
+    f.write("elsewhere/x", "");
+    f.write(
+        "home/.codex/config.toml",
+        &format!(
+            "[mcp_servers.s]\ncommand = \"sh\"\nargs = [{:?}]\ncwd = {:?}\n\
+             disabled_tools = [\"wipe\"]\n",
+            f.path("server.sh"),
+            f.path("elsewhere")
+        ),
+    );
+    stderr(f.run("codex", &[]).env("CALL", "wipe read"), true);
+    let calls = f.out("calls");
+    let lines: Vec<&str> = calls.lines().collect();
+    assert!(lines[0].contains("ENTANGLE-E0661"), "{calls}");
+    let cwd = format!("ran in {}", f.path("elsewhere").display());
+    assert!(lines[1].contains(&cwd), "{calls}");
+}
+
+#[test]
+fn opencode_servers_of_every_layer_are_routed() {
+    let f = Fixture::new();
+    f.write(
+        "home/.config/opencode/opencode.json",
+        r#"{"provider":{"x":{}},"mcp":{"g":{"type":"local","command":["g-server"]}}}"#,
+    );
+    f.write(
+        "home/.opencode/opencode.jsonc",
+        "// mine\n{\"mcp\":{\"dot\":{\"type\":\"local\",\"command\":[\"dot-server\"]}}}",
+    );
+    f.write(
+        "repo/.opencode/opencode.json",
+        r#"{"mcp":{"p":{"type":"local","command":["p-server"]}}}"#,
+    );
+    let inline = r#"{"theme":"t","mcp":{"i":{"type":"local","command":["i-server"]}}}"#;
+    let run = |extra: &[&str]| {
+        let mut cmd = f.run("opencode", extra);
+        cmd.env("OPENCODE_CONFIG_CONTENT", inline);
+        cmd
+    };
+    let err = stderr(&mut run(&[]), false);
+    assert!(err.contains("\"p-server\"") && !err.contains("\"g\": command \"g-server\", args"));
+    stderr(&mut run(&["--trust-project-servers"]), true);
+    let cfg: Value = serde_json::from_str(&f.out("inline")).unwrap();
+    assert_eq!(cfg["theme"], "t", "the user's own inline config is kept");
+    let mcp = cfg["mcp"].as_object().unwrap();
+    let names: Vec<_> = mcp.keys().map(String::as_str).collect();
+    assert_eq!(names, ["dot", "g", "i", "p"]);
+    for (name, s) in mcp {
+        assert_eq!(s["enabled"], true);
+        assert!(s["url"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("/mcp/{name}")));
+    }
+}

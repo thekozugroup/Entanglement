@@ -197,17 +197,27 @@ fn agent_run_opencode_overrides_global_and_project_servers() {
     fs::write(&agent, FAKE_OPENCODE).unwrap();
     fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
     let sessions = dir.path().join("sessions");
-    entangle(dir.path())
-        .current_dir(&project)
-        .env("HOME", &home)
-        .env_remove("XDG_CONFIG_HOME")
-        .env("ENTANGLE_SESSIONS_DIR", &sessions)
-        .args(["agent", "run", "opencode", "--bin"])
-        .arg(&agent)
-        .assert()
-        .code(9)
-        .stderr(predicate::str::contains("MCP server 'p' is declared in"))
+    let run = |extra: &[&str]| {
+        entangle(dir.path())
+            .current_dir(&project)
+            .env("ENTANGLE_SESSIONS_DIR", &sessions)
+            .args(["agent", "run", "opencode", "--bin"])
+            .arg(&agent)
+            .args(extra)
+            .assert()
+    };
+    // The project's server is a command from the repository.
+    run(&[])
+        .code(1)
+        .stderr(predicate::str::contains("\"p-server\""))
         .stderr(predicate::str::contains("proj/opencode.json"));
+    run(&["--trust-project-servers"]).code(9);
+    // With `--config`, the gateway serves that file only; the project's
+    // server is turned off.
+    let global = global.join("opencode.json");
+    run(&["--config", global.to_str().unwrap()])
+        .code(9)
+        .stderr(predicate::str::contains("MCP server 'p' is declared in"));
     assert_eq!(fs::read_dir(&sessions).map(|d| d.count()).unwrap_or(0), 0);
 }
 

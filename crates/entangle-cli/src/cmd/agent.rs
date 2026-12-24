@@ -1,14 +1,13 @@
 //! `entangle agent {run,list}` — launch an AI coding agent behind the MCP
 //! gateway (spec §8.3).
 
-use crate::cmd::agent_sandbox;
+use crate::cmd::{agent_consent, agent_sandbox};
 use anyhow::{anyhow, bail, Context, Result};
 use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use entangle_agent_host::{
     find_adapter, generate_bearer_token, known_adapter_names, registry, AgentSession, AuditFile,
-    AuditOptions, EntangleTools, Gateway, GatewayConfig, McpServerSpec, Policy,
-    ENTANGLE_SERVER_NAME,
+    AuditOptions, EntangleTools, Gateway, GatewayConfig, Policy, ENTANGLE_SERVER_NAME,
 };
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -90,8 +89,8 @@ struct RunArgs {
     /// Deny these `server/tool` patterns (wins over --allow). Repeatable.
     #[arg(long, value_name = "PATTERN")]
     deny: Vec<String>,
-    /// Start the stdio MCP servers of the project's own config (e.g. the
-    /// `.mcp.json` in the current directory) without asking. They are
+    /// Start the MCP servers of the project's own config (`.mcp.json`,
+    /// `.codex/config.toml`, `opencode.json`) without asking. They are
     /// commands that come with the repository; without this flag they are
     /// listed and need a `y` at a terminal prompt.
     #[arg(long)]
@@ -363,17 +362,16 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         .with_context(|| format!("reading {} MCP config", args.agent))?;
 
     confirm_project_servers(&session, args.trust_project_servers)?;
-    if !session.is_project_scoped() {
-        crate::cmd::agent_consent::confirm_user_servers(
-            &crate::cmd::agent_consent::record_path(),
-            session.agent(),
-            &std::fs::canonicalize(session.source_path())
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| session.source_path().to_string()),
-            session.servers(),
-            args.trust_new_servers,
-            std::io::stdin().is_terminal(),
-        )?;
+    agent_consent::confirm_discovered(
+        &agent_consent::record_path(),
+        session.agent(),
+        session.source_path(),
+        session.discovery(),
+        args.trust_new_servers,
+        std::io::stdin().is_terminal(),
+    )?;
+    for note in &session.discovery().notes {
+        eprintln!("note: {note}");
     }
     for (name, file) in session.unmediated_servers() {
         eprintln!(
@@ -408,7 +406,7 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     } else {
         None
     };
-    let servers = session.servers().clone();
+    let servers = session.gateway_servers();
     for (name, spec) in &servers {
         if let Err(why) = entangle_agent_host::gateway::check_downstream(spec) {
             eprintln!(
@@ -441,6 +439,7 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     let server_names = servers.keys().cloned().collect();
     let gateway = gateway
         .with_audit_sink(audit.clone())
+        .with_server_settings(session.server_settings())
         .with_servers(servers)
         .with_policy(Policy {
             allow: args.allow.clone(),
@@ -530,12 +529,12 @@ fn confirm_project_servers(session: &AgentSession, trusted: bool) -> Result<()> 
     if servers.is_empty() && remote.is_empty() {
         return Ok(());
     }
-    let path = match std::env::current_dir() {
-        Ok(cwd) if session.source_path().is_relative() => {
-            cwd.join(session.source_path()).display().to_string()
-        }
-        _ => session.source_path().to_string(),
-    };
+    let files: std::collections::BTreeSet<&str> = servers
+        .values()
+        .chain(remote.values())
+        .map(|s| s.file.as_str())
+        .collect();
+    let path = files.into_iter().collect::<Vec<_>>().join(", ");
     if !servers.is_empty() {
         eprintln!(
             "The project config {path} declares {} MCP server(s) that the gateway would start \
@@ -543,13 +542,8 @@ fn confirm_project_servers(session: &AgentSession, trusted: bool) -> Result<()> 
             servers.len()
         );
     }
-    for (name, spec) in &servers {
-        if let McpServerSpec::Stdio { command, args, env } = spec {
-            // Debug formatting quotes and escapes everything, so a name or
-            // argument cannot hide itself with terminal control sequences.
-            let env_names: Vec<&String> = env.keys().collect();
-            eprintln!("  {name:?}: command {command:?}, args {args:?}, env vars {env_names:?}");
-        }
+    for (name, server) in &servers {
+        eprintln!("  {}", agent_consent::describe(name, server));
     }
     if !remote.is_empty() {
         eprintln!(
@@ -557,20 +551,8 @@ fn confirm_project_servers(session: &AgentSession, trusted: bool) -> Result<()> 
              connect to (their tools and results reach the agent):",
             remote.len()
         );
-        for (name, spec) in &remote {
-            if let McpServerSpec::Http { url, headers } = spec {
-                // Names only, never values; the URL without query or credentials.
-                let shown = entangle_agent_host::gateway::display_url(url);
-                if headers.is_empty() {
-                    eprintln!("  {name:?}: url {shown:?}");
-                } else {
-                    let names: Vec<&String> = headers.keys().collect();
-                    eprintln!(
-                        "  {name:?}: url {shown:?}, sends headers {names:?} (environment \
-                         references in them are expanded from your environment)"
-                    );
-                }
-            }
+        for (name, server) in &remote {
+            eprintln!("  {}", agent_consent::describe(name, server));
         }
     }
     if trusted {

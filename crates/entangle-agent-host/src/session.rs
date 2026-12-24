@@ -5,10 +5,11 @@
 //! gateway launches itself), writes a rewritten config under a session
 //! directory, and tells the caller how to launch the agent against it
 //! ([`LaunchPlan`]). Cleanup removes the session directory and verifies the
-//! original is byte-for-byte unchanged.
+//! original is unchanged.
 
 use crate::{
-    adapters::{find_adapter, Adapter, LaunchPlan, McpServerSpec, Snapshot},
+    adapters::{find_adapter, Adapter, LaunchPlan, McpServerSpec},
+    discovery::{Discovery, FoundServer, Original, Scope, ServerSettings},
     errors::{AdapterError, SessionError},
 };
 use camino::{Utf8Path, Utf8PathBuf};
@@ -22,11 +23,11 @@ use std::collections::BTreeMap;
 pub struct AgentSession {
     adapter: Box<dyn Adapter>,
     source_path: Utf8PathBuf,
-    snapshot: Snapshot,
+    /// What was found. Its `session_source` also gets a placeholder entry
+    /// for each of the gateway's built-in servers.
+    found: Discovery,
+    /// The declared form of `found.servers`.
     servers: BTreeMap<String, McpServerSpec>,
-    unmediated: BTreeMap<String, Utf8PathBuf>,
-    /// The config is the adapter's project-scoped default (no explicit source).
-    project_scoped: bool,
     /// The caller named the config file (`--config`).
     explicit_source: bool,
     /// The session directory handed to [`activate`](Self::activate). Recorded
@@ -35,18 +36,14 @@ pub struct AgentSession {
     session_dir: Option<Utf8PathBuf>,
     active: Option<LaunchPlan>,
     finished: bool,
-    /// The snapshot with placeholder entries for the gateway's built-in
-    /// servers ([`add_builtin_server`](Self::add_builtin_server)); what the
-    /// session config is generated from. `snapshot` stays the user's
-    /// original, for the unchanged check.
-    rewrite_from: Option<Snapshot>,
     builtin_servers: Vec<String>,
 }
 
 impl AgentSession {
-    /// Snapshot `agent_name`'s config (read-only) and extract its MCP servers.
+    /// Read `agent_name`'s configuration and extract its MCP servers.
     ///
-    /// `source` overrides the adapter's default config location.
+    /// `source` names one config file to use instead of every file the agent
+    /// reads by default.
     pub fn prepare(agent_name: &str, source: Option<&Utf8Path>) -> Result<Self, SessionError> {
         let adapter = find_adapter(agent_name)
             .ok_or_else(|| SessionError::UnknownAgent(agent_name.into()))?;
@@ -63,22 +60,21 @@ impl AgentSession {
             Some(p) => p.to_path_buf(),
             None => adapter.config_path()?,
         };
-        let snapshot = adapter.snapshot(&source_path)?;
-        let servers = adapter.servers(&snapshot)?;
-        let unmediated = adapter.unmediated_servers(&snapshot)?;
-        let project_scoped = source.is_none() && adapter.default_config_is_project_scoped();
+        let found = adapter.discover(source)?;
+        let servers = found
+            .servers
+            .iter()
+            .map(|(n, s)| (n.clone(), s.declared.clone()))
+            .collect();
         Ok(Self {
             adapter,
             source_path,
-            snapshot,
+            found,
             servers,
-            unmediated,
-            project_scoped,
             explicit_source: source.is_some(),
             session_dir: None,
             active: None,
             finished: false,
-            rewrite_from: None,
             builtin_servers: Vec::new(),
         })
     }
@@ -93,13 +89,14 @@ impl AgentSession {
     /// config the agent merges) already declares a server of that name.
     pub fn add_builtin_server(&mut self, name: &str) -> Result<(), SessionError> {
         if self.servers.contains_key(name)
-            || self.unmediated.contains_key(name)
+            || self.found.unmediated.contains_key(name)
             || self.builtin_servers.iter().any(|n| n == name)
         {
             return Err(SessionError::BuiltinNameTaken(name.to_owned()));
         }
-        let base = self.rewrite_from.as_ref().unwrap_or(&self.snapshot);
-        self.rewrite_from = Some(self.adapter.with_extra_server(base, name)?);
+        self.found.session_source = self
+            .adapter
+            .with_extra_server(&self.found.session_source, name)?;
         self.builtin_servers.push(name.to_owned());
         Ok(())
     }
@@ -133,7 +130,7 @@ impl AgentSession {
         self.active = None;
         self.remove_session_dir();
         let text = self.adapter.rewrite_for_gateway(
-            self.rewrite_from.as_ref().unwrap_or(&self.snapshot),
+            &self.found.session_source,
             gateway_base_url,
             token_env,
         )?;
@@ -185,31 +182,58 @@ impl AgentSession {
         self.adapter.binary()
     }
 
-    /// The user's original config path (read-only).
+    /// The user's own config file, or the one named explicitly (read-only).
     pub fn source_path(&self) -> &Utf8Path {
         &self.source_path
     }
 
-    /// The MCP servers declared in the user's config.
+    /// The MCP servers of the session, as they are declared.
     pub fn servers(&self) -> &BTreeMap<String, McpServerSpec> {
         &self.servers
     }
 
-    /// The stdio servers declared in a project-scoped config that was picked
-    /// up from the current directory (the adapter's default, e.g. Claude
-    /// Code's `.mcp.json`), as opposed to a file the caller named. These are
+    /// The same servers in the form the gateway runs, environment references
+    /// expanded, for [`Gateway::with_servers`](crate::Gateway::with_servers).
+    pub fn gateway_servers(&self) -> BTreeMap<String, McpServerSpec> {
+        self.found
+            .servers
+            .iter()
+            .map(|(n, s)| (n.clone(), s.run.clone()))
+            .collect()
+    }
+
+    /// Their settings, for
+    /// [`Gateway::with_server_settings`](crate::Gateway::with_server_settings).
+    pub fn server_settings(&self) -> BTreeMap<String, ServerSettings> {
+        self.found
+            .servers
+            .iter()
+            .map(|(n, s)| (n.clone(), s.settings.clone()))
+            .collect()
+    }
+
+    /// Everything that was found in the agent's configuration.
+    pub fn discovery(&self) -> &Discovery {
+        &self.found
+    }
+
+    fn project_servers(&self) -> impl Iterator<Item = (&str, &FoundServer)> {
+        self.found
+            .servers
+            .iter()
+            .filter(|(_, s)| s.scope == Scope::Project)
+            .map(|(n, s)| (n.as_str(), s))
+    }
+
+    /// The stdio servers that a file of the project declares (e.g. Claude
+    /// Code's `.mcp.json`), as opposed to the user's own files. These are
     /// commands that came with the repository; the gateway runs them when
     /// the agent first connects, so the caller must get the user's consent
     /// before starting the gateway with them (spec §11). Empty when the
     /// config was named explicitly.
-    pub fn project_stdio_servers(&self) -> BTreeMap<&str, &McpServerSpec> {
-        if !self.project_scoped {
-            return BTreeMap::new();
-        }
-        self.servers
-            .iter()
-            .filter(|(_, s)| matches!(s, McpServerSpec::Stdio { .. }))
-            .map(|(n, s)| (n.as_str(), s))
+    pub fn project_stdio_servers(&self) -> BTreeMap<&str, &FoundServer> {
+        self.project_servers()
+            .filter(|(_, s)| matches!(s.declared, McpServerSpec::Stdio { .. }))
             .collect()
     }
 
@@ -224,23 +248,18 @@ impl AgentSession {
     /// `bearer_token_env_var`) and sends the values to that host. Legacy SSE
     /// servers are not listed: the gateway refuses them without contact.
     /// Empty when the config was named explicitly.
-    pub fn project_http_servers(&self) -> BTreeMap<&str, &McpServerSpec> {
-        if !self.project_scoped {
-            return BTreeMap::new();
-        }
-        self.servers
-            .iter()
-            .filter(|(_, s)| matches!(s, McpServerSpec::Http { .. }))
-            .map(|(n, s)| (n.as_str(), s))
+    pub fn project_http_servers(&self) -> BTreeMap<&str, &FoundServer> {
+        self.project_servers()
+            .filter(|(_, s)| matches!(s.declared, McpServerSpec::Http { .. }))
             .collect()
     }
 
-    /// Servers the agent would also load from configs other than
-    /// [`source_path`](Self::source_path), mapped to the declaring file. The
-    /// session config overrides them so they cannot bypass the gateway, and
-    /// the gateway does not run them, so they are unavailable in the session.
+    /// With an explicit config file: servers the agent would also load from
+    /// its other configs, mapped to the declaring file. The session config
+    /// overrides them so they cannot bypass the gateway, and the gateway does
+    /// not run them, so they are unavailable in the session.
     pub fn unmediated_servers(&self) -> &BTreeMap<String, Utf8PathBuf> {
-        &self.unmediated
+        &self.found.unmediated
     }
 
     /// How to launch the agent. Errors before [`activate`](Self::activate).
@@ -253,9 +272,43 @@ impl AgentSession {
         self.active.as_ref().map(|p| p.config_path.as_path())
     }
 
-    fn original_unchanged(&self) -> bool {
-        let now = std::fs::read(&self.source_path).unwrap_or_default();
-        now == self.snapshot.original_bytes
+    /// The files that are not as they were when the session was prepared,
+    /// with what changed in each.
+    fn changed_originals(&self) -> Vec<String> {
+        self.found
+            .originals
+            .iter()
+            .filter_map(|before| {
+                let after = Original {
+                    bytes: std::fs::read(&before.path).unwrap_or_default(),
+                    ..before.clone()
+                };
+                let (was, is) = (before.relevant(), after.relevant());
+                if was == is {
+                    return None;
+                }
+                let parts = if before.mcp_only {
+                    vec!["MCP servers".to_owned()]
+                } else {
+                    changed_parts(&was, &is)
+                };
+                // OpenCode adds the name of its schema to files without one.
+                if parts == ["other: $schema"] {
+                    return None;
+                }
+                let mut text = before.path.to_string();
+                if !parts.is_empty() {
+                    text.push_str(&format!(" (changed: {})", parts.join("; ")));
+                }
+                if parts.iter().any(|p| p.starts_with("hooks")) {
+                    text.push_str(
+                        ". Hooks and notify commands in this file run when you start the agent \
+                         directly, outside any sandbox: review them",
+                    );
+                }
+                Some(text)
+            })
+            .collect()
     }
 
     fn remove_session_dir(&mut self) {
@@ -271,30 +324,12 @@ impl AgentSession {
     pub fn cleanup(mut self) -> Result<(), SessionError> {
         self.finished = true;
         self.remove_session_dir();
-        if self.original_unchanged() {
+        let changed = self.changed_originals();
+        if changed.is_empty() {
             Ok(())
         } else {
-            let now = std::fs::read(&self.source_path).unwrap_or_default();
-            let parts = changed_parts(&self.snapshot.original_bytes, &now);
-            let mut text = self.source_path.to_string();
-            if !parts.is_empty() {
-                text.push_str(&format!(" (changed: {})", parts.join("; ")));
-            }
-            if parts.iter().any(|p| p.starts_with("hooks")) {
-                text.push_str(
-                    ". Hooks and notify commands in this file run when you start the agent \
-                     directly, outside any sandbox: review them",
-                );
-            }
-            Err(SessionError::OriginalModified(text))
+            Err(SessionError::OriginalModified(changed.join("; ")))
         }
-    }
-
-    /// Whether the session's config came from the project directory (the
-    /// adapter's project-scoped default, e.g. `.mcp.json`) rather than from
-    /// the user's own config or a file the caller named.
-    pub fn is_project_scoped(&self) -> bool {
-        self.project_scoped
     }
 }
 
@@ -384,8 +419,8 @@ impl Drop for AgentSession {
             return;
         }
         self.remove_session_dir();
-        if !self.original_unchanged() {
-            tracing::warn!(path = %self.source_path, "original agent config changed during session");
+        for changed in self.changed_originals() {
+            tracing::warn!("original agent config changed during session: {changed}");
         }
     }
 }
