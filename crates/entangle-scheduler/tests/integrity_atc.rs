@@ -1306,6 +1306,24 @@ async fn stdlib_metric_components_match_their_documented_math() {
             .unwrap(),
         f64::INFINITY
     );
+
+    let (kl, _d5) = load(
+        "metric-logprob-kl",
+        fixture("tests/fixtures/metric-logprob-kl.wasm"),
+    );
+    let d = registry
+        .compare(
+            &kl,
+            br#"[{"the": -0.1, "a": -2.5}]"#,
+            br#"[{"the": -0.2, "a": -2.0}]"#,
+        )
+        .await
+        .unwrap();
+    assert!((d - 0.038_256_725_535_509).abs() < 1e-10, "{d}");
+    assert_eq!(
+        registry.compare(&kl, b"[]", b"text").await.unwrap(),
+        f64::INFINITY
+    );
 }
 
 /// A worker refuses a work unit whose metric reference names one publisher

@@ -984,6 +984,7 @@ attestation hardware.
 | Relative L2 | `plugins/metric-numerical-l2-relative` | `‖a − b‖ / max(‖a‖, ‖b‖)` over numeric vectors |
 | Embedding cosine | `plugins/metric-embedding-cosine` | `1 − cos` of a pinned feature-hashing embedding (words and character trigrams) for text, of the vectors themselves for outputs that are a JSON array of two or more numbers (a bare number or `[42]` is an answer, compared as text); a threshold around `0.3` accepts paraphrases. Not a neural sentence model (see its README). |
 | Image SSIM | `plugins/metric-image-ssim` | `1 − SSIM` of two PNG or JPEG outputs of equal size; other inputs are incomparable (see its README). |
+| Logprob KL | `plugins/metric-logprob-kl` | Mean symmetrised KL divergence of per-token logprobs, given as a JSON array of token-to-logprob objects (see its README). |
 
 ## 12. Native (tier 4–5) plugins and the OS sandbox
 

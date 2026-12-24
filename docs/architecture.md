@@ -845,6 +845,9 @@ enum IntegrityPolicy {
   ///   - `entangle-metric-bleu`              (BLEU score for token-stream output)
   ///   - `entangle-metric-embedding-cosine`  (cosine over a sentence-embedding model)
   ///   - `entangle-metric-logprob-kl`        (KL divergence over per-token logprobs)
+  /// [Implementation: `plugins/metric-logprob-kl` takes a JSON array of
+  /// token-to-logprob objects, one per position, and returns the mean
+  /// symmetrised KL divergence.]
   /// Streaming tasks reject this policy at submit-time (chunk-level semantic
   /// equivalence is not well-defined; you'd compare two whole streams against
   /// each other after both finish, which loses the streaming property). SemanticEquivalent {
@@ -1568,7 +1571,7 @@ Apache-2.0 OR MIT (dual). Closes. ---
 
 ## 10. Crate Layout
 
-*Implementation note: the tree below is the design. The workspace as built has the 28 crates under `crates/` plus `tools/xtask`, listed in STATUS.md; the 27th, `entangle-aot` (the plugin AOT compilation cache, §2.1/§9.5), is a separate crate because it holds the one `unsafe` call Wasmtime requires to load a compiled artifact (`Component::deserialize`), which `entangle-host`'s `forbid(unsafe_code)` keeps out. None of the `entangle-plugin-*`, `entangle-agent-host-<agent>`, `entangle-metric-*`, `entangle-sdk-rust`, `entangle-https-fetch`, `entangle-i18n` or `cargo-entangle` crates exist. The transports, scheduler, observability and MCP gateway are ordinary crates, not plugins; the claude-code, codex and opencode adapters are modules of `entangle-agent-host`; the metric plugins are `plugins/metric-bleu-4`, `plugins/metric-numerical-l2-relative`, `plugins/metric-embedding-cosine` and `plugins/metric-image-ssim`.*
+*Implementation note: the tree below is the design. The workspace as built has the 28 crates under `crates/` plus `tools/xtask`, listed in STATUS.md; the 27th, `entangle-aot` (the plugin AOT compilation cache, §2.1/§9.5), is a separate crate because it holds the one `unsafe` call Wasmtime requires to load a compiled artifact (`Component::deserialize`), which `entangle-host`'s `forbid(unsafe_code)` keeps out. None of the `entangle-plugin-*`, `entangle-agent-host-<agent>`, `entangle-metric-*`, `entangle-sdk-rust`, `entangle-https-fetch`, `entangle-i18n` or `cargo-entangle` crates exist. The transports, scheduler, observability and MCP gateway are ordinary crates, not plugins; the claude-code, codex and opencode adapters are modules of `entangle-agent-host`; the metric plugins are `plugins/metric-bleu-4`, `plugins/metric-numerical-l2-relative`, `plugins/metric-embedding-cosine`, `plugins/metric-image-ssim` and `plugins/metric-logprob-kl`.*
 
 Workspace re-shaped to honor the smaller-core decision  and the `entangle-*` crates.io prefix policy 1.1). **Every** first-party crate uses the `entangle-` prefix; no plugin crate names collide with the unprefixed `entangle` Bitcoin-Stratum crate. ```
 entanglement/                                    # the project (GitHub: thekozugroup/entanglement)
