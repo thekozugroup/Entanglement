@@ -399,11 +399,11 @@ impl TelemetrySection {
 
 /// Cross-node scheduler settings (daemon-only).
 ///
-/// `bind`, `peers` and `relay` configure the QUIC endpoint of the `"local"`
-/// and `"iroh"` transports ([`crate::mesh_iroh`]). It serves work to peers in
-/// the allowlist and sends work to them. With only `"local"` in `[mesh]
-/// transports`, `peers` and `relay` have no effect: work goes to peers on the
-/// LAN, never through a relay.
+/// `bind`, `peers`, `relay` and `relay_urls` configure the QUIC endpoint of
+/// the `"local"` and `"iroh"` transports ([`crate::mesh_iroh`]). It serves
+/// work to peers in the allowlist and sends work to them. With only `"local"`
+/// in `[mesh] transports`, all but `bind` have no effect: work goes to peers
+/// on the LAN, never through a relay.
 ///
 /// ```toml
 /// [mesh]
@@ -427,15 +427,24 @@ pub struct SchedulerConfig {
     /// UDP socket for the QUIC endpoint. Port 0 picks a free port each time
     /// the endpoint starts.
     pub bind: String,
-    /// Long addresses (`<pubkey-hex>@host:port`) of peers this node may
-    /// dispatch work to.
+    /// Long addresses (`<pubkey-hex>@host:port`, with `?relay=<url>` for a
+    /// peer that is connected to a relay) of peers this node may dispatch
+    /// work to.
     ///
     /// An entry is used only if that peer is *also* trusted in the peer
     /// store, so listing an address here does not by itself grant anything.
     pub peers: Vec<String>,
-    /// Whether to allow relay fallback when hole-punching fails. Disable for
-    /// a LAN-only deployment that must never touch third-party relays.
+    /// Whether relay servers may be used for peers without a direct path.
+    /// With `true` (the default) the endpoint keeps a connection to one
+    /// relay, whose operator sees this node's IP address and public key, and
+    /// the peer, time and size of what it relays, but not its content. With
+    /// `false` no relay is contacted.
     pub relay: bool,
+    /// The relays to use, as `https://` URLs. Empty (the default): the public
+    /// relays of n0, the company behind iroh. Validated when the file is
+    /// loaded.
+    #[serde(deserialize_with = "de_relay_urls")]
+    pub relay_urls: Vec<String>,
     /// Layer-2 spot-checks (spec §7.5): the probability, in `[0, 1]`, that an
     /// accepted `Deterministic` or `SemanticEquivalent` task is re-run on an
     /// executor that produced none of its replicas and compared with the
@@ -473,6 +482,27 @@ pub struct SchedulerConfig {
     pub rtt_probe_interval_secs: u64,
 }
 
+impl SchedulerConfig {
+    /// `relay_urls`, parsed.
+    pub fn relays(
+        &self,
+    ) -> Result<Vec<entangle_mesh_iroh::RelayUrl>, entangle_mesh_iroh::MeshIrohError> {
+        self.relay_urls
+            .iter()
+            .map(|u| entangle_mesh_iroh::parse_relay_url(u))
+            .collect()
+    }
+}
+
+fn de_relay_urls<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let urls = Vec::<String>::deserialize(d)?;
+    for url in &urls {
+        entangle_mesh_iroh::parse_relay_url(url)
+            .map_err(|e| serde::de::Error::custom(format!("[scheduler] relay_urls: {e}")))?;
+    }
+    Ok(urls)
+}
+
 /// `[scheduler] speculation`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -492,6 +522,7 @@ impl Default for SchedulerConfig {
             bind: "0.0.0.0:0".to_owned(),
             peers: Vec::new(),
             relay: true,
+            relay_urls: Vec::new(),
             spot_check_probability: entangle_scheduler::spot_check::DEFAULT_PROBABILITY,
             spot_check_max_concurrent: entangle_scheduler::spot_check::DEFAULT_MAX_CONCURRENT,
             speculation: SpeculationMode::Off,
@@ -1161,6 +1192,19 @@ max_tier_allowed = 2
         let built =
             crate::tailscale::build_config(&cfg.mesh, entangle_peers::PeerStore::new()).unwrap();
         assert!(built.bind_ip.is_unspecified());
+    }
+
+    #[test]
+    fn relay_urls_are_checked_when_the_file_is_loaded() {
+        let load =
+            |urls: &str| toml::from_str::<Config>(&format!("[scheduler]\nrelay_urls = [{urls}]\n"));
+        let cfg = load("\"https://relay.example\"").unwrap();
+        assert_eq!(cfg.scheduler.relays().unwrap().len(), 1);
+        assert!(Config::default().scheduler.relays().unwrap().is_empty());
+        for bad in ["\"relay.example\"", "\"ftp://relay.example\"", "\"\""] {
+            let err = load(bad).unwrap_err().to_string();
+            assert!(err.contains("[scheduler] relay_urls"), "{bad}: {err}");
+        }
     }
 
     #[test]

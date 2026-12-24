@@ -4,9 +4,8 @@
 //! `127.0.0.1:0` with relays disabled, and moves real packets between them.
 //! Nothing is mocked: if these pass, two Entanglement daemons can talk.
 //!
-//! Relays are disabled precisely so the suite is hermetic — no DNS, no pkarr,
-//! no n0 infrastructure. The one test that would need external infrastructure
-//! is `#[ignore]`d and says so.
+//! Relays are off here; `tests/relay.rs` covers them with a relay server of its
+//! own. No test needs the internet.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -515,27 +514,6 @@ async fn a_peer_can_be_dialled_by_host_name() {
         ),
         "{err}"
     );
-}
-
-// ---------------------------------------------------------------------------
-// 5. Needs infrastructure we cannot exercise offline.
-// ---------------------------------------------------------------------------
-
-/// Relay-assisted connectivity (`allow_derp_relay: true`) needs the n0 relay
-/// fleet and DNS, so it cannot run in a hermetic test environment: it would
-/// depend on the public internet and on third-party uptime. Run manually with
-/// `cargo test -p entangle-mesh-iroh -- --ignored` on a networked machine.
-#[tokio::test]
-#[ignore = "requires public relay infrastructure and outbound internet access"]
-async fn relay_assisted_connect_reaches_a_relay() {
-    let id = IdentityKeyPair::generate();
-    let t = MeshIroh::start(MeshIrohConfig::default(), &id)
-        .await
-        .expect("bind");
-    tokio::time::timeout(Duration::from_secs(30), t.endpoint().online())
-        .await
-        .expect("endpoint must reach a relay within 30s");
-    assert!(!t.local_addrs().is_empty());
 }
 
 // ---------------------------------------------------------------------------

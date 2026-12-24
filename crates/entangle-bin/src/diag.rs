@@ -78,7 +78,7 @@ pub async fn mesh_report(
             active.push("iroh".to_owned());
             "iroh"
         };
-        for address in iroh.node_addrs() {
+        for address in iroh.node_addrs_with_relay() {
             endpoints.push(DiagEndpoint {
                 transport: transport.into(),
                 address,
@@ -198,7 +198,10 @@ pub async fn mesh_report(
             paths.push(DiagPath {
                 transport: "iroh".into(),
                 address: Some(iroh_peer.addr.to_string()),
-                detail: "address book ([scheduler] peers)".into(),
+                detail: match &iroh_peer.relay {
+                    Some(relay) => format!("address book ([scheduler] peers), relay {relay}"),
+                    None => "address book ([scheduler] peers)".into(),
+                },
                 rtt_ms: None,
                 probe_error: None,
             });

@@ -62,7 +62,9 @@ use std::time::Duration;
 use anyhow::Context as _;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use clap::Args;
-use entangle_mesh_iroh::{parse_node_addr, IrohPeer, MeshIroh, MeshIrohConfig, ALPN_STREAM};
+use entangle_mesh_iroh::{
+    parse_node_addr, parse_relay_url, IrohPeer, MeshIroh, MeshIrohConfig, RelayUrl, ALPN_STREAM,
+};
 use entangle_mesh_tailscale::{
     LivenessSnapshot, MeshTailscale, MeshTailscaleConfig, StaticAllowlist as TailnetAllowlist,
 };
@@ -255,6 +257,8 @@ struct Routing {
     /// Whether relays may be used: `"iroh"` in `[mesh] transports`, and
     /// `[scheduler] relay` (default `true`), as for the daemon.
     relay: bool,
+    /// `[scheduler] relay_urls` (empty: the public relays).
+    relay_urls: Vec<RelayUrl>,
     /// `[mesh.tailscale]`, when the tailnet transport is on (enabled **and**
     /// listed in `transports`, as for the daemon).
     tailnet: Option<TailnetSettings>,
@@ -332,6 +336,16 @@ impl Routing {
                 .and_then(toml::Value::as_bool)
                 .unwrap_or(true);
 
+        let relay_urls = scheduler
+            .and_then(|s| s.get("relay_urls"))
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .map(parse_relay_url)
+            .collect::<Result<_, _>>()
+            .context("[scheduler] relay_urls in ~/.entangle/config.toml")?;
+
         let section = mesh.and_then(|m| m.get("tailscale"));
         let enabled = section
             .and_then(|t| t.get("enabled"))
@@ -355,6 +369,7 @@ impl Routing {
             policy,
             book,
             relay,
+            relay_urls,
             tailnet,
         })
     }
@@ -470,6 +485,7 @@ async fn start_dialers(
         let config = MeshIrohConfig {
             alpn: ALPN_STREAM.to_vec(),
             allow_derp_relay: routing.relay,
+            relay_urls: routing.relay_urls.clone(),
             ..MeshIrohConfig::default()
         };
         match MeshIroh::start(config, identity).await {
@@ -1086,7 +1102,7 @@ mod tests {
             "[mesh]\ntransports = [\"local\", \"tailscale\", \"iroh\"]\npreferred = \"iroh\"\n\
              [mesh.overrides]\n\"{}\" = \"tailscale\"\n\"{}\" = [\"tailscale\", \"local\"]\n\
              [mesh.tailscale]\nenabled = true\nport = 41999\ntailscale-cli = \"/opt/ts\"\n\
-             [scheduler]\nrelay = false\n",
+             [scheduler]\nrelay = false\nrelay_urls = [\"https://relay.example\"]\n",
             a.to_hex(),
             b.to_hex()
         ))
@@ -1097,6 +1113,10 @@ mod tests {
         assert_eq!(r.policy.order_for(&b), [Tailscale, Local]);
         assert_eq!(r.policy.order_for(&c), [Iroh, Local, Tailscale]);
         assert!(!r.relay);
+        assert_eq!(
+            r.relay_urls,
+            [parse_relay_url("https://relay.example").unwrap()]
+        );
         let ts = r.tailnet.as_ref().expect("enabled and listed");
         assert_eq!((ts.port, ts.cli.as_str()), (41999, "/opt/ts"));
         // What each peer's order lets this run start.

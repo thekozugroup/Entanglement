@@ -24,4 +24,6 @@ tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", 
 tracing = { workspace = true }
 
 [dev-dependencies]
+# A relay server in the test process, so that no test needs a public relay.
+iroh-relay = { version = "1.0", default-features = false, features = ["server"] }
 tokio = { workspace = true, features = ["full"] }

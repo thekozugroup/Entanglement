@@ -338,7 +338,7 @@ pub const KEYS: &[KeySpec] = &[
         "peers",
         Kind::StrList,
         R,
-        "<pubkey-hex>@host:port addresses of peers to dispatch work to over mesh.iroh",
+        "<pubkey-hex>@host:port[?relay=<url>] addresses of peers to dispatch work to over mesh.iroh",
     ),
     plain(
         "scheduler.relay",
@@ -346,7 +346,15 @@ pub const KEYS: &[KeySpec] = &[
         "relay",
         Kind::Bool,
         R,
-        "allow iroh relay fallback when hole-punching fails",
+        "allow relay servers for peers without a direct path (mesh.iroh only)",
+    ),
+    plain(
+        "scheduler.relay_urls",
+        &["scheduler"],
+        "relay_urls",
+        Kind::StrList,
+        R,
+        "relay servers to use (https:// URLs); empty: the public relays of n0",
     ),
     plain(
         "scheduler.spot_check_probability",
@@ -1169,6 +1177,7 @@ mod tests {
             match (k.key, k.kind) {
                 ("node.label", _) => "alice-laptop",
                 ("mesh.transports", _) => "local,iroh",
+                ("scheduler.relay_urls", _) => "https://relay.example",
                 ("security.deny_capabilities", _) => "net.wan",
                 ("scheduler.peers", _) => "[]",
                 ("telemetry.otlp.endpoint", _) => "http://localhost:4318",

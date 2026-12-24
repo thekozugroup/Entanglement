@@ -163,10 +163,12 @@ impl MeshIroh {
         let secret = SecretKey::from_bytes(seed);
         let public_key = *secret.public().as_bytes();
 
-        let relay_mode = if config.allow_derp_relay {
+        let relay_mode = if !config.allow_derp_relay {
+            RelayMode::Disabled
+        } else if config.relay_urls.is_empty() {
             RelayMode::Default
         } else {
-            RelayMode::Disabled
+            RelayMode::custom(config.relay_urls.iter().cloned())
         };
 
         let builder = Endpoint::builder(iroh::endpoint::presets::Minimal)
@@ -316,6 +318,24 @@ impl MeshIroh {
         out
     }
 
+    /// The relay this endpoint is connected to, once it has chosen one.
+    pub fn relay_url(&self) -> Option<iroh::RelayUrl> {
+        self.endpoint.addr().relay_urls().next().cloned()
+    }
+
+    /// [`MeshIroh::node_addrs`], each with this endpoint's relay, if it has
+    /// one: what a peer needs that may have no direct path to this node.
+    pub fn node_addrs_with_relay(&self) -> Vec<String> {
+        let addrs = self.node_addrs();
+        match self.relay_url() {
+            Some(relay) => addrs
+                .iter()
+                .map(|a| crate::peer::add_relay(a, &relay))
+                .collect(),
+            None => addrs,
+        }
+    }
+
     /// Escape hatch for callers that need iroh-specific behaviour (relay
     /// URLs, connection-type watchers, custom protocols).
     ///
@@ -340,6 +360,11 @@ impl MeshIroh {
         let mut addr = EndpointAddr::new(id);
         for hint in hints {
             addr = addr.with_ip_addr(hint);
+        }
+        if self.config.allow_derp_relay {
+            if let Some(relay) = &peer.relay {
+                addr = addr.with_relay_url(relay.clone());
+            }
         }
         Ok(addr)
     }

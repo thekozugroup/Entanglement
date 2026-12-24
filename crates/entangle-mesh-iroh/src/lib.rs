@@ -92,11 +92,12 @@ pub use crate::admission::{
     PeerAdmission, RefusalReason, ServerLimits, CLOSE_BUSY, CLOSE_IDLE, CLOSE_NOT_ALLOWED,
 };
 pub use crate::error::{MeshIrohError, REFUSED_CODE};
-pub use crate::peer::{format_node_addr, parse_node_addr, HostAddr, IrohPeer};
+pub use crate::peer::{format_node_addr, parse_node_addr, parse_relay_url, HostAddr, IrohPeer};
 pub use crate::stream::{
     duplex_pair, FramedRecv, FramedSend, FramedStream, DEFAULT_DUPLEX_BUFFER, STREAM_ABANDONED,
 };
 pub use crate::transport::{serve, MeshConn, MeshIroh, MeshRequest};
+pub use iroh::RelayUrl;
 
 /// ALPN for mesh membership / control traffic (spec §6.7). The default.
 pub const ALPN_CONTROL: &[u8] = b"entangle/control/1";
@@ -143,12 +144,17 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct MeshIrohConfig {
     /// Local endpoint to bind. `0` selects an ephemeral port.
     pub bind: SocketAddr,
-    /// Whether to enable relay fallback (slower path; used when hole-punching
-    /// fails). Maps to iroh's `RelayMode::Default` vs `RelayMode::Disabled`.
+    /// Whether relay servers may be used. The endpoint then keeps a
+    /// connection to one relay, which carries the traffic of peers whose
+    /// address names it ([`IrohPeer::relay`]) until a direct path is found,
+    /// and all of it if none is. Off: no relay is ever contacted.
     ///
     /// Named for DERP, iroh's original relay protocol, because that is the
     /// name §6.1 uses.
     pub allow_derp_relay: bool,
+    /// The relays the endpoint chooses its own from. Empty (the default):
+    /// the public relays of n0, the company behind iroh.
+    pub relay_urls: Vec<RelayUrl>,
     /// ALPN this transport speaks. One of the `ALPN_*` constants.
     pub alpn: Vec<u8>,
     /// Further ALPNs the endpoint accepts on the same socket, each taken
@@ -176,6 +182,7 @@ impl Default for MeshIrohConfig {
         Self {
             bind: "0.0.0.0:0".parse().expect("default bind parses"),
             allow_derp_relay: true,
+            relay_urls: Vec::new(),
             alpn: ALPN_CONTROL.to_vec(),
             extra_alpns: Vec::new(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,

@@ -174,7 +174,7 @@ service_name = "entangled"
 | `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the order of `transports` (§20). Anything else fails the load (`ENTANGLE-E0434`). |
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
 | `[mesh]` | `multi_node` | bool | `false` | When `true`, the daemon requires at least one trusted peer in `peers.toml` **before it will start**. See §5 for the exact failure. |
-| `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, `peers`, `relay` configure the QUIC endpoint of `local` and `iroh`, §20.) |
+| `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, `peers`, `relay`, `relay_urls` configure the QUIC endpoint of `local` and `iroh`, §20.) |
 | `[scheduler]` | `speculation`, `speculation_delay_ms`, `speculation_factor`, `speculation_min_samples`, `speculation_floor_ms` | `"off"`/`"fixed"`/`"median"`, integer ≥ 1, float > 1, integer, integer | `"off"`, `10000`, `3.0`, `5`, `1000` | Daemon-only (settable with `entangle config set scheduler.<key>`). Speculative backup copies of slow remote attempts (§11, *Failure handling*): `fixed` starts a backup once an attempt has run `speculation_delay_ms`; `median` once it has run `speculation_factor` × the median of that plugin's last 32 successful attempts on this node (after `speculation_min_samples`, never before `speculation_floor_ms`). **Off by default**: a backup is a second execution on another machine. |
 | `[scheduler]` | `rtt_probe_interval_secs` | integer | `60` | Daemon-only. Seconds between rounds of round-trip-time probes to live workers (at most 16 per round, 4 at a time, 2 s each); placement uses the measured RTT for 10 minutes (a probe with no answer counts as the 2 s probe timeout, so a worker that stops answering ranks behind those that answer), else — for a worker not yet probed — the advertised constant (5 ms LAN, 20 ms tailnet). `0` disables the probes. |
 | `[metrics]` | `enabled`, `listen`, `allow_non_loopback` | bool, `ip:port`, bool | `false`, `127.0.0.1:9464`, `false` | Prometheus scrape endpoint (§14). A non-loopback `listen` is refused (`ENTANGLE-E0656`) unless `allow_non_loopback = true`. |
@@ -2445,7 +2445,7 @@ interface).
   peer in `peers.toml` is `trusted`. A node that was never paired listens on
   no port. Pairing opens it and revoking the last peer closes it, each within
   a few seconds and without a restart. Relays are never used then, and
-  `[scheduler] relay` and `peers` have no effect.
+  `[scheduler] relay`, `relay_urls` and `peers` have no effect.
 
 **Peer addresses.** An entry of `[scheduler] peers` is `<public key>@<host>:<port>`,
 as `entangle diag mesh` prints it on the other device. The host is an IPv4
@@ -2454,6 +2454,36 @@ address, an IPv6 address in brackets (`[2001:db8::7]:41641`) or a host name
 the peer may change its address. Use a name with a fixed `[scheduler] bind`
 port on the peer. The name decides only where the packets go: a device with
 another key is refused.
+
+**Relays.** Two devices behind different routers often have no address at which
+one can reach the other. With `"iroh"` in `transports` and `[scheduler] relay =
+true` (the default), the endpoint keeps a connection to one relay server, and
+`entangle diag mesh` adds that relay to the addresses it prints:
+
+```toml
+[scheduler]
+peers = ["<public key>@192.168.1.20:41641?relay=https://relay.example/"]
+relay_urls = ["https://relay.example"]   # your own relay; empty: the public ones of n0
+```
+
+* A peer is reached over a relay only if its address has the `?relay=` part.
+  The connection then starts over the relay and moves to a direct path if iroh
+  finds one. An address without it is dialled directly only.
+* The address names the relay the peer was connected to when you copied it.
+  With several relays a device may choose another one later, for example after
+  it moves. With one relay in `relay_urls` it cannot.
+* Neither `entangle pair` nor the mDNS announcement passes the relay on. Copy
+  the address by hand.
+* What the operator of a relay can see: the IP address and the public key of
+  each device that is connected to it, which devices exchange data over it, and
+  when and how much. The device is connected, and so visible, even while it
+  relays nothing. The operator cannot read or change tasks and results: the
+  connection is encrypted between the two devices. It can delay or drop them.
+* By default the relays are the public servers of n0, the company behind iroh.
+  Use your own with `relay_urls` ([`iroh-relay`](https://crates.io/crates/iroh-relay)),
+  or none with `entangle config set scheduler.relay false`.
+* A relay needs only an outgoing HTTPS connection, so it also works on networks
+  that block UDP.
 
 The mDNS announcement carries the port and the key while the endpoint runs.
 With a firewall on the machine, set a fixed port (`entangle config set
@@ -2588,6 +2618,7 @@ the task or stream server.
 | `... local: no mDNS sighting with a dialable address` | The peer is not on the LAN, mDNS is blocked, or it trusts no peer yet and so does not listen (pairing must be complete on both devices). |
 | `... local: not listening: no peer is trusted yet` | This node was not paired, or its last peer was revoked. Run `entangle pair`. |
 | `... the endpoint failed to start: ...` | The reason is in the text, usually a `[scheduler] bind` port that another program uses. The daemon goes on trying. |
+| `... iroh: ...` times out and the peer is behind another router | Its address needs a relay: copy it again from `entangle diag mesh` on the peer, with the `?relay=` part. |
 | `... iroh: not in the address book ([scheduler] peers)` | Add the peer's long address under `[scheduler] peers` (it must also be trusted). |
 | `ENTANGLE-E0431 ... tailscale: ... rejected us (we are not in its allowlist)` | The peer runs `entangle-on-top` and has not trusted this node: pair the two (`entangle pair`) or `entangle mesh trust` this node on the peer. |
 | `... does not serve entangle/scheduler/1 over mesh.tailscale` | The peer's tailnet listener predates this release (it answered without protocol selection). Upgrade it; until then the router falls back to the next transport. |

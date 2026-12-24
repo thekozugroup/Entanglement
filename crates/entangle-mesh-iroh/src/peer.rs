@@ -4,6 +4,7 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use entangle_types::peer_id::PeerId;
+use iroh::RelayUrl;
 
 use crate::error::MeshIrohError;
 
@@ -127,6 +128,9 @@ pub struct IrohPeer {
     pub addr: HostAddr,
     /// Further address hints (other interfaces, previously seen paths).
     pub extra_addrs: Vec<SocketAddr>,
+    /// The relay the peer is connected to. It carries the traffic while no
+    /// direct path works. `None`: direct paths only.
+    pub relay: Option<RelayUrl>,
 }
 
 impl IrohPeer {
@@ -137,7 +141,15 @@ impl IrohPeer {
             public_key,
             addr: addr.into(),
             extra_addrs: Vec::new(),
+            relay: None,
         }
+    }
+
+    /// Say which relay the peer is connected to.
+    #[must_use]
+    pub fn with_relay(mut self, relay: RelayUrl) -> Self {
+        self.relay = Some(relay);
+        self
     }
 
     /// Add another address hint. All hints are raced when dialling.
@@ -171,10 +183,41 @@ impl IrohPeer {
         Ok(out)
     }
 
-    /// Render as `<pubkey-hex>@<host>:<port>` using the primary address.
+    /// Render as `<pubkey-hex>@<host>:<port>[?relay=<url>]` using the primary
+    /// address.
     pub fn to_node_addr(&self) -> String {
-        format!("{}@{}", hex::encode(self.public_key), self.addr)
+        let address = format!("{}@{}", hex::encode(self.public_key), self.addr);
+        match &self.relay {
+            Some(relay) => add_relay(&address, relay),
+            None => address,
+        }
     }
+}
+
+/// `address` with the relay its owner is connected to:
+/// `<address>?relay=<url>`.
+pub(crate) fn add_relay(address: &str, relay: &RelayUrl) -> String {
+    format!("{address}?relay={relay}")
+}
+
+/// Parse the URL of a relay server: `https://`, or `http://` for one without
+/// a certificate. The URL is shown and passed on as part of an address, so
+/// one that carries credentials is refused.
+pub fn parse_relay_url(s: &str) -> Result<RelayUrl, MeshIrohError> {
+    let url: RelayUrl = s
+        .parse()
+        .map_err(|_| MeshIrohError::BadNodeAddr("the relay is not a URL"))?;
+    if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none() {
+        return Err(MeshIrohError::BadNodeAddr(
+            "the relay URL must start with https:// (or http://) and name a host",
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(MeshIrohError::BadNodeAddr(
+            "the relay URL must not contain a user name or password",
+        ));
+    }
+    Ok(url)
 }
 
 /// Render a `<pubkey-hex>@<host>:<port>` long address.
@@ -186,6 +229,7 @@ pub fn format_node_addr(public_key: &[u8; 32], addr: SocketAddr) -> String {
 
 /// Parse a `<pubkey_hex>@<host>:<port>` reference into an [`IrohPeer`].
 /// `host` is an IPv4 address, an IPv6 address in brackets or a host name.
+/// `?relay=<url>` may follow, for a peer that is connected to a relay.
 ///
 /// This is the operator-facing form printed by `entangle mesh peers` and
 /// accepted by `entangle mesh trust <node-addr>`. Spec §6.1 calls it the
@@ -207,12 +251,24 @@ pub fn parse_node_addr(s: &str) -> Result<IrohPeer, MeshIrohError> {
         bytes[i] = u8::from_str_radix(pair, 16)
             .map_err(|_| MeshIrohError::BadNodeAddr("invalid hex digit in peer id"))?;
     }
+    let (addr_str, relay) = match addr_str.split_once('?') {
+        None => (addr_str, None),
+        Some((addr, option)) => {
+            let url = option
+                .strip_prefix("relay=")
+                .ok_or(MeshIrohError::BadNodeAddr(
+                    "after '?' only relay=<url> is known",
+                ))?;
+            (addr, Some(parse_relay_url(url)?))
+        }
+    };
     let addr: HostAddr = addr_str.parse()?;
     Ok(IrohPeer {
         peer_id: PeerId::from_public_key_bytes(&bytes),
         public_key: bytes,
         addr,
         extra_addrs: Vec::new(),
+        relay,
     })
 }
 
@@ -303,6 +359,34 @@ mod tests {
         ] {
             let err = parse_node_addr(&format!("{key}@{host}")).expect_err(host);
             assert!(matches!(err, MeshIrohError::BadNodeAddr(_)), "{host}");
+        }
+    }
+
+    #[test]
+    fn a_long_address_can_name_a_relay() {
+        let text = format!(
+            "{}@studio.example:41641?relay=https://relay.example/",
+            "3c".repeat(32)
+        );
+        let peer = parse_node_addr(&text).unwrap();
+        assert_eq!(
+            peer.relay,
+            Some(parse_relay_url("https://relay.example").unwrap())
+        );
+        assert_eq!(peer.to_node_addr(), text);
+
+        for bad in [
+            "?relay=",
+            "?relay=relay.example",
+            "?relay=ftp://relay.example",
+            "?relay=https://user:secret@relay.example",
+            "?other=https://relay.example",
+            "?",
+        ] {
+            let text = format!("{}@192.0.2.7:41641{bad}", "3c".repeat(32));
+            let err = parse_node_addr(&text).expect_err(bad);
+            assert!(matches!(err, MeshIrohError::BadNodeAddr(_)), "{bad}");
+            assert!(!err.to_string().contains("secret"));
         }
     }
 
