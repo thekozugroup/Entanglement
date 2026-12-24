@@ -5,23 +5,17 @@
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use entangle_bin::worker_feed::{self, LanSource, WorkerFeed};
 use entangle_bin::{config, maintenance::MaintenanceLoop, remote, server, state::DaemonState};
 use entangle_broker::BrokerPolicy;
 use entangle_mesh_iroh::MeshTransport;
-use entangle_mesh_local::{
-    Discovery, DiscoveryConfig, DiscoveryEvent, HardwareAdvert, LocalPeer, PeerSeen,
-    TransportAdvert,
-};
+use entangle_mesh_local::{Discovery, DiscoveryConfig, HardwareAdvert, LocalPeer, TransportAdvert};
 use entangle_peers::PeerStore;
 use entangle_runtime::Kernel;
-use entangle_scheduler::{Dispatcher, PeerDirectory, RemoteDispatch, WorkerInfo, WorkerPool};
+use entangle_scheduler::{Dispatcher, PeerDirectory, RemoteDispatch, WorkerPool};
 use entangle_signing::{IdentityKeyPair, Keyring};
-use entangle_types::peer_id::PeerId;
-use entangle_types::resource::{GpuRequirement, NpuRequirement};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 // ── CLI definition ────────────────────────────────────────────────────────────
 
@@ -237,6 +231,13 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         }
     }
 
+    // What the pool learns about other nodes, from every source below.
+    let worker_feed = Arc::new(WorkerFeed::new(
+        worker_pool.clone(),
+        peer_store.clone(),
+        local_peer_id,
+    ));
+
     // ── 3b'. Optional `mesh.tailscale` transport + liveness poller ────────────
     // Started before the dispatcher (it is one of its outbound transports)
     // and before the shared state (so `diag/mesh` can see it). It serves the
@@ -248,11 +249,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             peer_store.clone(),
             servers.as_ref().map(|s| Arc::clone(&s.tasks)),
             servers.as_ref().map(|s| Arc::clone(&s.streams)),
-            Some(Arc::new(entangle_bin::tailscale::TailnetWorkers::new(
-                worker_pool.clone(),
-                peer_store.clone(),
-                local_peer_id,
-            ))),
+            Some(Arc::clone(&worker_feed)),
         )
         .await
         {
@@ -295,6 +292,9 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             allowlist: Some(executors),
         },
     );
+    if let Some(directory) = &iroh_directory {
+        worker_feed.set_configured(directory.clone());
+    }
     let mut dispatcher = Dispatcher::new(worker_pool.clone(), kernel.clone(), local_peer_id)
         .with_metrics(registry.clone())
         .with_spot_checks(cfg.scheduler.spot_checks())
@@ -350,6 +350,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // The discovery handle is stored in DaemonState so RPC handlers can call
     // `snapshot_peers()` directly; the browser task handle lives inside
     // `Discovery` and is stopped by `Discovery::shutdown` on daemon exit.
+    let mut lan = None;
     if cfg.mesh.transports.iter().any(|t| t == "local") {
         let local = LocalPeer {
             peer_id: daemon_state.local_peer_id,
@@ -383,20 +384,22 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
                     }
                     let d = Arc::new(d);
                     daemon_state.set_discovery(d.clone());
-                    spawn_discovery_feeder(
-                        d,
-                        daemon_state.worker_pool.clone(),
-                        daemon_state.peer_store.clone(),
-                        daemon_state.local_peer_id,
-                        registry.clone(),
-                        local_sightings.clone(),
-                    );
+                    lan = Some(LanSource {
+                        discovery: d,
+                        routes: local_sightings.clone(),
+                        registry: registry.clone(),
+                    });
                 }
             }
             Err(e) => {
                 tracing::warn!(error = %e, "Discovery::new failed — discovery disabled");
             }
         }
+    }
+
+    // Without a remote transport there is nobody to feed.
+    if lan.is_some() || scheduler_mesh.is_some() || tailscale_rt.is_some() {
+        tokio::spawn(worker_feed.run(lan, worker_feed::REFRESH_INTERVAL));
     }
 
     // ── 3e. Metrics endpoint (fails the start on a bad `[metrics]` section) ──
@@ -568,159 +571,6 @@ async fn status(args: StatusArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-// ── Discovery → worker-pool feeder ────────────────────────────────────────────
-
-/// Forward mDNS [`DiscoveryEvent`]s into the scheduler's [`WorkerPool`].
-///
-/// **Trust gate:** mDNS sightings are unauthenticated, so only peers present
-/// in the trusted peer store that may run work ([`PeerStore::may_execute`]) are
-/// admitted to the pool. The full unauthenticated sighting list stays available for
-/// display/status via [`Discovery::snapshot_peers`] — it never feeds placement.
-///
-/// **Resilience:** a `Lagged` receive error (event backlog overflow under
-/// bursty mDNS traffic) is recoverable — the pool is resynced authoritatively
-/// from [`Discovery::snapshot_peers`] and the loop continues. Only `Closed`
-/// (discovery handle dropped) terminates the feeder.
-fn spawn_discovery_feeder(
-    discovery: Arc<Discovery>,
-    pool: WorkerPool,
-    peer_store: PeerStore,
-    local_peer: PeerId,
-    registry: entangle_observability::Registry,
-    sightings: Option<PeerDirectory>,
-) {
-    let mut sub = discovery.subscribe();
-    tokio::spawn(async move {
-        use tokio::sync::broadcast::error::RecvError;
-
-        loop {
-            match sub.recv().await {
-                Ok(evt) => {
-                    if let Some(dir) = &sightings {
-                        entangle_bin::mesh::track_sighting(dir, &evt, &peer_store, local_peer);
-                    }
-                    apply_discovery_event(evt, &pool, &peer_store, local_peer);
-                    record_sightings(&discovery, &registry).await;
-                }
-                Err(RecvError::Lagged(skipped)) => {
-                    tracing::warn!(
-                        skipped,
-                        "discovery feeder lagged — resyncing worker pool from snapshot"
-                    );
-                    let snapshot = discovery.snapshot_peers().await;
-                    if let Some(dir) = &sightings {
-                        entangle_bin::mesh::resync_sightings(
-                            dir,
-                            &snapshot,
-                            &peer_store,
-                            local_peer,
-                        );
-                    }
-                    resync_pool_from_snapshot(&snapshot, &pool, &peer_store, local_peer);
-                    record_sightings(&discovery, &registry).await;
-                }
-                Err(RecvError::Closed) => break,
-            }
-        }
-        tracing::debug!("discovery feeder stopped (event channel closed)");
-    });
-}
-
-/// Publish the current number of mDNS sightings (trusted or not).
-async fn record_sightings(discovery: &Discovery, registry: &entangle_observability::Registry) {
-    registry.set_gauge(
-        entangle_observability::catalog::names::MESH_PEERS,
-        "Mesh peers by state (trusted and revoked come from the peer store, sighted from mDNS)",
-        &[("state", "sighted")],
-        discovery.peer_count().await as f64,
-    );
-}
-
-/// Apply a single discovery event to the worker pool (trust-gated).
-fn apply_discovery_event(
-    evt: DiscoveryEvent,
-    pool: &WorkerPool,
-    peer_store: &PeerStore,
-    local_peer: PeerId,
-) {
-    match evt {
-        DiscoveryEvent::PeerAppeared(p) | DiscoveryEvent::PeerUpdated(p) => {
-            if p.peer_id == local_peer {
-                return;
-            }
-            if !peer_store.may_execute(&p.peer_id) {
-                tracing::debug!(
-                    peer_id = %p.peer_id,
-                    "ignoring untrusted mDNS sighting for worker pool"
-                );
-                return;
-            }
-            if let Some(info) = worker_info_from_sighting(&p) {
-                pool.upsert(info);
-            }
-        }
-        DiscoveryEvent::PeerDisappeared { peer_id, .. } => {
-            pool.remove(&peer_id);
-        }
-    }
-}
-
-/// Convert an mDNS sighting into a [`WorkerInfo`], or `None` when the peer
-/// advertises no hardware (nothing to schedule onto).
-fn worker_info_from_sighting(p: &PeerSeen) -> Option<WorkerInfo> {
-    let hw = p.hardware.as_ref()?;
-    Some(WorkerInfo {
-        peer_id: p.peer_id,
-        display_name: p.display_name.clone(),
-        cpu_cores: hw.cpu_cores,
-        memory_bytes: hw.memory_bytes,
-        gpu: hw.gpu_backend.map(|backend| GpuRequirement {
-            vram_min_bytes: hw.gpu_vram_bytes,
-            backend,
-        }),
-        // The NPU the peer advertised (`npu_vendor` in its mDNS record).
-        npu: hw
-            .npu_vendor
-            .as_ref()
-            .filter(|v| !v.is_empty())
-            .map(|vendor| NpuRequirement {
-                vendor: vendor.clone(),
-            }),
-        network_bandwidth_bps: hw.network_bandwidth_bps,
-        // A LAN estimate. The pool replaces it with the round trip the RTT
-        // prober measured, while that measurement is recent (spec §7.3).
-        rtt_ms: 5,
-        load: 0.0,
-        cost: 1.0,
-    })
-}
-
-/// Authoritatively rebuild the worker pool from a discovery snapshot after
-/// the event stream lagged: entries absent from (or no longer trusted in) the
-/// snapshot are removed, and every trusted sighting is (re-)upserted.
-fn resync_pool_from_snapshot(
-    snapshot: &[PeerSeen],
-    pool: &WorkerPool,
-    peer_store: &PeerStore,
-    local_peer: PeerId,
-) {
-    let desired: HashMap<PeerId, WorkerInfo> = snapshot
-        .iter()
-        .filter(|p| p.peer_id != local_peer && peer_store.may_execute(&p.peer_id))
-        .filter_map(|p| worker_info_from_sighting(p).map(|w| (p.peer_id, w)))
-        .collect();
-
-    // `Duration::MAX` TTL = every entry currently in the pool, expired or not.
-    for existing in pool.live(Duration::MAX) {
-        if !desired.contains_key(&existing.peer_id) {
-            pool.remove(&existing.peer_id);
-        }
-    }
-    for info in desired.into_values() {
-        pool.upsert(info);
-    }
-}
-
 // ── Identity helper ───────────────────────────────────────────────────────────
 
 /// Best-effort detection of local hardware for mDNS advertisement.
@@ -817,43 +667,5 @@ mod identity_tests {
         let path = dir.path().join("identity.key");
         std::fs::write(&path, b"not a pem").unwrap();
         assert!(ensure_identity(&path).is_err());
-    }
-
-    /// A sighting's advertised NPU reaches the worker pool (spec §7.2), and
-    /// a measured RTT replaces the LAN constant (§7.3).
-    #[test]
-    fn a_sighting_carries_its_npu_and_the_pool_its_measured_rtt() {
-        let peer_id = PeerId::from_public_key_bytes(&[0x33; 32]);
-        let mut seen = PeerSeen {
-            peer_id,
-            display_name: "desk".into(),
-            addresses: vec![],
-            port: 0,
-            version: "0".into(),
-            hardware: Some(HardwareAdvert {
-                cpu_cores: 8.0,
-                memory_bytes: 1 << 30,
-                gpu_backend: None,
-                gpu_vram_bytes: 0,
-                network_bandwidth_bps: 0,
-                npu_vendor: Some("apple".into()),
-            }),
-            public_key: None,
-            mesh_port: None,
-            last_seen: std::time::SystemTime::now(),
-        };
-        let info = worker_info_from_sighting(&seen).expect("hardware advertised");
-        assert_eq!(info.npu.as_ref().map(|n| n.vendor.as_str()), Some("apple"));
-        assert_eq!(info.rtt_ms, 5);
-        if let Some(hw) = seen.hardware.as_mut() {
-            hw.npu_vendor = None;
-        }
-        assert!(worker_info_from_sighting(&seen).unwrap().npu.is_none());
-
-        let pool = WorkerPool::new();
-        pool.upsert(info.clone());
-        pool.set_measured_rtt(&peer_id, Duration::from_millis(37));
-        pool.upsert(info);
-        assert_eq!(pool.live(Duration::MAX)[0].rtt_ms, 37);
     }
 }

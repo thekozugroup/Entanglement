@@ -269,6 +269,85 @@ async fn a_running_daemon_follows_peers_toml() {
     assert_eq!(code().await, RemoteErrorCode::NotAuthorized, "damaged file");
 }
 
+/// The daemon's outbound half: a peer named only in `[scheduler] peers`
+/// (never seen on the LAN or the tailnet) is given a task once it is paired
+/// by another process, and nothing any more once that process revokes it,
+/// between two refreshes of the pool.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configured_peer_is_given_work_while_it_is_trusted() {
+    use entangle_bin::mesh::{build_router, RouterInputs};
+    use entangle_bin::worker_feed::WorkerFeed;
+    use entangle_scheduler::{DispatchError, Dispatcher, RemoteDispatch, WorkerPool};
+
+    let (id_a, id_b) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+    let a = start_node(loopback_scheduler_config(), &id_a).await;
+    let b = start_node(loopback_scheduler_config(), &id_b).await;
+    let record = |node: &MeshIroh, name: &str| {
+        TrustedPeer::new(
+            node.local_peer_id(),
+            hex::encode(node.local_public_key()),
+            name.into(),
+        )
+    };
+    let store_b = PeerStore::new();
+    store_b.add(record(&a, "a")).unwrap();
+    let gate = daemon_gate(&id_b, &store_b);
+    spawn_task_server(Arc::clone(&b), empty_kernel(), store_b, gate);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("peers.toml");
+    let store = PeerStore::open(&path).unwrap();
+    let cfg = SchedulerConfig {
+        peers: vec![address_of(&b).to_node_addr()],
+        ..SchedulerConfig::default()
+    };
+    let directory = directory_from_config(&cfg, &store, a.local_peer_id());
+    let executors = Arc::new(PeerStoreAllowlist::new(store.clone()));
+    let pool = WorkerPool::new().with_allowlist(executors.clone());
+    let feed = WorkerFeed::new(pool.clone(), store.clone(), a.local_peer_id());
+    feed.set_configured(directory.clone());
+    let router = build_router(
+        a.local_peer_id(),
+        RouterInputs {
+            iroh: Some(a.clone()),
+            iroh_directory: Some(directory),
+            local_sightings: None,
+            tailscale: None,
+            policy: Default::default(),
+            metrics: None,
+            capability_tokens: Some(Arc::new(PeerStoreTokens::new(store))),
+            allowlist: Some(executors),
+        },
+    )
+    .expect("iroh is running");
+    let dispatcher = Dispatcher::new(pool, empty_kernel(), a.local_peer_id())
+        .with_remote(Arc::new(RemoteDispatch::with_router(Arc::new(router))));
+    // Nothing is loaded anywhere, so the error tells who was asked.
+    let run = || async {
+        let task = OneShotTask::with_defaults(demo_plugin(), b"world".to_vec());
+        deadline("dispatch", dispatcher.dispatch_one_shot(task))
+            .await
+            .expect_err("no plugin is loaded")
+    };
+    let local = |e: DispatchError| assert!(matches!(e, DispatchError::Runtime(_)), "{e}");
+    feed.refresh();
+    local(run().await);
+
+    // `entangle pair` in another process, with the token B minted for A.
+    let cli = PeerStore::open(&path).unwrap();
+    cli.add(record(&b, "b").with_tokens(Some(&issued(&id_b, &a).token), &[]))
+        .unwrap();
+    feed.refresh();
+    let e = run().await.to_string();
+    assert!(
+        e.contains(&b.local_peer_id().to_hex()) && e.contains("plugin"),
+        "B was asked and has no such plugin: {e}"
+    );
+
+    cli.revoke(&b.local_peer_id()).unwrap();
+    local(run().await);
+}
+
 /// The allowlist adapter itself, unit-checked against the three states a peer
 /// can be in.
 #[test]

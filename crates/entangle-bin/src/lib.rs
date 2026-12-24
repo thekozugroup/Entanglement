@@ -24,6 +24,8 @@
 //!   peers and dispatching work to them. Off unless configured.
 //! - [`server`] — Unix-domain-socket listener that drives `methods::dispatch`.
 //! - [`state`] — shared `DaemonState` constructed once at startup.
+//! - [`worker_feed`] — keeps the scheduler's worker pool filled with the
+//!   trusted peers from mDNS, the tailnet and `[scheduler] peers`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -41,3 +43,4 @@ pub mod remote;
 pub mod server;
 pub mod state;
 pub mod tailscale;
+pub mod worker_feed;

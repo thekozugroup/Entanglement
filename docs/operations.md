@@ -703,13 +703,9 @@ transport, so peers also known over iroh or the LAN are re-routed there, and
 peers known only over the tailnet fail fast with `ENTANGLE-E0430` instead of
 dialling.
 
-Each discovery round also feeds the trusted peers it found into
-the scheduler's worker pool, so a peer reachable only over the tailnet (no
-mDNS sighting) can be chosen for remote work. The tailnet says nothing about
-hardware, so such a peer is entered with a conservative default (one core, no
-memory or GPU) and only light tasks fit it; if mDNS also describes the peer,
-its advertised capabilities are kept. Entries the tailnet added are removed
-when the peer leaves the tailnet or the tailnet stops being `active`.
+The trusted peers that a discovery round finds are also workers a task can be
+placed on, until they leave the tailnet or the tailnet stops being `active`
+(§20, "Which peers are given work").
 
 ---
 
@@ -2441,6 +2437,25 @@ about that peer.
 Work is sent only to a peer that is trusted in `peers.toml` at that moment
 (§21a). An entry of `[scheduler] peers` can therefore name a peer that is
 paired later: it is used from then on, without a restart.
+
+**Which peers are given work.** The scheduler places a task on a peer from
+its worker pool. Three sources fill the pool, and the first one that knows a
+peer describes it:
+
+| Source | Hardware | Round trip until measured |
+|---|---|---|
+| an mDNS sighting that advertises hardware | as advertised | 5 ms |
+| the tailnet (last discovery round) | the default: one core, no memory, GPU or NPU | 20 ms |
+| `[scheduler] peers` | the default | 50 ms |
+
+With the default, a peer fits tasks that state no resources or at most one
+core; a task that states memory or an accelerator is not placed on it. The
+pool is refreshed every 20 s, so a peer stays in it although nothing about it
+changes. A peer paired while the daemon runs enters at the next refresh; one
+that loses its trust is not chosen from that moment on. Peers in `[scheduler]
+peers` stay in the pool while they are switched off: a task placed on one is
+retried on another worker, and fails with `ENTANGLE-E0402` if there is none.
+Remove the entry of a peer that is off for long.
 
 Every connection authenticates the peer's `PeerId` and pins it to the key
 the candidate names (the QUIC handshake, or the tailnet's signed key
