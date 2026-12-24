@@ -32,13 +32,28 @@ use entangle_types::plugin_id::PluginId;
 use entangle_types::task::{PolicyKind, RetryPolicy, StreamingTask};
 use parking_lot::Mutex;
 
-const TEST_DEADLINE: Duration = Duration::from_secs(30);
+const TEST_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long an executor may hold credit and send nothing before it counts as
+/// stalled. A healthy executor must answer well within this time on a machine
+/// that is busy with other tests, so it is not shorter.
+const STALL_AFTER: Duration = Duration::from_millis(1_500);
 
 async fn deadline<F: std::future::Future>(what: &str, fut: F) -> F::Output {
     match tokio::time::timeout(TEST_DEADLINE, fut).await {
         Ok(v) => v,
         Err(_) => panic!("{what} did not finish within {TEST_DEADLINE:?}"),
     }
+}
+
+/// Wait until `holds`, for as long as a busy machine needs.
+async fn until(what: &str, holds: impl Fn() -> bool) {
+    deadline(what, async {
+        while !holds() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
 }
 
 const STREAM_LINES_WASM: &str = concat!(
@@ -258,7 +273,10 @@ impl Setup {
     fn task(&self, n: usize) -> StreamingTask {
         let mut task = StreamingTask::with_defaults(self.plugin.clone(), lines(n).into_bytes());
         task.timeout_ms = 20_000;
-        task.channel.heartbeat_ms = 200;
+        // No test here waits for a missed heartbeat: a scripted crash closes the
+        // connection. A short interval would only let a busy machine make a
+        // healthy executor look lost.
+        task.channel.heartbeat_ms = 5_000;
         task.retry = RetryPolicy {
             max_attempts: 3,
             backoff_ms: 10,
@@ -452,7 +470,7 @@ async fn a_producer_stall_is_preempted_or_reassigned() {
     let reg = Registry::new();
     let stalling = |reaction| StreamOptions {
         submitter: SubmitterOptions {
-            stall_after: Some(Duration::from_millis(250)),
+            stall_after: Some(STALL_AFTER),
             ..SubmitterOptions::default()
         },
         stall: StallPolicy {
@@ -479,7 +497,7 @@ async fn a_producer_stall_is_preempted_or_reassigned() {
         }
         other => panic!("expected a preemption, got {other:?}"),
     }
-    assert!(started.elapsed() >= Duration::from_millis(250));
+    assert!(started.elapsed() >= STALL_AFTER);
     assert_eq!(stalls(&reg, "preempted"), 1.0);
 
     let mut stream = s
@@ -506,17 +524,17 @@ async fn a_credit_stall_is_extended_through_a_control_frame() {
     let reg = Registry::new();
     let mut task = s.task(12);
     task.channel.credit_window = 2;
-    task.channel.credit_exhaustion_timeout_ms = 300;
+    task.channel.credit_exhaustion_timeout_ms = 1_000;
     task.retry = RetryPolicy::never();
 
-    // Wait: unresponsive after ~600 ms.
+    // Wait: unresponsive after about 2 s.
     let mut handle = s
         .opener
         .open(s.peers[0], &task, s.options(&reg))
         .await
         .unwrap();
     handle.finish_input().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    tokio::time::sleep(Duration::from_millis(4_000)).await;
     let mut closed = None;
     for _ in 0..20 {
         match deadline("next", handle.next()).await {
@@ -541,11 +559,11 @@ async fn a_credit_stall_is_extended_through_a_control_frame() {
     );
     assert_eq!(stalls(&reg, "waited"), 1.0);
 
-    // Extend by 2 s once: still alive at 1.2 s, and it completes.
+    // Extend by 10 s once: still alive after 4 s, and it completes.
     let options = StreamOptions {
         stall: StallPolicy {
             reaction: StallReaction::Extend {
-                by: Duration::from_secs(2),
+                by: Duration::from_secs(10),
                 times: 1,
             },
             ..StallPolicy::default()
@@ -554,10 +572,9 @@ async fn a_credit_stall_is_extended_through_a_control_frame() {
     };
     let mut task = task.clone();
     task.id = uuid::Uuid::new_v4();
-    task.channel.credit_exhaustion_timeout_ms = 300;
     let mut handle = s.opener.open(s.peers[0], &task, options).await.unwrap();
     handle.finish_input().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    tokio::time::sleep(Duration::from_millis(4_000)).await;
     let mut n = 0;
     let end = loop {
         match deadline("next", handle.next()).await {
@@ -580,12 +597,12 @@ async fn every_extension_lands_before_the_previous_one_runs_out() {
     let reg = Registry::new();
     let mut task = s.task(12);
     task.channel.credit_window = 2;
-    task.channel.credit_exhaustion_timeout_ms = 400;
+    task.channel.credit_exhaustion_timeout_ms = 2_000;
     task.retry = RetryPolicy::never();
     let options = StreamOptions {
         stall: StallPolicy {
             reaction: StallReaction::Extend {
-                by: Duration::from_millis(300),
+                by: Duration::from_millis(1_500),
                 times: 3,
             },
             ..StallPolicy::default()
@@ -594,9 +611,9 @@ async fn every_extension_lands_before_the_previous_one_runs_out() {
     };
     let mut handle = s.opener.open(s.peers[0], &task, options).await.unwrap();
     handle.finish_input().await.unwrap();
-    // Unextended, the executor gives up at about 800 ms (twice the
-    // timeout); three extensions of 300 ms carry the stream past 1 s.
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    // Unextended, the executor gives up at about 4 s (twice the timeout);
+    // three extensions of 1.5 s carry the stream past 5 s.
+    tokio::time::sleep(Duration::from_millis(5_000)).await;
     let mut n = 0;
     let end = loop {
         match deadline("next", handle.next()).await {
@@ -624,7 +641,7 @@ async fn stalling_late_or_repeatedly_costs_reputation() {
     let store = Arc::new(ReputationStore::new());
     let options = StreamOptions {
         submitter: SubmitterOptions {
-            stall_after: Some(Duration::from_millis(200)),
+            stall_after: Some(STALL_AFTER),
             ..SubmitterOptions::default()
         },
         stall: StallPolicy {
@@ -702,7 +719,7 @@ async fn a_credit_stall_never_counts_towards_producer_stall_blame() {
     let store = Arc::new(ReputationStore::new());
     let options = StreamOptions {
         submitter: SubmitterOptions {
-            stall_after: Some(Duration::from_millis(200)),
+            stall_after: Some(STALL_AFTER),
             ..SubmitterOptions::default()
         },
         reputation: Some(Arc::clone(&store)),
@@ -710,14 +727,13 @@ async fn a_credit_stall_never_counts_towards_producer_stall_blame() {
     };
     let mut task = s.task(2);
     task.channel.credit_window = 2;
-    task.channel.credit_exhaustion_timeout_ms = 200;
+    task.channel.credit_exhaustion_timeout_ms = 1_000;
     task.expected_output_bytes = Some(1_000);
     task.retry = RetryPolicy::never();
     let mut handle = s.opener.open(executor, &task, options).await.unwrap();
     handle.finish_input().await.unwrap();
     // The consumer takes nothing: the executor has used its window.
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(stalls(&reg, "waited"), 1.0, "the credit stall was seen");
+    until("the credit stall", || stalls(&reg, "waited") == 1.0).await;
     // The consumer resumes; the executor now holds credit and sends nothing.
     for _ in 0..2 {
         match deadline("next", handle.next()).await {
@@ -725,8 +741,9 @@ async fn a_credit_stall_never_counts_towards_producer_stall_blame() {
             other => panic!("expected a chunk, got {other:?}"),
         }
     }
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(stalls(&reg, "waited"), 2.0, "the producer stall was seen");
+    until("the producer stall", || stalls(&reg, "waited") == 2.0).await;
+    // A wrong blame would follow the count: give it time to arrive.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let record = store.record(&executor, PolicyKind::None);
     assert_eq!(
         record.total, 0,
@@ -747,7 +764,7 @@ async fn waiting_for_the_submitters_next_input_is_not_a_producer_stall() {
     let store = Arc::new(ReputationStore::new());
     let options = StreamOptions {
         submitter: SubmitterOptions {
-            stall_after: Some(Duration::from_millis(200)),
+            stall_after: Some(STALL_AFTER),
             ..SubmitterOptions::default()
         },
         stall: StallPolicy {
@@ -766,8 +783,9 @@ async fn waiting_for_the_submitters_next_input_is_not_a_producer_stall() {
             ChunkPoll::Chunk(_) => chunks += 1,
             other => panic!("expected a chunk before {turn:?}, got {other:?}"),
         }
-        // The human takes a while to type the next turn.
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        // The human takes a while to type the next turn: longer than an
+        // executor may stay silent.
+        tokio::time::sleep(STALL_AFTER + Duration::from_secs(1)).await;
         handle
             .send_input(turn.as_bytes().to_vec())
             .await

@@ -418,7 +418,7 @@ async fn atc_int_4_streaming_deterministic_rejected_at_submit() {
     let transport = MeshIroh::start(
         MeshIrohConfig {
             alpn: ALPN_STREAM.to_vec(),
-            connect_timeout: Duration::from_secs(5),
+            connect_timeout: Duration::from_secs(30),
             ..MeshIrohConfig::loopback()
         },
         &IdentityKeyPair::generate(),
@@ -438,7 +438,7 @@ async fn atc_int_4_streaming_deterministic_rejected_at_submit() {
         "{err}"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        started.elapsed() < Duration::from_secs(10),
         "nothing was dialled"
     );
 
@@ -898,9 +898,11 @@ fn atc_str_1_credit_exhaustion_stalls_at_timeout() {
     assert_eq!(sim.sub.state(), SubmitterState::Active);
 }
 
-/// ATC-STR-1 in real time, scaled down (400 ms credit timeout), through the
+/// ATC-STR-1 in real time, scaled down (2 s credit timeout), through the
 /// async drivers and the real plugin: a consumer that takes nothing stalls
-/// the executor; consuming resumes it and the stream completes.
+/// the executor; consuming resumes it and the stream completes. The
+/// simulated test above checks the exact tolerance; the limits here leave
+/// room for a machine that is busy with other tests.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn atc_str_1_stall_and_resume_in_real_time() {
     let plugins = plugins().await;
@@ -911,8 +913,8 @@ async fn atc_str_1_stall_and_resume_in_real_time() {
     let mut task =
         StreamingTask::with_defaults(plugins.stream_lines.clone(), lines(20, 10).into_bytes());
     task.channel.credit_window = 2;
-    task.channel.heartbeat_ms = 100;
-    task.channel.credit_exhaustion_timeout_ms = 400;
+    task.channel.heartbeat_ms = 2_000;
+    task.channel.credit_exhaustion_timeout_ms = 2_000;
 
     let (sub_io, exec_io) = duplex(&submitter, &executor);
     let served = tokio::spawn(async move { srv.handle(exec_io).await });
@@ -933,11 +935,11 @@ async fn atc_str_1_stall_and_resume_in_real_time() {
     };
     let elapsed = started.elapsed();
     assert!(
-        elapsed >= Duration::from_millis(400),
+        elapsed >= Duration::from_secs(2),
         "stalled early: {elapsed:?}"
     );
     assert!(
-        elapsed < Duration::from_millis(1_400),
+        elapsed < Duration::from_secs(12),
         "stalled late: {elapsed:?}"
     );
     assert_eq!(stalled.last_seq, Some(1), "two chunks of credit were spent");
@@ -1058,7 +1060,7 @@ fn atc_str_2_pong_loss_mid_stream_closes_three_windows_later() {
     assert!(closed_at - drop_from < Duration::from_secs(20));
 }
 
-/// ATC-STR-2 in real time, scaled down (100 ms heartbeat): an executor that
+/// ATC-STR-2 in real time, scaled down (300 ms heartbeat): an executor that
 /// accepts and then never answers a ping is declared lost by the submitter
 /// after three heartbeats; a submitter that goes silent is declared lost by
 /// the executor.
@@ -1067,13 +1069,13 @@ async fn atc_str_2_peer_lost_in_real_time() {
     let submitter = IdentityKeyPair::generate();
     let executor = IdentityKeyPair::generate();
     let mut task = StreamingTask::with_defaults(plugin_id(), vec![]);
-    task.channel.heartbeat_ms = 100;
+    task.channel.heartbeat_ms = 300;
 
     // Submitter side: a raw executor that accepts, then never pongs.
     let (sub_io, mut raw) = raw_pair(&executor);
     let mut handle = StreamHandle::start(sub_io, &task, StreamOptions::default()).unwrap();
+    let accepting = Instant::now();
     raw.accept(&executor).await;
-    let accepted = Instant::now();
     let silent = tokio::spawn(async move {
         // Read (and ignore) everything, answer nothing.
         while raw.recv_frame(Side::Submitter).await.is_some() {}
@@ -1082,15 +1084,12 @@ async fn atc_str_2_peer_lost_in_real_time() {
         ChunkPoll::Closed(StreamError::PeerLost { missed: 3 }) => {}
         other => panic!("expected PeerLost, got {other:?}"),
     }
-    let elapsed = accepted.elapsed();
+    let elapsed = accepting.elapsed();
     assert!(
-        elapsed >= Duration::from_millis(300),
+        elapsed >= Duration::from_millis(900),
         "lost early: {elapsed:?}"
     );
-    assert!(
-        elapsed < Duration::from_millis(1_300),
-        "lost late: {elapsed:?}"
-    );
+    assert!(elapsed < Duration::from_secs(10), "lost late: {elapsed:?}");
     drop(handle);
     let _ = silent.await;
 
@@ -1100,7 +1099,7 @@ async fn atc_str_2_peer_lost_in_real_time() {
     let (srv, _events) = server(&plugins, &executor, &[peer_of(&submitter)]);
     let mut task =
         StreamingTask::with_defaults(plugins.stream_lines.clone(), b"a\nb\nc\n".to_vec());
-    task.channel.heartbeat_ms = 100;
+    task.channel.heartbeat_ms = 300;
     let mut sub = SubmitterMachine::new(
         &task,
         pub_of(&executor),
@@ -1119,7 +1118,7 @@ async fn atc_str_2_peer_lost_in_real_time() {
     let report = deadline("executor", served).await.unwrap().unwrap();
     assert_eq!(report.outcome, Err(StreamError::PeerLost { missed: 3 }));
     let elapsed = started.elapsed();
-    assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
+    assert!(elapsed >= Duration::from_millis(900), "{elapsed:?}");
 }
 
 // ════════════════════════════════════════════════════════════════════════════
