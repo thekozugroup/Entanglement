@@ -3,9 +3,17 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/thekozugroup/Entanglement/main/scripts/install.sh | sh
 #
-# Downloads a signed release tarball from GitHub Releases, VERIFIES its SHA-256
-# checksum before extracting anything, and installs the `entangle` (CLI) and
-# `entangled` (daemon) binaries into a user-writable prefix.
+# Downloads a release tarball from GitHub Releases and installs the `entangle`
+# (CLI) and `entangled` (daemon) binaries into a user-writable prefix.
+#
+# Before anything is extracted, the SHA-256 checksum must match. When `cosign` is
+# installed, the release signature must verify too. Without cosign only the
+# checksum is checked, and the script says so. The checksum comes from the same
+# place as the tarball, so it does not detect a replaced release.
+#
+# Both binaries are staged inside the destination directory and must report the
+# requested version before they replace anything. If replacing them fails, the
+# previous files are put back.
 #
 # Artifact naming is dictated by .github/workflows/release.yml:
 #
@@ -16,7 +24,7 @@
 # `entangle`, `entangled`, LICENSE, README.md, architecture.md, tutorial.md.
 #
 # This script deliberately does NOT: use sudo, modify your shell rc files, send
-# telemetry, or extract an archive whose checksum has not been verified.
+# telemetry, or extract an archive that failed verification.
 
 set -eu
 # pipefail is not in POSIX; enable it only on shells that support it (bash, zsh,
@@ -78,12 +86,13 @@ Examples:
   install.sh --prefix /usr/local          # only if /usr/local/bin is writable
   install.sh --dry-run
 
-Stronger verification:
-  This installer always verifies the SHA-256 checksum published alongside the
-  tarball. Releases are additionally signed with cosign (keyless/sigstore) and
-  carry a BLAKE3 sidecar; to check those, download the tarball plus its
-  .sha256 / .b3 / .sigstore files and run scripts/verify-release.sh <tarball>
-  from a repository checkout (needs cosign, and b3sum for the BLAKE3 check).
+Verification:
+  The SHA-256 checksum published next to the tarball must always match. When
+  cosign is on PATH, the keyless signature (<tarball>.sigstore) must also come
+  from the release workflow run on the requested tag; a missing or rejected
+  signature stops the install. Without cosign the signature is NOT checked.
+  scripts/verify-release.sh, from a repository checkout, does the same checks on
+  a downloaded tarball and also the BLAKE3 and Ed25519 ones.
 EOF
 }
 
@@ -274,11 +283,103 @@ resolve_bindir() {
     esac
 }
 
-# ── Cleanup ──────────────────────────────────────────────────────────────────
+# ── Signature ────────────────────────────────────────────────────────────────
+SIGNATURE_CHECKED=0
+
+warn_checksum_only() {
+    warn "cosign is not installed: ONLY the SHA-256 checksum was verified, NOT the release signature.
+  The checksum comes from the same place as the tarball, so it detects a damaged
+  download but not a replaced release. To check the signature, install cosign and
+  run this script again with --force."
+}
+
+# verify_signature <tarball-file>
+verify_signature() {
+    if ! have cosign; then
+        warn_checksum_only
+        return 0
+    fi
+    step "Verifying the cosign signature"
+    fetch "${TARBALL_URL}.sigstore" "$1.sigstore" ||
+        die "cosign is installed, but the signature bundle could not be downloaded: ${TARBALL_URL}.sigstore
+  Refusing to install. NOTHING was extracted or installed."
+    cosign verify-blob \
+        --bundle "$1.sigstore" \
+        --certificate-identity "https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/${TAG}" \
+        --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+        "$1" >&2 ||
+        die "cosign did not verify ${TARBALL} as built by the release workflow for ${TAG}.
+  NOTHING was extracted or installed."
+    SIGNATURE_CHECKED=1
+}
+
+# ── Transaction and cleanup ──────────────────────────────────────────────────
 TMPDIR_INSTALL=""
+# A directory inside BINDIR. Creating it is the lock against a second run, and it
+# holds the new and the previous binaries. Set only while this run owns it.
+STAGE=""
+PUBLISHING=0
+
+restore_previous() {
+    _failed=0
+    for bin in entangled entangle; do
+        # The staged file is still there, so this binary was not replaced.
+        [ ! -f "$STAGE/new/$bin" ] || continue
+        previous="$STAGE/previous/$bin"
+        destination="$BINDIR/$bin"
+        if [ -e "$previous" ] || [ -L "$previous" ]; then
+            mv -f "$previous" "$destination" || _failed=1
+        else
+            rm -f "$destination" || _failed=1
+        fi
+    done
+    return "$_failed"
+}
+
 cleanup() {
-    [ -n "$TMPDIR_INSTALL" ] && [ -d "$TMPDIR_INSTALL" ] && rm -rf "$TMPDIR_INSTALL"
+    trap '' HUP INT TERM
+    if [ -n "$STAGE" ]; then
+        if [ "$PUBLISHING" -eq 0 ] || restore_previous; then
+            rm -rf "$STAGE"
+        else
+            warn "could not restore the previous installation. The previous binaries are in
+  ${STAGE}/previous. Copy them back into ${BINDIR}, then remove ${STAGE}."
+        fi
+    fi
+    [ -z "$TMPDIR_INSTALL" ] || rm -rf "$TMPDIR_INSTALL"
     return 0
+}
+
+# A trap that returns lets the shell go on with the next command, so each signal
+# trap exits. The EXIT trap then cleans up.
+trap_signals() {
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
+
+# reports_version <path> <name>: succeed only if "<path> --version" prints
+# "<name> <requested version>". Prints what went wrong otherwise.
+reports_version() {
+    if ! reported="$("$1" --version 2>&1)"; then
+        printf '%s\n' "$reported"
+        return 1
+    fi
+    if [ "$reported" != "$2 ${TAG#v}" ]; then
+        printf "expected '%s %s', got '%s'\n" "$2" "${TAG#v}" "$reported"
+        return 1
+    fi
+    printf '%s\n' "$reported"
+}
+
+exit_if_installed() {
+    if [ "$FORCE" -ne 1 ] &&
+        reports_version "${BINDIR}/entangle" entangle >/dev/null &&
+        reports_version "${BINDIR}/entangled" entangled >/dev/null; then
+        step "entangle and entangled ${TAG#v} are already installed in ${BINDIR}: nothing to do."
+        info "Re-run with --force to reinstall, or --version X.Y.Z to change versions."
+        exit 0
+    fi
 }
 
 # ── Main ─────────────────────────────────────────────────────────────────────
@@ -344,38 +445,38 @@ main() {
     info "  version     ${TAG}"
     info "  tarball     ${TARBALL_URL}"
     info "  checksum    ${SHA_URL}"
+    if have cosign; then
+        info "  signature   ${TARBALL_URL}.sigstore (checked with cosign)"
+    else
+        info "  signature   not checked: cosign is not installed"
+    fi
     info "  install to  ${BINDIR}/entangle, ${BINDIR}/entangled"
     info ""
 
     if [ "$DRY_RUN" -eq 1 ]; then
         step "Dry run — nothing downloaded, nothing written."
-        info "Would download the tarball and its .sha256, verify the digest,"
-        info "extract ${NAME}/{entangle,entangled} and install them into ${BINDIR}."
+        info "Would download the tarball and its .sha256, verify the digest (and the"
+        info "signature, with cosign), then install ${NAME}/{entangle,entangled}"
+        info "into ${BINDIR}."
         exit 0
     fi
 
-    # ── Already installed? ───────────────────────────────────────────────────
-    if [ -x "${BINDIR}/entangle" ]; then
-        installed="$("${BINDIR}/entangle" --version 2>/dev/null | awk 'NR==1 { print $NF }' || true)"
-        if [ -n "$installed" ] && [ "$installed" = "${TAG#v}" ] && [ "$FORCE" -ne 1 ]; then
-            step "entangle ${installed} is already installed in ${BINDIR} — nothing to do."
-            info "Re-run with --force to reinstall, or --version X.Y.Z to change versions."
-            exit 0
-        fi
-        if [ -n "$installed" ]; then
-            step "Replacing entangle ${installed} in ${BINDIR} with ${TAG#v}"
-        else
-            step "Replacing an existing (unrecognized) entangle in ${BINDIR}"
-        fi
-    fi
-
     # ── Writability: never escalate silently ────────────────────────────────
+    lock="${BINDIR}/.entangle-install.lock"
+    lock_error="${lock} exists: another install is running, or an earlier one was killed.
+  If none is running, check 'entangle --version' and 'entangled --version'. If one of
+  them fails or is wrong, copy the files in ${lock}/previous back into
+  ${BINDIR}. Then remove ${lock} and run this script again."
     if [ -d "$BINDIR" ]; then
-        [ -w "$BINDIR" ] || die "${BINDIR} exists but is not writable by $(id -un 2>/dev/null || echo "this user").
+        if [ ! -w "$BINDIR" ]; then
+            # A complete installation in a read-only prefix needs no change.
+            exit_if_installed
+            die "${BINDIR} exists but is not writable by $(id -un 2>/dev/null || echo "this user").
   Either re-run with a writable prefix:
       install.sh --prefix \"\$HOME/.local\"
   or install there yourself with elevated privileges (this script will not call sudo):
       sudo install.sh --prefix $(dirname "$BINDIR") --allow-root"
+        fi
     else
         parent="$(dirname "$BINDIR")"
         while [ ! -d "$parent" ] && [ "$parent" != "/" ]; do parent="$(dirname "$parent")"; done
@@ -384,8 +485,15 @@ main() {
         mkdir -p "$BINDIR"
     fi
 
+    trap cleanup EXIT
+    # No signal may arrive between creating the lock and recording that it is ours.
+    trap '' HUP INT TERM
+    if mkdir -m 700 "$lock" 2>/dev/null; then STAGE="$lock"; fi
+    trap_signals
+    [ -n "$STAGE" ] || die "$lock_error"
+    exit_if_installed
+
     TMPDIR_INSTALL="$(mktemp -d 2>/dev/null || mktemp -d -t entangle-install)"
-    trap cleanup EXIT HUP INT TERM
 
     # ── Download ────────────────────────────────────────────────────────────
     step "Downloading ${TARBALL}"
@@ -407,7 +515,11 @@ main() {
         die "malformed checksum file (${SHA_URL}) — refusing to install."
     fi
     actual="$(sha256_of "${TMPDIR_INSTALL}/${TARBALL}")"
-    if [ "$(lower "$actual")" != "$(lower "$expected")" ]; then
+    # Assignments, not substitutions inside the test: a failing tr must stop the
+    # script rather than compare two empty strings.
+    expected="$(lower "$expected")"
+    actual="$(lower "$actual")"
+    if [ "$actual" != "$expected" ]; then
         rm -f "${TMPDIR_INSTALL}/${TARBALL}"
         die "SHA-256 MISMATCH for ${TARBALL} — the download was corrupted or tampered with.
     expected: ${expected}
@@ -416,6 +528,7 @@ main() {
   Please report this at https://github.com/${REPO}/security/advisories/new"
     fi
     info "    ok: ${actual}"
+    verify_signature "${TMPDIR_INSTALL}/${TARBALL}"
 
     # ── Extract ─────────────────────────────────────────────────────────────
     step "Extracting"
@@ -423,31 +536,51 @@ main() {
     tar -xzf "${TMPDIR_INSTALL}/${TARBALL}" -C "${TMPDIR_INSTALL}/x" ||
         die "failed to extract ${TARBALL}"
 
-    # ── Install ─────────────────────────────────────────────────────────────
-    step "Installing into ${BINDIR}"
+    # ── Stage ───────────────────────────────────────────────────────────────
+    # On the destination filesystem, so that the version check also works when
+    # /tmp is mounted noexec, and so that the final rename is atomic.
+    mkdir "$STAGE/new" "$STAGE/previous"
     for bin in entangle entangled; do
         src="${TMPDIR_INSTALL}/x/${NAME}/${bin}"
         if [ ! -f "$src" ]; then
             src="$(find "${TMPDIR_INSTALL}/x" -type f -name "$bin" 2>/dev/null | head -n 1 || true)"
         fi
         [ -n "$src" ] && [ -f "$src" ] || die "'${bin}' not found inside ${TARBALL} — unexpected archive layout."
-        # Copy to a temp name in the destination filesystem, then rename: this
-        # is atomic and never leaves a half-written binary on the PATH.
-        cp "$src" "${BINDIR}/.${bin}.new.$$"
-        chmod 0755 "${BINDIR}/.${bin}.new.$$"
-        mv -f "${BINDIR}/.${bin}.new.$$" "${BINDIR}/${bin}"
-        info "    ${BINDIR}/${bin}"
+        cp "$src" "$STAGE/new/$bin"
+        chmod 0755 "$STAGE/new/$bin"
     done
 
-    # ── Smoke test ──────────────────────────────────────────────────────────
-    step "Verifying the installed binary"
-    if ! ver_out="$("${BINDIR}/entangle" --version 2>&1)"; then
-        die "installed ${BINDIR}/entangle but it failed to run:
-${ver_out}
-  This usually means the tarball is for a different libc or architecture.
+    step "Verifying the new binaries"
+    for bin in entangle entangled; do
+        if ! ver_out="$(reports_version "$STAGE/new/$bin" "$bin")"; then
+            die "the new ${bin} failed its version check: ${ver_out}
+  Nothing was replaced. The tarball may be for a different libc or architecture.
   Detected: ${OS}/${ARCH} -> ${TARGET}"
-    fi
-    info "    ${ver_out}"
+        fi
+        info "    ${ver_out}"
+    done
+
+    # ── Replace ─────────────────────────────────────────────────────────────
+    for bin in entangle entangled; do
+        destination="$BINDIR/$bin"
+        if [ -d "$destination" ]; then
+            die "cannot replace the directory ${destination} with an executable"
+        elif [ -f "$destination" ] || [ -L "$destination" ]; then
+            ln -P "$destination" "$STAGE/previous/$bin" 2>/dev/null ||
+                cp -pP "$destination" "$STAGE/previous/$bin"
+        elif [ -e "$destination" ]; then
+            die "cannot replace ${destination}: it is not a regular file"
+        fi
+    done
+
+    step "Installing into ${BINDIR}"
+    PUBLISHING=1
+    for bin in entangle entangled; do
+        mv -f "$STAGE/new/$bin" "$BINDIR/$bin" || die "could not install ${BINDIR}/$bin"
+    done
+    PUBLISHING=0
+    info "    ${BINDIR}/entangle"
+    info "    ${BINDIR}/entangled"
 
     # ── PATH advice ─────────────────────────────────────────────────────────
     case ":${PATH}:" in
@@ -485,14 +618,23 @@ Shell completions:
 Run it as a service (Linux):
   packaging/entangled.service — hardened systemd unit; see docs/install.md.
 
-Want the stronger check? Every release is cosign-signed (keyless/sigstore) and
-carries a BLAKE3 sidecar. From a repository checkout:
+To check a downloaded tarball yourself, from a repository checkout (needs cosign):
   curl -fsSLO ${TARBALL_URL}
   curl -fsSLO ${TARBALL_URL}.sha256
   curl -fsSLO ${TARBALL_URL}.b3
   curl -fsSLO ${TARBALL_URL}.sigstore
   ./scripts/verify-release.sh ${TARBALL}
+If the release has a ${TARBALL}.ed25519 file, download it too.
 EOF
+
+    # Last, so that it is not lost above the next steps.
+    if [ "$SIGNATURE_CHECKED" -eq 1 ]; then
+        info ""
+        info "Verified before install: SHA-256 checksum and cosign signature."
+    else
+        info ""
+        warn_checksum_only
+    fi
 }
 
 main "$@"
