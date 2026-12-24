@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 entangle-types      = { workspace = true }
 entangle-core       = { workspace = true }
+entangle-fsutil     = { workspace = true }
 entangle-rpc        = { path = "../entangle-rpc" }
 entangle-runtime    = { workspace = true }
 entangle-signing    = { workspace = true }
@@ -42,6 +43,7 @@ flate2 = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 toml = { workspace = true }
+toml_edit = { workspace = true }
 directories = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }

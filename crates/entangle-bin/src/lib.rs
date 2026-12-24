@@ -8,7 +8,9 @@
 //! Exposes internal modules for integration tests and potential future embedding.
 //!
 //! # Key modules
+//! - [`ceiling`] — saves the tier ceiling in `config.toml` (spec §9.4.1).
 //! - [`config`] — daemon config schema and `~/.entangle/config.toml` loader.
+//! - [`configedit`] — format-preserving edits of `config.toml`.
 //! - [`diag`] — the `diag/mesh` triage report.
 //! - [`metrics_server`] — the Prometheus `/metrics` scrape endpoint.
 //! - [`perms`] — `perms/list` and `perms/revoke`: plugins' capability grants.
@@ -28,7 +30,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod ceiling;
 pub mod config;
+pub mod configedit;
 pub mod diag;
 pub mod maintenance;
 pub mod mesh;

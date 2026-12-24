@@ -140,7 +140,8 @@ impl Config {
 
     /// The checks the daemon makes on a parsed file before it starts
     /// anything (beyond those `toml::from_str` already makes): the OTLP
-    /// exporter settings, the metrics listen address (when enabled), the
+    /// exporter settings, the log buffer settings, the metrics listen address
+    /// (when enabled), the
     /// transport routing policy, and the `mesh.tailscale` settings.
     ///
     /// `entangle config set` runs this on the edited file before writing it,
@@ -150,6 +151,10 @@ impl Config {
         self.telemetry
             .otel_config()
             .context("[telemetry.otlp] is invalid")?;
+        self.logs
+            .log_config()
+            .map_err(anyhow::Error::msg)
+            .context("[logs] is invalid")?;
         if self.metrics.enabled {
             crate::metrics_server::resolve_listen(&self.metrics).context("[metrics] is invalid")?;
         }

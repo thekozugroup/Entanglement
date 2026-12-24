@@ -11,8 +11,9 @@ use clap::{CommandFactory, Parser, Subcommand};
 
 mod cmd;
 mod config;
-mod configedit;
 mod identity;
+
+use entangle_bin::configedit;
 
 use cmd::{
     agent::AgentArgs,

@@ -17,8 +17,9 @@ use wasmtime::{Store, Trap, UpdateDeadline};
 /// epoch deadline can never trap.
 pub(crate) const TIMEOUT_BACKSTOP_SLACK_MS: u64 = 250;
 
-/// Epoch ticks between the checks a networked instance makes, while it runs
-/// wasm code, that its network grants are still live (50 ms).
+/// Epoch ticks between the checks an instance makes while it runs wasm code:
+/// that its deadline has not passed and its network grants are still live
+/// (50 ms). A one-shot instance also yields to the executor there.
 pub(crate) const REVOCATION_CHECK_TICKS: u64 = 5;
 
 /// The tokio backstop for an invocation of `timeout_ms`.
@@ -250,7 +251,11 @@ impl LoadedPlugin {
     ///   epoch every `EPOCH_TICK_MS`; this store gets its own absolute
     ///   deadline of `ceil(timeout_ms / EPOCH_TICK_MS)` ticks, so wasm
     ///   execution traps shortly after `timeout_ms` without affecting any
-    ///   concurrent invocation.
+    ///   concurrent invocation. Every `REVOCATION_CHECK_TICKS` the guest also
+    ///   yields to the async executor, so dropping this future stops even a
+    ///   guest that computes without calling the host. Code that does not
+    ///   run as wasm is not interrupted: one bulk memory instruction, or a
+    ///   file operation already handed to the host, runs to its end first.
     /// - **Tokio backstop**: the whole instantiate + call section is wrapped
     ///   in [`tokio::time::timeout`] with a small slack, catching guests
     ///   parked in WASI host futures where no wasm executes.
@@ -287,34 +292,33 @@ impl LoadedPlugin {
         // Enforce memory/table/instance caps on everything this store
         // allocates, including instantiation-time initial memories.
         store.limiter(|s| &mut s.limits);
-        // Independent per-store deadline against the shared engine epoch.
+        // Independent per-store deadline against the shared engine epoch,
+        // checked every few ticks. At each check a computing guest yields to
+        // the executor, so that the caller can stop the invocation by dropping
+        // this future even if the guest never calls the host, and so that the
+        // guest does not hold a worker thread for its whole run. A networked
+        // instance also stops here once its network grants are withdrawn.
+        // `None`: a timeout too far out for this platform's clock, i.e. no
+        // deadline.
+        let deadline = Instant::now().checked_add(Duration::from_millis(timeout_ms));
         let ticks = timeout_ms.div_ceil(EPOCH_TICK_MS).max(1);
-        match &watch {
-            None => store.set_epoch_deadline(ticks),
-            Some(watch) => {
-                // A networked instance stops at its deadline as before, and
-                // also as soon as its network grants are withdrawn while it
-                // runs wasm code: check every few ticks.
-                let watch = watch.clone();
-                // `None`: a timeout too far out for this platform's clock,
-                // i.e. no deadline.
-                let deadline = Instant::now().checked_add(Duration::from_millis(timeout_ms));
-                let step = REVOCATION_CHECK_TICKS.min(ticks);
-                store.set_epoch_deadline(step);
-                store.epoch_deadline_callback(move |_| {
-                    let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
-                    if watch.withdrawn().is_some() || left.is_some_and(|l| l.is_zero()) {
-                        return Ok(UpdateDeadline::Interrupt);
-                    }
-                    let left_ms = left.map_or(u64::MAX, |l| {
-                        u64::try_from(l.as_millis()).unwrap_or(u64::MAX)
-                    });
-                    Ok(UpdateDeadline::Continue(
-                        step.min(left_ms.div_ceil(EPOCH_TICK_MS).max(1)),
-                    ))
-                });
+        let step = REVOCATION_CHECK_TICKS.min(ticks);
+        let tick_watch = watch.clone();
+        store.set_epoch_deadline(step);
+        store.epoch_deadline_callback(move |_| {
+            let withdrawn = tick_watch.as_ref().is_some_and(|w| w.withdrawn().is_some());
+            let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            if withdrawn || left.is_some_and(|l| l.is_zero()) {
+                return Ok(UpdateDeadline::Interrupt);
             }
-        }
+            let left_ms = left.map_or(u64::MAX, |l| {
+                u64::try_from(l.as_millis()).unwrap_or(u64::MAX)
+            });
+            Ok(UpdateDeadline::YieldCustom(
+                step.min(left_ms.div_ceil(EPOCH_TICK_MS).max(1)),
+                Box::pin(tokio::task::yield_now()),
+            ))
+        });
 
         let invoke = async {
             // Instantiate the pre-linked component (async — bindgen! with

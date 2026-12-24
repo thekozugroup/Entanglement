@@ -149,4 +149,13 @@ pub enum RuntimeError {
         /// The panic message.
         message: String,
     },
+
+    /// The call or stream was stopped because its plugin was unloaded, or
+    /// was above a lowered tier ceiling, and the call was still running when
+    /// the drain deadline passed (spec §9.4.1).
+    #[error(
+        "ENTANGLE-E0874: the call was stopped: plugin {0} was unloaded and the call had not \
+         finished when the drain time was over"
+    )]
+    Stopped(PluginId),
 }

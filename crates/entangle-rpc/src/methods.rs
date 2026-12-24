@@ -60,6 +60,31 @@ pub struct PluginsLoadResult {
 pub struct PluginsUnloadParams {
     /// Id of the plugin to unload.
     pub plugin_id: String,
+    /// How long running calls and streams may finish before they are
+    /// stopped, in milliseconds; at most [`MAX_DRAIN_MS`]. Absent: the
+    /// daemon's default (10 s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drain_ms: Option<u64>,
+}
+
+/// The longest drain time the daemon honours, in milliseconds. A larger
+/// `drain_ms` is clamped to this.
+pub const MAX_DRAIN_MS: u64 = 3_600_000;
+
+/// What became of the calls and streams that ran on a plugin when it was
+/// unloaded. Result of `plugins/unload`, and part of
+/// [`MaxTierApplied`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginDrain {
+    /// Plugin id.
+    pub plugin_id: String,
+    /// Calls that ended by themselves within the drain time.
+    pub finished: u32,
+    /// Calls stopped when it was over (`ENTANGLE-E0874`).
+    pub cancelled: u32,
+    /// Calls in host code that could not be interrupted; they end when that
+    /// code returns.
+    pub still_running: u32,
 }
 
 /// Parameters for the `plugins/invoke` RPC method.
@@ -584,6 +609,29 @@ pub struct MaxTierPlan {
     pub requested: u8,
     /// Loaded plugins above the requested ceiling (empty when raising).
     pub affected: Vec<AffectedPlugin>,
+    /// Whether the daemon saves a new ceiling in its `config.toml` before
+    /// it applies it. Absent (`false`) in the answer of a daemon that leaves
+    /// this to the client.
+    #[serde(default)]
+    pub saves: bool,
+}
+
+/// Parameters of `security/cancel-max-tier`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MaxTierCancelParams {
+    /// The ceiling that was requested and is now cancelled (1..=5).
+    pub max_tier: u8,
+    /// `config.toml` was edited by hand: if it holds `max_tier`, put the
+    /// ceiling in force back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revert: bool,
+}
+
+/// Result of `security/cancel-max-tier`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MaxTierCancelled {
+    /// Whether `config.toml` was changed back.
+    pub reverted: bool,
 }
 
 /// Parameters of `security/apply-max-tier`.
@@ -601,6 +649,11 @@ pub struct MaxTierApplyParams {
     /// (`--force-unload`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<Vec<String>>,
+    /// How long running calls and streams of the unloaded plugins may finish
+    /// before they are stopped, in milliseconds, for all of them together;
+    /// at most [`MAX_DRAIN_MS`]. Absent: the daemon's default (10 s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drain_ms: Option<u64>,
 }
 
 /// Result of `security/apply-max-tier`.
@@ -612,6 +665,10 @@ pub struct MaxTierApplied {
     pub new: u8,
     /// Ids of the plugins unloaded to honour it.
     pub unloaded: Vec<String>,
+    /// What became of the calls running on them, and on versions above the
+    /// new ceiling that a hot reload had replaced.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drains: Vec<PluginDrain>,
 }
 
 // ── logs/read ───────────────────────────────────────────────────────────────
