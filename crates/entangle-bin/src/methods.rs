@@ -66,6 +66,8 @@ const MAX_INVOKE_TIMEOUT_MS: u64 = 5 * 60 * 1_000;
 struct Req {
     id: serde_json::Value,
     method: String,
+    /// Read by [`route`]; stays null for the methods that carry task input.
+    params: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -180,6 +182,7 @@ pub async fn dispatch(line: &str, state: &Arc<DaemonState>) -> String {
     let req = Req {
         id,
         method: head.method,
+        params: serde_json::Value::Null,
     };
     let id_json = serde_json::to_string(&req.id).unwrap_or_default();
 
@@ -255,53 +258,56 @@ fn typed_params<P: DeserializeOwned>(id: &serde_json::Value, line: &str) -> Resu
     })
 }
 
-async fn route(req: Req, line: &str, state: &Arc<DaemonState>) -> String {
+async fn route(mut req: Req, line: &str, state: &Arc<DaemonState>) -> String {
     // Debug-build fault point: a panic in the RPC server (spec §2.1).
     entangle_core::fault::inject("rpc");
-    match req.method.as_str() {
-        m if m == method::PLUGINS_INVOKE => match typed_params(&req.id, line) {
-            Ok(p) => handle_plugins_invoke(req.id, p, state).await,
-            Err(resp) => resp,
-        },
-        m if m == method::COMPUTE_DISPATCH => match typed_params(&req.id, line) {
-            Ok(p) => handle_compute_dispatch(req.id, p, state).await,
-            Err(resp) => resp,
-        },
-        m if method::ALL.contains(&m) => match envelope::params(line) {
-            Ok(params) => route_value(req, params, state).await,
-            Err(e) => parse_error(req.id, &e),
-        },
-        _ => error_resp(req.id, -32601, format!("method not found: {}", req.method)),
+    // The methods with task input decode their parameters into their own type
+    // below; a JSON value of them would hold one node for every input byte.
+    if !matches!(
+        req.method.as_str(),
+        method::PLUGINS_INVOKE | method::COMPUTE_DISPATCH
+    ) {
+        req.params = match envelope::params(line) {
+            Ok(params) => params,
+            Err(e) => return parse_error(req.id, &e),
+        };
     }
-}
-
-/// The methods whose requests are small: their parameters are read as a JSON
-/// value first.
-async fn route_value(req: Req, params: serde_json::Value, state: &Arc<DaemonState>) -> String {
     match req.method.as_str() {
         m if m == method::VERSION => handle_version(req.id),
         m if m == method::TIME => handle_time(req.id),
         m if m == method::PLUGINS_LIST => handle_plugins_list(req.id, state),
-        m if m == method::PLUGINS_LOAD => handle_plugins_load(req.id, params, state).await,
-        m if m == method::PLUGINS_UNLOAD => handle_plugins_unload(req.id, params, state).await,
+        m if m == method::PLUGINS_LOAD => handle_plugins_load(req.id, req.params, state).await,
+        m if m == method::PLUGINS_UNLOAD => handle_plugins_unload(req.id, req.params, state).await,
+        m if m == method::PLUGINS_INVOKE => match typed_params(&req.id, line) {
+            Ok(p) => handle_plugins_invoke(req.id, p, state).await,
+            Err(resp) => resp,
+        },
         m if m == method::MESH_PEERS => handle_mesh_peers(req.id, state).await,
         m if m == method::MESH_STATUS => handle_mesh_status(req.id, state).await,
-        m if m == method::SECURITY_PLAN_MAX_TIER => handle_security_plan(req.id, params, state),
+        m if m == method::COMPUTE_DISPATCH => match typed_params(&req.id, line) {
+            Ok(p) => handle_compute_dispatch(req.id, p, state).await,
+            Err(resp) => resp,
+        },
+        m if m == method::SECURITY_PLAN_MAX_TIER => handle_security_plan(req.id, req.params, state),
         m if m == method::SECURITY_APPLY_MAX_TIER => {
-            handle_security_apply(req.id, params, state).await
+            handle_security_apply(req.id, req.params, state).await
         }
-        m if m == method::SECURITY_CANCEL_MAX_TIER => handle_security_cancel(req.id, params, state),
+        m if m == method::SECURITY_CANCEL_MAX_TIER => {
+            handle_security_cancel(req.id, req.params, state)
+        }
         m if m == method::METRICS_EXPORT => ok_resp(
             req.id,
             MetricsExportResult {
                 text: state.metrics.render(),
             },
         ),
-        m if m == method::DIAG_MESH => handle_diag_mesh(req.id, params, state).await,
-        m if m == method::PERMS_LIST => handle_perms_list(req.id, params, state),
-        m if m == method::PERMS_REVOKE => handle_perms_revoke(req.id, params, state),
-        m if m == method::LOGS_READ => crate::obs::handle_logs_read(req.id, params, state).await,
-        m if m == method::TRACE_GET => crate::obs::handle_trace_get(req.id, params, state),
+        m if m == method::DIAG_MESH => handle_diag_mesh(req.id, req.params, state).await,
+        m if m == method::PERMS_LIST => handle_perms_list(req.id, req.params, state),
+        m if m == method::PERMS_REVOKE => handle_perms_revoke(req.id, req.params, state),
+        m if m == method::LOGS_READ => {
+            crate::obs::handle_logs_read(req.id, req.params, state).await
+        }
+        m if m == method::TRACE_GET => crate::obs::handle_trace_get(req.id, req.params, state),
         _ => error_resp(req.id, -32601, format!("method not found: {}", req.method)),
     }
 }
