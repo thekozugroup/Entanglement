@@ -13,6 +13,7 @@ pub mod diag;
 pub mod diagpair;
 pub mod dist;
 pub mod doctor;
+pub mod image;
 pub mod init;
 pub mod install;
 pub mod keyring;

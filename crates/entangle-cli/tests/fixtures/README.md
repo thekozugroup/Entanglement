@@ -1,0 +1,7 @@
+# Fixtures for the tests of `entangle image`
+
+| File | What it is |
+|---|---|
+| `image-dehaze.wasm` | The component of `plugins/image-dehaze`, unsigned. Rebuild it with `build.sh`. |
+| `rotated.jpg` | 16 x 8 pixels, left half red, right half blue, with the EXIF orientation 6 (turn right), an EXIF text and an ICC profile that is not a real one. Made with Pillow. |
+| `cmyk.jpg` | An 8 x 8 CMYK JPEG, which the command refuses. Made with Pillow. |

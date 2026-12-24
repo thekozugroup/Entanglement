@@ -40,6 +40,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-sandbox/src/agent.rs",
     "../entangle-runtime/src/native.rs",
     "../entangle-observability/src/error.rs",
+    // `entangle image` (E0560–E0572).
+    "../entangle-cli/src/cmd/image/error.rs",
 ];
 
 /// The `ENTANGLE-` prefix a stable code always carries.

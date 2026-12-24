@@ -181,13 +181,13 @@ fn rpc_client() -> RpcClient {
     RpcClient::new(RpcClient::default_socket())
 }
 
-fn allow_local() -> bool {
+pub(super) fn allow_local() -> bool {
     std::env::var("ENTANGLE_ALLOW_LOCAL")
         .map(|v| !v.is_empty())
         .unwrap_or(false)
 }
 
-fn build_kernel() -> anyhow::Result<Kernel> {
+pub(super) fn build_kernel() -> anyhow::Result<Kernel> {
     let kr_path = config::keyring_path();
     let keyring = Keyring::load(&kr_path)?;
     Kernel::new(config::kernel_config()?, keyring)

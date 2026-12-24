@@ -72,6 +72,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"]
 # Compression
 flate2 = "1"
 
+# Photo files for `entangle image` (pure Rust; the decoder features that use
+# SIMD intrinsics stay off).
+png = "0.18.1"
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+
 # Raw OS interfaces (Landlock/seccomp syscalls, rlimits) for entangle-sandbox.
 libc = "0.2"
 
