@@ -1,0 +1,384 @@
+//! The adapter itself: one HTTP request per call.
+
+use crate::config::InferenceConfig;
+use crate::error::InferenceError;
+use crate::request::{build_body, json_error};
+use crate::sse::{Sse, MAX_EVENT_BYTES};
+use bytes::Bytes;
+use http_body_util::{BodyExt as _, Full};
+use hyper::header::{ACCEPT, CONNECTION, CONTENT_TYPE, HOST};
+use hyper::{Method, Request};
+use hyper_util::rt::TokioIo;
+use serde::Deserialize;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+
+const CHAT_PATH: &str = "/v1/chat/completions";
+
+/// Read buffer of a connection. It also limits the header of the response.
+const HTTP_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Sends requests to one local inference server. See the crate documentation
+/// for the limits.
+#[derive(Debug)]
+pub struct InferenceAdapter {
+    config: InferenceConfig,
+    addr: SocketAddr,
+    slots: Semaphore,
+}
+
+/// One request.
+#[derive(Clone, Copy)]
+pub struct Call<'a> {
+    /// The model to use, one of [`InferenceAdapter::models`].
+    pub model: &'a str,
+    /// The request: a JSON object with `prompt` (a string) or `messages` (a
+    /// list of `{"role": "system"|"user"|"assistant", "content": string}`),
+    /// and optionally `max_tokens`, `temperature` and `top_p`. Any other key
+    /// is refused.
+    pub input: &'a [u8],
+    /// Largest piece of output to hand over at once. Longer text is split.
+    pub max_chunk_bytes: usize,
+    /// Time the caller gives this request; the configured limit applies too.
+    pub timeout: Duration,
+}
+
+/// Leaves out the input, which contains the prompt.
+impl std::fmt::Debug for Call<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Call")
+            .field("model", &self.model)
+            .field("input_bytes", &self.input.len())
+            .field("max_chunk_bytes", &self.max_chunk_bytes)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+/// A request that ran to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Completion {
+    /// Bytes of generated text handed to the caller.
+    pub output_bytes: u64,
+}
+
+impl InferenceAdapter {
+    /// Check `config` and create the adapter. It does not contact the server.
+    pub fn new(config: InferenceConfig) -> Result<Self, InferenceError> {
+        let addr = config.validate()?;
+        Ok(Self {
+            slots: Semaphore::new(config.max_concurrent),
+            addr,
+            config,
+        })
+    }
+
+    /// The models this node offers, in the configured order.
+    pub fn models(&self) -> &[String] {
+        &self.config.models
+    }
+
+    /// Run one request and pass the generated text to `send`, in order and in
+    /// pieces of at most [`Call::max_chunk_bytes`].
+    ///
+    /// The next piece is read only when the future `send` returned is done, so
+    /// a slow caller slows the server down. If that future returns an error,
+    /// the request stops with [`InferenceError::OutputClosed`].
+    ///
+    /// Text may have been handed over before an error is returned.
+    ///
+    /// To stop a request, drop the returned future: that closes the
+    /// connection to the server and frees the slot.
+    pub async fn run<F, Fut>(
+        &self,
+        call: Call<'_>,
+        mut send: F,
+    ) -> Result<Completion, InferenceError>
+    where
+        F: FnMut(Vec<u8>) -> Fut,
+        Fut: Future<Output = Result<(), String>>,
+    {
+        if !self.config.models.iter().any(|m| m == call.model) {
+            return Err(InferenceError::ModelNotOffered);
+        }
+        let mut record = CallRecord::new(&call);
+        let result = self.run_admitted(call, &mut send, &mut record.output).await;
+        record.outcome = match &result {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => e.to_string(),
+        };
+        result.map(|()| Completion {
+            output_bytes: record.output,
+        })
+    }
+
+    async fn run_admitted<F, Fut>(
+        &self,
+        call: Call<'_>,
+        send: &mut F,
+        output_bytes: &mut u64,
+    ) -> Result<(), InferenceError>
+    where
+        F: FnMut(Vec<u8>) -> Fut,
+        Fut: Future<Output = Result<(), String>>,
+    {
+        let limit = self.config.max_request_bytes;
+        if call.input.len() > limit {
+            return Err(InferenceError::RequestTooLarge {
+                limit,
+                actual: call.input.len(),
+            });
+        }
+        // Taken before the request is parsed: parsing needs memory too.
+        let _slot = self.slots.try_acquire().map_err(|_| InferenceError::Busy {
+            max: self.config.max_concurrent,
+        })?;
+        let body = build_body(call.input, call.model, self.config.max_tokens)?;
+        let timeout = call.timeout.min(self.config.timeout);
+        let exchange = self.exchange(body, call.max_chunk_bytes.max(1), send, output_bytes);
+        tokio::time::timeout(timeout, exchange)
+            .await
+            .unwrap_or(Err(InferenceError::Timeout {
+                ms: timeout.as_millis(),
+            }))
+    }
+
+    async fn exchange<F, Fut>(
+        &self,
+        body: Vec<u8>,
+        max_chunk: usize,
+        send: &mut F,
+        output_bytes: &mut u64,
+    ) -> Result<(), InferenceError>
+    where
+        F: FnMut(Vec<u8>) -> Fut,
+        Fut: Future<Output = Result<(), String>>,
+    {
+        let unavailable = |e: &dyn std::fmt::Display| InferenceError::Unavailable {
+            reason: e.to_string(),
+        };
+        let tcp = TcpStream::connect(self.addr)
+            .await
+            .map_err(|e| unavailable(&e))?;
+        let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
+            .max_buf_size(HTTP_BUFFER_BYTES)
+            .handshake(TokioIo::new(tcp))
+            .await
+            .map_err(|e| unavailable(&e))?;
+        // The set aborts the connection task when this future is dropped, for
+        // whatever reason, and the task owns the socket.
+        let mut connection_task = JoinSet::new();
+        connection_task.spawn(connection);
+
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(CHAT_PATH)
+            .header(HOST, self.addr.to_string())
+            .header(CONNECTION, "close")
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT, "text/event-stream")
+            .body(Full::new(Bytes::from(body)))
+            .map_err(|e| unavailable(&e))?;
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|e| unavailable(&e))?;
+        if response.status() != hyper::StatusCode::OK {
+            return Err(InferenceError::Status {
+                status: response.status().as_u16(),
+            });
+        }
+        let is_event_stream = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/event-stream"));
+        if !is_event_stream {
+            return Err(bad_response("it is not an event stream"));
+        }
+
+        let mut body = response.into_body();
+        let mut sse = Sse::default();
+        let mut left = self.config.max_response_bytes;
+        let mut finished = false;
+        while let Some(frame) = body.frame().await {
+            let frame = frame.map_err(|e| bad_response(format!("reading it failed: {e}")))?;
+            let Ok(data) = frame.into_data() else {
+                continue; // trailers
+            };
+            left = left
+                .checked_sub(data.len())
+                .ok_or(InferenceError::ResponseTooLarge {
+                    limit: self.config.max_response_bytes,
+                })?;
+            for byte in data {
+                let event = sse.feed(byte).map_err(|_| {
+                    bad_response(format!("an event is longer than {MAX_EVENT_BYTES} bytes"))
+                })?;
+                let Some(event) = event else { continue };
+                if event == b"[DONE]" {
+                    return Ok(());
+                }
+                let (text, last) = parse_event(&event)?;
+                finished |= last;
+                for piece in pieces(&text, max_chunk) {
+                    send(piece.to_vec())
+                        .await
+                        .map_err(|reason| InferenceError::OutputClosed { reason })?;
+                    *output_bytes += piece.len() as u64;
+                }
+            }
+        }
+        // Some servers close the connection after the last token instead of
+        // sending `[DONE]`. Without either the text is cut off.
+        if finished {
+            Ok(())
+        } else {
+            Err(bad_response("it ended before the generation was complete"))
+        }
+    }
+}
+
+fn bad_response(reason: impl Into<String>) -> InferenceError {
+    InferenceError::BadResponse {
+        reason: reason.into(),
+    }
+}
+
+/// The text of a chat completion event, and whether it ends the generation.
+fn parse_event(event: &[u8]) -> Result<(String, bool), InferenceError> {
+    #[derive(Deserialize)]
+    struct Event {
+        /// Empty in the event that carries the token counts.
+        #[serde(default)]
+        choices: Vec<Choice>,
+        error: Option<serde::de::IgnoredAny>,
+    }
+    #[derive(Deserialize)]
+    struct Choice {
+        #[serde(default)]
+        index: u32,
+        delta: Option<Delta>,
+        finish_reason: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Delta {
+        content: Option<String>,
+    }
+    let event: Event = serde_json::from_slice(event)
+        .map_err(|e| bad_response(format!("invalid event: {}", json_error(&e))))?;
+    if event.error.is_some() {
+        return Err(bad_response(
+            "the server reported an error during the generation; see its log",
+        ));
+    }
+    // The request asks for one choice.
+    let Some(choice) = event.choices.into_iter().find(|c| c.index == 0) else {
+        return Ok((String::new(), false));
+    };
+    let text = choice.delta.and_then(|d| d.content).unwrap_or_default();
+    Ok((text, choice.finish_reason.is_some()))
+}
+
+/// Split `text` into pieces of at most `max` bytes, between characters unless
+/// a single character is longer than `max`.
+fn pieces(text: &str, max: usize) -> impl Iterator<Item = &[u8]> {
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        if start == text.len() {
+            return None;
+        }
+        let limit = start.saturating_add(max).min(text.len());
+        let end = match text.floor_char_boundary(limit) {
+            end if end > start => end,
+            _ => limit,
+        };
+        let piece = &text.as_bytes()[start..end];
+        start = end;
+        Some(piece)
+    })
+}
+
+/// Writes one log line when a request ends, also when its future is dropped.
+/// It holds sizes only, never text of the request or of the response.
+struct CallRecord {
+    model: String,
+    input: usize,
+    output: u64,
+    started: Instant,
+    outcome: String,
+}
+
+impl CallRecord {
+    fn new(call: &Call<'_>) -> Self {
+        Self {
+            model: call.model.to_owned(),
+            input: call.input.len(),
+            output: 0,
+            started: Instant::now(),
+            outcome: "cancelled".to_owned(),
+        }
+    }
+}
+
+impl Drop for CallRecord {
+    fn drop(&mut self) {
+        tracing::info!(
+            target: "entangle::inference",
+            model = %self.model,
+            input_bytes = self.input,
+            output_bytes = self.output,
+            elapsed_ms = self.started.elapsed().as_millis() as u64,
+            outcome = %self.outcome,
+            "inference request ended"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_keep_the_limit_and_the_text() {
+        let text = "aé🐈b";
+        for max in 1..=10 {
+            let got: Vec<&[u8]> = pieces(text, max).collect();
+            assert!(got.iter().all(|p| !p.is_empty() && p.len() <= max));
+            assert_eq!(got.concat(), text.as_bytes());
+            if max >= 4 {
+                assert!(got.iter().all(|p| std::str::from_utf8(p).is_ok()), "{max}");
+            }
+        }
+        assert_eq!(pieces("", 4).count(), 0);
+        assert_eq!(pieces("ab", usize::MAX).count(), 1);
+    }
+
+    #[test]
+    fn events_without_text_are_accepted() {
+        for (event, expected) in [
+            (r#"{"choices":[{"delta":{"content":"x"}}]}"#, ("x", false)),
+            (
+                r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":null},"finish_reason":null}]}"#,
+                ("", false),
+            ),
+            (
+                r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+                ("", true),
+            ),
+            (r#"{"choices":[],"usage":{"total_tokens":3}}"#, ("", false)),
+            (
+                r#"{"choices":[{"index":1,"delta":{"content":"y"},"finish_reason":"stop"}]}"#,
+                ("", false),
+            ),
+        ] {
+            let (text, last) = parse_event(event.as_bytes()).unwrap();
+            assert_eq!((text.as_str(), last), expected, "{event}");
+        }
+    }
+}

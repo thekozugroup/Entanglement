@@ -1760,6 +1760,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "entangle-inference"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "entangle-ipc"
 version = "0.1.0"
 dependencies = [
