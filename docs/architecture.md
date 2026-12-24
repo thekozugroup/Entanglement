@@ -575,7 +575,7 @@ Entanglement commits to **chitchat layered on iroh-gossip** rather than plain SW
 
 - **Identity rotation:** `entangle identity rotate` mints a new keypair. The old identity emits a signed "successor" record gossiped via chitchat for 7 days. Peers automatically migrate trust if they previously trusted the old identity (this is opt-in per peer with a prompt; default opt-in).
 
-- **Key compromise:** `entangle trust revoke <ed25519:...>` adds the key to a local revocation set. Revocations are gossiped on the membership channel as signed messages with monotonic counters (preventing replay-revocation-spam). Receiving peers add the revocation to their local set. Critical: a compromised *publisher* key leaks into a kill-list within seconds across the connected mesh — closing.
+- **Key compromise:** `entangle trust revoke <ed25519:...>` adds the key to a local revocation set. Revocations are gossiped on the membership channel as signed messages with monotonic counters (preventing replay-revocation-spam). Receiving peers add the revocation to their local set. Critical: a compromised *publisher* key leaks into a kill-list within seconds across the connected mesh — closing. *Implementation note:* `entangle keyring remove <fingerprint>` on one node takes effect at the next plugin or metric load of a running daemon, which reads `keyring.toml` again each time; a damaged file refuses every load. There is no `entangle trust revoke` and no gossip yet: plugins that are already loaded keep running until they are unloaded, and the key has to be removed on each node.
 
 ### 6.6 Capability tokens: biscuit-auth
 

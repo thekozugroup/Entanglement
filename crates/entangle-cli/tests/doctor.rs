@@ -255,3 +255,27 @@ fn doctor_tailscale_row_does_not_call_an_unparsable_config_not_enabled() {
     assert!(!row.contains("not enabled"), "{row}");
     assert!(row.contains("parse"), "{row}");
 }
+
+/// A keyring that exists but cannot be used is a failure with the reason, not
+/// "absent" and not an empty keyring.
+#[test]
+fn doctor_fails_on_a_keyring_that_cannot_be_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let keyring = dir.path().join(".entangle/keyring.toml");
+    fs::create_dir_all(keyring.parent().unwrap()).unwrap();
+    let report = || {
+        let out = doctor_cmd(dir.path()).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(report().contains("0 trusted publishers (absent"));
+
+    fs::write(&keyring, "entries = [").unwrap();
+    let text = report();
+    assert!(text.contains("ENTANGLE-E0437"), "{text}");
+
+    fs::remove_file(&keyring).unwrap();
+    fs::create_dir(&keyring).unwrap();
+    let text = report();
+    assert!(text.contains("ENTANGLE-E0436"), "{text}");
+}

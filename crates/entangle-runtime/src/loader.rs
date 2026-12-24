@@ -2,6 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
+use entangle_signing::package_io::{
+    read_package_file, PackageFileError, MAX_COMPONENT_BYTES, MAX_MANIFEST_BYTES, MAX_NATIVE_BYTES,
+    MAX_SIGNATURE_BYTES,
+};
+use entangle_signing::SignatureBundle;
+
 /// Artifact file name of a WebAssembly plugin.
 pub const WASM_ARTIFACT: &str = "plugin.wasm";
 /// Artifact file name of a native (tier 4–5) plugin.
@@ -41,28 +47,36 @@ pub struct PluginPackage {
 impl PluginPackage {
     /// Load a package from a directory using the conventional file layout.
     ///
-    /// Reads the artifact and `entangle.toml` into memory. The signature
-    /// path is stored for later loading by the kernel.
-    pub fn from_directory(dir: &Path) -> Result<Self, std::io::Error> {
+    /// Reads the artifact and `entangle.toml` into memory; the signature
+    /// path is stored for later loading by the kernel. Each file
+    /// must be a regular file (a symbolic link is refused) within its limit,
+    /// see [`entangle_signing::package_io`]. The read blocks: async callers
+    /// use `spawn_blocking`.
+    pub fn from_directory(dir: &Path) -> Result<Self, PackageFileError> {
         let manifest_path = dir.join("entangle.toml");
-        let artifact_name = if dir.join(WASM_ARTIFACT).exists() {
-            WASM_ARTIFACT
-        } else if dir.join(NATIVE_ARTIFACT).exists() {
-            NATIVE_ARTIFACT
+        // Not `exists()`, which follows a link: a link is an artifact here,
+        // and the read refuses it.
+        let present = |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok();
+        let (artifact_name, max_artifact) = if present(WASM_ARTIFACT) {
+            (WASM_ARTIFACT, MAX_COMPONENT_BYTES)
+        } else if present(NATIVE_ARTIFACT) {
+            (NATIVE_ARTIFACT, MAX_NATIVE_BYTES)
         } else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!(
-                    "no plugin artifact in {}: expected {WASM_ARTIFACT} (wasm) or \
-                     {NATIVE_ARTIFACT} (native)",
-                    dir.display()
+            return Err(PackageFileError::Io {
+                path: dir.to_path_buf(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "no plugin artifact: expected {WASM_ARTIFACT} (wasm) or \
+                         {NATIVE_ARTIFACT} (native)"
+                    ),
                 ),
-            ));
+            });
         };
         let artifact_path = dir.join(artifact_name);
         let signature_path = dir.join(format!("{artifact_name}.sig"));
-        let bytes = std::fs::read(&artifact_path)?;
-        let manifest_bytes = std::fs::read(&manifest_path)?;
+        let manifest_bytes = read_package_file(&manifest_path, MAX_MANIFEST_BYTES)?;
+        let bytes = read_package_file(&artifact_path, max_artifact)?;
         Ok(Self {
             dir: dir.to_path_buf(),
             manifest_path,
@@ -73,3 +87,19 @@ impl PluginPackage {
         })
     }
 }
+
+/// Read and parse the signature bundle at `path`
+/// ([`PluginPackage::signature_path`]), with the same rules as
+/// [`PluginPackage::from_directory`].
+pub(crate) fn read_signature(path: &Path) -> Result<SignatureBundle, PackageFileError> {
+    let bytes = read_package_file(path, MAX_SIGNATURE_BYTES)?;
+    let malformed = |reason: String| PackageFileError::MalformedSignature {
+        path: path.to_path_buf(),
+        reason,
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|_| malformed("not UTF-8 text".into()))?;
+    toml::from_str(text).map_err(|e| malformed(e.message().to_owned()))
+}
+
+// `load_manifest` and the loader must accept the same files.
+const _: () = assert!(MAX_MANIFEST_BYTES == entangle_manifest::loader::MAX_MANIFEST_BYTES);

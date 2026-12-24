@@ -36,6 +36,9 @@ pub enum KeyringCmd {
         note: Option<String>,
     },
     /// Remove a key by its 16-byte fingerprint (32 hex chars).
+    ///
+    /// A running daemon refuses to load this publisher's plugins from then on.
+    /// Plugins that are already loaded keep running until they are unloaded.
     Remove {
         /// Fingerprint hex to remove.
         fingerprint_hex: String,
@@ -202,5 +205,9 @@ async fn remove(fingerprint_hex: String) -> anyhow::Result<()> {
             .with_context(|| format!("not found: {fingerprint_hex}"))
     })?;
     println!("removed {} \"{}\"", fingerprint_hex, removed.publisher_name);
+    println!(
+        "Its plugins can no longer be loaded. Those already loaded in a running daemon keep \
+         running: see `entangle plugins list` and `entangle plugins unload`."
+    );
     Ok(())
 }

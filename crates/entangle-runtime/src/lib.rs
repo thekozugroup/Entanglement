@@ -17,6 +17,7 @@
 //! # Key types
 //! - [`Kernel`] — top-level orchestrator; call `load_plugin_from_dir` to run the pipeline.
 //! - [`KernelConfig`] — daemon-wide tuning (max tier, bus capacity).
+//! - [`KeyringSource`] — the publisher keyring, read again for every load.
 //! - [`LifecycleEvent`] — bus payload emitted at each pipeline phase.
 //! - [`MetricRegistry`] — verified `SemanticEquivalent` metric components
 //!   (spec §7.5), used by the scheduler's submitter-side verifier.
@@ -33,6 +34,7 @@ pub mod metric;
 pub mod native;
 pub mod os_sandbox;
 mod slot;
+pub mod trust;
 
 #[cfg(test)]
 mod tests;
@@ -54,3 +56,4 @@ pub use loader::PluginPackage;
 pub use metric::{MetricEntry, MetricRegistry};
 pub use native::{NativeConfig, NativeError};
 pub use os_sandbox::{probe as probe_os_sandbox, SandboxProbe};
+pub use trust::KeyringSource;

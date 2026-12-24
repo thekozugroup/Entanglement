@@ -160,14 +160,16 @@ fn check_config() -> CheckResult {
 
 fn check_keyring() -> CheckResult {
     let path = config::keyring_path();
-    if !path.exists() {
-        return CheckResult::ok(
+    match Keyring::load(&path) {
+        Err(e) => CheckResult::fail(
+            "keyring",
+            "unusable: no plugin can be loaded, and the daemon does not start",
+            format!("{e}"),
+        ),
+        Ok(_) if !path.exists() => CheckResult::ok(
             "keyring",
             "0 trusted publishers (absent — ok for single-user)",
-        );
-    }
-    match Keyring::load(&path) {
-        Err(e) => CheckResult::fail("keyring", "parse error", format!("{e}")),
+        ),
         Ok(kr) => {
             let count = kr.entries().count();
             CheckResult::ok("keyring", format!("{count} trusted publisher(s)"))

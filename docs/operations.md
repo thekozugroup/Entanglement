@@ -264,7 +264,7 @@ then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 1. `identity` — `identity.key` present and parses as a valid Ed25519 keypair.
 2. `identity-perms` — mode is `0600` (unix only).
 3. `config` — `config.toml` absent (ok, defaults) or parses cleanly.
-4. `keyring` — `keyring.toml` absent (ok) or parses, reporting trusted-publisher count.
+4. `keyring` — `keyring.toml` absent (ok) or usable, reporting trusted-publisher count. Fails with the reason when the file cannot be read or is damaged.
 5. `peers` — `peers.toml` state; **warns** if `multi_node = true` but the file is absent or empty (daemon will refuse to start — see §5).
 6. `dir-perms` — `~/.entangle/` is `0700` (unix only).
 7. `rust-toolchain` — reports the compiler version used to build the binary.
@@ -374,7 +374,7 @@ canonical range table, maintained in
 | E0350–E0399 | Streaming tasks (`entangle_scheduler::stream::StreamError`; see §17): integrity policy not usable for a stream (E0350), invalid task field or limit (E0351), chunk signature or sequence rejected (E0352), `max_total_bytes` (E0353) or `max_chunk_bytes` (E0354) exceeded, credit violation (E0355), peer lost after missed heartbeats (E0356), submitter unresponsive (E0357), cancelled (E0358), protocol violation (E0359), unsupported stream wire version (E0360), the other end closed the stream and said why (E0361), bad end-of-stream frame (E0362), transport failure under the stream (E0363; carries an E0430–E0433 routing error; E0434/E0435 are config errors raised before any stream exists), wall-clock timeout (E0364), input over `max_input_bytes` (E0365), operation on a closed stream (E0366), executor observed another policy hash (E0367), executor outside the `TrustedExecutor` allowlist (E0368), plugin failure (E0369), policy envelope rejected (E0370), chunk-count allowance exceeded (E0371) |
 | E0470–E0489 | Scheduler failure handling and submit-time checks (see §11, §17): a `Deterministic` task for a plugin whose manifest declares non-determinism (E0470; also answered by an executor as `nondeterministic`), an unknown `--workload` (E0471), workload `a` without the executors to trust (E0472), a one-shot-only workload used for a stream (E0473), a stalled stream preempted by the scheduler (E0474), a supervised stream that ran out of attempts (E0475, carrying the last attempt's error) |
 | E0430–E0435 | Scheduler transport selection (`entangle_scheduler::transport::RouteError`; see §20): no route to the peer on any usable transport (E0430), every candidate failed to connect (E0431), a transport failed after the request was sent and it was not retried (E0432), a frame over the transport cap (E0433), an unknown transport name in `[mesh] preferred` / `[mesh.overrides]` (E0434), an unusable `[mesh.overrides]` entry (E0435) |
-| E0436–E0449 | Keyring files — `keyring.toml`, `release-keyring.toml`, `mirror-keys.toml` (`entangle_signing::KeyringError`) |
+| E0436–E0449 | Keyring files — `keyring.toml`, `release-keyring.toml`, `mirror-keys.toml` (`entangle_signing::KeyringError`, E0436–E0439) — and the files of a package directory (`entangle_signing::PackageFileError`, E0440–E0441) |
 | E0500–E0506 | Wasm host errors (`entangle-host`) |
 | E0507–E0519 | Host artifact checks — `E0507` runtime kind mismatch; realising capability grants — `E0508` storage grant without a data directory, `E0509` a storage directory could not be created or opened (e.g. it is a symbolic link), `E0510` a share name or plugin id that is not one safe path component; `E0511` an invocation or stream stopped because a network grant it relied on was revoked (or the plugin unloaded, or the tier ceiling lowered below it) while it ran (`entangle-host`) |
 | E0600–E0699 | Agent-host adapter (`entangle-agent-host`) |
@@ -406,6 +406,8 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0437` | A keyring file is not valid TOML, or an entry lacks a field. The message gives the line. Fix the line, or restore the file from a backup. |
 | `ENTANGLE-E0438` | A keyring entry's public key does not have the fingerprint recorded next to it, so the key would vouch for another publisher. Delete the entry and add the right key with `entangle keyring add`. |
 | `ENTANGLE-E0439` | A keyring file cannot be locked or written. It keeps its old content. |
+| `ENTANGLE-E0440` | A file of a package directory is a symbolic link, is not a regular file, or is larger than its limit (§13, "Size limits"). Nothing was loaded. Replace the link with the file itself. |
+| `ENTANGLE-E0441` | `plugin.wasm.sig` or `plugin.bin.sig` is not a TOML signature bundle. Build or download the package again. |
 | `ENTANGLE-E0450`–`E0463` | Remote-request capability tokens (`mesh.peer`, see §21): E0450 no token while `[trust] require_capability_tokens = true` (re-pair with `entangle pair`); E0451 not a biscuit or too large; E0452 does not verify under this node's identity key; E0453 issued to another peer than the presenter; E0454 does not grant `mesh.peer`; E0455 per-request expiry missing or more than 60 s (+30 s skew) ahead (a large frame's late-arrival grace extends acceptance past the per-request expiry, never this window); E0456 bound to another request; E0457 not exactly one nonce; E0458 replayed nonce; E0459 replay cache full (retry shortly); E0460 revoked on this node; E0461 a block holds content other than the accepted facts; E0462 a template restriction (`gpu_job`, `agent_session`) is not met; E0463 `revoked-tokens.toml` unreadable, so every token is refused. Expiry failures use `ENTANGLE-E0412`. |
 | `ENTANGLE-E0420`–`E0425` | Bridge (cross-node relay) biscuit attenuation violations — missing fact, TTL/rate/byte-cap ceiling exceeded, or destination-pin mismatch (E0420–E0424); E0425 is a relay whose cumulative `total_bytes_cap` budget is exhausted. |
 | `ENTANGLE-E0620`–`E0624`, `E0660`–`E0671` | MCP gateway and agent sessions — see [agents.md](agents.md). E0620 is retired. |
@@ -751,11 +753,11 @@ entangle compute dispatch <plugin-id> --input 'translate: bonjour' \
 `--metric-dir` defaults to `~/.entangle/plugins/<metric name>`. The metric's
 publisher key must be in the **submitter's** keyring (`entangle keyring list`);
 anything else is refused with `ENTANGLE-E0307` before a single replica is
-sent. The daemon reads `keyring.toml` once, at startup: if `entangled` was
-already running when `plugins install` (or `keyring add`) trusted the key,
-**restart the daemon** before dispatching, or it answers `ENTANGLE-E0307`
-even though `entangle keyring list` shows the key. The metric runs only on the submitter, at tier 2 (no filesystem, no
-network, 256 MiB memory, 10 s per comparison) — workers never load it.
+sent. The daemon reads `keyring.toml` again when it loads a metric, when it
+accepts a task and before each comparison, so a key added or removed counts
+without a restart. The metric runs only on the submitter, at tier 2 (no
+filesystem, no network, 256 MiB memory, 10 s per comparison) — workers never
+load it.
 
 ### What the verifier refuses
 
@@ -766,7 +768,7 @@ network, 256 MiB memory, 10 s per comparison) — workers never load it.
 | `ENTANGLE-E0304` | `Attested` policy — TEE attestation is not supported yet. | Use `trusted-executor` for your own hardware. |
 | `ENTANGLE-E0305` | No strict majority of the `deterministic` replicas returned identical output. Nobody loses reputation (there is no majority to disagree with). | The workload is not deterministic, or several peers are faulty. |
 | `ENTANGLE-E0306` | `SemanticEquivalent` sent straight to a kernel. | Submit through the daemon / `compute dispatch`. |
-| `ENTANGLE-E0307` | Metric publisher not in your keyring (as the running daemon loaded it). | `entangle keyring add` the publisher you actually trust, or use your own build; then restart the daemon, which reads the keyring only at startup. |
+| `ENTANGLE-E0307` | Metric publisher not in your keyring. | `entangle keyring add` the publisher you actually trust, or use your own build. |
 | `ENTANGLE-E0308`–`E0310` | Metric reference inconsistent, not loaded, or package rejected (bad signature, tier > 2, capabilities, not a metric component). | Rebuild/reinstall the metric; check `--metric-dir`. |
 | `ENTANGLE-E0311`–`E0312` | The metric trapped / timed out / ran out of memory, or returned `NaN` or a negative distance, on **every** pair. When only some pairs fail, each failed pair counts as incomparable (a `MetricComparisonFailed` event at `entangle::telemetry`) and the task is still decided by the rest; a replica none of whose comparisons succeeded is reported `failed` with this error and loses reputation. | Fix the metric (a metric may return `+inf` for "incomparable"), or investigate the peer whose replica is reported `failed`. |
 | `ENTANGLE-E0313` | Unusable policy: `replicas` outside 2..=16, `quorum` outside 1..=pairs, threshold not a finite number > 0. | Fix the flags. |
@@ -1070,6 +1072,29 @@ verification the install also enforces `security.max_tier_allowed`
 (`ENTANGLE-E0043`) and the kernel's load-time checks; the daemon-less
 fallback kernel applies the same `max_tier_allowed` ceiling.
 
+**Adding and removing a publisher.** A running `entangled` reads
+`keyring.toml` again for every plugin load, hot reload and metric load, so
+`entangle keyring add` and `entangle keyring remove <fingerprint>` count from
+the next load on, without a restart. What a removal does not do:
+
+- Plugins of that publisher that are already loaded keep running, with their
+  grants, and so do their running streams. Find them with `entangle plugins
+  list` (the id starts with the publisher's fingerprint) and stop them with
+  `entangle plugins unload <id>`. They cannot be loaded again, and a restart
+  does not restore them (`ENTANGLE-E0784`).
+- A load that has passed the signature check before the removal completes.
+- Other nodes are not told. Remove the key on each node.
+
+A metric is different: its publisher is checked again before each comparison,
+so a loaded metric of a removed publisher is refused at once
+(`ENTANGLE-E0307`).
+
+A `keyring.toml` that exists but cannot be used (`ENTANGLE-E0436`, `E0437`,
+`E0438`) refuses every load, also for publishers that were trusted before,
+until it is fixed; the daemon logs the reason and does not start with such a
+file, and `entangle doctor` reports it. Loaded plugins keep running. A missing
+file means that no publisher is trusted.
+
 **What is installed is what you asked for.** A valid signature proves who
 signed the bytes, not that they are the plugin you named, so the install also
 requires the package's plugin name to equal the last component of the
@@ -1170,6 +1195,15 @@ descriptor says is cut off), manifests at 4 MiB, a decompressed package at
 256 MiB. A blob whose SHA-256 differs from its descriptor is rejected
 (`ENTANGLE-E0807`). Besides the 30 s idle timeout, reading any one response
 body (blob, manifest, tag list) has an overall deadline of 15 minutes.
+
+The files of a package **directory** have limits too, when a plugin or metric
+is loaded and when a package is packed: `entangle.toml` 1 MiB, the signature
+bundle 64 KiB, `plugin.wasm` 256 MiB, `plugin.bin` 1 GiB, `provenance.json`
+1 MiB. Each must be a regular file: a symbolic link, FIFO, device or directory
+in its place is refused (`ENTANGLE-E0440`). The package directory itself may
+be reached through a symbolic link. A `plugin.bin` over 256 MiB can only be
+loaded from a directory, because a packed one exceeds the limit for a
+decompressed package.
 
 ### Mirror keys and signed listings
 
@@ -1431,9 +1465,7 @@ otherwise, and nothing changes), so each key is agreed to by name and a key
 you once removed is not quietly re-added. The keys are saved only when every
 package has verified and been written. **A key you add this way is a
 publisher key like any other**: it is trusted for that publisher's plugins
-from every source (registries, URLs, other packs), not only for this pack. A
-running `entangled` reads `keyring.toml` at start, so restart it before
-loading plugins from a newly trusted publisher.
+from every source (registries, URLs, other packs), not only for this pack.
 
 Pack format (version 1): an uncompressed tar holding `entanglepack.json` (the
 index: format, version, per package the plugin id, signer, file name, sha256

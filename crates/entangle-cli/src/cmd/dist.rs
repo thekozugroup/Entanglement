@@ -894,10 +894,6 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
             newly_trusted.len(),
             keyring_path.display()
         );
-        println!(
-            "      note: a running entangled reads keyring.toml only at startup; restart it \
-             before loading these plugins into it"
-        );
     }
     if opts.no_load {
         println!("[4/4] skipped loading (--no-load)");

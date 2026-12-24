@@ -13,7 +13,7 @@ use entangle_mesh_local::{
     TransportAdvert,
 };
 use entangle_peers::{PeerStore, TrustLevel};
-use entangle_runtime::Kernel;
+use entangle_runtime::{Kernel, KeyringSource};
 use entangle_scheduler::{Dispatcher, PeerDirectory, RemoteDispatch, WorkerInfo, WorkerPool};
 use entangle_signing::{IdentityKeyPair, Keyring};
 use entangle_types::peer_id::PeerId;
@@ -135,13 +135,14 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     );
 
     // ── 2. Load keyring ───────────────────────────────────────────────────────
-    let keyring = if keyring_path.exists() {
-        Keyring::load(&keyring_path)
-            .with_context(|| format!("loading keyring from {}", keyring_path.display()))?
-    } else {
-        tracing::debug!("keyring file absent — starting with empty keyring");
-        Keyring::new()
-    };
+    // Read here only to refuse a damaged file at start. The kernel gets the
+    // path and reads the file again for each plugin or metric load, so
+    // `entangle keyring add` and `remove` need no restart.
+    let publishers = Keyring::load(&keyring_path)
+        .context("loading the publisher keyring")?
+        .entries()
+        .count();
+    tracing::debug!(publishers, "publisher keyring read");
 
     // ── 2b. Identity keypair ──────────────────────────────────────────────────
     let identity_path = config_dir.join("identity.key");
@@ -172,7 +173,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         );
     }
     let kernel = Arc::new(
-        Kernel::new(kernel_cfg, keyring)
+        Kernel::new(kernel_cfg, KeyringSource::file(&keyring_path))
             .context("initializing runtime kernel")?
             .with_metrics(registry.clone()),
     );
