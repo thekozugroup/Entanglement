@@ -13,7 +13,8 @@
 //!    ([`crate::cmd::catalog::prepare`], the same pipeline `plugins build` uses).
 //! 5. **load** — into the daemon if one is running, otherwise into a temporary
 //!    in-process kernel that lives for the rest of this command.
-//! 6. **invoke** — with a sample input, printing the real output.
+//! 6. **invoke** — with a sample input, printing the real output. A failed
+//!    invocation fails the command.
 //!
 //! # Idempotency
 //! Running it twice must be safe, so every mutating step is a no-op the second
@@ -41,7 +42,10 @@ const INVOKE_TIMEOUT_MS: u64 = 30_000;
 /// `image-resize` is deliberately absent: its input is a binary image, which
 /// makes a poor one-line demo.
 const STARTERS: &[(&str, &str)] = &[
-    ("json-query", r#"{"hello":"entanglement","tier":1}"#),
+    (
+        "json-query",
+        r#"{"query":"hello","data":{"hello":"entanglement"}}"#,
+    ),
     ("markdown-html", "# Hello from Entanglement\n"),
     ("csv-stats", "name,score\nalice,10\nbob,32\n"),
     ("compress", "entanglement runs signed wasm plugins"),
@@ -231,35 +235,31 @@ pub async fn run(args: QuickstartArgs) -> Result<()> {
         "      entangle plugins invoke {} --input {:?}",
         report.id, input
     );
-    match session
+    let output = match session
         .invoke_bytes(&report.id, input.as_bytes(), INVOKE_TIMEOUT_MS)
         .await
     {
-        Ok(output) => {
-            println!();
-            println!("{}", render_output(&output));
-            print_summary(&prepared, &report.id, &input, session.is_daemon());
-        }
+        Ok(output) => output,
         Err(e) => {
-            // The plugin is installed and loaded; only the sample input failed.
-            // Say exactly that, and hand back a command the user can retry.
-            eprintln!();
-            eprintln!("warning: the sample invocation failed: {e:#}");
+            // The install succeeded: say so, and hand back a command to retry.
             eprintln!(
-                "         {} is installed, signed, and trusted — only this input was rejected.",
+                "{} is installed, signed, and trusted; only its invocation failed.",
                 report.id
             );
-            eprintln!("         Try your own input:");
+            eprintln!("Try your own input:");
             eprintln!(
-                "           entangle plugins invoke {} --input '<your input>'",
+                "  entangle plugins invoke {} --input '<your input>'",
                 report.id
             );
             if let Ok(readme) = readme_hint(&entry) {
-                eprintln!("         Input format: {readme}");
+                eprintln!("Input format: {readme}");
             }
-            print_summary(&prepared, &report.id, &input, session.is_daemon());
+            return Err(e.context(format!("invoking {} failed", report.id)));
         }
-    }
+    };
+    println!();
+    println!("{}", render_output(&output));
+    print_summary(&prepared, &report.id, &input, session.is_daemon());
 
     Ok(())
 }
