@@ -420,7 +420,7 @@ pub const KEYS: &[KeySpec] = &[
         "peers",
         Kind::StrList,
         R,
-        "<pubkey-hex>@host:port addresses of peers to dispatch work to over mesh.iroh",
+        "<pubkey-hex>@host:port[?relay=<url>] addresses of peers to dispatch work to over mesh.iroh",
     ),
     plain(
         "scheduler.relay",
@@ -428,7 +428,15 @@ pub const KEYS: &[KeySpec] = &[
         "relay",
         Kind::Bool,
         R,
-        "allow iroh relay fallback when hole-punching fails",
+        "allow relay servers for peers without a direct path (mesh.iroh only)",
+    ),
+    plain(
+        "scheduler.relay_urls",
+        &["scheduler"],
+        "relay_urls",
+        Kind::StrList,
+        R,
+        "relay servers to use (https:// URLs); empty: the public relays of n0",
     ),
     plain(
         "scheduler.spot_check_probability",
@@ -1013,8 +1021,25 @@ pub fn apply_set(doc: &mut ConfigDoc, r: &Resolved, raw: &str) -> Result<Edit> {
     Ok(edit)
 }
 
+/// Put `transport` in `[mesh] transports` or take it out. The list is a
+/// preference order (spec §9.4), so a new entry goes to its place in the
+/// default order; a list that is in another order was arranged by its owner,
+/// and the entry goes to the end.
 fn set_member(doc: &mut ConfigDoc, transport: &str, on: bool) -> Result<()> {
     if on {
+        let rank = |t: &str| t.parse::<entangle_scheduler::TransportKind>().ok();
+        let mut list = doc.get_str_array_at(&["mesh"], "transports");
+        let place = list.iter().position(|t| rank(t) > rank(transport));
+        if let Some(place) = place {
+            if list.is_sorted_by_key(|t| rank(t)) && !list.iter().any(|t| t == transport) {
+                list.insert(place, transport.to_owned());
+                return doc.set_at(
+                    &["mesh"],
+                    "transports",
+                    Value::Array(list.into_iter().collect()),
+                );
+            }
+        }
         doc.add_to_str_array_at(&["mesh"], "transports", transport)?;
     } else {
         doc.remove_from_str_array_at(&["mesh"], "transports", transport)?;
@@ -1274,6 +1299,7 @@ mod tests {
             match (k.key, k.kind) {
                 ("node.label", _) => "alice-laptop",
                 ("mesh.transports", _) => "local,iroh",
+                ("scheduler.relay_urls", _) => "https://relay.example",
                 ("security.deny_capabilities", _) => "net.wan",
                 ("scheduler.peers", _) => "[]",
                 ("telemetry.otlp.endpoint", _) => "http://localhost:4318",
@@ -1365,6 +1391,33 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(shown.value, toml::Value::Boolean(false));
+    }
+
+    /// The list is a preference order: a transport that is switched on goes
+    /// to its place in the default order, and an order the operator chose is
+    /// left as it is.
+    #[test]
+    fn a_transport_that_is_switched_on_keeps_the_preference_order() {
+        let added = |list: &str, key: &str| {
+            let text = format!("[mesh]\ntransports = {list} # mine\n");
+            let text = set_text(&text, key, "true").unwrap();
+            assert!(text.contains("# mine"), "{text}");
+            let cfg: entangle_bin::config::Config = toml::from_str(&text).unwrap();
+            cfg.mesh.transports
+        };
+        assert_eq!(added("[\"iroh\"]", "mesh.local.enabled"), ["local", "iroh"]);
+        assert_eq!(
+            added("[\"local\", \"iroh\"]", "mesh.tailscale.enabled"),
+            ["local", "tailscale", "iroh"]
+        );
+        assert_eq!(
+            added("[\"iroh\", \"local\"]", "mesh.tailscale.enabled"),
+            ["iroh", "local", "tailscale"]
+        );
+        assert_eq!(
+            added("[\"local\", \"iroh\"]", "mesh.iroh.enabled"),
+            ["local", "iroh"]
+        );
     }
 
     #[test]

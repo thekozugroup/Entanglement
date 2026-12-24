@@ -77,6 +77,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod admission;
 mod error;
 mod exchange;
 mod framing;
@@ -90,13 +91,17 @@ use std::time::Duration;
 use entangle_types::peer_id::PeerId;
 use entangle_types::task::OneShotTask;
 
-pub use crate::error::MeshIrohError;
+pub use crate::admission::{
+    PeerAdmission, RefusalReason, ServerLimits, CLOSE_BUSY, CLOSE_IDLE, CLOSE_NOT_ALLOWED,
+};
+pub use crate::error::{MeshIrohError, REFUSED_CODE};
 pub use crate::exchange::{ExchangeLimits, Progress};
-pub use crate::peer::{format_node_addr, parse_node_addr, IrohPeer};
+pub use crate::peer::{format_node_addr, parse_node_addr, parse_relay_url, HostAddr, IrohPeer};
 pub use crate::stream::{
     duplex_pair, FramedRecv, FramedSend, FramedStream, DEFAULT_DUPLEX_BUFFER, STREAM_ABANDONED,
 };
 pub use crate::transport::{serve, serve_with_progress, MeshConn, MeshIroh, MeshRequest};
+pub use iroh::RelayUrl;
 
 /// ALPN for mesh membership / control traffic (spec §6.7). The default.
 pub const ALPN_CONTROL: &[u8] = b"entangle/control/1";
@@ -146,12 +151,17 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct MeshIrohConfig {
     /// Local endpoint to bind. `0` selects an ephemeral port.
     pub bind: SocketAddr,
-    /// Whether to enable relay fallback (slower path; used when hole-punching
-    /// fails). Maps to iroh's `RelayMode::Default` vs `RelayMode::Disabled`.
+    /// Whether relay servers may be used. The endpoint then keeps a
+    /// connection to one relay, which carries the traffic of peers whose
+    /// address names it ([`IrohPeer::relay`]) until a direct path is found,
+    /// and all of it if none is. Off: no relay is ever contacted.
     ///
     /// Named for DERP, iroh's original relay protocol, because that is the
     /// name §6.1 uses.
     pub allow_derp_relay: bool,
+    /// The relays the endpoint chooses its own from. Empty (the default):
+    /// the public relays of n0, the company behind iroh.
+    pub relay_urls: Vec<RelayUrl>,
     /// ALPN this transport speaks. One of the `ALPN_*` constants.
     pub alpn: Vec<u8>,
     /// Further ALPNs the endpoint accepts on the same socket, each taken
@@ -166,6 +176,13 @@ pub struct MeshIrohConfig {
     /// Per-frame payload cap. Clamped to [`MAX_FRAME_BYTES`]; a smaller value
     /// is honoured, a larger one is not.
     pub max_frame_bytes: usize,
+    /// What inbound connections can hold: numbers and timeouts.
+    pub limits: ServerLimits,
+    /// Which peers may connect, asked right after the handshake and before
+    /// anything the peer sent is read. `None` (the default) lets every
+    /// authenticated peer connect, which only a listener that expects
+    /// strangers, such as pairing, wants.
+    pub admission: Option<std::sync::Arc<dyn PeerAdmission>>,
 }
 
 impl Default for MeshIrohConfig {
@@ -173,11 +190,14 @@ impl Default for MeshIrohConfig {
         Self {
             bind: "0.0.0.0:0".parse().expect("default bind parses"),
             allow_derp_relay: true,
+            relay_urls: Vec::new(),
             alpn: ALPN_CONTROL.to_vec(),
             extra_alpns: Vec::new(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_frame_bytes: MAX_FRAME_BYTES,
+            limits: ServerLimits::default(),
+            admission: None,
         }
     }
 }

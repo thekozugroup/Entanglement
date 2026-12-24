@@ -20,8 +20,10 @@ async-trait = { workspace = true }
 ed25519-dalek = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "rt", "time", "macros"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", "macros"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# A relay server in the test process, so that no test needs a public relay.
+iroh-relay = { version = "1.0", default-features = false, features = ["server"] }
 tokio = { workspace = true, features = ["full"] }

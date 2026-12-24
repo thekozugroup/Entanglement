@@ -96,6 +96,23 @@ impl Default for DiscoveryConfig {
     }
 }
 
+/// A dialable transport and the address its socket is bound to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Endpoint {
+    advert: TransportAdvert,
+    /// A wildcard stands for every interface address of its family.
+    bound_ip: IpAddr,
+}
+
+impl Endpoint {
+    fn bound(public_key: [u8; 32], socket: SocketAddr) -> Self {
+        Self {
+            advert: TransportAdvert::new(public_key, socket.port()),
+            bound_ip: socket.ip(),
+        }
+    }
+}
+
 /// mDNS-based LAN peer discovery handle.
 ///
 /// Create with [`Discovery::new`], then call [`Discovery::start_announcing`]
@@ -110,10 +127,7 @@ pub struct Discovery {
     /// default; the pairing flow switches it to [`PAIRING_SERVICE_TYPE`].
     service_type: String,
     /// Dialable transport advertisement, when the caller attached one.
-    transport: Option<TransportAdvert>,
-    /// Address the advertised socket is bound to. A wildcard stands for every
-    /// interface address of its family.
-    bound_ip: IpAddr,
+    endpoint: Mutex<Option<Endpoint>>,
     /// Set once [`Discovery::start_announcing`] has registered the service, so
     /// a second call is rejected instead of double-registering.
     announcing: AtomicBool,
@@ -138,8 +152,7 @@ impl Discovery {
             local: config.local,
             instance_name,
             service_type: SERVICE_TYPE.to_string(),
-            transport: None,
-            bound_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            endpoint: Mutex::new(None),
             announcing: AtomicBool::new(false),
             browser: Mutex::new(None),
         })
@@ -182,7 +195,10 @@ impl Discovery {
     /// [`Discovery::with_bound_transport`] when the bound socket is known.
     #[must_use]
     pub fn with_transport_advert(mut self, advert: TransportAdvert) -> Self {
-        self.transport = Some(advert);
+        *self.endpoint.get_mut() = Some(Endpoint {
+            advert,
+            bound_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        });
         self
     }
 
@@ -196,9 +212,28 @@ impl Discovery {
     /// addresses of its own subnet.
     #[must_use]
     pub fn with_bound_transport(mut self, public_key: [u8; 32], socket: SocketAddr) -> Self {
-        self.local.port = socket.port();
-        self.bound_ip = socket.ip();
-        self.with_transport_advert(TransportAdvert::new(public_key, socket.port()))
+        *self.endpoint.get_mut() = Some(Endpoint::bound(public_key, socket));
+        self
+    }
+
+    /// Change what [`Discovery::with_bound_transport`] announces, while
+    /// announcing or before: `Some` once an endpoint runs, `None` when it
+    /// stops. Peers that browse receive the new record.
+    pub fn set_bound_transport(
+        &self,
+        bound: Option<([u8; 32], SocketAddr)>,
+    ) -> Result<(), DiscoveryError> {
+        let endpoint = bound.map(|(key, socket)| Endpoint::bound(key, socket));
+        let mut current = self.endpoint.lock();
+        if *current == endpoint {
+            return Ok(());
+        }
+        *current = endpoint;
+        drop(current);
+        if self.announcing.load(Ordering::SeqCst) {
+            self.register_service()?;
+        }
+        Ok(())
     }
 
     /// The mDNS service type this handle uses.
@@ -241,25 +276,30 @@ impl Discovery {
             .map_err(|e| DiscoveryError::Mdns(e.to_string()))
     }
 
-    /// Build the mDNS [`ServiceInfo`] for this node.
+    /// Build the mDNS [`ServiceInfo`] for this node. The service is the
+    /// endpoint, if there is one.
     fn service_info(&self) -> Result<ServiceInfo, DiscoveryError> {
         let hostname = format!(
             "{}.local.",
             host_label(&self.service_type, &self.local.peer_id)
         );
-        let fixed = (!self.bound_ip.is_unspecified()).then_some(self.bound_ip);
+        let (port, bound_ip) = match &*self.endpoint.lock() {
+            Some(e) => (e.advert.mesh_port, e.bound_ip),
+            None => (self.local.port, IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+        };
+        let fixed = (!bound_ip.is_unspecified()).then_some(bound_ip);
         let mut info = ServiceInfo::new(
             &self.service_type,
             &self.instance_name,
             &hostname,
             fixed.as_slice(),
-            self.local.port,
+            port,
             self.txt_map(),
         )
         .map_err(|e| DiscoveryError::Mdns(e.to_string()))?;
         if fixed.is_none() {
             info = info.enable_addr_auto();
-            info.set_interfaces(vec![if self.bound_ip.is_ipv4() {
+            info.set_interfaces(vec![if bound_ip.is_ipv4() {
                 IfKind::IPv4
             } else {
                 IfKind::IPv6
@@ -378,7 +418,7 @@ impl Discovery {
         // The two keys that make a sighting dialable (see `TransportAdvert`):
         // the raw Ed25519 public key, which a `peer_id` cannot be inverted
         // back into, and the QUIC port, which need not equal the service port.
-        if let Some(t) = &self.transport {
+        if let Some(Endpoint { advert: t, .. }) = &*self.endpoint.lock() {
             m.insert("public_key".into(), hex::encode(t.public_key));
             m.insert("mesh_port".into(), t.mesh_port.to_string());
         }
@@ -932,6 +972,46 @@ mod tests {
         )
         .unwrap()
         .as_resolved_service()
+    }
+
+    /// The announcement says how to dial this node exactly while an endpoint
+    /// runs: `set_bound_transport` changes the record in both directions.
+    #[test]
+    fn the_announced_endpoint_can_change_after_construction() {
+        let key = [0x21; 32];
+        let config = DiscoveryConfig {
+            local: LocalPeer {
+                peer_id: PeerId::from_public_key_bytes(&key),
+                display_name: "advert".into(),
+                port: 0,
+                version: "0".into(),
+                hardware: None,
+            },
+            announce_interval_secs: 30,
+            channel_capacity: 4,
+        };
+        let Ok(d) = Discovery::new(config) else {
+            eprintln!("no mDNS socket here");
+            return;
+        };
+        assert!(!d.txt_map().contains_key("mesh_port"));
+        assert_eq!(d.service_info().unwrap().get_port(), 0);
+        d.set_bound_transport(Some((key, "192.0.2.7:4242".parse().unwrap())))
+            .unwrap();
+        let info = d.service_info().unwrap();
+        assert_eq!(info.get_port(), 4242);
+        assert_eq!(
+            info.get_addresses().iter().collect::<Vec<_>>(),
+            [&"192.0.2.7".parse::<IpAddr>().unwrap()]
+        );
+        let txt = d.txt_map();
+        assert_eq!(txt.get("mesh_port").map(String::as_str), Some("4242"));
+        assert_eq!(txt.get("public_key"), Some(&hex::encode(key)));
+        d.set_bound_transport(None).unwrap();
+        assert!(!d.txt_map().contains_key("mesh_port"));
+        assert!(!d.txt_map().contains_key("public_key"));
+        assert!(d.service_info().unwrap().get_addresses().is_empty());
+        let _ = d.shutdown();
     }
 
     const PEER_KEY: [u8; 32] = [0x41; 32];

@@ -849,12 +849,13 @@ async fn diag_mesh_reports_paths_and_probes_round_trips() {
         .with_metrics(registry)
         .with_diag(MeshDiagSources {
             configured_transports: vec!["iroh".into(), "tailscale".into(), "local".into()],
-            iroh: Some(Arc::clone(&a)),
+            iroh: Arc::clone(&a).into(),
             iroh_directory: Some(directory),
-            tailscale: Some(TailscaleDiag {
+            tailscale: TailscaleDiag {
                 transport: ts.clone(),
                 liveness: live_rx,
-            }),
+            }
+            .into(),
             metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 9464))),
         }),
     );
@@ -1136,12 +1137,13 @@ async fn diag_mesh_shows_the_chosen_transport_and_probes_the_tailnet_path() {
     )
     .with_diag(MeshDiagSources {
         configured_transports: vec!["tailscale".into()],
-        iroh: None,
+        iroh: Default::default(),
         iroh_directory: None,
-        tailscale: Some(TailscaleDiag {
+        tailscale: TailscaleDiag {
             transport: a_ts.clone(),
             liveness: live_rx,
-        }),
+        }
+        .into(),
         metrics_listen: None,
     });
 

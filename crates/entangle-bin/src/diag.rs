@@ -56,13 +56,20 @@ pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) fn active_transports(state: &DaemonState) -> Vec<String> {
     [
         ("local", state.discovery.is_some()),
-        ("iroh", state.diag.iroh.is_some()),
-        ("tailscale", state.diag.tailscale.is_some()),
+        ("iroh", state.diag.iroh.get().is_some() && !lan_only(state)),
+        ("tailscale", state.diag.tailscale.get().is_some()),
     ]
     .into_iter()
     .filter(|&(_, running)| running)
     .map(|(name, _)| name.to_owned())
     .collect()
+}
+
+/// Whether the iroh endpoint serves only the LAN, because `"local"` is enabled
+/// and `"iroh"` is not.
+fn lan_only(state: &DaemonState) -> bool {
+    let configured = |name: &str| state.diag.configured_transports.iter().any(|t| t == name);
+    configured("local") && !configured("iroh")
 }
 
 /// Build the mesh report. See the module docs.
@@ -81,15 +88,17 @@ pub async fn mesh_report(
     // ── transports and local endpoints ─────────────────────────────────────
     let active = active_transports(state);
     let mut endpoints = Vec::new();
-    if let Some(iroh) = &diag.iroh {
-        for address in iroh.node_addrs() {
+    if let Some(iroh) = diag.iroh.get() {
+        let transport = if lan_only(state) { "local" } else { "iroh" };
+        for address in iroh.node_addrs_with_relay() {
             endpoints.push(DiagEndpoint {
-                transport: "iroh".into(),
+                transport: transport.into(),
                 address,
             });
         }
     }
-    let tailscale = diag.tailscale.as_ref().map(|ts| {
+    let running_tailscale = diag.tailscale.get();
+    let tailscale = running_tailscale.as_ref().map(|ts| {
         endpoints.push(DiagEndpoint {
             transport: "tailscale".into(),
             address: ts.transport.local_addr().to_string(),
@@ -131,8 +140,7 @@ pub async fn mesh_report(
             .collect(),
         None => HashMap::new(),
     };
-    let candidates: HashMap<PeerId, _> = diag
-        .tailscale
+    let candidates: HashMap<PeerId, _> = running_tailscale
         .as_ref()
         .map(|ts| {
             ts.transport
@@ -179,7 +187,11 @@ pub async fn mesh_report(
             }
             paths.push(DiagPath {
                 transport: "mdns".into(),
-                address: ips.first().map(|ip| format!("{ip}:{}", seen.port)),
+                address: ips.first().map(|ip| match seen.port {
+                    // Announced without an endpoint that could be dialled.
+                    0 => ip.clone(),
+                    port => format!("{ip}:{port}"),
+                }),
                 detail: format!(
                     "sighted {ago}s ago ({} address{}; unauthenticated, passive)",
                     ips.len(),
@@ -197,9 +209,16 @@ pub async fn mesh_report(
             paths.push(DiagPath {
                 transport: "iroh".into(),
                 address: Some(iroh_peer.addr.to_string()),
-                detail: match iroh_peer.extra_addrs.len() {
-                    0 => "address book ([scheduler] peers)".into(),
-                    n => format!("address book ([scheduler] peers, {n} more)"),
+                detail: {
+                    let more = match iroh_peer.extra_addrs.len() {
+                        0 => String::new(),
+                        n => format!(", {n} more"),
+                    };
+                    let relay = iroh_peer
+                        .relay
+                        .as_ref()
+                        .map_or_else(String::new, |r| format!(", relay {r}"));
+                    format!("address book ([scheduler] peers{more}){relay}")
                 },
                 rtt_ms: None,
                 probe_error: None,
@@ -234,7 +253,7 @@ pub async fn mesh_report(
                 probe_error: None,
             });
             if probe {
-                if let Some(ts) = &diag.tailscale {
+                if let Some(ts) = &running_tailscale {
                     let link = TailscaleLink::new(ts.transport.clone(), ts.liveness.clone());
                     let cand = cand.clone();
                     probes.spawn(async move {
@@ -375,7 +394,16 @@ fn classify(
         Err(DispatchError::RemoteRejected { code, .. }) => {
             ProbeOutcome::ReachedButRefused(ms(started), format!("reached; peer answered {code}"))
         }
-        Err(e) => ProbeOutcome::Failed(e.to_string()),
+        Err(e) => {
+            let text = e.to_string();
+            // The peer's endpoint closed the connection after the handshake:
+            // it was reached, and the text says why it refused.
+            if text.contains(entangle_mesh_iroh::REFUSED_CODE) {
+                ProbeOutcome::ReachedButRefused(ms(started), text)
+            } else {
+                ProbeOutcome::Failed(text)
+            }
+        }
     }
 }
 

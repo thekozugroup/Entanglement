@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use entangle_mesh_iroh::{DynMeshTransport, MeshIroh, MeshIrohError, ALPN_SCHEDULER, ALPN_STREAM};
 use entangle_mesh_tailscale::{
@@ -19,12 +20,14 @@ use super::{
 use crate::remote::PeerAddressBook;
 
 /// Classify an iroh error: failures while dialling or authenticating
-/// delivered nothing.
+/// delivered nothing, and neither did a connection the peer closed as not
+/// allowed or busy, which it does before it reads anything.
 fn iroh_error(e: MeshIrohError) -> LinkError {
     match e {
         MeshIrohError::Connect { .. }
         | MeshIrohError::ConnectTimeout { .. }
         | MeshIrohError::Identity(_)
+        | MeshIrohError::Refused { .. }
         | MeshIrohError::BadNodeAddr(_) => LinkError::Connect(e.to_string()),
         MeshIrohError::FrameTooLarge { declared, max } => {
             LinkError::FrameTooLarge { declared, max }
@@ -43,12 +46,44 @@ fn iroh_error(e: MeshIrohError) -> LinkError {
 /// sightings — LAN addresses dialled directly over the same endpoint (spec
 /// §6.1 `mesh.local`: "mDNS discovery + Iroh direct streams"). Either way
 /// the QUIC handshake authenticates the key the target names.
+///
+/// The peer closes connections past its per-peer limits
+/// ([`entangle_mesh_iroh::ServerLimits`]), so this link keeps under them
+/// itself: see [`IrohSlots`].
 pub struct IrohLink {
     kind: TransportKind,
     transport: DynMeshTransport,
     streams: Option<Arc<MeshIroh>>,
     book: Arc<dyn PeerAddressBook>,
+    slots: IrohSlots,
 }
+
+/// The connections this node holds to each peer's iroh endpoint. A peer
+/// counts them however they were dialled, so links that share an endpoint
+/// share one of these ([`IrohLink::with_slots`]). Tasks and streams have
+/// separate places, as they have at the peer.
+#[derive(Clone, Debug)]
+pub struct IrohSlots {
+    tasks: SlotTable,
+    streams: SlotTable,
+}
+
+impl Default for IrohSlots {
+    fn default() -> Self {
+        // Three quarters of what the peer allows (the default is the same on
+        // every node). The rest is for connections the peer has not seen
+        // closed yet and for other processes with this identity, such as
+        // `entangle compute stream`.
+        let open = entangle_mesh_iroh::ServerLimits::default().max_connections_per_peer * 3 / 4;
+        Self {
+            tasks: SlotTable::new(open),
+            streams: SlotTable::new(open),
+        }
+    }
+}
+
+/// How long a request over iroh waits for one of its peer's places.
+const IROH_SLOT_WAIT: Duration = entangle_mesh_iroh::DEFAULT_REQUEST_TIMEOUT;
 
 impl std::fmt::Debug for IrohLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -70,6 +105,7 @@ impl IrohLink {
             transport,
             streams: None,
             book,
+            slots: IrohSlots::default(),
         }
     }
 
@@ -87,6 +123,13 @@ impl IrohLink {
     #[must_use]
     pub fn with_streams(mut self, endpoint: Arc<MeshIroh>) -> Self {
         self.streams = Some(endpoint);
+        self
+    }
+
+    /// Share `slots` with the other links over the same endpoint.
+    #[must_use]
+    pub fn with_slots(mut self, slots: IrohSlots) -> Self {
+        self.slots = slots;
         self
     }
 }
@@ -109,13 +152,19 @@ impl Link for IrohLink {
         let DialTarget::Iroh(peer) = target else {
             return Err(LinkError::Connect("not an iroh dial target".into()));
         };
+        let place = self.slots.tasks.take(peer.peer_id, IROH_SLOT_WAIT).await?;
+        let setup = Mutex::new(Some(place.setup));
         // The transport asks for the frame once its QUIC connection is up.
-        let frame = || outbound.frame();
-        match outbound.limits() {
+        let frame = || {
+            drop(setup.lock().take());
+            outbound.frame()
+        };
+        let answer = match outbound.limits() {
             Some(limits) => self.transport.request_within(peer, &frame, limits).await,
             None => self.transport.request_with(peer, &frame).await,
-        }
-        .map_err(iroh_error)
+        };
+        drop(place.open);
+        answer.map_err(iroh_error)
     }
 
     async fn open_stream(&self, target: &DialTarget) -> Result<StreamIo, LinkError> {
@@ -127,21 +176,107 @@ impl Link for IrohLink {
                 "this iroh link carries no streams".into(),
             ));
         };
+        let place = self
+            .slots
+            .streams
+            .take(peer.peer_id, IROH_SLOT_WAIT)
+            .await?;
         let conn = endpoint
             .connect_alpn(peer, ALPN_STREAM)
             .await
             .map_err(iroh_error)?;
+        drop(place.setup);
+        let open = Arc::new(place.open);
         match conn.open_stream().await {
             // Nothing has been sent yet: the peer learns of a QUIC stream
             // with its first frame.
-            Ok(io) => Ok(StreamIo::from(io)
-                .with_connection(conn)
-                .with_transport(self.kind)),
+            Ok(io) => {
+                let key = io.remote_public_key();
+                let (send, recv) = io.split();
+                Ok(StreamIo::new(
+                    Held::new(send, &open),
+                    Held::new(recv, &open),
+                    key,
+                    self.kind,
+                )
+                .with_connection(conn))
+            }
             Err(e) => {
                 conn.close();
                 Err(LinkError::Connect(e.to_string()))
             }
         }
+    }
+}
+
+/// Connection setups (dial, handshake, protocol selection) one node runs at
+/// once to one peer: half the listeners' per-source cap of 8, which leaves
+/// room for handshakes the listener has not finished counting down.
+const MAX_SETUPS_PER_PEER: usize = 4;
+
+/// Places for connections to each peer, so that a burst of work waits here
+/// instead of being refused by the peer's listener.
+#[derive(Clone, Debug)]
+struct SlotTable {
+    /// Connections open at once per peer.
+    open: usize,
+    peers: Arc<Mutex<HashMap<PeerId, Arc<PeerSlots>>>>,
+}
+
+/// One peer's places.
+#[derive(Debug)]
+struct PeerSlots {
+    setups: Arc<Semaphore>,
+    open: Arc<Semaphore>,
+}
+
+/// What one connection holds: `setup` until it is set up, `open` until it is
+/// closed.
+struct Place {
+    setup: OwnedSemaphorePermit,
+    open: OwnedSemaphorePermit,
+}
+
+impl SlotTable {
+    fn new(open: usize) -> Self {
+        Self {
+            open: open.max(1),
+            peers: Arc::default(),
+        }
+    }
+
+    /// `peer`'s places. One entry per peer ever dialled, i.e. trusted peers,
+    /// so the map stays small.
+    fn of(&self, peer: PeerId) -> Arc<PeerSlots> {
+        Arc::clone(self.peers.lock().entry(peer).or_insert_with(|| {
+            Arc::new(PeerSlots {
+                setups: Arc::new(Semaphore::new(MAX_SETUPS_PER_PEER)),
+                open: Arc::new(Semaphore::new(self.open)),
+            })
+        }))
+    }
+
+    /// Take a place, waiting for at most `wait` for each of its two parts.
+    async fn take(&self, peer: PeerId, wait: Duration) -> Result<Place, LinkError> {
+        let slots = self.of(peer);
+        let acquire = |semaphore: &Arc<Semaphore>| {
+            let permit = Arc::clone(semaphore).acquire_owned();
+            async move {
+                // The semaphores are never closed, so this fails only on
+                // timeout.
+                match tokio::time::timeout(wait, permit).await {
+                    Ok(Ok(permit)) => Ok(permit),
+                    _ => Err(LinkError::Connect(format!(
+                        "every connection this node may hold to peer {peer} is in use, and none \
+                         was freed within {}ms",
+                        wait.as_millis()
+                    ))),
+                }
+            }
+        };
+        let open = acquire(&slots.open).await?;
+        let setup = acquire(&slots.setups).await?;
+        Ok(Place { setup, open })
     }
 }
 
@@ -169,46 +304,22 @@ impl Link for IrohLink {
 pub struct TailscaleLink {
     transport: MeshTailscale,
     liveness: watch::Receiver<LivenessSnapshot>,
-    slots: Arc<Mutex<HashMap<PeerId, Arc<PeerSlots>>>>,
-}
-
-/// Connection setups (dial, handshake, protocol selection) one node runs at
-/// once to one tailnet peer: half the listener's per-source cap of 8, which
-/// leaves room for handshakes the listener has not finished counting down.
-const MAX_SETUPS_PER_PEER: usize = 4;
-
-/// One peer's slots; see [`TailscaleLink`].
-#[derive(Debug)]
-struct PeerSlots {
-    setups: Semaphore,
-    open: Arc<Semaphore>,
+    slots: SlotTable,
 }
 
 impl TailscaleLink {
     /// A link over `transport`, gated on `liveness`.
     pub fn new(transport: MeshTailscale, liveness: watch::Receiver<LivenessSnapshot>) -> Self {
         Self {
+            slots: SlotTable::new(transport.config().max_connections_per_peer),
             transport,
             liveness,
-            slots: Arc::default(),
         }
     }
 
     /// The transport.
     pub const fn transport(&self) -> &MeshTailscale {
         &self.transport
-    }
-
-    /// `peer`'s slots. One entry per peer ever dialled: discovery
-    /// candidates, i.e. trusted peers, so the map stays small.
-    fn slots(&self, peer: PeerId) -> Arc<PeerSlots> {
-        let open = self.transport.config().max_connections_per_peer.max(1);
-        Arc::clone(self.slots.lock().entry(peer).or_insert_with(|| {
-            Arc::new(PeerSlots {
-                setups: Semaphore::new(MAX_SETUPS_PER_PEER),
-                open: Arc::new(Semaphore::new(open)),
-            })
-        }))
     }
 
     /// Take one of the peer's connection slots, then connect and select
@@ -222,26 +333,10 @@ impl TailscaleLink {
         let DialTarget::Tailscale(peer) = target else {
             return Err(LinkError::Connect("not a tailnet dial target".into()));
         };
-        let slots = self.slots(peer.peer_id);
-        let wait = self.transport.config().request_timeout;
-        let busy = || {
-            LinkError::Connect(format!(
-                "every connection this node may hold to peer {} is in use, and none was \
-                 freed within {}ms",
-                peer.peer_id,
-                wait.as_millis()
-            ))
-        };
-        // The semaphores are never closed, so `acquire` fails only on
-        // timeout.
-        let open = tokio::time::timeout(wait, Arc::clone(&slots.open).acquire_owned())
-            .await
-            .map_err(|_| busy())?
-            .map_err(|_| busy())?;
-        let setup = tokio::time::timeout(wait, slots.setups.acquire())
-            .await
-            .map_err(|_| busy())?
-            .map_err(|_| busy())?;
+        let place = self
+            .slots
+            .take(peer.peer_id, self.transport.config().request_timeout)
+            .await?;
         // Every error before the selection is answered happens before any
         // application data is sent.
         let conn = self
@@ -249,17 +344,26 @@ impl TailscaleLink {
             .connect_protocol(peer, protocol)
             .await
             .map_err(|e| LinkError::Connect(e.to_string()))?;
-        drop(setup);
-        Ok((conn, open))
+        drop(place.setup);
+        Ok((conn, place.open))
     }
 }
 
-/// A stream half that holds its connection's slot (see [`TailscaleLink`]):
+/// A stream half that holds its connection's slot (see [`SlotTable`]):
 /// the slot is freed once both halves, and so the connection, are gone.
 struct Held<T> {
     // Dropped first: the connection closes before its slot is freed.
     inner: T,
     _slot: Arc<OwnedSemaphorePermit>,
+}
+
+impl<T> Held<T> {
+    fn new(inner: T, slot: &Arc<OwnedSemaphorePermit>) -> Box<Self> {
+        Box::new(Self {
+            inner,
+            _slot: Arc::clone(slot),
+        })
+    }
 }
 
 #[async_trait::async_trait]
@@ -360,14 +464,8 @@ impl Link for TailscaleLink {
         let (send, recv) = io.split();
         let slot = Arc::new(slot);
         Ok(StreamIo::new(
-            Box::new(Held {
-                inner: send,
-                _slot: Arc::clone(&slot),
-            }),
-            Box::new(Held {
-                inner: recv,
-                _slot: slot,
-            }),
+            Held::new(send, &slot),
+            Held::new(recv, &slot),
             key,
             TransportKind::Tailscale,
         ))

@@ -111,8 +111,8 @@ fn hints_for(
     }
     if has(running, "local") {
         out.push(format!(
-            "mesh.local: is {name} on this LAN, running entangled, with mDNS allowed? (carrying \
-             work to a LAN peer also needs mesh.iroh)"
+            "mesh.local: is {name} on this LAN, running entangled, with mDNS allowed, and paired \
+             with this node on its side too?"
         ));
     }
     if has(running, "iroh") {
@@ -551,12 +551,12 @@ mod tests {
         assert!(json["bridging"].as_str().unwrap().contains("deferred"));
     }
 
-    /// `[mesh] transports = ["local"]`: the daemon builds no router, so a
-    /// peer sighted over mDNS is seen but cannot be sent work. It is not
-    /// shown as reachable, and the hint that LAN work also needs mesh.iroh
-    /// is given (spec §6.4: evaluated against actual connectivity).
+    /// A peer sighted over mDNS that the router has no address for (it has
+    /// not paired with anybody yet, so it does not listen) is seen but cannot
+    /// be sent work. It is not shown as reachable, and the hint names what to
+    /// check (spec §6.4: evaluated against actual connectivity).
     #[test]
-    fn a_passive_sighting_with_no_router_is_not_reachable() {
+    fn a_sighting_without_a_route_is_not_reachable() {
         let mut d = sample(&["local"], &["local"]);
         d.peers[0] = peer("bb22", "bob", vec![("mdns", None)], &[]);
         d.peers[0].route = None;
@@ -567,7 +567,7 @@ mod tests {
         assert!(
             bob.hints
                 .iter()
-                .any(|h| h.contains("carrying work to a LAN peer also needs mesh.iroh")),
+                .any(|h| h.contains("paired with this node on its side too")),
             "{:?}",
             bob.hints
         );

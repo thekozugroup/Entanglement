@@ -27,7 +27,10 @@
 //!   and then sends nothing costs one 64 KiB buffer and an error, not a
 //!   maximum-sized `Vec`.
 
+use std::time::Duration;
+
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::timeout;
 
 use crate::error::MeshIrohError;
 
@@ -90,6 +93,42 @@ where
         }
     })?;
     read_body(reader, header, max).await
+}
+
+/// The slowest a request body may arrive at, in bytes per second, before
+/// [`read_frame_within`] gives up. 64 KiB/s delivers the largest legal frame
+/// (16 MiB) in about four and a half minutes.
+pub(crate) const MIN_BODY_RATE: usize = 64 * 1024;
+
+/// [`read_frame`] with a deadline: the header must arrive within `grace`,
+/// and the body within another `grace` plus the time its declared length
+/// takes at [`MIN_BODY_RATE`]. The peer cannot hold the reader by sending
+/// slowly or not at all.
+pub(crate) async fn read_frame_within<R>(
+    reader: &mut R,
+    max: usize,
+    grace: Duration,
+) -> Result<Vec<u8>, MeshIrohError>
+where
+    R: AsyncRead + Unpin,
+{
+    let late = |what: &str, limit: Duration| {
+        MeshIrohError::Protocol(format!(
+            "the {what} of a frame did not arrive within {}ms",
+            limit.as_millis()
+        ))
+    };
+    let header = match timeout(grace, read_header_or_eof(reader)).await {
+        Ok(header) => header?.ok_or_else(|| {
+            MeshIrohError::Protocol("stream ended before a complete frame header".into())
+        })?,
+        Err(_) => return Err(late("header", grace)),
+    };
+    let declared = check_header(header, max)?;
+    let limit = grace + Duration::from_secs_f64(declared as f64 / MIN_BODY_RATE as f64);
+    timeout(limit, read_body(reader, header, max))
+        .await
+        .unwrap_or_else(|_| Err(late("body", limit)))
 }
 
 /// Read one length-prefixed frame, or `None` if the stream ended cleanly
@@ -245,6 +284,34 @@ mod tests {
     use tokio::io::ReadBuf;
 
     use super::*;
+
+    /// A sender that stalls, in the header or in the body, is given up on
+    /// after the grace; one that keeps the minimum rate is not.
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_read_gives_up_on_a_stalled_sender_only() {
+        let grace = Duration::from_secs(1);
+        for sent in [&[0u8, 0][..], &[0, 0, 0, 9, 1, 2][..]] {
+            let (mut near, mut far) = tokio::io::duplex(64);
+            near.write_all(sent).await.unwrap();
+            let started = tokio::time::Instant::now();
+            let err = read_frame_within(&mut far, 1024, grace).await.unwrap_err();
+            assert!(matches!(err, MeshIrohError::Protocol(_)), "{err}");
+            assert!(started.elapsed() < grace * 3, "{:?}", started.elapsed());
+        }
+
+        let size = 4 * MIN_BODY_RATE;
+        let (mut near, mut far) = tokio::io::duplex(size + HEADER_BYTES);
+        let sender = tokio::spawn(async move {
+            near.write_all(&(size as u32).to_be_bytes()).await.unwrap();
+            for _ in 0..4 {
+                near.write_all(&vec![7; MIN_BODY_RATE]).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(990)).await;
+            }
+        });
+        let body = read_frame_within(&mut far, size, grace).await.unwrap();
+        assert_eq!(body.len(), size);
+        sender.await.unwrap();
+    }
 
     /// A reader that yields `header` and then panics if the body is read.
     ///

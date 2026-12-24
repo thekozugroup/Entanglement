@@ -49,9 +49,10 @@ use entangle_types::resource::{GpuRequirement, NpuRequirement};
 use parking_lot::Mutex;
 use tokio::sync::broadcast;
 
-/// The longest time between two refreshes: a third of the 60 s worker TTL, so
-/// one late refresh does not let an entry expire.
-pub const REFRESH_INTERVAL: Duration = Duration::from_secs(20);
+/// The longest time between two refreshes. A peer that is paired after it was
+/// found gets work after at most this time. It is far below the 60 s worker
+/// TTL, so late refreshes let no entry expire.
+pub const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 
 /// How long discovery events are collected before the sightings are read, so
 /// that a burst of mDNS traffic costs one update and not one per packet.

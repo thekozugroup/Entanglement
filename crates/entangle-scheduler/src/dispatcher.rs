@@ -438,6 +438,13 @@ impl Dispatcher {
         self.remote.as_ref()
     }
 
+    /// [`Dispatcher::remote`] while it has a running transport. Placement
+    /// treats a client without one as absent: transports can come and go
+    /// while the dispatcher is in use.
+    fn connected_remote(&self) -> Option<&Arc<RemoteDispatch>> {
+        self.remote.as_ref().filter(|r| r.router().has_links())
+    }
+
     /// Enable strict remote enforcement.
     ///
     /// In strict mode a remote placement that cannot be shipped anywhere
@@ -481,7 +488,7 @@ impl Dispatcher {
 
     /// Whether this dispatcher can execute work on another machine.
     pub fn has_remote(&self) -> bool {
-        self.remote.is_some()
+        self.connected_remote().is_some()
     }
 
     /// Dispatch a [`OneShotTask`]: validate → place → run → verify → return.
@@ -604,7 +611,7 @@ impl Dispatcher {
 
         let mut run_local = chosen.peer_id == self.local_peer_id;
         if !run_local {
-            match &self.remote {
+            match self.connected_remote() {
                 Some(_) => {}
                 None if self.strict_remote => {
                     return Err(DispatchError::RemoteNotImplemented {
@@ -723,7 +730,7 @@ impl Dispatcher {
         // Distinct remote targets, best first, skipping peers whose
         // reputation for this policy variant is Excluded.
         let mut targets: Vec<PlacementChoice> = Vec::new();
-        match &self.remote {
+        match self.connected_remote() {
             Some(_) => {
                 for choice in ranked {
                     if targets.len() == n {
@@ -1233,7 +1240,7 @@ impl Dispatcher {
     /// fit its resources, are on its `TrustedExecutor` allowlist when it
     /// has one, and their reputation for its policy is not `Excluded`.
     fn failover_candidates(&self, task: &OneShotTask) -> Vec<PeerId> {
-        if self.remote.is_none() {
+        if self.connected_remote().is_none() {
             return Vec::new();
         }
         let kind = task.integrity.kind();
@@ -1477,7 +1484,7 @@ impl Dispatcher {
         {
             out.push((self.local_peer_id, false));
         }
-        if self.remote.is_some() {
+        if self.connected_remote().is_some() {
             let live = self.workers.live(self.worker_ttl);
             if let Ok(ranked) = rank(&live, &task.resources) {
                 let mut remote: Vec<(PeerId, bool)> = ranked

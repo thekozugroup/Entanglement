@@ -311,12 +311,9 @@ async fn a_configured_peer_is_given_work_while_it_is_trusted() {
         RouterInputs {
             iroh: Some(a.clone()),
             iroh_directory: Some(directory),
-            local_sightings: None,
-            tailscale: None,
-            policy: Default::default(),
-            metrics: None,
             capability_tokens: Some(Arc::new(PeerStoreTokens::new(store))),
             allowlist: Some(executors),
+            ..Default::default()
         },
     )
     .expect("iroh is running");

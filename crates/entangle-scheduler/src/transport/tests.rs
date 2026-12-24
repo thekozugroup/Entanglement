@@ -216,6 +216,38 @@ fn the_default_order_is_local_tailscale_iroh_and_preferred_moves_to_the_front() 
     assert!(!o.clone().with_override(p, vec![]).has_override(&p));
 }
 
+/// Spec §9.4: `[mesh] transports` is an ordered preference.
+#[test]
+fn the_order_of_the_transports_list_is_the_preference_order() {
+    use TransportKind::{Iroh, Local, Tailscale};
+    let p = peer(1);
+    let order = |names: &[&str]| {
+        RoutePolicy::new()
+            .with_transports(names.iter().copied())
+            .order_for(&p)
+    };
+    assert_eq!(order(&[]), [Local, Tailscale, Iroh]);
+    assert_eq!(
+        order(&["iroh", "tailscale", "local"]),
+        [Iroh, Tailscale, Local]
+    );
+    // Not listed: after the listed ones. Unknown or repeated: ignored.
+    assert_eq!(order(&["iroh"]), [Iroh, Local, Tailscale]);
+    assert_eq!(
+        order(&["tailscale", "wifi", "tailscale", "iroh"]),
+        [Tailscale, Iroh, Local]
+    );
+    // `preferred` and an override win over the list.
+    let policy = RoutePolicy::from_names(
+        ["iroh", "tailscale", "local"],
+        Some("local"),
+        [(peer(2).to_hex().as_str(), vec!["tailscale"])],
+    )
+    .unwrap();
+    assert_eq!(policy.order_for(&p), [Local, Iroh, Tailscale]);
+    assert_eq!(policy.order_for(&peer(2)), [Tailscale]);
+}
+
 #[test]
 fn kinds_parse_and_print_their_config_spelling() {
     for k in TransportKind::NEGOTIATION_ORDER {
@@ -831,4 +863,61 @@ async fn an_untrusted_peer_has_no_route() {
     let plan = r.plan(&p);
     assert!(plan.candidates.is_empty() && !plan.skipped.is_empty());
     r.request(p, b"x", Some(TransportKind::Iroh)).await.unwrap();
+}
+
+/// A transport that starts after the router was built is used from the next
+/// request on; one that stops is not, and the plan says why.
+#[tokio::test]
+async fn links_can_be_added_and_removed_while_the_router_is_in_use() {
+    let p = peer(1);
+    let r = TransportRouter::new(peer(0));
+    r.remove_link(
+        TransportKind::Local,
+        "the endpoint failed to start: port taken",
+    );
+    assert!(!r.has_links());
+    let err = r.request(p, b"x", None).await.unwrap_err();
+    assert!(err.to_string().contains("port taken"), "{err}");
+
+    let link = Scripted::answering(TransportKind::Local, p);
+    r.add_link(Arc::clone(&link) as Arc<dyn Link>);
+    assert!(r.has_links());
+    assert!(r
+        .plan(&p)
+        .skipped
+        .iter()
+        .all(|s| s.transport != TransportKind::Local));
+    r.request(p, b"x", None).await.unwrap();
+    assert_eq!(link.calls(), 1);
+
+    // Adding the same kind again replaces the link.
+    let newer = Scripted::answering(TransportKind::Local, p);
+    r.add_link(Arc::clone(&newer) as Arc<dyn Link>);
+    assert_eq!(r.transports(), [TransportKind::Local]);
+    r.request(p, b"x", None).await.unwrap();
+    assert_eq!((link.calls(), newer.calls()), (1, 1));
+
+    r.remove_link(
+        TransportKind::Local,
+        "not listening: no peer is trusted yet",
+    );
+    assert!(!r.has_links());
+    let err = r.request(p, b"x", None).await.unwrap_err();
+    assert!(err.to_string().contains("no peer is trusted yet"), "{err}");
+    assert_eq!(newer.calls(), 1);
+}
+
+/// The failures of a link that was replaced do not demote its successor.
+#[tokio::test]
+async fn a_new_link_does_not_inherit_connect_failures() {
+    let p = peer(1);
+    let dead = Scripted::new(TransportKind::Local, p, || {
+        Err(LinkError::Connect("refused".into()))
+    });
+    let slow = Scripted::answering(TransportKind::Iroh, p);
+    let r = router(&[dead, slow]);
+    r.request(p, b"x", None).await.unwrap();
+    assert_eq!(r.plan(&p).candidates[0].transport, TransportKind::Iroh);
+    r.add_link(Scripted::answering(TransportKind::Local, p));
+    assert_eq!(r.plan(&p).candidates[0].transport, TransportKind::Local);
 }

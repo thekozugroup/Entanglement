@@ -178,11 +178,11 @@ service_name = "entangled"
 | `[runtime]` | `precompile_idle` | bool | `true` | Compile installed packages into the AOT cache while the daemon is idle (§34). No effect with `aot_cache = false`. Daemon-only. |
 | `[runtime.inference]` | `enabled`, `endpoint`, `models` | bool, URL, array of strings | `false`, `http://127.0.0.1:8080`, `[]` | Daemon-only. An OpenAI-compatible inference server on this machine and the models to offer from it (§33). Only a loopback IP address is accepted (`ENTANGLE-E0580`, `E0581`), and at least one model must be named (`E0582`). Not checked while `enabled = false`. |
 | `[runtime.inference]` | `max_concurrent`, `max_request_bytes`, `max_response_bytes`, `max_tokens`, `timeout_secs` | integers | `2`, `1048576`, `16777216`, `4096`, `600` | Daemon-only. Limits of one inference request and of how many run at once; ranges in §33 (`ENTANGLE-E0583`). |
-| `[mesh]` | `transports` | array of strings | `[]` | Active mesh transports: `"local"` (mDNS on `_entangle._udp.local`; LAN dialling also needs `"iroh"`), `"iroh"` (the scheduler endpoint, `[scheduler]`), `"tailscale"` (also needs `[mesh.tailscale] enabled = true`, §10). See §20 for how a transport is chosen per peer. |
-| `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the spec order (§20). Anything else fails the load (`ENTANGLE-E0434`). |
+| `[mesh]` | `transports` | array of strings | `[]` | Active mesh transports: `"local"` (peers on the LAN, found with mDNS on `_entangle._udp.local`), `"iroh"` (peers whose address is in `[scheduler] peers`, and relays), `"tailscale"` (also needs `[mesh.tailscale] enabled = true`, §10). See §20 for how a transport is chosen per peer. |
+| `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the order of `transports` (§20). Anything else fails the load (`ENTANGLE-E0434`). |
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
 | `[mesh]` | `multi_node` | bool | `false` | When `true`, the daemon requires at least one trusted peer in `peers.toml` **before it will start**. See §5 for the exact failure. |
-| `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, `peers`, `relay` configure the iroh scheduler endpoint, §20.) |
+| `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, `peers`, `relay`, `relay_urls` configure the QUIC endpoint of `local` and `iroh`, §20.) |
 | `[scheduler]` | `speculation`, `speculation_delay_ms`, `speculation_factor`, `speculation_min_samples`, `speculation_floor_ms` | `"off"`/`"fixed"`/`"median"`, integer ≥ 1, float > 1, integer, integer | `"off"`, `10000`, `3.0`, `5`, `1000` | Daemon-only (settable with `entangle config set scheduler.<key>`). Speculative backup copies of slow remote attempts (§11, *Failure handling*): `fixed` starts a backup once an attempt has run `speculation_delay_ms`; `median` once it has run `speculation_factor` × the median of that plugin's last 32 successful attempts on this node (after `speculation_min_samples`, never before `speculation_floor_ms`). **Off by default**: a backup is a second execution on another machine. |
 | `[scheduler]` | `rtt_probe_interval_secs` | integer | `60` | Daemon-only. Seconds between rounds of round-trip-time probes to live workers (at most 16 per round, 4 at a time, 2 s each); placement uses the measured RTT for 10 minutes (a probe with no answer counts as the 2 s probe timeout, so a worker that stops answering ranks behind those that answer), else — for a worker not yet probed — the advertised constant (5 ms LAN, 20 ms tailnet). `0` disables the probes. |
 | `[metrics]` | `enabled`, `listen`, `allow_non_loopback` | bool, `ip:port`, bool | `false`, `127.0.0.1:9464`, `false` | Prometheus scrape endpoint (§14). A non-loopback `listen` is refused (`ENTANGLE-E0656`) unless `allow_non_loopback = true`. |
@@ -407,6 +407,7 @@ canonical range table, maintained in
 | E0300–E0301 | Task execution (output-size limit, timeout) |
 | E0302–E0305 | Integrity policy enforcement (`entangle-runtime`) |
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
+| E0320–E0327 | (inside the range above) `mesh.iroh` connections (`entangle_mesh_iroh::MeshIrohError`): the peer closed the connection right after the handshake without reading anything, because it does not trust this node or is at its connection limit (E0320; see §20) |
 | E0328–E0334 | Remote one-shot tasks (`entangle-mesh-iroh`, `entangle-mesh-tailscale`, `entangle-scheduler`; see §11 "Failure handling"): the worker sent nothing for 20 s and is taken for lost, over iroh or the LAN (E0328) or the tailnet (E0329), always inside an E0432 that says whether it was retried; the peer speaks another scheduler wire version (E0330, run the same Entanglement version on both nodes); no answer before the task's deadline (E0331) |
 | E0350–E0399 | Streaming tasks (`entangle_scheduler::stream::StreamError`; see §17): integrity policy not usable for a stream (E0350), invalid task field or limit (E0351), chunk signature or sequence rejected (E0352), `max_total_bytes` (E0353) or `max_chunk_bytes` (E0354) exceeded, credit violation (E0355), peer lost after missed heartbeats (E0356), submitter unresponsive (E0357), cancelled (E0358), protocol violation (E0359), unsupported stream wire version (E0360), the other end closed the stream and said why (E0361), bad end-of-stream frame (E0362), transport failure under the stream (E0363; carries an E0430–E0433 routing error; E0434/E0435 are config errors raised before any stream exists), wall-clock timeout (E0364), input over `max_input_bytes` (E0365), operation on a closed stream (E0366), executor observed another policy hash (E0367), executor outside the `TrustedExecutor` allowlist (E0368), plugin failure (E0369), policy envelope rejected (E0370), chunk-count allowance exceeded (E0371) |
 | E0470–E0489 | Scheduler failure handling and submit-time checks (see §11, §17): a `Deterministic` task for a plugin whose manifest declares non-determinism (E0470; also answered by an executor as `nondeterministic`), an unknown `--workload` (E0471), workload `a` without the executors to trust (E0472), a one-shot-only workload used for a stream (E0473), a stalled stream preempted by the scheduler (E0474), a supervised stream that ran out of attempts (E0475, carrying the last attempt's error) |
@@ -1817,9 +1818,8 @@ proves dial + handshake + authorization. A peer that answers `not authorized`
 is shown as reached with that error: the network path is fine but *it* does
 not trust this node. iroh paths are probed over the iroh endpoint, tailscale
 paths over the tailnet session (`entangle/scheduler/1` selected on it), and an
-mDNS sighting that advertises a key and mesh port over the LAN path when this
-node runs the iroh endpoint; other sightings are passive and have no round
-trip.
+mDNS sighting that advertises a key and mesh port over the LAN path; other
+sightings are passive and have no round trip.
 
 ---
 
@@ -2206,8 +2206,8 @@ log tail. The submitter controls the pace: the executor may run at most
 
 ### Serving streams
 
-A daemon with `"iroh"` in `[mesh] transports` serves streams on its
-scheduler endpoint: the same `[scheduler] bind` port answers both
+A daemon with `"local"` or `"iroh"` in `[mesh] transports` serves streams on its
+QUIC endpoint (§20): the same `[scheduler] bind` port answers both
 `entangle/scheduler/1` (one-shot tasks) and `entangle/stream/1`, so a peer's
 one long address covers both. With `mesh.tailscale` running (§10) the
 tailnet listener serves both as well, by the same stream server. The gate is the same peer store: only peers
@@ -2240,15 +2240,15 @@ transport authenticated for the executor (the QUIC handshake, or the
 tailnet's signed key exchange).
 
 It picks the transport exactly as the daemon's dispatcher does (§20), from
-the same `config.toml`: `local`, then `tailscale`, then `iroh`, with
+the same `config.toml`: the order of `[mesh] transports`, with
 `[mesh] preferred` first and a `[mesh.overrides]` entry as the exact list
 for that peer; a candidate that fails to connect falls back to the next, and
 nothing is retried once the stream's `Open` frame may have reached the peer.
 Being its own process, it starts only what that order can use for the peer:
 
 * `local` (`"local"` in `[mesh] transports`): it listens on mDNS for up to
-  1.5 s for the peer's LAN sighting (which the peer's daemon announces only
-  when it runs both `"local"` and `"iroh"`);
+  1.5 s for the peer's LAN sighting (which can be dialled only while the
+  peer's daemon trusts somebody, see §20);
 * `tailscale` (`[mesh.tailscale] enabled` and `"tailscale"` listed): one
   `tailscale status` and one discovery round on `[mesh.tailscale] port`
   (at most 8 s: a node that has not answered by then — say one whose port
@@ -2256,7 +2256,8 @@ Being its own process, it starts only what that order can use for the peer:
   kept), from a client-only tailnet transport whose listener is bound to
   loopback and serves nothing;
 * `iroh`: when the peer has a long address — `--peer <key>@host:port` or its
-  `[scheduler] peers` entry — whether or not `"iroh"` is listed, as before.
+  `[scheduler] peers` entry — whether or not `"iroh"` is listed. Relays are
+  used only when it is listed.
 
 `--peer` may therefore be a bare peer id that only the tailnet or the LAN
 knows. With `--json` the final status object names the `transport` that
@@ -2676,7 +2677,7 @@ about that peer.
 
 | Transport | Running when | Candidate for a peer when |
 |---|---|---|
-| `local` | `"local"` **and** `"iroh"` in `[mesh] transports` | its mDNS sighting advertises its key and mesh port (a daemon advertises them only when it runs both `"local"` and `"iroh"`; with `"iroh"` alone it does not announce on the LAN, so it is never a `local` candidate) and it is trusted in `peers.toml`. Dialled over the iroh endpoint to the LAN addresses only. |
+| `local` | `"local"` in `[mesh] transports`, and at least one peer is trusted (or `"iroh"` is listed too) | its mDNS sighting advertises its key and mesh port (a daemon with `"iroh"` alone does not announce on the LAN, so it is never a `local` candidate) and it is trusted in `peers.toml`. Dialled to the LAN addresses only. |
 | `tailscale` | §10 (`[mesh.tailscale] enabled = true` and `"tailscale"` in `transports`) | the last discovery round found it on the tailnet **and** the tailnet is `active`. |
 | `iroh` | `"iroh"` in `transports` | its long address is in `[scheduler] peers` and it is trusted. Several entries with the same key are several addresses of one peer; a dial tries all of them. |
 
@@ -2696,12 +2697,72 @@ peer describes it:
 
 With the default, a peer fits tasks that state no resources or at most one
 core; a task that states memory or an accelerator is not placed on it. The
-pool is refreshed every 20 s, so a peer stays in it although nothing about it
+pool is refreshed every 3 s, so a peer stays in it although nothing about it
 changes. A peer paired while the daemon runs enters at the next refresh; one
 that loses its trust is not chosen from that moment on. Peers in `[scheduler]
 peers` stay in the pool while they are switched off: a task placed on one is
 retried on another worker, and fails with `ENTANGLE-E0402` if there is none.
 Remove the entry of a peer that is off for long.
+
+**One endpoint for `local` and `iroh`.** Both use the same QUIC endpoint, on
+the UDP port `[scheduler] bind` (default `0.0.0.0:0`: a random port on every
+interface).
+
+* With `"iroh"` in `transports` it runs all the time, because its address is
+  what you copy to the other device.
+* With `"local"` only (what `entangle init` writes) it runs while at least one
+  peer in `peers.toml` is `trusted`. A node that was never paired listens on
+  no port. Pairing opens it and revoking the last peer closes it, each within
+  a few seconds and without a restart. Relays are never used then, and
+  `[scheduler] relay`, `relay_urls` and `peers` have no effect.
+
+**Peer addresses.** An entry of `[scheduler] peers` is `<public key>@<host>:<port>`,
+as `entangle diag mesh` prints it on the other device. The host is an IPv4
+address, an IPv6 address in brackets (`[2001:db8::7]:41641`) or a host name
+(`studio.example:41641`). A name is looked up each time the peer is dialled, so
+the peer may change its address. Use a name with a fixed `[scheduler] bind`
+port on the peer. The name decides only where the packets go: a device with
+another key is refused.
+
+**Relays.** Two devices behind different routers often have no address at which
+one can reach the other. With `"iroh"` in `transports` and `[scheduler] relay =
+true` (the default), the endpoint keeps a connection to one relay server, and
+`entangle diag mesh` adds that relay to the addresses it prints:
+
+```toml
+[scheduler]
+peers = ["<public key>@192.168.1.20:41641?relay=https://relay.example/"]
+relay_urls = ["https://relay.example"]   # your own relay; empty: the public ones of n0
+```
+
+* A peer is reached over a relay only if its address has the `?relay=` part.
+  The connection then starts over the relay and moves to a direct path if iroh
+  finds one. An address without it is dialled directly only.
+* The address names the relay the peer was connected to when you copied it.
+  With several relays a device may choose another one later, for example after
+  it moves. With one relay in `relay_urls` it cannot.
+* Neither `entangle pair` nor the mDNS announcement passes the relay on. Copy
+  the address by hand.
+* What the operator of a relay can see: the IP address and the public key of
+  each device that is connected to it, which devices exchange data over it, and
+  when and how much. The device is connected, and so visible, even while it
+  relays nothing. The operator cannot read or change tasks and results: the
+  connection is encrypted between the two devices. It can delay or drop them.
+* By default the relays are the public servers of n0, the company behind iroh.
+  Use your own with `relay_urls` ([`iroh-relay`](https://crates.io/crates/iroh-relay)),
+  or none with `entangle config set scheduler.relay false`.
+* A relay needs only an outgoing HTTPS connection, so it also works on networks
+  that block UDP.
+
+The mDNS announcement carries the port and the key while the endpoint runs.
+With a firewall on the machine, set a fixed port (`entangle config set
+scheduler.bind 0.0.0.0:41641`) and allow that UDP port on the LAN interface.
+
+**A transport that does not start** (the port is taken, the tailnet address
+does not exist yet) does not stop the daemon. It is tried again after 2 s, then
+after twice as long each time, at most 5 minutes, and is used as soon as it
+runs. Until then `entangle diag mesh` shows the reason in the `skipped` line.
+While no transport runs, tasks run on this node.
 
 Every connection authenticates the peer's `PeerId` and pins it to the key
 the candidate names (the QUIC handshake, or the tailnet's signed key
@@ -2719,10 +2780,10 @@ The daemon announces the socket the scheduler endpoint is bound to
   own subnet, and the daemon follows interfaces and addresses that come and go
   (checked every 5 seconds). No default route is needed.
 
-Without a scheduler endpoint (`"local"` without `"iroh"`) the daemon still
-announces itself, on the IPv4 interface addresses, with nothing to dial. The
-pairing listener of `entangle pair` announces its bound socket by the same
-rules.
+While the endpoint does not run (`"local"` without `"iroh"`, and no trusted
+peer), the daemon still announces itself, on the IPv4 interface addresses, with
+nothing to dial. The pairing listener of `entangle pair` announces its bound
+socket by the same rules.
 
 Not covered: point-to-point interfaces (most VPN tunnels) are not announced
 on, so peers reachable only over such a tunnel need `mesh.tailscale` or a
@@ -2752,8 +2813,9 @@ renames one to `<peer-id> (2)`, and that one is ignored.
 1. A peer with a `[mesh.overrides]` entry: exactly the transports listed
    there, in that order. One transport forces it; nothing outside the list
    is ever tried for that peer.
-2. Otherwise `local`, then `tailscale`, then `iroh` (cheapest first), with
-   `[mesh] preferred` moved to the front if set.
+2. Otherwise the order of the `[mesh] transports` list, with `[mesh]
+   preferred` moved to the front if set. `entangle init` writes the list
+   with the cheapest first: `local`, `tailscale`, `iroh`.
 
 ```toml
 [mesh]
@@ -2829,6 +2891,29 @@ stream server behind `peers.toml` — so a peer may reach this node over
 whichever transport it picks. The serving side's `transport` label is the
 transport that carried the frame (`iroh` covers LAN dialling).
 
+**What a connection to the iroh endpoint can hold.** A peer that is not in
+`peers.toml`, or is revoked there, is closed right after the QUIC handshake:
+nothing it sends is read, and it takes none of the places below. The numbers
+are fixed:
+
+| Limit | Value | Past it |
+|---|---|---|
+| Open connections, for tasks and for streams separately | 256 in total, 16 per peer | the connection is closed as "busy"; the caller reports `ENTANGLE-E0320` and may use another transport |
+| Handshakes in progress | 64 in total, 8 per source (one IPv4 address, one IPv6 /64, or one key behind a relay) | the packet is refused. From 32 on, a source must first prove that it receives packets at its address |
+| Handshake | 10 s | dropped |
+| First request on a connection, and the header of every request | 10 s | the connection is closed |
+| Body of a request | 10 s plus its size at 64 KiB/s | the connection is closed |
+| Pause between requests on a connection (for streams: with no stream open) | 300 s | the connection is closed |
+
+This node keeps under the peer's limits itself: it opens at most 12
+connections for tasks and 12 for streams to one peer over iroh, and further
+work for that peer waits for up to 30 s for one of them.
+
+Not covered: a host that completes handshakes from many addresses can keep
+the handshake places busy, which delays new connections of paired peers but
+not the open ones. Limit who can reach the UDP port with a firewall if that
+matters to you.
+
 During a rolling upgrade, a node from before protocol selection that probes
 the tailnet path (`entangle diag mesh --probe` sends a plain ping) gets a
 fixed answer and still reports the path reachable; nothing it sends reaches
@@ -2840,11 +2925,16 @@ the task or stream server.
 |---|---|
 | `ENTANGLE-E0430 ... tailscale: tailnet stopped (NeedsLogin)` | The tailnet is down and the peer is known only there. `tailscale up`, or give it a `[scheduler] peers` address. |
 | `... tailscale: not a tailnet discovery candidate` | The peer is not online in the tailnet, does not run `entangled` with `mesh.tailscale`, or uses another `[mesh.tailscale] port`. Discovery runs every 60 s and when a node comes online; `entangle diag mesh` shows the candidate count. |
-| `... local: no mDNS sighting with a dialable address` | The peer is not on the LAN, mDNS is blocked, or it runs without `"iroh"` (nothing to dial). |
+| `... local: no mDNS sighting with a dialable address` | The peer is not on the LAN, mDNS is blocked, or it trusts no peer yet and so does not listen (pairing must be complete on both devices). |
+| `... local: not listening: no peer is trusted yet` | This node was not paired, or its last peer was revoked. Run `entangle pair`. |
+| `... the endpoint failed to start: ...` | The reason is in the text, usually a `[scheduler] bind` port that another program uses. The daemon goes on trying. |
+| `... iroh: ...` times out and the peer is behind another router | Its address needs a relay: copy it again from `entangle diag mesh` on the peer, with the `?relay=` part. |
 | `... iroh: not in the address book ([scheduler] peers)` | Add the peer's long address under `[scheduler] peers` (it must also be trusted). |
 | `ENTANGLE-E0431 ... tailscale: ... rejected us (we are not in its allowlist)` | The peer runs `entangle-on-top` and has not trusted this node: pair the two (`entangle pair`) or `entangle mesh trust` this node on the peer. |
 | `... does not serve entangle/scheduler/1 over mesh.tailscale` | The peer's tailnet listener predates this release (it answered without protocol selection). Upgrade it; until then the router falls back to the next transport. |
 | Traffic uses a slower transport than expected | Check the `route:` line in `entangle diag mesh` (order, skips, last used) and `[mesh] preferred` / `[mesh.overrides]`. A connect failure on the first candidate (e.g. a stale tailnet address) silently falls back; `RUST_LOG=entangle_scheduler=debug` logs each failed attempt. |
+| `ENTANGLE-E0320 ... it does not trust this node` | The peer was reached and closed the connection because this node is not in its `peers.toml` (or is revoked there). Pair the two (`entangle pair`). |
+| `ENTANGLE-E0320 ... it is at its connection limit` | The peer already has 16 connections from this node, or 256 in all. Work in progress frees them. |
 | `ENTANGLE-E0432` | The connection broke after the request was sent, or the worker sent nothing for 20 s (`E0328`, `E0329` in the message). A one-shot task was retried as far as its retry policy allows (§11); it may have run on the peer. |
 
 ---
@@ -3402,7 +3492,7 @@ the transport dials tailnet IPs and works without it.
 
 **Firewall.** `init` never changes a firewall (a deviation from spec §1 and
 §9.2 step 6). It prints what to allow instead: UDP 5353 for mDNS
-(`mesh.local`), the `[scheduler] bind` UDP port for `mesh.iroh` (random by
+(`mesh.local`), the `[scheduler] bind` UDP port for `mesh.local` and `mesh.iroh` (random by
 default; fix it with `entangle config set scheduler.bind 0.0.0.0:41641`),
 nothing for `mesh.tailscale` (it arrives over the tailnet; restrict it with a
 Tailscale ACL), and the pairing port (random per run; `entangle pair
@@ -3512,9 +3602,8 @@ For each trusted peer: the transports of this node that can carry work to it
 — a known path (from the daemon's `diag/mesh` report: an mDNS sighting counts
 as `local`, an address-book entry as `iroh`, a tailnet candidate as
 `tailscale`) that the router would also use. A path the router would not use
-is shown as `NOT REACHABLE (seen: ...)`: an mDNS sighting when this node has no
-transport that carries work (`mesh.local` alone needs `mesh.iroh` for that),
-or a transport the peer's `[mesh.overrides]` entry leaves out (the row then
+is shown as `NOT REACHABLE (seen: ...)`: an mDNS sighting without an address
+to dial (the peer trusts nobody yet), or a transport the peer's `[mesh.overrides]` entry leaves out (the row then
 says `route set by [mesh.overrides]`, and the hint names `entangle config get`
 / `unset mesh.overrides.<peer-id>`). Also: the transport the router tries
 first and the order, the transport last used, and — when none can reach it —

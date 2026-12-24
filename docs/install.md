@@ -230,9 +230,10 @@ The image's `ENTRYPOINT` is `entangled` with a default command of `run`, so the
 container starts the daemon with no extra arguments. The image publishes no
 ports. With `[mesh] transports = ["local"]` (what `entangle init
 --non-interactive` writes) and `[metrics]` off, the daemon opens no TCP port:
-RPC is on its Unix socket and discovery uses mDNS. Adding `iroh` or
-`tailscale` to `transports`, or setting `[metrics] enabled = true`, opens a UDP
-or TCP port.
+RPC is on its Unix socket and discovery uses mDNS. Once a peer is paired it
+also opens one UDP port for work from that peer (`[scheduler] bind`, random by
+default). Adding `iroh` or `tailscale` to `transports`, or setting `[metrics]
+enabled = true`, opens a UDP or TCP port at once.
 
 Run CLI commands inside the container (they share the volume, hence the same
 `~/.entangle`):

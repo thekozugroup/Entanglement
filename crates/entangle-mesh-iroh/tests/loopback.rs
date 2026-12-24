@@ -4,9 +4,8 @@
 //! `127.0.0.1:0` with relays disabled, and moves real packets between them.
 //! Nothing is mocked: if these pass, two Entanglement daemons can talk.
 //!
-//! Relays are disabled precisely so the suite is hermetic — no DNS, no pkarr,
-//! no n0 infrastructure. The one test that would need external infrastructure
-//! is `#[ignore]`d and says so.
+//! Relays are off here; `tests/relay.rs` covers them with a relay server of its
+//! own. No test needs the internet.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -489,25 +488,32 @@ async fn accept_returns_none_after_shutdown() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 5. Needs infrastructure we cannot exercise offline.
-// ---------------------------------------------------------------------------
-
-/// Relay-assisted connectivity (`allow_derp_relay: true`) needs the n0 relay
-/// fleet and DNS, so it cannot run in a hermetic test environment: it would
-/// depend on the public internet and on third-party uptime. Run manually with
-/// `cargo test -p entangle-mesh-iroh -- --ignored` on a networked machine.
+/// A peer address may name the host. The name is looked up when the peer is
+/// dialled; one that does not resolve fails that dial and nothing else.
 #[tokio::test]
-#[ignore = "requires public relay infrastructure and outbound internet access"]
-async fn relay_assisted_connect_reaches_a_relay() {
-    let id = IdentityKeyPair::generate();
-    let t = MeshIroh::start(MeshIrohConfig::default(), &id)
-        .await
-        .expect("bind");
-    tokio::time::timeout(Duration::from_secs(30), t.endpoint().online())
-        .await
-        .expect("endpoint must reach a relay within 30s");
-    assert!(!t.local_addrs().is_empty());
+async fn a_peer_can_be_dialled_by_host_name() {
+    let (id_a, id_b) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+    let a = MeshIroh::start(loopback_config(), &id_a).await.unwrap();
+    let b = Arc::new(MeshIroh::start(loopback_config(), &id_b).await.unwrap());
+    let server = Arc::clone(&b);
+    tokio::spawn(async move { while let Ok(Some(_conn)) = server.accept().await {} });
+
+    let key = hex::encode(b.local_public_key());
+    let port = b.local_addrs()[0].port();
+    let by_name = parse_node_addr(&format!("{key}@localhost:{port}")).unwrap();
+    let conn = deadline("connect", a.connect(&by_name)).await.unwrap();
+    assert_eq!(conn.remote_peer_id(), b.local_peer_id());
+
+    // `.invalid` never resolves (RFC 2606).
+    let unknown = parse_node_addr(&format!("{key}@nobody.invalid:{port}")).unwrap();
+    let err = deadline("connect", a.connect(&unknown)).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            MeshIrohError::Connect { .. } | MeshIrohError::ConnectTimeout { .. }
+        ),
+        "{err}"
+    );
 }
 
 // ---------------------------------------------------------------------------
