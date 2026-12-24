@@ -369,6 +369,7 @@ canonical range table, maintained in
 | E0123–E0127 | Capability broker: duplicate registration (E0123), operator `deny_capabilities` refusal (E0124), revoked capability (E0125), invalid `deny_capabilities` pattern (E0126), tier ceiling on a grant (E0127) — see §18 |
 | E0128–E0140 | Bridge tokens and the content of capability tokens (`entangle_biscuits::bridge::BridgeError`, `entangle_biscuits::ContentError`; E0128–E0136 in use) |
 | E0200–E0203 | Manifest / plugin id validation; malformed (E0202) or unknown (E0203) capability parameters |
+| E0250–E0259 | The Docker plugin ([`plugins/docker`](../plugins/docker/README.md)): unusable `docker.toml` (E0250), malformed request (E0251), image not in the allowlist (E0252), container of another creator (E0253), mount refused (E0254), Docker unreachable (E0255), refused by Docker (E0256), unusable answer (E0257), too many containers (E0258), forbidden by the configuration (E0259) |
 | E0300–E0301 | Task execution (output-size limit, timeout) |
 | E0302–E0305 | Integrity policy enforcement (`entangle-runtime`) |
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
@@ -1024,7 +1025,7 @@ reported as *reduced* (UDP not isolated) rather than silently accepted.
 | `storage.share.<n>` | `~/.entangle/data/shares/<n>` (ro / rw / rw-scoped per mode) = `$ENTANGLE_SHARE_<N>`; `<n>` must match `[a-z0-9][a-z0-9_-]*`, so a share can never name a path outside `shares/` (`ENTANGLE-E0743`) |
 | `net.lan`, `net.wan` | IP networking as a whole (no per-host allowlist yet — wasm plugins get per-address rules, §18); an operator denial of either refuses both to a native plugin |
 | `compute.gpu` | read, write and ioctl on `/dev/dri`, `/dev/kfd`, `/dev/nvidia*` when present (ordinary scopes never get device ioctls) |
-| `host.docker-socket` | rw `/var/run/docker.sock` + `AF_UNIX` sockets |
+| `host.docker-socket` | rw `/var/run/docker.sock` (when it exists at the time of the call) + `AF_UNIX` sockets |
 
 **Where things live.** Verified binaries are staged (never run from the
 package directory) under `~/.entangle/native/entangle-native-<name>-<random>/`

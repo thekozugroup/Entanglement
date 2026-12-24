@@ -28,7 +28,7 @@
 //! | `storage.share.<n> { mode = "rw" }` | rw `<data>/shares/<n>` |
 //! | `storage.share.<n> { mode = "rw-scoped" }` | rw `<data>/shares/<n>/<publisher>/<name>` |
 //! | `net.lan`, `net.wan` | IP networking allowed (no finer host allowlist yet — unlike wasm plugins, whose `net.lan` / `net.wan { hosts }` are enforced per address; see `entangle_host::net`) |
-//! | `host.docker-socket` | rw `/var/run/docker.sock` + `AF_UNIX` sockets |
+//! | `host.docker-socket` | rw `/var/run/docker.sock` (when it exists) + `AF_UNIX` sockets |
 //! | `compute.gpu` | read, write and ioctl on the GPU device nodes present (`/dev/dri`, `/dev/nvidia*`, `/dev/kfd`) |
 //! | `compute.cpu`, `compute.npu`, `mesh.peer`, `agent.invoke`, `custom.*` | none at the OS level |
 //!
@@ -426,9 +426,7 @@ pub fn profile_for(
             }
             CapabilityKind::NetLan | CapabilityKind::NetWan { .. } => p = p.allow_network(true),
             CapabilityKind::HostDockerSocket => {
-                p = p
-                    .read_write(resolve_trusted(Path::new("/var/run/docker.sock")))
-                    .allow_unix_sockets(true);
+                p = p.read_write(docker_socket()).allow_unix_sockets(true);
             }
             CapabilityKind::ComputeGpu => {
                 // Device grants carry ioctl rights; GPU drivers work through
@@ -449,6 +447,21 @@ pub fn profile_for(
         None => p = p.env("HOME", "/nonexistent"),
     }
     Ok((p, dirs))
+}
+
+/// The path granted for `host.docker-socket`.
+fn docker_socket() -> PathBuf {
+    resolve_trusted(Path::new("/var/run/docker.sock"))
+}
+
+/// Take `path` out of the read-write grants when nothing exists there: the
+/// sandbox refuses to start with a grant it cannot open. The Docker socket
+/// comes and goes with the Docker daemon, and a plugin that finds no socket
+/// can say so, or use the one of a rootless daemon.
+fn drop_missing_grant(profile: &mut SandboxProfile, path: &Path) {
+    if !path.exists() {
+        profile.read_write.retain(|p| p != path);
+    }
 }
 
 /// GPU device nodes present on this host.
@@ -590,6 +603,7 @@ impl NativePlugin {
         #[cfg(unix)]
         {
             let mut profile = self.profile.clone();
+            drop_missing_grant(&mut profile, &docker_socket());
             // CPU seconds track the wall-clock deadline (plus one second of
             // slack); the deadline itself is enforced by the supervisor.
             profile.limits.cpu_time_secs = Some(timeout_ms.div_ceil(1000).saturating_add(1));
@@ -686,6 +700,22 @@ mod tests {
         assert_eq!(p.cwd.as_deref(), Some(own.as_path()));
         assert!(dirs.contains(&own));
         assert!(p.env.iter().any(|(k, _)| k == "ENTANGLE_SHARE_PHOTOS"));
+    }
+
+    #[test]
+    fn a_missing_docker_socket_is_not_granted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (socket, other) = (dir.path().join("docker.sock"), dir.path().join("gone"));
+        let mut p = SandboxProfile::new("/x")
+            .read_write(&socket)
+            .read_write(&other);
+        std::fs::write(&socket, "").unwrap();
+        drop_missing_grant(&mut p, &socket);
+        assert_eq!(p.read_write, [socket.clone(), other.clone()]);
+        std::fs::remove_file(&socket).unwrap();
+        drop_missing_grant(&mut p, &socket);
+        // Any other missing path still fails the start.
+        assert_eq!(p.read_write, [other]);
     }
 
     #[test]

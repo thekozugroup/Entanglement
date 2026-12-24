@@ -118,6 +118,7 @@ jobs:
             plugins/metric-bleu-4
             plugins/metric-numerical-l2-relative
             plugins/metric-embedding-cosine
+            plugins/docker
             crates/entangle-host/fixtures-src/caps-probe
             crates/entangle-host/fixtures-src/stream-caps-probe
       - name: Native math tests
@@ -125,6 +126,9 @@ jobs:
           for d in metric-bleu-4 metric-numerical-l2-relative metric-embedding-cosine; do
             (cd plugins/$d && cargo test --locked)
           done
+      # Also a stand-alone crate. Uses a fake Docker server, not the runner's.
+      - name: Docker plugin tests
+        run: cd plugins/docker && cargo test --locked
       - name: Rebuild fixtures and compare with the committed blobs
         run: |
           crates/entangle-scheduler/tests/fixtures/build.sh

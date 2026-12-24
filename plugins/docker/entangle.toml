@@ -1,0 +1,22 @@
+# Entanglement plugin manifest (spec §4.4) for a NATIVE plugin.
+#
+# `entangle plugins build` rewrites `id` with your publisher fingerprint,
+# compiles this crate for the host, and packages dist/plugin.bin +
+# dist/entangle.toml + dist/plugin.bin.sig.
+[plugin]
+id = "PUBLISHER_PLACEHOLDER/docker@0.1.0"
+version = "0.1.0"
+# `host.docker-socket` requires tier 5: whoever speaks to the Docker socket
+# without restrictions is root on the host.
+tier = 5
+runtime = "native"
+description = "Manage Docker containers through a small fixed set of operations: list, logs, and run/start/stop/remove for allowlisted images"
+
+[capabilities]
+"host.docker-socket" = {}
+# The plugin reads its configuration, docker.toml, from its own storage
+# directory. Read-only: neither the plugin nor a request can change it.
+"storage.local" = { scope = "plugin", mode = "ro" }
+
+[build]
+target = "host"
