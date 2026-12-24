@@ -102,12 +102,13 @@ already running are not touched by a configuration change.
 ## What is not covered
 
 * **The agent can still open the Docker socket itself** if your user can: the
-  agent sandbox of `entangle agent run` does not block Unix sockets (see
-  `docs/agents.md`, "What the sandbox does not contain"). The plugin gives the
-  agent a safe way; it does not close the unsafe one.
-* A directory of `source` that the agent can rename or replace with a link can
-  still change between the plugin's check and Docker's use of it. Configure
-  sources whose parent directories the agent cannot write.
+  agent sandbox of `entangle agent run` does not block Unix sockets.
+  `docs/agents.md` ("Managing Docker through a plugin") shows how to give the
+  daemon access to the socket without giving it to your user.
+* Docker resolves a mount's `source` after the plugin has checked it. Someone
+  who can rename the directory or one of its parents can replace it with a
+  link in between, so configure sources whose parent directories the agent
+  cannot write.
 * `network = "bridge"` gives containers outgoing network access, including to
   services of the host that listen on the bridge address.
 * `max_containers` is checked before each `run`; requests at the same moment
@@ -130,6 +131,14 @@ already running are not touched by a configuration change.
 | `ENTANGLE-E0257` | Docker's answer is malformed, too large, or from a version that is too old |
 | `ENTANGLE-E0258` | `max_containers` is reached |
 | `ENTANGLE-E0259` | `logs = "own"` or `network = "none"` does not allow it |
+
+## Tested with
+
+Docker 29.10.1 (Engine API 1.57) on Linux, as root and, through the daemon's
+sandbox and the MCP gateway, as an ordinary user with the `docker` group:
+every operation and the refusals of foreign containers and unsafe mounts. Not
+tried: `network = "bridge"`, rootless Docker, older Docker versions, Podman,
+and macOS.
 
 ## Development
 
