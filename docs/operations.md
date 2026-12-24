@@ -700,6 +700,13 @@ transport, so peers also known over iroh or the LAN are re-routed there, and
 peers known only over the tailnet fail fast with `ENTANGLE-E0430` instead of
 dialling.
 
+Discovery probes the nodes that `tailscale status` lists as online every 60 s,
+and earlier when that list changes: a node that comes online is found within a
+few seconds, or within about 15 s if a round has only just begun. A node that
+was already online when `entangled` was started on it is found by the next
+60 s round. The output of the `tailscale` command is limited to 32 MiB and
+10 s; beyond either, the poll fails with `ENTANGLE-E0649`.
+
 Each discovery round also feeds the trusted, non-revoked peers it found into
 the scheduler's worker pool, so a peer reachable only over the tailnet (no
 mDNS sighting) can be chosen for remote work. The tailnet says nothing about
@@ -2529,7 +2536,7 @@ the task or stream server.
 | Symptom | Likely cause and fix |
 |---|---|
 | `ENTANGLE-E0430 ... tailscale: tailnet stopped (NeedsLogin)` | The tailnet is down and the peer is known only there. `tailscale up`, or give it a `[scheduler] peers` address. |
-| `... tailscale: not a tailnet discovery candidate` | The peer is not online in the tailnet, does not run `entangled` with `mesh.tailscale`, or uses another `[mesh.tailscale] port`. Discovery runs every 60 s; `entangle diag mesh` shows the candidate count. |
+| `... tailscale: not a tailnet discovery candidate` | The peer is not online in the tailnet, does not run `entangled` with `mesh.tailscale`, or uses another `[mesh.tailscale] port`. Discovery runs every 60 s and when a node comes online; `entangle diag mesh` shows the candidate count. |
 | `... local: no mDNS sighting with a dialable address` | The peer is not on the LAN, mDNS is blocked, or it runs without `"iroh"` (nothing to dial). |
 | `... iroh: not in the address book ([scheduler] peers)` | Add the peer's long address under `[scheduler] peers` (it must also be trusted). |
 | `ENTANGLE-E0431 ... tailscale: ... rejected us (we are not in its allowlist)` | The peer runs `entangle-on-top` and has not trusted this node: pair the two (`entangle pair`) or `entangle mesh trust` this node on the peer. |

@@ -3,7 +3,8 @@
 //! Off unless `[mesh.tailscale] enabled = true` **and** `[mesh] transports`
 //! contains `"tailscale"`. When on, the daemon starts the identity-bound TCP
 //! listener, the liveness poller, a discovery task that re-enumerates
-//! tailnet peers every 60 s while the tailnet is active, and serves the
+//! tailnet peers every 60 s while the tailnet is active, and earlier when the
+//! nodes that are online change, and serves the
 //! scheduler protocols on the listener — `entangle/scheduler/1` and
 //! `entangle/stream/1`, selected per connection
 //! ([`entangle_scheduler::serve_tailscale`]) — with the same task and stream
@@ -11,6 +12,8 @@
 //! Outbound, the tailnet is one of the transports the dispatcher's router
 //! picks from per peer (see `crate::mesh`).
 
+use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -204,22 +207,73 @@ fn default_worker(peer_id: PeerId, display_name: String) -> WorkerInfo {
 /// How often discovery re-enumerates the tailnet while it is active.
 pub const DISCOVERY_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The discovery task: a round every `every` and on each liveness change,
-/// while the tailnet is active. Whenever it is not active the candidate set
-/// is cleared, so no peer stays reachable via a tailnet that is down (spec
-/// §6.1.1 degradation); the next active round re-enumerates. Returns when
-/// the liveness poller goes away.
+/// The least time between two rounds of which the second was started because
+/// the set of online nodes changed: a node that keeps going up and down must
+/// not have the whole tailnet probed at every poll.
+const CHANGE_GAP: Duration = Duration::from_secs(10);
+
+/// The discovery task: a round every `every`, on each liveness change, and
+/// when the set of online tailnet nodes changes (at the earliest
+/// [`CHANGE_GAP`] after the last round began), while the tailnet is active.
+/// Whenever it is not active the candidate set is cleared, so no peer stays
+/// reachable via a tailnet that is down (spec §6.1.1 degradation); the next
+/// active round re-enumerates. Returns when the liveness poller goes away.
+///
+/// A node that is online but does not run Entanglement yet is found by the
+/// next periodic round: its start is not visible in the tailnet's status.
 pub async fn run_discovery(
     t: MeshTailscale,
-    mut state: watch::Receiver<LivenessSnapshot>,
+    state: watch::Receiver<LivenessSnapshot>,
     status: watch::Receiver<Option<Arc<TailscaleStatus>>>,
     every: Duration,
     workers: Option<Arc<TailnetWorkers>>,
 ) {
+    run_discovery_with_gap(t, state, status, every, CHANGE_GAP, workers).await;
+}
+
+/// The online nodes of `status` and their addresses: what a round probes.
+fn online_nodes(status: &TailscaleStatus) -> BTreeSet<(String, Vec<IpAddr>)> {
+    status
+        .online_peers()
+        .map(|n| (n.dns_name.clone(), n.ips.clone()))
+        .collect()
+}
+
+/// Returns once `status` lists other online nodes than `probed`.
+async fn online_nodes_changed(
+    status: &mut watch::Receiver<Option<Arc<TailscaleStatus>>>,
+    probed: &BTreeSet<(String, Vec<IpAddr>)>,
+) {
     loop {
-        if state.borrow().is_active() {
+        let now = status.borrow_and_update().as_deref().map(online_nodes);
+        if now.is_some_and(|now| now != *probed) {
+            return;
+        }
+        if status.changed().await.is_err() {
+            // No more polls. The liveness channel closes as well, which ends
+            // the task.
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+async fn run_discovery_with_gap(
+    t: MeshTailscale,
+    mut state: watch::Receiver<LivenessSnapshot>,
+    mut status: watch::Receiver<Option<Arc<TailscaleStatus>>>,
+    every: Duration,
+    gap: Duration,
+    workers: Option<Arc<TailnetWorkers>>,
+) {
+    loop {
+        let mut probed = BTreeSet::new();
+        let mut not_before = tokio::time::Instant::now();
+        let active = state.borrow().is_active();
+        if active {
             let snapshot = status.borrow().clone();
             if let Some(st) = snapshot {
+                probed = online_nodes(&st);
+                not_before += gap;
                 let found = t.discover(&st).await;
                 tracing::debug!(candidates = found.len(), "mesh.tailscale discovery round");
                 if let Some(w) = &workers {
@@ -238,9 +292,14 @@ pub async fn run_discovery(
                 );
             }
         }
+        let changed = async {
+            online_nodes_changed(&mut status, &probed).await;
+            tokio::time::sleep_until(not_before).await;
+        };
         tokio::select! {
             _ = tokio::time::sleep(every) => {}
             r = state.changed() => if r.is_err() { return },
+            () = changed, if active => {}
         }
     }
 }
@@ -684,5 +743,91 @@ mod discovery_tests {
             a.candidates()
         );
         task.abort();
+    }
+
+    /// A node that comes online is probed when the poller reports it, not at
+    /// the next periodic round (here an hour away), and is forgotten the same
+    /// way when it goes offline.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_change_of_the_online_nodes_starts_a_round() {
+        let lo = |last: u8| std::net::IpAddr::from([127, 0, 0, last]);
+        let cfg = |ip, port| MeshTailscaleConfig {
+            acl_mode: AclMode::TrustTailnet,
+            bind_ip: ip,
+            port,
+            address_policy: AddressPolicy::Any,
+            ..MeshTailscaleConfig::default()
+        };
+        // B on 127.0.0.1:P; A probes port P (it listens on 127.0.0.3:P).
+        let b = MeshTailscale::start(&IdentityKeyPair::generate(), cfg(lo(1), 0))
+            .await
+            .unwrap();
+        let port = b.local_addr().port();
+        let a = MeshTailscale::start(&IdentityKeyPair::generate(), cfg(lo(3), port))
+            .await
+            .unwrap();
+        let status = |online: bool| {
+            let json = format!(
+                r#"{{"BackendState":"Running","Self":{{"Online":true}},"Peer":{{"b":{{
+                    "Online":{online},"DNSName":"b.t.ts.net.","TailscaleIPs":["127.0.0.1"]}}}}}}"#
+            );
+            Some(Arc::new(TailscaleStatus::parse(&json).unwrap()))
+        };
+
+        let (_state_tx, state_rx) = watch::channel(snapshot(TailnetState::Active, 1));
+        let (status_tx, status_rx) = watch::channel(status(false));
+        let task = tokio::spawn(run_discovery_with_gap(
+            a.clone(),
+            state_rx,
+            status_rx,
+            Duration::from_secs(3600),
+            Duration::from_millis(50),
+            None,
+        ));
+        status_tx.send(status(true)).unwrap();
+        assert!(
+            eventually(|| a.candidates().len() == 1).await,
+            "B came online"
+        );
+        status_tx.send(status(false)).unwrap();
+        assert!(
+            eventually(|| a.candidates().is_empty()).await,
+            "B went offline"
+        );
+        task.abort();
+    }
+
+    /// A status in which only an offline node differs is no change; another
+    /// address of an online node is one.
+    #[tokio::test(start_paused = true)]
+    async fn only_another_set_of_online_nodes_is_a_change() {
+        let status = |ip: &str, offline: &str| {
+            let json = format!(
+                r#"{{"BackendState":"Running","Peer":{{
+                    "a":{{"Online":true,"DNSName":"a.ts.net.","TailscaleIPs":["{ip}"]}},
+                    "b":{{"Online":false,"DNSName":"{offline}.ts.net.",
+                          "TailscaleIPs":["100.64.0.9"]}}}}}}"#
+            );
+            Some(Arc::new(TailscaleStatus::parse(&json).unwrap()))
+        };
+        let first = status("100.64.0.1", "b");
+        let probed = online_nodes(first.as_deref().unwrap());
+        assert_eq!(probed.len(), 1);
+        let (tx, mut rx) = watch::channel(first);
+        tx.send(status("100.64.0.1", "c")).unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            online_nodes_changed(&mut rx, &probed),
+        )
+        .await
+        .expect_err("the same online nodes");
+        tx.send(status("100.64.0.2", "c")).unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            online_nodes_changed(&mut rx, &probed),
+        )
+        .await
+        .expect("a node has another address");
     }
 }
