@@ -1,5 +1,6 @@
-//! What a `compute/dispatch` caller learns when another node refuses the
-//! task: the error carries the node's reason as `error.data.remote_code`.
+//! What a `compute/dispatch` caller learns from an error: the daemon's own
+//! refusal of a bad number, and another node's refusal of the task, with that
+//! node's reason as `error.data.remote_code`.
 
 use entangle_bin::{methods, state::DaemonState};
 use entangle_mesh_iroh::{IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, ALPN_SCHEDULER};
@@ -10,6 +11,7 @@ use entangle_scheduler::{
     WorkerInfo, WorkerPool,
 };
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
+use entangle_types::peer_id::PeerId;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +46,48 @@ fn write_package(dir: &Path, key: &IdentityKeyPair) -> String {
     )
     .unwrap();
     id
+}
+
+/// The daemon refuses a CPU request no placement can mean, whoever sends it.
+#[tokio::test]
+async fn a_cpu_request_that_is_not_a_finite_nonnegative_number_is_refused() {
+    let kernel = Arc::new(Kernel::new(KernelConfig::default(), Keyring::new()).unwrap());
+    let pool = WorkerPool::new();
+    let identity = IdentityKeyPair::generate();
+    let me = PeerId::from_public_key_bytes(identity.public().as_bytes());
+    let state = Arc::new(DaemonState::new(
+        kernel.clone(),
+        Arc::new(Dispatcher::new(pool.clone(), kernel, me)),
+        pool,
+        PeerStore::new(),
+        identity,
+        "node-a".into(),
+    ));
+    // `1e39` is a valid JSON number that becomes infinity as an `f32`.
+    for (cpu, code) in [
+        ("-1", Some("ENTANGLE-E0605")),
+        ("1e39", Some("ENTANGLE-E0605")),
+        ("-1e39", Some("ENTANGLE-E0605")),
+        ("null", None),
+        // Accepted: the next check is that the plugin is loaded.
+        ("0.5", None),
+    ] {
+        let request = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"compute/dispatch","params":{{
+                "plugin_id":"0123456789abcdef0123456789abcdef/absent@0.1.0","input":[],
+                "timeout_ms":1,"cpu_cores":{cpu},"memory_bytes":0,"gpu_required":false,
+                "gpu_vram_min_bytes":0,"integrity":{{"kind":"none"}}}}}}"#
+        );
+        let response = methods::dispatch(&request, &state).await;
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(
+            response["error"]["data"]["code"].as_str(),
+            code,
+            "{cpu}: {response}"
+        );
+        let want = if cpu == "0.5" { -32000 } else { -32602 };
+        assert_eq!(response["error"]["code"], want, "{cpu}: {response}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

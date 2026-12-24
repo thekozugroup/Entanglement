@@ -647,6 +647,21 @@ async fn handle_compute_dispatch(
         task::{IntegrityPolicy, OneShotTask},
     };
 
+    // Checked here because not every client is the CLI: a negative number
+    // passes placement as no requirement at all, and a number too large for
+    // the type decodes as infinity.
+    if !p.cpu_cores.is_finite() || p.cpu_cores < 0.0 {
+        return error_resp(
+            id,
+            -32602,
+            format!(
+                "ENTANGLE-E0605: invalid params: cpu_cores must be a finite number, 0 or \
+                 more, got {}",
+                p.cpu_cores
+            ),
+        );
+    }
+
     // Parse plugin id.
     let plugin_id: PluginId = match p.plugin_id.parse() {
         Ok(pid) => pid,
