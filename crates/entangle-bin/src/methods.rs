@@ -26,9 +26,15 @@
 //! - `logs/read`    → params `LogsReadParams` → `LogsReadResult` (see [`crate::obs`])
 //! - `trace/get`    → params `TraceGetParams` → `TraceGetResult` (see [`crate::obs`])
 //!
+//! A request line longer than its method's limit
+//! ([`entangle_rpc::limits`]) is refused with `ENTANGLE-E0604` before its
+//! parameters are decoded.
+//!
 //! Every request is counted in `entangle_rpc_requests_total{method,outcome}`
 //! and timed in `entangle_rpc_request_duration_seconds{method}`; the `method`
 //! label is normalised to the implemented set, so clients cannot mint labels.
+
+mod envelope;
 
 use crate::state::DaemonState;
 use entangle_rpc::methods::{
@@ -39,7 +45,7 @@ use entangle_rpc::methods::{
     PluginsLoadResult, PluginsUnloadParams,
 };
 use entangle_runtime::MaxTierRefusal;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Serialize};
 use std::sync::Arc;
 use tracing::Instrument as _;
 
@@ -51,14 +57,10 @@ const MAX_INVOKE_TIMEOUT_MS: u64 = 5 * 60 * 1_000;
 
 // ── JSON-RPC envelope types ──────────────────────────────────────────────────
 
-#[derive(Deserialize)]
+/// A request whose envelope was accepted.
 struct Req {
-    #[allow(dead_code)]
-    jsonrpc: String,
     id: serde_json::Value,
     method: String,
-    #[serde(default)]
-    params: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -118,19 +120,46 @@ pub async fn dispatch(line: &str, state: &Arc<DaemonState>) -> String {
     };
 
     // -32700: Parse error
-    let req: Req = match serde_json::from_str(line) {
-        Ok(r) => r,
+    let head: envelope::Head = match serde_json::from_str(line) {
+        Ok(h) => h,
         Err(e) => {
-            tracing::debug!(error = %e, "JSON parse error");
-            let resp = error_resp(serde_json::Value::Null, -32700, format!("parse error: {e}"));
+            let resp = parse_error(serde_json::Value::Null, &e);
             record("unknown", &resp, "null");
             return resp;
         }
     };
+    let Some(id) = head.id.0 else {
+        let resp = error_resp(
+            serde_json::Value::Null,
+            -32600,
+            "invalid request: the id must be a string, a number or null",
+        );
+        record("unknown", &resp, "null");
+        return resp;
+    };
+    let req = Req {
+        id,
+        method: head.method,
+    };
     let id_json = serde_json::to_string(&req.id).unwrap_or_default();
 
+    let limit = entangle_rpc::limits::max_request_bytes(&req.method);
+    if line.len() > limit {
+        let resp = error_resp(
+            req.id,
+            -32600,
+            format!(
+                "ENTANGLE-E0604: invalid request: {} bytes, over the {limit} byte limit of this \
+                 method",
+                line.len()
+            ),
+        );
+        record(&req.method, &resp, &id_json);
+        return resp;
+    }
+
     // -32600: Invalid Request (jsonrpc field must be "2.0")
-    if req.jsonrpc != "2.0" {
+    if head.jsonrpc != "2.0" {
         let resp = error_resp(req.id, -32600, "invalid request: jsonrpc must be \"2.0\"");
         record("unknown", &resp, &id_json);
         return resp;
@@ -150,7 +179,7 @@ pub async fn dispatch(line: &str, state: &Arc<DaemonState>) -> String {
             "unknown"
         },
     );
-    let resp = route(req, state).instrument(span).await;
+    let resp = route(req, line, state).instrument(span).await;
     record(&method_name, &resp, &id_json);
     resp
 }
@@ -169,41 +198,70 @@ fn is_error_response(resp: &str, id_json: &str) -> bool {
         || !resp.starts_with(&prefix)
 }
 
-async fn route(req: Req, state: &Arc<DaemonState>) -> String {
+fn parse_error(id: serde_json::Value, error: &serde_json::Error) -> String {
+    tracing::debug!(%error, "JSON parse error");
+    error_resp(id, -32700, format!("parse error: {error}"))
+}
+
+/// The parameters of a method that carries task input, decoded straight into
+/// its type; the error response when they do not fit it.
+fn typed_params<P: DeserializeOwned>(id: &serde_json::Value, line: &str) -> Result<P, String> {
+    envelope::params(line).map_err(|e| {
+        if e.is_data() {
+            error_resp(id.clone(), -32602, format!("invalid params: {e}"))
+        } else {
+            parse_error(id.clone(), &e)
+        }
+    })
+}
+
+async fn route(req: Req, line: &str, state: &Arc<DaemonState>) -> String {
     // Debug-build fault point: a panic in the RPC server (spec §2.1).
     entangle_core::fault::inject("rpc");
+    match req.method.as_str() {
+        m if m == method::PLUGINS_INVOKE => match typed_params(&req.id, line) {
+            Ok(p) => handle_plugins_invoke(req.id, p, state).await,
+            Err(resp) => resp,
+        },
+        m if m == method::COMPUTE_DISPATCH => match typed_params(&req.id, line) {
+            Ok(p) => handle_compute_dispatch(req.id, p, state).await,
+            Err(resp) => resp,
+        },
+        m if method::ALL.contains(&m) => match envelope::params(line) {
+            Ok(params) => route_value(req, params, state).await,
+            Err(e) => parse_error(req.id, &e),
+        },
+        _ => error_resp(req.id, -32601, format!("method not found: {}", req.method)),
+    }
+}
+
+/// The methods whose requests are small: their parameters are read as a JSON
+/// value first.
+async fn route_value(req: Req, params: serde_json::Value, state: &Arc<DaemonState>) -> String {
     match req.method.as_str() {
         m if m == method::VERSION => handle_version(req.id),
         m if m == method::TIME => handle_time(req.id),
         m if m == method::PLUGINS_LIST => handle_plugins_list(req.id, state),
-        m if m == method::PLUGINS_LOAD => handle_plugins_load(req.id, req.params, state).await,
-        m if m == method::PLUGINS_UNLOAD => handle_plugins_unload(req.id, req.params, state).await,
-        m if m == method::PLUGINS_INVOKE => handle_plugins_invoke(req.id, req.params, state).await,
+        m if m == method::PLUGINS_LOAD => handle_plugins_load(req.id, params, state).await,
+        m if m == method::PLUGINS_UNLOAD => handle_plugins_unload(req.id, params, state).await,
         m if m == method::MESH_PEERS => handle_mesh_peers(req.id, state).await,
         m if m == method::MESH_STATUS => handle_mesh_status(req.id, state).await,
-        m if m == method::COMPUTE_DISPATCH => {
-            handle_compute_dispatch(req.id, req.params, state).await
-        }
-        m if m == method::SECURITY_PLAN_MAX_TIER => handle_security_plan(req.id, req.params, state),
+        m if m == method::SECURITY_PLAN_MAX_TIER => handle_security_plan(req.id, params, state),
         m if m == method::SECURITY_APPLY_MAX_TIER => {
-            handle_security_apply(req.id, req.params, state).await
+            handle_security_apply(req.id, params, state).await
         }
-        m if m == method::SECURITY_CANCEL_MAX_TIER => {
-            handle_security_cancel(req.id, req.params, state)
-        }
+        m if m == method::SECURITY_CANCEL_MAX_TIER => handle_security_cancel(req.id, params, state),
         m if m == method::METRICS_EXPORT => ok_resp(
             req.id,
             MetricsExportResult {
                 text: state.metrics.render(),
             },
         ),
-        m if m == method::DIAG_MESH => handle_diag_mesh(req.id, req.params, state).await,
-        m if m == method::PERMS_LIST => handle_perms_list(req.id, req.params, state),
-        m if m == method::PERMS_REVOKE => handle_perms_revoke(req.id, req.params, state),
-        m if m == method::LOGS_READ => {
-            crate::obs::handle_logs_read(req.id, req.params, state).await
-        }
-        m if m == method::TRACE_GET => crate::obs::handle_trace_get(req.id, req.params, state),
+        m if m == method::DIAG_MESH => handle_diag_mesh(req.id, params, state).await,
+        m if m == method::PERMS_LIST => handle_perms_list(req.id, params, state),
+        m if m == method::PERMS_REVOKE => handle_perms_revoke(req.id, params, state),
+        m if m == method::LOGS_READ => crate::obs::handle_logs_read(req.id, params, state).await,
+        m if m == method::TRACE_GET => crate::obs::handle_trace_get(req.id, params, state),
         _ => error_resp(req.id, -32601, format!("method not found: {}", req.method)),
     }
 }
@@ -320,13 +378,9 @@ async fn handle_plugins_unload(
 
 async fn handle_plugins_invoke(
     id: serde_json::Value,
-    params: serde_json::Value,
+    p: PluginsInvokeParams,
     state: &Arc<DaemonState>,
 ) -> String {
-    let p: PluginsInvokeParams = match serde_json::from_value(params) {
-        Ok(v) => v,
-        Err(e) => return error_resp(id, -32602, format!("invalid params: {e}")),
-    };
     let plugin_id: entangle_types::plugin_id::PluginId = match p.plugin_id.parse() {
         Ok(pid) => pid,
         Err(e) => return error_resp(id, -32602, format!("invalid plugin id: {e}")),
@@ -543,7 +597,7 @@ fn handle_perms_revoke(
 /// identity keypair loaded at startup.
 async fn handle_compute_dispatch(
     id: serde_json::Value,
-    params: serde_json::Value,
+    p: ComputeDispatchParams,
     state: &Arc<DaemonState>,
 ) -> String {
     use entangle_types::{
@@ -551,11 +605,6 @@ async fn handle_compute_dispatch(
         plugin_id::PluginId,
         resource::{GpuBackend, GpuRequirement, ResourceSpec},
         task::{IntegrityPolicy, OneShotTask},
-    };
-
-    let p: ComputeDispatchParams = match serde_json::from_value(params) {
-        Ok(v) => v,
-        Err(e) => return error_resp(id, -32602, format!("invalid params: {e}")),
     };
 
     // Parse plugin id.

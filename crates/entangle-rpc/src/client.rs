@@ -1,4 +1,4 @@
-use crate::{envelope, errors::RpcError, methods::*};
+use crate::{envelope, errors::RpcError, limits, methods::*};
 use serde::{de::DeserializeOwned, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,6 +79,14 @@ impl Client {
             method,
             params,
         })?;
+        let limit = limits::max_request_bytes(method);
+        if line.len() > limit {
+            return Err(RpcError::RequestTooLarge {
+                method: method.to_owned(),
+                size: line.len(),
+                limit,
+            });
+        }
 
         let stream =
             tokio::time::timeout(self.connect_timeout, UnixStream::connect(&self.socket_path))

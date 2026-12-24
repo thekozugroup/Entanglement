@@ -39,4 +39,19 @@ pub enum RpcError {
     /// request: another version, another id, or both a result and an error.
     #[error("ENTANGLE-E0603: not the response to this request: {0}")]
     Envelope(String),
+
+    /// `ENTANGLE-E0604`: the request is longer than the daemon accepts for
+    /// its method (see [`crate::limits`]). Nothing was sent.
+    #[error(
+        "ENTANGLE-E0604: the {method} request is {size} bytes; the limit for this method is \
+         {limit} bytes"
+    )]
+    RequestTooLarge {
+        /// The method that was called.
+        method: String,
+        /// Length of the encoded request line.
+        size: usize,
+        /// The method's limit.
+        limit: usize,
+    },
 }
