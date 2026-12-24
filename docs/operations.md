@@ -2459,6 +2459,18 @@ Not covered: point-to-point interfaces (most VPN tunnels) are not announced
 on, so peers reachable only over such a tunnel need `mesh.tailscale` or a
 `[scheduler] peers` address.
 
+### What `mesh.local` accepts
+
+A record is rejected, and the last good one for that peer kept, when its
+instance name is not its `peer_id`, its `public_key` is not the key of that
+`peer_id`, its `mesh_port` is not a port, or none of its addresses can be
+dialled. Unspecified, multicast, broadcast and IPv6 link-local addresses are
+never dialled, loopback addresses only when a record has no other, and at
+most 16 addresses per peer (IPv4 first).
+
+mDNS is not authenticated. A host on the LAN can still announce or withdraw a
+record under another peer's id; the dial then fails on the key check.
+
 ### The order
 
 1. A peer with a `[mesh.overrides]` entry: exactly the transports listed
