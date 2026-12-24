@@ -126,7 +126,8 @@ async fn loaded_plugins_can_be_named_without_the_version() {
 
     // One match: by name alone.
     let out = ok(&home, &["plugins", "invoke", "solo", "--input", "world"]).await;
-    assert!(out.contains("Hello, world!"), "{out}");
+    // The output itself, with nothing around it (spec §9.3).
+    assert_eq!(out, "Hello, world!\n");
     let out = ok(&home, &["compute", "dispatch", "solo", "--input", "world"]).await;
     assert!(out.contains("Hello, world!"), "{out}");
     let out = ok(&home, &["perms", "list", "solo"]).await;

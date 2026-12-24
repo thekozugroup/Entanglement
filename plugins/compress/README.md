@@ -94,14 +94,13 @@ Nothing in this plugin panics or unwraps on caller-supplied bytes.
 
 ## Invoke
 
-`entangle plugins invoke` prints non-UTF-8 output as base64, so pipe through
-`base64 -d` for the binary side of the round trip.
+`entangle plugins invoke` prints non-UTF-8 output as base64; use `--output-file`
+or `--raw` for the binary side of the round trip.
 
 ```bash
 # 1. compress a file (implicit: gzip, level 6)
 entangle plugins invoke <fingerprint>/compress@0.1.0 \
-  --input-file ./notes.txt \
-  | sed 's/^output (base64): //' | base64 -d > notes.entz
+  --input-file ./notes.txt --output-file notes.entz
 
 # 2. explicit format + level: prepend a directive line
 { printf 'compress:zlib:9\n'; cat ./notes.txt; } > payload.bin
@@ -109,7 +108,7 @@ entangle plugins invoke <fingerprint>/compress@0.1.0 --input-file payload.bin
 
 # 3. decompress — the ENTZ magic selects the mode, no directive needed
 entangle plugins invoke <fingerprint>/compress@0.1.0 --input-file notes.entz
-# → output: <the original text>
+# → <the original text>
 
 # quick inline smoke test
 entangle plugins invoke <fingerprint>/compress@0.1.0 --input 'hello hello hello'

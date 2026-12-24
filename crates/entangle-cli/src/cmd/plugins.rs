@@ -1066,7 +1066,7 @@ async fn invoke_local(
 /// byte-faithful path, so `--output-file` and `--raw` provide one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OutputSink {
-    /// Human-readable summary on stdout (UTF-8 text, or base64 as a fallback).
+    /// For reading, on stdout: the text itself, or base64 as a fallback.
     Pretty,
     /// Raw bytes to stdout, no prefix and no trailing newline — for pipelines.
     RawStdout,
@@ -1087,23 +1087,12 @@ impl OutputSink {
     /// Deliver `output`, reporting where it went when that is not obvious.
     pub(crate) fn write(&self, output: &[u8]) -> anyhow::Result<()> {
         match self {
-            Self::Pretty => {
-                match std::str::from_utf8(output) {
-                    Ok(text) if !text.is_empty() => println!("output: {text}"),
-                    Ok(_) => println!("output: (empty)"),
-                    // Non-UTF-8: base64 keeps it copy-pasteable, but point at
-                    // the lossless flags rather than leaving that as the answer.
-                    Err(_) => {
-                        println!("output (base64): {}", BASE64.encode(output));
-                        eprintln!(
-                            "note: {} bytes of binary output; use --output-file <PATH> or --raw \
-                             to get the exact bytes",
-                            output.len()
-                        );
-                    }
-                }
-                Ok(())
-            }
+            Self::Pretty => write_readable(
+                output,
+                &mut std::io::stdout().lock(),
+                &mut std::io::stderr().lock(),
+            )
+            .context("writing output to stdout"),
             Self::RawStdout => {
                 use std::io::Write as _;
                 let mut out = std::io::stdout().lock();
@@ -1118,6 +1107,64 @@ impl OutputSink {
                 Ok(())
             }
         }
+    }
+}
+
+/// Text as it is, ending in a newline; anything else in base64. Nothing else
+/// goes to `out`, so it can be piped; what needs saying goes to `notes`.
+fn write_readable(
+    output: &[u8],
+    out: &mut dyn std::io::Write,
+    notes: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    match std::str::from_utf8(output) {
+        Ok("") => writeln!(notes, "note: the output is empty")?,
+        Ok(text) => {
+            out.write_all(text.as_bytes())?;
+            if !text.ends_with('\n') {
+                out.write_all(b"\n")?;
+            }
+        }
+        Err(_) => {
+            writeln!(out, "{}", BASE64.encode(output))?;
+            writeln!(
+                notes,
+                "note: {} bytes of binary output, printed in base64; use --output-file <PATH> \
+                 or --raw to get the exact bytes",
+                output.len()
+            )?;
+        }
+    }
+    out.flush()
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::write_readable;
+
+    fn render(output: &[u8]) -> (String, String) {
+        let (mut out, mut notes) = (Vec::new(), Vec::new());
+        write_readable(output, &mut out, &mut notes).unwrap();
+        (
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(notes).unwrap(),
+        )
+    }
+
+    #[test]
+    fn text_is_printed_as_it_is_with_one_final_newline() {
+        assert_eq!(render(b"Hello"), ("Hello\n".into(), String::new()));
+        assert_eq!(render(b"<svg/>\n"), ("<svg/>\n".into(), String::new()));
+    }
+
+    #[test]
+    fn binary_is_bare_base64_and_empty_is_nothing() {
+        let (out, notes) = render(&[0xff, 0x00]);
+        assert_eq!(out, "/wA=\n");
+        assert!(notes.contains("2 bytes"), "{notes}");
+        let (out, notes) = render(b"");
+        assert_eq!(out, "");
+        assert!(notes.contains("empty"), "{notes}");
     }
 }
 

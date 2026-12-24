@@ -122,7 +122,7 @@ https://entanglement.example'
 # high ECC, big modules, transparent background — save the SVG
 { printf '#!qr ecc=h scale=10 light=none\n'; printf 'WIFI:T:WPA;S:mesh;P:hunter2;;'; } > payload.txt
 entangle plugins invoke <fingerprint>/qr-encode@0.1.0 --input-file payload.txt \
-  | sed 's/^output: //' > wifi.svg
+  > wifi.svg
 ```
 
 ## Wasm size
