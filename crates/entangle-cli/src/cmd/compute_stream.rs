@@ -85,6 +85,7 @@ use entangle_types::{
 };
 use tokio::sync::watch;
 
+use crate::cmd::plugins::allow_local;
 use crate::config;
 
 /// `entangle compute stream` flags.
