@@ -221,6 +221,14 @@ pub const KEYS: &[KeySpec] = &[
         "AOT cache entries unused this many days are removed (default 30)",
     ),
     plain(
+        "runtime.precompile_idle",
+        &["runtime"],
+        "precompile_idle",
+        Kind::Bool,
+        R,
+        "compile installed packages while the daemon is idle (default true)",
+    ),
+    plain(
         "mesh.transports",
         &["mesh"],
         "transports",

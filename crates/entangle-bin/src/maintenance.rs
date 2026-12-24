@@ -1,5 +1,6 @@
-//! Built-in maintenance loop: log rotation, AOT cache GC, stale-worker
-//! eviction, key-rotation reminders and identity-backup nags.
+//! Built-in maintenance loop: log rotation, AOT cache GC, precompilation of
+//! installed packages, stale-worker eviction, key-rotation reminders and
+//! identity-backup nags.
 //!
 //! Spec §9.5 — maintenance plugin (Phase-1 built-in tier-2 task scheduler).
 //!
@@ -7,10 +8,11 @@
 //! runs on a tokio interval and is spawned by the daemon's main loop.
 
 use crate::log_rotation;
+use crate::precompile::Precompiler;
 use entangle_scheduler::WorkerPool;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
-use tokio::time::{interval, MissedTickBehavior};
+use tokio::time::{interval, interval_at, Instant, MissedTickBehavior};
 use tracing::{error, info, warn};
 
 // ── Configuration ─────────────────────────────────────────────────────────────
@@ -39,6 +41,9 @@ pub struct MaintenanceConfig {
     pub worker_ttl_secs: u64,
     /// How often stale-worker eviction runs, in seconds (default 60).
     pub worker_evict_interval_secs: u64,
+    /// How often the next installed package is precompiled, in seconds
+    /// (default 60); the first after one such interval.
+    pub precompile_interval_secs: u64,
 }
 
 impl Default for MaintenanceConfig {
@@ -57,6 +62,7 @@ impl Default for MaintenanceConfig {
             tick_interval_secs: 3600,
             worker_ttl_secs: 60,
             worker_evict_interval_secs: 60,
+            precompile_interval_secs: 60,
         }
     }
 }
@@ -72,6 +78,8 @@ pub struct MaintenanceLoop {
     /// The kernel's AOT compilation cache, garbage-collected at startup and
     /// on every tick (spec §9.5 "AOT cache GC").
     aot_cache: Option<std::sync::Arc<entangle_runtime::AotCache>>,
+    /// Compiles installed packages while idle; `None` when turned off.
+    precompiler: Option<Precompiler>,
 }
 
 impl MaintenanceLoop {
@@ -81,6 +89,7 @@ impl MaintenanceLoop {
             config,
             worker_pool: None,
             aot_cache: None,
+            precompiler: None,
         }
     }
 
@@ -93,6 +102,14 @@ impl MaintenanceLoop {
         cache: Option<std::sync::Arc<entangle_runtime::AotCache>>,
     ) -> Self {
         self.aot_cache = cache;
+        self
+    }
+
+    /// Precompile installed packages, one per `precompile_interval_secs`
+    /// (see [`crate::precompile`]).
+    #[must_use]
+    pub fn with_precompiler(mut self, precompiler: Option<Precompiler>) -> Self {
+        self.precompiler = precompiler;
         self
     }
 
@@ -126,7 +143,7 @@ impl MaintenanceLoop {
     /// tokio::spawn(MaintenanceLoop::new(Default::default()).run(shutdown_rx));
     /// // …on signal: shutdown_tx.send(true).ok();
     /// ```
-    pub async fn run(self, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    pub async fn run(mut self, mut shutdown: tokio::sync::watch::Receiver<bool>) {
         let mut tick = interval(Duration::from_secs(self.config.tick_interval_secs.max(1)));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -137,6 +154,12 @@ impl MaintenanceLoop {
             self.config.worker_evict_interval_secs.max(1),
         ));
         evict_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+        // Not at once: a daemon that just started is loading its plugins.
+        let precompile_every = Duration::from_secs(self.config.precompile_interval_secs.max(1));
+        let mut precompile_tick = interval_at(Instant::now() + precompile_every, precompile_every);
+        precompile_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut precompiler = self.precompiler.take();
 
         // Debug-build fault points (spec §2.1): a panic in, or an early
         // return of, this supervised core task.
@@ -165,6 +188,11 @@ impl MaintenanceLoop {
                 }
                 _ = evict_tick.tick() => {
                     self.evict_stale_workers();
+                }
+                _ = precompile_tick.tick(), if precompiler.is_some() => {
+                    if let Some(p) = &mut precompiler {
+                        p.step().await;
+                    }
                 }
                 _ = shutdown.changed() => {
                     if *shutdown.borrow() {
@@ -284,6 +312,7 @@ mod tests {
             tick_interval_secs: 3600,
             worker_ttl_secs: 60,
             worker_evict_interval_secs: 60,
+            precompile_interval_secs: 60,
         }
     }
 

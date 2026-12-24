@@ -110,7 +110,8 @@ mod unix {
             if !fcntl_getfl(fd)?.contains(OFlags::APPEND) {
                 // Truncating would leave the writer at its old offset.
                 return Err(io::Error::other(
-                    "the log file is not open for appending; redirect with `>>`",
+                    "ENTANGLE-E0925: the log file is not open for appending; \
+                     redirect with `>>`",
                 ));
             }
             ours = true;
@@ -254,7 +255,7 @@ mod tests {
         let mut writer = std::fs::File::create(&log).unwrap();
         writer.write_all(b"data").unwrap();
         let err = rotate(&log, 1, 5, &[writer.as_fd()]).unwrap_err();
-        assert!(err.to_string().contains("appending"), "{err}");
+        assert!(err.to_string().contains("ENTANGLE-E0925"), "{err}");
         assert_eq!(std::fs::read(&log).unwrap(), b"data");
     }
 

@@ -38,6 +38,7 @@ pub mod metrics_server;
 pub mod obs;
 pub mod perms;
 pub mod plugin_state;
+pub mod precompile;
 pub mod remote;
 pub mod server;
 pub mod state;

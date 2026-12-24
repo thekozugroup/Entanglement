@@ -170,6 +170,7 @@ service_name = "entangled"
 | `[runtime]` | `bus_capacity` | usize | `1024` | Buffered-envelope capacity of the daemon's lifecycle event bus. Daemon-only tuning knob; not written by the CLI. |
 | `[runtime]` | `aot_cache` | bool | `true` | Keep compiled wasm components in `~/.entangle/aot` so a later load (or a restart) skips compilation (§24). `false` compiles every load. Also honoured by the CLI's `--allow-local` kernel (which shares the directory). |
 | `[runtime]` | `aot_cache_max_mb`, `aot_cache_max_unused_days` | integer, integer | `512`, `30` | AOT cache limits: the maintenance loop removes entries unused this many days, then the least recently used above the size cap (§24). Daemon-only. |
+| `[runtime]` | `precompile_idle` | bool | `true` | Compile installed packages into the AOT cache while the daemon is idle (§32). No effect with `aot_cache = false`. Daemon-only. |
 | `[mesh]` | `transports` | array of strings | `[]` | Active mesh transports: `"local"` (mDNS on `_entangle._udp.local`; LAN dialling also needs `"iroh"`), `"iroh"` (the scheduler endpoint, `[scheduler]`), `"tailscale"` (also needs `[mesh.tailscale] enabled = true`, §10). See §20 for how a transport is chosen per peer. |
 | `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the spec order (§20). Anything else fails the load (`ENTANGLE-E0434`). |
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
@@ -385,6 +386,7 @@ canonical range table, maintained in
 | E0880–E0899 | Operator CLI flows: `config set/get/unset`, the `init` wizard and Tailscale detection (E0891: the 1.62.0 Tailscale floor, E0893: a Tailscale version that cannot be read; both also enforced by the daemon), `keys gen`, pairing UX, `install` / `uninstall` / `agent host cleanup` — see §26–§31 |
 | E0900 | I/O |
 | E0920–E0939 | Operator log and trace stores (`entangle_observability::QueryError`, `entangle logs`, `entangle trace task`; see §14d, §14e): unknown log source (E0920), a plugin name matching several plugins (E0921), an invalid log query parameter (E0922), no spans recorded for a task or trace id (E0923), an id that is neither a task UUID nor a trace id (E0924) |
+| `ENTANGLE-E0925`–`E0927` | Maintenance (§32): the log file is the daemon's output but not opened for appending, so it is not rotated (E0925); an installed package was not precompiled, with the reason (E0926); the keyring cannot be read, so nothing is precompiled (E0927). |
 | E0940–E0949 | Plugin distribution, CLI side (`entangle-cli` `cmd::dist`, `cmd::pack`, `cmd::mirror`, `cmd::repro`) — see §13, §19: a pack holding packages from publishers not in the keyring (E0940); `entangle pack` cannot resolve or write what was asked (E0941); a floating WIT import in a plugin project (E0942); a missing, inexact, ambiguous or overridden toolchain pin, or a compiler wrapper (E0943); a damaged mirror setting (E0944); a package that is not what was asked for (E0945); a refused downgrade (E0946); an OCI publisher pin mismatch or a damaged pin file (E0947); a `--trust-pack-keys` list that is not the pack's unknown keys (E0948); an `--out` that exists and is not a package directory (E0949) |
 | E9999 | Internal / unexpected |
 
@@ -3244,10 +3246,33 @@ another machine trust it with `entangle keyring add <hex> --name alice`.
 |---|---|
 | Log rotation | The daemon's log file, when its output is redirected to one (below). |
 | AOT cache GC | §24. |
+| Precompilation | Compiles installed packages before they are first loaded (below). |
 | Key age | Warns when `identity.key` is older than 365 days. |
 | Backup reminder | Warns until `~/.entangle/.identity_backed_up` exists (§7). |
 
-A separate timer drops scheduler workers not heard from for 60 s.
+Two shorter timers drop scheduler workers not heard from for 60 s and, every
+60 s, precompile the next package.
+
+### Precompiling installed packages
+
+A package under `~/.entangle/plugins/` (where `entangle plugins install` writes
+by default) that is not loaded is compiled into the AOT cache (§24), so its
+first load only reads the result. It is compiled, not loaded: nothing is
+registered, granted or run. At most one package is compiled per minute, and
+none while a plugin call or stream is running.
+
+Before compiling, the daemon makes the checks a load makes: `[plugins]
+disabled`, the tier ceiling, the signature over artifact and manifest against
+`keyring.toml` as it is on disk now, and the publisher named in the manifest.
+A package that fails the signature is not given to the compiler
+(`ENTANGLE-E0926`); an unreadable keyring stops all of it (`ENTANGLE-E0927`).
+Each package is looked at once per daemon run and again when its files or the
+keyring change, so an entry the cache limits evict is not compiled again.
+
+Not covered: native plugins (there is nothing to compile), packages installed
+with `--out` elsewhere, and load: "idle" means no plugin call in this daemon,
+not an idle machine. Compiles are counted in the `entangle_aot_cache_*`
+metrics. Turn it off with `entangle config set runtime.precompile_idle false`.
 
 ### Log rotation
 

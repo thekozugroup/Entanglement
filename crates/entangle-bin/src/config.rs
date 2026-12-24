@@ -816,6 +816,7 @@ impl Default for SecurityConfig {
 /// aot_cache = true                 # default; false compiles every load
 /// aot_cache_max_mb = 512           # GC evicts least recently used above this
 /// aot_cache_max_unused_days = 30   # GC removes entries unused this long
+/// precompile_idle = true           # default; compile installed packages early
 /// ```
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -830,6 +831,10 @@ pub struct RuntimeConfig {
     /// The maintenance loop removes AOT cache entries not used for this
     /// many days (default 30).
     pub aot_cache_max_unused_days: u64,
+    /// While no plugin call is running, compile the packages installed under
+    /// `~/.entangle/plugins` into the AOT cache (spec §9.5). Default `true`;
+    /// without effect when `aot_cache` is off.
+    pub precompile_idle: bool,
 }
 
 impl Default for RuntimeConfig {
@@ -839,6 +844,7 @@ impl Default for RuntimeConfig {
             aot_cache: true,
             aot_cache_max_mb: 512,
             aot_cache_max_unused_days: 30,
+            precompile_idle: true,
         }
     }
 }
@@ -1252,6 +1258,9 @@ max_tier_allowed = 2
         assert!(!cfg.metrics.allow_non_loopback);
         assert!(!cfg.telemetry.otlp.enabled);
         assert!(!cfg.telemetry.otlp.include_plugin_output);
+        assert!(cfg.runtime.precompile_idle, "on unless turned off");
+        let off: Config = toml::from_str("[runtime]\nprecompile_idle = false\n").unwrap();
+        assert!(!off.runtime.precompile_idle);
         assert_eq!(cfg.telemetry.otlp.endpoint, "http://localhost:4318");
         assert_eq!(cfg.telemetry.otlp.service_name, "entangled");
         assert!(cfg.telemetry.otel_config().unwrap().is_none());

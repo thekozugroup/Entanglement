@@ -29,6 +29,9 @@ use std::sync::Arc;
 use std::time::Instant;
 use tracing::Instrument as _;
 
+mod precompile;
+pub use precompile::Precompiled;
+
 /// The topic every [`LifecycleEvent`] is published on.
 const LIFECYCLE_TOPIC: &str = "runtime.plugin.lifecycle";
 
@@ -865,55 +868,7 @@ impl Kernel {
         );
 
         // ── Step 2: Signature (artifact + manifest) ──────────────────────────
-        let sig_bytes = std::fs::read(&pkg.signature_path)?;
-        let sig_text = std::str::from_utf8(&sig_bytes).map_err(|_| {
-            RuntimeError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "signature bundle is not valid UTF-8",
-            ))
-        })?;
-        let bundle: SignatureBundle = toml::from_str(sig_text).map_err(|e| {
-            RuntimeError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("signature bundle TOML parse error: {e}"),
-            ))
-        })?;
-
-        let signer_fingerprint = {
-            let kr = self.keyring.read();
-            let entry = verify_artifact(&pkg.bytes, &pkg.manifest_bytes, &bundle, &kr)?;
-            hex::encode(entry.fingerprint)
-        };
-
-        // ── Step 2b: Publisher binding ───────────────────────────────────────
-        // The key that verified must be the publisher the manifest names —
-        // otherwise any trusted publisher could sign packages impersonating
-        // another publisher's plugin id.
-        if !signer_fingerprint.eq_ignore_ascii_case(&plugin_id.publisher) {
-            return Err(RuntimeError::Signing(
-                VerificationError::PublisherMismatch {
-                    manifest_publisher: plugin_id.publisher.clone(),
-                    signer_fingerprint,
-                },
-            ));
-        }
-        // Optional `[signature]` manifest section: when present it must agree
-        // with the bundle that actually verified (narrowing only).
-        if let Some(section) = &manifest.raw.signature {
-            if !section.publisher.eq_ignore_ascii_case(&signer_fingerprint) {
-                return Err(RuntimeError::Signing(
-                    VerificationError::PublisherMismatch {
-                        manifest_publisher: section.publisher.clone(),
-                        signer_fingerprint,
-                    },
-                ));
-            }
-            if section.algorithm != bundle.algorithm {
-                return Err(RuntimeError::Signing(
-                    VerificationError::UnsupportedAlgorithm(section.algorithm.clone()),
-                ));
-            }
-        }
+        verify_publisher(&pkg, &manifest, &self.keyring.read())?;
         self.emit(
             &plugin_id,
             effective_tier,
@@ -1961,6 +1916,63 @@ impl Kernel {
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+/// Steps 2 and 2b of a load: the signature bundle beside the artifact must
+/// verify over the artifact and manifest bytes against `keyring`, and the
+/// verifying key must be the publisher the manifest names.
+fn verify_publisher(
+    pkg: &PluginPackage,
+    manifest: &ValidatedManifest,
+    keyring: &Keyring,
+) -> Result<(), RuntimeError> {
+    let sig_bytes = std::fs::read(&pkg.signature_path)?;
+    let sig_text = std::str::from_utf8(&sig_bytes).map_err(|_| {
+        RuntimeError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "signature bundle is not valid UTF-8",
+        ))
+    })?;
+    let bundle: SignatureBundle = toml::from_str(sig_text).map_err(|e| {
+        RuntimeError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("signature bundle TOML parse error: {e}"),
+        ))
+    })?;
+
+    let entry = verify_artifact(&pkg.bytes, &pkg.manifest_bytes, &bundle, keyring)?;
+    let signer_fingerprint = hex::encode(entry.fingerprint);
+
+    // ── Step 2b: Publisher binding ───────────────────────────────────────
+    // The key that verified must be the publisher the manifest names —
+    // otherwise any trusted publisher could sign packages impersonating
+    // another publisher's plugin id.
+    if !signer_fingerprint.eq_ignore_ascii_case(&manifest.plugin_id.publisher) {
+        return Err(RuntimeError::Signing(
+            VerificationError::PublisherMismatch {
+                manifest_publisher: manifest.plugin_id.publisher.clone(),
+                signer_fingerprint,
+            },
+        ));
+    }
+    // Optional `[signature]` manifest section: when present it must agree
+    // with the bundle that actually verified (narrowing only).
+    if let Some(section) = &manifest.raw.signature {
+        if !section.publisher.eq_ignore_ascii_case(&signer_fingerprint) {
+            return Err(RuntimeError::Signing(
+                VerificationError::PublisherMismatch {
+                    manifest_publisher: section.publisher.clone(),
+                    signer_fingerprint,
+                },
+            ));
+        }
+        if section.algorithm != bundle.algorithm {
+            return Err(RuntimeError::Signing(
+                VerificationError::UnsupportedAlgorithm(section.algorithm.clone()),
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Parse and validate an `entangle.toml` manifest from raw bytes.
 ///
