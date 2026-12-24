@@ -343,6 +343,14 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
             known_adapter_names()
         );
     }
+    // Before anything is asked or started.
+    if !args.no_sandbox {
+        agent_sandbox::checked_project_dir(
+            &std::env::current_dir().context("resolving the current directory")?,
+            agent_sandbox::canonical_home().as_deref(),
+            &crate::config::entangle_dir(),
+        )?;
+    }
     let source = args.config.clone().map(utf8).transpose()?;
     let mut session = AgentSession::prepare(&args.agent, source.as_deref())
         .with_context(|| format!("reading {} MCP config", args.agent))?;

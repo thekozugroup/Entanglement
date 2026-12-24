@@ -200,16 +200,24 @@ What is enforced:
 * **Filesystem allowlist (Landlock).** The agent can read, write and
   execute in:
   - the **project directory**: the git work tree that contains the current
-    directory, else the current directory. The home directory or `/` is
-    never taken as the project because of a `.git` there, and a session
-    started *in* the home directory or `/` is refused (`ENTANGLE-E0683`):
-    `cd` into a project, or pass `--no-sandbox`. For a linked git work tree,
+    directory, else the current directory. `/`, the home directory or a
+    directory above it is never taken as the project because of a `.git`
+    there. A session is refused (`ENTANGLE-E0683`), before anything is
+    started, when the project directory is `/`, is or contains the home
+    directory or Entanglement's state directory, or is, contains or lies in
+    a place where credentials are kept: `~/.entangle`, `~/.ssh`, `~/.gnupg`,
+    `~/.aws`, `~/.azure`, `~/.kube`, `~/.docker`, `~/.netrc`, `~/.config/gh`,
+    `~/.config/gcloud`, browser profiles and others (the list is
+    `CREDENTIAL_PATHS` in `crates/entangle-cli/src/cmd/agent_sandbox.rs`; a
+    place outside that list is not recognised). Symbolic links are resolved
+    first. `cd` into a project somewhere else, or pass `--no-sandbox`. For a
+    linked git work tree,
     the main repository's git directory is writable too (git keeps the work
     tree's objects and refs there), but only when the layout is the one
     `git worktree add` creates (the work tree's metadata points back to its
     `.git` file and lies under `<common>/worktrees/`, and the common
     directory holds `HEAD`, `objects/` and `refs/`) and the directory is not
-    the home directory, `/` or a key directory: the `.git` file is a project
+    the home directory, `/` or one of the credential places above: the `.git` file is a project
     file an earlier agent could have rewritten;
   - the temporary directories `/tmp`, `/var/tmp` and `$TMPDIR`, and
     `/dev/shm`;
@@ -226,12 +234,13 @@ What is enforced:
   installed in (the directory of its executable; for an npm-installed agent
   its package directory and the `bin` next to it; for a `<root>/bin/`
   executable also `<root>/lib` and `<root>/libexec`), `~/.gitconfig` and
-  `~/.config/git`, the session config directory, OpenCode's global config
-  directory, and anything you add with `--sandbox-read <path>` (repeatable).
+  the `config`, `ignore` and `attributes` files in `~/.config/git`, the session
+  config directory, OpenCode's global config directory, and anything you add with `--sandbox-read <path>` (repeatable).
   The terminal devices (`/dev/tty`, `/dev/ptmx`, `/dev/pts`) are usable.
-  An implicit read grant (a `PATH` entry, the agent's install tree) that is
-  or contains `/`, the home directory, `~/.entangle`, `~/.ssh`, `~/.aws` or
-  `~/.gnupg` is skipped with a warning; naming such a path with
+  An implicit grant (a `PATH` entry, the agent's install tree, the agent's
+  own state when `CODEX_HOME` moves it) that is or
+  contains `/`, the home directory or one of the credential places above is
+  skipped with a warning; naming such a path with
   `--sandbox-read`/`--sandbox-write` is allowed but warned about. Home is
   compared after resolving symbolic links.
 
@@ -517,7 +526,8 @@ downstream URL or header was refused (it used to mean "HTTP unsupported").
 Sandbox, built-in server and adapters: E0680 `--require-sandbox` on a host
 that cannot engage every layer, E0681 the sandbox could not be prepared,
 E0682 an unusable sandbox path, E0683 a sandboxed session whose project
-directory would be the home directory or `/`, E0684 a new or changed user-level MCP
+directory would expose the home directory, credentials or Entanglement's
+state, E0684 a new or changed user-level MCP
 server without consent, E0685 the daemon cannot be reached for
 `--entangle-tools`, E0686 a plugin tool that does not exist (or bad tool
 arguments), E0687 the name `entangle` is already taken by a configured

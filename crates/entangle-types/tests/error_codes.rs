@@ -342,7 +342,7 @@ const AGENT_LITERAL_CODES: &[(&str, &str)] = &[
     ),
     (
         "E0683",
-        "sandboxed session whose project directory is $HOME or /",
+        "sandboxed session whose project directory would expose the home directory, credentials or Entanglement's state",
     ),
     (
         "E0684",
