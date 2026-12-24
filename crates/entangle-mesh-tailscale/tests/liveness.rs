@@ -583,6 +583,36 @@ esac
         handle.shutdown();
     }
 
+    /// A CLI that prints without end is stopped at the size limit, not kept
+    /// in memory until the timeout. What it prints on stderr is cut, not an
+    /// error.
+    #[tokio::test]
+    async fn the_output_of_the_cli_is_limited() {
+        let _g = SPAWN.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("tailscale");
+        {
+            // Written and closed before the first spawn (ETXTBSY otherwise).
+            let mut f = std::fs::File::create(&script).unwrap();
+            f.write_all(
+                b"#!/bin/sh\ncase \"$1\" in\n  status) exec yes ;;\n  \
+                  version) head -c 1000000 /dev/zero >&2; echo 1.76.0 ;;\nesac\n",
+            )
+            .unwrap();
+            f.sync_all().unwrap();
+        }
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let src = CliStatusSource::new(script.display().to_string())
+            .with_timeout(Duration::from_secs(60));
+        let err = src.fetch_status().await.unwrap_err();
+        assert_eq!(err.code(), "ENTANGLE-E0649", "{err}");
+        assert!(err.to_string().contains("printed more than"), "{err}");
+        assert_eq!(
+            src.fetch_version().await.unwrap(),
+            entangle_mesh_tailscale::TailscaleVersion::new(1, 76, 0)
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_hanging_cli_is_timed_out_and_killed() {

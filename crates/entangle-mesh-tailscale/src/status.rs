@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde::Deserialize;
+use tokio::io::AsyncReadExt as _;
 
 use crate::error::MeshTailscaleError;
 
@@ -252,6 +254,14 @@ pub struct CliStatusSource {
     daemon_sockets: Vec<PathBuf>,
 }
 
+/// The most a CLI command may print on stdout. `status --json` needs one to
+/// two KiB for each node of the tailnet, so this is room for well over ten
+/// thousand nodes.
+const MAX_STDOUT_BYTES: u64 = 32 * 1024 * 1024;
+
+/// How much of what a CLI command prints on stderr is kept, for the error.
+const MAX_STDERR_BYTES: u64 = 64 * 1024;
+
 impl CliStatusSource {
     /// Use `cli` (a path or a bare command name).
     pub fn new(cli: impl Into<String>) -> Self {
@@ -277,12 +287,57 @@ impl CliStatusSource {
         self
     }
 
+    /// Run the CLI with `args` and collect its output, for at most the
+    /// configured timeout and [`MAX_STDOUT_BYTES`]. On any failure the child
+    /// is killed.
     async fn run(&self, args: &[&str]) -> Result<std::process::Output, std::io::Error> {
-        let mut cmd = tokio::process::Command::new(&self.cli);
-        cmd.args(args)
+        let mut child = tokio::process::Command::new(&self.cli)
+            .args(args)
             .kill_on_drop(true)
-            .stdin(std::process::Stdio::null());
-        match tokio::time::timeout(self.timeout, cmd.output()).await {
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let collect = async {
+            let (stdout, stderr) = tokio::try_join!(
+                async {
+                    let mut out = Vec::new();
+                    if let Some(pipe) = stdout {
+                        pipe.take(MAX_STDOUT_BYTES + 1)
+                            .read_to_end(&mut out)
+                            .await?;
+                    }
+                    if out.len() as u64 > MAX_STDOUT_BYTES {
+                        return Err(std::io::Error::other(format!(
+                            "`{} {}` printed more than {MAX_STDOUT_BYTES} bytes",
+                            self.cli,
+                            args.join(" ")
+                        )));
+                    }
+                    Ok(out)
+                },
+                async {
+                    let mut out = Vec::new();
+                    if let Some(mut pipe) = stderr {
+                        (&mut pipe)
+                            .take(MAX_STDERR_BYTES)
+                            .read_to_end(&mut out)
+                            .await?;
+                        // The rest is read and dropped, so that the child
+                        // does not block on a full pipe.
+                        tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
+                    }
+                    Ok(out)
+                },
+            )?;
+            Ok(std::process::Output {
+                status: child.wait().await?,
+                stdout,
+                stderr,
+            })
+        };
+        match tokio::time::timeout(self.timeout, collect).await {
             Ok(r) => r,
             Err(_) => Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
