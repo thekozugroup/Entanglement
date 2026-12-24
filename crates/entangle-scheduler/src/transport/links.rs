@@ -110,10 +110,12 @@ impl Link for IrohLink {
             return Err(LinkError::Connect("not an iroh dial target".into()));
         };
         // The transport asks for the frame once its QUIC connection is up.
-        self.transport
-            .request_with(peer, &|| outbound.frame())
-            .await
-            .map_err(iroh_error)
+        let frame = || outbound.frame();
+        match outbound.limits() {
+            Some(limits) => self.transport.request_within(peer, &frame, limits).await,
+            None => self.transport.request_with(peer, &frame).await,
+        }
+        .map_err(iroh_error)
     }
 
     async fn open_stream(&self, target: &DialTarget) -> Result<StreamIo, LinkError> {
@@ -160,8 +162,8 @@ impl Link for IrohLink {
 /// per peer: at most 4 connection setups at a time,
 /// and at most this node's own `max_connections_per_peer` (the default is
 /// the same on every node) connections open. Work beyond that waits for a
-/// slot — up to the transport's request timeout, the longest a request
-/// holds one — as connection setup, so the router's connect deadline
+/// slot — up to the transport's request timeout; a running task can hold one
+/// for longer — as connection setup, so the router's connect deadline
 /// applies to the wait too.
 #[derive(Debug, Clone)]
 pub struct TailscaleLink {
@@ -330,7 +332,19 @@ impl Link for TailscaleLink {
         let (mut conn, slot) = self.connect(target, ALPN_SCHEDULER).await?;
         // Handshake done and protocol selected: build the frame now.
         let frame = outbound.frame();
-        let answer = conn.request(&frame).await.map_err(tailscale_error);
+        let answer = match outbound.limits() {
+            Some(limits) => {
+                let limits = entangle_mesh_tailscale::ExchangeLimits {
+                    total: limits.total,
+                    silence: limits.silence,
+                    max_response_bytes: limits.max_response_bytes,
+                    progress_frame: limits.progress_frame.clone(),
+                };
+                conn.request_within(&frame, &limits).await
+            }
+            None => conn.request(&frame).await,
+        }
+        .map_err(tailscale_error);
         // The connection closes before its slot is freed.
         drop(conn);
         drop(slot);

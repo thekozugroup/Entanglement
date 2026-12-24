@@ -1,6 +1,7 @@
 //! Error type for the `mesh.iroh` transport.
 //!
-//! Every variant carries a stable `ENTANGLE-E06xx` code. `E0630`/`E0631` were
+//! Every variant carries a stable code, `ENTANGLE-E06xx` except for
+//! `E0328` (a silent peer), which is from the scheduler's block. `E0630`/`E0631` were
 //! minted by the Phase-1 scaffold and keep their meaning; `E0632`–`E0639` are
 //! the transport's own, taken from the free part of the `E0600–E0699` block
 //! documented in `entangle_types::errors` (`E0600–E0602`, `E0610`, `E0620–E0622`,
@@ -88,10 +89,16 @@ pub enum MeshIrohError {
     /// node identity, or a peer presented an identity we cannot represent.
     #[error("ENTANGLE-E0639: mesh.iroh identity error: {0}")]
     Identity(String),
+
+    /// `ENTANGLE-E0328` — the peer sent nothing for longer than the silence
+    /// limit of the exchange ([`crate::ExchangeLimits::silence`]): it is
+    /// taken for lost, although the connection has not reported an error.
+    #[error("ENTANGLE-E0328: mesh.iroh peer sent nothing for {}ms and is taken for lost", .0.as_millis())]
+    PeerSilent(Duration),
 }
 
 impl MeshIrohError {
-    /// The stable `ENTANGLE-E06xx` code for this error.
+    /// The stable `ENTANGLE-Exxxx` code for this error.
     ///
     /// Provided so callers (CLI, observability) can branch or aggregate on the
     /// code without string-matching the `Display` output.
@@ -107,6 +114,7 @@ impl MeshIrohError {
             Self::Protocol(_) => "ENTANGLE-E0637",
             Self::RequestTimeout(_) => "ENTANGLE-E0638",
             Self::Identity(_) => "ENTANGLE-E0639",
+            Self::PeerSilent(_) => "ENTANGLE-E0328",
         }
     }
 }
@@ -144,6 +152,7 @@ mod tests {
             MeshIrohError::Protocol("boom".into()),
             MeshIrohError::RequestTimeout(Duration::from_millis(5)),
             MeshIrohError::Identity("boom".into()),
+            MeshIrohError::PeerSilent(Duration::from_secs(20)),
         ];
         for err in &all {
             let rendered = err.to_string();
@@ -187,6 +196,7 @@ mod tests {
             MeshIrohError::Protocol(String::new()).code(),
             MeshIrohError::RequestTimeout(Duration::ZERO).code(),
             MeshIrohError::Identity(String::new()).code(),
+            MeshIrohError::PeerSilent(Duration::ZERO).code(),
         ];
         let mut sorted = codes.to_vec();
         sorted.sort_unstable();

@@ -6,7 +6,9 @@
 //! transport. That block is full, so the version floor
 //! ([`MeshTailscaleError::UnsupportedVersion`]) takes `ENTANGLE-E0891`, and
 //! an unknown version ([`MeshTailscaleError::VersionUnknown`]) `ENTANGLE-E0893`,
-//! from the operator-flows block (`E0880–E0899`), which `entangle init` shares.
+//! from the operator-flows block (`E0880–E0899`), which `entangle init` shares,
+//! and a silent peer ([`MeshTailscaleError::PeerSilent`]) `ENTANGLE-E0329` from
+//! the scheduler's.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -107,6 +109,12 @@ pub enum MeshTailscaleError {
         min = crate::MIN_SUPPORTED_VERSION
     )]
     VersionUnknown(String),
+
+    /// `ENTANGLE-E0329` — the peer sent nothing for longer than the silence
+    /// limit of the exchange ([`crate::ExchangeLimits::silence`]): it is
+    /// taken for lost, although the connection has not reported an error.
+    #[error("ENTANGLE-E0329: mesh.tailscale peer sent nothing for {}ms and is taken for lost", .0.as_millis())]
+    PeerSilent(Duration),
 }
 
 /// The start of the message of [`MeshTailscaleError::request_timeout`].
@@ -128,6 +136,7 @@ impl MeshTailscaleError {
             Self::Status(_) => "ENTANGLE-E0649",
             Self::UnsupportedVersion { .. } => "ENTANGLE-E0891",
             Self::VersionUnknown(_) => "ENTANGLE-E0893",
+            Self::PeerSilent(_) => "ENTANGLE-E0329",
         }
     }
 
@@ -175,6 +184,7 @@ mod tests {
                 minimum: crate::MIN_SUPPORTED_VERSION,
             },
             MeshTailscaleError::VersionUnknown("x".into()),
+            MeshTailscaleError::PeerSilent(Duration::from_secs(20)),
         ]
     }
 

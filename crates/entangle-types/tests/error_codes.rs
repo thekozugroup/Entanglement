@@ -32,6 +32,11 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-biscuits/src/templates.rs",
     "../entangle-scheduler/src/stream/error.rs",
     "../entangle-scheduler/src/transport/error.rs",
+    // Remote one-shot tasks: another wire version (E0330), and a worker that
+    // fell silent (E0328, E0329), next to each transport's own codes.
+    "../entangle-scheduler/src/wire.rs",
+    "../entangle-mesh-iroh/src/error.rs",
+    "../entangle-mesh-tailscale/src/error.rs",
     // Submit-time refusals and workload presets (E0470–E0473).
     "../entangle-scheduler/src/submit.rs",
     "../entangle-oci/src/error.rs",

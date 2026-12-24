@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use entangle_mesh_iroh::{ALPN_SCHEDULER, ALPN_STREAM};
 use entangle_mesh_tailscale::{
-    MeshConn, MeshTailscale, ProtocolHandler, RequestHandler, RequestProtocol,
+    MeshConn, MeshTailscale, Progress, ProtocolHandler, RequestHandler, RequestProtocol,
 };
 use entangle_types::peer_id::PeerId;
 
 use super::{StreamIo, TransportKind};
 use crate::remote::RemoteTaskServer;
 use crate::stream::{StreamServer, STREAM_TRACE_TARGET};
+use crate::wire::running_frame;
 
 /// One-shot tasks: every request on the connection is a scheduler frame.
 struct Tasks(Arc<RemoteTaskServer>);
@@ -21,6 +22,13 @@ impl RequestHandler for Tasks {
         self.0
             .handle_via(peer, payload, TransportKind::Tailscale)
             .await
+    }
+
+    fn progress(&self) -> Option<Progress> {
+        Some(Progress {
+            every: self.0.running_interval(),
+            frame: running_frame(),
+        })
     }
 }
 

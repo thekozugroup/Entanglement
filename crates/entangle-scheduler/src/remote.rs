@@ -9,7 +9,15 @@
 //! `local`, then `tailscale`, then `iroh`, honouring `[mesh] preferred` and
 //! per-peer overrides) and sends it as `entangle/scheduler/1`, and decode
 //! the answer under a deadline. Every failure is a typed [`DispatchError`];
-//! none of them hang. [`RemoteDispatch::new`] keeps the single-transport
+//! none of them hang.
+//!
+//! A task may run as long as its own deadline allows, whatever the
+//! transport's request timeout is. The executor sends a small frame every
+//! [`RUNNING_INTERVAL`] while it works, and an executor that sent nothing for
+//! [`WORKER_SILENCE`] is taken for lost, which the dispatcher may retry
+//! elsewhere ([`crate::retry`]). When the deadline passes first, the
+//! executor is told to stop with a [`ControlAction::Cancel`] frame on a new
+//! connection. [`RemoteDispatch::new`] keeps the single-transport
 //! form: one [`MeshTransport`] speaking [`ALPN_SCHEDULER`] and a
 //! [`PeerAddressBook`].
 //!
@@ -49,7 +57,7 @@
 //! always runs with [`IntegrityPolicy::None`] — exactly once — so a caller
 //! cannot request N replicas and amplify one frame into N executions.
 //!
-//! # Integrity envelope (wire v2, INV-INT-1)
+//! # Integrity envelope (INV-INT-1)
 //!
 //! A task frame carries the task's integrity policy as canonical bytes plus
 //! `policy_hash` ([`crate::work_unit`]). The executor:
@@ -81,7 +89,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use entangle_mesh_iroh::{DynMeshTransport, IrohPeer, MeshIroh};
+use entangle_mesh_iroh::{DynMeshTransport, ExchangeLimits, IrohPeer, MeshIroh, Progress};
 use entangle_runtime::{IntegrityError, Kernel, RuntimeError};
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
@@ -99,8 +107,9 @@ use crate::transport::{
 };
 use crate::wire::{
     append_capability, decode_request, decode_response, encode_request, encode_response,
-    ControlAction, ControlFrame, RemoteErrorCode, RemoteOutcome, RemoteRequest, RemoteTaskRequest,
-    RemoteTaskResponse, RequestFrame, WireError, MAX_CAPABILITY_EXTENSION_BYTES,
+    response_cap, running_frame, ControlAction, ControlFrame, RemoteErrorCode, RemoteOutcome,
+    RemoteRequest, RemoteTaskRequest, RemoteTaskResponse, RequestFrame, WireError,
+    MAX_CAPABILITY_EXTENSION_BYTES,
 };
 use crate::work_unit::{hash_canonical, PolicyEnvelope, PolicyHash};
 
@@ -164,6 +173,17 @@ impl PeerAddressBook for PeerDirectory {
 /// remote round-trip: connection setup, framing and the return leg.
 pub const DEFAULT_REMOTE_OVERHEAD: Duration = Duration::from_secs(10);
 
+/// How often an executor tells the submitter that a task is still running.
+pub const RUNNING_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How long an executor may send nothing before the submitter takes it for
+/// lost: three missed [`RUNNING_INTERVAL`] frames and some delay.
+pub const WORKER_SILENCE: Duration = Duration::from_secs(20);
+
+/// How long the `Cancel` frame for a task that missed its deadline may take
+/// to be delivered. Nobody waits for it, so it leaves room for a slow dial.
+const DEADLINE_CANCEL_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The client half of cross-node dispatch.
 ///
 /// Holds a [`TransportRouter`] (one transport or several). Attach one to a
@@ -176,6 +196,7 @@ pub const DEFAULT_REMOTE_OVERHEAD: Duration = Duration::from_secs(10);
 pub struct RemoteDispatch {
     router: Arc<TransportRouter>,
     overhead: Duration,
+    worker_silence: Duration,
     /// Peers that answered a frame carrying a `traceparent` extension with
     /// `MalformedRequest` (a pre-extension build): we stop attaching it for
     /// them.
@@ -214,6 +235,7 @@ impl RemoteDispatch {
         Self {
             router,
             overhead: DEFAULT_REMOTE_OVERHEAD,
+            worker_silence: WORKER_SILENCE,
             no_trace_extension: Arc::default(),
             tokens: None,
         }
@@ -239,6 +261,15 @@ impl RemoteDispatch {
         self
     }
 
+    /// Take an executor for lost after `silence` instead of
+    /// [`WORKER_SILENCE`]. It must be longer than the executors'
+    /// [`RUNNING_INTERVAL`]; shorter values are for tests.
+    #[must_use]
+    pub fn with_worker_silence(mut self, silence: Duration) -> Self {
+        self.worker_silence = silence;
+        self
+    }
+
     /// This node's own peer id.
     pub fn local_peer_id(&self) -> PeerId {
         self.router.local_peer_id()
@@ -254,7 +285,8 @@ impl RemoteDispatch {
     /// Seals the task's policy, dispatches it, and refuses an answer whose
     /// echoed policy hash differs from the one sent (`ENTANGLE-E0315`). The
     /// whole exchange is bounded by `task.timeout_ms` plus the configured
-    /// overhead, so an unreachable or silent peer yields
+    /// overhead, and a peer that sends nothing for [`WORKER_SILENCE`] ends it
+    /// earlier, so an unreachable or silent peer yields
     /// [`DispatchError::RemoteTransport`] rather than a hang.
     pub async fn dispatch(
         &self,
@@ -525,7 +557,11 @@ impl RemoteDispatch {
         // by the transport refusing its frame — so the acceptance pipeline
         // always warns and penalises. `actual` is then the frame length the
         // peer declared, an upper bound on its output.
-        let is_task = matches!(request.frame, RequestFrame::Task(_));
+        let running_task = match &request.frame {
+            RequestFrame::Task(task) => Some(TaskId::from_bytes(task.task_id)),
+            RequestFrame::Control(_) => None,
+        };
+        let is_task = running_task.is_some();
         let oversized = |actual: u64| {
             DispatchError::OutputSizeExceeded(
                 entangle_types::errors::EntangleError::OutputSizeExceeded {
@@ -544,6 +580,13 @@ impl RemoteDispatch {
         // The task is still owned by this call: it is aborted when the budget
         // runs out *and* when this future is dropped (a cancelled dispatch),
         // exactly as an inline `await` would have been.
+        let limits = ExchangeLimits {
+            total: budget,
+            silence: is_task.then_some(self.worker_silence),
+            max_response_bytes: response_cap(max_output_bytes),
+            progress_frame: is_task.then(running_frame),
+        };
+        let max_response_bytes = limits.max_response_bytes;
         let attempt = Arc::new(AttemptCell::default());
         let io = {
             let router = Arc::clone(&self.router);
@@ -551,7 +594,14 @@ impl RemoteDispatch {
             let frame = Arc::clone(&frame);
             AbortOnDrop(tokio::spawn(async move {
                 router
-                    .request_tracked(peer, &|| frame.build(), only, &attempt, Some(budget))
+                    .request_within(
+                        peer,
+                        &|| frame.build(),
+                        only,
+                        &attempt,
+                        Some(budget),
+                        Some(&limits),
+                    )
                     .await
             }))
         };
@@ -570,36 +620,47 @@ impl RemoteDispatch {
             // The task ran into its own timeout (plus the overhead): never
             // retryable — it would only run into it again.
             Err(_elapsed) => {
+                self.cancel_overdue(peer, running_task, &frame);
                 return RoundTrip::failed(
                     DispatchError::RemoteTransport {
                         peer,
                         reason: format!(
-                            "no answer within {}ms (request budget including {}ms overhead)",
+                            "ENTANGLE-E0331: no answer within {}ms (request budget including \
+                             {}ms overhead)",
                             budget.as_millis(),
                             self.overhead.as_millis()
                         ),
                     },
                     attempt.get(),
                     None,
-                )
+                );
             }
         };
         let (raw, kind) = match answer {
             Ok(ok) => ok,
             Err(e) => {
                 let kind = e.transport();
-                // A frame-cap refusal is about the answer only when our own
-                // request fit under that cap.
+                // A frame-cap refusal is about the answer only when the cap
+                // is the one for answers, or our own request fit under it.
                 if let RouteError::FrameTooLarge { declared, max, .. } = &e {
-                    if is_task && frame.sent_len() <= *max && *declared > max_output_bytes {
+                    let answer = *max == max_response_bytes || frame.sent_len() <= *max;
+                    if is_task && answer && *declared > max_output_bytes {
                         return RoundTrip::failed(oversized(*declared), kind, None);
                     }
                 }
+                if matches!(
+                    &e,
+                    RouteError::Failed {
+                        timed_out: true,
+                        ..
+                    }
+                ) {
+                    self.cancel_overdue(peer, running_task, &frame);
+                }
                 // The precise retry rule (see `crate::retry`): lost after
-                // the request was sent, or the peer could not be reached.
-                // A transport's own request timeout is a timeout, not a
-                // lost peer: the worker may be alive and still running the
-                // task, so it is never retried (it would run twice there).
+                // the request was sent (a silent peer included), or the peer
+                // could not be reached. A timeout in the transport is the
+                // task's own budget, not a lost peer: never retried.
                 let cause = match &e {
                     RouteError::Failed {
                         timed_out: false, ..
@@ -641,6 +702,34 @@ impl RemoteDispatch {
             transport: Some(kind),
             cause: None,
         }
+    }
+
+    /// `task` missed its deadline on `peer`: tell `peer` to stop it, in the
+    /// background. Nothing is sent if no link ever asked for the task's
+    /// frame, because then `peer` never got it.
+    ///
+    /// The connection the task was sent on is closed as well, which also
+    /// stops it on a peer that sees that; the frame reaches a peer that does
+    /// not.
+    fn cancel_overdue(&self, peer: PeerId, task: Option<TaskId>, frame: &TaskFrame) {
+        let Some(task_id) = task.filter(|_| frame.was_built()) else {
+            return;
+        };
+        let this = self.clone();
+        tokio::spawn(async move {
+            match this
+                .send_cancel(peer, task_id, DEADLINE_CANCEL_TIMEOUT)
+                .await
+            {
+                Ok(()) => {
+                    tracing::info!(%peer, task = %task_id, "task missed its deadline and was cancelled on its worker");
+                }
+                // Usually `UnknownTask`: it had already ended there.
+                Err(e) => {
+                    tracing::debug!(%peer, task = %task_id, error = %e, "task missed its deadline; cancel frame not acknowledged");
+                }
+            }
+        });
     }
 }
 
@@ -693,6 +782,8 @@ struct TaskFrame {
     tokens: Option<(Arc<dyn CapabilityTokens>, [u8; 32])>,
     /// The length of the frame the last attempt built.
     sent_len: std::sync::atomic::AtomicUsize,
+    /// Whether an attempt asked for the frame, i.e. may have sent it.
+    built: std::sync::atomic::AtomicBool,
 }
 
 impl TaskFrame {
@@ -718,6 +809,7 @@ impl TaskFrame {
         }
         Ok(Self {
             sent_len: std::sync::atomic::AtomicUsize::new(tokenless.len()),
+            built: std::sync::atomic::AtomicBool::new(false),
             tokenless,
             peer,
             tokens,
@@ -741,7 +833,13 @@ impl TaskFrame {
         }
         self.sent_len
             .store(frame.len(), std::sync::atomic::Ordering::Relaxed);
+        self.built.store(true, std::sync::atomic::Ordering::Relaxed);
         frame
+    }
+
+    /// Whether any attempt got as far as asking for the frame.
+    fn was_built(&self) -> bool {
+        self.built.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The length of the last frame built (the tokenless length before any
@@ -939,6 +1037,34 @@ impl Drop for InFlightGuard {
     }
 }
 
+/// Counts a frame that is dropped before it is answered.
+struct CountAbandoned<'a> {
+    metrics: Option<&'a entangle_observability::Registry>,
+    from: PeerId,
+    transport: TransportKind,
+    answered: bool,
+}
+
+impl Drop for CountAbandoned<'_> {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        tracing::info!(
+            peer = %self.from,
+            transport = self.transport.as_str(),
+            "scheduler: the submitter is gone; its request was stopped"
+        );
+        if let Some(reg) = self.metrics {
+            entangle_observability::catalog::remote_serve(
+                reg,
+                "abandoned",
+                self.transport.as_str(),
+            );
+        }
+    }
+}
+
 /// The server half: executes tasks on the local kernel for authorized peers.
 ///
 /// Clone is cheap; one instance serves every inbound connection, and clones
@@ -953,6 +1079,7 @@ pub struct RemoteTaskServer {
     max_input_bytes: u64,
     max_output_bytes: u64,
     in_flight: InFlight,
+    running_interval: Duration,
     /// Metrics sink; `None` until [`RemoteTaskServer::with_metrics`].
     metrics: Option<entangle_observability::Registry>,
 }
@@ -989,18 +1116,34 @@ impl RemoteTaskServer {
             max_input_bytes: OneShotTask::DEFAULT_MAX_INPUT_BYTES,
             max_output_bytes: OneShotTask::DEFAULT_MAX_OUTPUT_BYTES,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
+            running_interval: RUNNING_INTERVAL,
             metrics: None,
         }
     }
 
     /// Count every answered frame by outcome and transport into `registry`
-    /// (`entangle_remote_serve_total`; outcomes: `ok`, `ack`, or a
-    /// [`RemoteErrorCode`] label; transport: `iroh` or `tailscale`, the one
+    /// (`entangle_remote_serve_total`; outcomes: `ok`, `ack`, a
+    /// [`RemoteErrorCode`] label, or `abandoned` for a frame whose sender was
+    /// gone before the answer was ready; transport: `iroh` or `tailscale`, the one
     /// that carried the frame).
     #[must_use]
     pub fn with_metrics(mut self, registry: entangle_observability::Registry) -> Self {
         self.metrics = Some(registry);
         self
+    }
+
+    /// Tell submitters that a task is still running every `interval` instead
+    /// of every [`RUNNING_INTERVAL`]. A longer interval makes submitters take
+    /// this node for lost; shorter ones are for tests.
+    #[must_use]
+    pub fn with_running_interval(mut self, interval: Duration) -> Self {
+        self.running_interval = interval;
+        self
+    }
+
+    /// How often submitters are told that their task is still running.
+    pub const fn running_interval(&self) -> Duration {
+        self.running_interval
     }
 
     /// The policy hash of `caller`'s task `task_id`, if it is executing here
@@ -1083,7 +1226,16 @@ impl RemoteTaskServer {
         payload: Vec<u8>,
         transport: TransportKind,
     ) -> Vec<u8> {
+        // The transport drops this future once the submitter is gone, which
+        // stops the task at its next await point.
+        let mut abandoned = CountAbandoned {
+            metrics: self.metrics.as_ref(),
+            from,
+            transport,
+            answered: false,
+        };
         let response = self.respond(from, payload, transport).await;
+        abandoned.answered = true;
         if let Some(reg) = &self.metrics {
             let outcome = match &response.outcome {
                 RemoteOutcome::Ok { .. } => "ok",
@@ -1463,6 +1615,10 @@ impl RemoteTaskServer {
 /// [`ALPN_SCHEDULER`](entangle_mesh_iroh::ALPN_SCHEDULER); peers speaking any
 /// other ALPN are refused by the transport before reaching this loop.
 ///
+/// While a task runs its submitter is sent a [`running_frame`] every
+/// [`RemoteTaskServer::running_interval`]; a task whose submitter has closed
+/// its connection, or whose connection has timed out, is stopped.
+///
 /// Intended to be spawned:
 ///
 /// ```no_run
@@ -1475,7 +1631,11 @@ impl RemoteTaskServer {
 /// # }
 /// ```
 pub async fn serve_tasks(transport: Arc<MeshIroh>, server: Arc<RemoteTaskServer>) {
-    entangle_mesh_iroh::serve(transport, move |peer, bytes| {
+    let progress = Progress {
+        every: server.running_interval(),
+        frame: running_frame(),
+    };
+    entangle_mesh_iroh::serve_with_progress(transport, Some(progress), move |peer, bytes| {
         let server = Arc::clone(&server);
         async move { server.handle_via(peer, bytes, TransportKind::Iroh).await }
     })
@@ -1625,6 +1785,85 @@ mod tests {
             matches!(err, DispatchError::RemoteTransport { .. }),
             "{err:?}"
         );
+    }
+
+    /// A link that keeps every task frame unanswered and passes on the
+    /// control frames it is given. With `connects` false its dial never ends
+    /// and it asks for no frame.
+    #[derive(Debug)]
+    struct NeverAnswers {
+        connects: bool,
+        control: tokio::sync::mpsc::UnboundedSender<ControlFrame>,
+    }
+
+    #[async_trait::async_trait]
+    impl Link for NeverAnswers {
+        fn kind(&self) -> TransportKind {
+            TransportKind::Iroh
+        }
+        fn target(&self, _peer: &PeerId) -> Option<DialTarget> {
+            Some(target_for([7; 32]))
+        }
+        async fn request(
+            &self,
+            _target: &DialTarget,
+            outbound: &Outbound<'_>,
+        ) -> Result<Vec<u8>, LinkError> {
+            if self.connects {
+                match decode_request(&outbound.frame()).expect("request").frame {
+                    RequestFrame::Task(_) => {}
+                    RequestFrame::Control(control) => {
+                        let _ = self.control.send(control);
+                    }
+                }
+            }
+            std::future::pending().await
+        }
+        async fn open_stream(
+            &self,
+            _target: &DialTarget,
+        ) -> Result<crate::transport::StreamIo, LinkError> {
+            Err(LinkError::Connect("no streams".into()))
+        }
+    }
+
+    /// Dispatch one task over a [`NeverAnswers`] link until its deadline and
+    /// return the control frames that followed within a few seconds.
+    async fn control_frames_after_a_missed_deadline(connects: bool) -> (TaskId, Vec<ControlFrame>) {
+        let (control, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let router =
+            TransportRouter::new(peer(0)).with_link(Arc::new(NeverAnswers { connects, control }));
+        let client = RemoteDispatch::with_router(Arc::new(router));
+        let (mut task, env) = small_task();
+        task.timeout_ms = 5_000;
+        let started = tokio::time::Instant::now();
+        let attempt = client.dispatch_attempt(&task, peer(7), &env).await;
+        assert_eq!(started.elapsed().as_secs(), 15, "timeout plus overhead");
+        let error = attempt.result.expect_err("nobody answers").to_string();
+        assert!(error.contains("ENTANGLE-E0331"), "{error}");
+        assert_eq!(attempt.cause, None);
+        let mut sent = Vec::new();
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_secs(5), frames.recv()).await
+        {
+            sent.push(frame);
+        }
+        (TaskId::from_bytes(*task.id.as_bytes()), sent)
+    }
+
+    /// A task that misses its deadline is cancelled on its worker by a frame
+    /// of its own: the link kept the first exchange open and saw nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_missed_deadline_sends_a_cancel_frame() {
+        let (task, sent) = control_frames_after_a_missed_deadline(true).await;
+        assert_eq!(sent, [ControlFrame::cancel(task)]);
+    }
+
+    /// Nothing is cancelled when the task never left this node.
+    #[tokio::test(start_paused = true)]
+    async fn a_task_that_was_never_sent_is_not_cancelled() {
+        let (_, sent) = control_frames_after_a_missed_deadline(false).await;
+        assert_eq!(sent, []);
     }
 
     /// Sends on its channel when dropped.

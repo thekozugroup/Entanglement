@@ -9,7 +9,10 @@
 //! * [`RetryCause::LostAfterSend`] — the transport failed **after the
 //!   request was sent and before any answer arrived**
 //!   ([`RouteError::Failed`], `ENTANGLE-E0432`): the worker crashed, was
-//!   restarted, or the connection to it was lost mid-task;
+//!   restarted, or the connection to it was lost mid-task. That includes a
+//!   worker that sent nothing for [`crate::remote::WORKER_SILENCE`]
+//!   (`E0328`, `E0329`): it is frozen, or behind a network that drops
+//!   everything without an error;
 //! * [`RetryCause::Unreachable`] — the peer was lost: no transport could
 //!   connect to it ([`RouteError::Unreachable`], `E0431`), or no transport
 //!   knows an address for it any more ([`RouteError::NoRoute`], `E0430`).
@@ -23,11 +26,8 @@
 //! (oversized output, policy-hash mismatch), an answer that could not be
 //! decoded, and a **timeout**: a task that did not answer within its own
 //! `timeout_ms` (plus the transport overhead) ran into its own limit, and
-//! running it again would only run into it again. A transport's own
-//! per-request timeout (iroh's or the tailnet's `request_timeout`, 30 s by
-//! default; [`RouteError::Failed`] with `timed_out`) is a timeout too, not
-//! a lost worker: the worker may still be running the task, so it is never
-//! retried (a retry would run the task twice there).
+//! running it again would only run into it again. The worker is told to
+//! stop it with a `Cancel` control frame.
 //!
 //! Before a retry after [`RetryCause::LostAfterSend`], the attempt that was
 //! lost is cancelled on its worker with a `Cancel` control frame (waited

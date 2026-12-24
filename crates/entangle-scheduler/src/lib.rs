@@ -77,6 +77,7 @@ pub use placement::{choose, rank, PlacementChoice, PlacementError};
 pub use remote::{
     send_control_over, serve_tasks, PeerAddressBook, PeerAllowlist, PeerDirectory, RemoteAttempt,
     RemoteDispatch, RemoteReplica, RemoteTaskServer, StaticAllowlist, MAX_REMOTE_TASK_TIMEOUT_MS,
+    RUNNING_INTERVAL, WORKER_SILENCE,
 };
 pub use reputation::{ReputationReason, ReputationStore, ReputationTier};
 pub use retry::{DurationHistory, RetryCause, SpeculationConfig};

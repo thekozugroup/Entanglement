@@ -14,6 +14,7 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 
 use crate::error::MeshIrohError;
+use crate::exchange::{self, Activity, ExchangeLimits, Progress, Watched};
 use crate::framing::{read_frame, write_frame};
 use crate::peer::IrohPeer;
 use crate::stream::FramedStream;
@@ -367,6 +368,19 @@ impl MeshTransport for MeshIroh {
         response
     }
 
+    async fn request_within(
+        &self,
+        peer: &IrohPeer,
+        frame: &(dyn Fn() -> Vec<u8> + Send + Sync),
+        limits: &ExchangeLimits,
+    ) -> Result<Vec<u8>, MeshIrohError> {
+        let conn = self.connect(peer).await?;
+        let payload = frame();
+        let response = conn.request_within(&payload, limits).await;
+        conn.close();
+        response
+    }
+
     async fn accept(&self) -> Result<Option<MeshConn>, MeshIrohError> {
         match &self.router {
             // Several ALPNs on this endpoint: only connections that
@@ -469,22 +483,67 @@ impl MeshConn {
     /// Each call uses a fresh QUIC bidirectional stream, so concurrent
     /// requests on one connection do not head-of-line block each other.
     pub async fn request(&self, payload: &[u8]) -> Result<Vec<u8>, MeshIrohError> {
-        match timeout(self.request_timeout, self.request_inner(payload)).await {
+        self.request_within(
+            payload,
+            &ExchangeLimits {
+                total: self.request_timeout,
+                silence: None,
+                max_response_bytes: self.max_frame_bytes,
+                progress_frame: None,
+            },
+        )
+        .await
+    }
+
+    /// [`MeshConn::request`] under `limits` instead of the transport's
+    /// default request timeout.
+    pub async fn request_within(
+        &self,
+        payload: &[u8],
+        limits: &ExchangeLimits,
+    ) -> Result<Vec<u8>, MeshIrohError> {
+        let activity = Activity::new(limits.silence);
+        let exchange = async {
+            tokio::select! {
+                biased;
+                answer = self.request_inner(payload, limits, &activity) => answer,
+                after = activity.silent() => Err(MeshIrohError::PeerSilent(after)),
+            }
+        };
+        match timeout(limits.total, exchange).await {
             Ok(result) => result,
-            Err(_elapsed) => Err(MeshIrohError::RequestTimeout(self.request_timeout)),
+            Err(_elapsed) => Err(MeshIrohError::RequestTimeout(limits.total)),
         }
     }
 
-    async fn request_inner(&self, payload: &[u8]) -> Result<Vec<u8>, MeshIrohError> {
+    async fn request_inner(
+        &self,
+        payload: &[u8],
+        limits: &ExchangeLimits,
+        activity: &Activity,
+    ) -> Result<Vec<u8>, MeshIrohError> {
         let (mut send, mut recv) = self
             .inner
             .open_bi()
             .await
             .map_err(|e| MeshIrohError::Stream(format!("opening stream: {e}")))?;
-        write_frame(&mut send, payload, self.max_frame_bytes).await?;
+        write_frame(
+            &mut Watched::new(&mut send, activity),
+            payload,
+            self.max_frame_bytes,
+        )
+        .await?;
         send.finish()
             .map_err(|e| MeshIrohError::Stream(format!("finishing request stream: {e}")))?;
-        read_frame(&mut recv, self.max_frame_bytes).await
+        activity.request_written(payload.len());
+        let mut recv = Watched::new(&mut recv, activity);
+        let max = limits.max_response_bytes.min(self.max_frame_bytes);
+        loop {
+            let frame = read_frame(&mut recv, max).await?;
+            if limits.progress_frame.as_ref() != Some(&frame) {
+                return Ok(frame);
+            }
+        }
     }
 
     /// Wait for the next inbound request on this connection.
@@ -586,6 +645,11 @@ impl MeshRequest {
         std::mem::take(&mut self.payload)
     }
 
+    /// Send a frame that is not the answer (see [`Progress`]).
+    pub(crate) async fn send_progress(&mut self, frame: &[u8]) -> Result<(), MeshIrohError> {
+        write_frame(&mut self.send, frame, self.max_frame_bytes).await
+    }
+
     /// Send the framed response and finish the stream.
     pub async fn respond(mut self, payload: &[u8]) -> Result<(), MeshIrohError> {
         write_frame(&mut self.send, payload, self.max_frame_bytes).await?;
@@ -610,6 +674,24 @@ where
     H: Fn(PeerId, Vec<u8>) -> F + Clone + Send + Sync + 'static,
     F: std::future::Future<Output = Vec<u8>> + Send + 'static,
 {
+    serve_with_progress(transport, None, handler).await;
+}
+
+/// [`serve`] for handlers whose answer may take long.
+///
+/// With `progress`, its frame is sent to the requester each time its
+/// interval passes before the handler is done, and the handler's future is
+/// dropped as soon as the requester is seen to be gone: the connection was
+/// closed or has timed out, or the requester gave the exchange up. The
+/// requester must expect the frame ([`ExchangeLimits::progress_frame`]).
+pub async fn serve_with_progress<H, F>(
+    transport: std::sync::Arc<MeshIroh>,
+    progress: Option<Progress>,
+    handler: H,
+) where
+    H: Fn(PeerId, Vec<u8>) -> F + Clone + Send + Sync + 'static,
+    F: std::future::Future<Output = Vec<u8>> + Send + 'static,
+{
     loop {
         let conn = match transport.accept().await {
             Ok(Some(conn)) => conn,
@@ -620,13 +702,15 @@ where
             }
         };
         let handler = handler.clone();
+        let progress = progress.clone();
         tokio::spawn(async move {
             loop {
                 match conn.accept_request().await {
                     Ok(Some(mut req)) => {
                         let peer = req.peer_id();
-                        let response = handler(peer, req.take_payload()).await;
-                        if let Err(e) = req.respond(&response).await {
+                        let work = handler(peer, req.take_payload());
+                        if let Err(e) = exchange::answer(&conn, req, work, progress.as_ref()).await
+                        {
                             warn!(%peer, error = %e, "mesh.iroh: response failed");
                             return;
                         }

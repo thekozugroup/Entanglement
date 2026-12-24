@@ -798,14 +798,11 @@ const STRESS_WASM: &str = concat!(
     "/../entangle-host/tests/fixtures/stress.wasm"
 );
 
-/// A task still running when the **transport's own per-request timeout**
-/// cuts its request (iroh's `request_timeout`, here 400 ms, well inside the
-/// task's 10 s) is not a lost worker: the worker is alive and still running
-/// it. The failure is final, like any timeout (spec §7.6 retry rule) — it
-/// is neither retried on the same worker under a fresh id, which would run
-/// the task several times at once there, nor counted as `lost_after_send`.
+/// The transport's own request timeout (iroh's `request_timeout`, here
+/// 400 ms) does not apply to a task, which has its own deadline (10 s): the
+/// task runs to its end, once.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_transport_request_timeout_is_final_and_never_retried() {
+async fn a_transport_request_timeout_does_not_cut_a_task_short() {
     let publisher = IdentityKeyPair::generate();
     let node_a = Node::start_with(
         &publisher,
@@ -818,35 +815,27 @@ async fn a_transport_request_timeout_is_final_and_never_retried() {
     let mut node_b = Node::start(&publisher).await;
     let stress = std::fs::read(STRESS_WASM).expect("stress fixture");
     let plugin_id = node_b.load_wasm(&publisher, &stress).await;
-    let server = node_b.serve(StaticAllowlist::new().allow(node_a.peer_id));
+    node_b.serve(StaticAllowlist::new().allow(node_a.peer_id));
 
     let registry = Registry::new();
     let dispatcher = dispatcher_for(&node_a, &node_b).with_metrics(registry.clone());
-    let mut task = task_for(plugin_id, b"spin:3000");
+    let mut task = task_for(plugin_id, b"spin:1500");
     task.retry = entangle_types::task::RetryPolicy {
         max_attempts: 3,
         backoff_ms: 10,
         max_backoff_ms: 10,
     };
-    let err = deadline("dispatch", dispatcher.dispatch_one_shot(task))
+    let result = deadline("dispatch", dispatcher.dispatch_one_shot(task))
         .await
-        .expect_err("the transport cut the request at 400 ms");
-    // Only the first copy ever reached B: one execution in flight there.
-    let running = server.in_flight_len();
-    match &err {
-        DispatchError::RemoteTransport { reason, .. } => {
-            assert!(reason.contains("timed out"), "{reason}");
-        }
-        other => panic!("expected the transport's timeout, got {other:?}"),
-    }
+        .expect("the task has 10 s");
+    assert_eq!(result.output, b"spun");
     let retries = registry
         .value(
             names::SCHEDULER_RETRIES,
             &[("kind", "one_shot"), ("cause", "lost_after_send")],
         )
         .unwrap_or(0.0);
-    assert_eq!(retries, 0.0, "a timeout is not a lost worker: not retried");
-    assert_eq!(running, 1, "B runs the task once, not once per retry");
+    assert_eq!(retries, 0.0);
 }
 
 /// Placement picks a peer this node has no address for. That is a typed
