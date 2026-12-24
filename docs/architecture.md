@@ -608,6 +608,8 @@ This document pins three reference workloads. The scheduler must satisfy each at
 
 - Recipe: `llama.cpp` compiled as a tier-5 subprocess plugin for GPU offload (`compute.gpu` + `compute.npu` capabilities). A pure-Wasm CPU fallback exists for tier-2/3 deployments.
 
+  *Implementation note: `llama.cpp` is not packaged as a plugin, and native (tier 4–5) plugins cannot stream. Instead a node can be configured with an OpenAI-compatible inference server that already runs on it (`[runtime.inference]`, crate `entangle-inference`, docs/operations.md §33). The daemon does not start that server and does not check which hardware it uses, and the server runs outside the OS sandbox and the capability broker. The adapter is implemented, but it is not connected to the stream server yet, so peers cannot use it. There is no pure-Wasm CPU fallback: a node without an inference server cannot run this workload unless the operator loads a `stream-plugin` component that does.*
+
 - **Task type:** `StreamingTask` (§7.1). One executor; `Integrity::TrustedExecutor { allowlist: ["abc12...desktop-nodeid"] }` (§7.5). The submitter has out-of-band reason to trust the destination — it's their own desktop. Replication is rejected at submit-time (`replication=1`, `quorum=1` enforced).
 
 - **RPC shape:** bidirectional QUIC stream over the `entangle/stream/1` ALPN (same endpoint as `entangle/scheduler/1`); `Credit`-based backpressure window of 32 chunks; partial results accepted (a half-streamed answer is still useful to the user). **Workload B — Batch image processing across a home cluster.**
@@ -1475,6 +1477,12 @@ endpoint = "https://telemetry.entanglement.dev"
 
 Telemetry: opt-in, anonymous, never plugin payloads or agent prompts.
 
+*Implementation note: the telemetry that exists is the OTLP trace export
+(`[telemetry.otlp]`, off by default, to a collector the operator names). It
+sends only listed span and event attribute names, leaves out the lines plugins
+print, and reduces a failed span's message to its error code, unless
+`include_plugin_output = true` (docs/operations.md §14b).*
+
 #### 9.4.1 `[security] max_tier_allowed`
 
 Operators frequently need to forbid entire tiers globally — not just per-plugin. the §4.1 mentioned "a kernel-side flag" but never showed it in `config.toml`. fixes this with an explicit field. `max_tier_allowed` is a hard ceiling on plugin tiers. Effects:
@@ -1544,7 +1552,7 @@ Human-readable strings in the Entanglement CLI fall into two categories that  tr
 
 . splits:
 
-**Built-in `maintenance` plugin (kernel-internal):** AOT cache GC, biscuit expiry sweeps, blob cache GC, log rotation, plugin pre-compilation on idle. **`device-maintenance` plugin (separate, optional, ships in our marketplace):**
+**Built-in `maintenance` plugin (kernel-internal):** AOT cache GC, biscuit expiry sweeps, blob cache GC, log rotation, plugin pre-compilation on idle. *Implementation note: maintenance is a task inside `entangled`, not a plugin. It has no biscuit expiry sweep, and no blob cache GC because nothing keeps a blob cache. It rotates the log file the launchd plist or the Homebrew service redirects the daemon to; journald and Docker rotate their own. Pre-compilation covers the packages under `~/.entangle/plugins`, one a minute while no plugin call is running, after the publisher signature check (docs/operations.md §34).* **`device-maintenance` plugin (separate, optional, ships in our marketplace):**
 - Plugin auto-update (opt-in, scoped to publishers user trusts).
 
 - Health checks: disk SMART, ZFS scrub status, memory pressure, thermal events.
@@ -1588,7 +1596,7 @@ Apache-2.0 OR MIT (dual). Closes. ---
 
 ## 10. Crate Layout
 
-*Implementation note: the tree below is the design. The workspace as built has the 28 crates under `crates/` plus `tools/xtask`, listed in STATUS.md; the 27th, `entangle-aot` (the plugin AOT compilation cache, §2.1/§9.5), is a separate crate because it holds the one `unsafe` call Wasmtime requires to load a compiled artifact (`Component::deserialize`), which `entangle-host`'s `forbid(unsafe_code)` keeps out. None of the `entangle-plugin-*`, `entangle-agent-host-<agent>`, `entangle-metric-*`, `entangle-sdk-rust`, `entangle-https-fetch`, `entangle-i18n` or `cargo-entangle` crates exist. The transports, scheduler, observability and MCP gateway are ordinary crates, not plugins; the claude-code, codex and opencode adapters are modules of `entangle-agent-host`; the metric plugins are `plugins/metric-bleu-4`, `plugins/metric-numerical-l2-relative`, `plugins/metric-embedding-cosine`, `plugins/metric-image-ssim` and `plugins/metric-logprob-kl`.*
+*Implementation note: the tree below is the design. The workspace as built has the 29 crates under `crates/` plus `tools/xtask`, listed in STATUS.md; the 27th, `entangle-aot` (the plugin AOT compilation cache, §2.1/§9.5), is a separate crate because it holds the one `unsafe` call Wasmtime requires to load a compiled artifact (`Component::deserialize`), which `entangle-host`'s `forbid(unsafe_code)` keeps out. None of the `entangle-plugin-*`, `entangle-agent-host-<agent>`, `entangle-metric-*`, `entangle-sdk-rust`, `entangle-https-fetch`, `entangle-i18n` or `cargo-entangle` crates exist. The transports, scheduler, observability and MCP gateway are ordinary crates, not plugins; the claude-code, codex and opencode adapters are modules of `entangle-agent-host`; the metric plugins are `plugins/metric-bleu-4` and `plugins/metric-numerical-l2-relative`.*
 
 Workspace re-shaped to honor the smaller-core decision  and the `entangle-*` crates.io prefix policy 1.1). **Every** first-party crate uses the `entangle-` prefix; no plugin crate names collide with the unprefixed `entangle` Bitcoin-Stratum crate. ```
 entanglement/                                    # the project (GitHub: thekozugroup/entanglement)

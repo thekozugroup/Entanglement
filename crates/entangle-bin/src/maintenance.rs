@@ -1,15 +1,18 @@
-//! Built-in maintenance loop: log rotation, cache GC, key-rotation reminders,
-//! and identity-backup nags.
+//! Built-in maintenance loop: log rotation, AOT cache GC, precompilation of
+//! installed packages, stale-worker eviction, key-rotation reminders and
+//! identity-backup nags.
 //!
 //! Spec §9.5 — maintenance plugin (Phase-1 built-in tier-2 task scheduler).
 //!
 //! All tasks are small async fns driven from a single [`MaintenanceLoop`] that
 //! runs on a tokio interval and is spawned by the daemon's main loop.
 
+use crate::log_rotation;
+use crate::precompile::Precompiler;
 use entangle_scheduler::WorkerPool;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
-use tokio::time::{interval, MissedTickBehavior};
+use tokio::time::{interval, interval_at, Instant, MissedTickBehavior};
 use tracing::{error, info, warn};
 
 // ── Configuration ─────────────────────────────────────────────────────────────
@@ -17,16 +20,14 @@ use tracing::{error, info, warn};
 /// Configuration for the built-in maintenance loop.
 #[derive(Clone, Debug)]
 pub struct MaintenanceConfig {
-    /// Rotate `entangled.log` once it exceeds this size in bytes (default 100 MiB).
+    /// Rotate the daemon's log file once it reaches this size in bytes
+    /// (default 100 MiB).
     pub log_rotate_threshold_bytes: u64,
-    /// Path to `~/.entangle/cache/`.
-    pub cache_dir: PathBuf,
-    /// Path to `~/.entangle/logs/`.
-    pub log_dir: PathBuf,
+    /// Files the daemon's output may be redirected to; see
+    /// [`log_rotation`].
+    pub log_files: Vec<PathBuf>,
     /// Path to `~/.entangle/identity.key`.
     pub identity_path: PathBuf,
-    /// Delete cache blobs whose mtime is older than this many seconds (default 7 days).
-    pub cache_ttl_secs: u64,
     /// Emit a key-rotation warning once the identity key is this many days old (default 365).
     pub key_rotation_warn_days: u64,
     /// Emit a backup nag if the sentinel file is absent for this many days (default 7).
@@ -40,6 +41,9 @@ pub struct MaintenanceConfig {
     pub worker_ttl_secs: u64,
     /// How often stale-worker eviction runs, in seconds (default 60).
     pub worker_evict_interval_secs: u64,
+    /// How often the next installed package is precompiled, in seconds
+    /// (default 60); the first after one such interval.
+    pub precompile_interval_secs: u64,
 }
 
 impl Default for MaintenanceConfig {
@@ -48,15 +52,17 @@ impl Default for MaintenanceConfig {
         let base = PathBuf::from(home).join(".entangle");
         Self {
             log_rotate_threshold_bytes: 100 * 1024 * 1024,
-            cache_dir: base.join("cache"),
-            log_dir: base.join("logs"),
+            log_files: log_rotation::candidates(
+                std::env::var_os("HOME"),
+                std::env::var_os(log_rotation::LOG_FILE_ENV),
+            ),
             identity_path: base.join("identity.key"),
-            cache_ttl_secs: 7 * 24 * 3600,
             key_rotation_warn_days: 365,
             backup_nag_days: 7,
             tick_interval_secs: 3600,
             worker_ttl_secs: 60,
             worker_evict_interval_secs: 60,
+            precompile_interval_secs: 60,
         }
     }
 }
@@ -72,6 +78,8 @@ pub struct MaintenanceLoop {
     /// The kernel's AOT compilation cache, garbage-collected at startup and
     /// on every tick (spec §9.5 "AOT cache GC").
     aot_cache: Option<std::sync::Arc<entangle_runtime::AotCache>>,
+    /// Compiles installed packages while idle; `None` when turned off.
+    precompiler: Option<Precompiler>,
 }
 
 impl MaintenanceLoop {
@@ -81,6 +89,7 @@ impl MaintenanceLoop {
             config,
             worker_pool: None,
             aot_cache: None,
+            precompiler: None,
         }
     }
 
@@ -93,6 +102,14 @@ impl MaintenanceLoop {
         cache: Option<std::sync::Arc<entangle_runtime::AotCache>>,
     ) -> Self {
         self.aot_cache = cache;
+        self
+    }
+
+    /// Precompile installed packages, one per `precompile_interval_secs`
+    /// (see [`crate::precompile`]).
+    #[must_use]
+    pub fn with_precompiler(mut self, precompiler: Option<Precompiler>) -> Self {
+        self.precompiler = precompiler;
         self
     }
 
@@ -126,7 +143,7 @@ impl MaintenanceLoop {
     /// tokio::spawn(MaintenanceLoop::new(Default::default()).run(shutdown_rx));
     /// // …on signal: shutdown_tx.send(true).ok();
     /// ```
-    pub async fn run(self, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    pub async fn run(mut self, mut shutdown: tokio::sync::watch::Receiver<bool>) {
         let mut tick = interval(Duration::from_secs(self.config.tick_interval_secs.max(1)));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -138,6 +155,12 @@ impl MaintenanceLoop {
         ));
         evict_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
+        // Not at once: a daemon that just started is loading its plugins.
+        let precompile_every = Duration::from_secs(self.config.precompile_interval_secs.max(1));
+        let mut precompile_tick = interval_at(Instant::now() + precompile_every, precompile_every);
+        precompile_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut precompiler = self.precompiler.take();
+
         // Debug-build fault points (spec §2.1): a panic in, or an early
         // return of, this supervised core task.
         entangle_core::fault::inject("maintenance");
@@ -145,11 +168,8 @@ impl MaintenanceLoop {
             return;
         }
 
-        // Run a startup pass immediately for cache GC — do this before the
-        // first interval tick so stale blobs are purged on restart.
-        if let Err(e) = self.gc_stale_cache().await {
-            error!(error = %e, "maintenance: stale cache GC failed at startup");
-        }
+        // Before the first tick, so entries over the limits are purged on
+        // restart.
         self.gc_aot_cache().await;
 
         loop {
@@ -164,13 +184,15 @@ impl MaintenanceLoop {
                     if let Err(e) = self.warn_backup().await {
                         error!(error = %e, "maintenance: backup nag failed");
                     }
-                    if let Err(e) = self.gc_stale_cache().await {
-                        error!(error = %e, "maintenance: stale cache GC failed on tick");
-                    }
                     self.gc_aot_cache().await;
                 }
                 _ = evict_tick.tick() => {
                     self.evict_stale_workers();
+                }
+                _ = precompile_tick.tick(), if precompiler.is_some() => {
+                    if let Some(p) = &mut precompiler {
+                        p.step().await;
+                    }
                 }
                 _ = shutdown.changed() => {
                     if *shutdown.borrow() {
@@ -198,70 +220,23 @@ impl MaintenanceLoop {
         removed
     }
 
-    /// Rotate `entangled.log` when it exceeds the configured threshold.
-    ///
-    /// The rotated file is renamed to `entangled.log.<unix_timestamp>` and
-    /// compressed to `.gz` in a [`tokio::task::spawn_blocking`] worker.
-    /// Compression is best-effort; failure is logged but does not propagate.
+    /// Rotate the file the daemon's output goes to, if it is one of
+    /// `log_files` and has reached the threshold (see [`log_rotation`]).
     pub async fn rotate_logs(&self) -> std::io::Result<()> {
-        let log_file = self.config.log_dir.join("entangled.log");
-        if !log_file.exists() {
-            return Ok(());
-        }
-        let metadata = std::fs::metadata(&log_file)?;
-        if metadata.len() < self.config.log_rotate_threshold_bytes {
-            return Ok(());
-        }
-
-        let ts = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let rotated = self.config.log_dir.join(format!("entangled.log.{ts}"));
-
-        std::fs::rename(&log_file, &rotated)?;
-        // Re-create an empty live log so the logger can keep writing.
-        std::fs::File::create(&log_file)?;
-
-        info!(rotated = %rotated.display(), "maintenance: rotated entangled.log");
-
-        // Gzip in a blocking worker — best-effort.
-        let path_clone = rotated.clone();
+        let files = self.config.log_files.clone();
+        let threshold = self.config.log_rotate_threshold_bytes;
         tokio::task::spawn_blocking(move || {
-            if let Err(e) = gzip_in_place(&path_clone) {
-                // Use eprintln here: the tracing subscriber may have moved to the
-                // new log file at this point, making warn!/error! unreliable.
-                eprintln!("maintenance: gzip of {} failed: {e}", path_clone.display());
-            }
-        });
-
-        Ok(())
-    }
-
-    /// Delete cache blobs whose mtime is older than `cache_ttl_secs`.
-    pub async fn gc_stale_cache(&self) -> std::io::Result<()> {
-        if !self.config.cache_dir.exists() {
-            return Ok(());
-        }
-        let cutoff = SystemTime::now() - Duration::from_secs(self.config.cache_ttl_secs);
-        let mut removed = 0usize;
-
-        for entry in std::fs::read_dir(&self.config.cache_dir)? {
-            let entry = entry?;
-            let metadata = entry.metadata()?;
-            if metadata.is_file() {
-                if let Ok(mtime) = metadata.modified() {
-                    if mtime < cutoff && std::fs::remove_file(entry.path()).is_ok() {
-                        removed += 1;
-                    }
+            for file in &files {
+                if let Some(archive) =
+                    log_rotation::rotate_own_output(file, threshold, log_rotation::KEEP_ARCHIVES)?
+                {
+                    info!(archive = %archive.display(), "maintenance: rotated the log file");
                 }
             }
-        }
-
-        if removed > 0 {
-            info!(removed, "maintenance: GC'd stale cache entries");
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     /// Emit a warning when the identity key file is older than
@@ -305,12 +280,8 @@ impl MaintenanceLoop {
     }
 }
 
-// ── Gzip helper ───────────────────────────────────────────────────────────────
+// ── Key age ───────────────────────────────────────────────────────────────────
 
-/// Compress `path` to `path.gz` (in-place) using flate2.
-///
-/// On success the original uncompressed file is removed.
-/// On any error the original file is left intact so log data is not lost.
 /// Age of the identity key file at `now`, from the older of its creation
 /// and modification times. `entangle restore` writes a new file (a new
 /// creation time) but gives it the archived key's original time as its
@@ -324,36 +295,6 @@ pub fn key_age(metadata: &std::fs::Metadata, now: SystemTime) -> Option<Duration
     Some(now.duration_since(oldest).unwrap_or(Duration::ZERO))
 }
 
-fn gzip_in_place(path: &Path) -> std::io::Result<()> {
-    use flate2::write::GzEncoder;
-    use flate2::Compression;
-    use std::io::{Read, Write};
-
-    let mut input = std::fs::File::open(path)?;
-    let mut data = Vec::new();
-    input.read_to_end(&mut data)?;
-    drop(input);
-
-    // Build the output path: `entangled.log.1234567890.gz`
-    let gz_path = {
-        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-        if ext.is_empty() {
-            path.with_extension("gz")
-        } else {
-            path.with_extension(format!("{ext}.gz"))
-        }
-    };
-
-    let mut output = std::fs::File::create(&gz_path)?;
-    let mut enc = GzEncoder::new(&mut output, Compression::default());
-    enc.write_all(&data)?;
-    enc.finish()?;
-
-    // Only remove the source after a successful write.
-    let _ = std::fs::remove_file(path);
-    Ok(())
-}
-
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -364,119 +305,32 @@ mod tests {
     fn cfg_for(tmp: &TempDir) -> MaintenanceConfig {
         MaintenanceConfig {
             log_rotate_threshold_bytes: 512 * 1024, // 512 KiB for tests
-            cache_dir: tmp.path().join("cache"),
-            log_dir: tmp.path().join("logs"),
+            log_files: vec![tmp.path().join("entangled.log")],
             identity_path: tmp.path().join("identity.key"),
-            cache_ttl_secs: 7 * 24 * 3600,
             key_rotation_warn_days: 365,
             backup_nag_days: 7,
             tick_interval_secs: 3600,
             worker_ttl_secs: 60,
             worker_evict_interval_secs: 60,
+            precompile_interval_secs: 60,
         }
     }
 
     // -- rotate_logs -----------------------------------------------------------
 
+    /// The test process does not write to the configured file, so the loop
+    /// must leave it, however large (`log_rotation` covers the rest).
     #[tokio::test]
-    async fn rotate_logs_noop_when_file_missing() {
+    async fn rotate_logs_leaves_a_file_that_is_not_the_daemons_output() {
         let tmp = TempDir::new().unwrap();
         let cfg = cfg_for(&tmp);
-        std::fs::create_dir_all(&cfg.log_dir).unwrap();
-        // No log file exists — should succeed without doing anything.
-        let loop_ = MaintenanceLoop::new(cfg);
-        loop_.rotate_logs().await.unwrap();
-    }
+        let log_path = cfg.log_files[0].clone();
+        std::fs::write(&log_path, vec![b'x'; 1024 * 1024]).unwrap();
 
-    #[tokio::test]
-    async fn rotate_logs_noop_below_threshold() {
-        let tmp = TempDir::new().unwrap();
-        let cfg = cfg_for(&tmp);
-        std::fs::create_dir_all(&cfg.log_dir).unwrap();
-        let log_path = cfg.log_dir.join("entangled.log");
-        std::fs::write(&log_path, b"small").unwrap();
+        MaintenanceLoop::new(cfg).rotate_logs().await.unwrap();
 
-        let loop_ = MaintenanceLoop::new(cfg);
-        loop_.rotate_logs().await.unwrap();
-
-        // File must still be at its original path.
-        assert!(log_path.exists(), "file should not have been rotated");
-    }
-
-    #[tokio::test]
-    async fn rotate_logs_triggers_above_threshold() {
-        let tmp = TempDir::new().unwrap();
-        let cfg = cfg_for(&tmp);
-        std::fs::create_dir_all(&cfg.log_dir).unwrap();
-        let log_path = cfg.log_dir.join("entangled.log");
-
-        // Write 1 MiB — above the 512 KiB threshold in the test config.
-        let data = vec![b'x'; 1024 * 1024];
-        std::fs::write(&log_path, &data).unwrap();
-
-        let loop_ = MaintenanceLoop::new(cfg.clone());
-        loop_.rotate_logs().await.unwrap();
-
-        // The live log file must have been recreated (empty).
-        assert!(log_path.exists(), "live log file should be recreated");
-        assert_eq!(
-            std::fs::metadata(&log_path).unwrap().len(),
-            0,
-            "live log should be empty after rotation"
-        );
-
-        // At least one rotated file should exist in the log dir.
-        let rotated_count = std::fs::read_dir(&cfg.log_dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with("entangled.log.")
-            })
-            .count();
-        assert!(rotated_count >= 1, "rotated file should exist");
-    }
-
-    // -- gc_stale_cache --------------------------------------------------------
-
-    /// Set the mtime of `path` to a point `age` before now using
-    /// `std::fs::File::set_modified` (stable since Rust 1.75).
-    fn backdate(path: &Path, age: Duration) {
-        let target = SystemTime::now() - age;
-        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-        file.set_modified(target).unwrap();
-    }
-
-    #[tokio::test]
-    async fn gc_removes_old_files_keeps_new() {
-        let tmp = TempDir::new().unwrap();
-        let mut cfg = cfg_for(&tmp);
-        // 5-second TTL — stale file is 10 s old, fresh file has current mtime.
-        cfg.cache_ttl_secs = 5;
-        std::fs::create_dir_all(&cfg.cache_dir).unwrap();
-
-        let stale = cfg.cache_dir.join("old_blob");
-        std::fs::write(&stale, b"old").unwrap();
-        backdate(&stale, Duration::from_secs(10));
-
-        let fresh = cfg.cache_dir.join("new_blob");
-        std::fs::write(&fresh, b"new").unwrap();
-
-        let loop_ = MaintenanceLoop::new(cfg);
-        loop_.gc_stale_cache().await.unwrap();
-
-        assert!(!stale.exists(), "stale file should have been deleted");
-        assert!(fresh.exists(), "fresh file should remain");
-    }
-
-    #[tokio::test]
-    async fn gc_noop_when_cache_dir_missing() {
-        let tmp = TempDir::new().unwrap();
-        let cfg = cfg_for(&tmp);
-        // cache_dir does NOT exist
-        let loop_ = MaintenanceLoop::new(cfg);
-        loop_.gc_stale_cache().await.unwrap(); // must not error
+        assert_eq!(std::fs::metadata(&log_path).unwrap().len(), 1024 * 1024);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     // -- warn_backup -----------------------------------------------------------

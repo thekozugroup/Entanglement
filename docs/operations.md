@@ -69,8 +69,8 @@ It runs `entangled run` as the logged-in user (the daemon reads
 `$HOME/.entangle`, like the CLI), restarts it on a **non-zero** exit only
 (`KeepAlive` → `SuccessfulExit = false`, the counterpart of systemd's
 `Restart=on-failure`), at most every 5 s (`ThrottleInterval`), and writes the
-JSON log lines to `~/Library/Logs/entangled.log`. Install steps are in the
-plist's header comment:
+JSON log lines to `~/Library/Logs/entangled.log`, which the daemon rotates
+(§34). Install steps are in the plist's header comment:
 
 ```bash
 sudo install -m0755 entangled /usr/local/bin/entangled
@@ -132,6 +132,11 @@ label = "alice-laptop"     # default: absent (the host name is used); see §27
 [runtime]
 bus_capacity = 1024        # default 1024
 
+[runtime.inference]        # daemon-only; see §33
+enabled = false            # default: false
+endpoint = "http://127.0.0.1:8080"
+models = []                # required when enabled
+
 [mesh]
 transports = ["local"]     # default: [] (empty)
 multi_node = false         # default: false
@@ -170,6 +175,9 @@ service_name = "entangled"
 | `[runtime]` | `bus_capacity` | integer 1–1048576 | `1024` | Buffered-envelope capacity of the daemon's lifecycle event bus. Out-of-range values fail the load (`ENTANGLE-E0872`). Daemon-only tuning knob; not written by the CLI. |
 | `[runtime]` | `aot_cache` | bool | `true` | Keep compiled wasm components in `~/.entangle/aot` so a later load (or a restart) skips compilation (§24). `false` compiles every load. Also honoured by the CLI's `--allow-local` kernel (which shares the directory). |
 | `[runtime]` | `aot_cache_max_mb`, `aot_cache_max_unused_days` | integer, integer | `512`, `30` | AOT cache limits: the maintenance loop removes entries unused this many days, then the least recently used above the size cap (§24). Daemon-only. |
+| `[runtime]` | `precompile_idle` | bool | `true` | Compile installed packages into the AOT cache while the daemon is idle (§34). No effect with `aot_cache = false`. Daemon-only. |
+| `[runtime.inference]` | `enabled`, `endpoint`, `models` | bool, URL, array of strings | `false`, `http://127.0.0.1:8080`, `[]` | Daemon-only. An OpenAI-compatible inference server on this machine and the models to offer from it (§33). Only a loopback IP address is accepted (`ENTANGLE-E0580`, `E0581`), and at least one model must be named (`E0582`). Not checked while `enabled = false`. |
+| `[runtime.inference]` | `max_concurrent`, `max_request_bytes`, `max_response_bytes`, `max_tokens`, `timeout_secs` | integers | `2`, `1048576`, `16777216`, `4096`, `600` | Daemon-only. Limits of one inference request and of how many run at once; ranges in §33 (`ENTANGLE-E0583`). |
 | `[mesh]` | `transports` | array of strings | `[]` | Active mesh transports: `"local"` (mDNS on `_entangle._udp.local`; LAN dialling also needs `"iroh"`), `"iroh"` (the scheduler endpoint, `[scheduler]`), `"tailscale"` (also needs `[mesh.tailscale] enabled = true`, §10). See §20 for how a transport is chosen per peer. |
 | `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the spec order (§20). Anything else fails the load (`ENTANGLE-E0434`). |
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
@@ -178,7 +186,7 @@ service_name = "entangled"
 | `[scheduler]` | `speculation`, `speculation_delay_ms`, `speculation_factor`, `speculation_min_samples`, `speculation_floor_ms` | `"off"`/`"fixed"`/`"median"`, integer ≥ 1, float > 1, integer, integer | `"off"`, `10000`, `3.0`, `5`, `1000` | Daemon-only (settable with `entangle config set scheduler.<key>`). Speculative backup copies of slow remote attempts (§11, *Failure handling*): `fixed` starts a backup once an attempt has run `speculation_delay_ms`; `median` once it has run `speculation_factor` × the median of that plugin's last 32 successful attempts on this node (after `speculation_min_samples`, never before `speculation_floor_ms`). **Off by default**: a backup is a second execution on another machine. |
 | `[scheduler]` | `rtt_probe_interval_secs` | integer | `60` | Daemon-only. Seconds between rounds of round-trip-time probes to live workers (at most 16 per round, 4 at a time, 2 s each); placement uses the measured RTT for 10 minutes (a probe with no answer counts as the 2 s probe timeout, so a worker that stops answering ranks behind those that answer), else — for a worker not yet probed — the advertised constant (5 ms LAN, 20 ms tailnet). `0` disables the probes. |
 | `[metrics]` | `enabled`, `listen`, `allow_non_loopback` | bool, `ip:port`, bool | `false`, `127.0.0.1:9464`, `false` | Prometheus scrape endpoint (§14). A non-loopback `listen` is refused (`ENTANGLE-E0656`) unless `allow_non_loopback = true`. |
-| `[telemetry.otlp]` | `enabled`, `endpoint`, `service_name` | bool, URL, string | `false`, `http://localhost:4318`, `entangled` | OTLP/HTTP trace export (§14). `endpoint` must be `http://`; `4318` is OTLP/HTTP (`4317` is gRPC, which is not spoken). |
+| `[telemetry.otlp]` | `enabled`, `endpoint`, `service_name`, `include_plugin_output` | bool, URL, string, bool | `false`, `http://localhost:4318`, `entangled`, `false` | OTLP/HTTP trace export (§14). `endpoint` must be `http://`; `4318` is OTLP/HTTP (`4317` is gRPC, which is not spoken). `include_plugin_output` also sends what plugins print (§14b). |
 | `[security]` | `max_tier_allowed` | integer 1–5 | `5` | Ceiling on the plugin tier the daemon will load (`Tier::Native` = 5 down to `Tier::Pure` = 1). A load above the ceiling is refused with `ENTANGLE-E0043` before anything is verified, granted or written. **`4` disables tier-5 native plugins globally; `3` disables every native plugin.** Out-of-range values (`0` or `>5`) fail to parse. |
 | `[security]` | `allow_unsandboxed_native` | bool | `false` | Run native (tier 4–5) plugins on a host that has **no** OS sandbox primitive. Off: such plugins are refused with `ENTANGLE-E0700`. No effect on hosts that have one — the sandbox is then always engaged. See §12. |
 | `[security]` | `deny_capabilities` | array of strings | `[]` | Capabilities the broker never grants to any plugin, whatever its manifest declares (spec §4.5): exact keys (`"net.wan"`, `"storage.share.photos"`, `"custom.telemetry"`), family prefixes (`"net.*"`, `"storage.*"`, `"storage.share.*"`, `"compute.*"`, `"custom.*"`) or `"*"`. A plugin that declares a denied capability **still loads, without it**; see §18. An invalid pattern (e.g. `"net.wann"`) is a startup error, `ENTANGLE-E0126`. Omitted from the file the CLI writes when empty. |
@@ -234,13 +242,12 @@ world-writable path like `/tmp`).
 |---|---|---|---|
 | `~/.entangle/` | Everything below | `0700` | Created at `0700` by `entangle init` and by the daemon's socket-bootstrap code; `entangle doctor`'s `dir-perms` check warns if group/other bits are set. |
 | `~/.entangle/identity.key` | PEM-encoded Ed25519 keypair — the node's cryptographic identity. `peer_id` is derived from its public key. | `0600` | Created with `create_new` + mode `0o600` applied **atomically at creation** (no write-then-chmod window where it's briefly world-readable). `entangle doctor`'s `identity-perms` check warns otherwise. |
-| `~/.entangle/config.toml` | Daemon/CLI config (§2). | no enforced mode | Absence is fine (defaults apply); a parse error fails `entangle doctor`'s `config` check and, in the daemon, fails startup outright. |
+| `~/.entangle/config.toml` | Daemon/CLI config (§2). | no enforced mode | Absence is fine (defaults apply); a file the daemon would refuse fails `entangle doctor`'s `config` check and, in the daemon, fails startup outright. |
 | `~/.entangle/keyring.toml` | Trusted publisher public keys (for verifying signed plugin artifacts). | `0600` | Every change takes the lock `keyring.toml.lock`, then replaces the file atomically (temp file + rename) with mode `0600`, also when the old file had a looser mode. Do not edit the file while an `entangle` command changes it: an editor does not take the lock. |
 | `~/.entangle/peers.toml` | Persistent trusted-peer allowlist (pairing results). | `0600` | Written atomically via a mode-`0600` sibling temp file + rename. A running daemon follows the file. A missing file means no peers; a file that cannot be read or parsed denies every peer (`ENTANGLE-E0107`, §21a). |
 | `~/.entangle/sock` | The daemon's Unix-domain RPC socket. | `0600` | The server **forces** mode `0600` after bind and **refuses to serve** if any group/other bit remains; every accepted connection is additionally checked against the socket owner's uid via `SO_PEERCRED` (defense-in-depth beyond the mode bit), and its first line must present the token from `~/.entangle/sock.token` (below) or it gets a `-32001` error and is closed before any method runs. |
 | `~/.entangle/sock.token` | Connection token of the RPC socket (`<socket>.token` for a `--socket` elsewhere): 64 hex characters, new at each daemon start. `entangle` and `entangle_rpc::Client` read it and send `{"jsonrpc":"2.0","method":"auth","params":{"token":"…"}}` as the first line of each connection; a raw client (`nc -U`) must do the same. It keeps processes that can connect but cannot read `~/.entangle` — an agent confined by `entangle agent run`'s sandbox — out of the daemon. | `0600` | Written atomically (temp file + rename) before the socket is bound, and only by the daemon that holds `sock.lock`. |
 | `~/.entangle/sock.lock` | Empty file that a running daemon holds locked (`flock`) from before it reads any state until its process ends: one daemon per socket and per state directory (below). It stays after the daemon has stopped; that is not a sign of a running daemon. | `0600` | Created by `entangled run`. |
-| `~/.entangle/cache/`, `~/.entangle/logs/` | Plugin artifact cache; daemon logs. | — | Managed by the built-in maintenance loop (§7). |
 | `~/.entangle/aot/` | AOT compilation cache: `cache.key` (32-byte per-node MAC key), `<key>.cwasm` (compiled component) + `<key>.meta` (sidecar with its keyed MAC). See §24. | `0700` directory, `0600` files | Created that way by the daemon; a directory or key file with group/other bits or another owner disables the cache (`ENTANGLE-E0786`); an entry file with them is refused and deleted. |
 | `~/.entangle/plugins.state.toml` | Plugins loaded at shutdown, reloaded at the next start (§23). | `0600` | Written atomically (temp file + rename) with mode `0600` on every load, unload and reload. |
 | `~/.entangle/publishers/` | Publisher keypairs from `entangle keys gen` (`<label>.key` PEM, `<label>.pub` hex), §31. | `0700` dir, `0600` keys | Created with the mode applied at creation; an existing key is never overwritten. |
@@ -282,7 +289,7 @@ then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 
 1. `identity` — `identity.key` present and parses as a valid Ed25519 keypair.
 2. `identity-perms` — mode is `0600` (unix only).
-3. `config` — `config.toml` absent (ok, defaults) or parses cleanly.
+3. `config` — `config.toml` absent (warns; defaults apply), or the whole file as the daemon loads it: every section and key, the value checks and the start-up checks (§26). **Fails** with `ENTANGLE-E0882` when the daemon would refuse it. The multi-node rule is reported by `peers`, not here.
 4. `keyring` — `keyring.toml` absent (ok) or usable, reporting trusted-publisher count. Fails with the reason when the file cannot be read or is damaged.
 5. `peers` — the number of trusted, observer and revoked peers in `peers.toml`; **warns** if `multi_node = true` but the file is absent or holds no trusted peer (daemon will refuse to start — see §5); **fails** if the file cannot be read or parsed, because every peer is refused then (§21a). `revoked-tokens` — the same check of `revoked-tokens.toml`, without which every remote request is refused.
 6. `dir-perms` — `~/.entangle/` is `0700` (unix only).
@@ -405,7 +412,8 @@ canonical range table, maintained in
 | E0500–E0506 | Wasm host errors (`entangle-host`) |
 | E0507–E0519 | Host artifact checks — `E0507` runtime kind mismatch; realising capability grants — `E0508` storage grant without a data directory, `E0509` a storage directory could not be created or opened (e.g. it is a symbolic link), `E0510` a share name or plugin id that is not one safe path component; `E0511` an invocation or stream stopped because a network grant it relied on was revoked (or the plugin unloaded, or the tier ceiling lowered below it) while it ran (`entangle-host`) |
 | E0560–E0579 | `entangle image` (see §32): unusable arguments or no photos (E0560), unusable output directory (E0561), unreadable image (E0562), image over the size limits (E0563), a file is in the way of the result (E0564), no RAW converter installed (E0565), the RAW converter failed or could not be sandboxed (E0566), plugin not loaded or ambiguous (E0567), no machine could process a tile (E0568), a machine answered with something else than the tile (E0569), another run uses the output directory (E0570), some photos were not processed (E0571), a file could not be read or written (E0572) |
-| E0600–E0699 | Agent-host adapter (`entangle-agent-host`) |
+| E0580–E0599 | Local inference server (`entangle_inference::InferenceError`; see §33): invalid `[runtime.inference]` settings (E0580–E0583), refused requests (E0584–E0587), no usable answer from the server (E0588–E0591), time limit (E0592), output not taken (E0593) |
+| E0600–E0699 | Agent-host adapter (`entangle-agent-host`), except E0603–E0609: the local RPC between `entangle` and `entangled` |
 | E0700–E0719 | OS-sandbox engagement (`entangle-sandbox`) — see §12 |
 | E0720–E0739 | Native-plugin supervisor (`entangle-sandbox`) — see §12 |
 | E0740–E0749 | Native-plugin staging / storage (`entangle-runtime::native`) |
@@ -417,6 +425,7 @@ canonical range table, maintained in
 | E0880–E0899 | Operator CLI flows: `config set/get/unset`, the `init` wizard and Tailscale detection (E0891: the 1.62.0 Tailscale floor, E0893: a Tailscale version that cannot be read; both also enforced by the daemon), `keys gen`, pairing UX, `install` / `uninstall` / `agent host cleanup` — see §26–§31 |
 | E0900 | I/O |
 | E0920–E0939 | Operator log and trace stores (`entangle_observability::QueryError`, `entangle logs`, `entangle trace task`; see §14d, §14e): unknown log source (E0920), a plugin name matching several plugins (E0921), an invalid log query parameter (E0922), no spans recorded for a task or trace id (E0923), an id that is neither a task UUID nor a trace id (E0924) |
+| `ENTANGLE-E0925`–`E0927` | Maintenance (§34): the log file is the daemon's output but not opened for appending, so it is not rotated (E0925); an installed package was not precompiled, with the reason (E0926); the keyring cannot be read, so nothing is precompiled (E0927). |
 | E0940–E0949 | Plugin distribution, CLI side (`entangle-cli` `cmd::dist`, `cmd::pack`, `cmd::mirror`, `cmd::repro`) — see §13, §19: a pack holding packages from publishers not in the keyring (E0940); `entangle pack` cannot resolve or write what was asked (E0941); a floating WIT import in a plugin project (E0942); a missing, inexact, ambiguous or overridden toolchain pin, or a compiler wrapper (E0943); a damaged mirror setting (E0944); a package that is not what was asked for (E0945); a refused downgrade (E0946); an OCI publisher pin mismatch or a damaged pin file (E0947); a `--trust-pack-keys` list that is not the pack's unknown keys (E0948); an `--out` that exists and is not a package directory (E0949) |
 | E9999 | Internal / unexpected |
 
@@ -442,6 +451,12 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0441` | `plugin.wasm.sig` or `plugin.bin.sig` is not a TOML signature bundle. Build or download the package again. |
 | `ENTANGLE-E0450`–`E0463` | Remote-request capability tokens (`mesh.peer`, see §21): E0450 no token while `[trust] require_capability_tokens = true` (re-pair with `entangle pair`); E0451 not a biscuit or too large; E0452 does not verify under this node's identity key; E0453 issued to another peer than the presenter; E0454 does not grant `mesh.peer`; E0455 per-request expiry missing or more than 60 s (+30 s skew) ahead (a large frame's late-arrival grace extends acceptance past the per-request expiry, never this window); E0456 bound to another request; E0457 not exactly one nonce; E0458 replayed nonce; E0459 replay cache full (retry shortly); E0460 revoked on this node; E0461 a block holds content other than the accepted facts; E0462 a template restriction (`gpu_job`, `agent_session`) is not met; E0463 `revoked-tokens.toml` unreadable, so every token is refused. Expiry failures use `ENTANGLE-E0412`. |
 | `ENTANGLE-E0420`–`E0425` | Bridge (cross-node relay) biscuit attenuation violations — missing fact, TTL/rate/byte-cap ceiling exceeded, or destination-pin mismatch (E0420–E0424); E0425 is a relay whose cumulative `total_bytes_cap` budget is exhausted. |
+| `ENTANGLE-E0580`–`E0583` | `[runtime.inference]` at daemon start or `config set`: the endpoint is not `http://<loopback IP>:<port>` (E0580) or is on another machine (E0581), the list of models is empty or malformed (E0582), a limit is out of range (E0583). See §33. |
+| `ENTANGLE-E0584`–`E0587` | Inference request refused before it reaches the server: model not named in the config (E0584), `max_concurrent` requests already running (E0585), request too large (E0586) or in another format (E0587). See §33. |
+| `ENTANGLE-E0588`–`E0593` | Inference request failed: no answer from the server (E0588), an HTTP error status or a redirect (E0589), a response that is not a complete event stream (E0590) or is too large (E0591), the time limit passed (E0592), the receiver of the output went away (E0593). See §33. |
+| `ENTANGLE-E0603` | The CLI got something that is not the response to its request (another JSON-RPC version or id, or both a result and an error). The CLI and the daemon are of different builds, or another program answers on the socket. |
+| `ENTANGLE-E0604` | A request on the daemon socket is longer than its method accepts: `compute/dispatch` and `plugins/invoke` (the methods that carry task input) take 64 MiB plus 64 KiB, every other method and the authentication line 64 KiB. The CLI refuses to send it; the daemon answers `-32600`. |
+| `ENTANGLE-E0605` | A number that means nothing: `--cpu-cores` or `compute/dispatch`'s `cpu_cores` negative, infinite or not a number, or `--gpu-vram-min-mib` too large to express in bytes. |
 | `ENTANGLE-E0620`–`E0624`, `E0660`–`E0671` | MCP gateway and agent sessions — see [agents.md](agents.md). E0620 is retired. |
 | `ENTANGLE-E0680`–`E0689` | Agent sessions, continued (range E0680–E0699) — see [agents.md](agents.md): `--require-sandbox` on a host that cannot engage every sandbox layer — Landlock ABI ≥ 3, seccomp, `no_new_privs` (E0680), the agent sandbox could not be prepared (E0681), an unusable sandbox path (E0682), a sandboxed session whose project directory would be the home directory or `/` (E0683), a new or changed user-level MCP server without consent — `--trust-new-servers` (E0684), the daemon cannot be reached for `--entangle-tools` (E0685), no such plugin tool or bad tool arguments (E0686), the built-in server name `entangle` is already used by a configured server (E0687), a plugin invocation through the gateway failed (E0688), an agent whose adapter is deferred — Aider, Cline, Continue (E0689). E0690–E0699 are unassigned. |
 | `ENTANGLE-E0630`, `E0640` | Retired `NotImplemented` codes for `mesh.iroh` and `mesh.tailscale`; both transports are implemented. |
@@ -457,6 +472,8 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0758` | Daemon refused `security/apply-max-tier`: a plugin above the new ceiling was not on the list the operator confirmed (loaded while the prompt waited); nothing changed, re-run to see the current list (§16). |
 | `ENTANGLE-E0759` | A plugin id listed in `[plugins] disabled` was refused at load; run `entangle plugins enable <id>` (§16). |
 | `ENTANGLE-E0760` | `entangle plugins enable` refused: the plugin's tier is above the current `max_tier_allowed`; raise the ceiling first (§16). |
+| `ENTANGLE-E0762` | A plugin was named without a version and no loaded plugin has that name (`plugins invoke`/`unload`, `compute dispatch`, `perms list`/`revoke`). `entangle plugins list` shows the loaded ones. |
+| `ENTANGLE-E0763` | A plugin was named without a version and several loaded plugins have that name (they are from different publishers); the message lists them. |
 | `ENTANGLE-E0868` | `entangled run`: another process owns the socket or the state directory; the message names the socket, the process and the remedy. Nothing was changed (§3). |
 | `ENTANGLE-E0869` | `entangled run`: `<socket>.lock` could not be created or locked (permissions, or a filesystem without `flock`) (§3). |
 | `ENTANGLE-E0870` | `entangled run`: the socket path exists and is not a socket. It is never replaced; move it away or use `--socket` (§3). |
@@ -470,7 +487,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0878` | The daemon is stopped and `plugins.state.toml` cannot be read, so the affected plugins are unknown; nothing was changed (§16). |
 | `ENTANGLE-E0880` | `entangle config set/get/unset`: unknown key (the message lists the keys of that section), or a key managed by another command (`wrappers.install`, `plugins.disabled`) (§26). |
 | `ENTANGLE-E0881` | `entangle config set`: the value does not have the key's type (out of range, not a transport, not an address, ...); nothing was written (§26). |
-| `ENTANGLE-E0882` | `entangle config set/unset`: the edited file would be refused by the daemon (its parser, the start-up checks of `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`); nothing was written (§26). |
+| `ENTANGLE-E0882` | The daemon would refuse the `config.toml` (its parser, the start-up checks of `[logs]`, `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`). `entangle config set/unset` writes nothing (§26), `config validate` fails, and `entangle doctor` fails its `config` check (§4). |
 | `ENTANGLE-E0883` | `entangle init` / `install`: input ended before a question was answered; use `--headless` and flags (§27). |
 | `ENTANGLE-E0884` | `entangle init`: a bad flag (unknown `--transport`, invalid `--label`), or the active Tailscale profile is not the one confirmed with `--tailscale-profile` / at the prompt (exit 64) (§27). |
 | `ENTANGLE-E0885` | `entangle keys gen`: the label is not a safe file name, or a key with that label exists (never overwritten) (§31). |
@@ -509,6 +526,13 @@ and the crate that owns it is:
 ```bash
 grep -rn "ENTANGLE-E<code>" crates/*/src/
 ```
+
+On the daemon socket, an error object also carries `data.code`, the code the
+message starts with (after prefixes such as `dispatch error:`), so a script
+need not parse the message. When another node refused or failed a
+`compute/dispatch`, `data.remote_code` holds that node's reason as a stable
+label (`not-authorized`, `plugin-not-loaded`, `capability-rejected`, …).
+Neither field is present for an error without a code.
 
 ---
 
@@ -960,6 +984,11 @@ one `Attempt:` line each in text mode when there was more than one) and
 counted in `entangle_scheduler_retries_total` /
 `entangle_scheduler_speculative_total` (§14a).
 
+In text mode `compute dispatch` prints its report lines and `Output:` on
+stdout, the output in base64 when it is not text. To get the exact bytes use
+`--raw` (the bytes alone on stdout) or `--output-file <PATH>`; both move the
+report lines to stderr and cannot be combined with `--json`.
+
 ### Submit-time determinism check
 
 A plugin declares non-determinism in its manifest:
@@ -1055,7 +1084,8 @@ the profile; everything else is denied.
 | process | no capabilities (ambient, bounding, effective, permitted and inheritable sets emptied — a daemon run as root does not hand root to its plugins), a fresh, empty session keyring (the daemon's or login session's keys are not reachable; with seccomp the key syscalls are refused outright), `no_new_privs`, `RLIMIT_CORE=0`, address-space / CPU-time / fd rlimits, inherited fds closed at exec, empty environment, own process group (killed on timeout or when the invocation is dropped), killed if the spawning daemon/CLI dies (`PR_SET_PDEATHSIG`). |
 
 Fallbacks: **bubblewrap** when Landlock is absent; **Seatbelt** (`sandbox-exec
--p <generated profile>`) on macOS. On hosts that restrict unprivileged user
+-p <generated profile>`) on macOS. `bwrap` is used only from `/usr/bin`, `/bin`,
+`/usr/local/bin` or `/run/current-system/sw/bin`, never from `PATH`. On hosts that restrict unprivileged user
 namespaces (Ubuntu ≥ 23.10 by default) network denial still holds via seccomp
 and Landlock's TCP rules; if only Landlock TCP rules remain, the plan is
 reported as *reduced* (UDP not isolated) rather than silently accepted.
@@ -1084,8 +1114,11 @@ unless the operator sets `allow_unsandboxed_native = true`, in which case
 they run with only the process layer (and seccomp/namespaces if available) —
 `entangle doctor` then warns on every run.
 
-**Check a host.** `entangle doctor` (checks 11–12) and `entangle
-print-platform` show the exact layers and run a real trial engagement.
+**Check a host.** `entangle print-platform` prints the operating system and
+architecture, the primitives the host offers, and the layers a tier-5 plugin
+would get with and without network access. It reports what probing found and
+runs nothing under the sandbox. `entangle doctor` shows the plan without
+network access (check 11) and runs a real trial under it (check 12).
 
 Known limits: on a host without seccomp, descendants that call `setsid()`
 escape the timeout kill (they stay sandboxed); no cgroup accounting; Landlock (through ABI 7) does not cover
@@ -1623,6 +1656,7 @@ disappears at once.
 enabled = true
 endpoint = "http://localhost:4318"   # spans go to <endpoint>/v1/traces
 service_name = "entangled"
+# include_plugin_output = true       # see "What is sent" below
 ```
 
 The daemon exports `tracing` spans as OTLP/HTTP **JSON** (`POST
@@ -1662,6 +1696,27 @@ and streams alike, told apart by its `world` attribute: `plugin` or
 `remote.dispatch` (client) and `remote.task.execute` (server); the last two
 carry a `transport` attribute (`local`, `tailscale`, `iroh`, `none`). `WARN`/`ERROR`
 events inside a span are attached to it; an `ERROR` marks the span failed.
+
+**What is sent.** Each span is cut down before it is queued (spec §9.4:
+telemetry never carries plugin payload). The log buffers, the console and the
+span store behind `entangle trace task` keep everything.
+
+* Span attributes are sent only if their name is one of `checker`,
+  `checker_remote`, `input_bytes`, `method`, `peer`, `plugin`, `policy`,
+  `task_id`, `transport`, `world`. Event attributes: `code`, `contained`,
+  `event`, `exit_code`, `peer`, `peer_id`, `plugin`, `policy`, `task`,
+  `task_id`, `transport`. Every other attribute is dropped.
+* Lines a plugin printed (its `log` calls, stdout, stderr) are left out, and a
+  failed span's status message is only its `ENTANGLE-` code (empty if the
+  error has none), because the rest of an error message can quote the plugin:
+  a returned error, a trap, the end of a native plugin's stderr.
+* `include_plugin_output = true` in `[telemetry.otlp]` sends the plugin lines
+  logged at `WARN` or `ERROR` (lower levels are never span events), the whole
+  status message, and the event attributes `error` and `stream`. Secrets are
+  still redacted by pattern (§14d), which cannot recognise private data in
+  general: turn it on only if the collector may see what plugins print.
+
+The message of an event the daemon itself logs is sent as it is.
 
 **Across the mesh.** When a remote dispatch happens inside a recorded span,
 the task frame carries a W3C `traceparent` (an optional trailing extension on
@@ -2984,6 +3039,19 @@ Metrics: `entangle_aot_cache_hits_total`, `..._misses_total`,
 
 ## 25. Plugin lifecycle: lazy activation, idle teardown, hot reload
 
+### Naming a loaded plugin
+
+The exact form is `<publisher>/<name>@<version>`. `plugins invoke`, `plugins
+unload`, `compute dispatch`, `perms list` and `perms revoke` also take
+`<publisher>/<name>` or `<name>` when exactly one loaded plugin matches; with
+none they fail with `ENTANGLE-E0762`, with several (one name from several
+publishers) with `ENTANGLE-E0763` and the list. The match is made against the
+daemon's loaded plugins. `compute stream` needs the exact form.
+
+`plugins invoke` prints the output as it is, with a newline added when it does
+not end in one. Output that is not UTF-8 is printed in base64, with a note on
+stderr. `--raw` and `--output-file` give the exact bytes.
+
 ### `[lifecycle]` in `entangle.toml`
 
 ```toml
@@ -3129,8 +3197,9 @@ Before anything is written, `config set` checks:
    1–5), transports must be `local`, `iroh` or `tailscale` (`ENTANGLE-E0881`);
 3. the whole edited file, exactly as the daemon loads it: its parser (every
    `deny_unknown_fields` section and field validator) and its start-up checks
-   (`[telemetry.otlp]`, an enabled `[metrics]` address, `[mesh] preferred` /
-   `[mesh.overrides]`, `[mesh.tailscale]`), plus the multi-node rule: `[mesh]
+   (`[telemetry.otlp]`, `[logs]`, an enabled `[metrics]` address, an enabled
+   `[runtime.inference]`, `[mesh] preferred` / `[mesh.overrides]`,
+   `[mesh.tailscale]`), plus the multi-node rule: `[mesh]
    multi_node = true` needs a paired peer (`ENTANGLE-E0882`, naming
    `ENTANGLE-E0050`).
 
@@ -3469,3 +3538,121 @@ a file that was edited or that it did not write.
 `libraw`). It runs in the OS sandbox of §12: it can read the photo and system
 libraries, write no files and use no network. Without a sandbox it is not run.
 On macOS this has not been tested.
+
+---
+
+## 33. Local inference server: `[runtime.inference]`
+
+Workload A of spec §7.0 runs a language model on another machine of yours.
+The daemon does not run models itself. It can use an OpenAI-compatible server
+that already runs on the same machine, such as the llama.cpp server, Ollama
+or vLLM.
+
+**State of this feature.** The settings, their checks and the adapter that
+talks to the server exist. The stream server does not use the adapter yet, so
+paired peers cannot send requests to it. With `enabled = true` the daemon
+checks the settings at startup and logs a warning that says so.
+
+```toml
+[runtime.inference]
+enabled = true
+endpoint = "http://127.0.0.1:11434"
+models = ["llama3.3:70b", "qwen3:8b"]
+```
+
+With `entangle config set`, set `runtime.inference.models` before
+`runtime.inference.enabled`: the section is checked once it is enabled. The
+settings apply when the daemon restarts.
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `enabled` | `false` | | Use the server. |
+| `endpoint` | `http://127.0.0.1:8080` | | `http://` and an IP address in 127.0.0.0/8 or `[::1]`, a port, and optionally `/v1`. `localhost` is not accepted, because a name can resolve to another machine. |
+| `models` | none | 1–64 names of up to 256 bytes | The models to offer, as the server names them. A request cannot reach any other model. |
+| `max_concurrent` | `2` | 1–64 | Requests at once. A further one is refused, not queued. |
+| `max_request_bytes` | 1 MiB | 1 KiB–16 MiB | Size of one request. |
+| `max_response_bytes` | 16 MiB | 1 KiB–256 MiB | Bytes read from the server for one request. A server sends a few hundred bytes for each token. |
+| `max_tokens` | `4096` | 1–1000000 | Most tokens one request may ask for, and what a request that does not say gets. The server has to honour it. |
+| `timeout_secs` | `600` | 1–3600 | Longest time for one request, including the time the receiver needs to take the output. |
+
+A request is a JSON object with either `prompt` (a string) or `messages` (a
+list of objects with `role`, one of `system`, `user` and `assistant`, and
+`content`, a string). `max_tokens`, `temperature` (0–2) and `top_p` (0–1) are
+optional. Any other key is refused, including `model`: the model is chosen
+outside the request. The adapter sends it to `POST /v1/chat/completions` with
+`stream: true` and passes on the generated text only.
+
+Each request uses its own connection, which is closed when the request is
+stopped. Most servers stop generating then; one that does not stays busy until
+it is done.
+
+The daemon logs the model, sizes, duration and result of a request (log target
+`entangle::inference`), never the prompt or the generated text. For the same
+reason an error names only the HTTP status of the server, not its message:
+look in the server's own log. That log may contain prompts; the daemon has no
+influence on it.
+
+Not supported: a server that needs an API key or HTTPS, tool calls, images,
+and reasoning text that a server sends outside `content`, which is dropped.
+There is no fallback to a wasm model on the CPU.
+
+---
+
+## 34. Maintenance
+
+`entangled` runs a maintenance loop, once at startup and then every hour:
+
+| Task | What it does |
+|---|---|
+| Log rotation | The daemon's log file, when its output is redirected to one (below). |
+| AOT cache GC | §24. |
+| Precompilation | Compiles installed packages before they are first loaded (below). |
+| Key age | Warns when `identity.key` is older than 365 days. |
+| Backup reminder | Warns until `~/.entangle/.identity_backed_up` exists (§7). |
+
+Two shorter timers drop scheduler workers not heard from for 60 s and, every
+60 s, precompile the next package.
+
+### Precompiling installed packages
+
+A package under `~/.entangle/plugins/` (where `entangle plugins install` writes
+by default) that is not loaded is compiled into the AOT cache (§24), so its
+first load only reads the result. It is compiled, not loaded: nothing is
+registered, granted or run. At most one package is compiled per minute, and
+none while a plugin call or stream is running.
+
+Before compiling, the daemon makes the checks a load makes: `[plugins]
+disabled`, the tier ceiling, the signature over artifact and manifest against
+`keyring.toml` as it is on disk now, the publisher named in the manifest, and
+with `[trust] require_cosign` the cosign signature.
+A package that fails a signature check is not given to the compiler
+(`ENTANGLE-E0926`); an unreadable keyring stops all of it (`ENTANGLE-E0927`).
+Each package is looked at once per daemon run and again when its files or the
+keyring change, so an entry the cache limits evict is not compiled again.
+
+Not covered: native plugins (there is nothing to compile), packages installed
+with `--out` elsewhere, and load: "idle" means no plugin call in this daemon,
+not an idle machine. Compiles are counted in the `entangle_aot_cache_*`
+metrics. Turn it off with `entangle config set runtime.precompile_idle false`.
+
+### Log rotation
+
+The daemon logs to stderr. journald and Docker rotate that themselves. The
+launchd plist and the Homebrew service redirect it to a file, which the daemon
+rotates once it reaches 100 MiB: the content is compressed to
+`entangled.log.<unix-millis>.gz` beside it (mode `0600`), the file is truncated
+in place, and the newest 5 archives are kept. A line written between the end of
+the copy and the truncation is lost.
+
+The files considered are `~/Library/Logs/entangled.log` (the plist) and the
+one named by the environment variable `ENTANGLED_LOG_FILE` (set by the Homebrew
+service). A file is touched only if it is the daemon's own stdout or stderr,
+opened for appending (launchd and `brew services` open it so; a shell redirect
+needs `>>`, otherwise the loop logs an error and leaves the file). The size and
+the number of archives are not configurable. A redirect to any other path is
+not rotated: name it in `ENTANGLED_LOG_FILE` or use the host's log rotation.
+
+An existing launchd installation needs only the new binary. An existing
+Homebrew service needs the formula that sets the variable, then
+`brew services restart entangle`.
+

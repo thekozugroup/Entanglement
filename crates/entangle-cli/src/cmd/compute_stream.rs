@@ -681,12 +681,6 @@ fn apply_flags(a: &StreamArgs, task: &mut StreamingTask) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn allow_local() -> bool {
-    std::env::var("ENTANGLE_ALLOW_LOCAL")
-        .map(|v| !v.is_empty())
-        .unwrap_or(false)
-}
-
 async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow::Result<()> {
     let identity = node_identity()?.ok_or_else(|| {
         anyhow::anyhow!(

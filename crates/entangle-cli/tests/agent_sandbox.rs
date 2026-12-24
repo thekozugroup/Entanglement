@@ -8,9 +8,13 @@
 #![cfg(target_os = "linux")]
 
 use assert_cmd::Command;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
+
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+use fake_exe::write_executable;
 
 fn entangle() -> Command {
     Command::cargo_bin("entangle").unwrap()
@@ -44,8 +48,7 @@ fn fixture() -> Fixture {
     // contain the "outside" directories).
     fs::create_dir(project.path().join(".git")).unwrap();
     let agent = project.path().join("fake-agent.sh");
-    fs::write(&agent, FAKE_AGENT).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, FAKE_AGENT);
     Fixture {
         project,
         outside: dir(),
@@ -404,12 +407,10 @@ fn sandboxed_agent_cannot_read_the_daemon_token() {
     fs::create_dir_all(token.parent().unwrap()).unwrap();
     fs::write(&token, "daemon-token").unwrap();
     let agent = f.project.path().join("read-token.sh");
-    fs::write(
+    write_executable(
         &agent,
         "#!/bin/sh\nif cat \"$TOKEN\" >/dev/null 2>&1; then exit 50; fi\nexit 51\n",
-    )
-    .unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mut cmd = entangle();
     cmd.current_dir(f.project.path())
         .env("HOME", home.path())

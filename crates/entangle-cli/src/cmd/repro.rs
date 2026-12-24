@@ -1587,6 +1587,10 @@ pub fn verify_rebuild(
     Ok(Pass(notes))
 }
 
+#[cfg(all(test, unix))]
+#[path = "../../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1795,17 +1799,14 @@ mod tests {
     /// A fake `rustc` that reports `release` from `-vV` (and nothing else).
     #[cfg(unix)]
     fn fake_rustc(dir: &Path, release: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let p = dir.join("fake-rustc");
-        std::fs::write(
+        super::fake_exe::write_executable(
             &p,
             format!(
                 "#!/bin/sh\necho \"rustc {release} (0000000 2025-01-01)\"\n\
                  echo \"release: {release}\"\necho \"commit-hash: 0000000\"\n"
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         p
     }
 

@@ -139,18 +139,31 @@ fn check_identity_perms() -> CheckResult {
 // Check 3 — config
 // ---------------------------------------------------------------------------
 
+/// The whole file against the daemon's schema and value checks, as the daemon
+/// loads it. The multi-node start-up rule is left to the peers check.
 fn check_config() -> CheckResult {
     let path = config::config_path();
-    if !path.exists() {
-        return CheckResult::warn(
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return CheckResult::warn(
+                "config",
+                "not present (using defaults)",
+                format!("{} absent", path.display()),
+            );
+        }
+        Err(e) => return CheckResult::fail("config", "io error", format!("cannot read: {e}")),
+    };
+    let checked = toml::from_str::<entangle_bin::config::Config>(&text)
+        .map_err(|e| e.to_string().trim_end().to_owned())
+        .and_then(|cfg| cfg.validate().map_err(|e| format!("{e:#}")));
+    match checked {
+        Ok(()) => CheckResult::ok("config", path.display().to_string()),
+        Err(e) => CheckResult::fail(
             "config",
-            "not present (using defaults)",
-            format!("{} absent", path.display()),
-        );
-    }
-    match config::load(&path) {
-        Ok(_) => CheckResult::ok("config", path.display().to_string()),
-        Err(e) => CheckResult::fail("config", "parse error", format!("{e}")),
+            "ENTANGLE-E0882: the daemon would refuse this file",
+            format!("{}: {e}", path.display()),
+        ),
     }
 }
 

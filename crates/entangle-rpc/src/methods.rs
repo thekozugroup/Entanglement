@@ -1,5 +1,20 @@
 use serde::{Deserialize, Serialize};
 
+/// The `data` of a JSON-RPC error object: what a caller can branch on
+/// without reading the message. Absent when the error carries neither field,
+/// and from daemons that predate it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorData {
+    /// The `ENTANGLE-Exxxx` code of the error, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// `compute/dispatch` only: the reason the other node gave for refusing
+    /// or failing the task, as its stable label (`not-authorized`,
+    /// `plugin-not-loaded`, …; `entangle_scheduler::RemoteErrorCode`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_code: Option<String>,
+}
+
 /// Version information returned by the `version` RPC method.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VersionResult {
@@ -146,7 +161,7 @@ pub struct MeshStatusResult {
     pub local_peer_id: String,
     /// This node's display name.
     pub local_display_name: String,
-    /// Active transport names (e.g. `["mesh.local"]` in Phase 1).
+    /// The transports that are running: any of `local`, `iroh`, `tailscale`.
     pub transports_active: Vec<String>,
     /// Number of peers seen via discovery (may include untrusted peers).
     pub seen_peer_count: usize,

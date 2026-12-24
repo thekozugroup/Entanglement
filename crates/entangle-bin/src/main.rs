@@ -143,6 +143,18 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         "entangled starting",
     );
 
+    if cfg
+        .runtime
+        .inference
+        .adapter()
+        .context("[runtime.inference] is invalid")?
+        .is_some()
+    {
+        tracing::warn!(
+            "[runtime.inference] is enabled, but this version does not offer the models to peers yet"
+        );
+    }
+
     // ── 2. Load keyring ───────────────────────────────────────────────────────
     // Read here only to refuse a damaged file at start. The kernel gets the
     // path and reads the file again for each plugin or metric load, so
@@ -479,9 +491,17 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     }
 
     // ── 6. Spawn maintenance loop and the RPC accept loop ─────────────────────
+    let precompiler = cfg.runtime.precompile_idle.then(|| {
+        entangle_bin::precompile::Precompiler::new(
+            state.kernel.clone(),
+            config_dir.join("plugins"),
+            keyring_path.clone(),
+        )
+    });
     let maint = MaintenanceLoop::new(Default::default())
         .with_worker_pool(state.worker_pool.clone())
-        .with_aot_cache(state.kernel.aot_cache());
+        .with_aot_cache(state.kernel.aot_cache())
+        .with_precompiler(precompiler);
     supervisor.spawn("maintenance", maint.run(shutdown_rx.clone()));
     let state_clone = state.clone();
     supervisor.spawn("rpc-server", async move {

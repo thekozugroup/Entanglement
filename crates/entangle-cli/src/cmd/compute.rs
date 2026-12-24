@@ -39,6 +39,8 @@ use entangle_types::{
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use crate::cmd::plugin_ref::{self, PluginRef};
+use crate::cmd::plugins::{allow_local, OutputSink};
 use crate::config;
 use crate::daemon_not_running_error;
 
@@ -64,7 +66,8 @@ pub enum ComputeCmd {
 /// `entangle compute dispatch` flags.
 #[derive(Args)]
 pub struct DispatchArgs {
-    /// Plugin ID in `<publisher>/<name>@<version>` format.
+    /// Loaded plugin: `<publisher>/<name>@<version>`, or without the version
+    /// (or the publisher) when one loaded plugin matches.
     pub plugin_id: String,
 
     /// Inline input string (UTF-8). Mutually exclusive with --input-file.
@@ -80,7 +83,7 @@ pub struct DispatchArgs {
     pub timeout_ms: u64,
 
     /// Required CPU cores (fractional; 0 = no requirement).
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = parse_cpu_cores, allow_negative_numbers = true)]
     pub cpu_cores: f32,
 
     /// Required host memory in bytes (0 = no requirement).
@@ -160,6 +163,16 @@ pub struct DispatchArgs {
     /// Print the result as one JSON object.
     #[arg(long)]
     pub json: bool,
+
+    /// Write the raw output bytes to stdout with nothing added, for piping;
+    /// the placement and replica lines go to stderr.
+    #[arg(long, conflicts_with_all = ["output_file", "json"])]
+    pub raw: bool,
+
+    /// Write the raw output bytes to this file; the placement and replica
+    /// lines go to stderr.
+    #[arg(long, conflicts_with = "json")]
+    pub output_file: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -179,12 +192,6 @@ pub async fn run(args: ComputeArgs) -> anyhow::Result<()> {
 
 fn rpc_client() -> RpcClient {
     RpcClient::new(RpcClient::default_socket())
-}
-
-pub(super) fn allow_local() -> bool {
-    std::env::var("ENTANGLE_ALLOW_LOCAL")
-        .map(|v| !v.is_empty())
-        .unwrap_or(false)
 }
 
 pub(super) fn build_kernel() -> anyhow::Result<Kernel> {
@@ -293,6 +300,24 @@ fn resolve_max_attempts(a: &DispatchArgs, workload: Option<Workload>) -> Option<
     a.max_attempts.or(match workload {
         Some(Workload::C) => Some(3),
         _ => None,
+    })
+}
+
+/// `--cpu-cores`: a finite number, 0 or more. `f32` also parses `nan`,
+/// `inf` and negative numbers.
+fn parse_cpu_cores(s: &str) -> Result<f32, String> {
+    match s.parse::<f32>() {
+        Ok(n) if n.is_finite() && n >= 0.0 => Ok(n),
+        _ => Err("ENTANGLE-E0605: must be a finite number, 0 or more".to_owned()),
+    }
+}
+
+/// `--gpu-vram-min-mib` in bytes.
+fn gpu_vram_min_bytes(mib: u64) -> anyhow::Result<u64> {
+    mib.checked_mul(1024 * 1024).ok_or_else(|| {
+        anyhow::anyhow!(
+            "ENTANGLE-E0605: --gpu-vram-min-mib {mib} is more bytes than fit in 64 bits"
+        )
     })
 }
 
@@ -429,8 +454,10 @@ fn compute_result(result: DispatchResult) -> ComputeDispatchResult {
     }
 }
 
-fn print_dispatch_output(r: &ComputeDispatchResult, json: bool) -> anyhow::Result<()> {
-    if json {
+/// Print a result as `a` asks: one JSON object, a text report on stdout, or
+/// (`--raw`, `--output-file`) the output bytes alone and the report on stderr.
+fn print_dispatch_output(r: &ComputeDispatchResult, a: &DispatchArgs) -> anyhow::Result<()> {
+    if a.json {
         let body = serde_json::json!({
             "chosen_peer": r.chosen_peer,
             "score": r.score,
@@ -449,17 +476,37 @@ fn print_dispatch_output(r: &ComputeDispatchResult, json: bool) -> anyhow::Resul
         println!("{}", serde_json::to_string(&body)?);
         return Ok(());
     }
-    println!("Chosen: {} (score={:.2})", r.chosen_peer, r.score);
-    println!("Reason: {}", r.reason);
-    if let Some(t) = &r.task_id {
-        println!("Task: {t}  (entangle trace task {t})");
+    match OutputSink::from_flags(a.output_file.clone(), a.raw) {
+        OutputSink::Pretty => {
+            write_report(&mut std::io::stdout().lock(), r, true)?;
+            Ok(())
+        }
+        sink => {
+            write_report(&mut std::io::stderr().lock(), r, false)?;
+            sink.write(&r.output)
+        }
     }
-    match std::str::from_utf8(&r.output) {
-        Ok(s) if !s.contains('\x00') => println!("Output: {s}"),
-        _ => println!("Output: {}", BASE64.encode(&r.output)),
+}
+
+/// The text report of a result, with or without its `Output:` line.
+fn write_report(
+    w: &mut dyn std::io::Write,
+    r: &ComputeDispatchResult,
+    with_output: bool,
+) -> std::io::Result<()> {
+    writeln!(w, "Chosen: {} (score={:.2})", r.chosen_peer, r.score)?;
+    writeln!(w, "Reason: {}", r.reason)?;
+    if let Some(t) = &r.task_id {
+        writeln!(w, "Task: {t}  (entangle trace task {t})")?;
+    }
+    if with_output {
+        match std::str::from_utf8(&r.output) {
+            Ok(s) if !s.contains('\x00') => writeln!(w, "Output: {s}")?,
+            _ => writeln!(w, "Output: {}", BASE64.encode(&r.output))?,
+        }
     }
     if let Some(c) = &r.executed_component {
-        println!("Component: {c}");
+        writeln!(w, "Component: {c}")?;
     }
     if r.attempts.len() > r.replicas.len().max(1) {
         for at in &r.attempts {
@@ -469,29 +516,31 @@ fn print_dispatch_output(r: &ComputeDispatchResult, json: bool) -> anyhow::Resul
                 None => at.kind.clone(),
             };
             match &at.error {
-                Some(e) => println!(
+                Some(e) => writeln!(
+                    w,
                     "Attempt: replica {} {kind} on {} ({place}) {} after {}ms: {e}",
                     at.replica, at.peer, at.outcome, at.elapsed_ms
-                ),
-                None => println!(
+                )?,
+                None => writeln!(
+                    w,
                     "Attempt: replica {} {kind} on {} ({place}) {} after {}ms",
                     at.replica, at.peer, at.outcome, at.elapsed_ms
-                ),
+                )?,
             }
         }
     }
     if r.replicas.len() > 1 {
         if let Some(h) = &r.policy_hash {
-            println!("Policy: {h}");
+            writeln!(w, "Policy: {h}")?;
         }
         if let Some((agreeing, pairs)) = r.pair_agreement {
-            println!("Agreement: {agreeing} of {pairs} replica pairs");
+            writeln!(w, "Agreement: {agreeing} of {pairs} replica pairs")?;
         }
         for rep in &r.replicas {
             let place = if rep.remote { "remote" } else { "local" };
             match &rep.error {
-                Some(e) => println!("Replica: {} ({place}) {}: {e}", rep.peer, rep.status),
-                None => println!("Replica: {} ({place}) {}", rep.peer, rep.status),
+                Some(e) => writeln!(w, "Replica: {} ({place}) {}: {e}", rep.peer, rep.status)?,
+                None => writeln!(w, "Replica: {} ({place}) {}", rep.peer, rep.status)?,
             }
         }
     }
@@ -515,10 +564,11 @@ async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
     let integrity_rpc = resolve_integrity(&a, workload)?;
     let max_output_bytes = resolve_max_output_bytes(&a, workload);
     let max_attempts = resolve_max_attempts(&a, workload);
-    let gpu_vram_min_bytes = a.gpu_vram_min_mib * 1024 * 1024;
+    let gpu_vram_min_bytes = gpu_vram_min_bytes(a.gpu_vram_min_mib)?;
 
+    let client = rpc_client();
     let params = ComputeDispatchParams {
-        plugin_id: a.plugin_id.clone(),
+        plugin_id: plugin_ref::resolve_on_daemon(&client, &a.plugin_id).await?,
         input: input_bytes.clone(),
         timeout_ms: a.timeout_ms,
         cpu_cores: a.cpu_cores,
@@ -530,9 +580,8 @@ async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
         max_attempts,
     };
 
-    let client = rpc_client();
     match client.compute_dispatch(params).await {
-        Ok(r) => print_dispatch_output(&r, a.json),
+        Ok(r) => print_dispatch_output(&r, &a),
         Err(RpcError::DaemonNotRunning(_)) => {
             if allow_local() {
                 let limits = (max_output_bytes, max_attempts);
@@ -560,20 +609,19 @@ async fn dispatch_local(
 
     let kernel = Arc::new(build_kernel()?);
 
-    // Parse plugin id.
-    let pid =
-        PluginId::from_str(&a.plugin_id).map_err(|e| anyhow::anyhow!("invalid plugin id: {e}"))?;
+    let wanted: PluginRef = a.plugin_id.parse()?;
 
     // A fresh kernel has nothing loaded: load the task plugin from its signed
     // package first, or every invoke fails "not loaded".
     let plugin_dir = match &a.plugin_dir {
         Some(d) => d.clone(),
         None => {
-            let d = config::entangle_dir().join("plugins").join(&pid.name);
+            let d = config::entangle_dir().join("plugins").join(wanted.name());
             if !d.is_dir() {
                 anyhow::bail!(
-                    "--allow-local needs the signed package of {pid}: pass --plugin-dir <DIR> \
+                    "--allow-local needs the signed package of {}: pass --plugin-dir <DIR> \
                      (looked in {})",
+                    a.plugin_id,
                     d.display()
                 );
             }
@@ -584,10 +632,11 @@ async fn dispatch_local(
         .load_plugin_from_dir(&plugin_dir)
         .await
         .map_err(|e| anyhow::anyhow!("loading plugin from {}: {e}", plugin_dir.display()))?;
-    if loaded != pid {
+    if !wanted.matches(&loaded) {
         anyhow::bail!(
-            "the plugin package in {} holds {loaded}, not {pid}",
-            plugin_dir.display()
+            "the plugin package in {} holds {loaded}, not {}",
+            plugin_dir.display(),
+            a.plugin_id
         );
     }
 
@@ -658,7 +707,7 @@ async fn dispatch_local(
         }
     };
 
-    let mut task = OneShotTask::with_defaults(pid, input_bytes);
+    let mut task = OneShotTask::with_defaults(loaded, input_bytes);
     task.resources = resources;
     task.integrity = integrity_policy;
     task.timeout_ms = a.timeout_ms;
@@ -674,7 +723,7 @@ async fn dispatch_local(
         .await
         .map_err(|e| anyhow::anyhow!("dispatch error: {e}"))?;
 
-    print_dispatch_output(&compute_result(result), a.json)
+    print_dispatch_output(&compute_result(result), a)
 }
 
 #[cfg(test)]
@@ -692,6 +741,25 @@ mod tests {
         let mut full = vec!["dispatch", "0123456789abcdef0123456789abcdef/demo@0.1.0"];
         full.extend_from_slice(argv);
         Cli::try_parse_from(full).expect("args").a
+    }
+
+    #[test]
+    fn resource_numbers_out_of_range_are_refused() {
+        use clap::Parser as _;
+        let id = "0123456789abcdef0123456789abcdef/demo@0.1.0";
+        for bad in ["nan", "NaN", "inf", "-inf", "-1", "-0.5", "1e39", "two"] {
+            let flag = format!("--cpu-cores={bad}");
+            let Err(err) = Cli::try_parse_from(["dispatch", id, &flag]) else {
+                panic!("{bad} was accepted");
+            };
+            assert!(err.to_string().contains("ENTANGLE-E0605"), "{bad}: {err}");
+        }
+        assert_eq!(args(&["--cpu-cores", "0"]).cpu_cores, 0.0);
+        assert_eq!(args(&["--cpu-cores", "2.5"]).cpu_cores, 2.5);
+
+        assert_eq!(gpu_vram_min_bytes(3).unwrap(), 3 * 1024 * 1024);
+        let err = gpu_vram_min_bytes(u64::MAX).unwrap_err();
+        assert!(err.to_string().contains("ENTANGLE-E0605"), "{err}");
     }
 
     #[test]

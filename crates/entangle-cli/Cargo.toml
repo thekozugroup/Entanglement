@@ -16,6 +16,9 @@ path = "src/main.rs"
 entangle-types     = { workspace = true }
 entangle-fsutil    = { workspace = true }
 entangle-runtime   = { workspace = true }
+# `entangle version` prints the linked Wasmtime's version. Already in the graph
+# via entangle-runtime: no new build cost.
+entangle-aot       = { workspace = true }
 entangle-signing   = { workspace = true }
 entangle-oci       = { workspace = true }
 entangle-manifest  = { workspace = true }

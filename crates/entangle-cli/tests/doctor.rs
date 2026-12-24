@@ -387,3 +387,97 @@ fn doctor_fails_on_a_keyring_that_cannot_be_used() {
     let text = report();
     assert!(text.contains("ENTANGLE-E0436"), "{text}");
 }
+
+// ---------------------------------------------------------------------------
+// config row: the whole file, as the daemon loads it.
+// ---------------------------------------------------------------------------
+
+/// Run doctor with `config` as `~/.entangle/config.toml`; return its whole
+/// output and whether it exited 0.
+fn doctor_with_config(config: &str) -> (String, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let entangle_dir = dir.path().join(".entangle");
+    fs::create_dir_all(&entangle_dir).unwrap();
+    fs::write(entangle_dir.join("config.toml"), config).unwrap();
+    let output = doctor_cmd(dir.path()).output().unwrap();
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        output.status.success(),
+    )
+}
+
+#[test]
+fn doctor_config_row_fails_on_anything_the_daemon_refuses() {
+    for (config, names) in [
+        // A misspelled key in a section the CLI itself reads.
+        ("[mesh]\ntransport = [\"local\"]\n", "transport"),
+        // Sections only the daemon reads.
+        ("[runtime]\nbus_capacity = \"many\"\n", "bus_capacity"),
+        ("[shceduler]\n", "shceduler"),
+        ("[logs]\ncapture_level = \"loud\"\n", "capture_level"),
+        ("[security]\nmax_tier_allowed = 9\n", "max_tier_allowed"),
+    ] {
+        let (stdout, ok) = doctor_with_config(config);
+        let row = stdout
+            .lines()
+            .position(|l| l.split_whitespace().nth(1) == Some("config"))
+            .unwrap_or_else(|| panic!("no config row in:\n{stdout}"));
+        // The parser's message runs over several lines.
+        let rest = stdout.lines().skip(row).collect::<Vec<_>>().join("\n");
+        assert!(
+            stdout.lines().nth(row).unwrap().contains("[fail]"),
+            "{config:?}:\n{stdout}"
+        );
+        assert!(rest.contains("ENTANGLE-E0882"), "{config:?}:\n{stdout}");
+        assert!(rest.contains(names), "{config:?}:\n{stdout}");
+        assert!(!ok, "{config:?}: doctor must exit non-zero");
+    }
+}
+
+/// `multi_node` without a peer is the peers row's finding, not the config's.
+#[test]
+fn doctor_config_row_accepts_daemon_only_sections() {
+    let (stdout, _) = doctor_with_config(
+        "[mesh]\nmulti_node = true\n[runtime]\nbus_capacity = 64\n[logs]\ncapture_level = \"warn\"\n",
+    );
+    let row = stdout
+        .lines()
+        .find(|l| l.split_whitespace().nth(1) == Some("config"))
+        .unwrap_or_else(|| panic!("no config row in:\n{stdout}"));
+    assert!(row.contains("[ok]"), "{row}");
+}
+
+// ---------------------------------------------------------------------------
+// print-platform
+// ---------------------------------------------------------------------------
+
+/// The platform line, the host's primitives and the tier-5 plan with and
+/// without network, under the default policy (spec §3.5).
+#[test]
+fn print_platform_shows_the_host_and_both_tier5_plans() {
+    use entangle_runtime::os_sandbox;
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::cargo_bin("entangle")
+        .unwrap()
+        .arg("print-platform")
+        .env("HOME", dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+
+    let plan = |network| match os_sandbox::plan_for(network, os_sandbox::Policy::default()) {
+        Ok(plan) => plan.describe(),
+        Err(e) => format!("refused — {e}"),
+    };
+    let expected = format!(
+        "{} {} (sandbox: {})\n  host:      {}\n  tier-5 (no network): {}\n  \
+         tier-5 (with network): {}\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        entangle_runtime::probe_os_sandbox().description(),
+        os_sandbox::host_support().describe(),
+        plan(false),
+        plan(true),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+}

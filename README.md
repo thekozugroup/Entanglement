@@ -31,7 +31,7 @@ For a hands-on tour from `entangle init` through plugin invocation and peer pair
 
 ## Stack
 
-- Rust workspace: 29 members (28 crates under `crates/` plus `tools/xtask`). See [`STATUS.md`](./STATUS.md) for each crate.
+- Rust workspace: 30 members (29 crates under `crates/` plus `tools/xtask`). See [`STATUS.md`](./STATUS.md) for each crate.
 - Wasmtime + WASI 0.2 component model.
 - Transports: mDNS-SD on the LAN, Iroh QUIC (identity-bound), Tailscale (X25519 + Ed25519 key exchange, ChaCha20-Poly1305 frames, tailnet-only sources).
 - Ed25519 publisher signing + BLAKE3 artifact hashing.

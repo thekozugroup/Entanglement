@@ -1599,6 +1599,7 @@ dependencies = [
  "entangle-core",
  "entangle-fsutil",
  "entangle-host",
+ "entangle-inference",
  "entangle-manifest",
  "entangle-mesh-iroh",
  "entangle-mesh-local",
@@ -1616,6 +1617,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "parking_lot",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "tempfile",
@@ -1682,6 +1684,7 @@ dependencies = [
  "dialoguer",
  "directories",
  "entangle-agent-host",
+ "entangle-aot",
  "entangle-bin",
  "entangle-biscuits",
  "entangle-broker",
@@ -1763,6 +1766,23 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wat",
+]
+
+[[package]]
+name = "entangle-inference"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

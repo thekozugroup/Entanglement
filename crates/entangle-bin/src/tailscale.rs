@@ -328,19 +328,20 @@ mod tests {
 }
 
 #[cfg(all(test, unix))]
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+
+#[cfg(all(test, unix))]
 mod version_tests {
+    use super::fake_exe::write_executable;
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
 
     fn fake_cli(dir: &std::path::Path, version: &str) -> String {
         let path = dir.join(format!("tailscale-{version}"));
-        // Written whole before it is made executable and spawned.
-        std::fs::write(
+        write_executable(
             &path,
             format!("#!/bin/sh\ncase \"$1\" in version) echo {version} ;; *) exit 1 ;; esac\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path.display().to_string()
     }
 
@@ -394,15 +395,13 @@ mod version_tests {
             Some(json) => format!("status) echo '{json}' ;;"),
             None => "status) exit 1 ;;".to_owned(),
         };
-        std::fs::write(
+        write_executable(
             &path,
             format!(
                 "#!/bin/sh\ncase \"$1\" in version) echo 'unknown command' >&2; exit 1 ;; \
                  {status_arm} *) exit 1 ;; esac\n"
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path.display().to_string()
     }
 
@@ -437,16 +436,14 @@ mod version_tests {
 
         // A new CLI in front of an old tailscaled.
         let path = dir.path().join("split");
-        std::fs::write(
+        write_executable(
             &path,
             format!(
                 "#!/bin/sh\ncase \"$1\" in version) echo 1.76.1 ;; status) echo '{}' ;; \
                  *) exit 1 ;; esac\n",
                 running("1.50.0")
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let split = mesh_with(path.display().to_string());
         let text = format!("{:#}", check_version(&split).await.unwrap_err());
         assert!(

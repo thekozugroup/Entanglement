@@ -307,7 +307,7 @@ fn redact_attrs(attrs: Vec<(String, AttrValue)>) -> Vec<(String, AttrValue)> {
         .collect()
 }
 
-fn redact_span(mut s: SpanRecord) -> SpanRecord {
+pub(crate) fn redact_span(mut s: SpanRecord) -> SpanRecord {
     s.attributes = redact_attrs(s.attributes);
     s.events = s
         .events
@@ -316,6 +316,7 @@ fn redact_span(mut s: SpanRecord) -> SpanRecord {
             time: e.time,
             name: redact::redact_text(&e.name).into_owned(),
             attributes: redact_attrs(e.attributes),
+            plugin_output: e.plugin_output,
         })
         .collect();
     if let crate::context::SpanStatus::Error(m) = &s.status {

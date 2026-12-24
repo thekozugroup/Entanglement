@@ -142,8 +142,8 @@ impl Config {
     /// The checks the daemon makes on a parsed file before it starts
     /// anything (beyond those `toml::from_str` already makes): the OTLP
     /// exporter settings, the log buffer settings, the metrics listen address
-    /// (when enabled), the
-    /// transport routing policy, and the `mesh.tailscale` settings.
+    /// (when enabled), the inference server (when enabled), the transport
+    /// routing policy, and the `mesh.tailscale` settings.
     ///
     /// `entangle config set` runs this on the edited file before writing it,
     /// so it never writes a file the daemon would refuse at startup.
@@ -159,6 +159,10 @@ impl Config {
         if self.metrics.enabled {
             crate::metrics_server::resolve_listen(&self.metrics).context("[metrics] is invalid")?;
         }
+        self.runtime
+            .inference
+            .adapter()
+            .context("[runtime.inference] is invalid")?;
         self.mesh
             .route_policy()
             .context("[mesh] preferred / [mesh.overrides]")?;
@@ -332,6 +336,7 @@ impl Default for MetricsSection {
 /// enabled = true
 /// endpoint = "http://localhost:4318"   # OTLP/HTTP (JSON); 4317 is gRPC
 /// service_name = "entangled"
+/// # include_plugin_output = true     # also send what plugins print
 /// ```
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -441,6 +446,10 @@ pub struct OtlpSection {
     pub endpoint: String,
     /// `service.name` resource attribute.
     pub service_name: String,
+    /// Send the lines plugins print and the text of errors that can quote a
+    /// plugin. Off by default (spec §9.4: telemetry never carries plugin
+    /// payload).
+    pub include_plugin_output: bool,
 }
 
 impl Default for OtlpSection {
@@ -450,6 +459,7 @@ impl Default for OtlpSection {
             enabled: false,
             endpoint: d.endpoint,
             service_name: d.service_name,
+            include_plugin_output: false,
         }
     }
 }
@@ -467,6 +477,7 @@ impl TelemetrySection {
         let cfg = entangle_observability::OtelConfig {
             endpoint: self.otlp.endpoint.clone(),
             service_name: self.otlp.service_name.clone(),
+            include_plugin_output: self.otlp.include_plugin_output,
             ..Default::default()
         };
         entangle_observability::otel::validate(&cfg)?;
@@ -886,6 +897,8 @@ impl Default for SecurityConfig {
 /// aot_cache = true                 # default; false compiles every load
 /// aot_cache_max_mb = 512           # GC evicts least recently used above this
 /// aot_cache_max_unused_days = 30   # GC removes entries unused this long
+/// precompile_idle = true           # default; compile installed packages early
+/// # [runtime.inference]            # see [`InferenceSection`]
 /// ```
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -903,6 +916,13 @@ pub struct RuntimeConfig {
     /// The maintenance loop removes AOT cache entries not used for this
     /// many days (default 30).
     pub aot_cache_max_unused_days: u64,
+    /// While no plugin call is running, compile the packages installed under
+    /// `~/.entangle/plugins` into the AOT cache (spec §9.5). Default `true`;
+    /// without effect when `aot_cache` is off.
+    pub precompile_idle: bool,
+    /// `[runtime.inference]` — a local inference server (see
+    /// [`InferenceSection`]).
+    pub inference: InferenceSection,
 }
 
 /// The largest `[runtime] bus_capacity`. The bus allocates its whole buffer
@@ -927,7 +947,87 @@ impl Default for RuntimeConfig {
             aot_cache: true,
             aot_cache_max_mb: 512,
             aot_cache_max_unused_days: 30,
+            precompile_idle: true,
+            inference: InferenceSection::default(),
         }
+    }
+}
+
+/// `[runtime.inference]` — an OpenAI-compatible inference server on this
+/// machine (spec §7.0, workload A).
+///
+/// ```toml
+/// [runtime.inference]
+/// enabled = true                        # default false
+/// endpoint = "http://127.0.0.1:8080"    # loopback IP addresses only
+/// models = ["llama-3.3-70b"]            # names the server knows; required
+/// max_concurrent = 2                    # requests at once; more are refused
+/// max_request_bytes = 1048576
+/// max_response_bytes = 16777216         # as sent by the server, per request
+/// max_tokens = 4096                     # most tokens one request may ask for
+/// timeout_secs = 600                    # longest time for one request
+/// ```
+///
+/// The daemon checks the section at startup when it is enabled
+/// (`ENTANGLE-E0580`–`E0583`). It does not offer the models to peers yet: the
+/// stream server runs only `stream-plugin` components.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct InferenceSection {
+    /// Use the inference server. Off by default.
+    pub enabled: bool,
+    /// Base address of the server.
+    pub endpoint: String,
+    /// Names of the models to offer.
+    pub models: Vec<String>,
+    /// Requests that may run at once.
+    pub max_concurrent: usize,
+    /// Largest accepted request.
+    pub max_request_bytes: usize,
+    /// Most bytes read from the server per request.
+    pub max_response_bytes: usize,
+    /// Most tokens one request may ask for.
+    pub max_tokens: u32,
+    /// Longest time one request may take, in seconds.
+    pub timeout_secs: u64,
+}
+
+impl Default for InferenceSection {
+    fn default() -> Self {
+        let d = entangle_inference::InferenceConfig::default();
+        Self {
+            enabled: false,
+            endpoint: d.endpoint,
+            models: d.models,
+            max_concurrent: d.max_concurrent,
+            max_request_bytes: d.max_request_bytes,
+            max_response_bytes: d.max_response_bytes,
+            max_tokens: d.max_tokens,
+            timeout_secs: d.timeout.as_secs(),
+        }
+    }
+}
+
+impl InferenceSection {
+    /// The adapter this section describes, or `None` when it is off (the
+    /// other keys are then not checked). Does not contact the server.
+    pub fn adapter(
+        &self,
+    ) -> Result<Option<entangle_inference::InferenceAdapter>, entangle_inference::InferenceError>
+    {
+        if !self.enabled {
+            return Ok(None);
+        }
+        entangle_inference::InferenceAdapter::new(entangle_inference::InferenceConfig {
+            endpoint: self.endpoint.clone(),
+            models: self.models.clone(),
+            max_concurrent: self.max_concurrent,
+            max_request_bytes: self.max_request_bytes,
+            max_response_bytes: self.max_response_bytes,
+            max_tokens: self.max_tokens,
+            timeout: std::time::Duration::from_secs(self.timeout_secs),
+        })
+        .map(Some)
     }
 }
 
@@ -1340,6 +1440,10 @@ max_tier_allowed = 2
         assert_eq!(cfg.metrics.listen, "127.0.0.1:9464");
         assert!(!cfg.metrics.allow_non_loopback);
         assert!(!cfg.telemetry.otlp.enabled);
+        assert!(!cfg.telemetry.otlp.include_plugin_output);
+        assert!(cfg.runtime.precompile_idle, "on unless turned off");
+        let off: Config = toml::from_str("[runtime]\nprecompile_idle = false\n").unwrap();
+        assert!(!off.runtime.precompile_idle);
         assert_eq!(cfg.telemetry.otlp.endpoint, "http://localhost:4318");
         assert_eq!(cfg.telemetry.otlp.service_name, "entangled");
         assert!(cfg.telemetry.otel_config().unwrap().is_none());
@@ -1349,7 +1453,8 @@ max_tier_allowed = 2
     fn metrics_and_otlp_sections_parse_and_reject_unknown_keys() {
         let cfg: Config = toml::from_str(
             "[metrics]\nenabled = true\nlisten = \"0.0.0.0:9\"\nallow_non_loopback = true\n\
-             [telemetry.otlp]\nenabled = true\nendpoint = \"http://c:4318\"\nservice_name = \"n\"\n",
+             [telemetry.otlp]\nenabled = true\nendpoint = \"http://c:4318\"\nservice_name = \"n\"\n\
+             include_plugin_output = true\n",
         )
         .unwrap();
         assert!(cfg.metrics.enabled && cfg.metrics.allow_non_loopback);
@@ -1358,6 +1463,7 @@ max_tier_allowed = 2
             (otel.endpoint.as_str(), otel.service_name.as_str()),
             ("http://c:4318", "n")
         );
+        assert!(otel.include_plugin_output);
         assert!(toml::from_str::<Config>("[metrics]\nbogus = 1\n").is_err());
         assert!(toml::from_str::<Config>("[telemetry.otlp]\nbogus = 1\n").is_err());
         // Round trip keeps both sections.
@@ -1486,6 +1592,53 @@ max_tier_allowed = 2
         for n in [1, MAX_BUS_CAPACITY] {
             assert_eq!(parse(n).unwrap().runtime.bus_capacity, n);
         }
+    }
+
+    #[test]
+    fn inference_is_off_by_default_and_checked_when_enabled() {
+        let parse = |body: &str| -> Config {
+            toml::from_str(&format!("[runtime.inference]\n{body}")).expect("parses")
+        };
+        assert!(Config::default()
+            .runtime
+            .inference
+            .adapter()
+            .unwrap()
+            .is_none());
+        parse("endpoint = \"http://192.0.2.1:1\"\n")
+            .validate()
+            .expect("a disabled section is not checked");
+
+        let on = parse("enabled = true\nmodels = [\"a\", \"b\"]\n");
+        on.validate().unwrap();
+        let adapter = on.runtime.inference.adapter().unwrap().expect("enabled");
+        assert_eq!(adapter.models(), ["a", "b"]);
+
+        for (body, code) in [
+            ("", "E0582"),
+            (
+                "models = [\"a\"]\nendpoint = \"http://localhost:1\"\n",
+                "E0580",
+            ),
+            (
+                "models = [\"a\"]\nendpoint = \"http://192.0.2.1:1\"\n",
+                "E0581",
+            ),
+            ("models = [\"a\"]\nmax_concurrent = 0\n", "E0583"),
+            ("models = [\"a\"]\nmax_request_bytes = 0\n", "E0583"),
+            ("models = [\"a\"]\nmax_response_bytes = 0\n", "E0583"),
+            ("models = [\"a\"]\nmax_tokens = 0\n", "E0583"),
+            ("models = [\"a\"]\ntimeout_secs = 0\n", "E0583"),
+        ] {
+            let err = parse(&format!("enabled = true\n{body}"))
+                .validate()
+                .unwrap_err();
+            assert!(format!("{err:#}").contains(code), "{body}: {err:#}");
+        }
+        assert!(
+            toml::from_str::<Config>("[runtime.inference]\napi_key = \"x\"\n").is_err(),
+            "an unknown key is refused"
+        );
     }
 
     #[test]

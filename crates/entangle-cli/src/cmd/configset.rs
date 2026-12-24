@@ -167,6 +167,7 @@ const fn plain(
 }
 
 const R: Applies = Applies::Restart;
+const INFERENCE: &[&str] = &["runtime", "inference"];
 
 /// Every key `config set|get|unset` knows. `mesh.overrides.<peer-id>` is
 /// accepted in addition (one transport or a list, see [`Kind::Transport`]).
@@ -219,6 +220,87 @@ pub const KEYS: &[KeySpec] = &[
         },
         R,
         "AOT cache entries unused this many days are removed (default 30)",
+    ),
+    plain(
+        "runtime.inference.enabled",
+        INFERENCE,
+        "enabled",
+        Kind::Bool,
+        R,
+        "use an OpenAI-compatible inference server on this machine (set models first)",
+    ),
+    plain(
+        "runtime.inference.endpoint",
+        INFERENCE,
+        "endpoint",
+        Kind::Str,
+        R,
+        "address of the inference server, loopback only (default http://127.0.0.1:8080)",
+    ),
+    plain(
+        "runtime.inference.models",
+        INFERENCE,
+        "models",
+        Kind::StrList,
+        R,
+        "models to offer, as the inference server names them",
+    ),
+    plain(
+        "runtime.inference.max_concurrent",
+        INFERENCE,
+        "max_concurrent",
+        Kind::Int { min: 1, max: 64 },
+        R,
+        "inference requests at once; further ones are refused (default 2)",
+    ),
+    plain(
+        "runtime.inference.max_request_bytes",
+        INFERENCE,
+        "max_request_bytes",
+        Kind::Int {
+            min: 1024,
+            max: 16 << 20,
+        },
+        R,
+        "largest inference request (default 1048576)",
+    ),
+    plain(
+        "runtime.inference.max_response_bytes",
+        INFERENCE,
+        "max_response_bytes",
+        Kind::Int {
+            min: 1024,
+            max: 256 << 20,
+        },
+        R,
+        "most bytes read from the inference server per request (default 16777216)",
+    ),
+    plain(
+        "runtime.inference.max_tokens",
+        INFERENCE,
+        "max_tokens",
+        Kind::Int {
+            min: 1,
+            max: 1_000_000,
+        },
+        R,
+        "most tokens one inference request may ask for (default 4096)",
+    ),
+    plain(
+        "runtime.inference.timeout_secs",
+        INFERENCE,
+        "timeout_secs",
+        Kind::Int { min: 1, max: 3600 },
+        R,
+        "longest time for one inference request (default 600)",
+    ),
+    plain(
+        "runtime.precompile_idle",
+        &["runtime"],
+        "precompile_idle",
+        Kind::Bool,
+        R,
+        "compile installed packages while the daemon is idle (default true)",
     ),
     plain(
         "mesh.transports",
@@ -493,6 +575,14 @@ pub const KEYS: &[KeySpec] = &[
         Kind::Str,
         R,
         "service.name resource attribute",
+    ),
+    plain(
+        "telemetry.otlp.include_plugin_output",
+        &["telemetry", "otlp"],
+        "include_plugin_output",
+        Kind::Bool,
+        R,
+        "also export what plugins print and errors quoting them",
     ),
     plain(
         "telemetry.trace_store.max_spans",
@@ -1190,6 +1280,8 @@ mod tests {
                 ("scheduler.speculation_factor", _) => "2.5",
                 ("telemetry.trace_store.max_spans", _) => "64",
                 ("logs.lines_per_source", _) => "16",
+                ("runtime.inference.max_request_bytes", _) => "1024",
+                ("runtime.inference.max_response_bytes", _) => "1024",
                 (_, Kind::Bool) => "true",
                 (_, Kind::Int { min, .. }) if min > 0 => "1",
                 (_, Kind::Int { .. }) => "7",
@@ -1221,6 +1313,30 @@ mod tests {
             assert!(shown.explicit, "{}", k.key);
             drop(parsed);
         }
+    }
+
+    /// The ranges here and the ones the daemon checks are the same, so
+    /// `config set` neither refuses a value the daemon takes nor writes one
+    /// that stops it.
+    #[test]
+    fn inference_ranges_are_those_of_the_daemon() {
+        let mut checked = 0;
+        for k in KEYS.iter().filter(|k| k.key.starts_with("runtime.inf")) {
+            let Kind::Int { min, max } = k.kind else {
+                continue;
+            };
+            checked += 1;
+            let name = k.key.rsplit('.').next().unwrap();
+            for (value, ok) in [(min - 1, false), (min, true), (max, true), (max + 1, false)] {
+                let text = format!(
+                    "[runtime.inference]\nenabled = true\nmodels = [\"m\"]\n{name} = {value}\n"
+                );
+                let cfg: entangle_bin::config::Config = toml::from_str(&text).unwrap();
+                assert_eq!(cfg.validate().is_ok(), ok, "{text}");
+                assert_eq!(parse_value(k.key, k.kind, &value.to_string()).is_ok(), ok);
+            }
+        }
+        assert_eq!(checked, 5);
     }
 
     #[test]

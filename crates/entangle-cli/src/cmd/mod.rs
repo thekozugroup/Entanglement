@@ -29,6 +29,7 @@ pub mod pair;
 pub mod pairlog;
 pub mod peers;
 pub mod perms;
+pub(crate) mod plugin_ref;
 pub mod plugins;
 pub mod qr;
 pub mod quickstart;

@@ -50,6 +50,21 @@ pub const MAX_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Probe timeout when the caller sends `0`.
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// The transports that are running: `local` (mDNS discovery), `iroh`,
+/// `tailscale`. A started tailscale transport is listed whether or not the
+/// tailnet is currently up (`diag/mesh` reports that separately).
+pub(crate) fn active_transports(state: &DaemonState) -> Vec<String> {
+    [
+        ("local", state.discovery.is_some()),
+        ("iroh", state.diag.iroh.is_some()),
+        ("tailscale", state.diag.tailscale.is_some()),
+    ]
+    .into_iter()
+    .filter(|&(_, running)| running)
+    .map(|(name, _)| name.to_owned())
+    .collect()
+}
+
 /// Build the mesh report. See the module docs.
 pub async fn mesh_report(
     state: &DaemonState,
@@ -64,13 +79,9 @@ pub async fn mesh_report(
     let diag = &state.diag;
 
     // ── transports and local endpoints ─────────────────────────────────────
-    let mut active = Vec::new();
+    let active = active_transports(state);
     let mut endpoints = Vec::new();
-    if state.discovery.is_some() {
-        active.push("local".to_owned());
-    }
     if let Some(iroh) = &diag.iroh {
-        active.push("iroh".to_owned());
         for address in iroh.node_addrs() {
             endpoints.push(DiagEndpoint {
                 transport: "iroh".into(),
@@ -79,7 +90,6 @@ pub async fn mesh_report(
         }
     }
     let tailscale = diag.tailscale.as_ref().map(|ts| {
-        active.push("tailscale".to_owned());
         endpoints.push(DiagEndpoint {
             transport: "tailscale".into(),
             address: ts.transport.local_addr().to_string(),

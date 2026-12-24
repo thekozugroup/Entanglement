@@ -69,6 +69,11 @@ impl Inflight {
         InflightToken(Arc::clone(self))
     }
 
+    /// Whether no call is running now.
+    pub(crate) fn is_idle(&self) -> bool {
+        *self.running.borrow() == 0
+    }
+
     /// Wait until no call is running.
     pub(crate) async fn idle(&self) {
         // The sender lives in `self`, so the wait cannot fail.

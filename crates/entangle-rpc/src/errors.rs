@@ -16,6 +16,8 @@ pub enum RpcError {
         code: i32,
         /// Human-readable error message from the server.
         message: String,
+        /// The error's machine-readable fields, when the daemon sent any.
+        data: Option<crate::methods::ErrorData>,
     },
 
     /// The socket file does not exist; the daemon is not running.
@@ -34,4 +36,24 @@ pub enum RpcError {
     /// The response did not conform to the expected JSON-RPC 2.0 structure.
     #[error("malformed response: {0}")]
     Malformed(String),
+
+    /// `ENTANGLE-E0603`: the response is not the JSON-RPC 2.0 answer to the
+    /// request: another version, another id, or both a result and an error.
+    #[error("ENTANGLE-E0603: not the response to this request: {0}")]
+    Envelope(String),
+
+    /// `ENTANGLE-E0604`: the request is longer than the daemon accepts for
+    /// its method (see [`crate::limits`]). Nothing was sent.
+    #[error(
+        "ENTANGLE-E0604: the {method} request is {size} bytes; the limit for this method is \
+         {limit} bytes"
+    )]
+    RequestTooLarge {
+        /// The method that was called.
+        method: String,
+        /// Length of the encoded request line.
+        size: usize,
+        /// The method's limit.
+        limit: usize,
+    },
 }

@@ -26,20 +26,32 @@
 //! - `logs/read`    → params `LogsReadParams` → `LogsReadResult` (see [`crate::obs`])
 //! - `trace/get`    → params `TraceGetParams` → `TraceGetResult` (see [`crate::obs`])
 //!
+//! An error carries `error.data.code`, its `ENTANGLE-Exxxx` code, when it
+//! has one, and a `compute/dispatch` refused by another node also
+//! `error.data.remote_code` ([`ErrorData`]).
+//!
+//! A request line longer than its method's limit
+//! ([`entangle_rpc::limits`]) is refused with `ENTANGLE-E0604` before its
+//! parameters are decoded.
+//!
 //! Every request is counted in `entangle_rpc_requests_total{method,outcome}`
 //! and timed in `entangle_rpc_request_duration_seconds{method}`; the `method`
 //! label is normalised to the implemented set, so clients cannot mint labels.
 
+mod envelope;
+
 use crate::state::DaemonState;
 use entangle_rpc::methods::{
     method, AffectedPlugin, ComputeDispatchParams, ComputeDispatchResult, ComputeIntegrity,
-    DiagMeshParams, MaxTierApplied, MaxTierApplyParams, MaxTierCancelParams, MaxTierCancelled,
-    MaxTierParams, MaxTierPlan, MeshStatusResult, MetricsExportResult, PermsListParams,
-    PermsRevokeParams, PermsRevokeResult, PluginDrain, PluginsInvokeParams, PluginsInvokeResult,
-    PluginsListResult, PluginsLoadParams, PluginsLoadResult, PluginsUnloadParams,
+    DiagMeshParams, ErrorData, MaxTierApplied, MaxTierApplyParams, MaxTierCancelParams,
+    MaxTierCancelled, MaxTierParams, MaxTierPlan, MeshStatusResult, MetricsExportResult,
+    PermsListParams, PermsRevokeParams, PermsRevokeResult, PluginDrain, PluginsInvokeParams,
+    PluginsInvokeResult, PluginsListResult, PluginsLoadParams, PluginsLoadResult,
+    PluginsUnloadParams,
 };
 use entangle_runtime::MaxTierRefusal;
-use serde::{Deserialize, Serialize};
+use entangle_scheduler::DispatchError;
+use serde::{de::DeserializeOwned, Serialize};
 use std::sync::Arc;
 use tracing::Instrument as _;
 
@@ -51,13 +63,11 @@ const MAX_INVOKE_TIMEOUT_MS: u64 = 5 * 60 * 1_000;
 
 // ── JSON-RPC envelope types ──────────────────────────────────────────────────
 
-#[derive(Deserialize)]
+/// A request whose envelope was accepted.
 struct Req {
-    #[allow(dead_code)]
-    jsonrpc: String,
     id: serde_json::Value,
     method: String,
-    #[serde(default)]
+    /// Read by [`route`]; stays null for the methods that carry task input.
     params: serde_json::Value,
 }
 
@@ -75,18 +85,53 @@ struct Resp<T: Serialize> {
 struct RpcError {
     code: i32,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<ErrorData>,
 }
 
 // ── error helpers ────────────────────────────────────────────────────────────
 
-fn error_resp(id: serde_json::Value, code: i32, message: impl Into<String>) -> String {
+/// An error response. `error.data.code` is the message's own
+/// `ENTANGLE-Exxxx` code, when it has one.
+pub(crate) fn error_resp(id: serde_json::Value, code: i32, message: impl Into<String>) -> String {
+    let message = message.into();
+    let data = envelope::error_code(&message).map(|c| ErrorData {
+        code: Some(c.to_owned()),
+        remote_code: None,
+    });
+    error_with_data(id, code, message, data)
+}
+
+/// The error response for a failed `compute/dispatch`: a refusal by another
+/// node also carries that node's reason as `error.data.remote_code`.
+fn dispatch_error_resp(id: serde_json::Value, error: &DispatchError) -> String {
+    let message = format!("dispatch error: {error}");
+    match error {
+        DispatchError::RemoteRejected { code, .. } => {
+            let data = ErrorData {
+                code: envelope::error_code(&message).map(str::to_owned),
+                remote_code: Some(code.as_str().to_owned()),
+            };
+            error_with_data(id, -32000, message, Some(data))
+        }
+        _ => error_resp(id, -32000, message),
+    }
+}
+
+fn error_with_data(
+    id: serde_json::Value,
+    code: i32,
+    message: String,
+    data: Option<ErrorData>,
+) -> String {
     let resp: Resp<serde_json::Value> = Resp {
         jsonrpc: "2.0",
         id,
         result: None,
         error: Some(RpcError {
             code,
-            message: message.into(),
+            message,
+            data,
         }),
     };
     serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"internal serialization error"}}"#.to_owned())
@@ -118,19 +163,47 @@ pub async fn dispatch(line: &str, state: &Arc<DaemonState>) -> String {
     };
 
     // -32700: Parse error
-    let req: Req = match serde_json::from_str(line) {
-        Ok(r) => r,
+    let head: envelope::Head = match serde_json::from_str(line) {
+        Ok(h) => h,
         Err(e) => {
-            tracing::debug!(error = %e, "JSON parse error");
-            let resp = error_resp(serde_json::Value::Null, -32700, format!("parse error: {e}"));
+            let resp = parse_error(serde_json::Value::Null, &e);
             record("unknown", &resp, "null");
             return resp;
         }
     };
+    let Some(id) = head.id.0 else {
+        let resp = error_resp(
+            serde_json::Value::Null,
+            -32600,
+            "invalid request: the id must be a string, a number or null",
+        );
+        record("unknown", &resp, "null");
+        return resp;
+    };
+    let req = Req {
+        id,
+        method: head.method,
+        params: serde_json::Value::Null,
+    };
     let id_json = serde_json::to_string(&req.id).unwrap_or_default();
 
+    let limit = entangle_rpc::limits::max_request_bytes(&req.method);
+    if line.len() > limit {
+        let resp = error_resp(
+            req.id,
+            -32600,
+            format!(
+                "ENTANGLE-E0604: invalid request: {} bytes, over the {limit} byte limit of this \
+                 method",
+                line.len()
+            ),
+        );
+        record(&req.method, &resp, &id_json);
+        return resp;
+    }
+
     // -32600: Invalid Request (jsonrpc field must be "2.0")
-    if req.jsonrpc != "2.0" {
+    if head.jsonrpc != "2.0" {
         let resp = error_resp(req.id, -32600, "invalid request: jsonrpc must be \"2.0\"");
         record("unknown", &resp, &id_json);
         return resp;
@@ -150,7 +223,7 @@ pub async fn dispatch(line: &str, state: &Arc<DaemonState>) -> String {
             "unknown"
         },
     );
-    let resp = route(req, state).instrument(span).await;
+    let resp = route(req, line, state).instrument(span).await;
     record(&method_name, &resp, &id_json);
     resp
 }
@@ -169,21 +242,53 @@ fn is_error_response(resp: &str, id_json: &str) -> bool {
         || !resp.starts_with(&prefix)
 }
 
-async fn route(req: Req, state: &Arc<DaemonState>) -> String {
+fn parse_error(id: serde_json::Value, error: &serde_json::Error) -> String {
+    tracing::debug!(%error, "JSON parse error");
+    error_resp(id, -32700, format!("parse error: {error}"))
+}
+
+/// The parameters of a method that carries task input, decoded straight into
+/// its type; the error response when they do not fit it.
+fn typed_params<P: DeserializeOwned>(id: &serde_json::Value, line: &str) -> Result<P, String> {
+    envelope::params(line).map_err(|e| {
+        if e.is_data() {
+            error_resp(id.clone(), -32602, format!("invalid params: {e}"))
+        } else {
+            parse_error(id.clone(), &e)
+        }
+    })
+}
+
+async fn route(mut req: Req, line: &str, state: &Arc<DaemonState>) -> String {
     // Debug-build fault point: a panic in the RPC server (spec §2.1).
     entangle_core::fault::inject("rpc");
+    // The methods with task input decode their parameters into their own type
+    // below; a JSON value of them would hold one node for every input byte.
+    if !matches!(
+        req.method.as_str(),
+        method::PLUGINS_INVOKE | method::COMPUTE_DISPATCH
+    ) {
+        req.params = match envelope::params(line) {
+            Ok(params) => params,
+            Err(e) => return parse_error(req.id, &e),
+        };
+    }
     match req.method.as_str() {
         m if m == method::VERSION => handle_version(req.id),
         m if m == method::TIME => handle_time(req.id),
         m if m == method::PLUGINS_LIST => handle_plugins_list(req.id, state),
         m if m == method::PLUGINS_LOAD => handle_plugins_load(req.id, req.params, state).await,
         m if m == method::PLUGINS_UNLOAD => handle_plugins_unload(req.id, req.params, state).await,
-        m if m == method::PLUGINS_INVOKE => handle_plugins_invoke(req.id, req.params, state).await,
+        m if m == method::PLUGINS_INVOKE => match typed_params(&req.id, line) {
+            Ok(p) => handle_plugins_invoke(req.id, p, state).await,
+            Err(resp) => resp,
+        },
         m if m == method::MESH_PEERS => handle_mesh_peers(req.id, state).await,
         m if m == method::MESH_STATUS => handle_mesh_status(req.id, state).await,
-        m if m == method::COMPUTE_DISPATCH => {
-            handle_compute_dispatch(req.id, req.params, state).await
-        }
+        m if m == method::COMPUTE_DISPATCH => match typed_params(&req.id, line) {
+            Ok(p) => handle_compute_dispatch(req.id, p, state).await,
+            Err(resp) => resp,
+        },
         m if m == method::SECURITY_PLAN_MAX_TIER => handle_security_plan(req.id, req.params, state),
         m if m == method::SECURITY_APPLY_MAX_TIER => {
             handle_security_apply(req.id, req.params, state).await
@@ -327,13 +432,9 @@ async fn handle_plugins_unload(
 
 async fn handle_plugins_invoke(
     id: serde_json::Value,
-    params: serde_json::Value,
+    p: PluginsInvokeParams,
     state: &Arc<DaemonState>,
 ) -> String {
-    let p: PluginsInvokeParams = match serde_json::from_value(params) {
-        Ok(v) => v,
-        Err(e) => return error_resp(id, -32602, format!("invalid params: {e}")),
-    };
     let plugin_id: entangle_types::plugin_id::PluginId = match p.plugin_id.parse() {
         Ok(pid) => pid,
         Err(e) => return error_resp(id, -32602, format!("invalid plugin id: {e}")),
@@ -631,7 +732,7 @@ fn handle_perms_revoke(
 /// identity keypair loaded at startup.
 async fn handle_compute_dispatch(
     id: serde_json::Value,
-    params: serde_json::Value,
+    p: ComputeDispatchParams,
     state: &Arc<DaemonState>,
 ) -> String {
     use entangle_types::{
@@ -641,10 +742,20 @@ async fn handle_compute_dispatch(
         task::{IntegrityPolicy, OneShotTask},
     };
 
-    let p: ComputeDispatchParams = match serde_json::from_value(params) {
-        Ok(v) => v,
-        Err(e) => return error_resp(id, -32602, format!("invalid params: {e}")),
-    };
+    // Checked here because not every client is the CLI: a negative number
+    // passes placement as no requirement at all, and a number too large for
+    // the type decodes as infinity.
+    if !p.cpu_cores.is_finite() || p.cpu_cores < 0.0 {
+        return error_resp(
+            id,
+            -32602,
+            format!(
+                "ENTANGLE-E0605: invalid params: cpu_cores must be a finite number, 0 or \
+                 more, got {}",
+                p.cpu_cores
+            ),
+        );
+    }
 
     // Parse plugin id.
     let plugin_id: PluginId = match p.plugin_id.parse() {
@@ -740,7 +851,7 @@ async fn handle_compute_dispatch(
             wire.task_id = Some(task_id.to_string());
             ok_resp(id, wire)
         }
-        Err(e) => error_resp(id, -32000, format!("dispatch error: {e}")),
+        Err(e) => dispatch_error_resp(id, &e),
     }
 }
 
@@ -1011,17 +1122,14 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
 /// `local_peer_id` is the real identity-derived hex. `trusted_peer_count` is
 /// the live count of peers that may run work from the PeerStore, while `seen_peer_count` is
 /// the live count of discovery sightings (which may include untrusted peers) —
-/// the two are distinct and must not be conflated. `transports_active`
-/// reflects what is actually running: `["local"]` when mDNS discovery is up,
-/// `[]` when no transport is configured.
+/// the two are distinct and must not be conflated. `transports_active` is the
+/// list `diag/mesh` reports ([`crate::diag::active_transports`]).
 async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> String {
     let trusted_peer_count = state.peer_store.trusted_count();
 
-    // Derive both the seen count and the transport list from the live
-    // discovery handle rather than hardcoding either.
-    let (seen_peer_count, transports_active) = match &state.discovery {
-        Some(d) => (d.snapshot_peers().await.len(), vec!["local".to_owned()]),
-        None => (0, vec![]),
+    let seen_peer_count = match &state.discovery {
+        Some(d) => d.snapshot_peers().await.len(),
+        None => 0,
     };
 
     ok_resp(
@@ -1029,9 +1137,83 @@ async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> 
         MeshStatusResult {
             local_peer_id: state.local_peer_id.to_hex(),
             local_display_name: state.local_display_name.clone(),
-            transports_active,
+            transports_active: crate::diag::active_transports(state),
             seen_peer_count,
             trusted_peer_count,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use entangle_scheduler::RemoteErrorCode;
+    use entangle_types::peer_id::PeerId;
+    use serde_json::{json, Value};
+
+    fn data_of(response: &str) -> Value {
+        serde_json::from_str::<Value>(response).unwrap()["error"]["data"].clone()
+    }
+
+    #[test]
+    fn every_remote_code_reaches_the_error_data() {
+        use RemoteErrorCode::*;
+        let all = [
+            NotAuthorized,
+            UnsupportedVersion,
+            MalformedRequest,
+            PluginNotLoaded,
+            InputTooLarge,
+            OutputTooLarge,
+            Execution,
+            Internal,
+            PolicyHashMismatch,
+            PolicyMutation,
+            UnknownTask,
+            DuplicateTask,
+            CapabilityRequired,
+            CapabilityRejected,
+            Cancelled,
+            Nondeterministic,
+        ];
+        let labels: std::collections::BTreeSet<_> = all.iter().map(|c| c.as_str()).collect();
+        assert_eq!(labels.len(), 16);
+        for code in all {
+            let error = DispatchError::RemoteRejected {
+                peer: PeerId::from_public_key_bytes(&[7; 32]),
+                code,
+                // The peer's text names another code; it is not taken.
+                message: "ENTANGLE-E0001: (internal)".to_owned(),
+            };
+            assert_eq!(
+                data_of(&dispatch_error_resp(json!(1), &error)),
+                json!({ "code": "ENTANGLE-E0403", "remote_code": code.as_str() })
+            );
+        }
+    }
+
+    #[test]
+    fn the_code_of_a_wrapped_error_is_found_and_a_quoted_one_is_not() {
+        let error = DispatchError::RemoteTransport {
+            peer: PeerId::from_public_key_bytes(&[7; 32]),
+            reason: "ENTANGLE-E0001".to_owned(),
+        };
+        assert_eq!(
+            data_of(&dispatch_error_resp(json!(1), &error)),
+            json!({ "code": "ENTANGLE-E0402" })
+        );
+        for (message, code) in [
+            ("ENTANGLE-E0750: would unload", Some("ENTANGLE-E0750")),
+            (
+                "server error: host: ENTANGLE-E0508: x",
+                Some("ENTANGLE-E0508"),
+            ),
+            ("method not found: ENTANGLE-E0001", None),
+            ("invalid plugin id: bad id ENTANGLE-E0001: x", None),
+            ("server error: plugin not loaded: x", None),
+        ] {
+            let data = data_of(&error_resp(json!(1), -32000, message));
+            assert_eq!(data["code"].as_str(), code, "{message}");
+        }
+    }
 }

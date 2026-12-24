@@ -25,6 +25,7 @@ entangle-runtime    = { workspace = true }
 entangle-signing    = { workspace = true }
 entangle-manifest   = { workspace = true }
 entangle-broker     = { workspace = true }
+entangle-inference  = { workspace = true }
 entangle-scheduler      = { path = "../entangle-scheduler" }
 entangle-peers          = { path = "../entangle-peers" }
 # The revocation-set adapter of the capability gate (`remote::StoreRevocations`).
@@ -40,6 +41,7 @@ tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "json"] }
 flate2 = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 toml = { workspace = true }

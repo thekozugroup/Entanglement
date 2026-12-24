@@ -43,7 +43,7 @@ failed on a fresh checkout because the key was gitignored.
 
 ## Crates
 
-29 workspace members: 28 crates under `crates/` and `tools/xtask`.
+30 workspace members: 29 crates under `crates/` and `tools/xtask`.
 
 | Crate | Purpose |
 |-------|---------|
@@ -70,6 +70,7 @@ failed on a fresh checkout because the key was gitignored.
 | `entangle-biscuits` | biscuit-auth wrapper, bridge attenuation, cumulative byte budget (`E0425`), templates `mesh.peer`, `compute.gpu-job`, `agent.session`, and the per-request token verifier used by remote tasks and streams |
 | `entangle-scheduler` | Worker pool, placement, dispatcher, multi-transport links, integrity validation and reputation, streaming task model |
 | `entangle-agent-host` | MCP config adapters (claude-code, codex, opencode), per-session gateway HTTP server |
+| `entangle-inference` | Client for an OpenAI-compatible inference server on the same machine (`[runtime.inference]`); the stream server does not use it yet |
 | `entangle-observability` | Tracing bootstrap, metrics registry and catalogue, OTLP/HTTP JSON exporter, trace context |
 | `entangle-atc-matrix` | Cross-check of §16 IDs against test names (see above) |
 | `entangle-cli` (`entangle`) | Operator CLI |

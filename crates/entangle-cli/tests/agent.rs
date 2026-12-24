@@ -3,8 +3,12 @@
 
 use assert_cmd::Command;
 use predicates::prelude::*;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
 use tempfile::TempDir;
+
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+use fake_exe::write_executable;
 
 fn entangle() -> Command {
     Command::cargo_bin("entangle").unwrap()
@@ -33,8 +37,7 @@ fn agent_run_wires_session_propagates_exit_code_and_cleans_up() {
     let original = r#"{"mcpServers":{"fs":{"command":"npx","args":["-y","fs"]}}}"#;
     fs::write(&cfg, original).unwrap();
     let agent = dir.path().join("fake-agent.sh");
-    fs::write(&agent, FAKE_AGENT).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, FAKE_AGENT);
     let record = dir.path().join("record");
     let sessions = dir.path().join("sessions");
 
@@ -137,8 +140,7 @@ fn agent_run_codex_with_config_does_not_need_home() {
     fs::write(&cfg, "[mcp_servers.git]\ncommand = \"uvx\"\n").unwrap();
     fs::write(dir.path().join("auth.json"), "{}").unwrap();
     let agent = dir.path().join("fake-codex.sh");
-    fs::write(&agent, FAKE_CODEX).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, FAKE_CODEX);
     let sessions = dir.path().join("sessions");
     entangle()
         .env_remove("HOME")
@@ -182,8 +184,7 @@ fn agent_run_opencode_overrides_global_and_project_servers() {
     )
     .unwrap();
     let agent = dir.path().join("fake-opencode.sh");
-    fs::write(&agent, FAKE_OPENCODE).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, FAKE_OPENCODE);
     let sessions = dir.path().join("sessions");
     entangle()
         .current_dir(&project)
@@ -214,8 +215,7 @@ fn project_with_mcp_json() -> (TempDir, std::path::PathBuf, std::path::PathBuf) 
     fs::create_dir(&project).unwrap();
     fs::write(project.join(".mcp.json"), PROJECT_MCP_JSON).unwrap();
     let agent = dir.path().join("fake-claude.sh");
-    fs::write(&agent, RECORDING_AGENT).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, RECORDING_AGENT);
     (dir, project, agent)
 }
 
@@ -413,8 +413,7 @@ fn signal_cli(
     use std::time::{Duration, Instant};
     let dir = TempDir::new().unwrap();
     let agent = dir.path().join("agent.sh");
-    fs::write(&agent, script).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, script);
     let ready = dir.path().join("ready");
     let mut cli = std::process::Command::new(assert_cmd::cargo::cargo_bin("entangle"))
         .args(["agent", "run", "claude-code", "--config"])
@@ -562,11 +561,9 @@ fn agent_run_policy_flags_reach_the_gateway_end_to_end() {
     }
     let dir = TempDir::new().unwrap();
     let server = dir.path().join("server.sh");
-    fs::write(&server, FAKE_SERVER).unwrap();
-    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&server, FAKE_SERVER);
     let agent = dir.path().join("agent.sh");
-    fs::write(&agent, GATEWAY_AGENT).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, GATEWAY_AGENT);
     let calls = dir.path().join("calls");
     let cfg = dir.path().join("mcp.json");
     fs::write(
@@ -636,8 +633,7 @@ fn agent_run_warns_about_remote_http_servers() {
     )
     .unwrap();
     let agent = dir.path().join("agent.sh");
-    fs::write(&agent, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, "#!/bin/sh\nexit 0\n");
     entangle()
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
         .args(["agent", "run", "claude-code", "--config"])
@@ -660,8 +656,7 @@ fn agent_run_reports_an_original_modified_during_a_normal_run() {
     let cfg = dir.path().join("mcp.json");
     fs::write(&cfg, r#"{"mcpServers":{}}"#).unwrap();
     let agent = dir.path().join("agent.sh");
-    fs::write(&agent, "#!/bin/sh\necho '{}' > \"$ORIG\"\nexit 3\n").unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, "#!/bin/sh\necho '{}' > \"$ORIG\"\nexit 3\n");
     entangle()
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
         .env("ORIG", &cfg)
@@ -698,8 +693,7 @@ fn agent_run_warns_that_a_legacy_sse_server_is_refused() {
     )
     .unwrap();
     let agent = dir.path().join("fake-claude.sh");
-    fs::write(&agent, RECORDING_AGENT).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, RECORDING_AGENT);
     entangle()
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
         .env("RECORD", dir.path().join("record"))
@@ -729,8 +723,7 @@ fn agent_run_refuses_project_remote_servers_without_consent() {
     )
     .unwrap();
     let agent = dir.path().join("fake-claude.sh");
-    fs::write(&agent, RECORDING_AGENT).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, RECORDING_AGENT);
     let record = dir.path().join("record");
     let sessions = dir.path().join("sessions");
     entangle()
@@ -780,8 +773,7 @@ fn agent_run_asks_before_starting_a_user_server_added_between_sessions() {
     )
     .unwrap();
     let agent = dir.path().join("agent.sh");
-    fs::write(&agent, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&agent, "#!/bin/sh\nexit 0\n");
     let run = || {
         let mut c = entangle();
         c.env("HOME", &home)

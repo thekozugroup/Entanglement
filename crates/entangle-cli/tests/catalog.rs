@@ -673,8 +673,20 @@ fn quickstart_against_the_repository_catalog() {
         .timeout(std::time::Duration::from_secs(900))
         .assert()
         .success()
+        // The sample query's result, on a line of its own.
+        .stdout(predicate::str::contains("\n\"entanglement\"\n"))
         .stdout(predicate::str::contains("What just happened"))
         .stdout(predicate::str::contains("What to try next"));
+
+    // An input the plugin rejects fails the command, with the reason.
+    entangle(&tmp)
+        .args(["quickstart", "--input", r#"{"nope":1}"#, "--catalog"])
+        .arg(&repo_plugins)
+        .timeout(std::time::Duration::from_secs(900))
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("What just happened").not())
+        .stderr(predicate::str::contains("unknown field(s): nope"));
 
     // A second run must still succeed (idempotency, with the build cached).
     entangle(&tmp)

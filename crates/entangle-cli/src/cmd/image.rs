@@ -339,7 +339,7 @@ async fn connect(args: &DehazeArgs) -> anyhow::Result<Workers> {
     let client = Client::new(Client::default_socket());
     let loaded = match client.plugins_list().await {
         Ok(list) => list.plugins,
-        Err(RpcError::DaemonNotRunning(_)) if super::compute::allow_local() => {
+        Err(RpcError::DaemonNotRunning(_)) if super::plugins::allow_local() => {
             if !allow.is_empty() || args.replicas.is_some() {
                 return Err(ImageError::Input(
                     "--allow and --replicas need the daemon: without it, only this machine works"

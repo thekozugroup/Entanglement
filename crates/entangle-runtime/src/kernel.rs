@@ -22,7 +22,7 @@ use entangle_manifest::Runtime;
 use entangle_manifest::{loader::LoadError, validate::validate, ValidatedManifest};
 use entangle_observability::catalog::{self, names, PluginLabels};
 use entangle_observability::Registry;
-use entangle_signing::{verify_artifact, verify_publisher_binding};
+use entangle_signing::{verify_artifact, verify_publisher_binding, CosignPolicy, Keyring};
 use entangle_types::{plugin_id::PluginId, tier::Tier};
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
@@ -30,6 +30,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use tracing::Instrument as _;
+
+mod precompile;
+pub use precompile::Precompiled;
 
 /// The topic every [`LifecycleEvent`] is published on.
 const LIFECYCLE_TOPIC: &str = "runtime.plugin.lifecycle";
@@ -939,32 +942,17 @@ impl Kernel {
         );
 
         // ── Step 2: Signature (artifact + manifest) ──────────────────────────
-        let ((signature_file, bundle), keyring) = {
-            let signature_path = pkg.signature_path.clone();
+        // Reads files, hashes the artifact and may run the cosign program: not
+        // on the async threads.
+        let (pkg, manifest) = {
             let source = self.keyring.clone();
-            blocking(move || Ok((read_signature(&signature_path)?, source.load()?))).await?
-        };
-        let signer = verify_artifact(&pkg.bytes, &pkg.manifest_bytes, &bundle, &keyring)?;
-
-        // ── Step 2b: Publisher binding ───────────────────────────────────────
-        let declared = manifest.raw.signature.as_ref();
-        verify_publisher_binding(
-            &plugin_id.publisher,
-            declared.map(|s| (s.publisher.as_str(), s.algorithm.as_str())),
-            signer,
-            &bundle,
-        )?;
-        // `[trust] require_cosign`: a second signature, over the very bytes
-        // of the signature file that was verified above.
-        if let Some(policy) = self.config.cosign.clone() {
-            let cosign_path = pkg.cosign_path.clone();
-            // The program may take seconds: not on the async threads.
+            let cosign = self.config.cosign.clone();
             blocking(move || {
-                let cosign = read_cosign_bundle(&cosign_path)?;
-                Ok(policy.verify(&signature_file, cosign.as_deref())?)
+                verify_package(&pkg, &manifest, &source.load()?, cosign.as_ref())?;
+                Ok((pkg, manifest))
             })
-            .await?;
-        }
+            .await?
+        };
         self.emit(
             &plugin_id,
             effective_tier,
@@ -2231,6 +2219,39 @@ async fn joined<T: Send + 'static>(
         // too.
         Err(_) => std::future::pending().await,
     }
+}
+
+/// Steps 2 and 2b of a load, which [`Kernel::precompile`] makes too.
+///
+/// The signature bundle beside the artifact must verify over the artifact and
+/// manifest bytes against `keyring`, and the verifying key must be the
+/// publisher the manifest names. With a `cosign` policy (`[trust]
+/// require_cosign`) the signature file needs an acceptable cosign signature as
+/// well; checking it runs a program and can take seconds.
+fn verify_package(
+    pkg: &PluginPackage,
+    manifest: &ValidatedManifest,
+    keyring: &Keyring,
+    cosign: Option<&CosignPolicy>,
+) -> Result<(), RuntimeError> {
+    let (signature_file, bundle) = read_signature(&pkg.signature_path)?;
+    let signer = verify_artifact(&pkg.bytes, &pkg.manifest_bytes, &bundle, keyring)?;
+
+    // ── Step 2b: Publisher binding ───────────────────────────────────────
+    let declared = manifest.raw.signature.as_ref();
+    verify_publisher_binding(
+        &manifest.plugin_id.publisher,
+        declared.map(|s| (s.publisher.as_str(), s.algorithm.as_str())),
+        signer,
+        &bundle,
+    )?;
+
+    // Over the very bytes of the signature file that was verified above.
+    if let Some(policy) = cosign {
+        let cosign_bundle = read_cosign_bundle(&pkg.cosign_path)?;
+        policy.verify(&signature_file, cosign_bundle.as_deref())?;
+    }
+    Ok(())
 }
 
 /// Parse and validate an `entangle.toml` manifest from raw bytes.

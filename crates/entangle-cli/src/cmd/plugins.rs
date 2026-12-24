@@ -26,6 +26,7 @@ use entangle_types::plugin_id::PluginId;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use crate::cmd::plugin_ref;
 use crate::config;
 
 // ---------------------------------------------------------------------------
@@ -329,7 +330,8 @@ The catalog is resolved exactly as `plugins install` resolves it:
     /// New calls are refused at once. Calls and streams that already run may
     /// finish within the drain time; then they are stopped.
     Unload {
-        /// Plugin ID in `<publisher>/<name>@<version>` format.
+        /// Loaded plugin: `<publisher>/<name>@<version>`, or without the
+        /// version (or the publisher) when one loaded plugin matches.
         plugin_id: String,
         /// Seconds that running calls and streams may take to finish before
         /// they are stopped (0 to 3600).
@@ -338,7 +340,8 @@ The catalog is resolved exactly as `plugins install` resolves it:
     },
     /// Invoke a loaded plugin's `run` export.
     Invoke {
-        /// Plugin ID in `<publisher>/<name>@<version>` format.
+        /// Loaded plugin: `<publisher>/<name>@<version>`, or without the
+        /// version (or the publisher) when one loaded plugin matches.
         plugin_id: String,
         /// Inline input string (UTF-8). Mutually exclusive with --input-file.
         #[arg(long, conflicts_with = "input_file")]
@@ -658,11 +661,15 @@ fn rpc_client() -> RpcClient {
     RpcClient::new(RpcClient::default_socket())
 }
 
-/// Returns true when `ENTANGLE_ALLOW_LOCAL` is set to a non-empty value.
-fn allow_local() -> bool {
-    std::env::var("ENTANGLE_ALLOW_LOCAL")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false)
+/// True when `--allow-local` was given (`main` sets the variable) or
+/// `ENTANGLE_ALLOW_LOCAL` is `1`, `true`, `yes` or `on`. Any other value,
+/// `0` and `false` included, leaves the local fallback off.
+pub(crate) fn allow_local() -> bool {
+    std::env::var("ENTANGLE_ALLOW_LOCAL").is_ok_and(|v| {
+        ["1", "true", "yes", "on"]
+            .iter()
+            .any(|on| v.trim().eq_ignore_ascii_case(on))
+    })
 }
 
 use crate::daemon_not_running_error;
@@ -676,6 +683,14 @@ fn build_kernel() -> anyhow::Result<Kernel> {
     let keyring = Keyring::load(&kr_path)?;
     let kernel = Kernel::new(config::kernel_config()?, keyring)?;
     Ok(kernel)
+}
+
+fn loaded_ids(kernel: &Kernel) -> Vec<String> {
+    kernel
+        .list_plugins()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -985,6 +1000,7 @@ async fn load_local(dir: String, opts: entangle_runtime::LoadOptions) -> anyhow:
 
 async fn unload(plugin_id: String, drain_secs: u64) -> anyhow::Result<()> {
     let client = rpc_client();
+    let plugin_id = plugin_ref::resolve_on_daemon(&client, &plugin_id).await?;
     let drain_ms = drain_secs.saturating_mul(1000);
     match client
         .plugins_unload_within(&plugin_id, Some(drain_ms))
@@ -1007,9 +1023,10 @@ async fn unload(plugin_id: String, drain_secs: u64) -> anyhow::Result<()> {
 }
 
 async fn unload_local(plugin_id: String) -> anyhow::Result<()> {
+    let kernel = build_kernel()?;
+    let plugin_id = plugin_ref::resolve(&plugin_id, &loaded_ids(&kernel))?;
     let id =
         PluginId::from_str(&plugin_id).map_err(|e| anyhow::anyhow!("invalid plugin id: {e}"))?;
-    let kernel = build_kernel()?;
     kernel.unload(&id).await?;
     println!("unloaded {plugin_id}");
     Ok(())
@@ -1035,6 +1052,7 @@ async fn invoke(
     };
 
     let client = rpc_client();
+    let plugin_id = plugin_ref::resolve_on_daemon(&client, &plugin_id).await?;
     match client
         .plugins_invoke(&plugin_id, input_bytes.clone(), timeout_ms)
         .await
@@ -1057,9 +1075,10 @@ async fn invoke_local(
     timeout_ms: u64,
     sink: OutputSink,
 ) -> anyhow::Result<()> {
+    let kernel = build_kernel()?;
+    let plugin_id = plugin_ref::resolve(&plugin_id, &loaded_ids(&kernel))?;
     let id =
         PluginId::from_str(&plugin_id).map_err(|e| anyhow::anyhow!("invalid plugin id: {e}"))?;
-    let kernel = build_kernel()?;
     let output = kernel.invoke(&id, &input_bytes, timeout_ms).await?;
     sink.write(&output)
 }
@@ -1072,7 +1091,7 @@ async fn invoke_local(
 /// byte-faithful path, so `--output-file` and `--raw` provide one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OutputSink {
-    /// Human-readable summary on stdout (UTF-8 text, or base64 as a fallback).
+    /// For reading, on stdout: the text itself, or base64 as a fallback.
     Pretty,
     /// Raw bytes to stdout, no prefix and no trailing newline — for pipelines.
     RawStdout,
@@ -1091,25 +1110,14 @@ impl OutputSink {
     }
 
     /// Deliver `output`, reporting where it went when that is not obvious.
-    fn write(&self, output: &[u8]) -> anyhow::Result<()> {
+    pub(crate) fn write(&self, output: &[u8]) -> anyhow::Result<()> {
         match self {
-            Self::Pretty => {
-                match std::str::from_utf8(output) {
-                    Ok(text) if !text.is_empty() => println!("output: {text}"),
-                    Ok(_) => println!("output: (empty)"),
-                    // Non-UTF-8: base64 keeps it copy-pasteable, but point at
-                    // the lossless flags rather than leaving that as the answer.
-                    Err(_) => {
-                        println!("output (base64): {}", BASE64.encode(output));
-                        eprintln!(
-                            "note: {} bytes of binary output; use --output-file <PATH> or --raw \
-                             to get the exact bytes",
-                            output.len()
-                        );
-                    }
-                }
-                Ok(())
-            }
+            Self::Pretty => write_readable(
+                output,
+                &mut std::io::stdout().lock(),
+                &mut std::io::stderr().lock(),
+            )
+            .context("writing output to stdout"),
             Self::RawStdout => {
                 use std::io::Write as _;
                 let mut out = std::io::stdout().lock();
@@ -1124,6 +1132,64 @@ impl OutputSink {
                 Ok(())
             }
         }
+    }
+}
+
+/// Text as it is, ending in a newline; anything else in base64. Nothing else
+/// goes to `out`, so it can be piped; what needs saying goes to `notes`.
+fn write_readable(
+    output: &[u8],
+    out: &mut dyn std::io::Write,
+    notes: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    match std::str::from_utf8(output) {
+        Ok("") => writeln!(notes, "note: the output is empty")?,
+        Ok(text) => {
+            out.write_all(text.as_bytes())?;
+            if !text.ends_with('\n') {
+                out.write_all(b"\n")?;
+            }
+        }
+        Err(_) => {
+            writeln!(out, "{}", BASE64.encode(output))?;
+            writeln!(
+                notes,
+                "note: {} bytes of binary output, printed in base64; use --output-file <PATH> \
+                 or --raw to get the exact bytes",
+                output.len()
+            )?;
+        }
+    }
+    out.flush()
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::write_readable;
+
+    fn render(output: &[u8]) -> (String, String) {
+        let (mut out, mut notes) = (Vec::new(), Vec::new());
+        write_readable(output, &mut out, &mut notes).unwrap();
+        (
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(notes).unwrap(),
+        )
+    }
+
+    #[test]
+    fn text_is_printed_as_it_is_with_one_final_newline() {
+        assert_eq!(render(b"Hello"), ("Hello\n".into(), String::new()));
+        assert_eq!(render(b"<svg/>\n"), ("<svg/>\n".into(), String::new()));
+    }
+
+    #[test]
+    fn binary_is_bare_base64_and_empty_is_nothing() {
+        let (out, notes) = render(&[0xff, 0x00]);
+        assert_eq!(out, "/wA=\n");
+        assert!(notes.contains("2 bytes"), "{notes}");
+        let (out, notes) = render(b"");
+        assert_eq!(out, "");
+        assert!(notes.contains("empty"), "{notes}");
     }
 }
 

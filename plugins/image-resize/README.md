@@ -108,20 +108,19 @@ The header must be prepended to the image, so build the payload with `cat`:
 # 800px wide, aspect preserved, stays PNG
 { printf '{"width":800}\n'; cat photo.png; } > payload.bin
 entangle plugins invoke <fingerprint>/image-resize@0.1.0 --input-file payload.bin \
-  | sed 's/^output (base64): //' | base64 -d > photo-800.png
+  --output-file photo-800.png
 
 # 256x256 square thumbnail, centre-cropped, as JPEG
 { printf '{"width":256,"height":256,"fit":"cover","format":"jpeg","quality":80}\n'; cat photo.jpg; } > payload.bin
 entangle plugins invoke <fingerprint>/image-resize@0.1.0 --input-file payload.bin \
-  | sed 's/^output (base64): //' | base64 -d > thumb.jpg
+  --output-file thumb.jpg
 
 # fast preview: nearest-neighbour, fit inside a 320x240 box
 { printf '{"width":320,"height":240,"fit":"contain","filter":"nearest"}\n'; cat photo.png; } > payload.bin
 entangle plugins invoke <fingerprint>/image-resize@0.1.0 --input-file payload.bin
 ```
 
-`entangle plugins invoke` prints non-UTF-8 output as `output (base64): ...`, hence
-the `sed`/`base64 -d` pair above.
+`entangle plugins invoke` prints non-UTF-8 output as base64, hence `--output-file`.
 
 ## Wasm size
 
