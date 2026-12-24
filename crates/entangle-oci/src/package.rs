@@ -17,6 +17,10 @@ use std::io::Read as _;
 use std::path::Path;
 use std::str::FromStr as _;
 
+use entangle_signing::package_io::{
+    read_package_file, PackageFileError, MAX_COMPONENT_BYTES, MAX_MANIFEST_BYTES, MAX_NATIVE_BYTES,
+    MAX_PROVENANCE_BYTES, MAX_SIGNATURE_BYTES,
+};
 use entangle_signing::{verify_artifact, Keyring, SignatureBundle, VerificationError};
 use entangle_types::plugin_id::PluginId;
 
@@ -88,24 +92,36 @@ impl PackageFiles {
     }
 
     /// Read the files from a build output directory. Like the loader, a
-    /// `plugin.wasm` is preferred when both artifacts are present.
+    /// `plugin.wasm` is preferred when both artifacts are present. Each file
+    /// must be a regular file (a symbolic link is refused) within its limit,
+    /// see [`entangle_signing::package_io`].
     pub fn read_dir(dir: &Path) -> Result<Self> {
-        let rd = |name: &str| {
-            std::fs::read(dir.join(name)).map_err(|e| {
-                OciError::InvalidPackage(format!("reading {}: {e}", dir.join(name).display()))
-            })
+        let rd = |name: &str, max: u64| {
+            read_package_file(&dir.join(name), max)
+                .map_err(|e| OciError::InvalidPackage(e.to_string()))
         };
-        let native = !dir.join(FILE_WASM).exists() && dir.join(FILE_NATIVE).exists();
-        let (artifact, signature) = if native {
-            (FILE_NATIVE, FILE_NATIVE_SIGNATURE)
+        // Not `exists()`, which follows a link: the read refuses links.
+        let present = |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok();
+        let native = !present(FILE_WASM) && present(FILE_NATIVE);
+        let (artifact, max_artifact, signature) = if native {
+            (FILE_NATIVE, MAX_NATIVE_BYTES, FILE_NATIVE_SIGNATURE)
         } else {
-            (FILE_WASM, FILE_SIGNATURE)
+            (FILE_WASM, MAX_COMPONENT_BYTES, FILE_SIGNATURE)
+        };
+        let provenance = match read_package_file(&dir.join(FILE_PROVENANCE), MAX_PROVENANCE_BYTES) {
+            Ok(bytes) => Some(bytes),
+            Err(PackageFileError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                None
+            }
+            Err(e) => return Err(OciError::InvalidPackage(e.to_string())),
         };
         Ok(Self {
-            manifest: rd(FILE_MANIFEST)?,
-            wasm: rd(artifact)?,
-            signature: rd(signature)?,
-            provenance: std::fs::read(dir.join(FILE_PROVENANCE)).ok(),
+            manifest: rd(FILE_MANIFEST, MAX_MANIFEST_BYTES)?,
+            wasm: rd(artifact, max_artifact)?,
+            signature: rd(signature, MAX_SIGNATURE_BYTES)?,
+            provenance,
             native,
         })
     }
@@ -454,6 +470,55 @@ mod tests {
             signature: b"sig".to_vec(),
             provenance: None,
             native: false,
+        }
+    }
+
+    /// Every file of a package directory is bounded and must be a regular
+    /// file. A provenance file that is refused is not taken for a missing one.
+    #[test]
+    fn read_dir_refuses_links_and_oversized_files() {
+        for native in [false, true] {
+            let files = PackageFiles {
+                provenance: Some(b"{}".to_vec()),
+                native,
+                ..sample()
+            };
+            let limits = [
+                (FILE_MANIFEST, MAX_MANIFEST_BYTES),
+                (files.artifact_name(), {
+                    if native {
+                        MAX_NATIVE_BYTES
+                    } else {
+                        MAX_COMPONENT_BYTES
+                    }
+                }),
+                (files.signature_name(), MAX_SIGNATURE_BYTES),
+                (FILE_PROVENANCE, MAX_PROVENANCE_BYTES),
+            ];
+            for (name, max) in limits {
+                let dir = tempfile::tempdir().unwrap();
+                files.write_dir(dir.path()).unwrap();
+                assert_eq!(PackageFiles::read_dir(dir.path()).unwrap(), files);
+
+                let path = dir.path().join(name);
+                let moved = dir.path().join("moved");
+                std::fs::rename(&path, &moved).unwrap();
+                std::os::unix::fs::symlink(&moved, &path).unwrap();
+                let err = PackageFiles::read_dir(dir.path()).unwrap_err().to_string();
+                assert!(err.contains("symbolic link"), "{name}: {err}");
+
+                std::fs::remove_file(&path).unwrap();
+                // Sparse: takes no disk space, and must be refused unread.
+                std::fs::File::create(&path)
+                    .unwrap()
+                    .set_len(max + 1)
+                    .unwrap();
+                let err = PackageFiles::read_dir(dir.path()).unwrap_err().to_string();
+                assert!(
+                    err.contains(&format!("limit of {max} bytes")),
+                    "{name}: {err}"
+                );
+            }
         }
     }
 

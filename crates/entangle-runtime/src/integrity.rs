@@ -22,6 +22,11 @@ use entangle_types::task::IntegrityPolicy;
 /// range table in `entangle-types::errors` for the workspace-wide map.
 #[derive(Debug, thiserror::Error, Clone)]
 pub enum IntegrityError {
+    /// The submitter's keyring file cannot be used, so no metric publisher can
+    /// be judged. Carries the `ENTANGLE-E0436` to `E0438` of
+    /// [`KeyringError`](entangle_signing::KeyringError).
+    #[error("{0}")]
+    KeyringUnusable(std::sync::Arc<entangle_signing::KeyringError>),
     /// Two or more replicas returned different output hashes.
     ///
     /// Carries `ENTANGLE-E0305`; it used `E0301` until that code was reserved

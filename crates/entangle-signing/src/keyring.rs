@@ -1,30 +1,75 @@
 //! Trusted-publisher keyring, stored as TOML on disk.
 //!
 //! Default path: `~/.entangle/keyring.toml`
+//!
+//! The file is shared: several CLI commands write it, and a running daemon
+//! reads it at every plugin load. Every write replaces the file atomically, so
+//! a reader never sees half a file, and every change goes through
+//! [`Keyring::edit`], which holds a lock from the read to the write.
 
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
 
+use entangle_fsutil::{read_state_file, resolve_symlink, write_private_atomically, FileLock};
 use thiserror::Error;
 
-/// Errors from keyring I/O and parsing.
+use crate::keypair::IdentityPublicKey;
+
+/// The largest keyring file that is read or written (4 MiB, roughly 15,000
+/// publishers).
+pub const MAX_KEYRING_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Errors from reading and writing a keyring file.
+///
+/// Whoever gets one of the read errors has no trust data at all, which is not
+/// the same as an empty keyring: refuse what the keyring would have decided.
 #[derive(Debug, Error)]
 pub enum KeyringError {
-    /// I/O failure.
-    #[error("io: {0}")]
-    Io(#[from] std::io::Error),
-    /// TOML deserialization failure.
-    #[error("toml parse: {0}")]
-    Parse(#[from] toml::de::Error),
-    /// TOML serialization failure.
-    #[error("toml serialize: {0}")]
-    Serialize(#[from] toml::ser::Error),
-    /// Hex decode failure (e.g. on raw bytes from a loaded file).
-    #[error("hex decode: {0}")]
-    Hex(String),
+    /// The file exists but cannot be read, is not a regular file, or is larger
+    /// than [`MAX_KEYRING_BYTES`].
+    #[error("ENTANGLE-E0436: cannot read the keyring {}: {source}", path.display())]
+    Unreadable {
+        /// The keyring file.
+        path: PathBuf,
+        /// What failed.
+        source: io::Error,
+    },
+    /// The file is not a TOML keyring.
+    #[error("ENTANGLE-E0437: the keyring {} is damaged: {reason}", path.display())]
+    Malformed {
+        /// The keyring file.
+        path: PathBuf,
+        /// What the parser found, and where.
+        reason: String,
+    },
+    /// An entry's public key is not the key that its fingerprint names. The
+    /// key would otherwise vouch for another publisher's plugins.
+    #[error(
+        "ENTANGLE-E0438: the keyring {} is damaged: the public key of the entry {name:?} does \
+         not have the recorded fingerprint {fingerprint}",
+        path.display()
+    )]
+    EntryMismatch {
+        /// The keyring file.
+        path: PathBuf,
+        /// The publisher name in the entry.
+        name: String,
+        /// The fingerprint (hex) in the entry.
+        fingerprint: String,
+    },
+    /// The file cannot be locked or written. It still has its old content.
+    #[error("ENTANGLE-E0439: cannot change the keyring {}: {source}", path.display())]
+    Unwritable {
+        /// The keyring file.
+        path: PathBuf,
+        /// What failed.
+        source: io::Error,
+    },
 }
 
 /// A single trusted-publisher record.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TrustEntry {
     /// 16-byte BLAKE3 fingerprint of the publisher key (hex-encoded on disk).
     #[serde(
@@ -88,62 +133,109 @@ impl Keyring {
         self.entries.values()
     }
 
-    /// Load keyring from a TOML file. Missing file returns an empty keyring.
+    /// Load a keyring from a TOML file.
+    ///
+    /// Only a missing file is an empty keyring. A file that cannot be read or
+    /// parsed, or that has an entry whose public key does not match its
+    /// fingerprint, is an error.
     pub fn load(path: &Path) -> Result<Self, KeyringError> {
-        if !path.exists() {
+        let contents = read_state_file(path, MAX_KEYRING_BYTES).map_err(|source| {
+            KeyringError::Unreadable {
+                path: path.to_path_buf(),
+                source,
+            }
+        })?;
+        let Some(contents) = contents else {
             return Ok(Self::new());
-        }
-        let raw = std::fs::read_to_string(path)?;
-        let file: KeyringFile = toml::from_str(&raw)?;
+        };
+        let malformed = |reason: String| KeyringError::Malformed {
+            path: path.to_path_buf(),
+            reason,
+        };
+        let raw =
+            std::str::from_utf8(&contents.bytes).map_err(|_| malformed("not UTF-8 text".into()))?;
+        let file: KeyringFile = toml::from_str(raw).map_err(|e| malformed(one_line(raw, &e)))?;
         let mut kr = Self::new();
         for e in file.entries {
+            if !e.is_consistent() {
+                return Err(KeyringError::EntryMismatch {
+                    path: path.to_path_buf(),
+                    name: e.publisher_name,
+                    fingerprint: hex::encode(e.fingerprint),
+                });
+            }
             kr.add(e);
         }
         Ok(kr)
     }
 
-    /// Persist keyring to a TOML file, creating parent directories as needed.
+    /// Change the keyring file at `path` without losing another process's
+    /// change: takes the file's lock, loads it, runs `change` and saves the
+    /// result, then releases the lock.
     ///
-    /// On Unix the file is written with mode `0600` (owner read/write only),
-    /// matching the `identity.key` handling — the trust roots decide which
-    /// plugins load, so other users must not be able to tamper with or
-    /// pre-seed them.
-    pub fn save(&self, path: &Path) -> Result<(), KeyringError> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+    /// Nothing is written when `change` fails or leaves an existing file's
+    /// entries as they were. A missing file is created. `change` runs with the
+    /// lock held, so it must not wait for the user.
+    pub fn edit<T, E: From<KeyringError>>(
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let _lock = FileLock::acquire(path).map_err(|source| KeyringError::Unwritable {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let old = Self::load(path)?;
+        let mut new = old.clone();
+        let out = change(&mut new)?;
+        if new.entries != old.entries || !path.exists() {
+            new.save(path)?;
         }
-        let file = KeyringFile {
-            entries: self.entries.values().cloned().collect(),
+        Ok(out)
+    }
+
+    /// Replace the TOML file at `path` with this keyring, creating parent
+    /// directories as needed.
+    ///
+    /// The file is replaced atomically and always has mode `0600`: the trust
+    /// roots decide which plugins load, so other users must not be able to
+    /// change them. A symbolic link at `path` stays, and its target is
+    /// replaced. This takes no lock; use [`Keyring::edit`] to change a file
+    /// that another process can write too.
+    pub fn save(&self, path: &Path) -> Result<(), KeyringError> {
+        let unwritable = |source: io::Error| KeyringError::Unwritable {
+            path: path.to_path_buf(),
+            source,
         };
-        let raw = toml::to_string_pretty(&file)?;
-        write_owner_only(path, raw.as_bytes())?;
-        Ok(())
+        let mut entries: Vec<TrustEntry> = self.entries.values().cloned().collect();
+        entries.sort_by_key(|e| (e.added_at, e.fingerprint));
+        let raw = toml::to_string_pretty(&KeyringFile { entries })
+            .map_err(|e| unwritable(io::Error::other(e)))?;
+        if raw.len() as u64 > MAX_KEYRING_BYTES {
+            return Err(unwritable(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("the new content is larger than the limit of {MAX_KEYRING_BYTES} bytes"),
+            )));
+        }
+        write_private_atomically(&resolve_symlink(path), raw.as_bytes()).map_err(unwritable)
     }
 }
 
-/// Write `contents` to `path` with owner-only (`0600`) permissions on Unix.
-#[cfg(unix)]
-fn write_owner_only(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    f.write_all(contents)?;
-    // `.mode()` only applies when the file is created; enforce 0600 for
-    // pre-existing files too.
-    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    Ok(())
+impl TrustEntry {
+    /// Whether [`TrustEntry::public_key`] is a valid key and has
+    /// [`TrustEntry::fingerprint`].
+    pub fn is_consistent(&self) -> bool {
+        IdentityPublicKey::from_bytes(&self.public_key)
+            .is_ok_and(|key| key.fingerprint() == self.fingerprint)
+    }
 }
 
-/// Non-Unix fallback: plain write (no POSIX permission bits to set).
-#[cfg(not(unix))]
-fn write_owner_only(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, contents)
+/// The parser's message with its line number. Its own `Display` quotes the
+/// source over several lines, which does not fit a log line or an RPC error.
+fn one_line(raw: &str, e: &toml::de::Error) -> String {
+    match e.span().and_then(|s| raw.get(..s.start)) {
+        Some(before) => format!("line {}: {}", before.matches('\n').count() + 1, e.message()),
+        None => e.message().to_owned(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -193,16 +285,20 @@ mod tests {
     use super::*;
 
     fn entry(byte: u8) -> TrustEntry {
+        let key = crate::IdentityKeyPair::from_seed(&[byte; 32]).public();
         TrustEntry {
-            fingerprint: [byte; 16],
-            public_key: [byte; 32],
+            fingerprint: key.fingerprint(),
+            public_key: *key.as_bytes(),
             publisher_name: format!("publisher-{byte}"),
             added_at: 0,
             note: String::new(),
         }
     }
 
-    #[cfg(unix)]
+    fn count(path: &Path) -> usize {
+        Keyring::load(path).unwrap().entries().count()
+    }
+
     #[test]
     fn save_sets_owner_only_permissions() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -218,7 +314,6 @@ mod tests {
         assert_eq!(mode, 0o600, "keyring file must be 0600, got {mode:04o}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn save_tightens_permissions_on_existing_file() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -252,7 +347,170 @@ mod tests {
         kr.save(&path).unwrap();
 
         let loaded = Keyring::load(&path).unwrap();
-        assert!(loaded.lookup(&[3u8; 16]).is_some());
-        assert!(loaded.lookup(&[4u8; 16]).is_some());
+        assert_eq!(loaded.lookup(&entry(3).fingerprint), Some(&entry(3)));
+        assert_eq!(loaded.lookup(&entry(4).fingerprint), Some(&entry(4)));
+    }
+
+    /// Without the lock some of these additions are lost: each thread reads
+    /// the file, adds its key and writes the file back.
+    #[test]
+    fn concurrent_edits_keep_every_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keyring.toml");
+        std::thread::scope(|scope| {
+            for t in 0..8u8 {
+                let path = &path;
+                scope.spawn(move || {
+                    for i in 0..4u8 {
+                        Keyring::edit(path, |kr| {
+                            kr.add(entry(t * 4 + i));
+                            Ok::<_, KeyringError>(())
+                        })
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(count(&path), 32);
+    }
+
+    /// Without the atomic replacement a reader sees a truncated file, which is
+    /// an empty keyring or a parse error.
+    #[test]
+    fn a_reader_never_sees_half_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keyring.toml");
+        let mut kr = Keyring::new();
+        for i in 0..40 {
+            kr.add(entry(i));
+        }
+        kr.save(&path).unwrap();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                for _ in 0..100 {
+                    kr.save(&path).unwrap();
+                }
+            });
+            while !writer.is_finished() {
+                assert_eq!(count(&path), 40);
+            }
+        });
+    }
+
+    #[test]
+    fn a_failed_or_empty_edit_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keyring.toml");
+        // The comment is lost by any rewrite, so it shows whether one happened.
+        let mut text = String::from("# operator notes\n");
+        let mut kr = Keyring::new();
+        kr.add(entry(1));
+        kr.save(&path).unwrap();
+        text.push_str(&std::fs::read_to_string(&path).unwrap());
+        std::fs::write(&path, &text).unwrap();
+
+        Keyring::edit(&path, |kr| {
+            kr.add(entry(1));
+            Ok::<_, KeyringError>(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+        #[derive(Debug)]
+        struct Refused;
+        impl From<KeyringError> for Refused {
+            fn from(e: KeyringError) -> Self {
+                panic!("{e}")
+            }
+        }
+        Keyring::edit(&path, |kr| {
+            kr.add(entry(2));
+            Err::<(), _>(Refused)
+        })
+        .unwrap_err();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn an_edit_creates_a_missing_file_and_refuses_a_damaged_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/keyring.toml");
+        Keyring::edit(&path, |_| Ok::<_, KeyringError>(())).unwrap();
+        assert!(path.exists());
+        assert_eq!(count(&path), 0);
+
+        std::fs::write(&path, "entries = [[[").unwrap();
+        let err = Keyring::edit(&path, |kr| {
+            kr.add(entry(1));
+            Ok::<_, KeyringError>(())
+        })
+        .unwrap_err();
+        assert!(matches!(err, KeyringError::Malformed { .. }), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "entries = [[[");
+    }
+
+    /// Only a missing file is an empty keyring.
+    #[test]
+    fn a_file_that_cannot_be_used_is_an_error_not_an_empty_keyring() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(count(&dir.path().join("missing.toml")), 0);
+
+        // A directory, a path below a regular file, and a file over the limit.
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let huge = dir.path().join("huge");
+        std::fs::File::create(&huge)
+            .unwrap()
+            .set_len(MAX_KEYRING_BYTES + 1)
+            .unwrap();
+        for path in [dir.path().to_path_buf(), file.join("keyring.toml"), huge] {
+            let err = Keyring::load(&path).unwrap_err();
+            assert!(matches!(err, KeyringError::Unreadable { .. }), "{err}");
+            assert!(err.to_string().contains("ENTANGLE-E0436"), "{err}");
+        }
+
+        let bad = dir.path().join("bad.toml");
+        std::fs::write(&bad, "entries = []\nentries = 1\n").unwrap();
+        let err = Keyring::load(&bad).unwrap_err().to_string();
+        assert!(err.contains("ENTANGLE-E0437"), "{err}");
+        assert!(err.contains("line 2") && !err.contains('\n'), "{err}");
+    }
+
+    /// A key under another publisher's fingerprint would vouch for that
+    /// publisher's plugins.
+    #[test]
+    fn a_key_that_does_not_match_its_fingerprint_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keyring.toml");
+        let mut forged = entry(1);
+        forged.public_key = entry(2).public_key;
+        let mut kr = Keyring::new();
+        kr.add(entry(3));
+        kr.add(forged);
+        kr.save(&path).unwrap();
+        let err = Keyring::load(&path).unwrap_err();
+        assert!(
+            matches!(&err, KeyringError::EntryMismatch { name, .. } if name == "publisher-1"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("ENTANGLE-E0438"), "{err}");
+    }
+
+    /// Users link state files from another directory: an edit changes the
+    /// target and keeps the link.
+    #[test]
+    fn an_edit_keeps_a_symbolic_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dotfiles-keyring.toml");
+        let link = dir.path().join("keyring.toml");
+        Keyring::new().save(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        Keyring::edit(&link, |kr| {
+            kr.add(entry(5));
+            Ok::<_, KeyringError>(())
+        })
+        .unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(count(&target), 1);
     }
 }

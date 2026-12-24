@@ -313,3 +313,47 @@ fn generate_test_pk_hex() -> String {
     let kp = IdentityKeyPair::generate();
     hex::encode(kp.public().as_bytes())
 }
+
+/// Several `keyring` commands at the same time: every key added stays, and a
+/// removal is not undone by a command that read the file before it.
+#[test]
+fn concurrent_keyring_commands_lose_no_change() {
+    let home = TempDir::new().unwrap();
+    let keys: Vec<_> = (0..12)
+        .map(|_| entangle_signing::IdentityKeyPair::generate())
+        .collect();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_entangle"))
+            .args(args)
+            .env("HOME", home.path())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let add = |i: usize| {
+        let hex = hex::encode(keys[i].public().as_bytes());
+        run(&["keyring", "add", &hex, "--name", &format!("k{i}")])
+    };
+    let finish = |children: Vec<std::process::Child>| {
+        for mut c in children {
+            assert!(c.wait().unwrap().success());
+        }
+    };
+    finish((0..6).map(add).collect());
+    let mut second: Vec<_> = (6..12).map(add).collect();
+    second.extend((0..3).map(|i| run(&["keyring", "remove", &keys[i].fingerprint_hex()])));
+    finish(second);
+
+    let ring =
+        entangle_signing::Keyring::load(&home.path().join(".entangle/keyring.toml")).unwrap();
+    for (i, key) in keys.iter().enumerate() {
+        assert_eq!(
+            ring.lookup(&key.fingerprint()).is_some(),
+            i >= 3,
+            "key {i} of {:?}",
+            ring.entries()
+                .map(|e| &e.publisher_name)
+                .collect::<Vec<_>>()
+        );
+    }
+}

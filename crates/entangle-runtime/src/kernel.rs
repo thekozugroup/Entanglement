@@ -3,9 +3,10 @@
 use crate::{
     errors::RuntimeError,
     lifecycle::{LifecycleEvent, LifecyclePhase},
-    loader::PluginPackage,
+    loader::{read_signature, PluginPackage},
     native::{NativeConfig, NativePlugin},
     slot::{ActiveGuard, Events, WasmSlot},
+    trust::KeyringSource,
 };
 use entangle_broker::{
     Broker, BrokerError, BrokerPolicy, CapabilityPattern, CapabilityStatus, GrantId,
@@ -20,7 +21,7 @@ use entangle_manifest::Runtime;
 use entangle_manifest::{loader::LoadError, validate::validate, ValidatedManifest};
 use entangle_observability::catalog::{self, names, PluginLabels};
 use entangle_observability::Registry;
-use entangle_signing::{verify_artifact, Keyring, SignatureBundle, VerificationError};
+use entangle_signing::{verify_artifact, verify_publisher_binding};
 use entangle_types::{plugin_id::PluginId, tier::Tier};
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
@@ -335,7 +336,7 @@ pub struct Kernel {
     /// Shared with every wasm plugin's [`CapabilityContext`], which asks it
     /// for `capability.fetch` decisions and reads the plugin's grants.
     broker: Arc<Broker>,
-    keyring: Arc<RwLock<Keyring>>,
+    keyring: KeyringSource,
     plugins: RwLock<HashMap<PluginId, LoadedRecord>>,
     bus: Bus<LifecycleEvent>,
     /// Publishes on `bus`, on the single lifecycle topic (built once so
@@ -466,7 +467,15 @@ impl DisabledPlugins {
 
 impl Kernel {
     /// Construct a new kernel with the given config and trusted keyring.
-    pub fn new(config: KernelConfig, keyring: Keyring) -> Result<Self, RuntimeError> {
+    ///
+    /// `keyring` is a [`Keyring`](entangle_signing::Keyring), fixed for the
+    /// kernel's lifetime, or a [`KeyringSource::file`], read again for every
+    /// load: a long-lived process uses the file, so that a publisher added or
+    /// removed counts from the next load on.
+    pub fn new(
+        config: KernelConfig,
+        keyring: impl Into<KeyringSource>,
+    ) -> Result<Self, RuntimeError> {
         let policy = BrokerPolicy {
             max_tier_allowed: config.max_tier_allowed,
             multi_node: config.multi_node,
@@ -502,7 +511,7 @@ impl Kernel {
             bus,
             broker: Arc::new(Broker::new(policy)),
             engine,
-            keyring: Arc::new(RwLock::new(keyring)),
+            keyring: keyring.into(),
             plugins: RwLock::new(HashMap::new()),
             disabled: DisabledPlugins::new(config.disabled_plugins.iter().cloned()),
             config,
@@ -657,8 +666,9 @@ impl Kernel {
         &self.bus
     }
 
-    /// Clone the keyring handle.
-    pub fn keyring(&self) -> Arc<RwLock<Keyring>> {
+    /// The keyring this kernel checks signatures against, for components that
+    /// must trust the same publishers.
+    pub fn keyring(&self) -> KeyringSource {
         self.keyring.clone()
     }
 
@@ -669,9 +679,10 @@ impl Kernel {
     ///    bytes covered by the signature, refuse a tier above
     ///    `max_tier_allowed` (ATC-MAN-4) and duplicate plugin ids up front.
     /// 2. Verify the signature bundle over the artifact **and** manifest
-    ///    bytes against the trusted keyring, then bind the verified signer
-    ///    to the publisher named in the manifest. Check the artifact's magic
-    ///    bytes against the declared runtime (ATC-MAN-3).
+    ///    bytes against the trusted keyring, read again now if it is a file
+    ///    (one that cannot be used refuses the load), then bind the verified
+    ///    signer to the publisher named in the manifest. Check the artifact's
+    ///    magic bytes against the declared runtime (ATC-MAN-3).
     /// 3. Register the plugin with the capability broker and resolve its
     ///    declared capabilities (spec §4.5, [`Broker::grant_declared`]): each
     ///    is granted, or — when the operator's `deny_capabilities` policy
@@ -772,7 +783,7 @@ impl Kernel {
         // and symbolic links in the path given. A directory that does not
         // resolve is reported by the read below.
         let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let pkg = PluginPackage::from_directory(&dir)?;
+        let pkg = blocking(move || Ok(PluginPackage::from_directory(&dir)?)).await?;
 
         // ── Step 1: Manifest ─────────────────────────────────────────────────
         // Parse from the in-memory bytes (the same bytes step 2 hashes), not
@@ -865,55 +876,21 @@ impl Kernel {
         );
 
         // ── Step 2: Signature (artifact + manifest) ──────────────────────────
-        let sig_bytes = std::fs::read(&pkg.signature_path)?;
-        let sig_text = std::str::from_utf8(&sig_bytes).map_err(|_| {
-            RuntimeError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "signature bundle is not valid UTF-8",
-            ))
-        })?;
-        let bundle: SignatureBundle = toml::from_str(sig_text).map_err(|e| {
-            RuntimeError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("signature bundle TOML parse error: {e}"),
-            ))
-        })?;
-
-        let signer_fingerprint = {
-            let kr = self.keyring.read();
-            let entry = verify_artifact(&pkg.bytes, &pkg.manifest_bytes, &bundle, &kr)?;
-            hex::encode(entry.fingerprint)
+        let (bundle, keyring) = {
+            let signature_path = pkg.signature_path.clone();
+            let source = self.keyring.clone();
+            blocking(move || Ok((read_signature(&signature_path)?, source.load()?))).await?
         };
+        let signer = verify_artifact(&pkg.bytes, &pkg.manifest_bytes, &bundle, &keyring)?;
 
         // ── Step 2b: Publisher binding ───────────────────────────────────────
-        // The key that verified must be the publisher the manifest names —
-        // otherwise any trusted publisher could sign packages impersonating
-        // another publisher's plugin id.
-        if !signer_fingerprint.eq_ignore_ascii_case(&plugin_id.publisher) {
-            return Err(RuntimeError::Signing(
-                VerificationError::PublisherMismatch {
-                    manifest_publisher: plugin_id.publisher.clone(),
-                    signer_fingerprint,
-                },
-            ));
-        }
-        // Optional `[signature]` manifest section: when present it must agree
-        // with the bundle that actually verified (narrowing only).
-        if let Some(section) = &manifest.raw.signature {
-            if !section.publisher.eq_ignore_ascii_case(&signer_fingerprint) {
-                return Err(RuntimeError::Signing(
-                    VerificationError::PublisherMismatch {
-                        manifest_publisher: section.publisher.clone(),
-                        signer_fingerprint,
-                    },
-                ));
-            }
-            if section.algorithm != bundle.algorithm {
-                return Err(RuntimeError::Signing(
-                    VerificationError::UnsupportedAlgorithm(section.algorithm.clone()),
-                ));
-            }
-        }
+        let declared = manifest.raw.signature.as_ref();
+        verify_publisher_binding(
+            &plugin_id.publisher,
+            declared.map(|s| (s.publisher.as_str(), s.algorithm.as_str())),
+            signer,
+            &bundle,
+        )?;
         self.emit(
             &plugin_id,
             effective_tier,
@@ -1961,6 +1938,16 @@ impl Kernel {
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+/// Run file reads on the blocking pool: a package can hold hundreds of
+/// megabytes, and an async worker thread must not wait for the disk.
+async fn blocking<T: Send + 'static>(
+    read: impl FnOnce() -> Result<T, RuntimeError> + Send + 'static,
+) -> Result<T, RuntimeError> {
+    tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|e| RuntimeError::Io(std::io::Error::other(e)))?
+}
 
 /// Parse and validate an `entangle.toml` manifest from raw bytes.
 ///

@@ -53,7 +53,16 @@ pub enum RuntimeError {
         actual: &'static str,
     },
 
-    /// An I/O error occurred (e.g. reading artifact bytes).
+    /// The publisher keyring file cannot be used, so no signature can be
+    /// judged and every load is refused.
+    #[error(transparent)]
+    Keyring(#[from] entangle_signing::KeyringError),
+
+    /// A file of the package cannot be read or was refused.
+    #[error(transparent)]
+    PackageFile(#[from] entangle_signing::PackageFileError),
+
+    /// Another I/O error occurred.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 

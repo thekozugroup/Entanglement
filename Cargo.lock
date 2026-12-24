@@ -1779,6 +1779,7 @@ dependencies = [
 name = "entangle-manifest"
 version = "0.1.0"
 dependencies = [
+ "entangle-fsutil",
  "entangle-types",
  "proptest",
  "semver",
@@ -2024,6 +2025,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "ed25519-dalek 2.2.0",
+ "entangle-fsutil",
  "entangle-types",
  "hex",
  "rand_core 0.6.4",

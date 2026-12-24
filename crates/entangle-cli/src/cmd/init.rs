@@ -920,7 +920,9 @@ pub(crate) async fn ensure_initialised(
 
     // --- keyring.toml ---
     if !kr_path.exists() {
-        Keyring::new().save(&kr_path)?;
+        // Creates the file. A key that another command added since the check
+        // above stays.
+        Keyring::edit(&kr_path, |_| anyhow::Ok(()))?;
         println!("  Wrote {} (empty)", kr_path.display());
     } else {
         println!("  Kept existing {}", kr_path.display());

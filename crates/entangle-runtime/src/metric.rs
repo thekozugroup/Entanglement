@@ -22,13 +22,16 @@
 
 use crate::integrity::IntegrityError;
 use crate::kernel::DisabledPlugins;
-use crate::loader::PluginPackage;
+use crate::loader::{read_signature, PluginPackage};
+use crate::trust::KeyringSource;
 use entangle_host::metric::DEFAULT_METRIC_TIMEOUT_MS;
 use entangle_host::state::ResourceLimits;
 use entangle_host::{HostEngine, LoadedMetric};
 use entangle_manifest::validate::validate;
 use entangle_manifest::Runtime;
-use entangle_signing::{verify_artifact, Keyring, SignatureBundle, VerificationError};
+use entangle_signing::{
+    verify_artifact, verify_publisher_binding, Keyring, SignatureBundle, VerificationError,
+};
 use entangle_types::plugin_id::PluginId;
 use entangle_types::task::MetricRef;
 use entangle_types::tier::Tier;
@@ -61,7 +64,7 @@ pub struct MetricEntry {
 ///
 /// Cheap to share behind an `Arc`; all methods take `&self`.
 pub struct MetricRegistry {
-    keyring: Arc<RwLock<Keyring>>,
+    keyring: KeyringSource,
     owner: String,
     /// Created on first load so a node that never verifies a
     /// `SemanticEquivalent` task never pays for a second engine.
@@ -85,13 +88,14 @@ impl std::fmt::Debug for MetricRegistry {
 }
 
 impl MetricRegistry {
-    /// An empty registry that trusts exactly the keys in `keyring`.
+    /// An empty registry that trusts exactly the keys in `keyring`. A
+    /// [`KeyringSource::file`] is read again for every load and comparison.
     ///
     /// `owner` labels this node in the metric trace events (the scheduler
     /// passes its peer id).
-    pub fn new(keyring: Arc<RwLock<Keyring>>, owner: impl Into<String>) -> Self {
+    pub fn new(keyring: impl Into<KeyringSource>, owner: impl Into<String>) -> Self {
         Self {
-            keyring,
+            keyring: keyring.into(),
             owner: owner.into(),
             engine: Mutex::new(None),
             metrics: RwLock::new(HashMap::new()),
@@ -130,6 +134,7 @@ impl MetricRegistry {
     /// Load and verify a signed metric package from `dir`.
     ///
     /// Idempotent: loading the same artifact again returns the same reference.
+    /// Reads files and compiles: async callers use `spawn_blocking`.
     pub fn load_from_dir(&self, dir: &Path) -> Result<MetricRef, IntegrityError> {
         let label = dir.display().to_string();
         let load_err = |reason: String| IntegrityError::MetricLoad {
@@ -137,10 +142,7 @@ impl MetricRegistry {
             reason,
         };
         let pkg = PluginPackage::from_directory(dir).map_err(|e| load_err(e.to_string()))?;
-        let sig_text = std::fs::read_to_string(&pkg.signature_path)
-            .map_err(|e| load_err(format!("reading {}: {e}", pkg.signature_path.display())))?;
-        let bundle: SignatureBundle =
-            toml::from_str(&sig_text).map_err(|e| load_err(format!("signature bundle: {e}")))?;
+        let bundle = read_signature(&pkg.signature_path).map_err(|e| load_err(e.to_string()))?;
         self.load_package(&label, &pkg.bytes, &pkg.manifest_bytes, &bundle)
     }
 
@@ -152,8 +154,8 @@ impl MetricRegistry {
     /// tier 2 and no capabilities (a metric gets none); the signature verifies
     /// against this node's keyring (an unknown signer is
     /// [`IntegrityError::MetricNotInKeyring`]); the signer is the publisher the
-    /// manifest names; the bytes compile as an `entangle:integrity/metric`
-    /// component.
+    /// manifest names, also in its optional `[signature]` section; the bytes
+    /// compile as an `entangle:integrity/metric` component.
     pub fn load_package(
         &self,
         label: &str,
@@ -194,7 +196,7 @@ impl MetricRegistry {
 
         // Signature against *this node's* keyring.
         let entry = {
-            let kr = self.keyring.read();
+            let kr = self.trusted_keys()?;
             match verify_artifact(wasm, manifest, bundle, &kr) {
                 Ok(entry) => entry.clone(),
                 Err(VerificationError::UnknownPublisher) => {
@@ -206,13 +208,14 @@ impl MetricRegistry {
                 Err(e) => return Err(load_err(e.to_string())),
             }
         };
-        let signer = hex::encode(entry.fingerprint);
-        if !signer.eq_ignore_ascii_case(&plugin_id.publisher) {
-            return Err(load_err(format!(
-                "signed by {signer}, but the manifest names publisher {}",
-                plugin_id.publisher
-            )));
-        }
+        let declared = manifest_v.raw.signature.as_ref();
+        verify_publisher_binding(
+            &plugin_id.publisher,
+            declared.map(|s| (s.publisher.as_str(), s.algorithm.as_str())),
+            &entry,
+            bundle,
+        )
+        .map_err(|e| load_err(e.to_string()))?;
 
         let reference = MetricRef {
             plugin: plugin_id.clone(),
@@ -255,8 +258,7 @@ impl MetricRegistry {
             });
         }
         let fp = metric.publisher_fingerprint();
-        let kr = self.keyring.read();
-        match kr.lookup(&fp) {
+        match self.trusted_keys()?.lookup(&fp) {
             Some(entry) if entry.public_key == metric.publisher_key => Ok(()),
             _ => Err(IntegrityError::MetricNotInKeyring {
                 metric: metric.plugin.to_string(),
@@ -359,6 +361,12 @@ impl MetricRegistry {
             .values()
             .map(|e| e.metric.instantiations())
             .sum()
+    }
+
+    fn trusted_keys(&self) -> Result<Keyring, IntegrityError> {
+        self.keyring
+            .load()
+            .map_err(|e| IntegrityError::KeyringUnusable(Arc::new(e)))
     }
 
     fn engine(&self) -> Result<HostEngine, IntegrityError> {

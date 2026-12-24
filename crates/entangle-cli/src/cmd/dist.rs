@@ -648,6 +648,22 @@ pub struct PackInstallOptions {
     pub allow_downgrade: bool,
 }
 
+/// Add the keys of `new` that the keyring file does not hold.
+///
+/// Works on the file as it is now, not on the keyring that the packages were
+/// verified against: that one was loaded before they were written, and another
+/// command may have added or removed a key since.
+fn add_missing_keys(path: &Path, new: &[TrustEntry]) -> Result<()> {
+    Keyring::edit(path, |current| {
+        for entry in new {
+            if current.lookup(&entry.fingerprint).is_none() {
+                current.add(entry.clone());
+            }
+        }
+        Ok(())
+    })
+}
+
 /// `entangle plugins install <FILE.entanglepack>`: verify every package in
 /// the pack offline against the keyring, then install all of them or none.
 pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
@@ -845,7 +861,7 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
         targets.push(out);
     }
 
-    // All or none: stage every package, swap them all in, and save the
+    // All or none: stage every package, swap them all in, and change the
     // keyring last; if any step fails, everything is rolled back.
     println!("[3/4] writing {} package(s)", cleared.len());
     let mut staged = Vec::with_capacity(cleared.len());
@@ -863,12 +879,10 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
         }
     }
     swap_in_all(staged, || {
-        if !newly_trusted.is_empty() {
-            keyring
-                .save(&keyring_path)
-                .with_context(|| format!("saving {}", keyring_path.display()))?;
+        if newly_trusted.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        add_missing_keys(&keyring_path, &newly_trusted)
     })
     .context("nothing from the pack was installed and the keyring is unchanged")?;
     for (c, out) in cleared.iter().zip(&targets) {
@@ -879,10 +893,6 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
             "      saved {} new key(s) to {}",
             newly_trusted.len(),
             keyring_path.display()
-        );
-        println!(
-            "      note: a running entangled reads keyring.toml only at startup; restart it \
-             before loading these plugins into it"
         );
     }
     if opts.no_load {
@@ -903,6 +913,38 @@ mod tests {
     use super::*;
     use entangle_oci::{pack, PackageFiles};
     use entangle_signing::{sign_artifact, IdentityKeyPair};
+
+    /// A pack install adds its keys to what is in the file at that moment.
+    #[test]
+    fn pack_keys_are_added_to_the_current_keyring() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keyring.toml");
+        let entry = |seed: u8, name: &str| {
+            let key = IdentityKeyPair::from_seed(&[seed; 32]).public();
+            TrustEntry {
+                fingerprint: key.fingerprint(),
+                public_key: *key.as_bytes(),
+                publisher_name: name.to_owned(),
+                added_at: 0,
+                note: String::new(),
+            }
+        };
+        // Written by other commands while the pack was being installed: an
+        // unrelated key, and one of the pack's keys under the user's name.
+        let mut now = Keyring::new();
+        now.add(entry(1, "other"));
+        now.add(entry(2, "chosen by the user"));
+        now.save(&path).unwrap();
+
+        add_missing_keys(&path, &[entry(2, "pack-2"), entry(3, "pack-3")]).unwrap();
+        let saved = Keyring::load(&path).unwrap();
+        for (seed, name) in [(1, "other"), (2, "chosen by the user"), (3, "pack-3")] {
+            assert_eq!(
+                saved.lookup(&entry(seed, "").fingerprint),
+                Some(&entry(seed, name))
+            );
+        }
+    }
 
     fn package(k: &IdentityKeyPair, tier: u8, runtime: &str, artifact: &[u8]) -> VerifiedPackage {
         let manifest = format!(

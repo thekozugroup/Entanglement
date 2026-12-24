@@ -7,6 +7,9 @@ use thiserror::Error;
 use crate::schema::Manifest;
 use crate::validate::{validate, ValidatedManifest, ValidationError};
 
+/// Largest `entangle.toml` that [`load_manifest`] reads (1 MiB).
+pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+
 /// Errors that can occur while loading a manifest from disk.
 #[derive(Debug, Error)]
 pub enum LoadError {
@@ -26,19 +29,22 @@ pub enum LoadError {
 /// Read, parse, and validate the `entangle.toml` at `path`, including its
 /// `[lifecycle]` table (see [`crate::lifecycle`]).
 ///
-/// This is the primary entry point for consuming a manifest file.
+/// This is the primary entry point for consuming a manifest file. The file must
+/// be a regular file, not a symbolic link, of at most [`MAX_MANIFEST_BYTES`].
 ///
 /// # Errors
-/// Returns [`LoadError::Io`] if the file cannot be read,
+/// Returns [`LoadError::Io`] if the file cannot be read or is refused,
 /// [`LoadError::Parse`] if the TOML is malformed, or
 /// [`LoadError::Validation`] if it fails semantic validation.
 pub fn load_manifest(path: &Path) -> Result<ValidatedManifest, LoadError> {
-    let text = std::fs::read_to_string(path)?;
-    let raw: Manifest = toml::from_str(&text)?;
+    let bytes = entangle_fsutil::read_regular(path, MAX_MANIFEST_BYTES)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let raw: Manifest = toml::from_str(text)?;
     let validated = validate(raw)?;
     // `[lifecycle]` is not part of the raw `Manifest`; validate it from the
     // same text, exactly as the kernel does at load (`ENTANGLE-E0780`).
-    crate::lifecycle::parse(&text, validated.runtime)?;
+    crate::lifecycle::parse(text, validated.runtime)?;
     Ok(validated)
 }
 
@@ -81,6 +87,23 @@ target = "wasm32-wasip2"
         // effective_tier = max(declared=Networked(3), implied=Sandboxed(2)) = Networked.
         use entangle_types::tier::Tier;
         assert_eq!(vm.effective_tier, Tier::Networked);
+    }
+
+    #[test]
+    fn load_manifest_refuses_a_link_and_an_oversized_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("entangle.toml");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_MANIFEST_BYTES + 1)
+            .unwrap();
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        for (path, why) in [(&path, "larger than the limit"), (&link, "symbolic link")] {
+            let err = load_manifest(path).expect_err(why);
+            assert!(matches!(err, LoadError::Io(_)), "{err}");
+            assert!(err.to_string().contains(why), "{err}");
+        }
     }
 
     /// `[lifecycle]` is validated too: a manifest the kernel would refuse
