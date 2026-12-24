@@ -331,7 +331,8 @@ entangle plugins build .
 This:
 
 1. reads your identity key (`~/.entangle/identity.key`, or `--key <PEM>`);
-2. renders and **validates** `dist/entangle.toml` with the real publisher id;
+2. renders and **validates** `dist/entangle.toml` with the real publisher id
+   and the `implied_tier` that follows from the capabilities;
 3. checks the reproducibility rules below (lockfile, toolchain pin, WIT
    versions) before anything is compiled;
 4. runs `cargo build --release --locked --target wasm32-wasip2`;
@@ -344,7 +345,7 @@ dist/
   plugin.wasm                     compiled component
   entangle.toml                   manifest with the real publisher in the id
   plugin.wasm.sig                 detached Ed25519 signature bundle
-  provenance.json                 source digest, toolchain, build flags
+  provenance.json                 source digests, git commit, toolchain, build flags
   <name>-<version>.tar.zst        the package archive (the four files above)
   <name>-<version>.tar.zst.sig    detached signature over the archive
 ```
@@ -361,7 +362,8 @@ these open:
 | A `rust-toolchain.toml` in the project (or its cargo workspace root) whose `channel` is an exact release, and which is the compiler in use; not both `rust-toolchain` and `rust-toolchain.toml` in one directory | `ENTANGLE-E0943` | `channel = "1.91.1"`, not `"stable"`, `"nightly"` or `"1.91"` |
 | `[build] wit_world` names an exact version | `ENTANGLE-E0942` | `entangle:plugin@0.1.0/plugin` |
 | Every WIT `import` / `export` / `use` / `include` of another package's item names an exact version, in the project's `.wit` files, those of its path dependencies, and the WIT their `wit_bindgen::generate!` names by `path:` (inline WIT is not scanned) | `ENTANGLE-E0942`, listing each as `file:line: reference` | `import wasi:io/streams@0.2.0;` |
-| No compiler wrapper or other `rustc`: `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC*`, or `[build] rustc` / `rustc-wrapper` / `rustc-workspace-wrapper` in `.cargo/config.toml` up to the workspace root | `ENTANGLE-E0943` | unset it for the release build |
+| No cargo setting outside the project that changes the build: `[profile.release]`, `[patch]`, `paths` or a `linker` for the wasm target in `~/.cargo/config.toml` or a `.cargo/config.toml` above the workspace root | `ENTANGLE-E0970` | move it into the project's `Cargo.toml` or `.cargo/config.toml` |
+| No compiler wrapper or other `rustc`: `RUSTC`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC*`, or `[build] rustc` / `rustc-wrapper` / `rustc-workspace-wrapper` in `.cargo/config.toml` up to the workspace root | `ENTANGLE-E0943` | unset it for the release build |
 
 `entangle plugins new` writes a `rust-toolchain.toml` for the release you are
 using and a manifest with a pinned `wit_world`:
@@ -382,6 +384,12 @@ compiler for its version fails, the toolchain is not installed: the check
 does not download it (`rustup toolchain install <release>` does). Bump the
 pin deliberately, like a dependency.
 
+The package does not depend on where the project, or an SDK checkout it uses by
+path, is on disk. `CARGO_PROFILE_*` variables are ignored, and a build cache
+wrapper in `~/.cargo/config.toml` is not used. Commit before you build a release:
+`provenance.json` names the git commit and says whether the source was exactly
+that commit, and `plugins verify --rebuild` checks both.
+
 These pin rules are hard errors for `entangle plugins build` only. When the
 CLI builds a catalog plugin for you (`plugins install NAME`, `quickstart`) or
 rebuilds a package for `plugins verify --rebuild`, a pin problem is printed
@@ -401,7 +409,8 @@ Flags (`entangle plugins build --help`):
 | `--out <DIR>` | output directory (default `<DIR>/dist`) |
 | `--wasm <FILE>` | package a pre-built artifact instead of running cargo: the lockfile, toolchain-pin and WIT-import rules are not applied (only `[build] wit_world` is checked), and `provenance.json` records `"prebuilt": true` |
 | `--target <TRIPLE>` | build target (default `wasm32-wasip2`) |
-| `--threads <N>` | compress the archive with N threads (default 1). Prints a warning: with N > 1 the archive is **not bit-stable across thread counts**, so its sha256 and `.sig` differ from the default archive's. Contents are identical |
+| `--source-date-epoch <SECONDS>` | time in the signature, and `SOURCE_DATE_EPOCH` for the build. Overrides that variable; the default is 2024-01-01 |
+| `--threads <N>` | compress the archive with N threads (default 1). Prints a warning: with N > 1 the archive is **not bit-stable across thread counts**, so its sha256 and `.sig` differ from the default archive's. Contents are identical, except the thread count in `provenance.json` |
 
 The command prints your publisher fingerprint, the fully-qualified plugin id,
 the effective tier, and then the exact next commands to run.
@@ -649,6 +658,8 @@ alone with `= 4`).
 | `[signature] publisher = … does not match the signing key` | an optional `[signature]` section pins a different signer; drop it or sign with that key via `--key` |
 | `the wasm32-wasip2 target is not installed` | `rustup target add wasm32-wasip2` |
 | `ENTANGLE-E0943: rust-toolchain.toml missing` / `not an exact release` / `pins Rust X, but the compiler … is Rust Y` | pin the compiler exactly and build with it; see [What a project must pin](#what-a-project-must-pin) |
+| `ENTANGLE-E0970: cargo configuration outside … changes this build` | move the listed setting into the project, or remove it |
+| `ENTANGLE-E0971` | `SOURCE_DATE_EPOCH` is not a number of seconds; `git log -1 --format=%ct` prints one |
 | `ENTANGLE-E0942: floating WIT import` | give every listed import (and `[build] wit_world`) a full `@x.y.z` version |
 | `ENTANGLE-E0823` on `install https://…` | the `<url>.sig` file is missing, is a version 1 document (rebuild), is not the one written for that archive, or is by another publisher |
 | `ENTANGLE-E0945` on `install https://…` | the URL's file name is not the signed `<name>-<version>.tar.zst`; keep the name `plugins build` wrote, or install with `--expect <publisher>/<name>@<version>` |

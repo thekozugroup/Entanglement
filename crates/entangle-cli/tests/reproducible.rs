@@ -350,6 +350,58 @@ fn atc_pkg_1_two_builds_are_byte_identical() {
     assert!(sig.contains("created_at = 1704067200"), "{sig}");
 }
 
+/// The files of this checkout without VCS data and build output.
+fn checkout_copy(dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for e in std::fs::read_dir(repo_root()).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name();
+        if name == ".git" || name == "target" {
+            continue;
+        }
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &dst.join(&name));
+        } else {
+            std::fs::copy(e.path(), dst.join(&name)).unwrap();
+        }
+    }
+}
+
+/// Two complete checkouts of the repository at different paths give the same
+/// package. Unlike the copies of [`build_hello`], which share one SDK
+/// checkout, the path dependencies are at different places too, and cargo
+/// hashes their paths into the crate identities. This is what a third party
+/// who rebuilds a published package has.
+#[test]
+fn atc_pkg_1_two_checkouts_at_different_paths_give_the_same_package() {
+    let home = TempDir::new().unwrap();
+    trust_fixture_key(home.path());
+    let _g = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let root = TempDir::new().unwrap();
+    let (a, b) = (
+        root.path().join("a"),
+        root.path().join("somewhere/else/entanglement"),
+    );
+    checkout_copy(&a);
+    checkout_copy(&b);
+    entangle(home.path())
+        .env_remove("CARGO_TARGET_DIR")
+        .current_dir(&a)
+        .args(["plugins", "build", "examples/hello-world", "--key"])
+        .arg(key())
+        .assert()
+        .success();
+    let archive = a.join("examples/hello-world/dist/hello-world-0.1.0.tar.zst");
+    // The rebuild compares the component, the provenance and the archive.
+    let digest = {
+        use sha2::{Digest as _, Sha256};
+        hex::encode(Sha256::digest(std::fs::read(&archive).unwrap()))
+    };
+    verify_rebuild(home.path(), &archive, &b.join("examples/hello-world"))
+        .success()
+        .stdout(predicate::str::contains(format!("archive sha256 {digest}")));
+}
+
 /// `SOURCE_DATE_EPOCH` is honoured for the signature timestamp, and changing
 /// it changes only the signature bundle (and so the archive), not the wasm.
 #[test]
