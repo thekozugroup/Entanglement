@@ -24,6 +24,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod drain;
 pub mod errors;
 pub mod integrity;
 pub mod kernel;
@@ -37,6 +38,7 @@ mod slot;
 #[cfg(test)]
 mod tests;
 
+pub use drain::{DrainReport, DEFAULT_DRAIN, STOP_GRACE};
 /// The on-disk AOT compilation cache ([`KernelConfig::aot_cache`]).
 pub use entangle_aot::{AotCache, AotCacheConfig, GcReport as AotGcReport};
 /// The `[security] deny_capabilities` pattern type ([`KernelConfig::denied_capabilities`]).
@@ -46,8 +48,8 @@ pub use errors::RuntimeError;
 pub use integrity::{check_trusted_executor, verify_deterministic, IntegrityError, ReplicaOutput};
 pub use kernel::{
     CapabilityDiff, ConsentRequired, DisabledPlugins, ExpectedPackage, Kernel, KernelConfig,
-    LoadOptions, LoadOutcome, LoadedPluginInfo, MaxTierOutcome, MaxTierRefusal, PluginSource,
-    Replaced,
+    LoadOptions, LoadOutcome, LoadedPluginInfo, MaxTierChange, MaxTierOutcome, MaxTierRefusal,
+    PluginSource, Replaced,
 };
 pub use lifecycle::{LifecycleEvent, LifecyclePhase};
 pub use loader::PluginPackage;

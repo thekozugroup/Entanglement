@@ -504,3 +504,75 @@ async fn stale_staging_copies_are_swept_when_a_kernel_starts() {
     live.unload(&id).await.unwrap();
     assert_eq!(entries(&e.staging), 0);
 }
+
+/// A native plugin that never answers, and writes to its storage directory
+/// for as long as it lives.
+fn hanging_plugin(dir: &Path) -> Vec<u8> {
+    let source = dir.join("hang.rs");
+    std::fs::write(
+        &source,
+        r#"use std::io::Write;
+fn main() {
+    let dir = std::env::var_os("ENTANGLE_DATA_DIR").expect("storage grant");
+    let mut beat = std::fs::File::create(std::path::Path::new(&dir).join("beat")).unwrap();
+    loop {
+        beat.write_all(b".").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+"#,
+    )
+    .unwrap();
+    let bin = dir.join("hang");
+    let status = std::process::Command::new("rustc")
+        .current_dir(workspace_root())
+        .args(["--edition", "2021", "-o"])
+        .args([&bin, &source])
+        .status()
+        .expect("run rustc");
+    assert!(status.success(), "building the hanging plugin failed");
+    std::fs::read(bin).unwrap()
+}
+
+/// Unloading a native plugin whose process does not answer kills the process
+/// once the drain time is over; it does not wait for the call's own timeout.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unload_kills_a_native_plugin_that_does_not_finish() {
+    let kp = IdentityKeyPair::generate();
+    let e = env();
+    let bin = hanging_plugin(e._tmp.path());
+    write_package(&e.pkg, &kp, &bin, "plugin.bin", 5, "native", STORAGE);
+    let k = std::sync::Arc::new(kernel(&e, &kp, Tier::Native));
+    let id = k.load_plugin_from_dir(&e.pkg).await.expect("native load");
+
+    let (kk, pid) = (k.clone(), id.clone());
+    let call = tokio::spawn(async move { kk.invoke(&pid, b"x", 300_000).await });
+    let beat = e
+        .data
+        .join("plugins")
+        .join(&id.publisher)
+        .join(&id.name)
+        .join("beat");
+    let size = || std::fs::metadata(&beat).map(|m| m.len()).unwrap_or(0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while size() == 0 {
+        assert!(std::time::Instant::now() < deadline, "never started");
+        assert!(!call.is_finished(), "{:?}", call.await);
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let started = std::time::Instant::now();
+    let report = k
+        .unload_within(&id, std::time::Duration::from_millis(100))
+        .await
+        .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(60));
+    assert_eq!((report.finished, report.cancelled), (0, 1), "{report:?}");
+    let err = call.await.unwrap().unwrap_err();
+    assert!(matches!(err, RuntimeError::Stopped(_)), "{err}");
+    // SIGKILL was sent before the call ended; let it arrive.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let after = size();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(size(), after, "the process is still writing");
+}

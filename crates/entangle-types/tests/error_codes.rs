@@ -25,6 +25,8 @@ use std::path::PathBuf;
 const ERROR_SOURCES: &[&str] = &[
     "src/errors.rs",
     "../entangle-runtime/src/integrity.rs",
+    // Reloads, drains and stopped calls (E0759, E0781-E0791, E0874).
+    "../entangle-runtime/src/errors.rs",
     "../entangle-host/src/errors.rs",
     "../entangle-biscuits/src/bridge.rs",
     // Remote capability tokens (E0450–E0469). E0411/E0412 are shared on

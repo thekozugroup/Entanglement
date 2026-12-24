@@ -458,6 +458,19 @@ async fn handle_security_apply(
                 ids(&unseen)
             ),
         ),
+        Err(MaxTierRefusal::ReloadInProgress) => error_resp(
+            id,
+            -32001,
+            "ENTANGLE-E0876: a hot reload or another change of the ceiling is in progress and \
+             did not finish in time; nothing was changed, retry",
+        ),
+        Err(MaxTierRefusal::NotSaved(why)) => error_resp(
+            id,
+            -32001,
+            format!(
+                "ENTANGLE-E0875: the new ceiling could not be saved; nothing was changed: {why}"
+            ),
+        ),
     }
 }
 
