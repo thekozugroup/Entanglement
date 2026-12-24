@@ -30,6 +30,7 @@ members = [
     "crates/entangle-sandbox",
     "crates/entangle-aot",
     "crates/entangle-fsutil",
+    "crates/entangle-inference",
 ]
 exclude = [
     "examples/*",
@@ -201,6 +202,7 @@ entangle-observability = { path = "crates/entangle-observability", default-featu
 entangle-sandbox = { path = "crates/entangle-sandbox" }
 entangle-aot = { path = "crates/entangle-aot" }
 entangle-fsutil = { path = "crates/entangle-fsutil" }
+entangle-inference = { path = "crates/entangle-inference" }
 
 [profile.release]
 opt-level = 3

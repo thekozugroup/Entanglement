@@ -447,6 +447,10 @@ fn unknown_keys_are_rejected_in_every_section() {
         ("typo in [security]", "[security]\nmax_teir_allowed = 2\n"),
         ("typo in [mesh]", "[mesh]\nmutli_node = true\n"),
         ("typo in [runtime]", "[runtime]\nbus_capacty = 8\n"),
+        (
+            "typo in [runtime.inference]",
+            "[runtime.inference]\nmodel = \"x\"\n",
+        ),
         // A field the CLI might plausibly add tomorrow: without a matching
         // daemon change this is a hard startup failure, which is exactly why
         // the mirror + source-of-truth tests above exist.

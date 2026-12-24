@@ -141,6 +141,38 @@ fn metrics_listen_is_validated_when_enabled() {
     );
 }
 
+/// The section is checked when it is switched on, so the models come first
+/// and an address on another machine is refused.
+#[test]
+fn inference_is_validated_when_enabled() {
+    let home = TempDir::new().unwrap();
+    write_cfg(&home, "");
+    let set = |key: &str, value: &str| {
+        entangle(&home)
+            .args(["config", "set", &format!("runtime.inference.{key}"), value])
+            .assert()
+    };
+    set("enabled", "true")
+        .failure()
+        .stderr(predicate::str::contains("ENTANGLE-E0882"))
+        .stderr(predicate::str::contains("E0582"));
+    set("models", "llama,qwen").success();
+    set("enabled", "true").success();
+    set("endpoint", "http://192.0.2.1:8080")
+        .failure()
+        .stderr(predicate::str::contains("E0581"));
+    set("endpoint", "http://127.0.0.1:11434/v1").success();
+    let text = std::fs::read_to_string(cfg_path(&home)).unwrap();
+    let cfg: toml::Table = text.parse().unwrap();
+    let inference = cfg["runtime"]["inference"].as_table().unwrap();
+    assert_eq!(inference["enabled"].as_bool(), Some(true));
+    assert_eq!(inference["models"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        inference["endpoint"].as_str(),
+        Some("http://127.0.0.1:11434/v1")
+    );
+}
+
 #[test]
 fn label_get_unset_and_the_listing() {
     let home = TempDir::new().unwrap();

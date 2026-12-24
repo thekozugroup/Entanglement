@@ -151,3 +151,44 @@ fn plugins_disabled_reaches_the_kernel_config() {
         vec!["aa/x@0.1.0".to_owned()]
     );
 }
+
+// ---------------------------------------------------------------------------
+// [runtime.inference]: the real daemon checks an enabled section at startup.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_daemon_checks_the_inference_section_at_startup() {
+    // `multi_node` without a peer ends the daemon right after the section was
+    // read, so the accepted case needs no running daemon.
+    let run = |endpoint: &str| {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".entangle")).unwrap();
+        std::fs::write(
+            home.path().join(".entangle/config.toml"),
+            format!(
+                "[mesh]\nmulti_node = true\n\n[runtime.inference]\nenabled = true\n\
+                 models = [\"m\"]\nendpoint = \"{endpoint}\"\n"
+            ),
+        )
+        .unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_entangled"))
+            .arg("run")
+            .env("HOME", home.path())
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+
+    let refused = run("http://192.0.2.1:8080");
+    assert!(refused.contains("ENTANGLE-E0581"), "{refused}");
+    assert!(!refused.contains("ENTANGLE-E0050"), "{refused}");
+
+    let accepted = run("http://127.0.0.1:8080");
+    assert!(
+        accepted.contains("does not offer the models to peers yet")
+            && accepted.contains("ENTANGLE-E0050"),
+        "{accepted}"
+    );
+}

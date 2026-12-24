@@ -1598,6 +1598,7 @@ dependencies = [
  "entangle-broker",
  "entangle-core",
  "entangle-host",
+ "entangle-inference",
  "entangle-manifest",
  "entangle-mesh-iroh",
  "entangle-mesh-local",
@@ -1757,6 +1758,23 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wat",
+]
+
+[[package]]
+name = "entangle-inference"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
