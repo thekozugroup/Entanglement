@@ -6,8 +6,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use entangle_agent_host::{
-    find_adapter, generate_bearer_token, known_adapter_names, registry, AgentSession,
-    EntangleTools, Gateway, GatewayConfig, McpServerSpec, Policy, ENTANGLE_SERVER_NAME,
+    find_adapter, generate_bearer_token, known_adapter_names, registry, AgentSession, AuditFile,
+    AuditOptions, EntangleTools, Gateway, GatewayConfig, McpServerSpec, Policy,
+    ENTANGLE_SERVER_NAME,
 };
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -135,6 +136,12 @@ struct RunArgs {
     /// Limit the agent's open file descriptors (RLIMIT_NOFILE).
     #[arg(long, value_name = "N")]
     sandbox_max_open_files: Option<u64>,
+    /// Also write the arguments and results of tool calls to the session's
+    /// audit file (each cut at 64 KiB). They can hold file contents and
+    /// secrets. Off by default: the audit file then names the server, the
+    /// tool, the decision, the duration and the sizes only.
+    #[arg(long)]
+    audit_payloads: bool,
     /// Arguments passed to the agent.
     #[arg(last = true)]
     agent_args: Vec<String>,
@@ -411,6 +418,9 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         }
     }
 
+    let session_id = new_session_id();
+    let audit = open_audit_file(&session_id, session.agent(), args.audit_payloads)?;
+
     // From here on, SIGINT/SIGTERM/SIGHUP stop the session through the
     // cleanup below instead of killing the CLI (after the consent prompt,
     // so Ctrl-C at the prompt still simply exits).
@@ -428,7 +438,9 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
             std::sync::Arc::new(EntangleTools::new(backend)),
         );
     }
+    let server_names = servers.keys().cloned().collect();
     let gateway = gateway
+        .with_audit_sink(audit.clone())
         .with_servers(servers)
         .with_policy(Policy {
             allow: args.allow.clone(),
@@ -437,8 +449,9 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         .with_durable_config_hint(session.durable_config_hint())
         .with_request_timeout(Duration::from_secs(120));
     let handle = gateway.start().await.context("starting MCP gateway")?;
+    let address = handle.base_url();
+    audit.started(address, server_names);
 
-    let session_id = new_session_id();
     let outcome = launch(
         &mut session,
         &args,
@@ -449,14 +462,21 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     )
     .await;
 
-    let audit = handle.audit_log();
+    let calls = handle.audit_log();
     handle.shutdown().await;
+    audit.ended();
+    if let Some(e) = audit.failure() {
+        eprintln!(
+            "warning: the audit file {} is incomplete: {e}",
+            audit.path().display()
+        );
+    }
     let cleanup = session.cleanup();
-    let denied = audit
+    let denied = calls
         .iter()
         .filter(|r| r.decision == entangle_agent_host::AuditDecision::Deny)
         .count();
-    tracing::info!(session = %session_id, tool_calls = audit.len(), denied, "agent session ended");
+    tracing::info!(session = %session_id, tool_calls = calls.len(), denied, "agent session ended");
 
     if let Err(e) = cleanup {
         // The agent's exit status (or launch error) is still the primary
@@ -467,14 +487,43 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     outcome
 }
 
-/// A project's own MCP config (e.g. `.mcp.json` in the current directory)
-/// ships with the repository, so its stdio servers are commands, and its
-/// remote servers hosts, chosen by whoever wrote the repository. The agent
-/// would ask before using them, but in a session it only sees gateway URLs
-/// and the gateway starts or contacts them, so ask here: list each one and
-/// require `--trust-project-servers` or a `y` at a terminal prompt (default
-/// No). Env var and header values are never printed. A config named with
-/// `--config` is the user's own choice and is not reported here.
+/// Delete old audit files and create the one of this session. Without it
+/// there would be no record of what the agent's tools did, so a failure
+/// refuses the session.
+fn open_audit_file(
+    session_id: &str,
+    agent: &str,
+    include_payloads: bool,
+) -> Result<std::sync::Arc<AuditFile>> {
+    let dir = crate::cmd::gatewaylog::audit_dir();
+    let options = AuditOptions {
+        include_payloads,
+        ..AuditOptions::default()
+    };
+    if let Err(e) = entangle_agent_host::audit::prune(&dir, &options.limits) {
+        eprintln!(
+            "warning: old audit files in {} could not be deleted: {e}",
+            dir.display()
+        );
+    }
+    let file = AuditFile::create(&dir, session_id, agent, options).map_err(|e| {
+        anyhow!(
+            "ENTANGLE-E0691: the audit file of this session cannot be created in {}: {e}. Make \
+             that directory writable for you",
+            dir.display()
+        )
+    })?;
+    Ok(std::sync::Arc::new(file))
+}
+
+/// A project's own MCP config (e.g. `.mcp.json`) ships with the repository,
+/// so its stdio servers are commands, and its remote servers hosts, chosen
+/// by whoever wrote the repository. The agent would ask before using them,
+/// but in a session it only sees gateway URLs and the gateway starts or
+/// contacts them, so ask here: list each one and require
+/// `--trust-project-servers` or a `y` at a terminal prompt (default No). Env
+/// var and header values are never printed. A config named with `--config` is
+/// the user's own choice and is not reported here.
 fn confirm_project_servers(session: &AgentSession, trusted: bool) -> Result<()> {
     let servers = session.project_stdio_servers();
     let remote = session.project_http_servers();

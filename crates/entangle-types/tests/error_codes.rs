@@ -353,6 +353,7 @@ const AGENT_LITERAL_CODES: &[(&str, &str)] = &[
         "daemon unreachable for the built-in `entangle` server",
     ),
     ("E0686", "no such plugin tool, or bad tool arguments"),
+    ("E0691", "audit file of an agent session not created"),
     (
         "E0687",
         "built-in server name already taken (see AGENT_SHARED_CODES)",

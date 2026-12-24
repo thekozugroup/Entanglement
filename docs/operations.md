@@ -404,7 +404,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0450`–`E0463` | Remote-request capability tokens (`mesh.peer`, see §21): E0450 no token while `[trust] require_capability_tokens = true` (re-pair with `entangle pair`); E0451 not a biscuit or too large; E0452 does not verify under this node's identity key; E0453 issued to another peer than the presenter; E0454 does not grant `mesh.peer`; E0455 per-request expiry missing or more than 60 s (+30 s skew) ahead (a large frame's late-arrival grace extends acceptance past the per-request expiry, never this window); E0456 bound to another request; E0457 not exactly one nonce; E0458 replayed nonce; E0459 replay cache full (retry shortly); E0460 revoked on this node; E0461 a block holds content other than the accepted facts; E0462 a template restriction (`gpu_job`, `agent_session`) is not met; E0463 `revoked-tokens.toml` unreadable, so every token is refused. Expiry failures use `ENTANGLE-E0412`. |
 | `ENTANGLE-E0420`–`E0425` | Bridge (cross-node relay) biscuit attenuation violations — missing fact, TTL/rate/byte-cap ceiling exceeded, or destination-pin mismatch (E0420–E0424); E0425 is a relay whose cumulative `total_bytes_cap` budget is exhausted. |
 | `ENTANGLE-E0620`–`E0624`, `E0660`–`E0671` | MCP gateway and agent sessions — see [agents.md](agents.md). E0620 is retired. |
-| `ENTANGLE-E0680`–`E0689` | Agent sessions, continued (range E0680–E0699) — see [agents.md](agents.md): `--require-sandbox` on a host that cannot engage every sandbox layer — Landlock ABI ≥ 3, seccomp, `no_new_privs` (E0680), the agent sandbox could not be prepared (E0681), an unusable sandbox path (E0682), a sandboxed session whose project directory would expose the home directory, credentials or `~/.entangle` (E0683), a new or changed user-level MCP server without consent — `--trust-new-servers` (E0684), the daemon cannot be reached for `--entangle-tools` (E0685), no such plugin tool or bad tool arguments (E0686), the built-in server name `entangle` is already used by a configured server (E0687), a plugin invocation through the gateway failed (E0688), an agent whose adapter is deferred — Aider, Cline, Continue (E0689). E0690–E0699 are unassigned. |
+| `ENTANGLE-E0680`–`E0691` | Agent sessions, continued (range E0680–E0699) — see [agents.md](agents.md): `--require-sandbox` on a host that cannot engage every sandbox layer — Landlock ABI ≥ 3, seccomp, `no_new_privs` (E0680), the agent sandbox could not be prepared (E0681), an unusable sandbox path (E0682), a sandboxed session whose project directory would expose the home directory, credentials or `~/.entangle` (E0683), a new or changed user-level MCP server without consent — `--trust-new-servers` (E0684), the daemon cannot be reached for `--entangle-tools` (E0685), no such plugin tool or bad tool arguments (E0686), the built-in server name `entangle` is already used by a configured server (E0687), a plugin invocation through the gateway failed (E0688), an agent whose adapter is deferred — Aider, Cline, Continue (E0689), the audit file of the session cannot be created (E0691). E0690 and E0692–E0699 are unassigned. |
 | `ENTANGLE-E0630`, `E0640` | Retired `NotImplemented` codes for `mesh.iroh` and `mesh.tailscale`; both transports are implemented. |
 | `ENTANGLE-E0651`–`E0654` | OTLP trace export: invalid `[telemetry.otlp]` endpoint (E0651; `https://` is not supported), empty `service_name` (E0652), an out-of-range exporter setting (E0653), the export thread could not start (E0654). `E0650` is retired. See §14. |
 | `ENTANGLE-E0655`–`E0657` | Metrics endpoint: `[metrics] listen` is not an `ip:port` (E0655), a non-loopback `listen` without `allow_non_loopback = true` (E0656), the socket could not be bound (E0657). See §14. |
@@ -1666,7 +1666,8 @@ $ entangle logs hello-world --follow
 
 `entangle logs <source> [--follow] [--filter <text>] [--level <lvl>] [--since <dur>] [--tail N] [--json]`
 reads the daemon's in-memory log buffers over the `logs/read` RPC (spec §9.6).
-`<source>` is `scheduler`, `mesh`, `gateway`, `daemon`, or a plugin: its full
+`<source>` is `scheduler`, `mesh`, `gateway` (see the end of this section),
+`daemon`, or a plugin: its full
 id (`<publisher>/<name>@<version>`) or its name when only one loaded plugin
 has it (`ENTANGLE-E0921` lists the candidates otherwise; an unknown source is
 `ENTANGLE-E0920`, which names the valid ones).
@@ -1677,8 +1678,7 @@ buffers).
 
 * **Per subsystem**, chosen from the event's target: `scheduler`
   (`entangle_scheduler*`, `entangle::scheduler*`, the daemon's remote serving),
-  `mesh` (mesh transports, discovery, pairing, peers), `gateway` (agent host
-  and MCP gateway), `daemon` (everything else: kernel, host, broker, RPC).
+  `mesh` (mesh transports, discovery, pairing, peers), `daemon` (everything else: kernel, host, broker, RPC).
 * **Per plugin**: output the plugin printed, and events that name it. A wasm
   plugin's `log` import, its WASI stdout and its stderr are captured line by
   line (each instance: at most 1000 lines and 256 KiB, lines cut at 4 KiB, one
@@ -1730,6 +1730,13 @@ capture_level = "info"    # trace | debug | info | warn | error
 * Output of an invocation that failed before returning is still logged for a
   wasm plugin's `log` calls; stdout and stderr lines are logged as they are
   written.
+
+`entangle logs gateway` is different. The MCP gateway of an agent session runs
+inside `entangle agent run`, not in the daemon, and writes one audit file per
+session (see [agents.md](agents.md#audit)). The command reads those files, of
+all sessions together, oldest line first; it needs no daemon, works while a
+session runs and after it, and takes the same options (`--follow` also shows
+sessions that start later). `--filter sess-…` selects one session.
 
 ### 14e. `entangle trace task`
 

@@ -506,12 +506,49 @@ as "not supported yet", and the shell wrapper installs no shim for them.
 * A request that has been accepted is processed to the end even if the
   agent closes the connection: the downstream call still completes, counts
   against the in-flight limit until it does, and is audited.
-* Audit: every `tools/call` emits a structured `tracing` event on target
-  `entangle::audit` (server, tool, decision, duration, outcome) and is kept in
-  an in-memory log (`GatewayHandle::audit_log`, last 10 000 records; tool
-  names over 256 bytes and reason/error texts over 1 KiB are truncated with
-  a marker giving the original length). Enable with
-  `RUST_LOG=entangle::audit=info`.
+* Audit: every `tools/call` and every refused request emits a structured
+  `tracing` event on target `entangle::audit` (enable with
+  `RUST_LOG=entangle::audit=info`) and goes to the session's audit file, see
+  [Audit](#audit). Tool names over 256 bytes and reason texts over 1 KiB are
+  cut with a marker giving the original length.
+
+## Audit
+
+Each session writes `~/.entangle/agent-host/audit/<session>.jsonl` (mode
+0600, directory 0700), one JSON object per line, appended as things happen.
+Every line has `seq`, `unix_ms`, `session`, `agent` and `event`:
+
+| `event` | Fields |
+|---|---|
+| `session_started` | `pid`, `gateway` (URL), `servers` (names) |
+| `tool_call` | `server`, `tool`, `decision` (`allow`/`deny`), `result` (`ok`, `tool_error`, `rpc_error`, `denied`, `transport_error`), `code` of an `rpc_error`, `reason` (the gateway's, for a denied or failed call), `duration_ms`, `request_bytes`, `reply_bytes` |
+| `request_refused` | `server` when the path names one, `status`, `code` (`ENTANGLE-E0670` bad token, `E0668` unknown server, `E0665` busy, `E0666` wrong method or not JSON-RPC, `E0667` too large), `reason` |
+| `limit_reached` | `max_bytes` |
+| `session_ended` | `tool_calls`, `denied`, `refused`, `not_written`. Missing when the session was killed |
+
+**Tool arguments and results are not written**, nor is the text of a server's
+error. `--audit-payloads` adds them as `arguments` and `reply` for that
+session, each cut at 64 KiB; they can hold file contents and secrets, and are
+written unredacted.
+
+Read it with `entangle logs gateway` (`--follow`, `--filter`, `--level`,
+`--since`, `--tail`, `--json`), during the session or later; no daemon is
+needed. Denied calls and refused requests are `WARN`, a call that could not
+be completed is `ERROR`.
+
+Limits: 32 MiB per session, after which events are only counted; 1000 refused
+requests per session, since any local process can cause them. At the start of
+a session, files not written for 30 days are deleted, then the oldest ones
+until the rest is at most 256 MiB; the file of a running session is kept.
+
+A session whose audit file cannot be created is refused (`ENTANGLE-E0691`).
+If a later write fails (a full disk), the session goes on and a warning is
+printed when it ends.
+
+What the audit does not show: what the agent does without an MCP server (its
+own file edits and commands), and anything an MCP server does on its own. The
+sandboxed agent cannot open the files; an agent run with `--no-sandbox`, and
+every stdio MCP server, runs as you and can change them.
 
 ## Error codes
 
@@ -532,7 +569,7 @@ server without consent, E0685 the daemon cannot be reached for
 `--entangle-tools`, E0686 a plugin tool that does not exist (or bad tool
 arguments), E0687 the name `entangle` is already taken by a configured
 server, E0688 a plugin invocation failed, E0689 an agent whose adapter is
-deferred.
+deferred, E0691 the audit file of the session cannot be created.
 
 Running the agent directly (without `entangle agent run`) bypasses all of this
 by design.

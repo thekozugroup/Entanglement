@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 pub mod adapters;
+pub mod audit;
 pub mod builtin;
 pub mod errors;
 pub mod gateway;
@@ -19,10 +20,11 @@ pub use adapters::{
     find_adapter, find_deferred, known_adapter_names, registry, Adapter, ConfigFormat,
     DeferredAdapter, LaunchPlan, McpServerSpec, SandboxPaths, Snapshot, DEFERRED_ADAPTERS,
 };
+pub use audit::{AuditEvent, AuditFile, AuditLimits, AuditLine, AuditOptions};
 pub use builtin::{BuiltinServer, EntangleTools, PluginBackend, PluginTool, ENTANGLE_SERVER_NAME};
 pub use errors::{AdapterError, SessionError};
 pub use gateway::{
-    generate_bearer_token, AuditDecision, AuditOutcome, AuditRecord, Decision, Gateway,
-    GatewayConfig, GatewayError, GatewayHandle, GatewayHooks, Policy, ToolCall,
+    generate_bearer_token, AuditDecision, AuditOutcome, AuditRecord, AuditSink, Decision, Gateway,
+    GatewayConfig, GatewayError, GatewayHandle, GatewayHooks, Policy, RefusedRequest, ToolCall,
 };
 pub use session::{changed_parts, AgentSession};
