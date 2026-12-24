@@ -3,7 +3,7 @@
 //! The report answers "why can't I reach peer X?" from the daemon's point of
 //! view: which transports are configured and which actually started, the
 //! addresses this node can be reached at, whether the tailnet is up, and, for
-//! every trusted peer, each path a transport currently knows (mDNS sighting,
+//! every paired peer, each path a transport currently knows (mDNS sighting,
 //! iroh address-book entry, tailscale candidate) and how remote dispatch
 //! picks among them (the order it would try, what it skips and why, and the
 //! transport it last used). With `probe`, it also measures a round trip on
@@ -137,7 +137,7 @@ pub async fn mesh_report(
         .peer_store
         .list()
         .into_iter()
-        .filter(|p| p.trust != TrustLevel::Revoked)
+        .filter(|p| p.trust.may_connect())
         .collect();
     trusted.sort_by_key(|p| p.peer_id.to_hex());
 
@@ -187,7 +187,10 @@ pub async fn mesh_report(
             paths.push(DiagPath {
                 transport: "iroh".into(),
                 address: Some(iroh_peer.addr.to_string()),
-                detail: "address book ([scheduler] peers)".into(),
+                detail: match iroh_peer.extra_addrs.len() {
+                    0 => "address book ([scheduler] peers)".into(),
+                    n => format!("address book ([scheduler] peers, {n} more)"),
+                },
                 rtt_ms: None,
                 probe_error: None,
             });
@@ -274,6 +277,7 @@ pub async fn mesh_report(
             .filter(|id| !trusted_ids.contains(id) && **id != state.local_peer_id)
             .count(),
         probed: probe,
+        peer_store_error: state.peer_store.check().err().map(|e| e.to_string()),
     }
 }
 

@@ -235,10 +235,7 @@ pub fn offline(
     configured: Vec<String>,
     peers: &[entangle_peers::TrustedPeer],
 ) -> RoutesReport {
-    let mut peers: Vec<_> = peers
-        .iter()
-        .filter(|p| p.trust != entangle_peers::TrustLevel::Revoked)
-        .collect();
+    let mut peers: Vec<_> = peers.iter().filter(|p| p.trust.may_connect()).collect();
     peers.sort_by_key(|p| p.peer_id.to_hex());
     let keys: HashMap<String, String> = peers
         .iter()
@@ -485,6 +482,7 @@ mod tests {
             ],
             untrusted_sightings: 0,
             probed: false,
+            peer_store_error: None,
         }
     }
 

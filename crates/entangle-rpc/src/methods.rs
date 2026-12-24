@@ -99,8 +99,12 @@ pub struct MeshPeer {
     pub version: String,
     /// Seconds since the peer was last observed on the mesh.
     pub last_seen_secs_ago: u64,
-    /// `true` when the peer is present (and not revoked) in the local PeerStore.
+    /// `true` when the local PeerStore trusts the peer to run work.
     pub trusted: bool,
+    /// `true` when the peer is paired as an observer: it may connect and be
+    /// queried, but not submit or run work.
+    #[serde(default)]
+    pub observer: bool,
 }
 
 /// Result of the `mesh/peers` RPC method.
@@ -121,7 +125,8 @@ pub struct MeshStatusResult {
     pub transports_active: Vec<String>,
     /// Number of peers seen via discovery (may include untrusted peers).
     pub seen_peer_count: usize,
-    /// Number of peers in the local PeerStore with trust != Revoked.
+    /// Number of peers in the local PeerStore that may run work (not
+    /// observers, not revoked peers).
     pub trusted_peer_count: usize,
 }
 
@@ -408,7 +413,7 @@ pub struct DiagMeshResult {
     /// Tailnet liveness; absent when `mesh.tailscale` is not running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale: Option<DiagTailscale>,
-    /// Trusted (non-revoked) peers.
+    /// Paired peers (trusted ones and observers, not revoked ones).
     pub peers: Vec<DiagPeer>,
     /// mDNS sightings of peers that are *not* trusted.
     #[serde(default)]
@@ -416,6 +421,10 @@ pub struct DiagMeshResult {
     /// Whether `probe` was requested.
     #[serde(default)]
     pub probed: bool,
+    /// Why the peer allowlist (`peers.toml`) cannot be used; every peer is
+    /// refused then, and `peers` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_store_error: Option<String>,
 }
 
 /// Parameters for the `perms/list` RPC method.

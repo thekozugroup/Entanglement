@@ -235,7 +235,7 @@ world-writable path like `/tmp`).
 | `~/.entangle/identity.key` | PEM-encoded Ed25519 keypair — the node's cryptographic identity. `peer_id` is derived from its public key. | `0600` | Created with `create_new` + mode `0o600` applied **atomically at creation** (no write-then-chmod window where it's briefly world-readable). `entangle doctor`'s `identity-perms` check warns otherwise. |
 | `~/.entangle/config.toml` | Daemon/CLI config (§2). | no enforced mode | Absence is fine (defaults apply); a parse error fails `entangle doctor`'s `config` check and, in the daemon, fails startup outright. |
 | `~/.entangle/keyring.toml` | Trusted publisher public keys (for verifying signed plugin artifacts). | `0600` | Enforced on every `save()`, including tightening an existing file found at looser permissions. |
-| `~/.entangle/peers.toml` | Persistent trusted-peer allowlist (pairing results). | `0600` | Written atomically via a mode-`0600` sibling temp file + rename. |
+| `~/.entangle/peers.toml` | Persistent trusted-peer allowlist (pairing results). | `0600` | Written atomically via a mode-`0600` sibling temp file + rename. A running daemon follows the file. A missing file means no peers; a file that cannot be read or parsed denies every peer (`ENTANGLE-E0107`, §21a). |
 | `~/.entangle/sock` | The daemon's Unix-domain RPC socket. | `0600` | The server **forces** mode `0600` after bind and **refuses to serve** if any group/other bit remains; every accepted connection is additionally checked against the socket owner's uid via `SO_PEERCRED` (defense-in-depth beyond the mode bit), and its first line must present the token from `~/.entangle/sock.token` (below) or it gets a `-32001` error and is closed before any method runs. |
 | `~/.entangle/sock.token` | Connection token of the RPC socket (`<socket>.token` for a `--socket` elsewhere): 64 hex characters, new at each daemon start. `entangle` and `entangle_rpc::Client` read it and send `{"jsonrpc":"2.0","method":"auth","params":{"token":"…"}}` as the first line of each connection; a raw client (`nc -U`) must do the same. It keeps processes that can connect but cannot read `~/.entangle` — an agent confined by `entangle agent run`'s sandbox — out of the daemon. | `0600` | Written atomically (temp file + rename) before the socket is bound. |
 | `~/.entangle/cache/`, `~/.entangle/logs/` | Plugin artifact cache; daemon logs. | — | Managed by the built-in maintenance loop (§7). |
@@ -258,14 +258,14 @@ Two independent tools answer "is it working," at different levels:
 
 ### `entangle doctor` — structured pre-flight / ongoing diagnostics
 
-Runs 14 checks and prints one `[ok] / [warn] / [fail] / [skip]` line each,
+Runs 15 checks and prints one `[ok] / [warn] / [fail] / [skip]` line each,
 then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 
 1. `identity` — `identity.key` present and parses as a valid Ed25519 keypair.
 2. `identity-perms` — mode is `0600` (unix only).
 3. `config` — `config.toml` absent (ok, defaults) or parses cleanly.
 4. `keyring` — `keyring.toml` absent (ok) or parses, reporting trusted-publisher count.
-5. `peers` — `peers.toml` state; **warns** if `multi_node = true` but the file is absent or empty (daemon will refuse to start — see §5).
+5. `peers` — the number of trusted, observer and revoked peers in `peers.toml`; **warns** if `multi_node = true` but the file is absent or holds no trusted peer (daemon will refuse to start — see §5); **fails** if the file cannot be read or parsed, because every peer is refused then (§21a). `revoked-tokens` — the same check of `revoked-tokens.toml`, without which every remote request is refused.
 6. `dir-perms` — `~/.entangle/` is `0700` (unix only).
 7. `rust-toolchain` — reports the compiler version used to build the binary.
 8. `wasm32-wasip2` — whether the Wasm target is installed (needed to build plugins, not to run the daemon).
@@ -320,7 +320,8 @@ line was read — it does not additionally inspect that line for a JSON-RPC
 ## 5. Multi-node startup requirement (`ENTANGLE-E0050`)
 
 Setting `multi_node = true` in `[mesh]` tells the daemon to require at least
-one trusted peer before it will start (spec §11 #16). This is
+one trusted peer before it will start (spec §11 #16). Observers and revoked
+peers do not count. This is
 checked **before any mesh transport activates**
 (`crates/entangle-bin/src/main.rs`, right after the peer store is opened):
 
@@ -329,11 +330,11 @@ let startup_policy = BrokerPolicy::new(cfg.security.max_tier_allowed, cfg.mesh.m
 startup_policy.check_startup().context("startup policy check failed (spec §11 #16)")?;
 ```
 
-If `multi_node = true` and `peers.toml` is absent or empty, `check_startup()`
+If `multi_node = true` and `peers.toml` is absent or holds no trusted peer, `check_startup()`
 returns:
 
 ```
-ENTANGLE-E0050: daemon is in multi-node mode but peer allowlist is empty
+ENTANGLE-E0050: daemon is in multi-node mode but peer allowlist is empty (it holds no trusted peer)
 ```
 
 and the daemon **refuses to start** — it never reaches the point of binding
@@ -397,7 +398,9 @@ only), but each is still a stable, grep-able code:
 
 | Code | Meaning |
 |---|---|
-| `ENTANGLE-E0050` | Multi-node mode with an empty peer allowlist — daemon refuses to start (§5). |
+| `ENTANGLE-E0050` | Multi-node mode with no trusted peer in `peers.toml` — daemon refuses to start (§5). |
+| `ENTANGLE-E0107` | `peers.toml` or `revoked-tokens.toml` exists but cannot be read or parsed. Until it is fixed, every peer (or every remote request) is refused (§21a). |
+| `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
 | `ENTANGLE-E0410`–`E0413` | Biscuit-auth parse / mint / verify / malformed-claim failures. |
@@ -591,7 +594,7 @@ Docker, `docker logs -f entangled` shows the same JSON stream; pass
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Daemon exits immediately with `ENTANGLE-E0050` in the log | `multi_node = true` in `config.toml` but `peers.toml` is absent/empty | Run `entangle pair` to add at least one trusted peer, then restart. See §5. |
+| Daemon exits immediately with `ENTANGLE-E0050` in the log | `multi_node = true` in `config.toml` but `peers.toml` is absent or holds no trusted peer | Run `entangle pair` to add at least one trusted peer, then restart. See §5. |
 | Daemon fails to start with a TOML parse error mentioning an unknown field | A typo'd config key, or a key left over from an old schema (e.g. `[runtime] multi_node` or `[runtime] max_tier`, which moved to `[mesh]`/`[security]`) | Fix or remove the offending key — `deny_unknown_fields` means every section rejects keys it doesn't recognize. Cross-check against the schema table in §2. |
 | Daemon fails to start: "cannot resolve a private socket path" / "cannot resolve the config directory" | `$HOME` is unset (common in minimal container/service environments) and no absolute `$XDG_RUNTIME_DIR` is set either | Set `HOME` explicitly (systemd: `Environment=HOME=...`; Docker: `ENV HOME=...`, already done in the shipped image). The code deliberately refuses to fall back to a world-writable path like `/tmp`. |
 | Daemon logs "socket … is group/world accessible; refusing to serve" | Something (or someone) loosened the permissions on an existing socket path before bind, or a very permissive umask affected the parent dir | Remove the stale socket / fix the parent directory to `0700`, then restart. The server will not serve on a socket it can't restrict to `0600`. |
@@ -662,7 +665,7 @@ tailscale-cli = ""             # empty = `tailscale` on $PATH
   connection can neither read nor inject. A `PeerId` that answers discovery
   from two tailnet nodes at once is skipped for that round (logged at warn).
   `entangle-on-top` drops any authenticated
-  peer that is not in `peers.toml` before reading a request, and re-checks
+  peer that is not in `peers.toml`, or is revoked there, before reading a request, and re-checks
   the allowlist for every request, so `entangle peers remove` also ends
   service on that peer's open connections; `trust-tailnet` skips the
   allowlist but still authenticates identity.
@@ -685,8 +688,8 @@ that sends anything else. Two gates apply, in order:
 1. the transport's: the handshake authenticates the peer's `PeerId`, and in
    `entangle-on-top` the peer must be in `peers.toml` before it can even
    select a protocol (re-checked for every request and stream frame);
-2. the scheduler's: the peer must be trusted in `peers.toml` (and not
-   revoked) before any frame it sends is decoded, or it gets
+2. the scheduler's: the peer must be trusted in `peers.toml` (not an
+   observer, not revoked; §21a) before any frame it sends is decoded, or it gets
    `not-authorized`.
 
 `acl-mode = "trust-tailnet"` relaxes only the first gate (who may connect);
@@ -700,7 +703,7 @@ transport, so peers also known over iroh or the LAN are re-routed there, and
 peers known only over the tailnet fail fast with `ENTANGLE-E0430` instead of
 dialling.
 
-Each discovery round also feeds the trusted, non-revoked peers it found into
+Each discovery round also feeds the trusted peers it found into
 the scheduler's worker pool, so a peer reachable only over the tailnet (no
 mDNS sighting) can be chosen for remote work. The tailnet says nothing about
 hardware, so such a peer is entered with a conservative default (one core, no
@@ -1629,10 +1632,11 @@ Probe: 1 of 2 trusted peer(s) answered
 `--json` prints the daemon's structured report (the `diag/mesh` RPC result).
 The report lists configured vs running transports, this node's endpoint
 addresses, the tailnet state (state, reason, time in state, candidate count)
-when `mesh.tailscale` runs, and for every **trusted** (non-revoked) peer each
-path a transport currently knows: an mDNS sighting, an iroh address-book entry
+when `mesh.tailscale` runs, and for every paired peer (trusted or observer,
+not revoked) each path a transport currently knows: an mDNS sighting, an iroh address-book entry
 (`[scheduler] peers`), a tailscale candidate. Untrusted mDNS sightings are only
-counted.
+counted. When `peers.toml` cannot be used, the report says why
+(`peer_store_error` in the JSON) and lists no peer.
 
 Each trusted peer also has a `route:` line: the transports remote dispatch
 would try for it right now, in order (§20), the transports it would skip and
@@ -2432,7 +2436,11 @@ about that peer.
 |---|---|---|
 | `local` | `"local"` **and** `"iroh"` in `[mesh] transports` | its mDNS sighting advertises its key and mesh port (a daemon advertises them only when it runs both `"local"` and `"iroh"`; with `"iroh"` alone it does not announce on the LAN, so it is never a `local` candidate) and it is trusted in `peers.toml`. Dialled over the iroh endpoint to the LAN addresses only. |
 | `tailscale` | §10 (`[mesh.tailscale] enabled = true` and `"tailscale"` in `transports`) | the last discovery round found it on the tailnet **and** the tailnet is `active`. |
-| `iroh` | `"iroh"` in `transports` | its long address is in `[scheduler] peers` and it is trusted. |
+| `iroh` | `"iroh"` in `transports` | its long address is in `[scheduler] peers` and it is trusted. Several entries with the same key are several addresses of one peer; a dial tries all of them. |
+
+Work is sent only to a peer that is trusted in `peers.toml` at that moment
+(§21a). An entry of `[scheduler] peers` can therefore name a peer that is
+paired later: it is used from then on, without a restart.
 
 Every connection authenticates the peer's `PeerId` and pins it to the key
 the candidate names (the QUIC handshake, or the tailnet's signed key
@@ -2622,6 +2630,36 @@ token fields of every record whenever it rewrites the file (any
 `mesh trust|untrust|revoke`). After running an old binary, re-pair the
 affected peers; the tokens this node issued can no longer be revoked from
 that file.
+
+---
+
+## 21a. Trust levels, and changes while the daemon runs
+
+`peers.toml` gives every peer one of three trust levels:
+
+| Level | May connect and be queried | May submit work here, and is given work |
+|---|---|---|
+| `trusted` | yes | yes |
+| `observer` | yes | no (`not-authorized`; `ENTANGLE-E0108` in the CLI) |
+| `revoked` | no | no |
+
+Pairing and `entangle mesh trust` write `trusted`; `entangle mesh revoke`
+writes `revoked`. No command writes `observer` yet: set `trust = "observer"`
+in the file.
+
+The daemon follows the file. It checks on every request, and on every
+placement decision, whether `peers.toml` changed and reads it again if so.
+Pairing, `mesh trust`, `mesh revoke`, `peers remove` and a direct edit thus
+take effect on the next request, without a restart. A task or stream that is
+already running on an iroh connection when its submitter loses its trust runs
+to its end. `revoked-tokens.toml` is followed in the same way.
+
+A missing `peers.toml` means that no peer is paired. A file that exists but
+cannot be read or parsed denies **every** peer until it is fixed: the daemon
+keeps running and serves local work. It logs `ENTANGLE-E0107` once per change
+of the file, and `entangle doctor` (`peers`, `revoked-tokens`) and
+`entangle diag mesh` show the reason. A daemon that is started with such a
+file does not start.
 
 ---
 
