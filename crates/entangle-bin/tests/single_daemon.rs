@@ -245,3 +245,14 @@ fn a_fault_exit_removes_its_own_files_and_leaves_others() {
         }
     }
 }
+
+#[test]
+fn a_daemon_that_runs_as_root_warns() {
+    use std::os::unix::fs::MetadataExt as _;
+    let home = tempfile::tempdir().unwrap();
+    let root = std::fs::metadata(home.path()).unwrap().uid() == 0;
+    let mut daemon = Daemon::at_home(home.path());
+    daemon.terminate();
+    let warned = daemon.log().contains("entangled runs as root");
+    assert_eq!(warned, root, "{}", daemon.log());
+}

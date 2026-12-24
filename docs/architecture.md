@@ -1411,6 +1411,8 @@ In this planned design, the walkthrough would be end-to-end CI-tested on every c
 
 Daemon: `entangled` runs as the `entangle` user, drops privileges. Systemd unit ships in the deb/rpm. Config (`config.toml`) per  §9.3, with rename and additions:
 
+*Implementation note (deviation): the daemon does not drop privileges. The systemd unit and the container image start it as an unprivileged user (`entangle`). Started as root, it runs as root, logs a warning, and `entangle doctor` reports it (`daemon-user`).*
+
 *Implementation note: one daemon runs per socket and per state directory. It locks `<socket>.lock` before it reads any state and until its process ends, and also `~/.entangle/sock.lock` when `--socket` names another socket. A second daemon exits with `ENTANGLE-E0868` and changes nothing. The lock is advisory (`flock`). See docs/operations.md §3.*
 
 *Implementation note (deviation): `[node] label` is implemented (set by `entangle init`, shown when pairing, advertised by the daemon). `data_dir` and `identity` are not: every command and the daemon resolve their files under `~/.entangle` (relocate it with `$HOME`), and a config that sets either fails to load with a message saying so.*

@@ -303,6 +303,10 @@ then read and write every file you can) or when isolation is reduced
 (Landlock below ABI 6 or below ABI 3, no seccomp). It names what Landlock
 does not restrict at the running ABI, and that local Unix sockets stay
 reachable: the agent sandbox is defence in depth, not a containment boundary. See [agents.md](agents.md#the-os-sandbox).
+`daemon-user` (after `daemon-version-match`) shows the user that owns the
+daemon's socket and **warns** if it is root: the daemon does not drop
+privileges, so run it as a user of its own. The daemon logs the same warning
+at start. The systemd unit and the container image set a user.
 `tailscale` and `wrapper` are described in §10 and §15. `shell history` is
 informational (always `[ok]` or `[skip]`): it reports how many of the last
 500 entries of your shell history files (`$HISTFILE`, `~/.bash_history`,

@@ -461,6 +461,12 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let bound = server::bind(socket_lock)
         .map_err(|e| tracing::error!(error = %e, "RPC server fatal error"))
         .ok();
+    if bound.as_ref().is_some_and(|b| b.owner_uid() == 0) {
+        tracing::warn!(
+            "entangled runs as root and does not drop privileges; run it as a user of its own, \
+             as packaging/entangled.service does"
+        );
+    }
     let owned_files = bound.as_ref().map_or(Vec::new(), |b| b.files().to_vec());
     for file in &owned_files {
         entangle_core::fault::remove_on_fault_exit(file.clone());

@@ -343,6 +343,26 @@ async fn check_daemon() -> (CheckResult, CheckResult) {
     }
 }
 
+/// The user that the daemon runs as: the owner of the socket, which the daemon
+/// creates. This also works when the socket refuses this user.
+fn check_daemon_user() -> CheckResult {
+    use std::os::unix::fs::MetadataExt as _;
+    let socket = entangle_rpc::Client::default_socket();
+    daemon_user(std::fs::symlink_metadata(socket).ok().map(|m| m.uid()))
+}
+
+fn daemon_user(socket_owner: Option<u32>) -> CheckResult {
+    match socket_owner {
+        None => CheckResult::skip("daemon-user", "no daemon socket"),
+        Some(0) => CheckResult::warn(
+            "daemon-user",
+            "the daemon runs as root and does not drop privileges",
+            "run it as a user of its own, as packaging/entangled.service does",
+        ),
+        Some(uid) => CheckResult::ok("daemon-user", format!("runs as uid {uid}, not root")),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Check 11 — OS sandbox: which primitive would be engaged, and does it work
 // ---------------------------------------------------------------------------
@@ -984,6 +1004,7 @@ pub async fn run() -> anyhow::Result<()> {
     let daemon_reachable = matches!(daemon_reach.status, Status::Ok);
     results.push(daemon_reach);
     results.push(daemon_ver);
+    results.push(check_daemon_user());
 
     let policy = sandbox_policy();
     results.push(check_os_sandbox(policy));
@@ -1029,4 +1050,16 @@ pub async fn run() -> anyhow::Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_root_daemon_is_a_warning() {
+        assert!(matches!(daemon_user(Some(0)).status, Status::Warn(_)));
+        assert!(matches!(daemon_user(Some(1000)).status, Status::Ok));
+        assert!(matches!(daemon_user(None).status, Status::Skip(_)));
+    }
 }
