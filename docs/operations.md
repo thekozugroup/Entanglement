@@ -2459,6 +2459,11 @@ Not covered: point-to-point interfaces (most VPN tunnels) are not announced
 on, so peers reachable only over such a tunnel need `mesh.tailscale` or a
 `[scheduler] peers` address.
 
+The record also carries the node's hardware, which the scheduler places work
+by. On Linux the advertised memory is the host's total, or the lowest memory
+limit of the daemon's cgroups if that is lower (a container limit, systemd
+`MemoryMax=`); it is read once at start.
+
 ### What `mesh.local` accepts
 
 A record is rejected, and the last good one for that peer kept, when its

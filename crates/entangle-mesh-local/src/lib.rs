@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod cgroup;
 pub mod discovery;
 pub mod errors;
 pub mod hardware;

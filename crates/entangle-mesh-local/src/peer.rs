@@ -14,7 +14,8 @@ use std::time::SystemTime;
 pub struct HardwareAdvert {
     /// Number of logical CPU cores (fractional allowed).
     pub cpu_cores: f32,
-    /// Total host memory in bytes; `0` = unknown.
+    /// Memory in bytes: the host's total, or a lower cgroup limit on the
+    /// process; `0` = unknown.
     pub memory_bytes: u64,
     /// GPU backend, if one is present.
     pub gpu_backend: Option<entangle_types::resource::GpuBackend>,
