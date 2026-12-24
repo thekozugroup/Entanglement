@@ -14,6 +14,7 @@
 //! - [`context`]: W3C `traceparent` parsing/propagation and the span-recording
 //!   layer.
 //! - `otel` (feature `otlp`, on by default): an OTLP/HTTP JSON trace exporter.
+//! - [`export`]: what of a span the exporter may send.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -21,6 +22,7 @@
 pub mod catalog;
 pub mod context;
 pub mod error;
+pub mod export;
 pub mod logs;
 pub mod metrics;
 #[cfg(feature = "otlp")]

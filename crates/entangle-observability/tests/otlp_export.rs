@@ -5,6 +5,7 @@
 //! exactly what a production collector would.
 
 use entangle_observability::catalog::names;
+use entangle_observability::context::record_error;
 use entangle_observability::otel::{OtelConfig, OtelExporter};
 use entangle_observability::Registry;
 use http_body_util::{BodyExt, Full};
@@ -179,18 +180,20 @@ fn posts_otlp_json_with_spec_shaped_ids_and_parent_linkage() {
     let exporter = OtelExporter::start(&config(collector.endpoint())).unwrap();
 
     traced(&exporter, || {
+        // Exported attribute names (`export::SPAN_ATTRIBUTES`), one value
+        // of each type.
         let outer = info_span!(
             "outer",
-            job = "render",
-            frames = 24u64,
-            ratio = 0.5,
-            ok = true
+            plugin = "render",
+            input_bytes = 24u64,
+            policy = 0.5,
+            checker_remote = true
         );
         let _o = outer.enter();
         {
             let inner = info_span!("inner", otel.kind = "client");
             let _i = inner.enter();
-            tracing::error!("inner failed");
+            tracing::error!("ENTANGLE-E0000: inner failed");
         }
         let sibling = info_span!("sibling");
         drop(sibling);
@@ -259,20 +262,71 @@ fn posts_otlp_json_with_spec_shaped_ids_and_parent_linkage() {
             .find(|a| a["key"] == key)
             .map(|a| a["value"].clone())
     };
-    assert_eq!(attr(&outer, "job").unwrap()["stringValue"], "render");
-    assert_eq!(attr(&outer, "frames").unwrap()["intValue"], "24");
-    assert_eq!(attr(&outer, "ratio").unwrap()["doubleValue"], 0.5);
-    assert_eq!(attr(&outer, "ok").unwrap()["boolValue"], true);
+    assert_eq!(attr(&outer, "plugin").unwrap()["stringValue"], "render");
+    assert_eq!(attr(&outer, "input_bytes").unwrap()["intValue"], "24");
+    assert_eq!(attr(&outer, "policy").unwrap()["doubleValue"], 0.5);
+    assert_eq!(attr(&outer, "checker_remote").unwrap()["boolValue"], true);
     assert_eq!(
         inner["status"]["code"], 2,
         "an ERROR event marks the span failed"
     );
-    assert_eq!(inner["status"]["message"], "inner failed");
-    assert_eq!(inner["events"][0]["name"], "inner failed");
+    assert_eq!(inner["status"]["message"], "ENTANGLE-E0000");
+    assert_eq!(inner["events"][0]["name"], "ENTANGLE-E0000: inner failed");
     assert!(outer.get("status").is_none());
 
     exporter.shutdown();
     assert_eq!(exporter.stats().exported(), 3);
+}
+
+/// Spec §9.4: the lines a plugin prints and error text quoting it stay on the
+/// node unless `include_plugin_output` is set, and an attribute name that is
+/// not listed never leaves it.
+#[test]
+fn plugin_payload_is_not_sent_unless_opted_in() {
+    for include in [false, true] {
+        let collector = Collector::start(&[], false);
+        let cfg = OtelConfig {
+            include_plugin_output: include,
+            ..config(collector.endpoint())
+        };
+        let exporter = OtelExporter::start(&cfg).unwrap();
+        traced(&exporter, || {
+            let span = info_span!(
+                "plugin.invoke",
+                plugin = "p",
+                body = "UNLISTED-ATTRIBUTE",
+                otel.status_code = tracing::field::Empty,
+                otel.status_message = tracing::field::Empty,
+            );
+            span.in_scope(|| {
+                tracing::warn!(target: "entangle::plugin", plugin = "p", stream = "log", "GUEST-LOG");
+                tracing::error!(target: "entangle::native", plugin = "p", "NATIVE-STDERR");
+                tracing::warn!(peer = "q", error = "DAEMON-QUOTES-GUEST", "remote task failed");
+            });
+            record_error(
+                &span,
+                "native: ENTANGLE-E0725: exited without a response; last stderr: STDERR-TAIL",
+            );
+        });
+        assert!(exporter.flush());
+
+        let reqs = collector.requests();
+        let body = reqs[0].json().to_string();
+        for text in [
+            "GUEST-LOG",
+            "NATIVE-STDERR",
+            "DAEMON-QUOTES-GUEST",
+            "STDERR-TAIL",
+        ] {
+            assert_eq!(body.contains(text), include, "{text}: {body}");
+        }
+        assert!(!body.contains("UNLISTED-ATTRIBUTE"), "{body}");
+        // The failure itself, its code and the daemon's own event are sent.
+        assert!(body.contains("ENTANGLE-E0725"), "{body}");
+        assert!(body.contains("remote task failed"), "{body}");
+        assert_eq!(reqs[0].spans()[0]["status"]["code"], 2);
+        exporter.shutdown();
+    }
 }
 
 #[test]

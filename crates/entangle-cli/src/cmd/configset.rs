@@ -495,6 +495,14 @@ pub const KEYS: &[KeySpec] = &[
         "service.name resource attribute",
     ),
     plain(
+        "telemetry.otlp.include_plugin_output",
+        &["telemetry", "otlp"],
+        "include_plugin_output",
+        Kind::Bool,
+        R,
+        "also export what plugins print and errors quoting them",
+    ),
+    plain(
         "telemetry.trace_store.max_spans",
         &["telemetry", "trace_store"],
         "max_spans",

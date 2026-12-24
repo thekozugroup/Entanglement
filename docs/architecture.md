@@ -1457,6 +1457,12 @@ endpoint = "https://telemetry.entanglement.dev"
 
 Telemetry: opt-in, anonymous, never plugin payloads or agent prompts.
 
+*Implementation note: the telemetry that exists is the OTLP trace export
+(`[telemetry.otlp]`, off by default, to a collector the operator names). It
+sends only listed span and event attribute names, leaves out the lines plugins
+print, and reduces a failed span's message to its error code, unless
+`include_plugin_output = true` (docs/operations.md §14b).*
+
 #### 9.4.1 `[security] max_tier_allowed`
 
 Operators frequently need to forbid entire tiers globally — not just per-plugin. the §4.1 mentioned "a kernel-side flag" but never showed it in `config.toml`. fixes this with an explicit field. `max_tier_allowed` is a hard ceiling on plugin tiers. Effects:

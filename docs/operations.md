@@ -178,7 +178,7 @@ service_name = "entangled"
 | `[scheduler]` | `speculation`, `speculation_delay_ms`, `speculation_factor`, `speculation_min_samples`, `speculation_floor_ms` | `"off"`/`"fixed"`/`"median"`, integer ≥ 1, float > 1, integer, integer | `"off"`, `10000`, `3.0`, `5`, `1000` | Daemon-only (settable with `entangle config set scheduler.<key>`). Speculative backup copies of slow remote attempts (§11, *Failure handling*): `fixed` starts a backup once an attempt has run `speculation_delay_ms`; `median` once it has run `speculation_factor` × the median of that plugin's last 32 successful attempts on this node (after `speculation_min_samples`, never before `speculation_floor_ms`). **Off by default**: a backup is a second execution on another machine. |
 | `[scheduler]` | `rtt_probe_interval_secs` | integer | `60` | Daemon-only. Seconds between rounds of round-trip-time probes to live workers (at most 16 per round, 4 at a time, 2 s each); placement uses the measured RTT for 10 minutes (a probe with no answer counts as the 2 s probe timeout, so a worker that stops answering ranks behind those that answer), else — for a worker not yet probed — the advertised constant (5 ms LAN, 20 ms tailnet). `0` disables the probes. |
 | `[metrics]` | `enabled`, `listen`, `allow_non_loopback` | bool, `ip:port`, bool | `false`, `127.0.0.1:9464`, `false` | Prometheus scrape endpoint (§14). A non-loopback `listen` is refused (`ENTANGLE-E0656`) unless `allow_non_loopback = true`. |
-| `[telemetry.otlp]` | `enabled`, `endpoint`, `service_name` | bool, URL, string | `false`, `http://localhost:4318`, `entangled` | OTLP/HTTP trace export (§14). `endpoint` must be `http://`; `4318` is OTLP/HTTP (`4317` is gRPC, which is not spoken). |
+| `[telemetry.otlp]` | `enabled`, `endpoint`, `service_name`, `include_plugin_output` | bool, URL, string, bool | `false`, `http://localhost:4318`, `entangled`, `false` | OTLP/HTTP trace export (§14). `endpoint` must be `http://`; `4318` is OTLP/HTTP (`4317` is gRPC, which is not spoken). `include_plugin_output` also sends what plugins print (§14b). |
 | `[security]` | `max_tier_allowed` | integer 1–5 | `5` | Ceiling on the plugin tier the daemon will load (`Tier::Native` = 5 down to `Tier::Pure` = 1). A load above the ceiling is refused with `ENTANGLE-E0043` before anything is verified, granted or written. **`4` disables tier-5 native plugins globally; `3` disables every native plugin.** Out-of-range values (`0` or `>5`) fail to parse. |
 | `[security]` | `allow_unsandboxed_native` | bool | `false` | Run native (tier 4–5) plugins on a host that has **no** OS sandbox primitive. Off: such plugins are refused with `ENTANGLE-E0700`. No effect on hosts that have one — the sandbox is then always engaged. See §12. |
 | `[security]` | `deny_capabilities` | array of strings | `[]` | Capabilities the broker never grants to any plugin, whatever its manifest declares (spec §4.5): exact keys (`"net.wan"`, `"storage.share.photos"`, `"custom.telemetry"`), family prefixes (`"net.*"`, `"storage.*"`, `"storage.share.*"`, `"compute.*"`, `"custom.*"`) or `"*"`. A plugin that declares a denied capability **still loads, without it**; see §18. An invalid pattern (e.g. `"net.wann"`) is a startup error, `ENTANGLE-E0126`. Omitted from the file the CLI writes when empty. |
@@ -1546,6 +1546,7 @@ disappears at once.
 enabled = true
 endpoint = "http://localhost:4318"   # spans go to <endpoint>/v1/traces
 service_name = "entangled"
+# include_plugin_output = true       # see "What is sent" below
 ```
 
 The daemon exports `tracing` spans as OTLP/HTTP **JSON** (`POST
@@ -1585,6 +1586,27 @@ and streams alike, told apart by its `world` attribute: `plugin` or
 `remote.dispatch` (client) and `remote.task.execute` (server); the last two
 carry a `transport` attribute (`local`, `tailscale`, `iroh`, `none`). `WARN`/`ERROR`
 events inside a span are attached to it; an `ERROR` marks the span failed.
+
+**What is sent.** Each span is cut down before it is queued (spec §9.4:
+telemetry never carries plugin payload). The log buffers, the console and the
+span store behind `entangle trace task` keep everything.
+
+* Span attributes are sent only if their name is one of `checker`,
+  `checker_remote`, `input_bytes`, `method`, `peer`, `plugin`, `policy`,
+  `task_id`, `transport`, `world`. Event attributes: `code`, `contained`,
+  `event`, `exit_code`, `peer`, `peer_id`, `plugin`, `policy`, `task`,
+  `task_id`, `transport`. Every other attribute is dropped.
+* Lines a plugin printed (its `log` calls, stdout, stderr) are left out, and a
+  failed span's status message is only its `ENTANGLE-` code (empty if the
+  error has none), because the rest of an error message can quote the plugin:
+  a returned error, a trap, the end of a native plugin's stderr.
+* `include_plugin_output = true` in `[telemetry.otlp]` sends the plugin lines
+  logged at `WARN` or `ERROR` (lower levels are never span events), the whole
+  status message, and the event attributes `error` and `stream`. Secrets are
+  still redacted by pattern (§14d), which cannot recognise private data in
+  general: turn it on only if the collector may see what plugins print.
+
+The message of an event the daemon itself logs is sent as it is.
 
 **Across the mesh.** When a remote dispatch happens inside a recorded span,
 the task frame carries a W3C `traceparent` (an optional trailing extension on

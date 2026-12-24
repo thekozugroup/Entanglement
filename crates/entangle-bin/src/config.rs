@@ -255,6 +255,7 @@ impl Default for MetricsSection {
 /// enabled = true
 /// endpoint = "http://localhost:4318"   # OTLP/HTTP (JSON); 4317 is gRPC
 /// service_name = "entangled"
+/// # include_plugin_output = true     # also send what plugins print
 /// ```
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -364,6 +365,10 @@ pub struct OtlpSection {
     pub endpoint: String,
     /// `service.name` resource attribute.
     pub service_name: String,
+    /// Send the lines plugins print and the text of errors that can quote a
+    /// plugin. Off by default (spec §9.4: telemetry never carries plugin
+    /// payload).
+    pub include_plugin_output: bool,
 }
 
 impl Default for OtlpSection {
@@ -373,6 +378,7 @@ impl Default for OtlpSection {
             enabled: false,
             endpoint: d.endpoint,
             service_name: d.service_name,
+            include_plugin_output: false,
         }
     }
 }
@@ -390,6 +396,7 @@ impl TelemetrySection {
         let cfg = entangle_observability::OtelConfig {
             endpoint: self.otlp.endpoint.clone(),
             service_name: self.otlp.service_name.clone(),
+            include_plugin_output: self.otlp.include_plugin_output,
             ..Default::default()
         };
         entangle_observability::otel::validate(&cfg)?;
@@ -1244,6 +1251,7 @@ max_tier_allowed = 2
         assert_eq!(cfg.metrics.listen, "127.0.0.1:9464");
         assert!(!cfg.metrics.allow_non_loopback);
         assert!(!cfg.telemetry.otlp.enabled);
+        assert!(!cfg.telemetry.otlp.include_plugin_output);
         assert_eq!(cfg.telemetry.otlp.endpoint, "http://localhost:4318");
         assert_eq!(cfg.telemetry.otlp.service_name, "entangled");
         assert!(cfg.telemetry.otel_config().unwrap().is_none());
@@ -1253,7 +1261,8 @@ max_tier_allowed = 2
     fn metrics_and_otlp_sections_parse_and_reject_unknown_keys() {
         let cfg: Config = toml::from_str(
             "[metrics]\nenabled = true\nlisten = \"0.0.0.0:9\"\nallow_non_loopback = true\n\
-             [telemetry.otlp]\nenabled = true\nendpoint = \"http://c:4318\"\nservice_name = \"n\"\n",
+             [telemetry.otlp]\nenabled = true\nendpoint = \"http://c:4318\"\nservice_name = \"n\"\n\
+             include_plugin_output = true\n",
         )
         .unwrap();
         assert!(cfg.metrics.enabled && cfg.metrics.allow_non_loopback);
@@ -1262,6 +1271,7 @@ max_tier_allowed = 2
             (otel.endpoint.as_str(), otel.service_name.as_str()),
             ("http://c:4318", "n")
         );
+        assert!(otel.include_plugin_output);
         assert!(toml::from_str::<Config>("[metrics]\nbogus = 1\n").is_err());
         assert!(toml::from_str::<Config>("[telemetry.otlp]\nbogus = 1\n").is_err());
         // Round trip keeps both sections.

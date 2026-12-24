@@ -35,6 +35,12 @@
 //! Export runs on its own thread with a private current-thread runtime, so
 //! it works whether or not the caller is inside a Tokio runtime.
 //!
+//! # Content
+//!
+//! Each span is cut down by [`crate::export::for_export`] before it is
+//! queued: listed attribute names only, and no plugin text unless
+//! [`OtelConfig::include_plugin_output`] is set.
+//!
 //! # Limits
 //!
 //! Only `http://` endpoints are supported: there is no TLS client in the
@@ -79,6 +85,9 @@ pub struct OtelConfig {
     pub backoff_base: Duration,
     /// Backoff ceiling (also caps `Retry-After`).
     pub backoff_max: Duration,
+    /// Send the lines plugins print and the text of errors that can quote a
+    /// plugin. Off by default; see [`crate::export`].
+    pub include_plugin_output: bool,
 }
 
 impl Default for OtelConfig {
@@ -93,6 +102,7 @@ impl Default for OtelConfig {
             max_retries: 3,
             backoff_base: Duration::from_millis(250),
             backoff_max: Duration::from_secs(10),
+            include_plugin_output: false,
         }
     }
 }
@@ -367,6 +377,7 @@ struct Inner {
     /// Disconnects when the export thread ends (the worker owns the sender).
     finished: Mutex<Option<mpsc::Receiver<()>>>,
     closed: AtomicBool,
+    include_plugin_output: bool,
     flush_timeout: Duration,
     shutdown_timeout: Duration,
 }
@@ -377,6 +388,9 @@ impl SpanSink for Inner {
             self.stats.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
+        // Filtered before it is queued, so nothing that must stay on the
+        // node ever waits for the network.
+        let span = crate::export::for_export(span, self.include_plugin_output);
         match self.tx.try_send(Msg::Span(Box::new(span))) {
             Ok(()) => {}
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
@@ -433,6 +447,7 @@ impl OtelExporter {
                 thread: Mutex::new(Some(handle)),
                 finished: Mutex::new(Some(finished_rx)),
                 closed: AtomicBool::new(false),
+                include_plugin_output: cfg.include_plugin_output,
                 flush_timeout,
                 // The final send gets one request's worth of time in total.
                 shutdown_timeout: cfg.request_timeout,
