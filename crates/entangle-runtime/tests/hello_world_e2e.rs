@@ -1,12 +1,9 @@
-//! End-to-end integration test: build hello-world → sign → load via kernel → lifecycle events.
+//! The hello-world walkthrough (spec §9.3) in one process: build the example,
+//! sign it, load it into a kernel, invoke it, unload it.
 //!
-//! Performs an out-of-process `cargo build` of the example, so it needs the
-//! `wasm32-wasip2` target (installed in the CI `test` job); without the target it
-//! falls back to a minimal component and still runs.
-//!
-//! The test does NOT invoke the wasm `run` export (that requires host-side
-//! bindgen, deferred to a later iteration). Instantiation succeeding — and all
-//! four lifecycle events arriving — is the acceptance criterion.
+//! The test compiles `examples/hello-world` with the `cargo` that runs it, so
+//! it needs the `wasm32-wasip2` target (the CI `test` job installs it). It
+//! fails when the example cannot be built.
 
 use std::time::Duration;
 
@@ -59,83 +56,40 @@ description = "e2e test — hello-world"
 }
 
 // ---------------------------------------------------------------------------
-// Step 1: run cargo build for the hello-world example.
-// Returns the path to the produced wasm artifact, or None if build failed.
+// Helper: compile the example from its own lockfile and return the component.
+// The target directory is inside the build directory of this workspace, so the
+// test leaves nothing in the source tree.
 // ---------------------------------------------------------------------------
-fn build_hello_world() -> Option<std::path::PathBuf> {
-    // Locate workspace root: this file is at crates/entangle-runtime/tests/,
-    // so workspace root is three levels up from the file's directory.
-    let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent() // crates/
-        .and_then(|p| p.parent()) // workspace root
-        .expect("workspace root")
-        .to_owned();
-
-    let manifest = workspace_root.join("examples/hello-world/Cargo.toml");
-    let example_dir = workspace_root.join("examples/hello-world");
-
-    // Check wasm32-wasip2 is installed.
-    let installed = std::process::Command::new("rustup")
-        .args(["target", "list", "--installed"])
+fn build_hello_world() -> Vec<u8> {
+    let example =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello-world");
+    let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hello-world-e2e");
+    let output = std::process::Command::new(env!("CARGO"))
+        .current_dir(&example)
+        .args(["build", "--locked", "--release"])
+        .args(["--target", "wasm32-wasip2", "--target-dir"])
+        .arg(&target)
         .output()
-        .ok()?;
-    let out = String::from_utf8_lossy(&installed.stdout);
-    if !out.contains("wasm32-wasip2") {
-        eprintln!("[hello_world_e2e] wasm32-wasip2 not installed — skipping build step");
-        return None;
-    }
-
-    let status = std::process::Command::new("cargo")
-        .args([
-            "build",
-            "--release",
-            "--target",
-            "wasm32-wasip2",
-            "--manifest-path",
-        ])
-        .arg(&manifest)
-        .status()
-        .ok()?;
-
-    if !status.success() {
-        eprintln!("[hello_world_e2e] cargo build failed");
-        return None;
-    }
-
-    let wasm = example_dir.join("target/wasm32-wasip2/release/entangle_hello_world.wasm");
-    if wasm.exists() {
-        Some(wasm)
-    } else {
-        None
-    }
+        .expect("start cargo for examples/hello-world");
+    assert!(
+        output.status.success(),
+        "examples/hello-world does not build (rustup target add wasm32-wasip2?):\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let wasm = target.join("wasm32-wasip2/release/entangle_hello_world.wasm");
+    std::fs::read(&wasm).unwrap_or_else(|e| panic!("reading {}: {e}", wasm.display()))
 }
 
 // ---------------------------------------------------------------------------
 // The test itself.
 // ---------------------------------------------------------------------------
 
-/// Full pipeline: build → sign (in-test key) → load via kernel → assert lifecycle events.
-///
+/// Build, sign with an in-test key, load, invoke and unload, checking the
+/// plugin's output and the lifecycle events of each step.
 #[tokio::test(flavor = "multi_thread")]
 async fn hello_world_full_pipeline() {
-    // Step 1: build (or fall back to minimal wasm component bytes for CI).
-    let wasm_bytes: Vec<u8> = match build_hello_world() {
-        Some(path) => {
-            println!("[hello_world_e2e] using built wasm: {}", path.display());
-            std::fs::read(&path).expect("read wasm")
-        }
-        None => {
-            println!("[hello_world_e2e] using minimal component wasm (build step skipped)");
-            // Smallest valid WebAssembly component binary.
-            match wat::parse_str("(component)") {
-                Ok(b) => b,
-                Err(_) => vec![
-                    0x00, 0x61, 0x73, 0x6d, // \0asm
-                    0x0a, 0x00, 0x01, 0x00, // component-model version
-                ],
-            }
-        }
-    };
+    // Steps 1 and 2: build the component.
+    let wasm_bytes = build_hello_world();
 
     // Step 3: generate in-test IdentityKeyPair.
     let keypair = IdentityKeyPair::generate();
@@ -171,12 +125,29 @@ async fn hello_world_full_pipeline() {
         "plugin must appear in list after load"
     );
 
-    // Step 8: assert the 4 lifecycle events arrive in order.
+    // Step 8: the plugin answers with what examples/hello-world computes. A
+    // component without that code cannot pass.
+    let answer = kernel
+        .invoke(&plugin_id, b"release", 30_000)
+        .await
+        .expect("invoke");
+    assert_eq!(String::from_utf8_lossy(&answer), "Hello, release!");
+    // Input that is not UTF-8 is the example's documented error case.
+    kernel
+        .invoke(&plugin_id, &[0xff], 30_000)
+        .await
+        .expect_err("invalid input must be an error");
+
+    // Step 9: assert the lifecycle events of loading and both calls, in order.
     let expected_phases = [
         LifecyclePhase::ManifestValidated,
         LifecyclePhase::SignatureVerified,
         LifecyclePhase::Registered,
         LifecyclePhase::Loaded,
+        LifecyclePhase::Activated,
+        LifecyclePhase::Idled,
+        LifecyclePhase::Activated,
+        LifecyclePhase::Idled,
     ];
 
     for expected_phase in expected_phases {
@@ -192,7 +163,7 @@ async fn hello_world_full_pipeline() {
         assert_eq!(env.payload.plugin, plugin_id);
     }
 
-    // Step 9: unload and assert Unloaded event.
+    // Step 10: unload and assert Unloaded event.
     kernel.unload(&plugin_id).await.expect("unload");
 
     assert!(
@@ -206,6 +177,4 @@ async fn hello_world_full_pipeline() {
         .expect("recv failed");
     assert_eq!(unload_env.payload.phase, LifecyclePhase::Unloaded);
     assert_eq!(unload_env.payload.plugin, plugin_id);
-
-    println!("[hello_world_e2e] all lifecycle events verified — test passed");
 }

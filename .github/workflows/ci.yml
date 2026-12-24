@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -16,7 +19,7 @@ jobs:
     name: fmt
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -28,30 +31,33 @@ jobs:
     name: clippy
     strategy:
       matrix:
-        os: [ubuntu-24.04, macos-14]
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
           components: clippy
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   test:
     name: test
     strategy:
+      # A failure on one platform does not hide the result of the others.
+      fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14]
+        # The four platforms that releases are built for.
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     env:
       RUSTFLAGS: -D warnings
       # The agent-sandbox enforcement tests skip (and pass) on a kernel
-      # without Landlock; on the Linux runner a missing Landlock must fail.
-      ENTANGLE_REQUIRE_LANDLOCK_TESTS: ${{ matrix.os == 'ubuntu-24.04' && '1' || '' }}
+      # without Landlock; on the Linux runners a missing Landlock must fail.
+      ENTANGLE_REQUIRE_LANDLOCK_TESTS: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -59,13 +65,13 @@ jobs:
           # hello-world e2e) compile real components, so the target must exist.
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
-      - run: cargo test --workspace
+      - run: cargo test --locked --workspace
 
   trust-footprint:
     name: trust-footprint (L1+L2 LOC budget)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -78,7 +84,7 @@ jobs:
     name: build-wasm
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -86,7 +92,7 @@ jobs:
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       - name: Build hello-world wasm
         working-directory: examples/hello-world
-        run: cargo build --release --target wasm32-wasip2
+        run: cargo build --locked --release --target wasm32-wasip2
       - name: Verify non-empty .wasm output
         run: |
           WASM=$(find examples/hello-world/target/wasm32-wasip2/release -name "*.wasm" | head -1)
@@ -107,7 +113,7 @@ jobs:
     # committed .wasm files are exactly what the sources build to.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -145,7 +151,7 @@ jobs:
     name: cargo-deny
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
           command: check advisories bans licenses sources
@@ -154,25 +160,72 @@ jobs:
     name: docs
     strategy:
       matrix:
-        os: [ubuntu-24.04, macos-14]
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
-      - run: cargo doc --workspace --no-deps
+      - run: cargo doc --locked --workspace --no-deps
 
   docker-build:
     name: docker-build (smoke)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Smoke test: the build context is the repo ROOT (per docker/README.md),
       # which exercises the root .dockerignore. This catches Dockerfile / context
       # regressions without publishing anything.
       - name: Build daemon image (smoke test)
         run: docker build -f docker/Dockerfile .
+
+  release-scripts:
+    name: release-scripts
+    # The parts of the release workflows that can be tested without a release:
+    # the scripts they call, and the syntax of every workflow with its shell
+    # steps.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test the scripts
+        run: python3 -m unittest discover --start-directory scripts/release/tests
+      - name: Check the workflows
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --silent --show-error --location --output "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          # Checks the shell steps with the runner's shellcheck.
+          shellcheck --version
+          "$RUNNER_TEMP/actionlint"
+
+  # The label of spec 16: the acceptance tests run in the jobs above (and, for
+  # ATC-PKG-1 and ATC-PKG-2, in reproducibility.yml). This job passes only when
+  # every one of them passed, so it can be the one required status check.
+  phase-1-acceptance:
+    name: phase-1-acceptance
+    if: always()
+    needs:
+      - fmt
+      - clippy
+      - test
+      - trust-footprint
+      - build-wasm
+      - metric-plugins
+      - deny
+      - docs
+      - docker-build
+      - release-scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job must have passed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1

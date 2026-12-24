@@ -1,6 +1,6 @@
 //! Real Seatbelt engagement on macOS (`sandbox-exec -p <generated SBPL>`).
 //!
-//! Compiled only on macOS; CI's macos-14 runner has `/usr/bin/sandbox-exec`.
+//! Compiled only on macOS; CI's macos-15 runners have `/usr/bin/sandbox-exec`.
 //! The profile *text* is unit-tested on every platform in `seatbelt.rs`.
 #![cfg(target_os = "macos")]
 

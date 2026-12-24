@@ -67,15 +67,16 @@ entangle plugins list
 ## Run the e2e integration test
 
 The workspace integration test exercises the full pipeline in-process
-(no daemon required). It is marked `#[ignore]` because it runs an
-out-of-process `cargo build`:
+(no daemon required). It compiles this example, so it needs the
+`wasm32-wasip2` target, and it fails when the example does not build:
 
 ```sh
-cargo test -p entangle-runtime --test hello_world_e2e -- --ignored
+cargo test --locked -p entangle-runtime --test hello_world_e2e
 ```
 
-Expected output: four `ManifestValidated → SignatureVerified → Registered → Loaded`
-events followed by `Unloaded` after the kernel unloads the plugin.
+It checks the plugin's answer (`Hello, release!`), the lifecycle events of
+loading (`ManifestValidated`, `SignatureVerified`, `Registered`, `Loaded`) and
+of each call (`Activated`, `Idled`), and `Unloaded` at the end.
 
 ## Invoke the plugin
 

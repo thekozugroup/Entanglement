@@ -1,0 +1,233 @@
+name: Publish release
+
+# Publishes the draft that release.yml created for a tag, and the container image
+# of the same commit. Started by hand, after the holders of the release key have
+# uploaded the .ed25519 files (docs/release/publishing.md).
+#
+# It can create no signature: no job has `id-token: write`, and the release key
+# is not on a runner. The scripts, the release public key and the verifier come
+# from main, not from the tag.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the draft to publish (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag }}
+
+defaults:
+  run:
+    shell: bash
+
+# Third-party actions are pinned to a full commit SHA, as in release.yml.
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Job 0: The tag run, CI, the reproducibility check and the advisory check
+  # passed on the tagged commit; the key ceremony is recorded; the rotation note
+  # is recent.
+  # ─────────────────────────────────────────────────────────────────────────────
+  gate:
+    name: Check the tagged commit
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.gate.outputs.commit }}
+    steps:
+      - name: The run must be on main
+        run: |
+          if [ "${GITHUB_REF}" != refs/heads/main ]; then
+            echo "::error::Start this workflow on main: its scripts and the release public key are read from there." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Every check of the commit passed
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/promote.py gate --tag "${TAG}" | tee -a "${GITHUB_OUTPUT}"
+
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
+        with:
+          toolchain: "1.91.1"
+
+      - name: Newest rotation note must be within 35 days
+        run: cargo xtask rotation-note-check
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Job 1: Hand the draft's files to jobs that cannot write to the repository
+  # ─────────────────────────────────────────────────────────────────────────────
+  fetch:
+    name: Download the draft
+    needs: gate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write       # GitHub shows a draft only to a token that can write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download every file of the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.gate.outputs.commit }}
+        run: |
+          python3 scripts/release/promote.py fetch --tag "${TAG}" --directory draft \
+            --commit "${COMMIT}"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: draft
+          path: draft/
+          if-no-files-found: error
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Job 2: Both signatures of every archive, with the command a user runs
+  # ─────────────────────────────────────────────────────────────────────────────
+  verify:
+    name: Verify signatures and checksums
+    needs: fetch
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
+        with:
+          toolchain: "1.91.1"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
+        with:
+          cosign-release: v2.5.3
+
+      - name: Install b3sum
+        run: sudo apt-get update && sudo apt-get install -y b3sum
+
+      # Built here: the program inside the archive cannot vouch for itself.
+      - run: cargo build --release --locked -p entangle-cli
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: draft
+          path: draft
+
+      - name: Verify
+        run: |
+          python3 scripts/release/promote.py verify --tag "${TAG}" --directory draft \
+            --entangle target/release/entangle
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Job 3: Run each archive on its platform
+  # ─────────────────────────────────────────────────────────────────────────────
+  run-archives:
+    name: Run the archive (${{ matrix.os }})
+    needs: fetch
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: draft
+          path: draft
+
+      - name: Unpack the archive and run it
+        run: python3 scripts/release/smoke.py --version "${TAG}" draft/assets
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Job 4: Publish the draft, if it still holds the files that were verified
+  # ─────────────────────────────────────────────────────────────────────────────
+  publish:
+    name: Publish the release
+    needs: [verify, run-archives]
+    runs-on: ubuntu-24.04
+    # Reviewers for this environment can be set in the repository settings.
+    environment: release
+    permissions:
+      contents: write       # publish the draft
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: draft
+          path: draft
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/promote.py publish --tag "${TAG}" --directory draft
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Job 5: Publish the multi-arch container image to GHCR
+  # ─────────────────────────────────────────────────────────────────────────────
+  docker-publish:
+    name: Publish image (ghcr, multi-arch)
+    needs: [gate, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write       # push to ghcr.io/<owner>/<repo>
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+
+      - name: Set up QEMU (arm64 emulation)
+        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Derive image tags/labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          # The run is on main, so the version comes from the input.
+          tags: |
+            type=raw,value=${{ inputs.tag }}
+            type=semver,pattern={{version}},value=${{ inputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.gate.outputs.commit }}
+
+      - name: Build and push (linux/amd64,linux/arm64)
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: true
+          sbom: true

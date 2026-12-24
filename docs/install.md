@@ -774,9 +774,9 @@ daemon resolves `~/.entangle` from `$HOME`; the unit sets
 `Environment=HOME=/var/lib/entangle` and the image sets
 `ENV HOME=/var/lib/entangle` for exactly this reason. Don't remove them.
 
-**GLIBC version errors on Linux** — the release binaries are glibc builds from
-Ubuntu 24.04 runners. On older distros or on musl (Alpine), use the container
-image or build from source.
+**GLIBC version errors on Linux** — the release binaries need glibc 2.35 or
+later (Ubuntu 22.04, Debian 12). On older distros or on musl (Alpine), use the
+container image or build from source.
 
 **Peers are not discovered** — automatic discovery is mDNS on the LAN
 (`mesh.local`) and, with `mesh.tailscale` enabled, probing of the online
@@ -791,9 +791,9 @@ see [`docs/operations.md`](./operations.md).
 
 ## What a `v0.1.0` release unblocks
 
-Cutting and pushing a `v0.1.0` tag runs
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) and turns on,
-with no further doc changes:
+Pushing a `v0.1.0` tag creates a draft. Publishing that draft
+([`docs/release/publishing.md`](./release/publishing.md)) turns on, with no
+further doc changes:
 
 - `curl … | sh` via [`scripts/install.sh`](../scripts/install.sh) — the script is
   already correct and only fails today because tag resolution finds nothing.

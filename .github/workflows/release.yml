@@ -1,35 +1,72 @@
 name: Release
 
+# A pushed tag builds, signs and uploads a draft release. It publishes nothing:
+# publish-release.yml does that by hand, after the holders of the release key
+# have added their signatures (docs/release/publishing.md).
+#
+# A manual run is a trial of the build and the packaging. It signs nothing and
+# creates no release.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (e.g. v0.1.0) — leave blank to use latest git tag"
+        description: "Existing tag to build (e.g. v0.1.0). Leave blank to build the selected branch as a -dev version."
         required: false
         default: ""
   push:
     tags:
       - "v*.*.*"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash   # with pipefail, so a failure before `| tee` stops the job
 
 # All third-party actions are pinned to a full commit SHA (trailing version
 # comment). This job graph holds `id-token: write` for keyless cosign signing,
 # so a mutable-tag compromise could publish tampered *signed* tarballs — pinning
 # removes that vector. Dependabot (github-actions ecosystem) forwards the pins.
+#
+# The jobs that build or sign restore no cache: a cache entry can come from
+# another workflow run, and would end up in the signed programs.
 jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   # Job 0: governance gate (ATC-BUS-2, spec 12.1): a release may only be cut
   # when the newest note in docs/governance/rotations.md is at most 35 days old.
+  # It also decides which commit and version the other jobs build.
   # ─────────────────────────────────────────────────────────────────────────────
   rotation_note_fresh:
     name: rotation_note_fresh
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      commit: ${{ steps.plan.outputs.commit }}
+      epoch: ${{ steps.plan.outputs.epoch }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The source of the requested tag, not of the branch the manual run
+          # was started on.
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0   # the bus-factor report reads the merges
+
+      - name: Determine version
+        id: plan
+        env:
+          # An input goes through the environment, never into the script text.
+          TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name || '') }}
+        run: python3 scripts/release/plan.py --tag "${TAG}" | tee -a "${GITHUB_OUTPUT}"
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
@@ -37,196 +74,173 @@ jobs:
 
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
 
+      # A trial build only reports a stale note.
       - name: Newest rotation note must be within 35 days
+        continue-on-error: ${{ github.event_name != 'push' }}
         run: cargo xtask rotation-note-check
 
+      # Spec 12.1 also forbids a release while a role has fewer than two active
+      # holders. The project has one maintainer, so that rule would stop every
+      # release; whether it does is the owner's decision. Until then the
+      # shortfall is shown on the run and does not stop it.
+      - name: Report roles with fewer than two active holders
+        run: |
+          cargo xtask bus-factor \
+            || echo "::warning::INV-BUS-1 is not met: a role has fewer than two active holders (cargo xtask bus-factor)."
+
   # ─────────────────────────────────────────────────────────────────────────────
-  # Job 1: Build + package on each platform
+  # Job 1: Build + package each target on its own platform, twice
+  #
+  # Attempt 1 is the release. Attempt 2 is the same build on another machine; it
+  # only hands on its digests, which `compare` holds against attempt 1.
+  #
+  # The Linux runners are Ubuntu 22.04 because a program needs at least the glibc
+  # it was linked with: 2.35 there. package.py fails for a newer requirement.
   # ─────────────────────────────────────────────────────────────────────────────
   build:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.target }}, attempt ${{ matrix.attempt }})
     needs: rotation_note_fresh
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        attempt: [1, 2]
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+        # Adds the runner to each combination above.
         include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04
-            target: aarch64-unknown-linux-gnu
-          - os: macos-14
-            target: aarch64-apple-darwin
-          - os: macos-14
-            target: x86_64-apple-darwin
-
-    outputs:
-      version: ${{ steps.version.outputs.version }}
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+    env:
+      VERSION: ${{ needs.rotation_note_fresh.outputs.version }}
+      EPOCH: ${{ needs.rotation_note_fresh.outputs.epoch }}
+      TARGET: ${{ matrix.target }}
 
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.rotation_note_fresh.outputs.commit }}
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
-        with:
-          key: ${{ matrix.target }}
-
-      - name: Configure aarch64-linux cross toolchain
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
-          {
-            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc"
-            echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc"
-            echo "AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar"
-          } >> "$GITHUB_ENV"
-
       - name: Install b3sum (for the BLAKE3 sidecar)
-        shell: bash
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             sudo apt-get update && sudo apt-get install -y b3sum
-          elif [ "$RUNNER_OS" = "macOS" ]; then
+          else
             brew install b3sum
           fi
 
-      - name: Determine version
-        id: version
-        env:
-          # Move the workflow_dispatch input into an env var before use so it
-          # cannot break out of the shell (script-injection hardening).
-          INPUT_TAG: ${{ github.event.inputs.tag }}
-        run: |
-          if [ -n "${INPUT_TAG}" ]; then
-            VERSION="${INPUT_TAG}"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            VERSION="${GITHUB_REF#refs/tags/}"
-          else
-            VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "dev")
-          fi
-
-          # VERSION becomes part of every published asset name
-          # (entanglement-${VERSION}-${target}.tar.gz), and scripts/install.sh
-          # reconstructs those names from a release tag. A version that is not a
-          # clean `vX.Y.Z[-suffix]` tag — e.g. the `git describe` fallback's
-          # `v0.1.0-3-gabc123-dirty` — yields assets no installer can address.
-          # Publishing runs are gated on refs/tags/v*, so this only guards a
-          # mistyped workflow_dispatch input or a future non-tag publish path.
-          # The prerelease suffix deliberately excludes `-`, so a legitimate
-          # `v1.2.3-rc1` passes while git-describe's `v0.1.0-3-gabc123-dirty`
-          # (multiple dash-separated segments) is rejected.
-          if [[ ! "${VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] || [[ "$GITHUB_REF" == refs/tags/* ]]; then
-              echo "::error::Version '${VERSION}' is not a vX.Y.Z release tag; assets built from it would not be installable." >&2
-              exit 1
-            fi
-            echo "::warning::Version '${VERSION}' is a dev build; its assets are not installable via scripts/install.sh."
-          fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-
-      # Binaries come out already stripped: the root Cargo.toml sets
-      # `strip = "symbols"` on [profile.release], which rustc applies per target
-      # (`--strip-all` via the linker for ELF, `strip -x` on Apple platforms).
-      # The previous explicit per-target "Strip binaries" step was therefore
-      # doing the work twice, and its `aarch64-linux-gnu-strip` invocation is no
-      # longer needed for the cross build. (binutils-aarch64-linux-gnu is still
-      # installed above — it also provides the `ar` used by AR_aarch64_*.)
+      # The programs come out stripped: Cargo.toml sets `strip = "symbols"` on
+      # [profile.release].
       - name: Build release binaries
-        run: cargo build --release --workspace --bins --locked --target ${{ matrix.target }}
+        run: cargo build --release --workspace --bins --locked --target "${TARGET}"
 
-      - name: Compute checksums and package tarball
-        id: package
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          TARGET: ${{ matrix.target }}
+      - name: Package
         run: |
-          BINDIR="target/${TARGET}/release"
-          NAME="entanglement-${VERSION}-${TARGET}"
-          TARBALL="${NAME}.tar.gz"
+          python3 scripts/release/package.py --version "${VERSION}" --target "${TARGET}" \
+            --programs "target/${TARGET}/release" --epoch "${EPOCH}" --output dist
 
-          # Stage into a clean top-level directory so the tarball extracts nicely
-          # on both GNU tar (Linux) and BSD tar (macOS).
-          STAGE="pkg/${NAME}"
-          mkdir -p "${STAGE}"
-          for bin in entangled entangle; do
-            [ -f "${BINDIR}/${bin}" ] && cp "${BINDIR}/${bin}" "${STAGE}/"
-          done
-          for f in LICENSE README.md docs/architecture.md docs/tutorial.md; do
-            [ -f "$f" ] && cp "$f" "${STAGE}/"
-          done
-          tar -czf "${TARBALL}" -C pkg "${NAME}"
+      - name: Unpack the archive and run it
+        run: python3 scripts/release/smoke.py --version "${VERSION}" dist
 
-          # SHA-256
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${TARBALL}" > "${TARBALL}.sha256"
-          else
-            shasum -a 256 "${TARBALL}" > "${TARBALL}.sha256"
-          fi
-
-          # BLAKE3 sidecar (b3sum is installed above; skip gracefully if absent)
-          if command -v b3sum >/dev/null 2>&1; then
-            b3sum "${TARBALL}" > "${TARBALL}.b3"
-          else
-            echo "b3sum not available — skipping BLAKE3" >&2
-          fi
-
-          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - name: Upload the archive
+        if: matrix.attempt == 1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-${{ matrix.target }}
-          path: |
-            entanglement-*.tar.gz
-            entanglement-*.tar.gz.sha256
-            entanglement-*.tar.gz.b3
+          path: dist/
+          if-no-files-found: error
+
+      - name: Upload the digest of the second build
+        if: matrix.attempt == 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rebuild-${{ matrix.target }}
+          path: dist/*.sha256
           if-no-files-found: error
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # Job 2: Sigstore attestation + cosign signing
+  # Job 2: Two machines must have built the same bytes
+  # ─────────────────────────────────────────────────────────────────────────────
+  compare:
+    name: Compare the two builds
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: release-*
+          path: first
+          merge-multiple: true
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: rebuild-*
+          path: second
+          merge-multiple: true
+      - name: The digests must be equal
+        run: |
+          mkdir digests
+          cp first/*.sha256 digests/
+          # Prints the differing digests, and names a file only one side has.
+          diff -r digests second
+          test "$(find second -name '*.sha256' | wc -l)" -eq 4
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Job 3: Sigstore attestation + cosign signing
   # ─────────────────────────────────────────────────────────────────────────────
   sigstore-attest:
     name: Sigstore / SLSA attestation
-    needs: build
+    needs: compare
     runs-on: ubuntu-24.04
-    # Sign only tag runs: the Fulcio identity is release.yml@refs/tags/v...,
+    # Sign only tag pushes: the Fulcio identity is release.yml@refs/tags/v...,
     # which is what `entangle release verify` accepts by default. A dispatch
     # or branch run (any writer can start one, with that branch's copy of
     # this file) must not be able to mint an accepted cosign bundle.
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: read
       id-token: write       # required for keyless OIDC signing
       attestations: write   # required for SLSA provenance
 
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
       - name: Download all build artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: release-*
           merge-multiple: true
 
       - name: Install cosign
         uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
+        with:
+          cosign-release: v2.5.3
 
       - name: SLSA provenance attestation (via actions/attest-build-provenance)
-        uses: actions/attest-build-provenance@ef244123eb79f2f7a7e75d99086184180e6d0018 # v1.4.4
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
         with:
           subject-path: "entanglement-*.tar.gz"
 
+      # The v0.3 bundle format is the default of cosign 3; cosign 2.5 reads it
+      # without a flag.
       - name: Cosign keyless sign-blob (one bundle per tarball)
         run: |
           for tarball in entanglement-*.tar.gz; do
             bundle="${tarball}.sigstore"
             cosign sign-blob \
               --yes \
+              --new-bundle-format \
               --bundle "${bundle}" \
               "${tarball}"
             echo "Signed ${tarball} -> ${bundle}"
@@ -254,46 +268,43 @@ jobs:
           done
 
       - name: Upload sigstore bundles
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sigstore-bundles
           path: "entanglement-*.tar.gz.sigstore"
           if-no-files-found: error
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # Job 3: Create GitHub Release (tag pushes only)
+  # Job 4: Upload a draft release (tag pushes only)
+  #
+  # It waits for the Ed25519 signatures of the release key, which is never on a
+  # runner. Only people who can write to the repository see a draft.
   # ─────────────────────────────────────────────────────────────────────────────
-  release:
-    name: GitHub Release
-    needs: sigstore-attest
+  draft:
+    name: Draft release
+    needs: [rotation_note_fresh, sigstore-attest]
     runs-on: ubuntu-24.04
-    # Only publish when a real tag was pushed (not manual dispatch without a tag)
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
-      contents: write       # create GH release + upload assets
-      id-token: write       # inherited for attestation context
-      attestations: write
+      contents: write       # create the draft and upload its files
 
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.rotation_note_fresh.outputs.commit }}
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: release-*
+          path: dist
           merge-multiple: true
 
-      - name: Determine pre-release flag
-        id: prerelease
-        run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          if echo "${TAG}" | grep -qiE 'alpha|beta|rc'; then
-            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
-          fi
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: sigstore-bundles
+          path: dist
 
       - name: Extract release notes from CHANGELOG.md
-        id: notes
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -316,78 +327,24 @@ jobs:
           if [ -z "$(printf '%s' "${NOTES}" | tr -d '[:space:]')" ]; then
             NOTES="See CHANGELOG.md for details."
           fi
-          {
-            echo "notes<<CHANGELOG_EOF"
-            printf '%s\n' "${NOTES}"
-            echo "CHANGELOG_EOF"
-          } >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${NOTES}" > notes.md
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe # v2.6.2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: "Entanglement ${{ github.ref_name }}"
-          body: ${{ steps.notes.outputs.notes }}
-          prerelease: ${{ steps.prerelease.outputs.is_prerelease }}
-          files: |
-            entanglement-*.tar.gz
-            entanglement-*.tar.gz.sha256
-            entanglement-*.tar.gz.b3
-            entanglement-*.tar.gz.sigstore
-          # Fail loudly if a pattern matched nothing. With `false`, a release
-          # could publish while one platform's tarball was silently missing —
-          # and scripts/install.sh resolves its download URL from the tag, so
-          # users on that platform would get a bare 404 from an otherwise
-          # "successful" release. A failed release job is far cheaper to fix.
-          fail_on_unmatched_files: true
-
-  # ─────────────────────────────────────────────────────────────────────────────
-  # Job 4: Publish multi-arch container image to GHCR (tag pushes only)
-  # ─────────────────────────────────────────────────────────────────────────────
-  docker-publish:
-    name: Publish image (ghcr, multi-arch)
-    needs: build
-    runs-on: ubuntu-24.04
-    if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: read
-      packages: write       # push to ghcr.io/<owner>/<repo>
-      id-token: write       # provenance attestation for the image
-
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Set up QEMU (arm64 emulation)
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-
-      - name: Log in to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Derive image tags/labels
-        id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=ref,event=tag
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-
-      - name: Build and push (linux/amd64,linux/arm64)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          context: .
-          file: docker/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          provenance: true
-          sbom: true
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # One archive, two digests and one bundle for each of four targets.
+          # A missing one would be a 404 for the installer on that platform.
+          test "$(find dist -type f | wc -l)" -eq 16
+          tags=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[].tag_name')
+          if grep -Fx -- "${TAG}" <<< "${tags}"; then
+            echo "::error::There is a release or a draft for ${TAG} already. Delete the draft to replace it." >&2
+            exit 1
+          fi
+          options=()
+          # A version with a suffix, such as v1.0.0-rc.1, is never "latest".
+          case "${TAG}" in *-*) options+=(--prerelease) ;; esac
+          gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft --verify-tag \
+            --title "Entanglement ${TAG}" --notes-file notes.md "${options[@]}" dist/*
+          echo "Draft created. Next: docs/release/publishing.md, \"Sign with the release key\"." >> "${GITHUB_STEP_SUMMARY}"

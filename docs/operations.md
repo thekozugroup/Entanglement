@@ -2379,7 +2379,7 @@ source produce the same bytes: absolute paths are remapped out of the wasm
   `~/.entangle/keyring.toml`; an untrusted publisher is a failure). It prints `PASS`
   (exit 0) or `FAIL: <first difference>` (non-zero). Without `--rebuild` it only checks
   the publisher signature.
-* Cross-host reproducibility (macOS-14, Ubuntu-22.04, Ubuntu-24.04) is checked only in CI:
+* Cross-host reproducibility (macOS 15, Ubuntu 22.04, Ubuntu 24.04) is checked only in CI:
   `.github/workflows/reproducibility.yml` (signing with the public test key
   `tests/fixtures/repro-ci-key.pem`).
 
@@ -2407,7 +2407,9 @@ tag's identity (`ENTANGLE-E0846`). The identity is anchored and the tag's dots e
 no other tag, branch, pull-request or dispatch run, workflow or repository matches.
 `--certificate-identity-regexp` replaces the pinning outright (for forks with their own
 release workflow; it excludes `--tag`), and `--certificate-oidc-issuer` defaults to GitHub
-Actions. `.github/workflows/release.yml` signs only tag runs. The key ceremony (2-of-3 Shamir split with
+Actions. `.github/workflows/release.yml` signs only tag runs and leaves a draft;
+`publish-release.yml` publishes it once the `.ed25519` files are there and this command accepts
+every archive (`docs/release/publishing.md`). The key ceremony (2-of-3 Shamir split with
 `entangle release key split|combine`) is in `docs/governance/key-ceremony.md`.
 
 ### 18.3 Governance checks

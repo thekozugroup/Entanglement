@@ -5,8 +5,13 @@ only trusted when it carries both a cosign (Rekor) bundle and an Ed25519
 signature by the **release key** (`entangle release verify`). The release key is
 never held whole by one person: it is split 2-of-3 and the original is destroyed.
 
-Status: the ceremony has **not** been run for a real key. The rehearsal record
-below is a template; fill one in for every rehearsal and for the real event.
+Status: the ceremony has **not** been run for a real key. The record below is a
+template; fill one in for every rehearsal and for the real event.
+
+The record of the real event is also what releases are checked with:
+`.github/workflows/publish-release.yml` reads the release public key from the
+newest record in this file with `Kind: production`, and publishes nothing while
+there is none or while it is incomplete.
 
 ## Roles
 
@@ -70,12 +75,16 @@ No person is both custodian and witness. No custodian receives two shares.
    `entangle release key add <public-key-hex> --name release-2026`, and record
    the fingerprint in the signed release notes.
 
-7. **Record** the ceremony (template below) and add a rotation note to
-   `rotations.md`.
+7. **Record** the ceremony. The completed record of a production ceremony goes
+   into "Production records" below, by a reviewed pull request; check it with
+   `python3 scripts/release/ceremony.py`, which prints the public key. Add a
+   rotation note to `rotations.md`.
 
 ## Signing a release with two custodians
 
-Two custodians bring their shares to the signing machine:
+The tag run of `release.yml` leaves a draft that carries the cosign bundles.
+Two custodians bring their shares to the signing machine and sign every archive
+of the draft:
 
 ```sh
 entangle release key combine A.share B.share --out release.pem
@@ -83,8 +92,10 @@ entangle release sign entanglement-v1.0.0-x86_64-unknown-linux-gnu.tar.gz --key 
 shred -u release.pem
 ```
 
-The `.ed25519` file is uploaded next to the artifact and its cosign `.sigstore`
-bundle. Verifiers run `entangle release verify <artifact>`.
+They upload the `.ed25519` files to the draft, and `publish-release.yml` then
+verifies and publishes it. All commands, with the check to make before signing,
+are in [`docs/release/publishing.md`](../release/publishing.md). Users run
+`entangle release verify <artifact>`.
 
 ## Properties (what the tests pin)
 
@@ -99,9 +110,12 @@ bundle. Verifiers run `entangle release verify <artifact>`.
 
 ## Rehearsal record (template)
 
-Copy this block to `rotations.md` or an internal ticket for each rehearsal and for
-the real ceremony. A rehearsal must use a throwaway key that is never added to
-any keyring.
+Copy this block for each rehearsal to `rotations.md` or an internal ticket, and
+for the real ceremony to "Production records". A rehearsal must use a throwaway
+key that is never added to any keyring. Keep the field names and the first line
+as they are: `scripts/release/ceremony.py` reads them. In a production record
+every field except "Deviations / notes" is filled in, each check reads `pass`,
+and the custodians are written as `name / name / name`.
 
 ```text
 Ceremony record
@@ -122,6 +136,14 @@ Shares delivered (custodian -> medium, initials):
 Deviations / notes:
 Signatures: lead ______  witness ______  custodians ______ ______ ______
 ```
+
+## Production records
+
+(none yet)
+
+A record is never edited after a release was signed with its key. A new ceremony
+adds a new record with a later date, and its key is the one that later releases
+are checked with.
 
 ### Rehearsal log
 
