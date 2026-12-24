@@ -890,15 +890,13 @@ fn parse_plugin_id(raw: &str) -> anyhow::Result<PluginId> {
 
 fn disable_plugin(raw: &str) -> anyhow::Result<()> {
     let id = parse_plugin_id(raw)?.to_string();
-    let path = config::config_path();
-    let mut doc = crate::configedit::ConfigDoc::load(&path)?;
-    let listed = doc.get_str_array("plugins", "disabled").contains(&id);
-    if listed {
+    let ((), changed) = crate::configedit::ConfigDoc::update(&config::config_path(), |doc| {
+        doc.add_to_str_array("plugins", "disabled", &id)
+    })?;
+    if !changed {
         println!("{id} is already disabled");
         return Ok(());
     }
-    doc.add_to_str_array("plugins", "disabled", &id)?;
-    doc.save(&path)?;
     println!(
         "disabled {id}: it will not load (ENTANGLE-E0759) until `entangle plugins enable {id}`.\n\
          A copy that is already loaded keeps running until `entangle plugins unload {id}`."
@@ -945,13 +943,13 @@ fn enable_plugin(raw: &str) -> anyhow::Result<()> {
             );
         }
     }
-    let path = config::config_path();
-    let mut doc = crate::configedit::ConfigDoc::load(&path)?;
-    if !doc.remove_from_str_array("plugins", "disabled", &id)? {
+    let (listed, _) = crate::configedit::ConfigDoc::update(&config::config_path(), |doc| {
+        doc.remove_from_str_array("plugins", "disabled", &id)
+    })?;
+    if !listed {
         println!("{id} is not disabled");
         return Ok(());
     }
-    doc.save(&path)?;
     println!("enabled {id}; load it with `entangle plugins load <dir>`");
     Ok(())
 }

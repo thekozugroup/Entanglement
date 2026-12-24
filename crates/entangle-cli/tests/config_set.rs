@@ -324,3 +324,83 @@ fn diag_pair_names_a_check_that_catches_what_the_daemon_refuses() {
         .success()
         .stdout(predicate::str::contains("config ok"));
 }
+
+/// Every command that changes config.toml waits for the lock of the file and
+/// reads the file only then, so it cannot undo a change that another command
+/// makes at the same time.
+#[test]
+fn every_writer_of_config_toml_waits_for_its_lock() {
+    use std::time::{Duration, Instant};
+
+    let commands: &[(&[&str], &str)] = &[
+        (&["config", "set", "node.label", "desk"], "label = \"desk\""),
+        (&["config", "unset", "runtime.aot_cache"], ""),
+        (
+            &[
+                "plugins",
+                "disable",
+                "00112233445566778899aabbccddeeff/x@0.1.0",
+            ],
+            "\"00112233445566778899aabbccddeeff/x@0.1.0\"",
+        ),
+        (
+            &[
+                "plugins",
+                "enable",
+                "00112233445566778899aabbccddeeff/old@0.1.0",
+            ],
+            "disabled = []",
+        ),
+        (&["wrapper", "disable"], "install = false"),
+        (
+            &["security", "set-max-tier", "3"],
+            "max_tier_allowed = 3 # ceiling",
+        ),
+        (
+            &["init", "--headless", "--label", "desk"],
+            "label = \"desk\"",
+        ),
+    ];
+    for (args, written) in commands {
+        let home = TempDir::new().unwrap();
+        let start = format!(
+            "{HAND_EDITED}\n[plugins]\ndisabled = [\"00112233445566778899aabbccddeeff/old@0.1.0\"]\n\n[runtime]\naot_cache = false\n"
+        );
+        write_cfg(&home, &start);
+        let lock = entangle_fsutil::FileLock::acquire(&cfg_path(&home)).unwrap();
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_entangle"))
+            .args(*args)
+            .env("HOME", home.path())
+            .env_remove("XDG_RUNTIME_DIR")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(child.try_wait().unwrap(), None, "{args:?} did not wait");
+
+        // The change of another writer, which holds the lock.
+        write_cfg(&home, &format!("{start}bus_capacity = 77\n"));
+        drop(lock);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("{args:?} still waits after the lock was released");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(status.success(), "{args:?}: {status}");
+        let text = std::fs::read_to_string(cfg_path(&home)).unwrap();
+        assert!(text.contains(written), "{args:?}:\n{text}");
+        assert!(
+            text.contains("bus_capacity = 77"),
+            "{args:?} lost it:\n{text}"
+        );
+        assert_ne!(text, format!("{start}bus_capacity = 77\n"), "{args:?}");
+    }
+}

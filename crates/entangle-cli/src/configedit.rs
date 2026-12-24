@@ -9,6 +9,11 @@
 //! itself is atomic and keeps the file's permissions
 //! ([`entangle_fsutil::atomic_write`]).
 //!
+//! Every writer goes through [`ConfigDoc::update`], which holds the lock of
+//! config.toml from the read to the write, so two commands that run at the
+//! same time cannot undo each other's change. An editor that the operator uses
+//! does not take the lock.
+//!
 //! Tables are addressed by path (`["mesh", "tailscale"]`). Values are read
 //! through standard (`[mesh.tailscale]`) and inline (`mesh = { ... }`)
 //! tables alike, but written only into standard ones: an inline table on the
@@ -41,7 +46,31 @@ impl ConfigDoc {
         })
     }
 
-    /// Load `path`; an absent file is an empty document.
+    /// Read `path`, let `change` edit it and write it back, all under the
+    /// lock of `path` ([`entangle_fsutil::FileLock`]). Returns what `change`
+    /// returned and whether the file was written: it is not when `change`
+    /// fails or leaves the text as it was.
+    ///
+    /// `change` must not ask the operator anything, because every other writer
+    /// waits for the lock.
+    pub fn update<T>(
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<(T, bool)> {
+        let _lock = entangle_fsutil::FileLock::acquire(path)
+            .with_context(|| format!("ENTANGLE-E0754: cannot lock {}", path.display()))?;
+        let mut doc = Self::load(path)?;
+        let before = doc.to_text();
+        let result = change(&mut doc)?;
+        let changed = doc.to_text() != before;
+        if changed {
+            doc.save(path)?;
+        }
+        Ok((result, changed))
+    }
+
+    /// Load `path` to look at it or to try an edit in memory; an absent file is
+    /// an empty document. To change the file use [`ConfigDoc::update`].
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(t) => Self::parse(&t).with_context(|| format!("reading {}", path.display())),
@@ -61,7 +90,7 @@ impl ConfigDoc {
     }
 
     /// Write atomically to `path` (see [`entangle_fsutil::atomic_write`]).
-    pub fn save(&self, path: &Path) -> Result<()> {
+    fn save(&self, path: &Path) -> Result<()> {
         entangle_fsutil::atomic_write(path, self.to_text().as_bytes(), 0o644)
             .with_context(|| format!("writing {}", path.display()))
     }
@@ -295,9 +324,7 @@ opt_in = false
     fn empty_and_missing_files_work_and_crlf_is_kept() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("sub/config.toml");
-        let mut doc = ConfigDoc::load(&p).unwrap();
-        doc.set_int("security", "max_tier_allowed", 4).unwrap();
-        doc.save(&p).unwrap();
+        ConfigDoc::update(&p, |doc| doc.set_int("security", "max_tier_allowed", 4)).unwrap();
         assert_eq!(
             ConfigDoc::load(&p)
                 .unwrap()
@@ -308,6 +335,50 @@ opt_in = false
         let mut doc = ConfigDoc::parse(crlf).unwrap();
         doc.set_int("security", "max_tier_allowed", 2).unwrap();
         assert_eq!(doc.to_text(), "[security]\r\nmax_tier_allowed = 2\r\n");
+    }
+
+    /// Without the lock, two writers read the same old text and one change is
+    /// lost.
+    #[test]
+    fn concurrent_updates_are_all_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.toml");
+        std::fs::write(&p, SAMPLE).unwrap();
+        std::thread::scope(|s| {
+            for writer in 0..4 {
+                let p = &p;
+                s.spawn(move || {
+                    for n in 0..10 {
+                        let id = format!("ab/p{writer}-{n}@0.1.0");
+                        ConfigDoc::update(p, |doc| {
+                            doc.add_to_str_array("plugins", "disabled", &id)
+                        })
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        let doc = ConfigDoc::load(&p).unwrap();
+        assert_eq!(doc.get_str_array("plugins", "disabled").len(), 40);
+        assert!(doc.to_text().starts_with(SAMPLE));
+    }
+
+    #[test]
+    fn a_failed_or_empty_change_does_not_write() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.toml");
+        let failed = ConfigDoc::update(&p, |doc| -> Result<()> {
+            doc.set_bool("wrappers", "install", true)?;
+            anyhow::bail!("refused")
+        });
+        assert!(failed.is_err() && !p.exists());
+
+        std::fs::write(&p, SAMPLE).unwrap();
+        let before = entangle_fsutil::FileStamp::of(&p).unwrap();
+        let ((), changed) =
+            ConfigDoc::update(&p, |doc| doc.set_int("security", "max_tier_allowed", 5)).unwrap();
+        assert!(!changed);
+        assert_eq!(entangle_fsutil::FileStamp::of(&p).unwrap(), before);
     }
 
     #[test]

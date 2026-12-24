@@ -431,7 +431,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0751` | A shell rc file has a damaged or duplicated wrapper block; run `entangle wrapper repair` (§15). |
 | `ENTANGLE-E0752` | `max_tier_allowed` outside 1..=5 (argument or `config.toml`) (§16). |
 | `ENTANGLE-E0753` | Lowering `max_tier_allowed` over loaded plugins refused: no terminal and no `--force-unload` (§16). |
-| `ENTANGLE-E0754` | `config.toml` could not be edited (not valid TOML, or a section has the wrong shape). |
+| `ENTANGLE-E0754` | `config.toml` could not be edited (not valid TOML, a section has the wrong shape, or its lock file cannot be opened). |
 | `ENTANGLE-E0756` | A shell rc file could not be read or written (or `$HOME` is unset, or the file is not UTF-8) (§15). |
 | `ENTANGLE-E0757` | `entangle wrapper repair` while wrappers are not enabled (§15). |
 | `ENTANGLE-E0758` | Daemon refused `security/apply-max-tier`: a plugin above the new ceiling was not on the list the operator confirmed (loaded while the prompt waited); nothing changed, re-run to see the current list (§16). |
@@ -2957,7 +2957,11 @@ Before anything is written, `config set` checks:
    `ENTANGLE-E0050`).
 
 The write is atomic and format-preserving: comments, key order and every
-other key stay as they were, and the file keeps its mode. `wrappers.install`
+other key stay as they were, and the file keeps its mode. Every command that
+changes `config.toml` holds the lock `~/.entangle/config.toml.lock` from
+reading the file to writing it, so changes made at the same time are all kept.
+Your editor does not take this lock: do not run such a command while you have
+unsaved changes in the file. `wrappers.install`
 and `plugins.disabled` are refused: `entangle wrapper enable|disable` and
 `entangle plugins disable|enable` keep the rest of their state in step.
 

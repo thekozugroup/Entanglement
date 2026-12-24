@@ -143,6 +143,13 @@ struct WizardAnswers {
     offer_pairing: bool,
 }
 
+impl WizardAnswers {
+    /// Whether an existing config.toml stays as it is.
+    fn keeps_config(&self) -> bool {
+        self.label.is_none() && self.transports.is_none() && self.max_tier.is_none()
+    }
+}
+
 /// Defaults for a new config.toml (spec §9.2 headless defaults).
 const DEFAULT_TRANSPORTS: &[&str] = &["local"];
 const DEFAULT_MAX_TIER: u8 = 5;
@@ -673,22 +680,42 @@ fn initial_config(a: &WizardAnswers, peers: &Path) -> anyhow::Result<ConfigDoc> 
     Ok(doc)
 }
 
-/// The settings chosen with flags, applied to an existing config.toml and
-/// validated as the daemon loads it. `None` when there is nothing to change.
-fn edited_config(
+/// Apply the settings chosen with flags to an existing config.toml and
+/// validate the result as the daemon loads it. Returns the changed keys.
+fn edit_config(
+    doc: &mut ConfigDoc,
     a: &WizardAnswers,
     cfg_path: &Path,
     peers: &Path,
-) -> anyhow::Result<Option<(ConfigDoc, Vec<&'static str>)>> {
-    if a.label.is_none() && a.transports.is_none() && a.max_tier.is_none() {
-        return Ok(None);
-    }
-    let mut doc = ConfigDoc::load(cfg_path)?;
-    let before = doc.to_text();
-    let keys = apply_answers(&mut doc, a)?;
+) -> anyhow::Result<Vec<&'static str>> {
+    let keys = apply_answers(doc, a)?;
     crate::cmd::configset::validate_as_daemon(&doc.to_text(), peers)
         .with_context(|| format!("the changes init would make to {}", cfg_path.display()))?;
-    Ok((doc.to_text() != before).then_some((doc, keys)))
+    Ok(keys)
+}
+
+/// Create config.toml, or apply the settings chosen with flags to an existing
+/// one. Returns the line to show.
+fn write_config(a: &WizardAnswers, cfg_path: &Path, peers: &Path) -> anyhow::Result<String> {
+    let kept = format!("Kept existing {}", cfg_path.display());
+    if cfg_path.exists() && a.keeps_config() {
+        return Ok(kept);
+    }
+    let (keys, changed) = ConfigDoc::update(cfg_path, |doc| {
+        // Checked again under the lock: another command may have created the
+        // file while the wizard waited for an answer.
+        if cfg_path.exists() {
+            edit_config(doc, a, cfg_path, peers).map(Some)
+        } else {
+            *doc = initial_config(a, peers)?;
+            Ok(None)
+        }
+    })?;
+    Ok(match keys {
+        None => format!("Wrote {}", cfg_path.display()),
+        Some(keys) if changed => format!("Updated {} ({})", cfg_path.display(), keys.join(", ")),
+        Some(_) => kept,
+    })
 }
 
 /// The transports the daemon would run from config.toml as it is on disk
@@ -790,10 +817,10 @@ fn print_pair_later() {
 /// After a successful pairing: the allowlist is populated, so multi-node can
 /// be recorded (the daemon's start-up rule now holds).
 fn enable_multi_node(cfg_path: &Path, peers: &Path) -> anyhow::Result<()> {
-    let mut doc = ConfigDoc::load(cfg_path)?;
-    doc.set_at(&["mesh"], "multi_node", Value::from(true))?;
-    crate::cmd::configset::validate_as_daemon(&doc.to_text(), peers)?;
-    doc.save(cfg_path)?;
+    ConfigDoc::update(cfg_path, |doc| {
+        doc.set_at(&["mesh"], "multi_node", Value::from(true))?;
+        crate::cmd::configset::validate_as_daemon(&doc.to_text(), peers).map(|_| ())
+    })?;
     println!("Set [mesh] multi_node = true (a paired device is on the allowlist).");
     Ok(())
 }
@@ -849,11 +876,12 @@ pub(crate) async fn ensure_initialised(
     } else {
         run_wizard(&args, existing).await?
     };
-    let doc = if existing {
-        edited_config(&answers, &cfg_path, &peers_path)?.map(|(doc, keys)| (doc, Some(keys)))
-    } else {
-        Some((initial_config(&answers, &peers_path)?, None))
-    };
+    if !existing {
+        initial_config(&answers, &peers_path)?;
+    } else if !answers.keeps_config() {
+        let mut doc = ConfigDoc::load(&cfg_path)?;
+        edit_config(&mut doc, &answers, &cfg_path, &peers_path)?;
+    }
 
     create_entangle_dir(&dir)?;
     println!();
@@ -880,17 +908,7 @@ pub(crate) async fn ensure_initialised(
     );
 
     // --- config.toml ---
-    match doc {
-        Some((doc, None)) => {
-            doc.save(&cfg_path)?;
-            println!("  Wrote {}", cfg_path.display());
-        }
-        Some((doc, Some(keys))) => {
-            doc.save(&cfg_path)?;
-            println!("  Updated {} ({})", cfg_path.display(), keys.join(", "));
-        }
-        None => println!("  Kept existing {}", cfg_path.display()),
-    }
+    println!("  {}", write_config(&answers, &cfg_path, &peers_path)?);
 
     // --- peers.toml ---
     if !peers_path.exists() {

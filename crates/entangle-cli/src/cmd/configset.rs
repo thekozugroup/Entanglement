@@ -964,28 +964,28 @@ fn peers_path() -> std::path::PathBuf {
 fn write(key: &str, raw: Option<&str>) -> Result<i32> {
     let r = resolve(key)?;
     let path = config::config_path();
-    let mut doc = ConfigDoc::load(&path)?;
-    let before = doc.to_text();
-    let edit = match raw {
-        Some(raw) => apply_set(&mut doc, &r, raw)?,
-        None => apply_unset(&mut doc, &r)?,
-    };
-    let text = doc.to_text();
-    let cfg = validate_as_daemon(&text, &peers_path())?;
+    let ((edit, text, cfg), changed) = ConfigDoc::update(&path, |doc| {
+        let edit = match raw {
+            Some(raw) => apply_set(doc, &r, raw)?,
+            None => apply_unset(doc, &r)?,
+        };
+        let text = doc.to_text();
+        let cfg = validate_as_daemon(&text, &peers_path())?;
+        Ok((edit, text, cfg))
+    })?;
     let file: toml::Table = text.parse().context("re-reading the edited config")?;
     let shown = current(&file, &r)?;
     let display = shown
         .as_ref()
         .map(|s| render(&s.value))
         .unwrap_or_else(|| "(unset)".into());
-    if text == before {
+    if !changed {
         println!(
             "{key} = {display} (already so; {} unchanged)",
             path.display()
         );
         return Ok(0);
     }
-    doc.save(&path)?;
     match raw {
         Some(_) => println!("set {key} = {display} in {}", path.display()),
         None => println!(
