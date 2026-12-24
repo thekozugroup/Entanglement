@@ -44,11 +44,10 @@ Ordered by what actually works right now.
 | 5 | [Install script (`curl \| sh`)](#5-install-script-requires-a-published-release) | **No** — needs a release | no | workstations, once v0.1.0 is cut |
 | 6 | [Homebrew](#6-homebrew-requires-a-published-release) | **No** — needs a release | no | macOS / Linuxbrew, once v0.1.0 is cut |
 
-\* Docker needs no release and no host toolchain, and `docker-compose.yml`
-validates cleanly (`docker compose config`). The image build itself was **not**
-executed while writing this page — no Docker daemon was available — so treat it
-as "should work, commands verified against the files" rather than "observed
-end-to-end". Method 1 *was* run end to end.
+\* Docker needs no release and no host toolchain. The image was built on
+x86_64, and its daemon reported healthy with the hardening options of
+`docker-compose.yml`. `docker compose up` itself and an arm64 build were not
+run for this page. Method 1 was run end to end.
 
 ### Supported platforms
 
