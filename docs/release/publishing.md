@@ -51,8 +51,8 @@ The run
   role has fewer than two active holders,
 - builds every target twice, on two machines of the platform itself, and stops
   if the two archives differ,
-- stops if a Linux program needs a glibc above 2.35 or a library that glibc does
-  not bring,
+- stops if a Linux program needs a glibc above 2.35, or a library other than
+  those of glibc and the GCC runtime,
 - unpacks each archive, checks the version both programs report, and starts and
   stops the daemon,
 - signs the archives with cosign, checks these signatures, and creates the

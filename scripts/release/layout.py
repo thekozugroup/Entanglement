@@ -90,7 +90,7 @@ def check_glibc(readelf_output):
             raise ReleaseError("uses DT_RELR relocations, which need glibc 2.36")
         library = re.search(r"\(NEEDED\).*\[(.+)\]", line)
         if library and not SYSTEM_LIBRARIES.fullmatch(library[1]):
-            raise ReleaseError(f"needs the library {library[1]}, which glibc does not provide")
+            raise ReleaseError(f"needs the library {library[1]}, which is not part of glibc or the GCC runtime")
         if line and not line[0].isspace():
             needs = line.startswith("Version needs section")
         elif needs:
