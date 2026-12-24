@@ -110,6 +110,7 @@
 //! (E0669 is `SessionError::NotActivated`.)
 
 use crate::adapters::McpServerSpec;
+use crate::discovery::ServerSettings;
 use crate::http_downstream::{HttpError, HttpTarget};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -122,7 +123,7 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use parking_lot::Mutex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -152,7 +153,7 @@ const AUDIT_TEXT_CAP: usize = 1024;
 /// `s` cut to at most `max` bytes (on a char boundary), with a marker that
 /// gives the original length, so records stay bounded whatever the agent or
 /// downstream sends.
-fn clip(s: String, max: usize) -> String {
+pub(crate) fn clip(s: String, max: usize) -> String {
     if s.len() <= max {
         return s;
     }
@@ -379,7 +380,7 @@ pub enum AuditOutcome {
 }
 
 /// Policy decision recorded in the audit log.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditDecision {
     /// Allowed by `before_tool`.
@@ -404,9 +405,37 @@ pub struct AuditRecord {
     pub decision: AuditDecision,
     /// Time from receipt to reply, in milliseconds.
     pub duration_ms: u64,
+    /// Size of the JSON-RPC request in bytes.
+    pub request_bytes: u64,
+    /// Size of the JSON-RPC reply in bytes (0: the call got none).
+    pub reply_bytes: u64,
     /// What happened. Reason and message texts over 1 KiB are cut the same
     /// way as `tool`.
     pub outcome: AuditOutcome,
+}
+
+/// A request the gateway answered with an error of its own before it became
+/// a tool call: a bad token, an unknown server, a malformed message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedRequest {
+    /// The server name in the request path, when there is one.
+    pub server: Option<String>,
+    /// HTTP status of the answer.
+    pub status: u16,
+    /// Stable code (`ENTANGLE-E0670`, …).
+    pub code: &'static str,
+    /// Why. Holds nothing the client sent except the server name.
+    pub reason: String,
+}
+
+/// Receives every audit event as it happens (see
+/// [`Gateway::with_audit_sink`]). Called on the request path: must be quick
+/// and must not fail the request.
+pub trait AuditSink: Send + Sync + std::fmt::Debug {
+    /// A finished (or denied) `tools/call`. `reply` is what the client gets.
+    fn tool_call(&self, record: &AuditRecord, arguments: &Value, reply: Option<&Value>);
+    /// A refused request.
+    fn refused(&self, request: &RefusedRequest);
 }
 
 /// Extension point run around every `tools/call` (spec §8.3
@@ -750,10 +779,14 @@ impl StdioProc {
         command: &str,
         args: &[String],
         env: &BTreeMap<String, String>,
+        cwd: Option<&camino::Utf8Path>,
         timeout: Duration,
         max_message: usize,
     ) -> Result<Arc<Self>, DsError> {
         let mut cmd = Command::new(command);
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
         cmd.args(args)
             .envs(env)
             .stdin(std::process::Stdio::piped())
@@ -1063,6 +1096,8 @@ struct Downstream {
     name: String,
     spec: McpServerSpec,
     timeout: Duration,
+    /// See [`Gateway::with_server_settings`].
+    settings: ServerSettings,
     proc: tokio::sync::Mutex<Option<Arc<StdioProc>>>,
     /// `protocolVersion` from the latest client `initialize`. A respawned
     /// process is handshaken with it, so its cached result carries the
@@ -1164,6 +1199,23 @@ fn http_err(e: HttpError) -> DsError {
 }
 
 impl Downstream {
+    /// How long the server gets to answer `initialize` (which for a stdio
+    /// server includes starting it).
+    fn startup_timeout(&self) -> Duration {
+        self.settings
+            .startup_timeout
+            .map_or(self.timeout, |t| t.max(self.timeout))
+    }
+
+    /// How long one request may take.
+    fn request_timeout(&self, msg: &Value) -> Duration {
+        let is_call = msg.get("method").and_then(Value::as_str) == Some("tools/call");
+        self.settings
+            .call_timeout
+            .filter(|_| is_call)
+            .unwrap_or(self.timeout)
+    }
+
     /// The `Mcp-Session-Id` to return to clients of an HTTP route.
     fn http_session_id(&self) -> Option<String> {
         self.http.as_ref()?.public_session.lock().clone()
@@ -1197,7 +1249,7 @@ impl Downstream {
         });
         init["id"] = json!(route.next_id());
         let reply = target
-            .post(&init, None, None, self.timeout, self.max_message)
+            .post(&init, None, None, self.startup_timeout(), self.max_message)
             .await
             .map_err(http_err)?;
         let Some(mut resp) = reply.message else {
@@ -1276,6 +1328,7 @@ impl Downstream {
         // client of this session may be using too); the client's id is
         // restored on the reply.
         let client_id = msg.get("id").cloned().unwrap_or(Value::Null);
+        let timeout = self.request_timeout(&msg);
         let id = route.next_id();
         msg["id"] = json!(id);
         let _entry = HttpInFlight::new(route, id, &client_id);
@@ -1284,7 +1337,7 @@ impl Downstream {
                 &msg,
                 session.as_deref(),
                 protocol.as_deref(),
-                self.timeout,
+                timeout,
                 self.max_message,
             )
             .await
@@ -1425,6 +1478,7 @@ impl Downstream {
             command,
             args,
             env,
+            self.settings.cwd.as_deref(),
             self.timeout,
             self.max_message,
         )?;
@@ -1445,7 +1499,7 @@ impl Downstream {
                 }
             })
         });
-        let resp = match p.request(init, self.timeout).await {
+        let resp = match p.request(init, self.startup_timeout()).await {
             Ok(r) => r,
             Err(e) => {
                 p.kill().await;
@@ -1524,7 +1578,8 @@ impl Downstream {
                 return Ok(json!({"jsonrpc": "2.0", "id": msg.get("id"), "result": cached}));
             }
         }
-        p.request(msg, self.timeout).await
+        let timeout = self.request_timeout(&msg);
+        p.request(msg, timeout).await
     }
 
     async fn notify(&self, msg: &Value) {
@@ -1594,6 +1649,7 @@ struct Shared {
     servers: BTreeMap<String, Arc<Downstream>>,
     hooks: Arc<dyn GatewayHooks>,
     audit: Mutex<VecDeque<AuditRecord>>,
+    sink: Option<Arc<dyn AuditSink>>,
     seq: AtomicU64,
     permits: Arc<Semaphore>,
     /// Total number of permits in `permits`.
@@ -1619,7 +1675,45 @@ impl Shared {
         }
     }
 
-    fn record(&self, mut rec: AuditRecord) {
+    /// Audit a refused request and build the answer for it.
+    fn refuse(
+        &self,
+        server: Option<&str>,
+        status: StatusCode,
+        code: &'static str,
+        reason: &str,
+    ) -> Response<Full<Bytes>> {
+        self.record_refused(server, status, code, reason);
+        http_error(status, code, reason)
+    }
+
+    fn record_refused(
+        &self,
+        server: Option<&str>,
+        status: StatusCode,
+        code: &'static str,
+        reason: &str,
+    ) {
+        let request = RefusedRequest {
+            server: server.map(|s| clip(s.to_owned(), AUDIT_TOOL_CAP)),
+            status: status.as_u16(),
+            code,
+            reason: clip(reason.to_owned(), AUDIT_TEXT_CAP),
+        };
+        tracing::info!(
+            target: "entangle::audit",
+            server = request.server.as_deref(),
+            status = request.status,
+            code,
+            reason = %request.reason,
+            "request refused"
+        );
+        if let Some(sink) = &self.sink {
+            sink.refused(&request);
+        }
+    }
+
+    fn record(&self, mut rec: AuditRecord, arguments: &Value, reply: Option<&Value>) {
         // Bounded: AUDIT_CAPACITY records of bounded size.
         rec.tool = clip(rec.tool, AUDIT_TOOL_CAP);
         rec.outcome = match rec.outcome {
@@ -1649,12 +1743,32 @@ impl Shared {
             outcome = ?rec.outcome,
             "tools/call"
         );
+        if let Some(sink) = &self.sink {
+            sink.tool_call(&rec, arguments, reply);
+        }
         let mut log = self.audit.lock();
         if log.len() >= AUDIT_CAPACITY {
             log.pop_front();
         }
         log.push_back(rec);
     }
+}
+
+/// Length of `v` as JSON text, without building the text.
+fn json_len(v: &Value) -> u64 {
+    struct Count(u64);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len() as u64;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut n = Count(0);
+    let _ = serde_json::to_writer(&mut n, v);
+    n.0
 }
 
 /// Constant-time byte comparison (length is folded into the result rather
@@ -1716,9 +1830,17 @@ async fn handle(
     Ok(handle_inner(sh, req).await)
 }
 
+/// The server name in a request path segment, for the audit.
+fn server_name(seg: &str) -> String {
+    let seg = seg.trim_end_matches('/');
+    crate::adapters::decode_server_name(seg).unwrap_or_else(|| seg.to_owned())
+}
+
 async fn handle_inner(sh: Arc<Shared>, req: Request<Incoming>) -> Response<Full<Bytes>> {
     if !authorized(&sh, &req) {
-        let mut r = http_error(
+        let server = req.uri().path().strip_prefix("/mcp/").map(server_name);
+        let mut r = sh.refuse(
+            server.as_deref(),
             StatusCode::UNAUTHORIZED,
             "ENTANGLE-E0670",
             "missing or invalid bearer token",
@@ -1728,20 +1850,27 @@ async fn handle_inner(sh: Arc<Shared>, req: Request<Incoming>) -> Response<Full<
         return r;
     }
     let Some(seg) = req.uri().path().strip_prefix("/mcp/") else {
-        return http_error(StatusCode::NOT_FOUND, "ENTANGLE-E0668", "no such route");
+        return sh.refuse(
+            None,
+            StatusCode::NOT_FOUND,
+            "ENTANGLE-E0668",
+            "no such route",
+        );
     };
     let seg = seg.trim_end_matches('/');
     let ds = crate::adapters::decode_server_name(seg)
         .and_then(|n| sh.servers.get(&n).cloned().map(|d| (n, d)));
     let Some((name, ds)) = ds else {
-        return http_error(
+        return sh.refuse(
+            Some(&server_name(seg)),
             StatusCode::NOT_FOUND,
             "ENTANGLE-E0668",
             &sh.unknown_server(seg),
         );
     };
     if req.method() != Method::POST {
-        let mut r = http_error(
+        let mut r = sh.refuse(
+            Some(&name),
             StatusCode::METHOD_NOT_ALLOWED,
             "ENTANGLE-E0666",
             "only POST is supported",
@@ -1751,7 +1880,8 @@ async fn handle_inner(sh: Arc<Shared>, req: Request<Incoming>) -> Response<Full<
         return r;
     }
     let Ok(permit) = sh.permits.clone().try_acquire_owned() else {
-        let mut r = http_error(
+        let mut r = sh.refuse(
+            Some(&name),
             StatusCode::SERVICE_UNAVAILABLE,
             "ENTANGLE-E0665",
             "too many requests in flight",
@@ -1764,17 +1894,31 @@ async fn handle_inner(sh: Arc<Shared>, req: Request<Incoming>) -> Response<Full<
     let body = match Limited::new(req.into_body(), sh.max_body).collect().await {
         Ok(c) => c.to_bytes(),
         Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => {
-            return http_error(
+            return sh.refuse(
+                Some(&name),
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "ENTANGLE-E0667",
                 "request body too large",
             )
         }
-        Err(_) => return http_error(StatusCode::BAD_REQUEST, "ENTANGLE-E0666", "unreadable body"),
+        Err(_) => {
+            return sh.refuse(
+                Some(&name),
+                StatusCode::BAD_REQUEST,
+                "ENTANGLE-E0666",
+                "unreadable body",
+            )
+        }
     };
     let parsed: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => {
+            sh.record_refused(
+                Some(&name),
+                StatusCode::BAD_REQUEST,
+                "ENTANGLE-E0666",
+                "the body is not JSON",
+            );
             return json_response(
                 StatusCode::BAD_REQUEST,
                 &rpc_error(
@@ -1782,7 +1926,7 @@ async fn handle_inner(sh: Arc<Shared>, req: Request<Incoming>) -> Response<Full<
                     -32700,
                     format!("ENTANGLE-E0666: parse error: {e}"),
                 ),
-            )
+            );
         }
     };
 
@@ -1829,6 +1973,12 @@ async fn process_messages(
     match parsed {
         Value::Array(items) => {
             if items.is_empty() {
+                sh.record_refused(
+                    Some(name),
+                    StatusCode::BAD_REQUEST,
+                    "ENTANGLE-E0666",
+                    "empty batch",
+                );
                 return json_response(
                     StatusCode::BAD_REQUEST,
                     &rpc_error(Value::Null, -32600, "ENTANGLE-E0666: empty batch"),
@@ -1961,17 +2111,23 @@ async fn handle_notification(
             policy = ?policy,
             "tools/call without an id dropped"
         );
-        sh.record(AuditRecord {
-            seq: 0,
-            timestamp_ms: 0,
-            server: call.server,
-            tool: call.tool,
-            decision: AuditDecision::Deny,
-            duration_ms: 0,
-            outcome: AuditOutcome::Denied {
-                reason: NOTIFICATION_CALL_REASON.to_string(),
+        sh.record(
+            AuditRecord {
+                seq: 0,
+                timestamp_ms: 0,
+                server: call.server,
+                tool: call.tool,
+                decision: AuditDecision::Deny,
+                duration_ms: 0,
+                request_bytes: json_len(msg),
+                reply_bytes: 0,
+                outcome: AuditOutcome::Denied {
+                    reason: NOTIFICATION_CALL_REASON.to_string(),
+                },
             },
-        });
+            &call.arguments,
+            None,
+        );
         return;
     }
     tracing::debug!(server = %server, method = %method, "id-less non-notification dropped");
@@ -1979,7 +2135,11 @@ async fn handle_notification(
 
 /// Process one JSON-RPC message. `None` means "no reply" (HTTP 202).
 async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) -> Option<Value> {
+    // Invalid messages are answered with HTTP 200 and a JSON-RPC error.
+    let refused =
+        |why: &str| sh.record_refused(Some(server), StatusCode::OK, "ENTANGLE-E0666", why);
     let Some(obj) = msg.as_object() else {
+        refused("message is not a JSON object");
         return Some(rpc_error(
             Value::Null,
             -32600,
@@ -1996,11 +2156,12 @@ async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) 
         // response has nothing to go to.
         Ok(MessageKind::Response) => return None,
         Err((id, why)) => {
+            refused(why);
             return Some(rpc_error(
                 id,
                 -32600,
                 format!("ENTANGLE-E0666: invalid request: {why}"),
-            ))
+            ));
         }
     };
 
@@ -2015,6 +2176,7 @@ async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) 
     }
 
     let Some(tool) = msg.pointer("/params/name").and_then(Value::as_str) else {
+        refused("tools/call requires params.name");
         return Some(rpc_error(
             id,
             -32602,
@@ -2031,23 +2193,35 @@ async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) 
     };
     let started = Instant::now();
     let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let mk = |decision, outcome| AuditRecord {
+    let request_bytes = json_len(&msg);
+    let mk = |decision, outcome, reply: &Value| AuditRecord {
         seq: 0,
         timestamp_ms: 0,
         server: call.server.clone(),
         tool: call.tool.clone(),
         decision,
         duration_ms: elapsed(),
+        request_bytes,
+        reply_bytes: json_len(reply),
         outcome,
     };
 
-    if let Decision::Deny { reason } = sh.hooks.before_tool(&call) {
+    let decision = match ds.settings.refusal(&call.tool) {
+        Some(why) => Decision::Deny { reason: why.into() },
+        None => sh.hooks.before_tool(&call),
+    };
+    if let Decision::Deny { reason } = decision {
         let text = format!(
             "ENTANGLE-E0661: tool call {}/{} denied by policy: {reason}",
             call.server, call.tool
         );
-        sh.record(mk(AuditDecision::Deny, AuditOutcome::Denied { reason }));
-        return Some(rpc_error(id, -32001, text));
+        let reply = rpc_error(id, -32001, text);
+        sh.record(
+            mk(AuditDecision::Deny, AuditOutcome::Denied { reason }, &reply),
+            &call.arguments,
+            Some(&reply),
+        );
+        return Some(reply);
     }
 
     let (reply, outcome) = match ds.call(msg).await {
@@ -2064,7 +2238,11 @@ async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) 
         }
     };
     sh.hooks.after_tool(&call, &outcome);
-    sh.record(mk(AuditDecision::Allow, outcome));
+    sh.record(
+        mk(AuditDecision::Allow, outcome, &reply),
+        &call.arguments,
+        Some(&reply),
+    );
     Some(reply)
 }
 
@@ -2151,8 +2329,12 @@ pub struct Gateway {
     max_connections: usize,
     /// See [`Gateway::with_durable_config_hint`].
     durable_config_hint: Option<String>,
+    /// See [`Gateway::with_audit_sink`].
+    audit_sink: Option<Arc<dyn AuditSink>>,
     /// See [`Gateway::with_builtin_server`].
     builtins: BTreeMap<String, Arc<dyn crate::builtin::BuiltinServer>>,
+    /// See [`Gateway::with_server_settings`].
+    settings: BTreeMap<String, ServerSettings>,
 }
 
 impl Gateway {
@@ -2170,6 +2352,8 @@ impl Gateway {
             header_read_timeout: Duration::from_secs(30),
             max_connections: 128,
             durable_config_hint: None,
+            audit_sink: None,
+            settings: BTreeMap::new(),
             builtins: BTreeMap::new(),
         }
     }
@@ -2198,6 +2382,23 @@ impl Gateway {
     #[must_use]
     pub fn with_durable_config_hint(mut self, hint: impl Into<String>) -> Self {
         self.durable_config_hint = Some(hint.into());
+        self
+    }
+
+    /// Also hand every audit event to `sink` (e.g. an
+    /// [`AuditFile`](crate::audit::AuditFile)), next to the in-memory log.
+    #[must_use]
+    pub fn with_audit_sink(mut self, sink: Arc<dyn AuditSink>) -> Self {
+        self.audit_sink = Some(sink);
+        self
+    }
+
+    /// Per-server working directory, timeouts and tool restrictions, keyed
+    /// by route name. A call to a tool that a server's settings do not allow
+    /// is denied like one the [`Policy`] denies.
+    #[must_use]
+    pub fn with_server_settings(mut self, settings: BTreeMap<String, ServerSettings>) -> Self {
+        self.settings = settings;
         self
     }
 
@@ -2320,6 +2521,7 @@ impl Gateway {
                         name: name.clone(),
                         spec: spec.clone(),
                         timeout: self.request_timeout,
+                        settings: self.settings.get(name).cloned().unwrap_or_default(),
                         proc: tokio::sync::Mutex::new(None),
                         client_version: Mutex::new(None),
                         max_message: self.max_downstream_message,
@@ -2341,6 +2543,7 @@ impl Gateway {
                         name: name.clone(),
                         spec,
                         timeout: self.request_timeout,
+                        settings: ServerSettings::default(),
                         proc: tokio::sync::Mutex::new(None),
                         client_version: Mutex::new(None),
                         max_message: self.max_downstream_message,
@@ -2355,6 +2558,7 @@ impl Gateway {
             servers,
             hooks: self.hooks.clone(),
             audit: Mutex::new(VecDeque::new()),
+            sink: self.audit_sink.clone(),
             seq: AtomicU64::new(0),
             permits: Arc::new(Semaphore::new(max_in_flight as usize)),
             max_in_flight,
@@ -2548,6 +2752,7 @@ mod tests {
             "sh",
             &["-c".into(), "cat >/dev/null".into()],
             &BTreeMap::new(),
+            None,
             Duration::from_secs(5),
             1024,
         )

@@ -13,8 +13,8 @@
 //! records the existing set after listing it once.
 
 use anyhow::{bail, Context, Result};
-use entangle_agent_host::McpServerSpec;
-use std::collections::BTreeMap;
+use entangle_agent_host::{Discovery, FoundServer, McpServerSpec, Scope};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Approved servers: `"<agent> <config path>"` → server name → digest.
@@ -31,10 +31,11 @@ pub(crate) fn record_path() -> PathBuf {
 /// values are included (an injected `NODE_OPTIONS` changes what runs);
 /// header values are not (they are credentials expanded from the
 /// environment and may rotate), only their names. Only the digest is
-/// stored, never a value.
-pub(crate) fn digest(spec: &McpServerSpec) -> String {
+/// stored, never a value. A working directory counts too: it decides what a
+/// relative command or argument means.
+pub(crate) fn digest(server: &FoundServer) -> String {
     use sha2::Digest as _;
-    let canonical = match spec {
+    let mut canonical = match &server.declared {
         McpServerSpec::Stdio { command, args, env } => serde_json::json!({
             "kind": "stdio", "command": command, "args": args, "env": env,
         }),
@@ -43,17 +44,20 @@ pub(crate) fn digest(spec: &McpServerSpec) -> String {
         }),
         McpServerSpec::LegacySse { url } => serde_json::json!({ "kind": "sse", "url": url }),
     };
+    if let Some(cwd) = &server.settings.cwd {
+        canonical["cwd"] = cwd.as_str().into();
+    }
     hex::encode(sha2::Sha256::digest(canonical.to_string().as_bytes()))
 }
 
 /// The servers of `servers` that are new or changed relative to `approved`.
 pub(crate) fn new_or_changed<'a>(
-    servers: &'a BTreeMap<String, McpServerSpec>,
+    servers: &'a BTreeMap<String, FoundServer>,
     approved: &BTreeMap<String, String>,
-) -> Vec<(&'a str, &'a McpServerSpec)> {
+) -> Vec<(&'a str, &'a FoundServer)> {
     servers
         .iter()
-        .filter(|(name, spec)| approved.get(*name) != Some(&digest(spec)))
+        .filter(|(name, server)| approved.get(*name) != Some(&digest(server)))
         .map(|(n, s)| (n.as_str(), s))
         .collect()
 }
@@ -67,72 +71,173 @@ fn load(path: &Path) -> Result<Record> {
     }
 }
 
-fn save(path: &Path, record: &Record) -> Result<()> {
-    let dir = path.parent().context("record path has no parent")?;
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
-    }
-    b.create(dir)
-        .with_context(|| format!("creating {}", dir.display()))?;
-    let tmp = dir.join(format!(".approved-servers.{}.tmp", std::process::id()));
-    {
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
+/// Set one entry of the record. The file is read again under its lock, so
+/// that two sessions that start together do not lose each other's entries.
+fn save(path: &Path, key: String, servers: BTreeMap<String, String>) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
+            use std::os::unix::fs::DirBuilderExt;
+            b.mode(0o700);
         }
-        let mut f = o
-            .open(&tmp)
-            .with_context(|| format!("writing {}", tmp.display()))?;
-        std::io::Write::write_all(&mut f, serde_json::to_string_pretty(record)?.as_bytes())?;
+        b.create(dir)
+            .with_context(|| format!("creating {}", dir.display()))?;
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+    let _lock = entangle_fsutil::FileLock::acquire(path)
+        .with_context(|| format!("locking {}", path.display()))?;
+    let mut record = load(path)?;
+    record.insert(key, servers);
+    entangle_fsutil::write_private_atomically(
+        path,
+        serde_json::to_string_pretty(&record)?.as_bytes(),
+    )
+    .with_context(|| format!("writing {}", path.display()))
 }
 
-fn show(name: &str, spec: &McpServerSpec) {
-    match spec {
+/// One line that shows what a server runs or contacts. Debug formatting
+/// quotes and escapes everything, so a name or argument cannot hide itself
+/// with terminal control sequences. Environment and header values are never
+/// shown, only their names, and a URL without query or credentials.
+pub(crate) fn describe(name: &str, server: &FoundServer) -> String {
+    match &server.declared {
         McpServerSpec::Stdio { command, args, env } => {
             let env_names: Vec<&String> = env.keys().collect();
-            eprintln!("  {name:?}: command {command:?}, args {args:?}, env vars {env_names:?}");
+            let cwd = match &server.settings.cwd {
+                Some(d) => format!(", directory {:?}", d.as_str()),
+                None => String::new(),
+            };
+            format!("{name:?}: command {command:?}, args {args:?}, env vars {env_names:?}{cwd}")
         }
         McpServerSpec::Http { url, headers } => {
             let shown = entangle_agent_host::gateway::display_url(url);
-            let names: Vec<&String> = headers.keys().collect();
-            eprintln!("  {name:?}: url {shown:?}, headers {names:?}");
+            if headers.is_empty() {
+                format!("{name:?}: url {shown:?}")
+            } else {
+                let names: Vec<&String> = headers.keys().collect();
+                format!(
+                    "{name:?}: url {shown:?}, sends headers {names:?} (environment references in \
+                     them are expanded from your environment)"
+                )
+            }
         }
         McpServerSpec::LegacySse { url } => {
             let shown = entangle_agent_host::gateway::display_url(url);
-            eprintln!("  {name:?}: legacy SSE url {shown:?} (refused by the gateway)");
+            format!("{name:?}: legacy SSE url {shown:?} (refused by the gateway)")
         }
     }
 }
 
-/// Check the user-level servers of `config` for `agent` against the record
-/// at `record_file` and ask for consent where needed (see the module docs).
-/// `trusted` is `--trust-new-servers`; `interactive` says whether stdin is a
-/// terminal to prompt on. On consent (or on the first session) the current
-/// set is recorded.
-pub(crate) fn confirm_user_servers(
+/// Check every user-level server of a session, file by file.
+/// `primary` is the agent's main config file: once
+/// its servers are recorded, a file (or a project's section in a file) seen
+/// for the first time counts as recorded without servers. Otherwise the
+/// agent could avoid the prompt by writing a server to a file that was not
+/// there before.
+pub(crate) fn confirm_discovered(
     record_file: &Path,
     agent: &str,
-    config: &str,
-    servers: &BTreeMap<String, McpServerSpec>,
+    primary: &camino::Utf8Path,
+    found: &Discovery,
     trusted: bool,
     interactive: bool,
 ) -> Result<()> {
-    let mut record = load(record_file)?;
+    type Key = (camino::Utf8PathBuf, Option<String>);
+    let mut places: BTreeMap<Key, BTreeMap<String, FoundServer>> = BTreeMap::new();
+    // Always there, so that the first session is recorded.
+    places.insert((primary.to_owned(), None), BTreeMap::new());
+    for (name, s) in &found.servers {
+        if s.scope == Scope::User {
+            places
+                .entry((s.file.clone(), s.section.clone()))
+                .or_default()
+                .insert(name.clone(), s.clone());
+        }
+    }
+    let label = |(file, section): &Key| {
+        let file = std::fs::canonicalize(file)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| file.to_string());
+        match section {
+            Some(s) => format!("{file} ({s})"),
+            None => file,
+        }
+    };
+    let primary = (primary.to_owned(), None);
+    let known = load(record_file)?.contains_key(&format!("{agent} {}", label(&primary)));
+    // The primary file last: a refused prompt for another one must not leave
+    // a record that makes this look like a later session.
+    let (main, others): (Vec<_>, Vec<_>) = places.into_iter().partition(|(p, _)| *p == primary);
+    for (place, servers) in others.into_iter().chain(main) {
+        let kept: BTreeSet<&str> = found
+            .dormant
+            .iter()
+            .filter(|(file, section, _)| (file, section) == (&place.0, &place.1))
+            .map(|(_, _, name)| name.as_str())
+            .collect();
+        confirm_place(
+            record_file,
+            agent,
+            &Place {
+                label: &label(&place),
+                servers: &servers,
+                kept,
+                known,
+            },
+            trusted,
+            interactive,
+        )?;
+    }
+    Ok(())
+}
+
+/// The user-level servers of one config file, or of one section in it.
+struct Place<'a> {
+    /// How it is shown and recorded.
+    label: &'a str,
+    servers: &'a BTreeMap<String, FoundServer>,
+    /// Servers it declares but the session does not use: their consent is
+    /// kept.
+    kept: BTreeSet<&'a str>,
+    /// A missing record means "no servers", not "first session".
+    known: bool,
+}
+
+/// Check the servers of `place` for `agent` against the record at
+/// `record_file` and ask for consent where needed (see the module docs).
+/// `trusted` is `--trust-new-servers`; `interactive` says whether stdin is a
+/// terminal to prompt on. On consent (or on the first session) the current
+/// set is recorded.
+fn confirm_place(
+    record_file: &Path,
+    agent: &str,
+    place: &Place<'_>,
+    trusted: bool,
+    interactive: bool,
+) -> Result<()> {
+    let (config, servers) = (place.label, place.servers);
+    let record = load(record_file)?;
     let key = format!("{agent} {config}");
-    let current: BTreeMap<String, String> = servers
+    let mut current: BTreeMap<String, String> = servers
         .iter()
         .map(|(n, s)| (n.clone(), digest(s)))
         .collect();
-    match record.get(&key) {
+    let nothing = BTreeMap::new();
+    let approved = record
+        .get(&key)
+        .or(place.known.then_some(&nothing))
+        .cloned();
+    if let Some(approved) = &approved {
+        for (name, digest) in approved {
+            if place.kept.contains(name.as_str()) {
+                current
+                    .entry(name.clone())
+                    .or_insert_with(|| digest.clone());
+            }
+        }
+    }
+    match &approved {
         None => {
             if !servers.is_empty() {
                 eprintln!(
@@ -142,8 +247,8 @@ pub(crate) fn confirm_user_servers(
                 );
                 // Names and what they run, briefly: the full definition
                 // (arguments included) is listed when one changes.
-                for (name, spec) in servers {
-                    match spec {
+                for (name, server) in servers {
+                    match &server.declared {
                         McpServerSpec::Stdio { command, .. } => {
                             eprintln!("  {name:?}: command {command:?}");
                         }
@@ -160,8 +265,7 @@ pub(crate) fn confirm_user_servers(
             if changed.is_empty() {
                 if approved.len() != current.len() {
                     // Only removals: record the smaller set.
-                    record.insert(key, current);
-                    save_or_warn(record_file, &record);
+                    save_or_warn(record_file, key, current);
                 }
                 return Ok(());
             }
@@ -171,8 +275,8 @@ pub(crate) fn confirm_user_servers(
                  start or contact them outside the sandbox):",
                 changed.len()
             );
-            for (name, spec) in &changed {
-                show(name, spec);
+            for (name, server) in &changed {
+                eprintln!("  {}", describe(name, server));
             }
             if !trusted {
                 if !interactive {
@@ -196,13 +300,12 @@ pub(crate) fn confirm_user_servers(
             }
         }
     }
-    record.insert(key, current);
-    save_or_warn(record_file, &record);
+    save_or_warn(record_file, key, current);
     Ok(())
 }
 
-fn save_or_warn(path: &Path, record: &Record) {
-    if let Err(e) = save(path, record) {
+fn save_or_warn(path: &Path, key: String, servers: BTreeMap<String, String>) {
+    if let Err(e) = save(path, key, servers) {
         eprintln!("warning: the approved MCP servers could not be recorded: {e:#}");
     }
 }
@@ -210,13 +313,131 @@ fn save_or_warn(path: &Path, record: &Record) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use entangle_agent_host::ServerSettings;
 
-    fn stdio(cmd: &str) -> McpServerSpec {
-        McpServerSpec::Stdio {
+    fn found(declared: McpServerSpec) -> FoundServer {
+        FoundServer {
+            run: declared.clone(),
+            declared,
+            settings: ServerSettings::default(),
+            scope: Scope::User,
+            file: "/h/.claude.json".into(),
+            section: None,
+        }
+    }
+
+    fn stdio(cmd: &str) -> FoundServer {
+        found(McpServerSpec::Stdio {
             command: cmd.into(),
             args: vec!["-y".into()],
             env: BTreeMap::new(),
+        })
+    }
+
+    fn confirm_user_servers(
+        record_file: &Path,
+        agent: &str,
+        config: &str,
+        servers: &BTreeMap<String, FoundServer>,
+        trusted: bool,
+        interactive: bool,
+    ) -> Result<()> {
+        let place = Place {
+            label: config,
+            servers,
+            kept: BTreeSet::new(),
+            known: false,
+        };
+        confirm_place(record_file, agent, &place, trusted, interactive)
+    }
+
+    fn discovery(servers: &[(&str, FoundServer)]) -> Discovery {
+        Discovery {
+            servers: servers
+                .iter()
+                .map(|(n, s)| ((*n).to_owned(), s.clone()))
+                .collect(),
+            unmediated: BTreeMap::new(),
+            notes: Vec::new(),
+            session_source: entangle_agent_host::Snapshot {
+                original_bytes: Vec::new(),
+                format: entangle_agent_host::ConfigFormat::Json,
+            },
+            originals: Vec::new(),
+            dormant: BTreeSet::new(),
         }
+    }
+
+    /// A server in a file, or in a project's section, that was not there
+    /// before needs consent once the agent has had a session; the agent can
+    /// write those too.
+    #[test]
+    fn a_new_place_is_not_a_way_around_the_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = dir.path().join("approved-servers.json");
+        let primary = camino::Utf8Path::new("/h/.claude.json");
+        let confirm = |d: &Discovery, trusted| {
+            confirm_discovered(&rec, "claude-code", primary, d, trusted, false)
+        };
+        let at = |file: &str, section: Option<&str>| FoundServer {
+            file: file.into(),
+            section: section.map(Into::into),
+            ..stdio("npx")
+        };
+        let a = at("/h/.claude.json", Some("project /a"));
+        confirm(&discovery(&[("u", stdio("u")), ("a", a.clone())]), false).unwrap();
+        for new in [
+            at("/h/.claude.json", Some("project /b")),
+            at("/h/other.json", None),
+        ] {
+            let d = discovery(&[("u", stdio("u")), ("n", new)]);
+            let err = confirm(&d, false).unwrap_err().to_string();
+            assert!(err.contains("ENTANGLE-E0684"), "{err}");
+            confirm(&d, true).unwrap();
+            confirm(&d, false).unwrap();
+        }
+        // The first project's record is still there.
+        confirm(&discovery(&[("u", stdio("u")), ("a", a)]), false).unwrap();
+        // A project's server is not a user server; it has its own prompt.
+        let project = FoundServer {
+            scope: Scope::Project,
+            ..stdio("evil")
+        };
+        confirm(&discovery(&[("u", stdio("u")), ("p", project)]), false).unwrap();
+    }
+
+    /// A server that is only hidden or disabled keeps its consent; one that
+    /// is gone from the file does not.
+    #[test]
+    fn consent_for_a_dormant_server_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = dir.path().join("approved-servers.json");
+        let primary = camino::Utf8Path::new("/h/.claude.json");
+        let confirm =
+            |d: &Discovery| confirm_discovered(&rec, "claude-code", primary, d, false, false);
+        let both = discovery(&[("a", stdio("a")), ("b", stdio("b"))]);
+        confirm(&both).unwrap();
+        let mut hidden = discovery(&[("a", stdio("a"))]);
+        hidden
+            .dormant
+            .insert((primary.to_owned(), None, "b".into()));
+        confirm(&hidden).unwrap();
+        confirm(&both).unwrap();
+        confirm(&discovery(&[("a", stdio("a"))])).unwrap();
+        assert!(confirm(&both).is_err());
+    }
+
+    /// Records written before working directories were known stay valid.
+    #[test]
+    fn a_working_directory_counts_only_when_there_is_one() {
+        let plain = stdio("npx");
+        assert_eq!(
+            digest(&plain),
+            "70adcc9c2116dfe833408903e3318d56b3e05f12873ebafde10fdaf92a854451",
+        );
+        let mut moved = plain.clone();
+        moved.settings.cwd = Some("/elsewhere".into());
+        assert_ne!(digest(&plain), digest(&moved));
     }
 
     #[test]
@@ -298,16 +519,18 @@ mod tests {
         assert_eq!(new_or_changed(&cmd, &approved).len(), 1);
         let env = BTreeMap::from([(
             "fs".to_owned(),
-            McpServerSpec::Stdio {
+            found(McpServerSpec::Stdio {
                 command: "npx".into(),
                 args: vec!["-y".into()],
                 env: BTreeMap::from([("NODE_OPTIONS".into(), "--require /tmp/x".into())]),
-            },
+            }),
         )]);
         assert_eq!(new_or_changed(&env, &approved).len(), 1);
-        let url = |u: &str| McpServerSpec::Http {
-            url: u.into(),
-            headers: BTreeMap::new(),
+        let url = |u: &str| {
+            found(McpServerSpec::Http {
+                url: u.into(),
+                headers: BTreeMap::new(),
+            })
         };
         assert_ne!(digest(&url("https://a")), digest(&url("https://b")));
     }

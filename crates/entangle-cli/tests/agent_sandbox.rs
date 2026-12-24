@@ -60,7 +60,10 @@ fn fixture() -> Fixture {
 impl Fixture {
     fn run(&self, extra: &[&str]) -> Command {
         let mut cmd = entangle();
+        let home = self.sessions.path().join("home");
+        fs::create_dir_all(&home).unwrap();
         cmd.current_dir(self.project.path())
+            .env("HOME", home)
             .env("ENTANGLE_SESSIONS_DIR", self.sessions.path().join("s"))
             .env("OUTSIDE", self.outside.path())
             .env_remove("ENTANGLE_AGENT_SANDBOX_PROBE")
@@ -426,4 +429,56 @@ fn sandboxed_agent_cannot_read_the_daemon_token() {
     // Without the sandbox the same script reads it (the test is meaningful).
     let out = cmd.arg("--no-sandbox").output().unwrap();
     assert_eq!(out.status.code(), Some(50), "{}", stderr(&out));
+}
+
+/// Spec §8.2: the project directory is writable for the agent, so a session
+/// is refused where that would expose the home directory, the daemon's token
+/// or other credentials, before the gateway or the agent starts.
+#[test]
+fn unsafe_project_directories_are_refused_before_anything_starts() {
+    let f = fixture();
+    let base = dir();
+    let home = base.path().join("home");
+    for d in [".entangle/plugins/x", ".ssh", ".aws", "work"] {
+        fs::create_dir_all(home.join(d)).unwrap();
+    }
+    std::os::unix::fs::symlink(home.join(".ssh"), base.path().join("link")).unwrap();
+    let run = |cwd: &Path, extra: &[&str]| {
+        let mut cmd = f.run(extra);
+        cmd.current_dir(cwd).env("HOME", &home);
+        cmd.output().unwrap()
+    };
+    // The parent of the home directory (`base`) has no `.git`, so it is
+    // itself the project directory.
+    for (cwd, shown) in [
+        (base.path().to_path_buf(), "contains your home directory"),
+        (home.clone(), "it is your home directory"),
+        (home.join(".entangle"), "Entanglement's state directory"),
+        (home.join(".entangle/plugins/x"), "lies in"),
+        (home.join(".ssh"), "credentials are kept"),
+        (base.path().join("link"), "credentials are kept"),
+        (home.join(".aws"), "credentials are kept"),
+    ] {
+        // `current_dir` resolves the link; `cd link` in a shell gives the
+        // same directory.
+        let out = run(&cwd, &[]);
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{}: {err}", cwd.display());
+        assert!(err.contains("ENTANGLE-E0683"), "{}: {err}", cwd.display());
+        assert!(err.contains(shown), "{}: {err}", cwd.display());
+        assert!(!cwd.join("started").exists(), "the agent must not start");
+        assert!(!f.sessions.path().join("s").exists(), "no session was made");
+        // More writable paths do not help, and the message does not say so.
+        let out = run(
+            &cwd,
+            &["--sandbox-write", f.outside.path().to_str().unwrap()],
+        );
+        assert!(stderr(&out).contains("ENTANGLE-E0683"));
+        assert!(!err.contains("--sandbox-write"), "{err}");
+    }
+    // Both remedies of the message work.
+    let out = run(&home.join("work"), &[]);
+    assert!(home.join("work/started").exists(), "{}", stderr(&out));
+    let out = run(&home.join(".aws"), &["--no-sandbox"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }

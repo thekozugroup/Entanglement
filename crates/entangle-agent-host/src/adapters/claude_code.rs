@@ -1,9 +1,11 @@
-//! Adapter for Claude Code — reads/writes `.mcp.json` in the project root.
+//! Adapter for Claude Code. Which files it reads: `claude_files`.
 
+use super::claude_files::{discover_file, ClaudeFiles};
 use super::{
     gateway_route_url, parse_server_entry, Adapter, ConfigFormat, LaunchPlan, McpServerSpec,
     SandboxPaths, Snapshot,
 };
+use crate::discovery::{env_dir, Discovery};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::{json, Value};
@@ -11,8 +13,8 @@ use std::collections::BTreeMap;
 
 /// Adapter for the Claude Code AI coding agent.
 ///
-/// Phase 1 targets the project-local `.mcp.json` file. A future iteration
-/// will also handle `~/.claude.json` and the platform-specific user config.
+/// MCP servers: `mcpServers` of `~/.claude.json` (the user's, and per
+/// project) and the project's `.mcp.json` files.
 pub struct ClaudeCodeAdapter;
 
 impl Adapter for ClaudeCodeAdapter {
@@ -21,11 +23,14 @@ impl Adapter for ClaudeCodeAdapter {
     }
 
     fn config_path(&self) -> Result<Utf8PathBuf, AdapterError> {
-        Ok(Utf8PathBuf::from(".mcp.json"))
+        Ok(ClaudeFiles::from_env()?.state)
     }
 
-    fn default_config_is_project_scoped(&self) -> bool {
-        true
+    fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
+        match source {
+            Some(s) => discover_file(s, self.snapshot(&s.to_owned())?),
+            None => ClaudeFiles::from_env()?.discover(),
+        }
     }
 
     /// `~/.claude/settings.json` (spec §8.3): the user's own config, which a
@@ -41,19 +46,21 @@ impl Adapter for ClaudeCodeAdapter {
     }
 
     /// `~/.claude` (settings, credentials, history, per-project memory) and
-    /// `~/.claude.json` (the app state Claude Code rewrites on every run).
+    /// `~/.claude.json` (the app state Claude Code rewrites on every run),
+    /// and `$CLAUDE_CONFIG_DIR`, which takes the place of both.
     fn sandbox_paths(&self) -> SandboxPaths {
+        let mut read_write = SandboxPaths::under_home(&[".claude", ".claude.json"]);
+        read_write.extend(env_dir("CLAUDE_CONFIG_DIR").ok().flatten());
         SandboxPaths {
-            read_write: SandboxPaths::under_home(&[".claude", ".claude.json"]),
+            read_write,
             ..SandboxPaths::default()
         }
     }
 
-    /// A session reads the project's `.mcp.json` (or the `--config` file),
-    /// and Claude Code's own durable user config is `~/.claude/settings.json`
-    /// (spec §8.3).
+    /// Not `~/.claude/settings.json`, which spec §8.3 names: Claude Code
+    /// reads no MCP servers from it.
     fn durable_config_hint(&self) -> String {
-        "~/.claude/settings.json (or the project's .mcp.json)".to_owned()
+        "~/.claude.json (`claude mcp add`) or the project's .mcp.json".to_owned()
     }
 
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError> {
@@ -168,22 +175,22 @@ impl Adapter for ClaudeCodeAdapter {
         let obj = root
             .as_object_mut()
             .ok_or_else(|| AdapterError::Parse("root not an object".into()))?;
-        let names: Vec<String> = obj
-            .get("mcpServers")
-            .and_then(Value::as_object)
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
+        let declared = obj.get("mcpServers").and_then(Value::as_object).cloned();
         let mut servers = serde_json::Map::new();
-        for name in names {
-            servers.insert(
-                name.clone(),
-                json!({
-                    "type": "http",
-                    "url": gateway_route_url(gateway_base_url, &name),
-                    // Claude Code expands ${VAR} in headers: the token never hits disk.
-                    "headers": {"Authorization": format!("Bearer ${{{token_env}}}")}
-                }),
-            );
+        for (name, original) in declared.unwrap_or_default() {
+            let mut entry = json!({
+                "type": "http",
+                "url": gateway_route_url(gateway_base_url, &name),
+                // Claude Code expands ${VAR} in headers: the token never hits disk.
+                "headers": {"Authorization": format!("Bearer ${{{token_env}}}")}
+            });
+            // Settings that concern the agent's side of the connection.
+            for key in ["timeout", "alwaysLoad"] {
+                if let Some(v) = original.get(key) {
+                    entry[key] = v.clone();
+                }
+            }
+            servers.insert(name, entry);
         }
         obj.insert("mcpServers".into(), Value::Object(servers));
         serde_json::to_string_pretty(&root).map_err(|e| AdapterError::Parse(e.to_string()))

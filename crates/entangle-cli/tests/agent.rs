@@ -3,15 +3,24 @@
 
 use assert_cmd::Command;
 use predicates::prelude::*;
-use std::fs;
+use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
 
 #[path = "../../../tests/support/fake_exe.rs"]
 mod fake_exe;
 use fake_exe::write_executable;
 
-fn entangle() -> Command {
-    Command::cargo_bin("entangle").unwrap()
+/// The CLI with a home directory of its own in `dir`: sessions write their
+/// audit file there.
+fn entangle(dir: &std::path::Path) -> Command {
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let mut cmd = Command::cargo_bin("entangle").unwrap();
+    cmd.env("HOME", home)
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .env_remove("XDG_CONFIG_HOME");
+    cmd
 }
 
 const FAKE_AGENT: &str = r#"#!/bin/sh
@@ -41,7 +50,7 @@ fn agent_run_wires_session_propagates_exit_code_and_cleans_up() {
     let record = dir.path().join("record");
     let sessions = dir.path().join("sessions");
 
-    entangle()
+    entangle(dir.path())
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .env("RECORD", &record)
         .args(["agent", "run", "claude-code", "--config"])
@@ -76,7 +85,8 @@ fn agent_run_wires_session_propagates_exit_code_and_cleans_up() {
 
 #[test]
 fn agent_run_unknown_agent_lists_known_agents() {
-    entangle()
+    let dir = TempDir::new().unwrap();
+    entangle(dir.path())
         .args(["agent", "run", "emacs-gpt"])
         .assert()
         .failure()
@@ -90,7 +100,7 @@ fn agent_run_unknown_agent_lists_known_agents() {
 fn agent_run_missing_binary_is_actionable_and_cleans_up() {
     let dir = TempDir::new().unwrap();
     let sessions = dir.path().join("sessions");
-    entangle()
+    entangle(dir.path())
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .args(["agent", "run", "claude-code", "--config"])
         .arg(dir.path().join("none.json"))
@@ -110,7 +120,7 @@ fn agent_run_failed_session_setup_leaves_no_session_dir() {
     let cfg = dir.path().join("mcp.json");
     fs::write(&cfg, "[]").unwrap();
     let sessions = dir.path().join("sessions");
-    entangle()
+    entangle(dir.path())
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .args(["agent", "run", "claude-code", "--config"])
         .arg(&cfg)
@@ -142,8 +152,10 @@ fn agent_run_codex_with_config_does_not_need_home() {
     let agent = dir.path().join("fake-codex.sh");
     write_executable(&agent, FAKE_CODEX);
     let sessions = dir.path().join("sessions");
-    entangle()
+    entangle(dir.path())
         .env_remove("HOME")
+        // Without `HOME`, Entanglement's state directory is in here.
+        .env("XDG_DATA_HOME", dir.path().join("data"))
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .args(["agent", "run", "codex", "--config"])
         .arg(&cfg)
@@ -186,17 +198,27 @@ fn agent_run_opencode_overrides_global_and_project_servers() {
     let agent = dir.path().join("fake-opencode.sh");
     write_executable(&agent, FAKE_OPENCODE);
     let sessions = dir.path().join("sessions");
-    entangle()
-        .current_dir(&project)
-        .env("HOME", &home)
-        .env_remove("XDG_CONFIG_HOME")
-        .env("ENTANGLE_SESSIONS_DIR", &sessions)
-        .args(["agent", "run", "opencode", "--bin"])
-        .arg(&agent)
-        .assert()
-        .code(9)
-        .stderr(predicate::str::contains("MCP server 'p' is declared in"))
+    let run = |extra: &[&str]| {
+        entangle(dir.path())
+            .current_dir(&project)
+            .env("ENTANGLE_SESSIONS_DIR", &sessions)
+            .args(["agent", "run", "opencode", "--bin"])
+            .arg(&agent)
+            .args(extra)
+            .assert()
+    };
+    // The project's server is a command from the repository.
+    run(&[])
+        .code(1)
+        .stderr(predicate::str::contains("\"p-server\""))
         .stderr(predicate::str::contains("proj/opencode.json"));
+    run(&["--trust-project-servers"]).code(9);
+    // With `--config`, the gateway serves that file only; the project's
+    // server is turned off.
+    let global = global.join("opencode.json");
+    run(&["--config", global.to_str().unwrap()])
+        .code(9)
+        .stderr(predicate::str::contains("MCP server 'p' is declared in"));
     assert_eq!(fs::read_dir(&sessions).map(|d| d.count()).unwrap_or(0), 0);
 }
 
@@ -224,7 +246,7 @@ fn agent_run_refuses_project_stdio_servers_without_consent() {
     let (dir, project, agent) = project_with_mcp_json();
     let record = dir.path().join("record");
     let sessions = dir.path().join("sessions");
-    let out = entangle()
+    let out = entangle(dir.path())
         .current_dir(&project)
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .env("RECORD", &record)
@@ -258,7 +280,7 @@ fn agent_run_refuses_project_stdio_servers_without_consent() {
 fn agent_run_trust_project_servers_flag_starts_the_session() {
     let (dir, project, agent) = project_with_mcp_json();
     let record = dir.path().join("record");
-    entangle()
+    entangle(dir.path())
         .current_dir(&project)
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
         .env("RECORD", &record)
@@ -317,7 +339,7 @@ fn agent_run_prompts_at_a_terminal_and_defaults_to_no() {
 fn agent_run_explicit_config_needs_no_consent() {
     let (dir, project, agent) = project_with_mcp_json();
     let record = dir.path().join("record");
-    entangle()
+    entangle(dir.path())
         .current_dir(&project)
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
         .env("RECORD", &record)
@@ -360,7 +382,7 @@ fn agent_run_launch_failure_still_reports_a_modified_original() {
         })
     };
     let sessions = dir.path().join("sessions");
-    let out = entangle()
+    let out = entangle(dir.path())
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .args(["agent", "run", "claude-code", "--config"])
         .arg(&cfg)
@@ -421,6 +443,7 @@ fn signal_cli(
         .arg("--bin")
         .arg(&agent)
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
+        .env("HOME", dir.path())
         .env("READY", &ready)
         .env("MARK", dir.path().join("mark"))
         .envs(envs.iter().copied())
@@ -576,7 +599,7 @@ fn agent_run_policy_flags_reach_the_gateway_end_to_end() {
     .unwrap();
     let out = dir.path().join("out");
     let mode = dir.path().join("mode");
-    entangle()
+    entangle(dir.path())
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
         .env("OUT", &out)
         .env("MODE", &mode)
@@ -616,6 +639,103 @@ fn agent_run_policy_flags_reach_the_gateway_end_to_end() {
         "700",
         "session dir is private"
     );
+
+    // The audit file outlives the session; `entangle logs gateway` shows it
+    // without a daemon.
+    let logs = |extra: &[&str]| {
+        let out = entangle(dir.path())
+            .args(["logs", "gateway"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = logs(&[]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    assert!(lines[0].contains("[session_started]") && lines[0].contains("servers=fs"));
+    assert!(
+        lines[1].contains("WARN") && lines[1].contains("fs/secret: denied"),
+        "{text}"
+    );
+    assert!(
+        lines[2].contains("INFO") && lines[2].contains("fs/fine: ok"),
+        "{text}"
+    );
+    assert!(lines[3].contains("tool_calls=2 denied=1"), "{text}");
+    assert_eq!(logs(&["--level", "warn"]).lines().count(), 1);
+    let json = logs(&["--json", "--filter", "tool_call", "--tail", "1"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["message"], "fs/fine: ok");
+}
+
+/// The audit file never holds arguments or results by default, and does
+/// with `--audit-payloads`. A session that cannot be audited does not start.
+#[test]
+fn agent_run_audit_file_contents_and_failure() {
+    let dir = TempDir::new().unwrap();
+    let script = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        write_executable(&path, text);
+        path
+    };
+    let server = script("server.sh", FAKE_SERVER);
+    let agent = script("agent.sh", GATEWAY_AGENT);
+    let cfg = dir.path().join("mcp.json");
+    let calls = dir.path().join("calls");
+    let servers = serde_json::json!({"mcpServers":{"fs":{
+        "command": server, "env": {"CALLS": calls}
+    }}});
+    fs::write(&cfg, servers.to_string()).unwrap();
+    let run = |extra: &[&str]| {
+        let mut cmd = entangle(dir.path());
+        cmd.env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
+            .env("OUT", dir.path().join("out"))
+            .env("MODE", dir.path().join("mode"))
+            .args(["agent", "run", "claude-code"])
+            .args(extra)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("--bin")
+            .arg(&agent)
+            .timeout(std::time::Duration::from_secs(60))
+            .output()
+            .unwrap()
+    };
+    let audit = dir.path().join("home/.entangle/agent-host/audit");
+    let read = || {
+        let mut text = String::new();
+        for e in fs::read_dir(&audit).unwrap() {
+            let path = e.unwrap().path();
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            text += &fs::read_to_string(&path).unwrap();
+            fs::remove_file(path).unwrap();
+        }
+        text
+    };
+    assert!(run(&[]).status.success());
+    let text = read();
+    assert!(text.contains("\"tool\":\"fine\""), "{text}");
+    assert!(
+        !text.contains("arguments") && !text.contains("jsonrpc"),
+        "{text}"
+    );
+    assert!(run(&["--audit-payloads"]).status.success());
+    let text = read();
+    assert!(
+        text.contains("arguments") && text.contains("jsonrpc"),
+        "{text}"
+    );
+
+    fs::remove_dir_all(&audit).unwrap();
+    fs::write(&audit, "not a directory").unwrap();
+    fs::remove_file(dir.path().join("out")).unwrap();
+    let out = run(&[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ENTANGLE-E0691"));
+    assert!(!dir.path().join("out").exists(), "the agent must not start");
 }
 
 #[test]
@@ -634,7 +754,7 @@ fn agent_run_warns_about_remote_http_servers() {
     .unwrap();
     let agent = dir.path().join("agent.sh");
     write_executable(&agent, "#!/bin/sh\nexit 0\n");
-    entangle()
+    entangle(dir.path())
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
         .args(["agent", "run", "claude-code", "--config"])
         .arg(&cfg)
@@ -657,7 +777,7 @@ fn agent_run_reports_an_original_modified_during_a_normal_run() {
     fs::write(&cfg, r#"{"mcpServers":{}}"#).unwrap();
     let agent = dir.path().join("agent.sh");
     write_executable(&agent, "#!/bin/sh\necho '{}' > \"$ORIG\"\nexit 3\n");
-    entangle()
+    entangle(dir.path())
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
         .env("ORIG", &cfg)
         .args(["agent", "run", "claude-code", "--config"])
@@ -671,7 +791,8 @@ fn agent_run_reports_an_original_modified_during_a_normal_run() {
 
 #[test]
 fn agent_list_shows_adapters() {
-    entangle()
+    let dir = TempDir::new().unwrap();
+    entangle(dir.path())
         .args(["agent", "list"])
         .assert()
         .success()
@@ -694,7 +815,7 @@ fn agent_run_warns_that_a_legacy_sse_server_is_refused() {
     .unwrap();
     let agent = dir.path().join("fake-claude.sh");
     write_executable(&agent, RECORDING_AGENT);
-    entangle()
+    entangle(dir.path())
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
         .env("RECORD", dir.path().join("record"))
         .args(["agent", "run", "claude-code", "--config"])
@@ -726,7 +847,7 @@ fn agent_run_refuses_project_remote_servers_without_consent() {
     write_executable(&agent, RECORDING_AGENT);
     let record = dir.path().join("record");
     let sessions = dir.path().join("sessions");
-    entangle()
+    entangle(dir.path())
         .current_dir(&project)
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .env("RECORD", &record)
@@ -741,7 +862,7 @@ fn agent_run_refuses_project_remote_servers_without_consent() {
     assert!(!record.exists(), "the agent must not start");
 
     // With consent the session starts.
-    entangle()
+    entangle(dir.path())
         .current_dir(&project)
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .env("RECORD", &record)
@@ -775,7 +896,7 @@ fn agent_run_asks_before_starting_a_user_server_added_between_sessions() {
     let agent = dir.path().join("agent.sh");
     write_executable(&agent, "#!/bin/sh\nexit 0\n");
     let run = || {
-        let mut c = entangle();
+        let mut c = entangle(dir.path());
         c.env("HOME", &home)
             .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
             .args(["agent", "run", "claude-code", "--no-sandbox", "--config"])

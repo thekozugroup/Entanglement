@@ -14,6 +14,10 @@
 //! when the daemon starts and hold the most recent lines only. Secrets are
 //! redacted before they are stored.
 //!
+//! `gateway` is different: the MCP gateway of an agent session runs in
+//! `entangle agent run`, so its log is the sessions' audit files, read
+//! without the daemon (see [`super::gatewaylog`]).
+//!
 //! `--follow` long-polls the daemon (each request is held open up to 25 s)
 //! and ends cleanly on Ctrl-C.
 
@@ -34,7 +38,8 @@ const DEFAULT_TAIL: usize = 100;
 /// Arguments of `entangle logs`.
 #[derive(Args)]
 pub struct LogsArgs {
-    /// `scheduler`, `mesh`, `gateway`, `daemon`, or a plugin (full id, or its name).
+    /// `scheduler`, `mesh`, `daemon`, a plugin (full id, or its name), or
+    /// `gateway`: the audit files of agent sessions (needs no daemon).
     pub source: String,
     /// Keep waiting for new lines until interrupted (Ctrl-C).
     #[arg(long, short = 'f')]
@@ -170,7 +175,7 @@ fn rpc_error(e: RpcError) -> anyhow::Error {
 }
 
 /// Write `lines` to stdout; `Ok(false)` when stdout was closed (`| head`).
-fn print_lines(lines: &[LogLineWire], json: bool) -> anyhow::Result<bool> {
+pub(crate) fn print_lines(lines: &[LogLineWire], json: bool) -> anyhow::Result<bool> {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for l in lines {
@@ -200,6 +205,9 @@ fn note_truncation(r: &LogsReadResult) {
 
 /// Run `entangle logs`.
 pub async fn run(a: LogsArgs) -> anyhow::Result<()> {
+    if a.source == "gateway" {
+        return super::gatewaylog::run(a, &super::gatewaylog::audit_dir()).await;
+    }
     run_with(a, RpcClient::new(RpcClient::default_socket())).await
 }
 

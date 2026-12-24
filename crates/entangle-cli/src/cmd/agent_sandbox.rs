@@ -73,12 +73,12 @@ pub(crate) fn resolve_program(bin: &Path) -> Option<PathBuf> {
 
 /// The project directory of a session started in `cwd`: the enclosing git
 /// work tree when there is one (an agent started in a subdirectory still
-/// needs the repository), else `cwd` itself. Never widened to the home
-/// directory or the filesystem root — a `.git` there (a dotfiles
-/// repository) does not make everything the project.
+/// needs the repository), else `cwd` itself. Never widened to the
+/// filesystem root, the home directory or a directory above it — a `.git`
+/// there (a dotfiles repository) does not make everything the project.
 pub(crate) fn project_dir(cwd: &Path, home: Option<&Path>) -> PathBuf {
     for dir in cwd.ancestors() {
-        if dir.parent().is_none() || home.is_some_and(|h| h == dir) {
+        if dir.parent().is_none() || home.is_some_and(|h| h.starts_with(dir)) {
             break;
         }
         if dir.join(".git").exists() {
@@ -146,15 +146,51 @@ pub(crate) fn canonical_home() -> Option<PathBuf> {
         .and_then(|h| std::fs::canonicalize(h).ok())
 }
 
+/// Where keys, tokens and passwords are kept, relative to the home
+/// directory. The one list for every check in this module: a project must
+/// not lie in, equal or contain one of these, and an implicit sandbox grant
+/// must not equal or contain one. An agent's own state (`~/.claude`,
+/// `~/.codex`) is not listed: that agent needs it.
+const CREDENTIAL_PATHS: &[&str] = &[
+    ".entangle",
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".password-store",
+    ".vault-token",
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".terraform.d",
+    ".mozilla",
+    ".cargo/credentials.toml",
+    ".config/containers",
+    ".config/gcloud",
+    ".config/gh",
+    ".config/git/credentials",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/op",
+    ".config/rclone",
+    ".config/sops",
+    ".local/share/keyrings",
+];
+
 /// Locations an implicit grant must never equal or contain: the filesystem
-/// root, the home directory, and the directories in it that hold keys,
-/// tokens and Entanglement's own state.
+/// root, the home directory, and the [`CREDENTIAL_PATHS`] in it. A location
+/// that is a symbolic link is listed twice, as named and as resolved.
 pub(crate) fn sensitive_roots(home: Option<&Path>) -> Vec<PathBuf> {
     let mut out = vec![PathBuf::from("/")];
     if let Some(h) = home {
         out.push(h.to_path_buf());
-        for d in [".entangle", ".ssh", ".aws", ".gnupg"] {
-            out.push(h.join(d));
+        for d in CREDENTIAL_PATHS {
+            let named = h.join(d);
+            out.extend(std::fs::canonicalize(&named).ok().filter(|r| *r != named));
+            out.push(named);
         }
     }
     out
@@ -168,12 +204,74 @@ pub(crate) fn is_sensitive(path: &Path, home: Option<&Path>) -> bool {
     sensitive_roots(home).iter().any(|s| s.starts_with(&p))
 }
 
+/// Why the sandboxed agent must not get write access to `project` (an
+/// existing directory, symbolic links resolved), or `None` when it may:
+/// the project is writable, so it must not be, contain or lie in a place
+/// that holds the user's credentials or Entanglement's own state
+/// (`state_dir`, which holds the daemon's RPC token and the identity key).
+fn unsafe_project(project: &Path, home: Option<&Path>, state_dir: &Path) -> Option<String> {
+    if project.parent().is_none() {
+        return Some("it is the filesystem root".to_owned());
+    }
+    if let Some(h) = home {
+        if h == project {
+            return Some("it is your home directory".to_owned());
+        }
+        if h.starts_with(project) {
+            return Some(format!("it contains your home directory {}", h.display()));
+        }
+    }
+    let state = std::fs::canonicalize(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
+    let credentials = home
+        .into_iter()
+        .flat_map(|h| CREDENTIAL_PATHS.iter().map(|d| h.join(d)))
+        // One that does not exist holds nothing.
+        .filter_map(|p| std::fs::canonicalize(p).ok());
+    for (place, what) in std::iter::once((state, "Entanglement's state directory"))
+        .chain(credentials.map(|p| (p, "a place where credentials are kept")))
+    {
+        let relation = if project == place {
+            "is"
+        } else if project.starts_with(&place) {
+            "lies in"
+        } else if place.starts_with(project) {
+            "contains"
+        } else {
+            continue;
+        };
+        return Some(format!("it {relation} {}, {what}", place.display()));
+    }
+    None
+}
+
+/// The project directory of a session started in `cwd`, refused with
+/// `ENTANGLE-E0683` where the agent's write access to it would expose the
+/// home directory, credentials or Entanglement's state (see
+/// [`unsafe_project`]). Symbolic links are resolved first.
+pub(crate) fn checked_project_dir(
+    cwd: &Path,
+    home: Option<&Path>,
+    state_dir: &Path,
+) -> Result<PathBuf> {
+    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let project = project_dir(&cwd, home);
+    if let Some(why) = unsafe_project(&project, home, state_dir) {
+        bail!(
+            "ENTANGLE-E0683: the sandboxed agent would get write access to the project directory \
+             {}, and {why}. Start the session in a project directory somewhere else (`cd` there \
+             first; move or clone the project if it is in such a place), or pass --no-sandbox to \
+             let the agent reach every file you can",
+            project.display()
+        );
+    }
+    Ok(project)
+}
+
 /// The sandbox profile of one session, and the warnings to print about it
 /// (implicit grants that were skipped, explicit grants of sensitive paths).
 ///
-/// Refuses (`ENTANGLE-E0683`) a session whose project directory is the home
-/// directory or the filesystem root: the project is writable, so that would
-/// make everything writable.
+/// Refuses (`ENTANGLE-E0683`) an unsafe project directory, see
+/// [`checked_project_dir`].
 pub(crate) fn build_profile(
     program: &Path,
     cwd: &Path,
@@ -182,28 +280,14 @@ pub(crate) fn build_profile(
     opts: &SandboxOptions,
 ) -> Result<(AgentProfile, Vec<String>)> {
     let home = canonical_home();
-    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let project = project_dir(&cwd, home.as_deref());
-    if project.parent().is_none() || home.as_deref() == Some(project.as_path()) {
-        bail!(
-            "ENTANGLE-E0683: the sandboxed agent would get write access to {} (the project \
-             directory is the {}); cd into a project directory, name what it may write with \
-             --sandbox-write <dir>, or pass --no-sandbox",
-            project.display(),
-            if project.parent().is_none() {
-                "filesystem root"
-            } else {
-                "home directory"
-            }
-        );
-    }
+    let project = checked_project_dir(cwd, home.as_deref(), &crate::config::entangle_dir())?;
     let mut p = AgentProfile::new(program, &project);
     let mut warnings = Vec::new();
     let mut implicit_read = |p: &mut AgentProfile, dir: PathBuf, why: &str| {
         if is_sensitive(&dir, home.as_deref()) {
             warnings.push(format!(
                 "sandbox: not granting read access to {} ({why}): it is or contains your home \
-                 directory, the filesystem root or a key directory; use --sandbox-read to grant \
+                 directory, the filesystem root or a place where credentials are kept; use --sandbox-read to grant \
                  it explicitly",
                 dir.display()
             ));
@@ -222,10 +306,17 @@ pub(crate) fn build_profile(
     for dir in install_roots(program) {
         implicit_read(&mut p, dir, "the agent's install tree");
     }
-    // git reads the user's identity and settings; it never needs to write them.
+    // git reads the user's identity and settings; it never needs to write
+    // them. Named one by one: `~/.config/git` can also hold `credentials`.
     if let Some(home) = &home {
-        p.read_only.push(home.join(".gitconfig"));
-        p.read_only.push(home.join(".config/git"));
+        for file in [
+            ".gitconfig",
+            ".config/git/config",
+            ".config/git/ignore",
+            ".config/git/attributes",
+        ] {
+            p.read_only.push(home.join(file));
+        }
     }
     if let Some(git_dir) = linked_worktree_git_dir(&project, home.as_deref()) {
         p.read_write.push(git_dir);
@@ -237,18 +328,24 @@ pub(crate) fn build_profile(
     } else {
         p.read_only.push(session_dir.to_path_buf());
     }
-    p.read_only.extend(
-        adapter
-            .read_only
-            .iter()
-            .map(|x| x.clone().into_std_path_buf()),
-    );
-    p.read_write.extend(
-        adapter
-            .read_write
-            .iter()
-            .map(|x| x.clone().into_std_path_buf()),
-    );
+    // The agent's own state. Its location can come from the environment
+    // (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), so it is checked like the others.
+    for (list, paths) in [
+        (&mut p.read_only, &adapter.read_only),
+        (&mut p.read_write, &adapter.read_write),
+    ] {
+        for path in paths {
+            if is_sensitive(path.as_std_path(), home.as_deref()) {
+                warnings.push(format!(
+                    "sandbox: not granting access to {path} (the agent's state directory): it is \
+                     or contains your home directory, the filesystem root or a place where \
+                     credentials are kept; use --sandbox-write to grant it explicitly"
+                ));
+            } else {
+                list.push(path.clone().into_std_path_buf());
+            }
+        }
+    }
 
     for (list, flag, given) in [
         (&mut p.read_only, "--sandbox-read", &opts.read),
@@ -416,6 +513,100 @@ mod tests {
         std::fs::create_dir(&other).unwrap();
         assert_eq!(project_dir(&other, Some(&home)), other);
         assert_eq!(project_dir(&home, Some(&home)), home);
+        // Nor does one in a directory above the home directory.
+        let shared = dir.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        assert_eq!(project_dir(&shared, Some(&home)), shared);
+    }
+
+    /// The project directory is writable for the agent, so it must not
+    /// give away the home directory, credentials or the daemon's token.
+    #[test]
+    fn unsafe_project_directories_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("users/me");
+        let state = home.join(".entangle");
+        for d in [
+            ".entangle/plugins/x",
+            ".ssh/keys",
+            ".kube",
+            ".config/gh",
+            ".config/nvim",
+            "work/repo",
+        ] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        let elsewhere = root.join("vault");
+        std::fs::create_dir_all(elsewhere.join("inner")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, home.join(".gnupg")).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), root.join("innocent")).unwrap();
+        for (cwd, why) in [
+            (PathBuf::from("/"), "the filesystem root"),
+            (home.clone(), "it is your home directory"),
+            (root.join("users"), "contains your home directory"),
+            (root.clone(), "contains your home directory"),
+            (state.clone(), "it is "),
+            (state.join("plugins/x"), "lies in "),
+            (home.join(".ssh"), "it is "),
+            (home.join(".ssh/keys"), "lies in "),
+            (home.join(".kube"), "it is "),
+            // Contains `gh`'s token.
+            (home.join(".config"), "contains "),
+            // Through symbolic links, in both directions.
+            (root.join("innocent/keys"), "lies in "),
+            (elsewhere.join("inner"), "lies in "),
+        ] {
+            let err = checked_project_dir(&cwd, Some(&home), &state)
+                .expect_err(&cwd.display().to_string())
+                .to_string();
+            assert!(err.contains("ENTANGLE-E0683"), "{err}");
+            assert!(err.contains(why), "{}: {err}", cwd.display());
+            // The remedies that work; more writable paths are not one.
+            assert!(err.contains("--no-sandbox"), "{err}");
+            assert!(!err.contains("--sandbox-write"), "{err}");
+        }
+        for ok in [home.join("work/repo"), home.join(".config/nvim")] {
+            assert_eq!(
+                checked_project_dir(&ok, Some(&home), &state).unwrap(),
+                ok,
+                "an ordinary project"
+            );
+        }
+        // Entanglement's state outside the home directory.
+        let state = root.join("state");
+        std::fs::create_dir_all(state.join("sub")).unwrap();
+        for cwd in [&state, &state.join("sub")] {
+            assert!(checked_project_dir(cwd, None, &state).is_err());
+        }
+    }
+
+    /// `CODEX_HOME` or `CLAUDE_CONFIG_DIR` can name any directory.
+    #[test]
+    fn agent_state_that_is_the_home_directory_is_not_granted() {
+        let Some(home) = canonical_home() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let (cwd, session) = (dir.path().join("proj"), dir.path().join("sess"));
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::create_dir(&session).unwrap();
+        let adapter = SandboxPaths {
+            read_write: vec![camino::Utf8PathBuf::from_path_buf(home.clone()).unwrap()],
+            ..SandboxPaths::default()
+        };
+        let (p, warnings) = build_profile(
+            Path::new("/bin/sh"),
+            &cwd,
+            &session,
+            &adapter,
+            &SandboxOptions::default(),
+        )
+        .unwrap();
+        assert!(!p.read_write.contains(&home));
+        assert!(
+            warnings.iter().any(|w| w.contains("state directory")),
+            "{warnings:?}"
+        );
     }
 
     /// A main repository with a linked work tree, laid out as
@@ -521,6 +712,9 @@ mod tests {
             "/nonexistent-home/u/.entangle",
             "/nonexistent-home/u/.aws",
             "/nonexistent-home/u/.gnupg",
+            "/nonexistent-home/u/.kube",
+            "/nonexistent-home/u/.docker",
+            "/nonexistent-home/u/.config",
         ] {
             assert!(is_sensitive(Path::new(p), Some(home)), "{p}");
         }

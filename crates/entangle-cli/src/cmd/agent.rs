@@ -1,13 +1,13 @@
 //! `entangle agent {run,list}` — launch an AI coding agent behind the MCP
 //! gateway (spec §8.3).
 
-use crate::cmd::agent_sandbox;
+use crate::cmd::{agent_consent, agent_sandbox, agent_state};
 use anyhow::{anyhow, bail, Context, Result};
 use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use entangle_agent_host::{
-    find_adapter, generate_bearer_token, known_adapter_names, registry, AgentSession,
-    EntangleTools, Gateway, GatewayConfig, McpServerSpec, Policy, ENTANGLE_SERVER_NAME,
+    find_adapter, generate_bearer_token, known_adapter_names, registry, AgentSession, AuditFile,
+    AuditOptions, EntangleTools, Gateway, GatewayConfig, Policy, ENTANGLE_SERVER_NAME,
 };
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -89,8 +89,8 @@ struct RunArgs {
     /// Deny these `server/tool` patterns (wins over --allow). Repeatable.
     #[arg(long, value_name = "PATTERN")]
     deny: Vec<String>,
-    /// Start the stdio MCP servers of the project's own config (e.g. the
-    /// `.mcp.json` in the current directory) without asking. They are
+    /// Start the MCP servers of the project's own config (`.mcp.json`,
+    /// `.codex/config.toml`, `opencode.json`) without asking. They are
     /// commands that come with the repository; without this flag they are
     /// listed and need a `y` at a terminal prompt.
     #[arg(long)]
@@ -135,6 +135,12 @@ struct RunArgs {
     /// Limit the agent's open file descriptors (RLIMIT_NOFILE).
     #[arg(long, value_name = "N")]
     sandbox_max_open_files: Option<u64>,
+    /// Also write the arguments and results of tool calls to the session's
+    /// audit file (each cut at 64 KiB). They can hold file contents and
+    /// secrets. Off by default: the audit file then names the server, the
+    /// tool, the decision, the duration and the sizes only.
+    #[arg(long)]
+    audit_payloads: bool,
     /// Arguments passed to the agent.
     #[arg(last = true)]
     agent_args: Vec<String>,
@@ -343,22 +349,29 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
             known_adapter_names()
         );
     }
+    // Before anything is asked or started.
+    if !args.no_sandbox {
+        agent_sandbox::checked_project_dir(
+            &std::env::current_dir().context("resolving the current directory")?,
+            agent_sandbox::canonical_home().as_deref(),
+            &crate::config::entangle_dir(),
+        )?;
+    }
     let source = args.config.clone().map(utf8).transpose()?;
     let mut session = AgentSession::prepare(&args.agent, source.as_deref())
         .with_context(|| format!("reading {} MCP config", args.agent))?;
 
     confirm_project_servers(&session, args.trust_project_servers)?;
-    if !session.is_project_scoped() {
-        crate::cmd::agent_consent::confirm_user_servers(
-            &crate::cmd::agent_consent::record_path(),
-            session.agent(),
-            &std::fs::canonicalize(session.source_path())
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| session.source_path().to_string()),
-            session.servers(),
-            args.trust_new_servers,
-            std::io::stdin().is_terminal(),
-        )?;
+    agent_consent::confirm_discovered(
+        &agent_consent::record_path(),
+        session.agent(),
+        session.source_path(),
+        session.discovery(),
+        args.trust_new_servers,
+        std::io::stdin().is_terminal(),
+    )?;
+    for note in &session.discovery().notes {
+        eprintln!("note: {note}");
     }
     for (name, file) in session.unmediated_servers() {
         eprintln!(
@@ -393,7 +406,7 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     } else {
         None
     };
-    let servers = session.servers().clone();
+    let servers = session.gateway_servers();
     for (name, spec) in &servers {
         if let Err(why) = entangle_agent_host::gateway::check_downstream(spec) {
             eprintln!(
@@ -402,6 +415,9 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
             );
         }
     }
+
+    let session_id = new_session_id();
+    let audit = open_audit_file(&session_id, session.agent(), args.audit_payloads)?;
 
     // From here on, SIGINT/SIGTERM/SIGHUP stop the session through the
     // cleanup below instead of killing the CLI (after the consent prompt,
@@ -420,7 +436,10 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
             std::sync::Arc::new(EntangleTools::new(backend)),
         );
     }
+    let server_names = servers.keys().cloned().collect();
     let gateway = gateway
+        .with_audit_sink(audit.clone())
+        .with_server_settings(session.server_settings())
         .with_servers(servers)
         .with_policy(Policy {
             allow: args.allow.clone(),
@@ -429,8 +448,16 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         .with_durable_config_hint(session.durable_config_hint())
         .with_request_timeout(Duration::from_secs(120));
     let handle = gateway.start().await.context("starting MCP gateway")?;
+    let address = handle.base_url();
+    audit.started(address, server_names);
 
-    let session_id = new_session_id();
+    let copy = match agent_state::OriginalCopy::write(&session, &session_id) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!("warning: no copy of your original MCP configuration was kept: {e:#}");
+            None
+        }
+    };
     let outcome = launch(
         &mut session,
         &args,
@@ -441,44 +468,87 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     )
     .await;
 
-    let audit = handle.audit_log();
+    let calls = handle.audit_log();
     handle.shutdown().await;
+    audit.ended();
+    if let Some(e) = audit.failure() {
+        eprintln!(
+            "warning: the audit file {} is incomplete: {e}",
+            audit.path().display()
+        );
+    }
     let cleanup = session.cleanup();
-    let denied = audit
+    let denied = calls
         .iter()
         .filter(|r| r.decision == entangle_agent_host::AuditDecision::Deny)
         .count();
-    tracing::info!(session = %session_id, tool_calls = audit.len(), denied, "agent session ended");
+    tracing::info!(session = %session_id, tool_calls = calls.len(), denied, "agent session ended");
 
-    if let Err(e) = cleanup {
+    match (cleanup, copy) {
+        (Ok(()), Some(copy)) => copy.remove(),
+        (Ok(()), None) => {}
         // The agent's exit status (or launch error) is still the primary
         // result, but a modified original config is something the operator
         // must see either way.
-        eprintln!("warning: {e}");
+        (Err(e), Some(copy)) => eprintln!(
+            "warning: {e}. The configuration as it was when the session started is in {} (for \
+             30 days)",
+            copy.path().display()
+        ),
+        (Err(e), None) => eprintln!("warning: {e}"),
     }
     outcome
 }
 
-/// A project's own MCP config (e.g. `.mcp.json` in the current directory)
-/// ships with the repository, so its stdio servers are commands, and its
-/// remote servers hosts, chosen by whoever wrote the repository. The agent
-/// would ask before using them, but in a session it only sees gateway URLs
-/// and the gateway starts or contacts them, so ask here: list each one and
-/// require `--trust-project-servers` or a `y` at a terminal prompt (default
-/// No). Env var and header values are never printed. A config named with
-/// `--config` is the user's own choice and is not reported here.
+/// Delete old audit files and create the one of this session. Without it
+/// there would be no record of what the agent's tools did, so a failure
+/// refuses the session.
+fn open_audit_file(
+    session_id: &str,
+    agent: &str,
+    include_payloads: bool,
+) -> Result<std::sync::Arc<AuditFile>> {
+    let dir = crate::cmd::gatewaylog::audit_dir();
+    let options = AuditOptions {
+        include_payloads,
+        ..AuditOptions::default()
+    };
+    if let Err(e) = entangle_agent_host::audit::prune(&dir, &options.limits) {
+        eprintln!(
+            "warning: old audit files in {} could not be deleted: {e}",
+            dir.display()
+        );
+    }
+    let file = AuditFile::create(&dir, session_id, agent, options).map_err(|e| {
+        anyhow!(
+            "ENTANGLE-E0691: the audit file of this session cannot be created in {}: {e}. Make \
+             that directory writable for you",
+            dir.display()
+        )
+    })?;
+    Ok(std::sync::Arc::new(file))
+}
+
+/// A project's own MCP config (e.g. `.mcp.json`) ships with the repository,
+/// so its stdio servers are commands, and its remote servers hosts, chosen
+/// by whoever wrote the repository. The agent would ask before using them,
+/// but in a session it only sees gateway URLs and the gateway starts or
+/// contacts them, so ask here: list each one and require
+/// `--trust-project-servers` or a `y` at a terminal prompt (default No). Env
+/// var and header values are never printed. A config named with `--config` is
+/// the user's own choice and is not reported here.
 fn confirm_project_servers(session: &AgentSession, trusted: bool) -> Result<()> {
     let servers = session.project_stdio_servers();
     let remote = session.project_http_servers();
     if servers.is_empty() && remote.is_empty() {
         return Ok(());
     }
-    let path = match std::env::current_dir() {
-        Ok(cwd) if session.source_path().is_relative() => {
-            cwd.join(session.source_path()).display().to_string()
-        }
-        _ => session.source_path().to_string(),
-    };
+    let files: std::collections::BTreeSet<&str> = servers
+        .values()
+        .chain(remote.values())
+        .map(|s| s.file.as_str())
+        .collect();
+    let path = files.into_iter().collect::<Vec<_>>().join(", ");
     if !servers.is_empty() {
         eprintln!(
             "The project config {path} declares {} MCP server(s) that the gateway would start \
@@ -486,13 +556,8 @@ fn confirm_project_servers(session: &AgentSession, trusted: bool) -> Result<()> 
             servers.len()
         );
     }
-    for (name, spec) in &servers {
-        if let McpServerSpec::Stdio { command, args, env } = spec {
-            // Debug formatting quotes and escapes everything, so a name or
-            // argument cannot hide itself with terminal control sequences.
-            let env_names: Vec<&String> = env.keys().collect();
-            eprintln!("  {name:?}: command {command:?}, args {args:?}, env vars {env_names:?}");
-        }
+    for (name, server) in &servers {
+        eprintln!("  {}", agent_consent::describe(name, server));
     }
     if !remote.is_empty() {
         eprintln!(
@@ -500,20 +565,8 @@ fn confirm_project_servers(session: &AgentSession, trusted: bool) -> Result<()> 
              connect to (their tools and results reach the agent):",
             remote.len()
         );
-        for (name, spec) in &remote {
-            if let McpServerSpec::Http { url, headers } = spec {
-                // Names only, never values; the URL without query or credentials.
-                let shown = entangle_agent_host::gateway::display_url(url);
-                if headers.is_empty() {
-                    eprintln!("  {name:?}: url {shown:?}");
-                } else {
-                    let names: Vec<&String> = headers.keys().collect();
-                    eprintln!(
-                        "  {name:?}: url {shown:?}, sends headers {names:?} (environment \
-                         references in them are expanded from your environment)"
-                    );
-                }
-            }
+        for (name, server) in &remote {
+            eprintln!("  {}", agent_consent::describe(name, server));
         }
     }
     if trusted {
@@ -547,14 +600,24 @@ async fn launch(
 ) -> Result<i32> {
     // `activate` creates the directory (mode 0700, missing parents too) and
     // owns it: it is removed if activation fails and by `cleanup` otherwise.
-    let dir = utf8(sessions_root().join(session_id))?;
+    let root = sessions_root();
+    if let Err(e) = agent_state::record_session_root(&root) {
+        eprintln!(
+            "warning: {e:#}; `entangle uninstall` will not find the sessions in {}",
+            root.display()
+        );
+    }
+    let dir = utf8(root.join(session_id))?;
     let plan = session
         .activate(&dir, base_url, TOKEN_ENV)
         .context("writing session config")?
         .clone();
     // Who owns the directory, so `entangle agent host cleanup` can tell a
     // live session from one a SIGKILL left behind.
-    if let Err(e) = crate::cmd::install::write_session_owner(dir.as_std_path(), session.agent()) {
+    let port = base_url.parse().ok().and_then(|u: url::Url| u.port());
+    if let Err(e) =
+        crate::cmd::install::write_session_owner(dir.as_std_path(), session.agent(), port)
+    {
         tracing::warn!(error = %format!("{e:#}"), "session owner not recorded; `entangle agent host cleanup` will treat this directory as unowned");
     }
 
@@ -577,6 +640,11 @@ async fn launch(
     let program = agent_sandbox::resolve_program(&bin)
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
         .with_context(not_found)?;
+    match agent_state::check_agent_binary(session.agent(), &program) {
+        Ok(None) => {}
+        Ok(Some(notice)) => eprintln!("note: {notice}"),
+        Err(e) => eprintln!("warning: the agent's executable could not be checked: {e:#}"),
+    }
     let mut cmd = tokio::process::Command::new(&program);
     cmd.args(&plan.args)
         .args(&args.agent_args)

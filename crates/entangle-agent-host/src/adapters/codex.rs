@@ -1,16 +1,19 @@
-//! Adapter for OpenAI Codex CLI — reads/writes `~/.codex/config.toml`.
+//! Adapter for OpenAI Codex CLI. Which files it reads: `codex_files`.
 
+use super::codex_files::{codex_home, kept_settings, profiles, CodexFiles};
 use super::{
     gateway_route_url, parse_server_entry, Adapter, ConfigFormat, LaunchPlan, McpServerSpec,
     SandboxPaths, Snapshot,
 };
+use crate::discovery::Discovery;
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::BTreeMap;
 
 /// Adapter for the OpenAI Codex CLI agent.
 ///
-/// Config location: `~/.codex/config.toml`
+/// Config location: `$CODEX_HOME/config.toml` (default `~/.codex`), and the
+/// project's `.codex/config.toml`.
 /// MCP server entries live under `[mcp_servers.<name>]`.
 pub struct CodexAdapter;
 
@@ -20,24 +23,30 @@ impl Adapter for CodexAdapter {
     }
 
     fn config_path(&self) -> Result<Utf8PathBuf, AdapterError> {
-        let home = std::env::var("HOME").map_err(|_| AdapterError::Io("HOME unset".into()))?;
-        Ok(Utf8PathBuf::from(home).join(".codex/config.toml"))
+        Ok(codex_home()?.join("config.toml"))
     }
 
-    /// `~/.codex`: the session's `CODEX_HOME` links every file of it except
+    fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
+        let files = CodexFiles::from_env(source)?;
+        files.discover(&self.snapshot(&files.user)?)
+    }
+
+    /// `$CODEX_HOME` (default `~/.codex`): the session's `CODEX_HOME` links every file of it except
     /// the config (login state, history), and Codex writes through those
     /// links. Codex also writes into `CODEX_HOME` itself, which lives in
     /// the session directory.
     fn sandbox_paths(&self) -> SandboxPaths {
         SandboxPaths {
-            read_write: SandboxPaths::under_home(&[".codex"]),
+            read_write: codex_home().into_iter().collect(),
             session_dir_writable: true,
             ..SandboxPaths::default()
         }
     }
 
     fn durable_config_hint(&self) -> String {
-        "~/.codex/config.toml".to_owned()
+        codex_home()
+            .map(|h| h.join("config.toml").into_string())
+            .unwrap_or_else(|_| "~/.codex/config.toml".to_owned())
     }
 
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError> {
@@ -160,14 +169,16 @@ impl Adapter for CodexAdapter {
         let table = doc
             .as_table_mut()
             .ok_or_else(|| AdapterError::Parse("not a table".into()))?;
-        let names: Vec<String> = table
+        let declared = table
             .get("mcp_servers")
             .and_then(toml::Value::as_table)
-            .map(|m| m.keys().cloned().collect())
+            .cloned()
             .unwrap_or_default();
         let mut servers = toml::map::Map::new();
-        for name in names {
-            let mut entry = toml::map::Map::new();
+        for (name, original) in declared {
+            // Tool restrictions, timeouts and approval modes stay with the
+            // agent (the gateway applies the first two as well).
+            let mut entry = original.as_table().map(kept_settings).unwrap_or_default();
             entry.insert(
                 "url".into(),
                 toml::Value::String(gateway_route_url(gateway_base_url, &name)),
@@ -202,16 +213,24 @@ impl Adapter for CodexAdapter {
         let _ = source;
         let path = home.join("config.toml");
         std::fs::write(&path, config_text).map_err(|e| AdapterError::Io(e.to_string()))?;
+        // `--profile <name>` merges `<name>.config.toml` over the config.
+        for profile in profiles(source)? {
+            let Some(name) = profile.file.file_name() else {
+                continue;
+            };
+            std::fs::write(home.join(name), profile.for_session(config_text)?)
+                .map_err(|e| AdapterError::Io(format!("{name}: {e}")))?;
+        }
         Ok(LaunchPlan {
             env: vec![("CODEX_HOME".into(), home.to_string())],
             config_path: path,
-            args: Vec::new(),
+            args: CodexFiles::from_env(Some(source))?.overrides(config_text)?,
         })
     }
 }
 
-/// Symlink every entry of `source`'s directory except `source` itself and
-/// any `config.toml` into `home`. A missing directory links nothing; any
+/// Symlink every entry of `source`'s directory except `source` itself, any
+/// `config.toml` and the profiles (`*.config.toml`) into `home`. A missing directory links nothing; any
 /// other failure is an error (an agent started without its login state
 /// would fail confusingly later).
 #[cfg(unix)]
@@ -231,7 +250,10 @@ fn link_siblings(source: &Utf8Path, home: &Utf8Path) -> Result<(), AdapterError>
     for ent in entries {
         let ent = ent.map_err(|e| AdapterError::Io(format!("reading {}: {e}", dir.display())))?;
         let name = ent.file_name();
-        if name == "config.toml" || source.file_name().is_some_and(|f| name == f) {
+        let replaced = name == "config.toml"
+            || name.to_string_lossy().ends_with(".config.toml")
+            || source.file_name().is_some_and(|f| name == f);
+        if replaced {
             continue;
         }
         let target = ent.path();

@@ -602,6 +602,29 @@ fn unknown_agent_is_an_error() {
     ));
 }
 
+/// OpenCode adds its schema to a config file that has none. That alone is
+/// not reported; together with another change it is.
+#[test]
+fn cleanup_ignores_the_schema_opencode_adds() {
+    let dir = TempDir::new().unwrap();
+    let src = dir.path().join("opencode.json");
+    for (after, reported) in [
+        (
+            r#"{"$schema":"https://opencode.ai/config.json","mcp":{}}"#,
+            false,
+        ),
+        (r#"{"$schema":"s","mcp":{},"plugin":["x"]}"#, true),
+    ] {
+        fs::write(&src, r#"{"mcp":{}}"#).unwrap();
+        let mut s =
+            AgentSession::with_adapter(isolated_opencode(dir.path()), Some(&utf8(&src))).unwrap();
+        s.activate(&utf8(&dir.path().join("sess")), BASE, "T")
+            .unwrap();
+        fs::write(&src, after).unwrap();
+        assert_eq!(s.cleanup().is_err(), reported, "{after}");
+    }
+}
+
 #[test]
 fn cleanup_detects_a_deleted_original() {
     let dir = TempDir::new().unwrap();

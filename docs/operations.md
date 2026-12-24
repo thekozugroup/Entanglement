@@ -464,7 +464,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0604` | A request on the daemon socket is longer than its method accepts: `compute/dispatch` and `plugins/invoke` (the methods that carry task input) take 64 MiB plus 64 KiB, every other method and the authentication line 64 KiB. The CLI refuses to send it; the daemon answers `-32600`. |
 | `ENTANGLE-E0605` | A number that means nothing: `--cpu-cores` or `compute/dispatch`'s `cpu_cores` negative, infinite or not a number, or `--gpu-vram-min-mib` too large to express in bytes. |
 | `ENTANGLE-E0620`–`E0624`, `E0660`–`E0671` | MCP gateway and agent sessions — see [agents.md](agents.md). E0620 is retired. |
-| `ENTANGLE-E0680`–`E0689` | Agent sessions, continued (range E0680–E0699) — see [agents.md](agents.md): `--require-sandbox` on a host that cannot engage every sandbox layer — Landlock ABI ≥ 3, seccomp, `no_new_privs` (E0680), the agent sandbox could not be prepared (E0681), an unusable sandbox path (E0682), a sandboxed session whose project directory would be the home directory or `/` (E0683), a new or changed user-level MCP server without consent — `--trust-new-servers` (E0684), the daemon cannot be reached for `--entangle-tools` (E0685), no such plugin tool or bad tool arguments (E0686), the built-in server name `entangle` is already used by a configured server (E0687), a plugin invocation through the gateway failed (E0688), an agent whose adapter is deferred — Aider, Cline, Continue (E0689). E0690–E0699 are unassigned. |
+| `ENTANGLE-E0680`–`E0691` | Agent sessions, continued (range E0680–E0699) — see [agents.md](agents.md): `--require-sandbox` on a host that cannot engage every sandbox layer — Landlock ABI ≥ 3, seccomp, `no_new_privs` (E0680), the agent sandbox could not be prepared (E0681), an unusable sandbox path (E0682), a sandboxed session whose project directory would expose the home directory, credentials or `~/.entangle` (E0683), a new or changed user-level MCP server without consent — `--trust-new-servers` (E0684), the daemon cannot be reached for `--entangle-tools` (E0685), no such plugin tool or bad tool arguments (E0686), the built-in server name `entangle` is already used by a configured server (E0687), a plugin invocation through the gateway failed (E0688), an agent whose adapter is deferred — Aider, Cline, Continue (E0689), the audit file of the session cannot be created (E0691). E0690 and E0692–E0699 are unassigned. |
 | `ENTANGLE-E0630`, `E0640` | Retired `NotImplemented` codes for `mesh.iroh` and `mesh.tailscale`; both transports are implemented. |
 | `ENTANGLE-E0651`–`E0654` | OTLP trace export: invalid `[telemetry.otlp]` endpoint (E0651; `https://` is not supported), empty `service_name` (E0652), an out-of-range exporter setting (E0653), the export thread could not start (E0654). `E0650` is retired. See §14. |
 | `ENTANGLE-E0655`–`E0657` | Metrics endpoint: `[metrics] listen` is not an `ip:port` (E0655), a non-loopback `listen` without `allow_non_loopback = true` (E0656), the socket could not be bound (E0657). See §14. |
@@ -1833,7 +1833,8 @@ $ entangle logs hello-world --follow
 
 `entangle logs <source> [--follow] [--filter <text>] [--level <lvl>] [--since <dur>] [--tail N] [--json]`
 reads the daemon's in-memory log buffers over the `logs/read` RPC (spec §9.6).
-`<source>` is `scheduler`, `mesh`, `gateway`, `daemon`, or a plugin: its full
+`<source>` is `scheduler`, `mesh`, `gateway` (see the end of this section),
+`daemon`, or a plugin: its full
 id (`<publisher>/<name>@<version>`) or its name when only one loaded plugin
 has it (`ENTANGLE-E0921` lists the candidates otherwise; an unknown source is
 `ENTANGLE-E0920`, which names the valid ones).
@@ -1844,8 +1845,7 @@ buffers).
 
 * **Per subsystem**, chosen from the event's target: `scheduler`
   (`entangle_scheduler*`, `entangle::scheduler*`, the daemon's remote serving),
-  `mesh` (mesh transports, discovery, pairing, peers), `gateway` (agent host
-  and MCP gateway), `daemon` (everything else: kernel, host, broker, RPC).
+  `mesh` (mesh transports, discovery, pairing, peers), `daemon` (everything else: kernel, host, broker, RPC).
 * **Per plugin**: output the plugin printed, and events that name it. A wasm
   plugin's `log` import, its WASI stdout and its stderr are captured line by
   line (each instance: at most 1000 lines and 256 KiB, lines cut at 4 KiB, one
@@ -1897,6 +1897,13 @@ capture_level = "info"    # trace | debug | info | warn | error
 * Output of an invocation that failed before returning is still logged for a
   wasm plugin's `log` calls; stdout and stderr lines are logged as they are
   written.
+
+`entangle logs gateway` is different. The MCP gateway of an agent session runs
+inside `entangle agent run`, not in the daemon, and writes one audit file per
+session (see [agents.md](agents.md#audit)). The command reads those files, of
+all sessions together, oldest line first; it needs no daemon, works while a
+session runs and after it, and takes the same options (`--follow` also shows
+sessions that start later). `--filter sess-…` selects one session.
 
 ### 14e. `entangle trace task`
 
@@ -3636,20 +3643,22 @@ removes a shim installed earlier; without a flag the recorded choice is
 respected, and with `--headless` nothing is installed), and records a SHA-256 checksum
 of each agent config file Entanglement never modifies — your
 `~/.claude/settings.json` (not `~/.claude.json`, which Claude Code rewrites
-on every run), `~/.codex/config.toml`, and OpenCode's global `opencode.json(c)` / `config.json` — in
+on every run), Codex's `config.toml`, and OpenCode's `opencode.json(c)` / `config.json`
+outside projects — in
 `~/.entangle/agent-host/install-checksums.json` (absent files are recorded as
 absent). Re-running it keeps the first recording and adds files it did not
 know.
 
 **`entangle agent host cleanup`** removes per-session agent config
 directories that were left behind: a session killed with SIGKILL cannot remove
-its own. `entangle agent run` records its pid in each session directory; a
+its own. `entangle agent run` records its pid and the gateway's port in each session directory; a
 directory whose owner is gone (or that has no owner record and is more than a
 day old) is removed, a live one is kept. `--all` removes every session
-directory, in use or not. Only `sess-*` directories directly under the
-sessions root (`$ENTANGLE_SESSIONS_DIR`, else
-`$XDG_RUNTIME_DIR/entangle/sessions`, else `~/.entangle/sessions`) are
-removed, never through a symbolic link; your own configs are never touched.
+directory, in use or not. It looks in the current sessions root
+(`$ENTANGLE_SESSIONS_DIR`, else `$XDG_RUNTIME_DIR/entangle/sessions`, else
+`~/.entangle/sessions`), in `~/.entangle/sessions`, and in every root that
+`entangle agent run` recorded in `~/.entangle/agent-host/session-roots.json`.
+Only `sess-*` directories directly under these roots are removed, never through a symbolic link; your own configs are never touched.
 
 **`entangle uninstall`**:
 

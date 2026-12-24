@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod agent_consent;
 pub mod agent_sandbox;
+pub(crate) mod agent_state;
 pub mod agent_tools;
 pub mod backup;
 pub mod build_env;
@@ -16,6 +17,7 @@ pub mod diag;
 pub mod diagpair;
 pub mod dist;
 pub mod doctor;
+pub(crate) mod gatewaylog;
 pub mod image;
 pub mod init;
 pub mod install;

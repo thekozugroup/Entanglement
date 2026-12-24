@@ -2,13 +2,16 @@
 //! knows where the agent stores its MCP server list and how to splice in a
 //! Strata-managed entry without disturbing the user's existing config.
 
+use crate::discovery::{Discovery, FoundServer, Original, Scope, ServerSettings};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub mod claude_code;
+mod claude_files;
 pub mod codex;
+mod codex_files;
 pub mod opencode;
 
 /// Trait implemented by each supported AI coding agent adapter.
@@ -44,27 +47,51 @@ pub trait Adapter: Send + Sync {
     /// Extract every MCP server the user's config declares.
     fn servers(&self, snap: &Snapshot) -> Result<BTreeMap<String, McpServerSpec>, AdapterError>;
 
-    /// Whether the default config ([`config_path`](Self::config_path)) is a
-    /// project-scoped file read from the current directory, i.e. one that
-    /// ships with whatever repository the agent is started in. Its stdio
-    /// servers are commands from that repository: the agent itself asks
-    /// before starting them (Claude Code does for a project `.mcp.json`),
-    /// but in a session the gateway starts them instead, so the caller must
-    /// get the user's consent (see [`crate::AgentSession::project_stdio_servers`]).
-    /// Default: false.
-    fn default_config_is_project_scoped(&self) -> bool {
-        false
+    /// Every MCP server the agent would load, from every file it reads, and
+    /// what the session does with each (see [`crate::discovery`]). `source`
+    /// is a config file the user named: then only its servers are served.
+    /// Default: the servers of the one file.
+    fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
+        let file = match source {
+            Some(s) => s.to_owned(),
+            None => self.config_path()?,
+        };
+        let snapshot = self.snapshot(&file)?;
+        let servers = self
+            .servers(&snapshot)?
+            .into_iter()
+            .map(|(name, spec)| {
+                let server = FoundServer {
+                    run: spec.clone(),
+                    declared: spec,
+                    settings: ServerSettings::default(),
+                    scope: Scope::User,
+                    file: file.clone(),
+                    section: None,
+                };
+                (name, server)
+            })
+            .collect();
+        Ok(Discovery {
+            servers,
+            unmediated: self.unmediated_servers(&snapshot)?,
+            notes: Vec::new(),
+            originals: vec![Original {
+                path: file,
+                bytes: snapshot.original_bytes.clone(),
+                mcp_only: false,
+            }],
+            session_source: snapshot,
+            dormant: BTreeSet::new(),
+        })
     }
 
     /// The user's own (not project-scoped) config files of this agent,
     /// whether or not they exist. Entanglement never writes them (spec
     /// §8.3); `entangle install` records their checksums and `entangle
     /// uninstall` verifies they are unchanged. Default: the
-    /// [`config_path`](Self::config_path), unless it is project-scoped.
+    /// [`config_path`](Self::config_path).
     fn user_config_files(&self) -> Vec<Utf8PathBuf> {
-        if self.default_config_is_project_scoped() {
-            return Vec::new();
-        }
         self.config_path().map(|p| vec![p]).unwrap_or_default()
     }
 

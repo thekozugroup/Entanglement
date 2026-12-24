@@ -367,7 +367,7 @@ const AGENT_LITERAL_CODES: &[(&str, &str)] = &[
     ),
     (
         "E0683",
-        "sandboxed session whose project directory is $HOME or /",
+        "sandboxed session whose project directory would expose the home directory, credentials or Entanglement's state",
     ),
     (
         "E0684",
@@ -378,6 +378,7 @@ const AGENT_LITERAL_CODES: &[(&str, &str)] = &[
         "daemon unreachable for the built-in `entangle` server",
     ),
     ("E0686", "no such plugin tool, or bad tool arguments"),
+    ("E0691", "audit file of an agent session not created"),
     (
         "E0687",
         "built-in server name already taken (see AGENT_SHARED_CODES)",
