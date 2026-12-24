@@ -18,7 +18,9 @@ Read these once; the checklist below verifies them.
 | Input | How it is pinned | Where |
 |---|---|---|
 | Absolute build paths in the wasm | rustc runs with `--remap-path-prefix` for the project dir, every path dependency, the cargo target dir, `$CARGO_HOME`, `$RUSTUP_HOME` and the sysroot | `crates/entangle-cli/src/cmd/repro.rs` (`remap_flags`) |
-| Timestamps | The only timestamp is `created_at` in the signature bundle; it is `SOURCE_DATE_EPOCH` when set, else the fixed `REPRODUCIBLE_EPOCH` (2024-01-01T00:00:00Z) | `repro.rs` (`signing_epoch`) |
+| Location of path dependencies | cargo hashes it into the `-C metadata` value of every crate that uses them; the build replaces the value by one without paths and records the scheme as `build.crate_ids` | `crate_ids.rs` |
+| cargo settings outside the project | `CARGO_PROFILE_*` and other variables are removed, wrappers and compilers in configuration files are overridden, `[profile.release]`, `[patch]`, `paths` and a wasm `linker` are refused (`ENTANGLE-E0970`) | `build_env.rs` |
+| Timestamps | The only timestamp is `created_at` in the signature bundle; it is `--source-date-epoch`, else `SOURCE_DATE_EPOCH`, else the fixed `REPRODUCIBLE_EPOCH` (2024-01-01T00:00:00Z) | `repro.rs` (`resolve_epoch`) |
 | Dependency resolution | `cargo build --locked` against a committed `Cargo.lock`; packaging refuses without one (`ENTANGLE-E0830`, ATC-PKG-3) | `repro.rs` (`require_lockfile`) |
 | Archive layout, mtimes, owners, modes, zstd parameters | Fixed in the packer | `crates/entangle-oci` (`pack`) |
 | Manifest serialisation | `toml::to_string_pretty` over an ordered table | `package.rs` |
@@ -32,8 +34,10 @@ Read these once; the checklist below verifies them.
 | Native plugins | Same recipe as wasm; `provenance.json` also records the host triple. Byte-identical on the same kind of host only (the executable depends on the system linker and C runtime), so native packages are outside the cross-host check | `package.rs` (`build_native_in`), `crates/entangle-cli/tests/native_plugins.rs` |
 
 `provenance.json` records the source-tree SHA-256 (ignoring `.git`, and
-`target/` and `dist/` directly under the project root), the git commit when
-available, the toolchain and the build flags. It is **not** covered by the
+`target/` and `dist/` directly under the project root), the digests of path
+dependencies and workspace files, the git commit when available and whether
+the source was exactly that commit, the toolchain, the build flags, and the zstd
+version and threads of the archive. It is **not** covered by the
 publisher signature; `plugins verify --rebuild` is what validates it.
 
 ## 2. Before tagging
@@ -50,7 +54,8 @@ Tick every box on the commit that will be tagged.
       (`cargo test --workspace --test reproducible repository_plugins` checks it).
 - [ ] No package was built with `--threads`: the release archive is the
       single-threaded one.
-- [ ] Working tree is clean (`git status`): a dirty tree changes the source digest.
+- [ ] Working tree is clean (`git status`): a dirty tree changes the source digest,
+      and the package then records `"git_dirty": true`.
 - [ ] No release step sets `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` differently
       from the documented build; the reproducible build replaces
       `build.rustflags` from `.cargo/config.toml`.
@@ -113,15 +118,14 @@ such path changed.
 
 ## 6. Known limits (do not treat as regressions, do not claim more)
 
-- `plugins verify --rebuild --source` takes a local directory; it does not
-  re-clone at the recorded commit. A git-commit mismatch is reported but does
-  not fail when the source digest matches (spec §9.3 says "re-clone"; **spec,
-  not implemented**).
-- The packager does not validate that `rust-toolchain.toml` is pinned to an
-  exact version nor that WIT imports carry exact `@x.y.z` versions; items 2 above
-  are manual until it does (**spec, not enforced**).
-- The spec's `--threads=N` zstd option does not exist; zstd runs single-threaded.
-- Only wasm plugins get an archive; native plugins (`plugin.bin`) do not yet.
+- `plugins verify --rebuild` needs a local copy of the source repository: the
+  package does not record a URL. `--clone` rebuilds from a fresh clone of that copy
+  at the recorded commit (submodules are not filled in).
+- The archive's bytes are compared only when the verifying `entangle` has the
+  zstd version that the package records. With another version, a note says that
+  only the files in the archive were compared.
+- Environment variables that a build script or `env!` reads are inputs of the
+  build that nothing records, except `RUSTFLAGS` and `SOURCE_DATE_EPOCH`.
 - The spec's example names (`cargo entangle package`, `cargo entangle verify`)
   are `entangle plugins build` and `entangle plugins verify` in the shipped CLI.
 

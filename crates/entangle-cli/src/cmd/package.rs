@@ -40,7 +40,7 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use entangle_signing::{sign_artifact_at, IdentityKeyPair};
 
-use crate::cmd::repro;
+use crate::cmd::{build_env, repro};
 use crate::config;
 
 /// Default rustup/cargo target triple for wasm plugins.
@@ -78,6 +78,8 @@ pub struct BuildOptions {
     /// [`repro::PinPolicy::Warn`] for builds the CLI makes on the user's
     /// behalf (`plugins install NAME`, `quickstart`).
     pub pin_policy: repro::PinPolicy,
+    /// `--source-date-epoch`; `None`: [`repro::resolve_epoch`].
+    pub source_date_epoch: Option<u64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -93,6 +95,11 @@ pub struct RenderedManifest {
     pub plugin_id: String,
     /// Effective tier after validation (`max(declared, implied)`).
     pub effective_tier: u8,
+    /// Tier computed from the capabilities (spec §4.4), written into the
+    /// signed manifest as `plugin.implied_tier`.
+    pub implied_tier: u8,
+    /// The author's own `implied_tier`, when it was not the computed one.
+    pub wrong_implied_tier: Option<String>,
     /// `runtime = "native"`: package a host executable as `plugin.bin`.
     pub native: bool,
 }
@@ -152,6 +159,17 @@ pub fn plugin_name_from_id(id: &str) -> &str {
 /// (`ENTANGLE-E0201`) and an invalid `[lifecycle]` table (`ENTANGLE-E0780`)
 /// surface at build time rather than at load time on someone else's machine.
 pub fn render_dist_manifest(source: &str, fingerprint_hex: &str) -> Result<RenderedManifest> {
+    render_manifest_for(source, fingerprint_hex, repro::PROVENANCE_SCHEMA)
+}
+
+/// [`render_dist_manifest`] by the rules of [`repro::Provenance::schema`]
+/// `schema`: in schema 1 the author's `implied_tier`, if any, is kept as it is
+/// and none is added.
+pub fn render_manifest_for(
+    source: &str,
+    fingerprint_hex: &str,
+    schema: u32,
+) -> Result<RenderedManifest> {
     let mut doc: toml::Value =
         toml::from_str(source).context("parsing entangle.toml (source manifest)")?;
 
@@ -205,6 +223,27 @@ pub fn render_dist_manifest(source: &str, fingerprint_hex: &str) -> Result<Rende
         }
     }
 
+    // The implied tier follows from the validated capabilities, so validation
+    // comes first; the exact bytes are validated again below.
+    let computed = entangle_manifest::validate::validate(
+        doc.clone()
+            .try_into()
+            .context("entangle.toml is not a plugin manifest")?,
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
+    .context("the rendered entangle.toml is not a valid plugin manifest")?
+    .implied_tier as u8;
+    let value = toml::Value::Integer(computed.into());
+    let mut wrong_implied_tier = None;
+    if schema >= 2 {
+        if let Some(plugin) = doc.get_mut("plugin").and_then(|p| p.as_table_mut()) {
+            wrong_implied_tier = plugin
+                .insert("implied_tier".into(), value.clone())
+                .filter(|old| *old != value)
+                .map(|old| old.to_string());
+        }
+    }
+
     let rendered = toml::to_string_pretty(&doc).context("serializing dist/entangle.toml")?;
 
     // Validate the exact bytes we are about to sign.
@@ -232,6 +271,8 @@ pub fn render_dist_manifest(source: &str, fingerprint_hex: &str) -> Result<Rende
         toml: rendered,
         plugin_id,
         effective_tier: validated.effective_tier as u8,
+        implied_tier: computed,
+        wrong_implied_tier,
         native: validated.runtime == entangle_manifest::Runtime::Native,
     })
 }
@@ -247,8 +288,8 @@ struct CrateInfo {
     name: String,
     /// Cargo's `target_directory` for this package's workspace.
     target_dir: PathBuf,
-    /// Whether the lib target declares `crate-type = ["cdylib"]`.
-    is_cdylib: bool,
+    /// Name of the lib target when it declares `crate-type = ["cdylib"]`.
+    cdylib: Option<String>,
     /// Names of the package's `bin` targets.
     bins: Vec<String>,
 }
@@ -281,11 +322,27 @@ fn cargo_metadata(manifest_path: &Path) -> Result<CrateInfo> {
         .map(PathBuf::from)
         .context("cargo metadata had no target_directory")?;
 
+    // In a workspace cargo lists every member, in no useful order.
+    let wanted = std::fs::canonicalize(manifest_path)
+        .with_context(|| format!("resolving {}", manifest_path.display()))?;
     let pkg = json
         .get("packages")
         .and_then(|v| v.as_array())
-        .and_then(|a| a.first())
-        .context("cargo metadata listed no packages")?;
+        .into_iter()
+        .flatten()
+        .find(|p| {
+            p.get("manifest_path")
+                .and_then(|v| v.as_str())
+                .and_then(|m| std::fs::canonicalize(m).ok())
+                .is_some_and(|m| m == wanted)
+        })
+        .with_context(|| {
+            format!(
+                "ENTANGLE-E0973: {} is not the manifest of a package (a workspace root without a \
+                 [package] section?). Name the plugin's own directory.",
+                manifest_path.display()
+            )
+        })?;
 
     let name = pkg
         .get("name")
@@ -293,18 +350,18 @@ fn cargo_metadata(manifest_path: &Path) -> Result<CrateInfo> {
         .context("cargo metadata package had no name")?
         .to_owned();
 
-    let is_cdylib = pkg
+    let cdylib = pkg
         .get("targets")
         .and_then(|v| v.as_array())
-        .map(|targets| {
-            targets.iter().any(|t| {
-                t.get("crate_types")
-                    .and_then(|v| v.as_array())
-                    .map(|ct| ct.iter().any(|c| c.as_str() == Some("cdylib")))
-                    .unwrap_or(false)
-            })
+        .into_iter()
+        .flatten()
+        // `kind`, not `crate_types`: an example can be a cdylib too.
+        .find(|t| {
+            t.get("kind")
+                .and_then(|v| v.as_array())
+                .is_some_and(|k| k.iter().any(|c| c.as_str() == Some("cdylib")))
         })
-        .unwrap_or(false);
+        .and_then(|t| t.get("name").and_then(|n| n.as_str()).map(str::to_owned));
 
     let bins = pkg
         .get("targets")
@@ -326,7 +383,7 @@ fn cargo_metadata(manifest_path: &Path) -> Result<CrateInfo> {
     Ok(CrateInfo {
         name,
         target_dir,
-        is_cdylib,
+        cdylib,
         bins,
     })
 }
@@ -405,6 +462,9 @@ pub struct VerifyOptions {
     pub rebuild: bool,
     /// Source directory (default `.`).
     pub source: Option<PathBuf>,
+    /// Rebuild from a clone of the source's repository at the recorded
+    /// commit instead of the files in `source`.
+    pub clone: bool,
     /// Publisher keyring (default `~/.entangle/keyring.toml`).
     pub keyring: Option<PathBuf>,
     /// Target triple of the package.
@@ -428,7 +488,13 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
         println!("PASS: signature verifies against the keyring (no rebuild requested)");
         return Ok(());
     }
-    let source = opts.source.clone().unwrap_or_else(|| PathBuf::from("."));
+    let mut source = opts.source.clone().unwrap_or_else(|| PathBuf::from("."));
+    let mut _clone = None;
+    if opts.clone {
+        let (dir, project) = repro::clone_recorded_source(&opts.package, &source)?;
+        println!("[entangle] cloned the source at the recorded commit");
+        (_clone, source) = (Some(dir), project);
+    }
     match repro::verify_rebuild(&opts.package, &source, Some(&keyring), &opts.target)? {
         repro::RebuildVerdict::Pass(notes) => {
             for n in &notes {
@@ -468,6 +534,8 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
         );
     }
 
+    let epoch = repro::resolve_epoch(opts.source_date_epoch)?;
+
     // Step 1 — read the signing key first: a missing key should fail before we
     // spend minutes compiling wasm.
     let key_path = opts.key.clone().unwrap_or_else(config::identity_path);
@@ -503,9 +571,34 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
         "[entangle] effective tier:        {}",
         rendered.effective_tier
     );
+    println!(
+        "[entangle] implied tier:          {} (from the capabilities)",
+        rendered.implied_tier
+    );
+    if let Some(wrong) = &rendered.wrong_implied_tier {
+        eprintln!(
+            "warning: entangle.toml says implied_tier = {wrong}, but its capabilities imply {}; \
+             the package says {0}",
+            rendered.implied_tier
+        );
+    }
+    // The other mismatch, declared below implied, was refused above.
+    if rendered.effective_tier > rendered.implied_tier {
+        println!(
+            "[entangle] note: the declared tier is above the implied one. That is allowed: it is \
+             a ceiling, and the host treats the plugin as tier {}.",
+            rendered.effective_tier
+        );
+    }
 
     // Step 3 — obtain the artifact.
     let mut recipe: Option<repro::BuildRecipe> = None;
+    let settings = BuildSettings {
+        target_dir: None,
+        source_date_epoch: epoch,
+        pin_policy: opts.pin_policy,
+        schema: repro::PROVENANCE_SCHEMA,
+    };
     let artifact_src = if rendered.native {
         if opts.wasm.is_some() {
             bail!(
@@ -528,7 +621,7 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
                         cargo_manifest.display()
                     );
                 }
-                let built = build_native_in(&cargo_manifest, None, None, opts.pin_policy)?;
+                let built = build_native_in(&cargo_manifest, &settings)?;
                 recipe = Some(built.recipe);
                 built.exe
             }
@@ -555,8 +648,7 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
                         cargo_manifest.display()
                     );
                 }
-                let built =
-                    build_wasm_in(&cargo_manifest, &opts.target, None, None, opts.pin_policy)?;
+                let built = build_wasm_in(&cargo_manifest, &opts.target, &settings)?;
                 recipe = Some(built.recipe);
                 built.wasm
             }
@@ -570,7 +662,14 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
     } else {
         entangle_runtime::loader::WASM_ARTIFACT
     };
-    write_dist_artifact(&dist, &artifact_src, artifact_name, &rendered, &keypair)?;
+    write_dist_artifact(
+        &dist,
+        &artifact_src,
+        artifact_name,
+        &rendered,
+        &keypair,
+        epoch,
+    )?;
 
     // Step 5 — reproducible archive + provenance.
     let archive = {
@@ -608,47 +707,65 @@ pub struct WasmBuild {
     pub recipe: repro::BuildRecipe,
 }
 
+/// How [`build_wasm_in`] and [`build_native_in`] build.
+#[derive(Debug, Clone, Copy)]
+pub struct BuildSettings<'a> {
+    /// Replaces the project's cargo target directory (`verify --rebuild`
+    /// leaves the source tree untouched).
+    pub target_dir: Option<&'a Path>,
+    /// `SOURCE_DATE_EPOCH` of the build.
+    pub source_date_epoch: u64,
+    /// See [`BuildOptions::pin_policy`].
+    pub pin_policy: repro::PinPolicy,
+    /// The [`repro::Provenance::schema`] whose rules the build follows.
+    pub schema: u32,
+}
+
+/// Directory below cargo's target directory for package builds. cargo does
+/// not see that a wrapper changes the crate identities, so it would reuse
+/// what an ordinary build (or another version of this program) left in the
+/// target directory itself.
+const TARGET_SUBDIR: &str = "entangle-package";
+
+/// The target directory of a package build, created: its canonical spelling
+/// is remapped too, which needs it to exist.
+fn package_target_dir(info: &CrateInfo, settings: &BuildSettings<'_>) -> Result<PathBuf> {
+    let dir = settings
+        .target_dir
+        .unwrap_or(&info.target_dir)
+        .join(TARGET_SUBDIR);
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(dir)
+}
+
 /// Compile the plugin to wasm reproducibly (`--locked`, path-remapped,
-/// `SOURCE_DATE_EPOCH` fixed). `target_dir` overrides cargo's target
-/// directory (used by `verify --rebuild` to leave the source tree untouched);
-/// `source_date_epoch` overrides [`repro::signing_epoch`] (used by
-/// `verify --rebuild` to rebuild with the recorded epoch).
+/// `SOURCE_DATE_EPOCH` fixed).
 pub fn build_wasm_in(
     cargo_manifest: &Path,
     target: &str,
-    target_dir: Option<&Path>,
-    source_date_epoch: Option<u64>,
-    pin_policy: repro::PinPolicy,
+    settings: &BuildSettings<'_>,
 ) -> Result<WasmBuild> {
+    let pin_policy = settings.pin_policy;
     let cargo_manifest = &absolute_manifest(cargo_manifest)?;
     // ATC-PKG-3: refuse before touching rustup, cargo, or the network.
-    let project = cargo_manifest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let project = &repro::project_dir(cargo_manifest);
     repro::require_lockfile(project)?;
     // Spec §9.3 "Toolchain": an exact pin that is also the compiler in use.
     repro::require_pinned_toolchain(project, pin_policy)?;
     repro::require_no_compiler_override(project, pin_policy)?;
+    build_env::require_no_outside_config(project, Some(target), pin_policy)?;
     ensure_target_installed(target, project)?;
 
     let info = cargo_metadata(cargo_manifest)?;
-    if !info.is_cdylib {
+    let Some(cdylib) = &info.cdylib else {
         bail!(
             "{} does not declare `crate-type = [\"cdylib\"]`.\n\
              A wasm component plugin must be a cdylib:\n\n  [lib]\n  crate-type = [\"cdylib\"]\n",
             cargo_manifest.display()
         );
-    }
-
-    let target_root = match target_dir {
-        Some(td) => td.to_path_buf(),
-        None => info.target_dir.clone(),
     };
-    // Exists before the flags are computed, so its canonical spelling is
-    // remapped too.
-    std::fs::create_dir_all(&target_root)
-        .with_context(|| format!("creating {}", target_root.display()))?;
+
+    let target_root = package_target_dir(&info, settings)?;
     // Spec §9.3 "WIT versions": the project's own WIT and that of the path
     // dependencies it is built against.
     let mut wit_dirs = vec![project.to_path_buf()];
@@ -667,11 +784,12 @@ pub fn build_wasm_in(
     repro::require_pinned_wit_imports(&wit_dirs)?;
     let prepared = repro::prepare_build(
         cargo_manifest,
-        repro::wasm_cargo_args(target),
+        wasm_args(&info, target, settings.schema),
         None,
         &cargo_bin(),
         &target_root,
-        source_date_epoch.unwrap_or_else(repro::signing_epoch),
+        settings.source_date_epoch,
+        settings.schema,
     )?;
 
     // A release wasm build takes tens of seconds to minutes (and longer on the
@@ -684,33 +802,15 @@ pub fn build_wasm_in(
          [entangle] time while dependencies are fetched and compiled."
     );
     println!("[entangle] toolchain: {}", prepared.recipe.toolchain);
-    let mut cmd = Command::new(cargo_bin());
-    cmd.args([
-        "build",
-        "--release",
-        "--locked",
-        "--target",
-        target,
-        "--manifest-path",
-    ])
-    .arg(cargo_manifest)
-    // Run from the project so its rust-toolchain.toml / .cargo/config apply.
-    .current_dir(project_dir_for(cargo_manifest))
-    // Encoded form: the remap flags carry real paths, which may contain
-    // spaces (cargo splits `RUSTFLAGS` on whitespace).
-    .env("CARGO_ENCODED_RUSTFLAGS", prepared.encoded_rustflags())
-    .env_remove("RUSTFLAGS")
-    .env(
-        "SOURCE_DATE_EPOCH",
-        prepared.recipe.source_date_epoch.to_string(),
-    )
-    .env("CARGO_INCREMENTAL", "0")
-    .env("LC_ALL", "C")
-    .env("TZ", "UTC");
-    if let Some(td) = target_dir {
-        cmd.env("CARGO_TARGET_DIR", td);
-    }
-    let status = cmd.status().context("running cargo build")?;
+    let status = build_env::cargo_command(
+        &cargo_bin(),
+        cargo_manifest,
+        Some(target),
+        &prepared,
+        &target_root,
+    )?
+    .status()
+    .context("running cargo build")?;
     if !status.success() {
         bail!("cargo build --release --locked --target {target} failed");
     }
@@ -718,13 +818,13 @@ pub fn build_wasm_in(
     let wasm = target_root
         .join(target)
         .join("release")
-        .join(format!("{}.wasm", artifact_stem(&info.name)));
+        .join(format!("{}.wasm", artifact_stem(cdylib)));
     if !wasm.exists() {
         bail!(
             "built artifact not found at {}\n\
              Expected a cdylib named {}.wasm — check the [package] name and [lib] crate-type.",
             wasm.display(),
-            artifact_stem(&info.name)
+            artifact_stem(cdylib)
         );
     }
     Ok(WasmBuild {
@@ -740,14 +840,6 @@ pub fn build_wasm_in(
 fn absolute_manifest(cargo_manifest: &Path) -> Result<PathBuf> {
     std::path::absolute(cargo_manifest)
         .with_context(|| format!("resolving {}", cargo_manifest.display()))
-}
-
-fn project_dir_for(cargo_manifest: &Path) -> PathBuf {
-    cargo_manifest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// A compiled native executable and the recipe that produced it.
@@ -783,14 +875,34 @@ fn native_bin(cargo_manifest: &Path, info: &CrateInfo) -> Result<String> {
     }
 }
 
-/// The cargo arguments of the reproducible native build of the project at
-/// `cargo_manifest` (without `--manifest-path`).
-pub fn native_cargo_args(cargo_manifest: &Path) -> Result<Vec<String>> {
+fn wasm_args(info: &CrateInfo, target: &str, schema: u32) -> Vec<String> {
+    repro::wasm_cargo_args(target, (schema >= 2).then_some(info.name.as_str()))
+}
+
+fn native_args(info: &CrateInfo, bin: &str, schema: u32) -> Vec<String> {
+    let mut args = vec!["build", "--release", "--locked"];
+    if schema >= 2 {
+        args.extend(["--package", info.name.as_str()]);
+    }
+    args.extend(["--bin", bin]);
+    args.into_iter().map(str::to_owned).collect()
+}
+
+/// The cargo arguments (without `--manifest-path`) of the package build of
+/// the project at `cargo_manifest`, by the rules of `schema`.
+pub fn cargo_args(
+    cargo_manifest: &Path,
+    native: bool,
+    target: &str,
+    schema: u32,
+) -> Result<Vec<String>> {
     let cargo_manifest = &absolute_manifest(cargo_manifest)?;
-    let bin = native_bin(cargo_manifest, &cargo_metadata(cargo_manifest)?)?;
-    Ok(["build", "--release", "--locked", "--bin", bin.as_str()]
-        .map(str::to_owned)
-        .to_vec())
+    let info = cargo_metadata(cargo_manifest)?;
+    if native {
+        let bin = native_bin(cargo_manifest, &info)?;
+        return Ok(native_args(&info, &bin, schema));
+    }
+    Ok(wasm_args(&info, target, schema))
 }
 
 /// Compile a native plugin for the host, reproducibly: the same lockfile,
@@ -799,36 +911,24 @@ pub fn native_cargo_args(cargo_manifest: &Path) -> Result<Vec<String>> {
 /// **on the same kind of host** give the same executable wherever the
 /// project and target directories are; across hosts the result depends on
 /// the system linker and C runtime, which this does not control.
-///
-/// `target_dir` and `source_date_epoch` are as for [`build_wasm_in`].
-pub fn build_native_in(
-    cargo_manifest: &Path,
-    target_dir: Option<&Path>,
-    source_date_epoch: Option<u64>,
-    pin_policy: repro::PinPolicy,
-) -> Result<NativeBuild> {
+pub fn build_native_in(cargo_manifest: &Path, settings: &BuildSettings<'_>) -> Result<NativeBuild> {
     let cargo_manifest = &absolute_manifest(cargo_manifest)?;
-    let project = project_dir_for(cargo_manifest);
+    let project = repro::project_dir(cargo_manifest);
     repro::require_lockfile(&project)?;
-    repro::require_pinned_toolchain(&project, pin_policy)?;
-    repro::require_no_compiler_override(&project, pin_policy)?;
+    repro::require_pinned_toolchain(&project, settings.pin_policy)?;
+    repro::require_no_compiler_override(&project, settings.pin_policy)?;
+    build_env::require_no_outside_config(&project, None, settings.pin_policy)?;
     let info = cargo_metadata(cargo_manifest)?;
     let bin = native_bin(cargo_manifest, &info)?;
-    let target_root = match target_dir {
-        Some(td) => td.to_path_buf(),
-        None => info.target_dir.clone(),
-    };
-    std::fs::create_dir_all(&target_root)
-        .with_context(|| format!("creating {}", target_root.display()))?;
+    let target_root = package_target_dir(&info, settings)?;
     let prepared = repro::prepare_build(
         cargo_manifest,
-        ["build", "--release", "--locked", "--bin", bin.as_str()]
-            .map(str::to_owned)
-            .to_vec(),
+        native_args(&info, &bin, settings.schema),
         Some(repro::host_triple(&project)?),
         &cargo_bin(),
         &target_root,
-        source_date_epoch.unwrap_or_else(repro::signing_epoch),
+        settings.source_date_epoch,
+        settings.schema,
     )?;
     println!(
         "[entangle] compiling native plugin {} ({bin}) for this host ({})...",
@@ -836,24 +936,10 @@ pub fn build_native_in(
         prepared.recipe.host.as_deref().unwrap_or("unknown")
     );
     println!("[entangle] toolchain: {}", prepared.recipe.toolchain);
-    let mut cmd = Command::new(cargo_bin());
-    cmd.args(&prepared.recipe.cargo_args)
-        .arg("--manifest-path")
-        .arg(cargo_manifest)
-        .current_dir(&project)
-        .env("CARGO_ENCODED_RUSTFLAGS", prepared.encoded_rustflags())
-        .env_remove("RUSTFLAGS")
-        .env(
-            "SOURCE_DATE_EPOCH",
-            prepared.recipe.source_date_epoch.to_string(),
-        )
-        .env("CARGO_INCREMENTAL", "0")
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC");
-    if let Some(td) = target_dir {
-        cmd.env("CARGO_TARGET_DIR", td);
-    }
-    let status = cmd.status().context("running cargo build")?;
+    let status =
+        build_env::cargo_command(&cargo_bin(), cargo_manifest, None, &prepared, &target_root)?
+            .status()
+            .context("running cargo build")?;
     if !status.success() {
         bail!("cargo build --release --locked --bin {bin} failed");
     }
@@ -877,12 +963,14 @@ pub fn build_native_in(
 /// manifest, and does nothing but copy, sign, and write. A stale artifact of
 /// the other kind is removed (the loader prefers
 /// `plugin.wasm` when both exist, so a leftover would shadow a native build).
+/// `epoch` is the signature's `created_at`.
 pub fn write_dist_artifact(
     dist: &Path,
     artifact_src: &Path,
     artifact_name: &str,
     rendered: &RenderedManifest,
     keypair: &IdentityKeyPair,
+    epoch: u64,
 ) -> Result<()> {
     std::fs::create_dir_all(dist).with_context(|| format!("creating {}", dist.display()))?;
 
@@ -919,12 +1007,7 @@ pub fn write_dist_artifact(
     println!("[entangle] wrote {}", manifest_dst.display());
 
     let wasm_bytes = std::fs::read(&wasm_dst).context("reading the artifact for signing")?;
-    let bundle = sign_artifact_at(
-        &wasm_bytes,
-        rendered.toml.as_bytes(),
-        keypair,
-        repro::signing_epoch(),
-    );
+    let bundle = sign_artifact_at(&wasm_bytes, rendered.toml.as_bytes(), keypair, epoch);
     let sig_toml = toml::to_string(&bundle).context("serializing signature bundle")?;
     let sig_dst = dist.join(format!("{artifact_name}.sig"));
     std::fs::write(&sig_dst, &sig_toml)
@@ -1041,6 +1124,42 @@ target = "wasm32-wasip2"
         assert!(r.toml.contains("tier = 2"));
     }
 
+    /// The computed `implied_tier` is in the signed bytes, whatever the
+    /// author wrote; only a differing value is reported.
+    #[test]
+    fn implied_tier_is_computed_and_replaces_the_authors() {
+        let with = |line: &str| {
+            source(
+                3,
+                "\"compute.cpu\" = {}",
+                "PUBLISHER_PLACEHOLDER/my-plugin@0.1.0",
+            )
+            .replace("tier = 3\n", &format!("tier = 3\n{line}"))
+        };
+        for (line, reported) in [
+            ("", None),
+            ("implied_tier = 2\n", None),
+            ("implied_tier = 1\n", Some("1")),
+            ("implied_tier = \"two\"\n", Some("\"two\"")),
+        ] {
+            let r = render_dist_manifest(&with(line), FP).unwrap();
+            assert_eq!((r.implied_tier, r.effective_tier), (2, 3));
+            assert_eq!(
+                r.toml.matches("implied_tier = 2\n").count(),
+                1,
+                "{}",
+                r.toml
+            );
+            assert_eq!(r.toml.matches("implied_tier").count(), 1, "{}", r.toml);
+            assert_eq!(r.wrong_implied_tier.as_deref(), reported, "{line:?}");
+        }
+        // Packages with schema 1 carry whatever the author wrote.
+        let old = render_manifest_for(&with("implied_tier = 1\n"), FP, 1).unwrap();
+        assert!(old.toml.contains("implied_tier = 1\n"), "{}", old.toml);
+        let old = render_manifest_for(&with(""), FP, 1).unwrap();
+        assert!(!old.toml.contains("implied_tier"), "{}", old.toml);
+    }
+
     /// Under-declaring a tier fails at build time with ENTANGLE-E0042 rather
     /// than at load time on a user's machine.
     #[test]
@@ -1142,7 +1261,7 @@ target = "wasm32-wasip2"
         .unwrap();
 
         let dist = dir.join("dist");
-        write_dist_artifact(&dist, &fake_wasm, "plugin.wasm", &rendered, &kp).unwrap();
+        write_dist_artifact(&dist, &fake_wasm, "plugin.wasm", &rendered, &kp, 0).unwrap();
 
         assert!(dist.join("plugin.wasm").exists());
         assert!(dist.join("entangle.toml").exists());

@@ -98,16 +98,22 @@ pub enum PluginsCmd {
         /// archive is NOT bit-stable across thread counts, so its sha256 and
         /// detached signature differ from the default's.
         #[arg(long, value_name = "N", default_value_t = 1,
-              value_parser = clap::value_parser!(u32).range(1..=256))]
+              value_parser = clap::value_parser!(u32)
+                  .range(1..=i64::from(crate::cmd::repro::MAX_THREADS)))]
         threads: u32,
+        /// Time recorded in the signature and exported to the build as
+        /// SOURCE_DATE_EPOCH, in seconds since 1970. Overrides the
+        /// SOURCE_DATE_EPOCH variable; without either it is 2024-01-01.
+        #[arg(long, value_name = "SECONDS")]
+        source_date_epoch: Option<u64>,
     },
     /// Verify a built package: its publisher signature, and with `--rebuild`
     /// that it reproduces from source.
     ///
     /// `--rebuild` rebuilds the plugin from `--source` with the recorded
-    /// toolchain and flags and compares: source digest, toolchain, flags,
-    /// manifest, wasm, then checks the publisher signature against the
-    /// keyring. Prints `PASS` (exit 0) or `FAIL: <first difference>`
+    /// toolchain and flags and compares: source digest, git commit, toolchain,
+    /// flags, manifest, wasm, then checks the publisher signature against the
+    /// keyring, the rest of the provenance and the archive's bytes. Prints `PASS` (exit 0) or `FAIL: <first difference>`
     /// (non-zero).
     Verify {
         /// A package archive (`*.tar.zst`) or a build output directory.
@@ -118,6 +124,11 @@ pub enum PluginsCmd {
         /// Plugin source directory for --rebuild. Defaults to the current directory.
         #[arg(long)]
         source: Option<PathBuf>,
+        /// Rebuild from a fresh local clone of the git repository that holds
+        /// --source, at the commit the package records, instead of from the
+        /// files in --source.
+        #[arg(long, requires = "rebuild")]
+        clone: bool,
         /// Publisher keyring. Defaults to `~/.entangle/keyring.toml`.
         #[arg(long)]
         keyring: Option<PathBuf>,
@@ -383,6 +394,7 @@ pub async fn run(args: PluginsArgs) -> anyhow::Result<()> {
             bin,
             target,
             threads,
+            source_date_epoch,
         } => crate::cmd::package::run(crate::cmd::package::BuildOptions {
             dir,
             key,
@@ -392,17 +404,20 @@ pub async fn run(args: PluginsArgs) -> anyhow::Result<()> {
             target,
             threads,
             pin_policy: crate::cmd::repro::PinPolicy::Require,
+            source_date_epoch,
         }),
         PluginsCmd::Verify {
             package,
             rebuild,
             source,
+            clone,
             keyring,
             target,
         } => crate::cmd::package::run_verify(crate::cmd::package::VerifyOptions {
             package,
             rebuild,
             source,
+            clone,
             keyring,
             target,
         }),
