@@ -187,8 +187,10 @@ fn double_start_announcing_is_already_running() {
 async fn manual_two_instances_see_each_other() {
     use tokio::time::{timeout, Duration};
 
-    let config_a = make_config(&KEY_A, 17701, "node-a");
-    let config_b = make_config(&KEY_B, 17702, "node-b");
+    // Identities no other test announces: mDNS renames the second announcer of
+    // an instance name, and a renamed record is rejected.
+    let config_a = make_config(&[0xA1; 32], 17701, "node-a");
+    let config_b = make_config(&[0xB1; 32], 17702, "node-b");
 
     let id_a = config_a.local.peer_id;
     let id_b = config_b.local.peer_id;
@@ -287,6 +289,47 @@ async fn manual_bound_transports_are_seen_at_their_addresses() {
     assert!(targets
         .iter()
         .all(|t| t.is_ipv4() && !t.ip().is_unspecified() && t.port() == 41642));
+}
+
+/// A node that shuts down is removed at once by its goodbye, not when its
+/// records expire.
+///
+/// Run with: `cargo test -p entangle-mesh-local -- --ignored manual_a_goodbye`
+#[tokio::test]
+#[ignore]
+async fn manual_a_goodbye_removes_the_peer() {
+    use entangle_mesh_local::DiscoveryEvent;
+    use tokio::sync::broadcast::Receiver;
+    use tokio::time::{timeout, Duration};
+
+    async fn wait(events: &mut Receiver<DiscoveryEvent>, id: PeerId, appeared: bool) {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                match events.recv().await.expect("events") {
+                    DiscoveryEvent::PeerAppeared(p) if appeared && p.peer_id == id => break,
+                    DiscoveryEvent::PeerDisappeared { peer_id, .. }
+                        if !appeared && peer_id == id =>
+                    {
+                        break
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no event (appeared = {appeared})"));
+    }
+
+    let observer = Discovery::new(make_config(&[0x0C; 32], 1, "observer")).expect("observer");
+    let mut events = observer.subscribe();
+    observer.spawn_browser().expect("browser");
+    let announcer = Discovery::new(make_config(&[0xC3; 32], 7001, "leaver")).expect("announcer");
+    let id = PeerId::from_public_key_bytes(&[0xC3; 32]);
+    announcer.start_announcing().expect("announce");
+    wait(&mut events, id, true).await;
+    announcer.shutdown().expect("goodbye sent");
+    wait(&mut events, id, false).await;
+    observer.shutdown().ok();
 }
 
 /// `peer_count` agrees with `snapshot_peers().len()` without cloning the table.

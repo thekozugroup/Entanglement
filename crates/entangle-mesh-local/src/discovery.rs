@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
@@ -49,6 +49,8 @@ const MAX_LABEL_LEN: usize = 128;
 const MAX_HOSTNAME_LEN: usize = 63;
 /// Most addresses kept from one record, and so dialled for one peer.
 const MAX_ADDRESSES: usize = 16;
+/// How long [`Discovery::shutdown`] waits for the goodbye to be sent.
+const GOODBYE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Events emitted by the discovery layer.
 #[derive(Clone, Debug)]
@@ -57,7 +59,7 @@ pub enum DiscoveryEvent {
     PeerAppeared(PeerSeen),
     /// An already-known peer re-announced (addresses or metadata changed).
     PeerUpdated(PeerSeen),
-    /// A peer sent a goodbye or its TTL expired.
+    /// A peer sent a goodbye or its TTL expired, or browsing stopped.
     PeerDisappeared {
         /// Identifier of the departing peer.
         peer_id: PeerId,
@@ -271,7 +273,8 @@ impl Discovery {
     ///
     /// The task handle is stored internally; it runs until the daemon shuts
     /// down, the browse channel closes, or [`Discovery::stop_browser`] (or drop)
-    /// aborts it. Calling this a second time while a browser is already running
+    /// aborts it. When it ends, other than by drop, every sighting is removed
+    /// with a [`DiscoveryEvent::PeerDisappeared`]. Calling this a second time while a browser is already running
     /// returns [`DiscoveryError::AlreadyRunning`] instead of spawning a second
     /// task racing the shared peer map.
     pub fn spawn_browser(&self) -> Result<(), DiscoveryError> {
@@ -290,18 +293,30 @@ impl Discovery {
         let sightings = self.sightings.clone();
         let self_id = self.local.peer_id;
 
+        let epoch = sightings.lock().epoch;
+
         let handle = tokio::spawn(async move {
             while let Ok(event) = receiver.recv_async().await {
-                sightings.lock().apply(&event, self_id, &sender);
+                if matches!(event, ServiceEvent::SearchStopped(_))
+                    || !sightings.lock().apply(epoch, &event, self_id, &sender)
+                {
+                    break;
+                }
             }
-            debug!("mDNS browse channel closed; browser task exiting");
+            debug!("mDNS browsing ended; browser task exiting");
+            let mut table = sightings.lock();
+            // A table cleared since this browser started belongs to another.
+            if table.epoch == epoch {
+                table.clear(&sender);
+            }
         });
 
         *slot = Some(handle);
         Ok(())
     }
 
-    /// Abort the background browser task if one is running.
+    /// Abort the background browser task if one is running, and remove every
+    /// sighting.
     ///
     /// Returns [`DiscoveryError::NotRunning`] if no browser has been spawned
     /// (or it was already stopped).
@@ -309,6 +324,7 @@ impl Discovery {
         match self.browser.lock().take() {
             Some(handle) => {
                 handle.abort();
+                self.sightings.lock().clear(&self.sender);
                 Ok(())
             }
             None => Err(DiscoveryError::NotRunning),
@@ -332,16 +348,23 @@ impl Discovery {
 
     /// Unregister the mDNS service and shut down the daemon.
     ///
-    /// Also aborts the browser task and clears the announcing guard so the
-    /// handle is left in a consistent, restartable state.
+    /// Stops the browser, removes every sighting, and returns once the daemon
+    /// has sent the goodbye, so a caller that exits next does not cut it off.
+    ///
+    /// # Errors
+    /// [`DiscoveryError::Mdns`] if the daemon is already shut down, or does not
+    /// confirm within two seconds.
     pub fn shutdown(&self) -> Result<(), DiscoveryError> {
         if let Some(handle) = self.browser.lock().take() {
             handle.abort();
         }
+        self.sightings.lock().clear(&self.sender);
         self.announcing.store(false, Ordering::SeqCst);
         self.daemon
             .shutdown()
-            .map_err(|e| DiscoveryError::Mdns(e.to_string()))?;
+            .map_err(|e| DiscoveryError::Mdns(e.to_string()))?
+            .recv_timeout(GOODBYE_TIMEOUT)
+            .map_err(|e| DiscoveryError::Mdns(format!("goodbye not confirmed: {e}")))?;
         Ok(())
     }
 
@@ -392,24 +415,32 @@ impl Discovery {
 #[derive(Default)]
 struct Sightings {
     peers: HashMap<PeerId, PeerSeen>,
+    /// Counts the times the table was cleared. A browser started before the
+    /// last one adds nothing, even if it is still running.
+    epoch: u64,
 }
 
 impl Sightings {
-    /// Update the table for one browse event and tell the subscribers.
+    /// Update the table for one event of the browser started at `epoch`, and
+    /// tell the subscribers. `false` when that browser is stale.
     fn apply(
         &mut self,
+        epoch: u64,
         event: &ServiceEvent,
         self_id: PeerId,
         sender: &broadcast::Sender<DiscoveryEvent>,
-    ) {
+    ) -> bool {
+        if epoch != self.epoch {
+            return false;
+        }
         match event {
             ServiceEvent::ServiceResolved(info) => {
                 // A rejected record leaves the last good one in place.
                 let Some(peer) = parse_service(info) else {
-                    return;
+                    return true;
                 };
                 if peer.peer_id == self_id {
-                    return; // our own announcement
+                    return true; // our own announcement
                 }
                 let event = if self.peers.contains_key(&peer.peer_id) {
                     DiscoveryEvent::PeerUpdated(peer.clone())
@@ -422,13 +453,22 @@ impl Sightings {
             ServiceEvent::ServiceRemoved(_, fullname) => {
                 // fullname: "<instance>.<service-type>"; instance == peer_id hex
                 let Some((instance, _)) = fullname.split_once('.') else {
-                    return;
+                    return true;
                 };
                 if let Ok(peer_id) = PeerId::from_hex(instance) {
                     self.remove(peer_id, sender);
                 }
             }
             _ => {} // SearchStarted, ServiceFound — not actionable here
+        }
+        true
+    }
+
+    /// Remove every sighting, telling the subscribers about each.
+    fn clear(&mut self, sender: &broadcast::Sender<DiscoveryEvent>) {
+        self.epoch += 1;
+        for peer_id in self.peers.keys().copied().collect::<Vec<_>>() {
+            self.remove(peer_id, sender);
         }
     }
 
@@ -930,7 +970,9 @@ mod tests {
     fn an_instance_name_other_than_the_peer_id_is_rejected() {
         let id = PeerId::from_public_key_bytes(&PEER_KEY).to_hex();
         let other = PeerId::from_public_key_bytes(&[0x42; 32]).to_hex();
-        for instance in [other.as_str(), "printer"] {
+        // mDNS renames a second claimant of a name to "<name> (2)".
+        let renamed = format!("{id} (2)");
+        for instance in [other.as_str(), renamed.as_str(), "printer"] {
             let info = record(instance, &[("peer_id", &id)], "10.0.0.5");
             assert!(parse_service(&info).is_none(), "{instance}");
         }
@@ -962,7 +1004,7 @@ mod tests {
         let id = PeerId::from_public_key_bytes(&PEER_KEY);
         let resolved = |info| ServiceEvent::ServiceResolved(Box::new(info));
 
-        table.apply(&resolved(peer_record(&[], "10.0.0.5")), me, &sender);
+        table.apply(0, &resolved(peer_record(&[], "10.0.0.5")), me, &sender);
         assert!(matches!(
             events.try_recv(),
             Ok(DiscoveryEvent::PeerAppeared(_))
@@ -971,20 +1013,21 @@ mod tests {
             peer_record(&[("public_key", "nope")], "10.0.0.66"),
             peer_record(&[], "0.0.0.0"),
         ] {
-            table.apply(&resolved(bad), me, &sender);
+            table.apply(0, &resolved(bad), me, &sender);
         }
         assert!(events.try_recv().is_err(), "nothing changed");
         assert_eq!(table.peers[&id].public_key, Some(PEER_KEY));
         assert_eq!(table.peers[&id].addresses, vec![ip("10.0.0.5")]);
 
         // A later good record does replace it, and a removal ends it.
-        table.apply(&resolved(peer_record(&[], "10.0.0.6")), me, &sender);
+        table.apply(0, &resolved(peer_record(&[], "10.0.0.6")), me, &sender);
         assert!(matches!(
             events.try_recv(),
             Ok(DiscoveryEvent::PeerUpdated(p)) if p.addresses == vec![ip("10.0.0.6")]
         ));
         let gone = format!("{}.{SERVICE_TYPE}", id.to_hex());
         table.apply(
+            0,
             &ServiceEvent::ServiceRemoved(SERVICE_TYPE.into(), gone),
             me,
             &sender,
@@ -994,6 +1037,85 @@ mod tests {
             Ok(DiscoveryEvent::PeerDisappeared { peer_id, .. }) if peer_id == id
         ));
         assert!(table.peers.is_empty());
+    }
+
+    #[test]
+    fn a_browser_from_before_a_clear_adds_nothing() {
+        let (sender, mut events) = broadcast::channel(8);
+        let mut table = Sightings::default();
+        let me = PeerId::from_public_key_bytes(&[0; 32]);
+        table.clear(&sender);
+        let late = ServiceEvent::ServiceResolved(Box::new(peer_record(&[], "10.0.0.5")));
+        assert!(!table.apply(0, &late, me, &sender));
+        assert!(table.peers.is_empty());
+        assert!(events.try_recv().is_err());
+        assert!(table.apply(1, &late, me, &sender));
+        assert_eq!(table.peers.len(), 1);
+    }
+
+    /// A browsing handle that has sighted one peer, on a service type nothing
+    /// else announces, and its events from after that.
+    fn with_one_sighting(
+        service: &str,
+    ) -> Option<(Discovery, broadcast::Receiver<DiscoveryEvent>, PeerId)> {
+        // Sandboxed CI may not allow the mDNS daemon to start.
+        let discovery = Discovery::new(DiscoveryConfig::default())
+            .ok()?
+            .with_service_type(service)
+            .unwrap();
+        discovery.spawn_browser().ok()?;
+        let seen = parse_service(&peer_record(&[], "10.0.0.5")).unwrap();
+        let id = seen.peer_id;
+        discovery.sightings.lock().peers.insert(id, seen);
+        let events = discovery.subscribe();
+        Some((discovery, events, id))
+    }
+
+    fn gone(event: Result<DiscoveryEvent, broadcast::error::TryRecvError>) -> PeerId {
+        match event {
+            Ok(DiscoveryEvent::PeerDisappeared { peer_id, .. }) => peer_id,
+            other => panic!("expected PeerDisappeared, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_the_browser_removes_every_sighting() {
+        let Some((discovery, mut events, id)) = with_one_sighting("_ent-t-stop._udp.local.") else {
+            return;
+        };
+        discovery.stop_browser().unwrap();
+        assert_eq!(discovery.peer_count().await, 0);
+        assert_eq!(gone(events.try_recv()), id);
+    }
+
+    #[tokio::test]
+    async fn shutdown_removes_sightings_and_waits_for_the_daemon() {
+        let Some((discovery, mut events, id)) = with_one_sighting("_ent-t-down._udp.local.") else {
+            return;
+        };
+        discovery.shutdown().unwrap();
+        // The daemon sends the goodbye before it confirms. Had `shutdown` not
+        // waited for that, the daemon could still be running here.
+        assert_eq!(
+            discovery.daemon.status().unwrap().recv().unwrap(),
+            mdns_sd::DaemonStatus::Shutdown
+        );
+        assert_eq!(discovery.peer_count().await, 0);
+        assert_eq!(gone(events.try_recv()), id);
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_ends_by_itself_removes_every_sighting() {
+        let Some((discovery, mut events, id)) = with_one_sighting("_ent-t-end._udp.local.") else {
+            return;
+        };
+        drop(discovery.daemon.shutdown().unwrap());
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("no event after the daemon stopped")
+            .unwrap();
+        assert_eq!(gone(Ok(event)), id);
+        assert_eq!(discovery.peer_count().await, 0);
     }
 
     fn ip(s: &str) -> IpAddr {

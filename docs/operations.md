@@ -2469,7 +2469,9 @@ never dialled, loopback addresses only when a record has no other, and at
 most 16 addresses per peer (IPv4 first).
 
 mDNS is not authenticated. A host on the LAN can still announce or withdraw a
-record under another peer's id; the dial then fails on the key check.
+record under another peer's id; the dial then fails on the key check. Two
+announcers with one identity (a copied `~/.entangle` directory) conflict: mDNS
+renames one to `<peer-id> (2)`, and that one is ignored.
 
 ### The order
 
