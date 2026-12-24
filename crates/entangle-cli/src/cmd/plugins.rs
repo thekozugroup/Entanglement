@@ -1074,7 +1074,7 @@ impl OutputSink {
     }
 
     /// Deliver `output`, reporting where it went when that is not obvious.
-    fn write(&self, output: &[u8]) -> anyhow::Result<()> {
+    pub(crate) fn write(&self, output: &[u8]) -> anyhow::Result<()> {
         match self {
             Self::Pretty => {
                 match std::str::from_utf8(output) {

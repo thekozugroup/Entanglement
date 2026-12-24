@@ -39,7 +39,7 @@ use entangle_types::{
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::cmd::plugins::allow_local;
+use crate::cmd::plugins::{allow_local, OutputSink};
 use crate::config;
 use crate::daemon_not_running_error;
 
@@ -161,6 +161,16 @@ pub struct DispatchArgs {
     /// Print the result as one JSON object.
     #[arg(long)]
     pub json: bool,
+
+    /// Write the raw output bytes to stdout with nothing added, for piping;
+    /// the placement and replica lines go to stderr.
+    #[arg(long, conflicts_with_all = ["output_file", "json"])]
+    pub raw: bool,
+
+    /// Write the raw output bytes to this file; the placement and replica
+    /// lines go to stderr.
+    #[arg(long, conflicts_with = "json")]
+    pub output_file: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -443,8 +453,10 @@ fn compute_result(result: DispatchResult) -> ComputeDispatchResult {
     }
 }
 
-fn print_dispatch_output(r: &ComputeDispatchResult, json: bool) -> anyhow::Result<()> {
-    if json {
+/// Print a result as `a` asks: one JSON object, a text report on stdout, or
+/// (`--raw`, `--output-file`) the output bytes alone and the report on stderr.
+fn print_dispatch_output(r: &ComputeDispatchResult, a: &DispatchArgs) -> anyhow::Result<()> {
+    if a.json {
         let body = serde_json::json!({
             "chosen_peer": r.chosen_peer,
             "score": r.score,
@@ -463,17 +475,37 @@ fn print_dispatch_output(r: &ComputeDispatchResult, json: bool) -> anyhow::Resul
         println!("{}", serde_json::to_string(&body)?);
         return Ok(());
     }
-    println!("Chosen: {} (score={:.2})", r.chosen_peer, r.score);
-    println!("Reason: {}", r.reason);
-    if let Some(t) = &r.task_id {
-        println!("Task: {t}  (entangle trace task {t})");
+    match OutputSink::from_flags(a.output_file.clone(), a.raw) {
+        OutputSink::Pretty => {
+            write_report(&mut std::io::stdout().lock(), r, true)?;
+            Ok(())
+        }
+        sink => {
+            write_report(&mut std::io::stderr().lock(), r, false)?;
+            sink.write(&r.output)
+        }
     }
-    match std::str::from_utf8(&r.output) {
-        Ok(s) if !s.contains('\x00') => println!("Output: {s}"),
-        _ => println!("Output: {}", BASE64.encode(&r.output)),
+}
+
+/// The text report of a result, with or without its `Output:` line.
+fn write_report(
+    w: &mut dyn std::io::Write,
+    r: &ComputeDispatchResult,
+    with_output: bool,
+) -> std::io::Result<()> {
+    writeln!(w, "Chosen: {} (score={:.2})", r.chosen_peer, r.score)?;
+    writeln!(w, "Reason: {}", r.reason)?;
+    if let Some(t) = &r.task_id {
+        writeln!(w, "Task: {t}  (entangle trace task {t})")?;
+    }
+    if with_output {
+        match std::str::from_utf8(&r.output) {
+            Ok(s) if !s.contains('\x00') => writeln!(w, "Output: {s}")?,
+            _ => writeln!(w, "Output: {}", BASE64.encode(&r.output))?,
+        }
     }
     if let Some(c) = &r.executed_component {
-        println!("Component: {c}");
+        writeln!(w, "Component: {c}")?;
     }
     if r.attempts.len() > r.replicas.len().max(1) {
         for at in &r.attempts {
@@ -483,29 +515,31 @@ fn print_dispatch_output(r: &ComputeDispatchResult, json: bool) -> anyhow::Resul
                 None => at.kind.clone(),
             };
             match &at.error {
-                Some(e) => println!(
+                Some(e) => writeln!(
+                    w,
                     "Attempt: replica {} {kind} on {} ({place}) {} after {}ms: {e}",
                     at.replica, at.peer, at.outcome, at.elapsed_ms
-                ),
-                None => println!(
+                )?,
+                None => writeln!(
+                    w,
                     "Attempt: replica {} {kind} on {} ({place}) {} after {}ms",
                     at.replica, at.peer, at.outcome, at.elapsed_ms
-                ),
+                )?,
             }
         }
     }
     if r.replicas.len() > 1 {
         if let Some(h) = &r.policy_hash {
-            println!("Policy: {h}");
+            writeln!(w, "Policy: {h}")?;
         }
         if let Some((agreeing, pairs)) = r.pair_agreement {
-            println!("Agreement: {agreeing} of {pairs} replica pairs");
+            writeln!(w, "Agreement: {agreeing} of {pairs} replica pairs")?;
         }
         for rep in &r.replicas {
             let place = if rep.remote { "remote" } else { "local" };
             match &rep.error {
-                Some(e) => println!("Replica: {} ({place}) {}: {e}", rep.peer, rep.status),
-                None => println!("Replica: {} ({place}) {}", rep.peer, rep.status),
+                Some(e) => writeln!(w, "Replica: {} ({place}) {}: {e}", rep.peer, rep.status)?,
+                None => writeln!(w, "Replica: {} ({place}) {}", rep.peer, rep.status)?,
             }
         }
     }
@@ -546,7 +580,7 @@ async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
 
     let client = rpc_client();
     match client.compute_dispatch(params).await {
-        Ok(r) => print_dispatch_output(&r, a.json),
+        Ok(r) => print_dispatch_output(&r, &a),
         Err(RpcError::DaemonNotRunning(_)) => {
             if allow_local() {
                 let limits = (max_output_bytes, max_attempts);
@@ -688,7 +722,7 @@ async fn dispatch_local(
         .await
         .map_err(|e| anyhow::anyhow!("dispatch error: {e}"))?;
 
-    print_dispatch_output(&compute_result(result), a.json)
+    print_dispatch_output(&compute_result(result), a)
 }
 
 #[cfg(test)]

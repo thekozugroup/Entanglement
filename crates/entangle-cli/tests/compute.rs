@@ -278,6 +278,47 @@ fn allow_local_dispatch_loads_and_runs_the_task_plugin() {
         .stderr(predicate::str::contains("holds"));
 }
 
+/// `--raw` and `--output-file` deliver the output bytes alone; the report
+/// moves to stderr.
+#[test]
+fn dispatch_raw_and_output_file_deliver_the_exact_bytes() {
+    let tmp = TempDir::new().unwrap();
+    let pkg = tmp.path().join("pkg");
+    let id = install_hello(&tmp, &pkg);
+    let dispatch = || {
+        let mut cmd = entangle(&tmp);
+        cmd.args(["--allow-local", "compute", "dispatch", &id])
+            .args(["--input", "world", "--plugin-dir"])
+            .arg(&pkg);
+        cmd
+    };
+    dispatch()
+        .arg("--raw")
+        .assert()
+        .success()
+        .stdout("Hello, world!")
+        .stderr(predicate::str::contains("Chosen: "))
+        .stderr(predicate::str::contains("Output:").not());
+
+    let out = tmp.path().join("out.bin");
+    dispatch()
+        .arg("--output-file")
+        .arg(&out)
+        .assert()
+        .success()
+        .stdout("")
+        .stderr(predicate::str::contains("Chosen: "));
+    assert_eq!(std::fs::read(&out).unwrap(), b"Hello, world!");
+
+    for flags in [&["--raw", "--json"][..], &["--raw", "--output-file", "x"]] {
+        dispatch()
+            .args(flags)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("cannot be used with"));
+    }
+}
+
 /// Without a package to load the local path says so instead of "not loaded".
 #[test]
 fn allow_local_dispatch_without_a_plugin_package_explains_itself() {

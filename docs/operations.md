@@ -914,6 +914,11 @@ one `Attempt:` line each in text mode when there was more than one) and
 counted in `entangle_scheduler_retries_total` /
 `entangle_scheduler_speculative_total` (§14a).
 
+In text mode `compute dispatch` prints its report lines and `Output:` on
+stdout, the output in base64 when it is not text. To get the exact bytes use
+`--raw` (the bytes alone on stdout) or `--output-file <PATH>`; both move the
+report lines to stderr and cannot be combined with `--json`.
+
 ### Submit-time determinism check
 
 A plugin declares non-determinism in its manifest:
