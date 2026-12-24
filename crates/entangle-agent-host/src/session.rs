@@ -262,6 +262,30 @@ impl AgentSession {
         &self.found.unmediated
     }
 
+    /// The user's MCP configuration as it was when the session was prepared,
+    /// as JSON text to keep next to the session (spec §8.3 item 2): each
+    /// file that was read, and its text. Of a file the agent keeps its own
+    /// state in, only the MCP sections. May hold credentials.
+    pub fn original_config(&self) -> Result<Vec<u8>, SessionError> {
+        let files: Vec<serde_json::Value> = self
+            .found
+            .originals
+            .iter()
+            .map(|o| {
+                serde_json::json!({
+                    "path": o.path.as_str(),
+                    "mcp_sections_only": o.mcp_only,
+                    "text": String::from_utf8_lossy(&o.relevant()),
+                })
+            })
+            .collect();
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "agent": self.adapter.name(),
+            "files": files,
+        }))
+        .map_err(|e| AdapterError::Parse(e.to_string()).into())
+    }
+
     /// How to launch the agent. Errors before [`activate`](Self::activate).
     pub fn launch_plan(&self) -> Result<&LaunchPlan, SessionError> {
         self.active.as_ref().ok_or(SessionError::NotActivated)

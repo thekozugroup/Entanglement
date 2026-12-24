@@ -255,15 +255,20 @@ pub struct SessionOwner {
     pub agent: String,
     /// Unix seconds when it started.
     pub started_unix: u64,
+    /// Port of the session's gateway on the loopback interface (absent in a
+    /// record of an older version).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_port: Option<u16>,
 }
 
 /// Record this process as the owner of `dir` (called by `entangle agent
 /// run` right after the session directory is created).
-pub fn write_session_owner(dir: &Path, agent: &str) -> Result<()> {
+pub fn write_session_owner(dir: &Path, agent: &str, gateway_port: Option<u16>) -> Result<()> {
     let owner = SessionOwner {
         pid: std::process::id(),
         agent: agent.to_owned(),
         started_unix: crate::cmd::pairlog::now(),
+        gateway_port,
     };
     entangle_fsutil::atomic_write(
         &dir.join(SESSION_OWNER),
@@ -349,8 +354,12 @@ pub fn cleanup_sessions(root: &Path, all: bool) -> Result<Vec<SessionOutcome>> {
             Some(o) if pid_alive(o.pid) => (
                 false,
                 format!(
-                    "in use by `entangle agent run` (pid {}, {})",
-                    o.pid, o.agent
+                    "in use by `entangle agent run` (pid {}, {}{})",
+                    o.pid,
+                    o.agent,
+                    o.gateway_port
+                        .map(|p| format!(", gateway port {p}"))
+                        .unwrap_or_default()
                 ),
             ),
             Some(o) => (
@@ -387,16 +396,32 @@ pub fn cleanup_sessions(root: &Path, all: bool) -> Result<Vec<SessionOutcome>> {
 
 /// `entangle agent host cleanup [--all]`.
 pub fn run_cleanup(all: bool, json: bool) -> Result<()> {
-    let root = crate::cmd::agent::sessions_root();
-    let outcomes = cleanup_sessions(&root, all)?;
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({ "sessions_root": root, "sessions": outcomes })
-        );
-        return Ok(());
+    let roots = crate::cmd::agent_state::session_roots()?;
+    if !json {
+        return cleanup_roots(&roots, all);
     }
-    print_cleanup(&root, &outcomes);
+    let mut outcomes = Vec::new();
+    for root in &roots {
+        outcomes.extend(cleanup_sessions(root, all)?);
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "sessions_root": roots.first(), "sessions_roots": roots, "sessions": outcomes
+        })
+    );
+    Ok(())
+}
+
+/// Clean up and report every directory sessions were started in; one that
+/// holds none is reported only when it is the current one.
+fn cleanup_roots(roots: &[std::path::PathBuf], all: bool) -> Result<()> {
+    for (i, root) in roots.iter().enumerate() {
+        let outcomes = cleanup_sessions(root, all)?;
+        if i == 0 || !outcomes.is_empty() {
+            print_cleanup(root, &outcomes);
+        }
+    }
     Ok(())
 }
 
@@ -590,9 +615,7 @@ pub async fn run_uninstall(a: UninstallArgs) -> Result<i32> {
     };
 
     println!("\n{}", st.bold("[2/4] Agent session directories"));
-    let root = crate::cmd::agent::sessions_root();
-    let outcomes = cleanup_sessions(&root, true)?;
-    print_cleanup(&root, &outcomes);
+    cleanup_roots(&crate::cmd::agent_state::session_roots()?, true)?;
 
     println!("\n{}", st.bold("[3/4] Your agent configs"));
     let mut changed = 0;
@@ -699,12 +722,13 @@ mod tests {
                 pid: u32::MAX - 7,
                 agent: "codex".into(),
                 started_unix: 0,
+                gateway_port: None,
             })
             .unwrap(),
         )
         .unwrap();
         let live = mk("sess-aaaaaaaaaaaaaaaa");
-        write_session_owner(&live, "claude-code").unwrap();
+        write_session_owner(&live, "claude-code", Some(4242)).unwrap();
         let fresh_unowned = mk("sess-bbbbbbbbbbbbbbbb");
         let not_ours = mk("my-settings");
         std::fs::write(not_ours.join("settings.json"), "{}").unwrap();

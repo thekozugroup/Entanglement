@@ -38,7 +38,13 @@ directly.
 5. On exit the gateway stops, downstream MCP server processes are killed,
    and the session directory is deleted. If the original config changed
    meanwhile, a warning (`ENTANGLE-E0660`) is printed, also when the agent
-   could not be launched.
+   could not be launched. It names the copy of the original configuration
+   that was made at the start:
+   `~/.entangle/agent-host/<agent>/<session>/original-mcp-config.json` (mode
+   0600; it can hold credentials). It lists each file that was read with its
+   text; of `~/.claude.json`, only the MCP sections. The copy is deleted at
+   the end of a session that left the originals unchanged, and otherwise by
+   the first session after 30 days.
 
 Ctrl-C does not end the session. Interactive agents use it to interrupt
 the current turn, so the agent decides what it means and the session lasts
@@ -162,6 +168,13 @@ prompt. When that program is in a directory the agent can write (the project,
 a package cache you granted), the agent can change what your next session
 starts outside the sandbox. Keep the programs of your MCP servers outside
 such directories.
+
+**The agent's executable.** `entangle agent run` records the SHA-256 of the
+file it starts in `~/.entangle/agent-host/agent-binaries.json` and prints a
+`note:` when it changed since the last session or is started from another
+path. The session starts all the same, because agents update themselves. Only
+that one file is compared: for an agent installed with npm it can be a small
+script that starts the real program.
 
 Note: the spec's example sets `CLAUDE_CONFIG_DIR` for the session. The
 adapter uses `--mcp-config` instead, because `CLAUDE_CONFIG_DIR` would also

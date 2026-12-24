@@ -1,7 +1,7 @@
 //! `entangle agent {run,list}` — launch an AI coding agent behind the MCP
 //! gateway (spec §8.3).
 
-use crate::cmd::{agent_consent, agent_sandbox};
+use crate::cmd::{agent_consent, agent_sandbox, agent_state};
 use anyhow::{anyhow, bail, Context, Result};
 use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
@@ -451,6 +451,13 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     let address = handle.base_url();
     audit.started(address, server_names);
 
+    let copy = match agent_state::OriginalCopy::write(&session, &session_id) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!("warning: no copy of your original MCP configuration was kept: {e:#}");
+            None
+        }
+    };
     let outcome = launch(
         &mut session,
         &args,
@@ -477,11 +484,18 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         .count();
     tracing::info!(session = %session_id, tool_calls = calls.len(), denied, "agent session ended");
 
-    if let Err(e) = cleanup {
+    match (cleanup, copy) {
+        (Ok(()), Some(copy)) => copy.remove(),
+        (Ok(()), None) => {}
         // The agent's exit status (or launch error) is still the primary
         // result, but a modified original config is something the operator
         // must see either way.
-        eprintln!("warning: {e}");
+        (Err(e), Some(copy)) => eprintln!(
+            "warning: {e}. The configuration as it was when the session started is in {} (for \
+             30 days)",
+            copy.path().display()
+        ),
+        (Err(e), None) => eprintln!("warning: {e}"),
     }
     outcome
 }
@@ -586,14 +600,24 @@ async fn launch(
 ) -> Result<i32> {
     // `activate` creates the directory (mode 0700, missing parents too) and
     // owns it: it is removed if activation fails and by `cleanup` otherwise.
-    let dir = utf8(sessions_root().join(session_id))?;
+    let root = sessions_root();
+    if let Err(e) = agent_state::record_session_root(&root) {
+        eprintln!(
+            "warning: {e:#}; `entangle uninstall` will not find the sessions in {}",
+            root.display()
+        );
+    }
+    let dir = utf8(root.join(session_id))?;
     let plan = session
         .activate(&dir, base_url, TOKEN_ENV)
         .context("writing session config")?
         .clone();
     // Who owns the directory, so `entangle agent host cleanup` can tell a
     // live session from one a SIGKILL left behind.
-    if let Err(e) = crate::cmd::install::write_session_owner(dir.as_std_path(), session.agent()) {
+    let port = base_url.parse().ok().and_then(|u: url::Url| u.port());
+    if let Err(e) =
+        crate::cmd::install::write_session_owner(dir.as_std_path(), session.agent(), port)
+    {
         tracing::warn!(error = %format!("{e:#}"), "session owner not recorded; `entangle agent host cleanup` will treat this directory as unowned");
     }
 
@@ -616,6 +640,11 @@ async fn launch(
     let program = agent_sandbox::resolve_program(&bin)
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
         .with_context(not_found)?;
+    match agent_state::check_agent_binary(session.agent(), &program) {
+        Ok(None) => {}
+        Ok(Some(notice)) => eprintln!("note: {notice}"),
+        Err(e) => eprintln!("warning: the agent's executable could not be checked: {e:#}"),
+    }
     let mut cmd = tokio::process::Command::new(&program);
     cmd.args(&plan.args)
         .args(&args.agent_args)

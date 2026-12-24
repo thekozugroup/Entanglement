@@ -3172,13 +3172,14 @@ know.
 
 **`entangle agent host cleanup`** removes per-session agent config
 directories that were left behind: a session killed with SIGKILL cannot remove
-its own. `entangle agent run` records its pid in each session directory; a
+its own. `entangle agent run` records its pid and the gateway's port in each session directory; a
 directory whose owner is gone (or that has no owner record and is more than a
 day old) is removed, a live one is kept. `--all` removes every session
-directory, in use or not. Only `sess-*` directories directly under the
-sessions root (`$ENTANGLE_SESSIONS_DIR`, else
-`$XDG_RUNTIME_DIR/entangle/sessions`, else `~/.entangle/sessions`) are
-removed, never through a symbolic link; your own configs are never touched.
+directory, in use or not. It looks in the current sessions root
+(`$ENTANGLE_SESSIONS_DIR`, else `$XDG_RUNTIME_DIR/entangle/sessions`, else
+`~/.entangle/sessions`), in `~/.entangle/sessions`, and in every root that
+`entangle agent run` recorded in `~/.entangle/agent-host/session-roots.json`.
+Only `sess-*` directories directly under these roots are removed, never through a symbolic link; your own configs are never touched.
 
 **`entangle uninstall`**:
 

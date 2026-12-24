@@ -7,7 +7,7 @@ use assert_cmd::Command;
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 /// Records its arguments, one per line, and copies its config directory.
@@ -19,6 +19,7 @@ cfg="${CODEX_HOME:+$CODEX_HOME/config.toml}"
 [ -n "$cfg" ] || cfg="$2"
 cp -L "$(dirname "$cfg")"/*.* "$OUT/" 2>/dev/null
 [ -z "$EDIT" ] || printf '%s' "$EDITED" > "$EDIT"
+cp "$ENTANGLE_SESSIONS_DIR"/sess-*/.entangle-session.json "$OUT/owner"
 if [ -n "$CALL" ]; then
   url=$(sed -n 's/^ *url = "\([^"]*\)".*/\1/p' "$cfg" | head -n 1)
   for tool in $CALL; do
@@ -160,6 +161,24 @@ fn claude_user_project_and_local_servers_are_routed() {
     );
     assert!(err.contains("ENTANGLE-E0660"), "{err}");
     assert!(err.contains(".claude.json (changed: MCP servers)"), "{err}");
+    // And the original is kept.
+    let kept = err.split(" is in ").nth(1).unwrap();
+    let kept = kept.split(" (for").next().unwrap();
+    assert!(kept.starts_with(
+        f.path("home/.entangle/agent-host/claude-code")
+            .to_str()
+            .unwrap()
+    ));
+    let mode = fs::metadata(kept).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let text = fs::read_to_string(kept).unwrap();
+    assert!(
+        text.contains("user-server") && !text.contains("numStartups"),
+        "{text}"
+    );
+    // It is the only one: the first session's was removed at its end.
+    let dir = Path::new(kept).parent().unwrap().parent().unwrap();
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
 }
 
 /// The agent can write to a project's section of `~/.claude.json` for a
@@ -332,5 +351,40 @@ fn opencode_servers_of_every_layer_are_routed() {
             .as_str()
             .unwrap()
             .ends_with(&format!("/mcp/{name}")));
+    }
+}
+
+/// `cleanup` and `uninstall` look in every directory sessions were started
+/// in, and the session record names the gateway's port.
+#[test]
+fn sessions_are_found_in_every_root_that_was_used() {
+    let f = Fixture::new();
+    for root in ["one", "two"] {
+        stderr(
+            f.run("claude-code", &[])
+                .env("ENTANGLE_SESSIONS_DIR", f.path(root)),
+            true,
+        );
+        let owner: Value = serde_json::from_str(&f.out("owner")).unwrap();
+        assert!(
+            owner["gateway_port"].as_u64().is_some_and(|p| p > 0),
+            "{owner}"
+        );
+        // What a killed session leaves behind.
+        let left = f.path(root).join("sess-0123456789abcdef");
+        fs::create_dir(&left).unwrap();
+        let dead = json!({"pid": u32::MAX - 7, "agent": "codex", "started_unix": 0});
+        fs::write(left.join(".entangle-session.json"), dead.to_string()).unwrap();
+    }
+    let out = f
+        .entangle()
+        .env_remove("ENTANGLE_SESSIONS_DIR")
+        .args(["agent", "host", "cleanup", "--json"])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    assert_eq!(v["sessions"].as_array().unwrap().len(), 2, "{v}");
+    for root in ["one", "two"] {
+        assert_eq!(fs::read_dir(f.path(root)).unwrap().count(), 0);
     }
 }
