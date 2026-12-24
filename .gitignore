@@ -28,3 +28,6 @@ SECURITY_SCAN.md
 *.orig
 .idea/
 .vscode/
+
+# Python bytecode of the scripts
+__pycache__/
