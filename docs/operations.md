@@ -400,8 +400,10 @@ canonical range table, maintained in
 | E0042–E0043 | Tier violations (plugin tier vs. capability requirement, or vs. daemon ceiling) |
 | E0100–E0122 | Authentication / authorization (signature verification, publisher trust, capability grants) |
 | E0123–E0127 | Capability broker: duplicate registration (E0123), operator `deny_capabilities` refusal (E0124), revoked capability (E0125), invalid `deny_capabilities` pattern (E0126), tier ceiling on a grant (E0127) — see §18 |
+| E0128–E0140 | Bridge tokens and the content of capability tokens (`entangle_biscuits::bridge::BridgeError`, `entangle_biscuits::ContentError`; E0128–E0136 in use) |
 | E0200–E0203 | Manifest / plugin id validation; malformed (E0202) or unknown (E0203) capability parameters |
 | E0230–E0239 | Cosign requirement for plugins (`[trust] require_cosign`, §21): the program is missing, cannot run or does not finish in 60 s (E0230); the plugin has no cosign signature (E0231); cosign refused it, or the identity or issuer does not match (E0232); the settings name no identity or issuer, or are not valid (E0233). Each refuses the plugin. E0234–E0239 are reserved |
+| E0250–E0259 | The Docker plugin ([`plugins/docker`](../plugins/docker/README.md)): unusable `docker.toml` (E0250), malformed request (E0251), image not in the allowlist (E0252), container of another creator (E0253), mount refused (E0254), Docker unreachable (E0255), refused by Docker (E0256), unusable answer (E0257), too many containers (E0258), forbidden by the configuration (E0259) |
 | E0300–E0301 | Task execution (output-size limit, timeout) |
 | E0302–E0305 | Integrity policy enforcement (`entangle-runtime`) |
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
@@ -427,6 +429,7 @@ canonical range table, maintained in
 | E0920–E0939 | Operator log and trace stores (`entangle_observability::QueryError`, `entangle logs`, `entangle trace task`; see §14d, §14e): unknown log source (E0920), a plugin name matching several plugins (E0921), an invalid log query parameter (E0922), no spans recorded for a task or trace id (E0923), an id that is neither a task UUID nor a trace id (E0924) |
 | `ENTANGLE-E0925`–`E0927` | Maintenance (§34): the log file is the daemon's output but not opened for appending, so it is not rotated (E0925); an installed package was not precompiled, with the reason (E0926); the keyring cannot be read, so nothing is precompiled (E0927). |
 | E0940–E0949 | Plugin distribution, CLI side (`entangle-cli` `cmd::dist`, `cmd::pack`, `cmd::mirror`, `cmd::repro`) — see §13, §19: a pack holding packages from publishers not in the keyring (E0940); `entangle pack` cannot resolve or write what was asked (E0941); a floating WIT import in a plugin project (E0942); a missing, inexact, ambiguous or overridden toolchain pin, or a compiler wrapper (E0943); a damaged mirror setting (E0944); a package that is not what was asked for (E0945); a refused downgrade (E0946); an OCI publisher pin mismatch or a damaged pin file (E0947); a `--trust-pack-keys` list that is not the pack's unknown keys (E0948); an `--out` that exists and is not a package directory (E0949) |
+| E0970–E0989 | Package builds (`entangle-cli` `cmd::repro`, `cmd::build_env`, `cmd::crate_ids`) — see §19: cargo configuration outside the project that changes the build (E0970); a source date epoch that is not usable (E0971); the crate-identity step around rustc failed (E0972); a directory whose `Cargo.toml` is not a package (E0973); `verify --clone` has no recorded commit to clone (E0974) |
 | E9999 | Internal / unexpected |
 
 A handful of other crates layer additional codes into gaps in that range for
@@ -450,7 +453,8 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0440` | A file of a package directory is a symbolic link, is not a regular file, or is larger than its limit (§13, "Size limits"). Nothing was loaded. Replace the link with the file itself. |
 | `ENTANGLE-E0441` | `plugin.wasm.sig` or `plugin.bin.sig` is not a TOML signature bundle. Build or download the package again. |
 | `ENTANGLE-E0450`–`E0463` | Remote-request capability tokens (`mesh.peer`, see §21): E0450 no token while `[trust] require_capability_tokens = true` (re-pair with `entangle pair`); E0451 not a biscuit or too large; E0452 does not verify under this node's identity key; E0453 issued to another peer than the presenter; E0454 does not grant `mesh.peer`; E0455 per-request expiry missing or more than 60 s (+30 s skew) ahead (a large frame's late-arrival grace extends acceptance past the per-request expiry, never this window); E0456 bound to another request; E0457 not exactly one nonce; E0458 replayed nonce; E0459 replay cache full (retry shortly); E0460 revoked on this node; E0461 a block holds content other than the accepted facts; E0462 a template restriction (`gpu_job`, `agent_session`) is not met; E0463 `revoked-tokens.toml` unreadable, so every token is refused. Expiry failures use `ENTANGLE-E0412`. |
-| `ENTANGLE-E0420`–`E0425` | Bridge (cross-node relay) biscuit attenuation violations — missing fact, TTL/rate/byte-cap ceiling exceeded, or destination-pin mismatch (E0420–E0424); E0425 is a relay whose cumulative `total_bytes_cap` budget is exhausted. |
+| `ENTANGLE-E0420`–`E0425` | Bridge (cross-node relay) biscuit attenuation violations — missing fact, TTL/rate/byte-cap ceiling exceeded, or destination-pin mismatch (E0420–E0424); E0425 is a relay whose cumulative `total_bytes_cap` budget is exhausted. The ceilings are one hour, 1 MiB/s and 1 GiB. No network path uses bridge tokens yet. |
+| `ENTANGLE-E0128`–`E0136` | Bridge tokens and token content: E0128 a bridge token used by another peer than the bridge it was issued to, or issued to nobody; E0129 bridge facts in the authority block instead of an appended block; E0130 a token holds something the verifier does not accept (unknown fact, rule, check over anything but `time`, third-party block, grant outside the authority block, a bridge token presented as a direct grant); E0131 a fact stated twice; E0132 a check in the token does not hold; E0133 more relayed bytes per second than the token allows; E0134 bridge token revoked on this node; E0135 the revocation set cannot be read, so every bridge token is refused; E0136 too many live bridge tokens to count bytes for. |
 | `ENTANGLE-E0580`–`E0583` | `[runtime.inference]` at daemon start or `config set`: the endpoint is not `http://<loopback IP>:<port>` (E0580) or is on another machine (E0581), the list of models is empty or malformed (E0582), a limit is out of range (E0583). See §33. |
 | `ENTANGLE-E0584`–`E0587` | Inference request refused before it reaches the server: model not named in the config (E0584), `max_concurrent` requests already running (E0585), request too large (E0586) or in another format (E0587). See §33. |
 | `ENTANGLE-E0588`–`E0593` | Inference request failed: no answer from the server (E0588), an HTTP error status or a redirect (E0589), a response that is not a complete event stream (E0590) or is too large (E0591), the time limit passed (E0592), the receiver of the output went away (E0593). See §33. |
@@ -508,13 +512,18 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0940` | `plugins install <pack>`: a package is signed by a publisher key that is not in your keyring. The message gives the fingerprint and the `entangle keyring add` command; `--trust-pack-keys <FP>[,<FP>...]` adds exactly those keys. Nothing was installed (§13). |
 | `ENTANGLE-E0941` | `entangle pack`: an argument is not a package, matches no (or several) installed plugins, two packages have one plugin name, or the output file exists (`--force`) (§13). |
 | `ENTANGLE-E0942` | `plugins build`: a WIT import (or `[build] wit_world`) does not name an exact `@x.y.z` version; the message lists each one. Nothing was built (§19). |
-| `ENTANGLE-E0943` | `plugins build`: no `rust-toolchain.toml` in the project or its workspace root, a `channel` that is not an exact release, a pin that is not the compiler in use (or a pinned toolchain that is not installed), both `rust-toolchain` and `rust-toolchain.toml` in one directory, or a compiler wrapper / `rustc` override. Nothing was built (§19). For `plugins install NAME`, `quickstart` and `verify --rebuild` the same text is a warning. |
+| `ENTANGLE-E0943` | `plugins build`: no `rust-toolchain.toml` in the project or its workspace root, a `channel` that is not an exact release, a pin that is not the compiler in use (or a pinned toolchain that is not installed), both `rust-toolchain` and `rust-toolchain.toml` in one directory, or a compiler wrapper / `rustc` override (`$RUSTC` included). Nothing was built (§19). For `plugins install NAME`, `quickstart` and `verify --rebuild` the same text is a warning. |
 | `ENTANGLE-E0944` | `~/.entangle/mirror.toml` is unreadable or malformed; rewrite it with `entangle mirror set` or remove it with `entangle mirror unset` (§13). |
 | `ENTANGLE-E0945` | `plugins install`: the validly signed package is not what was asked for: a URL whose file name is not the signed `<name>-<version>.tar.zst` (or that differs from `--expect`), an `oci://` repository/version tag that does not match the plugin, a floating tag with mirror keys configured but no verified listing, or a package not signed by `--publisher`. Nothing was written (§13). |
 | `ENTANGLE-E0946` | `plugins install`: the package is an older version than the one installed for the same publisher; `--allow-downgrade` permits it (§13). |
 | `ENTANGLE-E0948` | `plugins install <pack> --trust-pack-keys`: the fingerprints given are not exactly the pack's keys that your keyring lacks. Nothing was installed (§13). |
 | `ENTANGLE-E0949` | `plugins install --out <DIR>`: `DIR` exists and is not a plugin package directory (nor empty); installing would replace it. Nothing was written (§13). |
 | `ENTANGLE-E0947` | `plugins install oci://…`: the repository is pinned to another publisher (`~/.entangle/oci-publishers.toml`); `--publisher <FP>` re-pins it. Also: that file is unreadable or malformed (§13). |
+| `ENTANGLE-E0970` | `plugins build`: a cargo configuration file above the project's workspace root, or in `$CARGO_HOME`, has a setting that would change the package and that the build cannot override (`[profile.release]`, `[patch]`, `paths`, the wasm target's `linker`, `build.target` for a native plugin). The message lists file and setting. Move it into the project or remove it (§19). A warning for `plugins install NAME`, `quickstart` and `verify --rebuild`. |
+| `ENTANGLE-E0971` | `plugins build`: `SOURCE_DATE_EPOCH` or `--source-date-epoch` is not a number of seconds since 1970 (or is after the year 9999). Nothing was built (§19). |
+| `ENTANGLE-E0972` | A package build could not run rustc with its own crate identities: the compiler could not be started, cargo passed its arguments in a file, or the identity scheme is unknown (§19). |
+| `ENTANGLE-E0973` | `plugins build`: the `Cargo.toml` in the given directory is not a package (a workspace root without `[package]`). Name the plugin's own directory (§19). |
+| `ENTANGLE-E0974` | `plugins verify --rebuild --clone`: the package records no git commit, or changes on top of it, or the repository holding `--source` does not have the commit. Fetch it, or verify without `--clone` (§19). |
 | `ENTANGLE-W0214` | **Warning (audit).** A plugin was unloaded and disabled because `max_tier_allowed` was lowered below its tier; one entry per plugin (§16). |
 | `ENTANGLE-I0215` | **Info (audit).** Summary written after a ceiling lowering completes (§16). |
 | `ENTANGLE-I0216` | **Info (audit).** The operator cancelled a ceiling lowering; the previous ceiling stays (§16). |
@@ -1099,7 +1108,7 @@ reported as *reduced* (UDP not isolated) rather than silently accepted.
 | `storage.share.<n>` | `~/.entangle/data/shares/<n>` (ro / rw / rw-scoped per mode) = `$ENTANGLE_SHARE_<N>`; `<n>` must match `[a-z0-9][a-z0-9_-]*`, so a share can never name a path outside `shares/` (`ENTANGLE-E0743`) |
 | `net.lan`, `net.wan` | IP networking as a whole (no per-host allowlist yet — wasm plugins get per-address rules, §18); an operator denial of either refuses both to a native plugin |
 | `compute.gpu` | read, write and ioctl on `/dev/dri`, `/dev/kfd`, `/dev/nvidia*` when present (ordinary scopes never get device ioctls) |
-| `host.docker-socket` | rw `/var/run/docker.sock` + `AF_UNIX` sockets |
+| `host.docker-socket` | rw `/var/run/docker.sock` (when it exists at the time of the call) + `AF_UNIX` sockets |
 
 **Where things live.** Verified binaries are staged (never run from the
 package directory) under `~/.entangle/native/entangle-native-<name>-<random>/`
@@ -1747,7 +1756,7 @@ Local endpoints
 
 Trusted peers (2)
   desk  7a21…  [trusted]
-    mdns       192.168.1.31:7001   sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
+    mdns       192.168.1.31:41641  sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
     iroh       192.168.1.31:41641  address book ([scheduler] peers)  rtt 3.2 ms
     route: local -> iroh  (last used: local, 12s ago)
       skipped tailscale: not running on this node
@@ -2468,10 +2477,39 @@ the time.
 `plugin.wasm.sig` and `provenance.json`, a deterministic archive
 `<dir>/dist/<name>-<version>.tar.zst` with its detached signature
 (`…tar.zst.sig`) and prints its SHA-256. Two builds of the same
-source produce the same bytes: absolute paths are remapped out of the wasm
+source produce the same bytes, wherever the source and its path dependencies are: absolute paths are remapped out of the wasm
 (`--remap-path-prefix` for the project, path dependencies, the cargo target directory,
-`$CARGO_HOME`, `$RUSTUP_HOME`, the sysroot), the signature timestamp is `SOURCE_DATE_EPOCH` (default
-2024-01-01T00:00:00Z), the tar is normalised and zstd uses fixed parameters.
+`$CARGO_HOME`, `$RUSTUP_HOME`, the sysroot), rustc gets crate identities that do not contain a
+path (below), the signature timestamp is `--source-date-epoch SECONDS`, else `SOURCE_DATE_EPOCH`,
+else 2024-01-01T00:00:00Z (a value that is not a number is refused, `ENTANGLE-E0971`), the tar is
+normalised and zstd uses fixed parameters.
+
+* **Crate identities.** cargo hashes the absolute path of a path dependency outside the
+  project's workspace (an SDK checkout, for example) into the `-C metadata` value of every
+  crate that uses it, and the compiled component depends on that value. The build runs
+  rustc through the `entangle` executable, which replaces the value by a hash of the package
+  name and version, crate name, crate types, target and features. The same hash in the
+  path of code that a build script generates (`OUT_DIR`) is remapped. `provenance.json` names the scheme (`"crate_ids": "entangle-crate-ids-1"`). The build
+  uses `entangle-package/` in cargo's target directory, apart from ordinary builds.
+  Not covered: code that stores `env!("OUT_DIR")` or `env!("CARGO_MANIFEST_DIR")` as text
+  contains that path, and packages that `Cargo.lock` lists with one name and version from
+  two sources keep cargo's value.
+* **Settings around the project.** `CARGO_PROFILE_*`, `CARGO_BUILD_TARGET`,
+  `RUSTC_BOOTSTRAP` and the wasm target's linker variable are removed from the build's
+  environment (a removed variable that would have changed the build is named), and a
+  wrapper, compiler or `rustflags` in `~/.cargo/config.toml` has no effect. `[profile.release]`, `[patch]`, `paths` and the wasm target's `linker` in a cargo
+  configuration file outside the project cannot be overridden and are refused
+  (`ENTANGLE-E0970`). Configuration files inside the project, up to its workspace root,
+  apply. Other variables reach build scripts and macros, and so does an `[env]` table.
+* **`provenance.json`** (schema 2) holds the digests of the project, of its path
+  dependencies and, for a workspace member, of the workspace files that apply to it
+  (`Cargo.toml`, `Cargo.lock`, toolchain and cargo configuration files); the git commit and
+  `git_dirty`, which is `true` when those files were not exactly the ones of the commit
+  (changed, untracked, ignored by git, or outside the repository; the build prints a warning);
+  the toolchain, flags and epoch; and the zstd version and thread count of the archive.
+* **`implied_tier`**, the tier that follows from the capabilities, is written into the signed
+  `entangle.toml` and printed. A different value in the source manifest is replaced with a
+  warning. A declared tier below it is refused (`ENTANGLE-E0042`).
 
 * The project **must** have a committed `Cargo.lock`; otherwise the build stops with
   `ENTANGLE-E0830: Cargo.lock missing` before fetching or writing anything. `plugins new`
@@ -2493,7 +2531,7 @@ source produce the same bytes: absolute paths are remapped out of the wasm
   download) exactly that toolchain in the project directory; list the wasm target in the
   file (`targets = ["wasm32-wasip2"]`) so it is installed with it. A wrapper or
   another compiler is refused the same way (`ENTANGLE-E0943`): the
-  `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC`,
+  `RUSTC` (other than `rustc`), `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC`,
   `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` variables, and
   `[build] rustc` / `rustc-wrapper` / `rustc-workspace-wrapper` in a
   `.cargo/config.toml` (or `.cargo/config`) between the project and its workspace root,
@@ -2514,7 +2552,7 @@ source produce the same bytes: absolute paths are remapped out of the wasm
 * The archive is compressed with zstd level 19 on one thread. `--threads N` uses N
   threads and prints a warning: the archive is then up to N independent zstd frames
   (the warning says how many) and is **not bit-stable across thread counts**, so its sha256 and detached signature differ
-  from the default archive's (the contents are identical). Publish the default archive
+  from the default archive's (the contents are identical, except that `provenance.json` records the thread count). Publish the default archive
   where someone is expected to reproduce the digest. A package small enough to be one
   frame (under 64 KiB of tar) gives the default archive whatever N is, and the warning
   says so.
@@ -2534,11 +2572,22 @@ source produce the same bytes: absolute paths are remapped out of the wasm
   (so paths with spaces work), which replaces any `build.rustflags` in `.cargo/config.toml`.
 * `entangle plugins verify --rebuild <package|dist-dir> [--source <dir>]` rebuilds in a
   scratch target dir, with the recorded `SOURCE_DATE_EPOCH`, and compares source digest,
-  toolchain, flags, manifest, wasm and the signature bundle's hashes and `created_at`,
-  then checks the publisher signature against the keyring (`--keyring`, default
-  `~/.entangle/keyring.toml`; an untrusted publisher is a failure). It prints `PASS`
+  git commit, toolchain, flags, manifest, plugin id, wasm and the signature bundle's hashes and
+  `created_at`, then checks the publisher signature against the keyring (`--keyring`, default
+  `~/.entangle/keyring.toml`; an untrusted publisher is a failure), then every other field of
+  `provenance.json` and the bytes of the archive. It prints `PASS`
   (exit 0) or `FAIL: <first difference>` (non-zero). Without `--rebuild` it only checks
   the publisher signature.
+  With `--clone` the source is a fresh local clone of the git repository that holds
+  `--source`, at the recorded commit; changes in the working directory do not matter then.
+  The source may be at another commit than the recorded one, but its files must be those of
+  the recorded commit, unless the record says `git_dirty`. A recorded commit that the
+  repository does not have is a failure. Outside a repository, and in a shallow or partial clone
+  without that commit, the check is not possible: a `NOT checked` note says so.
+  The archive bytes are compared only if this `entangle` has the zstd version that
+  the record names; otherwise a note says so.
+  Packages of earlier versions (provenance schema 1) are rebuilt by the earlier rules, so
+  they reproduce only with their path dependencies at the original path.
 * Cross-host reproducibility (macOS 15, Ubuntu 22.04, Ubuntu 24.04) is checked only in CI:
   `.github/workflows/reproducibility.yml` (signing with the public test key
   `tests/fixtures/repro-ci-key.pem`).
@@ -2633,6 +2682,45 @@ Every connection authenticates the peer's `PeerId` and pins it to the key
 the candidate names (the QUIC handshake, or the tailnet's signed key
 exchange), so a stale or spoofed address can only fail to connect, never
 reach someone else.
+
+### What `mesh.local` advertises
+
+The daemon announces the socket the scheduler endpoint is bound to
+(`[scheduler] bind`): its port, and
+
+* for a concrete address (`bind = "192.168.1.10:0"`), that address alone;
+* for a wildcard (`0.0.0.0`, the default, or `[::]`), the addresses of all
+  interfaces of that family. Each interface carries only the addresses of its
+  own subnet, and the daemon follows interfaces and addresses that come and go
+  (checked every 5 seconds). No default route is needed.
+
+Without a scheduler endpoint (`"local"` without `"iroh"`) the daemon still
+announces itself, on the IPv4 interface addresses, with nothing to dial. The
+pairing listener of `entangle pair` announces its bound socket by the same
+rules.
+
+Not covered: point-to-point interfaces (most VPN tunnels) are not announced
+on, so peers reachable only over such a tunnel need `mesh.tailscale` or a
+`[scheduler] peers` address.
+
+The record also carries the node's hardware, which the scheduler places work
+by. On Linux the advertised memory is the host's total, or the lowest memory
+limit of the daemon's cgroups if that is lower (a container limit, systemd
+`MemoryMax=`); it is read once at start.
+
+### What `mesh.local` accepts
+
+A record is rejected, and the last good one for that peer kept, when its
+instance name is not its `peer_id`, its `public_key` is not the key of that
+`peer_id`, its `mesh_port` is not a port, or none of its addresses can be
+dialled. Unspecified, multicast, broadcast and IPv6 link-local addresses are
+never dialled, loopback addresses only when a record has no other, and at
+most 16 addresses per peer (IPv4 first).
+
+mDNS is not authenticated. A host on the LAN can still announce or withdraw a
+record under another peer's id; the dial then fails on the key check. Two
+announcers with one identity (a copied `~/.entangle` directory) conflict: mDNS
+renames one to `<peer-id> (2)`, and that one is ignored.
 
 ### The order
 

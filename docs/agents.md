@@ -386,6 +386,47 @@ implements itself: its tools are the plugins loaded in the local daemon.
 
 There is no config key for this yet: it is per session, by flag.
 
+### Managing Docker through a plugin
+
+The Docker socket gives root on the host to whoever can use it freely. The
+plugin [`plugins/docker`](../plugins/docker/README.md) (tier 5) holds the
+socket and gives the agent a fixed set of operations: list containers, read
+bounded logs, and run, start, stop and remove containers of its own.
+
+```sh
+entangle plugins install docker --catalog plugins   # from a checkout of the repository
+$EDITOR ~/.entangle/data/plugins/<YOUR_FINGERPRINT>/docker/docker.toml
+entangle agent run claude-code --entangle-tools
+```
+
+The agent sees one tool, `docker` on the server `entangle`. Its `input` is a
+JSON object such as `{"op":"list"}`; `{"op":"help"}` or an empty input
+describes the operations and what the configuration allows. Your
+`docker.toml` decides which images run, which host directories a container
+may see, whether containers have a network, and whether the agent may read the
+logs of all containers or only of its own. Without the file no image runs. The
+sandboxed agent cannot write the file: it is in `~/.entangle`.
+
+There is no operation for a privileged container, the host's network or
+processes, added capabilities, devices, published ports or a path the agent
+chooses, and the plugin refuses to mount a directory that contains a Docker,
+containerd or Podman control socket. The README of the plugin lists what is
+not covered.
+
+**The plugin does not take the Docker socket away from the agent.** If your
+user can open the socket, so can the agent ([What the sandbox does not
+contain](#what-the-sandbox-does-not-contain)); the agent sandbox does not
+block it yet. Until it does, keep your user out of the `docker` group and
+give that group to the daemon alone, for example with `User=<you>` and
+`SupplementaryGroups=docker` in a systemd system unit for `entangled`. The
+plugin then reaches the socket and the agent gets "Permission denied"; this
+was tried with Docker 29.10.1 on Linux. It relies on the agent sandbox, which
+keeps the agent from tracing the daemon's process: do not combine it with
+`--no-sandbox`.
+
+`--allow` and `--deny` see the tool as a whole (`entangle/docker`). To let an
+agent look but not run anything, leave `images` empty.
+
 ## Agents that are not supported yet
 
 The spec (§8.3.1) also lists Aider, Cline and Continue. No adapter ships for

@@ -16,7 +16,10 @@ use biscuit_auth::KeyPair;
 use entangle_biscuits::errors::BiscuitError;
 use entangle_biscuits::{
     attenuate_biscuit,
-    bridge::{BridgeBudget, BridgeError, BridgeVerifyContext, BRIDGE_RATE_LIMIT_MAX_BPS},
+    bridge::{
+        BridgeBudget, BridgeError, BridgeVerifyContext, BRIDGE_RATE_LIMIT_MAX_BPS,
+        BRIDGE_TOTAL_BYTES_MAX, BRIDGE_TTL_MAX_SECS,
+    },
     claims::ClaimSet,
     make_bridge_attenuation, mint, verify_bridge_cap,
 };
@@ -37,11 +40,14 @@ const NOW: i64 = 1_000_000;
 const GOOD_EXPIRES: i64 = NOW + 1_800; // 30 min — within 1-hour ceiling
 const CAP: &str = "compute.gpu";
 
-/// Mint a base capability biscuit (authority block only).
-fn base_biscuit(kp: &KeyPair, _dest: PeerId) -> Vec<u8> {
-    // Bridge base tokens do not carry `issued_to`; destination binding is
-    // enforced by the `dest_pin` attenuation fact (spec §6.4).
-    let claims = ClaimSet::new().capability(CAP);
+/// The bridge every token here is issued to.
+fn bridge_peer() -> PeerId {
+    peer(0xAA)
+}
+
+/// Mint a base capability biscuit (authority block only), issued to the bridge.
+fn base_biscuit(kp: &KeyPair) -> Vec<u8> {
+    let claims = ClaimSet::new().issued_to(bridge_peer()).capability(CAP);
     mint(kp, &claims).expect("mint must succeed")
 }
 
@@ -61,7 +67,7 @@ fn full_bridge_biscuit(
 fn bridge_ctx(dest: PeerId) -> BridgeVerifyContext {
     BridgeVerifyContext {
         now_unix_secs: NOW,
-        local_peer_id: peer(0xAA),
+        bridge_peer_id: bridge_peer(),
         expected_destination: dest,
         require_capability: CAP.into(),
     }
@@ -74,13 +80,14 @@ fn bridge_ctx(dest: PeerId) -> BridgeVerifyContext {
 fn atc_brg_1_full_attenuation_accepted() {
     let kp = root_keypair();
     let dest = peer(0x01);
-    let base = base_biscuit(&kp, dest);
+    let base = base_biscuit(&kp);
     let attenuated = full_bridge_biscuit(&base, &kp, dest, GOOD_EXPIRES, 1_000_000, 10_000_000);
 
     let facts = verify_bridge_cap(&attenuated, &kp.public(), &bridge_ctx(dest))
         .expect("full bridge cap must verify");
 
     assert!(facts.capabilities.contains(&CAP.to_string()));
+    assert_eq!(facts.bridge, bridge_peer());
     assert_eq!(facts.dest_pin, dest);
     assert_eq!(facts.rate_limit_bps, 1_000_000);
     assert_eq!(facts.total_bytes_cap, 10_000_000);
@@ -92,7 +99,7 @@ fn atc_brg_1_full_attenuation_accepted() {
 fn bridge_missing_dest_pin_rejected() {
     let kp = root_keypair();
     let dest = peer(0x02);
-    let base = base_biscuit(&kp, dest);
+    let base = base_biscuit(&kp);
 
     // Attenuation without dest_pin
     let attn = ClaimSet::new()
@@ -116,7 +123,7 @@ fn bridge_missing_dest_pin_rejected() {
 fn atc_brg_2_missing_rate_limit_rejected() {
     let kp = root_keypair();
     let dest = peer(0x03);
-    let base = base_biscuit(&kp, dest);
+    let base = base_biscuit(&kp);
 
     let attn = ClaimSet::new()
         .dest_pin(dest)
@@ -148,7 +155,7 @@ fn atc_brg_2_missing_rate_limit_rejected() {
 fn atc_brg_5_missing_total_bytes_cap_rejected() {
     let kp = root_keypair();
     let dest = peer(0x04);
-    let base = base_biscuit(&kp, dest);
+    let base = base_biscuit(&kp);
 
     let attn = ClaimSet::new()
         .dest_pin(dest)
@@ -169,7 +176,7 @@ fn atc_brg_5_missing_total_bytes_cap_rejected() {
 fn bridge_missing_expires_rejected() {
     let kp = root_keypair();
     let dest = peer(0x05);
-    let base = base_biscuit(&kp, dest);
+    let base = base_biscuit(&kp);
 
     let attn = ClaimSet::new()
         .dest_pin(dest)
@@ -190,7 +197,7 @@ fn bridge_missing_expires_rejected() {
 fn bridge_missing_bridge_marker_rejected() {
     let kp = root_keypair();
     let dest = peer(0x06);
-    let base = base_biscuit(&kp, dest);
+    let base = base_biscuit(&kp);
 
     let attn = ClaimSet::new()
         .dest_pin(dest)
@@ -212,7 +219,7 @@ fn bridge_missing_bridge_marker_rejected() {
 fn bridge_ttl_over_one_hour_rejected() {
     let kp = root_keypair();
     let dest = peer(0x07);
-    let base = base_biscuit(&kp, dest);
+    let base = base_biscuit(&kp);
     let two_hours = NOW + 7_200;
 
     let token = full_bridge_biscuit(&base, &kp, dest, two_hours, 1_000_000, 10_000_000);
@@ -235,7 +242,7 @@ fn bridge_ttl_over_one_hour_rejected() {
 fn bridge_rate_limit_over_max_rejected() {
     let kp = root_keypair();
     let dest = peer(0x08);
-    let base = base_biscuit(&kp, dest);
+    let base = base_biscuit(&kp);
     let over_limit = BRIDGE_RATE_LIMIT_MAX_BPS + 1;
 
     let token = full_bridge_biscuit(&base, &kp, dest, GOOD_EXPIRES, over_limit, 10_000_000);
@@ -245,6 +252,46 @@ fn bridge_rate_limit_over_max_rejected() {
         matches!(err, BridgeError::RateLimitTooHigh { .. }),
         "expected RateLimitTooHigh, got: {err}"
     );
+    assert!(err.to_string().starts_with("ENTANGLE-E0422"), "{err}");
+}
+
+/// total_bytes_cap = max + 1 → TotalBytesTooLarge.
+#[test]
+fn bridge_total_bytes_over_max_rejected() {
+    let kp = root_keypair();
+    let dest = peer(0x08);
+    let base = base_biscuit(&kp);
+    let over_limit = BRIDGE_TOTAL_BYTES_MAX + 1;
+
+    let token = full_bridge_biscuit(&base, &kp, dest, GOOD_EXPIRES, 1_000_000, over_limit);
+
+    let err = verify_bridge_cap(&token, &kp.public(), &bridge_ctx(dest)).unwrap_err();
+    assert!(
+        matches!(err, BridgeError::TotalBytesTooLarge { .. }),
+        "expected TotalBytesTooLarge, got: {err}"
+    );
+    assert!(err.to_string().starts_with("ENTANGLE-E0423"), "{err}");
+}
+
+/// The ceilings are the numbers of spec §6.4, and a token exactly at all three
+/// of them is accepted.
+#[test]
+fn bridge_ceilings_are_those_of_the_spec() {
+    assert_eq!(BRIDGE_RATE_LIMIT_MAX_BPS, 1024 * 1024);
+    assert_eq!(BRIDGE_TOTAL_BYTES_MAX, 1024 * 1024 * 1024);
+    assert_eq!(BRIDGE_TTL_MAX_SECS, 3600);
+
+    let kp = root_keypair();
+    let dest = peer(0x08);
+    let token = full_bridge_biscuit(
+        &base_biscuit(&kp),
+        &kp,
+        dest,
+        NOW + BRIDGE_TTL_MAX_SECS,
+        BRIDGE_RATE_LIMIT_MAX_BPS,
+        BRIDGE_TOTAL_BYTES_MAX,
+    );
+    verify_bridge_cap(&token, &kp.public(), &bridge_ctx(dest)).expect("the ceilings are allowed");
 }
 
 // ─── ATC-BRG-3 ───────────────────────────────────────────────────────────────
@@ -255,7 +302,7 @@ fn atc_brg_3_dest_pin_mismatch_rejected() {
     let kp = root_keypair();
     let peer_a = peer(0x0A);
     let peer_b = peer(0x0B);
-    let base = base_biscuit(&kp, peer_a);
+    let base = base_biscuit(&kp);
 
     // Pin to peer_a
     let token = full_bridge_biscuit(&base, &kp, peer_a, GOOD_EXPIRES, 1_000_000, 10_000_000);
@@ -269,6 +316,86 @@ fn atc_brg_3_dest_pin_mismatch_rejected() {
         matches!(err, BridgeError::DestPinMismatch { .. }),
         "expected DestPinMismatch, got: {err}"
     );
+    assert!(err.to_string().starts_with("ENTANGLE-E0424"), "{err}");
+}
+
+// ─── Holder and attenuation ──────────────────────────────────────────────────
+
+/// A token issued to one bridge is refused when another peer uses it, and a
+/// token that names no bridge is refused for everyone.
+#[test]
+fn bridge_cap_is_bound_to_the_bridge() {
+    let kp = root_keypair();
+    let dest = peer(0x0F);
+    let token = full_bridge_biscuit(&base_biscuit(&kp), &kp, dest, GOOD_EXPIRES, 1_000, 10_000);
+    let mut ctx = bridge_ctx(dest);
+    ctx.bridge_peer_id = peer(0xAB);
+    let err = verify_bridge_cap(&token, &kp.public(), &ctx).unwrap_err();
+    assert!(matches!(err, BridgeError::WrongBridge { .. }), "{err}");
+    assert!(err.to_string().starts_with("ENTANGLE-E0128"), "{err}");
+
+    let bearer = mint(&kp, &ClaimSet::new().capability(CAP)).unwrap();
+    let token = full_bridge_biscuit(&bearer, &kp, dest, GOOD_EXPIRES, 1_000, 10_000);
+    let err = verify_bridge_cap(&token, &kp.public(), &bridge_ctx(dest)).unwrap_err();
+    assert!(matches!(err, BridgeError::WrongBridge { .. }), "{err}");
+}
+
+/// The five facts in the authority block are not an attenuation, whether they
+/// stand there alone or together with a complete appended block.
+#[test]
+fn bridge_facts_in_the_authority_block_are_rejected() {
+    let kp = root_keypair();
+    let dest = peer(0x10);
+    let five = make_bridge_attenuation(dest, 1_000, 10_000, GOOD_EXPIRES);
+    let claims = ClaimSet::new()
+        .issued_to(bridge_peer())
+        .capability(CAP)
+        .extend(five.claims);
+    let alone = mint(&kp, &claims).unwrap();
+    let both = full_bridge_biscuit(&alone, &kp, dest, GOOD_EXPIRES, 1_000, 10_000);
+    for token in [alone, both] {
+        let err = verify_bridge_cap(&token, &kp.public(), &bridge_ctx(dest)).unwrap_err();
+        assert!(matches!(err, BridgeError::NotAnAttenuation(_)), "{err}");
+        assert!(err.to_string().starts_with("ENTANGLE-E0129"), "{err}");
+    }
+}
+
+/// An `expires` in the authority block does not stand in for the bridge
+/// block's own one, and an early one does not excuse a bridge block that asks
+/// for more than an hour.
+#[test]
+fn bridge_ttl_must_stand_in_the_bridge_block() {
+    let kp = root_keypair();
+    let dest = peer(0x11);
+    let base = mint(
+        &kp,
+        &ClaimSet::new()
+            .issued_to(bridge_peer())
+            .capability(CAP)
+            .expires(NOW + 60),
+    )
+    .unwrap();
+    let without = ClaimSet::new()
+        .dest_pin(dest)
+        .rate_limit_bps(1)
+        .total_bytes_cap(1)
+        .bridge_marker();
+    let token = attenuate_biscuit(&base, &kp.public(), &without).unwrap();
+    let err = verify_bridge_cap(&token, &kp.public(), &bridge_ctx(dest)).unwrap_err();
+    assert!(
+        matches!(err, BridgeError::AttenuationMissing("expires")),
+        "{err}"
+    );
+
+    let token = full_bridge_biscuit(&base, &kp, dest, NOW + 3_601, 1, 1);
+    let err = verify_bridge_cap(&token, &kp.public(), &bridge_ctx(dest)).unwrap_err();
+    assert!(matches!(err, BridgeError::TtlTooLong { .. }), "{err}");
+
+    // Within the hour, the earlier of the two expiries counts.
+    let token = full_bridge_biscuit(&base, &kp, dest, GOOD_EXPIRES, 1, 1);
+    let facts = verify_bridge_cap(&token, &kp.public(), &bridge_ctx(dest)).unwrap();
+    assert_eq!(facts.expires, NOW + 60);
+    assert_eq!(facts.cap_expires, NOW + 60);
 }
 
 // ─── Capability pass-through ─────────────────────────────────────────────────
@@ -279,15 +406,13 @@ fn bridge_capability_required_passes_through() {
     let kp = root_keypair();
     let dest = peer(0x0C);
 
-    // Mint with compute.gpu — no issued_to for bridge tokens (dest_pin handles that)
-    let claims = ClaimSet::new().capability("compute.gpu");
-    let base = mint(&kp, &claims).unwrap();
+    let base = base_biscuit(&kp);
 
     let token = full_bridge_biscuit(&base, &kp, dest, GOOD_EXPIRES, 1_000_000, 10_000_000);
 
     let ctx = BridgeVerifyContext {
         now_unix_secs: NOW,
-        local_peer_id: peer(0xAA),
+        bridge_peer_id: bridge_peer(),
         expected_destination: dest,
         require_capability: "compute.gpu".into(),
     };
@@ -308,7 +433,7 @@ fn bridge_capability_required_passes_through() {
 fn atc_brg_4_expired_ttl_rejected() {
     let kp = root_keypair();
     let dest = peer(0x0D);
-    let base = base_biscuit(&kp, dest);
+    let base = base_biscuit(&kp);
     // Every other attenuation is valid; only the expiry has elapsed.
     let expired_at = NOW - 1;
 
@@ -349,7 +474,7 @@ fn assert_expired(err: BridgeError) {
 fn atc_brg_6_cumulative_byte_cap_enforced() {
     let kp = root_keypair();
     let dest = peer(0x0E);
-    let base = base_biscuit(&kp, dest);
+    let base = base_biscuit(&kp);
     let token = full_bridge_biscuit(&base, &kp, dest, GOOD_EXPIRES, 1_000_000, 1024);
 
     let facts =

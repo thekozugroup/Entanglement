@@ -223,6 +223,45 @@ fn grant_with_biscuit_for_different_peer_rejected() {
     );
 }
 
+/// A bridge token allows a relay to one destination. The broker does not
+/// enforce that limit, so it must not take the token as a direct grant.
+#[test]
+fn grant_with_bridge_token_rejected() {
+    let kp = BiscuitKp::new();
+    let local_peer = PeerId::from_hex("00000000000000000000000000000004").unwrap();
+    let cross_policy = CrossNodePolicy::empty().with_root(kp.public());
+    let grant = mint_token(
+        &kp,
+        &ClaimSet::new()
+            .issued_to(local_peer)
+            .capability("compute.cpu"),
+    );
+    let bridge_token = entangle_biscuits::attenuate_biscuit(
+        &grant,
+        &kp.public(),
+        &entangle_biscuits::make_bridge_attenuation(local_peer, 1, 1, now_secs() + 600),
+    )
+    .unwrap();
+
+    let broker = Broker::new(BrokerPolicy::default());
+    let manifest = make_manifest("bridge-token-plugin", &["compute.cpu"]);
+    let plugin_id = manifest.plugin_id.clone();
+    broker.register_plugin(manifest).unwrap();
+    let present = |token: &[u8]| {
+        broker.grant_with_biscuit(
+            &plugin_id,
+            &CapabilityKind::ComputeCpu,
+            token,
+            local_peer,
+            &cross_policy,
+        )
+    };
+
+    present(&grant).expect("control: the grant itself is accepted");
+    let err = present(&bridge_token).unwrap_err().to_string();
+    assert!(err.contains("ENTANGLE-E0130"), "{err}");
+}
+
 // ── Test 5 ────────────────────────────────────────────────────────────────
 
 #[test]

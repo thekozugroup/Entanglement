@@ -12,7 +12,7 @@ use entangle_bin::{
 };
 use entangle_broker::BrokerPolicy;
 use entangle_mesh_iroh::MeshTransport;
-use entangle_mesh_local::{Discovery, DiscoveryConfig, HardwareAdvert, LocalPeer, TransportAdvert};
+use entangle_mesh_local::{Discovery, DiscoveryConfig, HardwareAdvert, LocalPeer};
 use entangle_peers::PeerStore;
 use entangle_runtime::{Kernel, KeyringSource};
 use entangle_scheduler::{Dispatcher, PeerDirectory, RemoteDispatch, WorkerPool};
@@ -383,7 +383,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         let local = LocalPeer {
             peer_id: daemon_state.local_peer_id,
             display_name: daemon_state.local_display_name.clone(),
-            port: 7001, // Phase 1 placeholder; real port wiring is Phase 2 transport
+            port: 7001, // announced only when no scheduler endpoint is bound
             version: env!("CARGO_PKG_VERSION").into(),
             hardware: Some(detect_hardware()),
         };
@@ -392,15 +392,14 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             announce_interval_secs: 30,
             channel_capacity: 256,
         };
-        // Advertise the scheduler endpoint's key and port, so trusted peers
-        // on the LAN can dial it directly (`mesh.local`).
-        let advert = scheduler_mesh.as_ref().and_then(|t| {
-            t.local_addrs()
-                .first()
-                .map(|a| TransportAdvert::new(t.local_public_key(), a.port()))
+        // Advertise the scheduler endpoint's key and bound socket, so trusted
+        // peers on the LAN can dial it directly (`mesh.local`).
+        let bound = scheduler_mesh.as_ref().and_then(|t| {
+            let socket = t.local_addrs().into_iter().next()?;
+            Some((t.local_public_key(), socket))
         });
-        match Discovery::new(discovery_cfg).map(|d| match advert {
-            Some(a) => d.with_transport_advert(a),
+        match Discovery::new(discovery_cfg).map(|d| match bound {
+            Some((key, socket)) => d.with_bound_transport(key, socket),
             None => d,
         }) {
             Ok(d) => {

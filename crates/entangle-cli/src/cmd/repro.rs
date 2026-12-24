@@ -10,10 +10,16 @@
 //!     directory, every path dependency, the cargo target directory (build
 //!     script output), `$CARGO_HOME`, `$RUSTUP_HOME` and the toolchain
 //!     sysroot ([`remap_flags`]);
-//!   - `created_at` in the signature bundle: fixed to `SOURCE_DATE_EPOCH`, or
-//!     [`REPRODUCIBLE_EPOCH`] when unset ([`signing_epoch`]). Ed25519 signing
-//!     itself is deterministic, so with a fixed `created_at` the whole bundle
-//!     is a function of (artifact, manifest, key);
+//!   - the location of path dependencies, which cargo hashes into the identity
+//!     of every crate: rustc runs with identities that do not contain it
+//!     ([`crate::cmd::crate_ids`]);
+//!   - cargo settings from the environment, the cargo home and directories
+//!     above the project: cleared, overridden or refused
+//!     ([`crate::cmd::build_env`]);
+//!   - `created_at` in the signature bundle: fixed to `--source-date-epoch` or
+//!     `SOURCE_DATE_EPOCH`, else [`REPRODUCIBLE_EPOCH`] ([`resolve_epoch`]).
+//!     Ed25519 signing itself is deterministic, so with a fixed `created_at`
+//!     the whole bundle is a function of (artifact, manifest, key);
 //!   - archive layout (tar order, mtimes, owners, modes) and zstd parameters:
 //!     fixed in `entangle_oci::pack`;
 //!   - manifest serialisation: `toml::to_string_pretty` over an ordered table;
@@ -27,10 +33,12 @@
 //!     ([`require_pinned_wit_world`], [`require_pinned_wit_imports`],
 //!     `ENTANGLE-E0942`).
 //! * **Provenance** ([`Provenance`], ATC-PKG-4): `provenance.json` in the
-//!   package records the source-tree digest, the git commit when available,
-//!   the toolchain and the build flags.
+//!   package records the source-tree digest, the git commit when available
+//!   and whether the source was exactly that commit, the toolchain, the build
+//!   flags and how the archive was compressed.
 //! * **Rebuild verification** ([`verify_rebuild`]): rebuild from source and
-//!   compare with the package.
+//!   compare with the package, including every field of the provenance and
+//!   the bytes of the archive.
 //!
 //! # Limits
 //! The build runs with `CARGO_ENCODED_RUSTFLAGS` (user flags from
@@ -49,6 +57,9 @@ use entangle_oci::{PackageFiles, FILE_PROVENANCE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::cmd::source_git::{self, Presence};
+use crate::cmd::{build_env, crate_ids};
+
 /// Epoch used for signature timestamps when `SOURCE_DATE_EPOCH` is unset
 /// (2024-01-01T00:00:00Z).
 pub const REPRODUCIBLE_EPOCH: u64 = 1_704_067_200;
@@ -61,18 +72,64 @@ const DIGEST_SKIP_DIRS: &[&str] = &[".git", ".hg", ".svn"];
 /// these names are ordinary source directories (`src/dist/mod.rs`).
 const DIGEST_SKIP_ROOT_DIRS: &[&str] = &["target", "dist"];
 
-/// `created_at` for signature bundles: `SOURCE_DATE_EPOCH` if set and valid,
-/// else [`REPRODUCIBLE_EPOCH`].
-pub fn signing_epoch() -> u64 {
-    std::env::var("SOURCE_DATE_EPOCH")
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(REPRODUCIBLE_EPOCH)
+/// Largest accepted epoch: 9999-12-31T23:59:59Z.
+const MAX_EPOCH: u64 = 253_402_300_799;
+
+/// `created_at` for signature bundles, exported to the build as
+/// `SOURCE_DATE_EPOCH`: `flag` (`--source-date-epoch`), else the
+/// `SOURCE_DATE_EPOCH` variable when it is set and not empty, else
+/// [`REPRODUCIBLE_EPOCH`]. A value that is not a number of seconds between 0
+/// and the end of the year 9999 is an error (`ENTANGLE-E0971`): going on
+/// with the default would sign another time than the one asked for.
+pub fn resolve_epoch(flag: Option<u64>) -> Result<u64> {
+    epoch_from(flag, std::env::var_os("SOURCE_DATE_EPOCH").as_deref())
+}
+
+fn epoch_from(flag: Option<u64>, env: Option<&std::ffi::OsStr>) -> Result<u64> {
+    let check = |v: u64, from: &str| {
+        if v > MAX_EPOCH {
+            bail!("ENTANGLE-E0971: {from} {v} is after the year 9999 (is it in milliseconds?)");
+        }
+        Ok(v)
+    };
+    if let Some(v) = flag {
+        return check(v, "--source-date-epoch");
+    }
+    let Some(text) = env
+        .map(|v| v.to_string_lossy())
+        .filter(|v| !v.trim().is_empty())
+    else {
+        return Ok(REPRODUCIBLE_EPOCH);
+    };
+    match text.trim().parse() {
+        Ok(v) => check(v, "SOURCE_DATE_EPOCH"),
+        Err(_) => bail!(
+            "ENTANGLE-E0971: SOURCE_DATE_EPOCH={text:?} is not a number of seconds since \
+             1970-01-01T00:00:00Z. Set it to one (`git log -1 --format=%ct`), pass \
+             --source-date-epoch, or unset it."
+        ),
+    }
+}
+
+/// The directory of a project's `Cargo.toml`.
+pub fn project_dir(cargo_manifest: &Path) -> PathBuf {
+    cargo_manifest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 // ---------------------------------------------------------------------------
 // Cargo.lock requirement (ATC-PKG-3)
 // ---------------------------------------------------------------------------
+
+/// The `Cargo.lock` cargo uses for `project`.
+pub fn lockfile(project: &Path) -> Result<PathBuf> {
+    let project = std::fs::canonicalize(project)
+        .with_context(|| format!("resolving {}", project.display()))?;
+    Ok(workspace_root(&project).join("Cargo.lock"))
+}
 
 /// Fail with `ENTANGLE-E0830` ("Cargo.lock missing") unless the lockfile that
 /// cargo would use for `project` exists: the one at its workspace root
@@ -258,9 +315,11 @@ fn probe_release(rustc: &std::ffi::OsStr, dir: &Path) -> Result<String> {
         .context("`rustc -vV` printed no release")
 }
 
-/// The rustc program the build uses: `$RUSTC`, else `rustc`.
-fn rustc_program() -> std::ffi::OsString {
-    std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into())
+/// The rustc program the build uses: `$RUSTC`, else `rustc`. The same one is
+/// asked for its version and compiles the package. `plugins build` refuses a
+/// `$RUSTC` that is anything but `rustc` ([`COMPILER_OVERRIDE_VARS`]).
+pub fn rustc_program() -> std::ffi::OsString {
+    build_env::non_empty(std::env::var_os("RUSTC")).unwrap_or_else(|| "rustc".into())
 }
 
 /// The active compiler's release when it is an exact stable one (what
@@ -394,6 +453,7 @@ fn check_pinned_toolchain(project: &Path, rustc: &std::ffi::OsStr) -> Result<Str
 /// Environment variables that make cargo run something other than (or
 /// around) the pinned compiler.
 const COMPILER_OVERRIDE_VARS: &[&str] = &[
+    "RUSTC",
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",
     "CARGO_BUILD_RUSTC",
@@ -406,17 +466,20 @@ const COMPILER_OVERRIDE_KEYS: &[&str] = &["rustc", "rustc-wrapper", "rustc-works
 
 /// Every setting that would make cargo compile `project` with something
 /// other than the pinned toolchain's `rustc`: the environment variables in
-/// [`COMPILER_OVERRIDE_VARS`] (non-empty; `env` looks them up) and the
+/// [`COMPILER_OVERRIDE_VARS`] (non-empty; `env` looks them up; `RUSTC=rustc`
+/// is what cargo does anyway) and the
 /// `[build] rustc`, `rustc-wrapper` and `rustc-workspace-wrapper` keys of
 /// `.cargo/config.toml` / `.cargo/config` from the project directory up to
 /// its workspace root (bounded like [`toolchain_file`]). A wrapper runs
 /// arbitrary code around each compilation, and the toolchain recorded in
 /// provenance (`rustc -vV`) would no longer describe what compiled the
-/// package.
+/// package. The same keys in a configuration file outside the project (the
+/// cargo home's) are not listed: [`build_env::cargo_command`] overrides them.
 pub fn compiler_overrides(project: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
     let mut found = Vec::new();
     for var in COMPILER_OVERRIDE_VARS {
-        if let Some(v) = env(var).filter(|v| !v.trim().is_empty()) {
+        let set = env(var).filter(|v| !v.trim().is_empty());
+        if let Some(v) = set.filter(|v| *var != "RUSTC" || v != "rustc") {
             found.push(format!("environment variable {var}={v}"));
         }
     }
@@ -473,7 +536,7 @@ pub fn require_no_compiler_override(project: &Path, policy: PinPolicy) -> Result
         found.join("\n  ")
     );
     if policy == PinPolicy::Warn {
-        eprintln!("warning: {msg}");
+        eprintln!("warning: {msg}\n(continuing without the wrappers)");
         return Ok(());
     }
     bail!(msg)
@@ -637,12 +700,7 @@ fn collect_wit_files(dir: &Path, top: bool, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         let Ok(ty) = entry.file_type() else { continue };
         if ty.is_dir() {
-            let name = entry.file_name();
-            let skip = DIGEST_SKIP_DIRS.iter().any(|s| name == *s)
-                || (top && DIGEST_SKIP_ROOT_DIRS.iter().any(|s| name == *s))
-                || is_package_output_dir(&path)
-                || is_cargo_target_dir(&path);
-            if !skip {
+            if !is_skipped_dir(&path, top) {
                 collect_wit_files(&path, false, out);
             }
         } else if ty.is_file() && path.extension().and_then(|e| e.to_str()) == Some("wit") {
@@ -805,6 +863,11 @@ pub struct BuildRecipe {
     pub rustflags: Vec<String>,
     /// `SOURCE_DATE_EPOCH` exported to the build.
     pub source_date_epoch: u64,
+    /// How crate identities were computed ([`crate_ids::SCHEME`]). `None`
+    /// (packages with [`Provenance::schema`] 1): cargo's own, which depend
+    /// on the location of path dependencies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crate_ids: Option<String>,
     /// Host triple the artifact was built on and for. Recorded for native
     /// plugins only (a wasm component does not depend on the build host, and
     /// its provenance must not either).
@@ -844,6 +907,11 @@ fn env_rustflags() -> Vec<String> {
         .ok()
         .map(|s| s.split_whitespace().map(str::to_owned).collect())
         .unwrap_or_default()
+}
+
+/// `$CARGO_HOME`, or its default.
+pub fn cargo_home() -> Option<PathBuf> {
+    home_dir("CARGO_HOME", ".cargo")
 }
 
 fn home_dir(var: &str, default_sub: &str) -> Option<PathBuf> {
@@ -941,7 +1009,7 @@ fn remap_flags(
     if let Some(r) = home_dir("RUSTUP_HOME", ".rustup") {
         add("$RUSTUP_HOME", &r, "/entangle/rustup");
     }
-    if let Some(c) = home_dir("CARGO_HOME", ".cargo") {
+    if let Some(c) = cargo_home() {
         add("$CARGO_HOME", &c, "/entangle/cargo");
     }
     add("$PROJECT", project, "/entangle/src");
@@ -977,8 +1045,7 @@ fn remap_flags(
 /// `rust-toolchain.toml` applies). Host triple deliberately omitted: the same
 /// toolchain on different hosts must record the same string.
 pub fn toolchain_id(dir: &Path) -> Result<String> {
-    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
-    let out = Command::new(rustc)
+    let out = Command::new(rustc_program())
         .arg("-vV")
         .current_dir(dir)
         .output()
@@ -1001,8 +1068,7 @@ pub fn toolchain_id(dir: &Path) -> Result<String> {
 }
 
 fn sysroot(dir: &Path) -> Option<PathBuf> {
-    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
-    let out = Command::new(rustc)
+    let out = Command::new(rustc_program())
         .args(["--print", "sysroot"])
         .current_dir(dir)
         .output()
@@ -1014,8 +1080,7 @@ fn sysroot(dir: &Path) -> Option<PathBuf> {
 
 /// The `host:` triple of the rustc that runs in `dir`.
 pub fn host_triple(dir: &Path) -> Result<String> {
-    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
-    let out = Command::new(rustc)
+    let out = Command::new(rustc_program())
         .arg("-vV")
         .current_dir(dir)
         .output()
@@ -1027,17 +1092,23 @@ pub fn host_triple(dir: &Path) -> Result<String> {
         .context("`rustc -vV` printed no host triple")
 }
 
-/// The cargo arguments of the reproducible wasm build for `target`.
-pub fn wasm_cargo_args(target: &str) -> Vec<String> {
-    ["build", "--release", "--locked", "--target", target]
-        .map(str::to_owned)
-        .to_vec()
+/// The cargo arguments of the reproducible wasm build of `package` for
+/// `target`. The package is named because a workspace root with
+/// `default-members` builds those instead of its own package; `None` gives
+/// the arguments of a package with [`Provenance::schema`] 1.
+pub fn wasm_cargo_args(target: &str, package: Option<&str>) -> Vec<String> {
+    let mut args = vec!["build", "--release", "--locked", "--target", target];
+    if let Some(p) = package {
+        args.extend(["--package", p]);
+    }
+    args.into_iter().map(str::to_owned).collect()
 }
 
 /// Assemble the recipe and the concrete rustc flags for building `manifest`
 /// with `cargo <cargo_args>` into `target_dir` (cargo's effective target
 /// directory for this build) with `SOURCE_DATE_EPOCH = source_date_epoch`.
-/// `host` is recorded as given (native builds; `None` for wasm).
+/// `host` is recorded as given (native builds; `None` for wasm); `schema` is
+/// the [`Provenance::schema`] whose rules the build follows.
 pub fn prepare_build(
     manifest: &Path,
     cargo_args: Vec<String>,
@@ -1045,12 +1116,10 @@ pub fn prepare_build(
     cargo: &str,
     target_dir: &Path,
     source_date_epoch: u64,
+    schema: u32,
 ) -> Result<PreparedBuild> {
-    let project = manifest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let project = std::fs::canonicalize(project)
+    let project = project_dir(manifest);
+    let project = std::fs::canonicalize(&project)
         .with_context(|| format!("resolving {}", project.display()))?;
     let deps = path_dependencies(manifest, cargo)?;
     let sysroot = sysroot(&project);
@@ -1074,6 +1143,7 @@ pub fn prepare_build(
             cargo_args,
             rustflags: logical,
             source_date_epoch,
+            crate_ids: (schema >= 2).then(|| crate_ids::SCHEME.to_owned()),
             host,
         },
         rustflags: actual,
@@ -1103,16 +1173,37 @@ fn is_cargo_target_dir(dir: &Path) -> bool {
     dir.join("CACHEDIR.TAG").is_file()
 }
 
+/// `true` for a directory that [`source_digest`] leaves out. `top`: it is
+/// directly below the digest root.
+fn is_skipped_dir(dir: &Path, top: bool) -> bool {
+    let named = |names: &[&str]| {
+        dir.file_name()
+            .is_some_and(|n| names.iter().any(|s| n == *s))
+    };
+    named(DIGEST_SKIP_DIRS)
+        || (top && named(DIGEST_SKIP_ROOT_DIRS))
+        || is_package_output_dir(dir)
+        || is_cargo_target_dir(dir)
+}
+
+/// `true` when [`source_digest`] of the directory `root` covers a file at
+/// `path`, whether or not that file exists.
+pub fn is_digested(root: &Path, path: &Path) -> bool {
+    path.starts_with(root)
+        && !path
+            .ancestors()
+            .skip(1)
+            .take_while(|d| *d != root)
+            .any(|d| is_skipped_dir(d, d.parent() == Some(root)))
+}
+
 fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
         let ty = entry.file_type()?;
         if ty.is_dir() {
-            let name = entry.file_name();
-            let skip_name = DIGEST_SKIP_DIRS.iter().any(|s| name == *s)
-                || (dir == root && DIGEST_SKIP_ROOT_DIRS.iter().any(|s| name == *s));
-            if skip_name || is_package_output_dir(&path) || is_cargo_target_dir(&path) {
+            if is_skipped_dir(&path, dir == root) {
                 continue;
             }
             collect_files(root, &path, out)?;
@@ -1131,6 +1222,11 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> 
 pub fn source_digest(dir: &Path) -> Result<String> {
     let mut files = Vec::new();
     collect_files(dir, dir, &mut files)?;
+    digest_files(dir, files)
+}
+
+/// The digest of [`source_digest`] over `files`, given relative to `dir`.
+fn digest_files(dir: &Path, files: Vec<PathBuf>) -> Result<String> {
     let mut keyed: Vec<(String, PathBuf)> = files
         .into_iter()
         .map(|rel| {
@@ -1155,19 +1251,76 @@ pub fn source_digest(dir: &Path) -> Result<String> {
     Ok(format!("sha256:{}", hex::encode(h.finalize())))
 }
 
-/// `git rev-parse HEAD` for the repository containing `dir`, if any.
-pub fn git_commit(dir: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+/// The files outside `project` (canonical) that apply to it as a member of
+/// the workspace at `root`: the workspace's `Cargo.toml` (profiles, patches,
+/// inherited settings) and `Cargo.lock`, and the toolchain and cargo
+/// configuration files in the directories between them. Empty when the project
+/// is its own workspace root.
+fn workspace_files(project: &Path, root: &Path) -> Vec<PathBuf> {
+    if project == root {
+        return Vec::new();
     }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (s.len() >= 40 && s.chars().all(|c| c.is_ascii_hexdigit())).then_some(s)
+    let mut files = vec![root.join("Cargo.toml"), root.join("Cargo.lock")];
+    for dir in project.ancestors().skip(1) {
+        if !dir.starts_with(root) {
+            break;
+        }
+        files.extend(
+            [
+                "rust-toolchain.toml",
+                "rust-toolchain",
+                ".cargo/config.toml",
+                ".cargo/config",
+            ]
+            .map(|f| dir.join(f)),
+        );
+    }
+    files.retain(|f| f.is_file());
+    files
+}
+
+/// Everything the provenance says about the source, computed from the source.
+struct SourceRecord {
+    source_digest: String,
+    path_dependencies: Vec<PathDepDigest>,
+    workspace_digest: Option<String>,
+    /// The directories and files that the digests cover.
+    covered: Vec<PathBuf>,
+}
+
+fn source_record(project: &Path) -> Result<SourceRecord> {
+    let manifest = project.join("Cargo.toml");
+    let mut record = SourceRecord {
+        source_digest: source_digest(project)?,
+        path_dependencies: Vec::new(),
+        workspace_digest: None,
+        covered: vec![project.to_path_buf()],
+    };
+    // A project packaging a pre-built artifact (`--wasm`) may have no
+    // Cargo.toml at all; it then has no path dependencies to digest.
+    if !manifest.is_file() {
+        return Ok(record);
+    }
+    for (name, dir) in path_dependencies(&manifest, &cargo_bin())? {
+        record.path_dependencies.push(PathDepDigest {
+            name,
+            digest: source_digest(&dir)?,
+        });
+        record.covered.push(dir);
+    }
+    let canonical = std::fs::canonicalize(project)
+        .with_context(|| format!("resolving {}", project.display()))?;
+    let root = workspace_root(&canonical);
+    let files = workspace_files(&canonical, &root);
+    if !files.is_empty() {
+        let relative = files
+            .iter()
+            .map(|f| f.strip_prefix(&root).unwrap_or(f).to_path_buf())
+            .collect();
+        record.workspace_digest = Some(digest_files(&root, relative)?);
+        record.covered.extend(files);
+    }
+    Ok(record)
 }
 
 // ---------------------------------------------------------------------------
@@ -1183,10 +1336,26 @@ pub struct PathDepDigest {
     pub digest: String,
 }
 
+/// How the package archive was compressed. The bytes of the archive depend on
+/// both values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveRecipe {
+    /// Version of the zstd library.
+    pub zstd: String,
+    /// `--threads`.
+    pub threads: u32,
+}
+
+/// The [`Provenance::schema`] this version writes. Schema 1 has no
+/// `workspace_digest`, `git_dirty`, `archive` or `build.crate_ids`, and its
+/// signed manifest has no computed `implied_tier`. [`verify_rebuild`] still
+/// rebuilds such a package the way it was built.
+pub const PROVENANCE_SCHEMA: u32 = 2;
+
 /// `provenance.json`: how a package was built.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provenance {
-    /// Schema version (1).
+    /// Schema version, 1 to [`PROVENANCE_SCHEMA`].
     pub schema: u32,
     /// Plugin id of the signed manifest.
     pub plugin_id: String,
@@ -1194,8 +1363,18 @@ pub struct Provenance {
     pub source_digest: String,
     /// Digests of path dependencies (outside the project directory).
     pub path_dependencies: Vec<PathDepDigest>,
+    /// Digest of the files at and below the workspace root that apply to the
+    /// project ([`workspace_files`]); absent when the project is its own
+    /// workspace root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_digest: Option<String>,
     /// Git commit of the source, when it was in a repository.
     pub git_commit: Option<String>,
+    /// `true` when the files covered by the digests above were not exactly
+    /// those of `git_commit` (changed, untracked, ignored by git, or outside
+    /// the repository). Absent without a commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_dirty: Option<bool>,
     /// Build recipe; `None` when a pre-built artifact was packaged (`--wasm`).
     pub build: Option<BuildRecipe>,
     /// `true` when the artifact was supplied pre-built (`plugins build --wasm`
@@ -1209,47 +1388,50 @@ pub struct Provenance {
     pub artifact_blake3: String,
     /// BLAKE3 (hex) of `entangle.toml`.
     pub manifest_blake3: String,
+    /// How the archive holding this file was compressed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<ArchiveRecipe>,
 }
 
 /// Compute the provenance for a project and its built artifact.
 pub fn make_provenance(
     project: &Path,
-    manifest_path: &Path,
     plugin_id: &str,
     recipe: Option<BuildRecipe>,
     wasm: &[u8],
     manifest: &[u8],
+    threads: u32,
 ) -> Result<Provenance> {
-    let mut deps = Vec::new();
-    // A project packaging a pre-built artifact (`--wasm`) may have no
-    // Cargo.toml at all; it then has no path dependencies to digest.
-    let dep_dirs = if manifest_path.is_file() {
-        path_dependencies(manifest_path, &cargo_bin())?
-    } else {
-        Vec::new()
-    };
-    for (name, dir) in dep_dirs {
-        deps.push(PathDepDigest {
-            name,
-            digest: source_digest(&dir)?,
-        });
-    }
+    let source = source_record(project)?;
+    let git_commit = source_git::head_commit(project);
+    let git_dirty = git_commit.as_deref().and_then(|c| {
+        source_git::changes_since(project, &source.covered, c).map(|changed| !changed.is_empty())
+    });
     Ok(Provenance {
-        schema: 1,
+        schema: PROVENANCE_SCHEMA,
         plugin_id: plugin_id.to_owned(),
-        source_digest: source_digest(project)?,
-        path_dependencies: deps,
-        git_commit: git_commit(project),
+        source_digest: source.source_digest,
+        path_dependencies: source.path_dependencies,
+        workspace_digest: source.workspace_digest,
+        git_commit,
+        git_dirty,
         prebuilt: recipe.is_none(),
         build: recipe,
         artifact_blake3: blake3::hash(wasm).to_hex().to_string(),
         manifest_blake3: blake3::hash(manifest).to_hex().to_string(),
+        archive: Some(ArchiveRecipe {
+            zstd: entangle_oci::zstd_version().to_owned(),
+            threads,
+        }),
     })
 }
 
 fn cargo_bin() -> String {
     std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned())
 }
+
+/// Largest value of `plugins build --threads`.
+pub const MAX_THREADS: u32 = 256;
 
 /// Result of [`write_archive`].
 pub struct ArchiveInfo {
@@ -1278,18 +1460,35 @@ pub fn write_archive(
     threads: u32,
 ) -> Result<ArchiveInfo> {
     let mut files = PackageFiles::read_dir(dist).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let prov = make_provenance(
+    let mut prov = make_provenance(
         project,
-        &project.join("Cargo.toml"),
         plugin_id,
         recipe,
         &files.wasm,
         &files.manifest,
+        threads,
     )?;
-    let json = serde_json::to_vec_pretty(&prov)?;
-    std::fs::write(dist.join(FILE_PROVENANCE), &json)
-        .with_context(|| format!("writing {}", dist.join(FILE_PROVENANCE).display()))?;
-    files.provenance = Some(json);
+    if prov.git_dirty == Some(true) {
+        eprintln!(
+            "warning: the source is not exactly git commit {} (changed, untracked or ignored \
+             files, or a dependency outside the repository); provenance.json records \
+             \"git_dirty\": true",
+            prov.git_commit.as_deref().unwrap_or_default()
+        );
+    }
+    files.provenance = Some(serde_json::to_vec_pretty(&prov)?);
+    // Too small to split: the archive is the single-threaded one, and says so.
+    if threads > 1 && entangle_oci::pack_frame_count(&files, threads) == 1 {
+        if let Some(a) = &mut prov.archive {
+            a.threads = 1;
+        }
+        files.provenance = Some(serde_json::to_vec_pretty(&prov)?);
+    }
+    std::fs::write(
+        dist.join(FILE_PROVENANCE),
+        files.provenance.as_deref().unwrap_or_default(),
+    )
+    .with_context(|| format!("writing {}", dist.join(FILE_PROVENANCE).display()))?;
 
     let bytes =
         entangle_oci::pack_with_threads(&files, threads).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -1369,14 +1568,136 @@ pub fn load_package(p: &Path) -> Result<PackageFiles> {
         .with_context(|| format!("{} is not a plugin package", p.display()))
 }
 
+/// The source of `package` at the git commit that it records: a local clone,
+/// in a temporary directory, of the repository containing `source` (spec §9.3
+/// "re-clone the source at the recorded commit"). Returns the directory to
+/// keep and the project in it. `ENTANGLE-E0974` when there is no such source.
+pub fn clone_recorded_source(
+    package: &Path,
+    source: &Path,
+) -> Result<(tempfile::TempDir, PathBuf)> {
+    let prov: Provenance = load_package(package)?
+        .provenance
+        .as_deref()
+        .map(serde_json::from_slice)
+        .transpose()
+        .context("ENTANGLE-E0831: provenance.json is malformed")?
+        .with_context(|| format!("ENTANGLE-E0831: package has no {FILE_PROVENANCE}"))?;
+    let Some(commit) = &prov.git_commit else {
+        bail!(
+            "ENTANGLE-E0974: the package records no git commit to clone; verify it against a \
+             source directory without --clone"
+        );
+    };
+    if prov.git_dirty == Some(true) {
+        bail!(
+            "ENTANGLE-E0974: the package records changes on top of git commit {commit}, so no \
+             clone has its source; verify it against the source directory without --clone"
+        );
+    }
+    let temp = tempfile::tempdir().context("creating a directory for the clone")?;
+    let project =
+        source_git::clone_at(source, commit, &temp.path().join("source")).with_context(|| {
+            format!("ENTANGLE-E0974: cannot clone the source at the recorded git commit {commit}")
+        })?;
+    Ok((temp, project))
+}
+
+/// Check the recorded git commit of `prov` against the repository of
+/// `project`: the files in `covered`, whose digests are already known to be
+/// the recorded ones, must be those of the commit unless the record says that
+/// they were not. The verifier may be at another commit. Returns what to print,
+/// or the difference.
+fn check_git_commit(
+    prov: &Provenance,
+    project: &Path,
+    covered: &[PathBuf],
+) -> std::result::Result<Option<String>, String> {
+    let Some(commit) = &prov.git_commit else {
+        return Ok(None);
+    };
+    match source_git::presence(project, commit) {
+        Presence::Missing => {
+            return Err(format!(
+                "git commit differs: the package recorded {commit}, which the repository of {} \
+                 does not have (fetch it first if it belongs to another branch)",
+                project.display()
+            ))
+        }
+        Presence::Unknown => {
+            return Ok(Some(format!(
+                "note: package recorded git commit {commit}; NOT checked, because {} is not in a \
+                 complete git repository (the source digest is identical)",
+                project.display()
+            )))
+        }
+        Presence::Present => {}
+    }
+    let Some(changed) = source_git::changes_since(project, covered, commit) else {
+        return Ok(Some(format!(
+            "note: package recorded git commit {commit}; NOT checked, because git cannot compare \
+             it with {}",
+            project.display()
+        )));
+    };
+    match (prov.git_dirty, changed.first()) {
+        (Some(false), Some(first)) => Err(format!(
+            "git commit differs: the package recorded {commit} without other changes, but {} is \
+             not as in that commit",
+            first.display()
+        )),
+        (Some(true), None) => Err(format!(
+            "git commit differs: the package recorded {commit} with changes on top, but the \
+             source is exactly that commit"
+        )),
+        (_, None) => Ok(Some(match source_git::head_commit(project) {
+            Some(head) if head != *commit => format!(
+                "note: package recorded git commit {commit}; {} is at {head}, with the same \
+                 source files",
+                project.display()
+            ),
+            _ => format!("git commit {commit}"),
+        })),
+        (_, Some(first)) => Ok(Some(format!(
+            "note: package recorded git commit {commit}, and the source was not exactly that \
+             commit ({} differs)",
+            first.display()
+        ))),
+    }
+}
+
+/// The name and both values of the first field in which two provenance
+/// records differ.
+fn first_field_difference(recorded: &serde_json::Value, expected: &serde_json::Value) -> String {
+    let empty = serde_json::Map::new();
+    let (rec, exp) = (
+        recorded.as_object().unwrap_or(&empty),
+        expected.as_object().unwrap_or(&empty),
+    );
+    let show = |v: Option<&serde_json::Value>| v.map_or("nothing".to_owned(), |v| v.to_string());
+    rec.keys()
+        .chain(exp.keys())
+        .find(|k| rec.get(*k) != exp.get(*k))
+        .map(|k| {
+            format!(
+                "{k} is {}, the rebuild gives {}",
+                show(rec.get(k)),
+                show(exp.get(k))
+            )
+        })
+        .unwrap_or_else(|| "it is not in the form the build writes".to_owned())
+}
+
 /// Rebuild `package` from `source` and compare. See the module docs.
 ///
 /// Comparison order (the first mismatch is the one reported): source digest,
-/// path-dependency digests, toolchain,
-/// build flags, rendered manifest, wasm artifact, then the signature
+/// path-dependency digests, workspace digest, git commit, toolchain, build
+/// flags, rendered manifest, plugin id, wasm artifact, then the signature
 /// bundle's recorded hashes and `created_at`, then the Ed25519 signature
-/// against `keyring` (a publisher not in it is a failure). The rebuild runs
-/// with the recorded `SOURCE_DATE_EPOCH`.
+/// against `keyring` (a publisher not in it is a failure), then the whole
+/// provenance record, then the bytes of the archive. The rebuild runs with
+/// the recorded `SOURCE_DATE_EPOCH` and by the rules of the recorded
+/// [`Provenance::schema`].
 pub fn verify_rebuild(
     package: &Path,
     source: &Path,
@@ -1384,19 +1705,35 @@ pub fn verify_rebuild(
     target: &str,
 ) -> Result<RebuildVerdict> {
     use RebuildVerdict::{Fail, Pass};
+    let archive_bytes = if package.is_dir() {
+        None
+    } else {
+        Some(std::fs::read(package).with_context(|| format!("reading {}", package.display()))?)
+    };
     let files = load_package(package)?;
     let Some(prov_bytes) = &files.provenance else {
         return Ok(Fail(format!(
             "ENTANGLE-E0831: package has no {FILE_PROVENANCE}; it was not built by a provenance-recording `entangle plugins build`"
         )));
     };
-    let prov: Provenance = serde_json::from_slice(prov_bytes)
+    let prov_json: serde_json::Value = serde_json::from_slice(prov_bytes)
+        .context("ENTANGLE-E0831: provenance.json is malformed")?;
+    let schema = prov_json.get("schema").and_then(serde_json::Value::as_u64);
+    if !schema.is_some_and(|s| (1..=u64::from(PROVENANCE_SCHEMA)).contains(&s)) {
+        return Ok(Fail(format!(
+            "ENTANGLE-E0831: provenance.json has schema {}; this `entangle` can check 1 to \
+             {PROVENANCE_SCHEMA}",
+            schema.map_or("(none)".to_owned(), |s| s.to_string())
+        )));
+    }
+    let prov: Provenance = serde_json::from_value(prov_json.clone())
         .context("ENTANGLE-E0831: provenance.json is malformed")?;
     let mut notes = Vec::new();
 
     // 1. Source identity.
-    let digest = source_digest(source)?;
-    if digest != prov.source_digest {
+    let local = source_record(source)?;
+    let digest = &local.source_digest;
+    if *digest != prov.source_digest {
         return Ok(Fail(format!(
             "source digest differs: package recorded {}, {} hashes to {digest}",
             prov.source_digest,
@@ -1404,20 +1741,11 @@ pub fn verify_rebuild(
         )));
     }
     notes.push(format!("source digest {digest}"));
-    let manifest_path = source.join("Cargo.toml");
-    let deps = path_dependencies(&manifest_path, &cargo_bin())?;
-    let mut local_deps = Vec::new();
-    for (name, dir) in &deps {
-        local_deps.push(PathDepDigest {
-            name: name.clone(),
-            digest: source_digest(dir)?,
-        });
-    }
-    if local_deps != prov.path_dependencies {
+    if local.path_dependencies != prov.path_dependencies {
         let detail = prov
             .path_dependencies
             .iter()
-            .find(|r| !local_deps.contains(r))
+            .find(|r| !local.path_dependencies.contains(r))
             .map(|r| {
                 format!(
                     "path dependency {} differs from the recorded digest",
@@ -1427,17 +1755,18 @@ pub fn verify_rebuild(
             .unwrap_or_else(|| "set of path dependencies differs".into());
         return Ok(Fail(detail));
     }
-    // The commit is informational: identical source at a different commit
-    // (a later release branch, a squash) still reproduces the package, and the
-    // source digest above already pins the content.
-    match (&prov.git_commit, git_commit(source)) {
-        (Some(rec), Some(now)) if *rec == now => notes.push(format!("git commit {now}")),
-        (Some(rec), Some(now)) => notes.push(format!(
-            "note: package recorded git commit {rec}; {} is at {now} (source digest identical)",
-            source.display()
-        )),
-        (Some(rec), None) => notes.push(format!("package recorded git commit {rec}")),
-        _ => {}
+    let workspace_digest = local.workspace_digest.filter(|_| prov.schema >= 2);
+    if workspace_digest != prov.workspace_digest {
+        return Ok(Fail(format!(
+            "workspace files differ (Cargo.toml, Cargo.lock, toolchain and cargo configuration \
+             at or below the workspace root): package recorded {}, here {}",
+            prov.workspace_digest.as_deref().unwrap_or("none"),
+            workspace_digest.as_deref().unwrap_or("none")
+        )));
+    }
+    match check_git_commit(&prov, source, &local.covered) {
+        Ok(note) => notes.extend(note),
+        Err(first) => return Ok(Fail(first)),
     }
 
     // 2. Recipe: toolchain and flags.
@@ -1446,19 +1775,17 @@ pub fn verify_rebuild(
             "package was assembled from a pre-built artifact (--wasm / --bin); there is no build recipe to rebuild".into(),
         ));
     };
+    let manifest_path = source.join("Cargo.toml");
     // Scratch target dir: the source tree is untouched.
     let scratch = tempfile::tempdir().context("creating scratch target dir")?;
     // The rebuild runs with the recorded epoch, whatever the verifier's
     // environment says (a build script may embed it).
     let epoch = recipe.source_date_epoch;
     // A native package is rebuilt for this host; a wasm one for `target`.
-    let (cargo_args, host) = if files.native {
-        (
-            crate::cmd::package::native_cargo_args(&manifest_path)?,
-            Some(host_triple(source)?),
-        )
+    let host = if files.native {
+        Some(host_triple(source)?)
     } else {
-        (wasm_cargo_args(target), None)
+        None
     };
     if files.native && recipe.host != host {
         return Ok(Fail(format!(
@@ -1470,11 +1797,12 @@ pub fn verify_rebuild(
     }
     let prepared = prepare_build(
         &manifest_path,
-        cargo_args,
+        crate::cmd::package::cargo_args(&manifest_path, files.native, target, prov.schema)?,
         host,
         &cargo_bin(),
         scratch.path(),
         epoch,
+        prov.schema,
     )?;
     if prepared.recipe.toolchain != recipe.toolchain {
         return Ok(Fail(format!(
@@ -1494,6 +1822,12 @@ pub fn verify_rebuild(
             recipe.rustflags, prepared.recipe.rustflags
         )));
     }
+    if prepared.recipe.crate_ids != recipe.crate_ids {
+        return Ok(Fail(format!(
+            "crate identities differ: recorded scheme {:?}, this `entangle` has {:?}",
+            recipe.crate_ids, prepared.recipe.crate_ids
+        )));
+    }
 
     // 3. Rebuild (into a scratch target dir; the source tree is untouched).
     let bundle: entangle_signing::SignatureBundle = toml::from_str(
@@ -1503,36 +1837,37 @@ pub fn verify_rebuild(
     let fingerprint = hex::encode(bundle.publisher_fingerprint);
     let source_manifest = std::fs::read_to_string(source.join("entangle.toml"))
         .with_context(|| format!("reading {}", source.join("entangle.toml").display()))?;
-    let rendered = crate::cmd::package::render_dist_manifest(&source_manifest, &fingerprint)?;
+    let rendered =
+        crate::cmd::package::render_manifest_for(&source_manifest, &fingerprint, prov.schema)?;
     if rendered.toml.as_bytes() != files.manifest.as_slice() {
         return Ok(Fail(format!(
             "entangle.toml differs from the manifest rendered from source: {}",
             first_byte_difference(rendered.toml.as_bytes(), &files.manifest)
         )));
     }
-    if epoch != signing_epoch() {
+    if rendered.plugin_id != prov.plugin_id {
+        return Ok(Fail(format!(
+            "plugin id differs: provenance.json says {:?}, the signed manifest {:?}",
+            prov.plugin_id, rendered.plugin_id
+        )));
+    }
+    let used_here = resolve_epoch(None).ok();
+    if used_here != Some(epoch) {
         notes.push(format!(
             "rebuilt with the recorded SOURCE_DATE_EPOCH {epoch} (this environment would use {})",
-            signing_epoch()
+            used_here.map_or("no valid value".to_owned(), |e| e.to_string())
         ));
     }
+    let settings = crate::cmd::package::BuildSettings {
+        target_dir: Some(scratch.path()),
+        source_date_epoch: epoch,
+        pin_policy: PinPolicy::Warn,
+        schema: prov.schema,
+    };
     let rebuilt = if files.native {
-        crate::cmd::package::build_native_in(
-            &manifest_path,
-            Some(scratch.path()),
-            Some(epoch),
-            PinPolicy::Warn,
-        )?
-        .exe
+        crate::cmd::package::build_native_in(&manifest_path, &settings)?.exe
     } else {
-        crate::cmd::package::build_wasm_in(
-            &manifest_path,
-            target,
-            Some(scratch.path()),
-            Some(epoch),
-            PinPolicy::Warn,
-        )?
-        .wasm
+        crate::cmd::package::build_wasm_in(&manifest_path, target, &settings)?.wasm
     };
     let artifact = files.artifact_name();
     let wasm = std::fs::read(&rebuilt)?;
@@ -1584,6 +1919,87 @@ pub fn verify_rebuild(
         return Ok(Fail(format!("signature does not verify: {e}")));
     }
     notes.push("publisher signature verified".into());
+
+    // 5. The provenance record as a whole: what this build would have written.
+    // The git fields and the archive settings are the recorded ones, checked
+    // above and below.
+    let expected = Provenance {
+        schema: prov.schema,
+        plugin_id: rendered.plugin_id.clone(),
+        source_digest: local.source_digest.clone(),
+        path_dependencies: local.path_dependencies,
+        workspace_digest,
+        git_commit: prov.git_commit.clone(),
+        git_dirty: prov
+            .git_dirty
+            .filter(|_| prov.schema >= 2 && prov.git_commit.is_some()),
+        build: Some(prepared.recipe),
+        prebuilt: false,
+        artifact_blake3: blake3::hash(&wasm).to_hex().to_string(),
+        manifest_blake3: blake3::hash(rendered.toml.as_bytes()).to_hex().to_string(),
+        archive: prov.archive.clone().filter(|_| prov.schema >= 2),
+    };
+    let expected_bytes = serde_json::to_vec_pretty(&expected)?;
+    if expected_bytes != *prov_bytes {
+        return Ok(Fail(format!(
+            "provenance.json differs from the rebuild's: {}",
+            first_field_difference(&prov_json, &serde_json::to_value(&expected)?)
+        )));
+    }
+
+    // 6. The archive, packed again from the rebuilt files.
+    let Some(bytes) = archive_bytes else {
+        notes.push("a package directory was given: there is no archive to compare".into());
+        return Ok(Pass(notes));
+    };
+    let again = PackageFiles {
+        manifest: rendered.toml.into_bytes(),
+        wasm,
+        signature: files.signature.clone(),
+        // Every signing gives another one, so it is taken from the package.
+        cosign: files.cosign.clone(),
+        provenance: Some(expected_bytes),
+        native: files.native,
+    };
+    let zstd = entangle_oci::zstd_version();
+    let threads = match &prov.archive {
+        Some(a) if a.zstd != zstd => {
+            notes.push(format!(
+                "note: archive bytes NOT compared: it was compressed with zstd {}, this \
+                 `entangle` has {zstd} (the files in it are identical)",
+                a.zstd
+            ));
+            return Ok(Pass(notes));
+        }
+        Some(a) if !(1..=MAX_THREADS).contains(&a.threads) => {
+            return Ok(Fail(format!(
+                "provenance.json says the archive was compressed with {} threads; `plugins \
+                 build` accepts 1 to {MAX_THREADS}",
+                a.threads
+            )))
+        }
+        Some(a) => a.threads,
+        None => 1,
+    };
+    let packed =
+        entangle_oci::pack_with_threads(&again, threads).map_err(|e| anyhow::anyhow!("{e}"))?;
+    if packed == bytes {
+        notes.push(format!(
+            "archive sha256 {}",
+            hex::encode(Sha256::digest(&packed))
+        ));
+    } else if prov.archive.is_none() {
+        notes.push(
+            "note: the archive bytes differ from the default form, and this older package does \
+             not record how it was compressed (the files in it are identical)"
+                .into(),
+        );
+    } else {
+        return Ok(Fail(format!(
+            "archive differs from the rebuilt one although its files are identical: {}",
+            first_byte_difference(&packed, &bytes)
+        )));
+    }
     Ok(Pass(notes))
 }
 
@@ -1941,6 +2357,11 @@ mod tests {
         );
         let empty = |k: &str| (k == "RUSTC_WRAPPER").then(String::new);
         assert!(compiler_overrides(&m, &empty).is_empty());
+        // $RUSTC would be asked for its version too and could claim any.
+        let rustc = |v: &'static str| move |k: &str| (k == "RUSTC").then(|| v.to_owned());
+        let f = compiler_overrides(&m, &rustc("/opt/other/rustc"));
+        assert_eq!(f, ["environment variable RUSTC=/opt/other/rustc"]);
+        assert!(compiler_overrides(&m, &rustc("rustc")).is_empty());
 
         write(
             &ws.join(".cargo/config.toml"),
@@ -2127,12 +2548,86 @@ mod tests {
     }
 
     #[test]
-    fn signing_epoch_honours_source_date_epoch() {
-        // Read-only check of the default; env mutation is avoided (tests run
-        // in parallel threads).
-        if std::env::var_os("SOURCE_DATE_EPOCH").is_none() {
-            assert_eq!(signing_epoch(), REPRODUCIBLE_EPOCH);
+    fn the_epoch_is_the_flag_then_the_variable_then_the_default() {
+        let env = |v: &'static str| Some(std::ffi::OsStr::new(v));
+        assert_eq!(epoch_from(None, None).unwrap(), REPRODUCIBLE_EPOCH);
+        assert_eq!(epoch_from(None, env("")).unwrap(), REPRODUCIBLE_EPOCH);
+        assert_eq!(epoch_from(None, env(" 17 ")).unwrap(), 17);
+        assert_eq!(epoch_from(Some(5), env("17")).unwrap(), 5);
+        assert_eq!(epoch_from(Some(5), env("yesterday")).unwrap(), 5);
+        for bad in ["yesterday", "-1", "1.5", "1700000000000"] {
+            let e = epoch_from(None, env(bad)).unwrap_err().to_string();
+            assert!(e.starts_with("ENTANGLE-E0971") && e.contains(bad), "{e}");
         }
+        let e = epoch_from(Some(1_700_000_000_000), None).unwrap_err();
+        assert!(e.to_string().contains("--source-date-epoch"), "{e}");
+    }
+
+    #[test]
+    fn workspace_files_are_those_that_apply_to_the_member() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = std::fs::canonicalize(d.path()).unwrap();
+        write(&ws.join("Cargo.toml"), "[workspace]\nmembers = [\"a/m\"]\n");
+        write(&ws.join("Cargo.lock"), "version = 4\n");
+        write(&ws.join("a/.cargo/config.toml"), "");
+        write(&ws.join("a/m/Cargo.toml"), PKG);
+        write(&ws.join("a/m/src/lib.rs"), "");
+        write(&ws.join("a/m/rust-toolchain.toml"), "");
+        write(&ws.join("README"), "");
+        let m = ws.join("a/m");
+        assert_eq!(
+            workspace_files(&m, &ws),
+            [
+                ws.join("Cargo.toml"),
+                ws.join("Cargo.lock"),
+                ws.join("a/.cargo/config.toml")
+            ]
+        );
+        assert!(workspace_files(&ws, &ws).is_empty());
+        let before = source_record(&m).unwrap();
+        write(&ws.join("Cargo.lock"), "version = 4\n# changed\n");
+        let after = source_record(&m).unwrap();
+        assert_eq!(before.source_digest, after.source_digest);
+        assert_ne!(before.workspace_digest, after.workspace_digest);
+    }
+
+    #[test]
+    fn is_digested_agrees_with_the_source_digest() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        write(&root.join("out/plugin.wasm.sig"), "");
+        write(&root.join("sub/t/CACHEDIR.TAG"), "");
+        for f in [
+            "Cargo.toml",
+            "src/target/mod.rs",
+            "target/x",
+            "dist/x",
+            ".git/config",
+            "sub/.git/config",
+            "out/deep/x",
+            "sub/t/x",
+        ] {
+            write(&root.join(f), "x");
+            let mut files = Vec::new();
+            collect_files(root, root, &mut files).unwrap();
+            assert_eq!(
+                is_digested(root, &root.join(f)),
+                files.contains(&PathBuf::from(f)),
+                "{f}"
+            );
+        }
+        assert!(!is_digested(root, Path::new("/elsewhere/x")));
+    }
+
+    #[test]
+    fn the_first_differing_provenance_field_is_named() {
+        let v = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap();
+        let d = first_field_difference(&v(r#"{"a":1,"b":2}"#), &v(r#"{"a":1,"b":3}"#));
+        assert_eq!(d, "b is 2, the rebuild gives 3");
+        let d = first_field_difference(&v(r#"{"a":1,"x":"y"}"#), &v(r#"{"a":1}"#));
+        assert_eq!(d, "x is \"y\", the rebuild gives nothing");
+        let same = v(r#"{"a":1}"#);
+        assert!(first_field_difference(&same, &same).contains("not in the form"));
     }
 
     #[test]

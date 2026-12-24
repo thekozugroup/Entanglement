@@ -29,6 +29,7 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-runtime/src/errors.rs",
     "../entangle-host/src/errors.rs",
     "../entangle-biscuits/src/bridge.rs",
+    "../entangle-biscuits/src/content.rs",
     // Remote capability tokens (E0450–E0469). E0411/E0412 are shared on
     // purpose with `BiscuitError` (biscuits/src/errors.rs, not covered).
     "../entangle-biscuits/src/templates.rs",
@@ -57,6 +58,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-inference/src/error.rs",
     // The local RPC client (E0603–E0609).
     "../entangle-rpc/src/errors.rs",
+    // The Docker plugin (E0250–E0259); its text reaches the caller unchanged.
+    "../../plugins/docker/src/error.rs",
 ];
 
 /// The `ENTANGLE-` prefix a stable code always carries.

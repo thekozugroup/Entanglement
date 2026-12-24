@@ -15,9 +15,8 @@ pub fn mint(
 ) -> Result<Vec<u8>, BiscuitError> {
     let mut builder = Biscuit::builder();
     for claim in &claims.claims {
-        let fact_str = claim.as_datalog();
         builder = builder
-            .fact(fact_str.as_str())
+            .fact(claim.to_fact()?)
             .map_err(|e| BiscuitError::Build(e.to_string()))?;
     }
     let biscuit = builder
@@ -41,9 +40,8 @@ pub fn attenuate_biscuit(
 
     let mut block = BlockBuilder::new();
     for claim in &extra_claims.claims {
-        let fact_str = claim.as_datalog();
         block = block
-            .fact(fact_str.as_str())
+            .fact(claim.to_fact()?)
             .map_err(|e| BiscuitError::Build(e.to_string()))?;
     }
 

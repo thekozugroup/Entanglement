@@ -1639,6 +1639,7 @@ dependencies = [
  "entangle-signing",
  "entangle-types",
  "hex",
+ "proptest",
  "rand_core 0.6.4",
  "serde",
  "thiserror 2.0.24",

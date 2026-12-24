@@ -60,6 +60,12 @@ pub const FILE_NATIVE_COSIGN: &str = "plugin.bin.sig.sigstore";
 /// contract (ATC-PKG-1): changing it changes every package digest.
 pub const ZSTD_LEVEL: i32 = 19;
 
+/// Version of the zstd library that [`pack`] compresses with. Another version
+/// can give other bytes for the same input, so a build records it.
+pub fn zstd_version() -> &'static str {
+    zstd::zstd_safe::version_string()
+}
+
 /// Cap on the decompressed size of a package (zip-bomb guard).
 pub const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
 

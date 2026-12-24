@@ -12,9 +12,11 @@
 
 pub mod bridge;
 pub mod claims;
+mod content;
 /// Error types for the `entangle-biscuits` crate.
 pub mod errors;
 pub mod mint;
+pub mod relay;
 pub mod templates;
 pub mod verifier;
 
@@ -25,7 +27,8 @@ pub use bridge::{
 pub use claims::{Claim, ClaimSet};
 pub use errors::BiscuitError;
 pub use mint::{attenuate_biscuit, mint};
-pub use verifier::{parse, verify, ExtractedFacts, VerifyContext};
+pub use relay::{BridgeMeter, BridgeReceiver, RelaySession, MESH_RELAY};
+pub use verifier::{parse, verify, ContentError, ExtractedFacts, VerifyContext};
 
 /// Re-export the biscuit-auth public key type for use by callers (e.g. entangle-broker).
 pub use biscuit_auth::PublicKey;

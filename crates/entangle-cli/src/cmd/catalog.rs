@@ -565,6 +565,7 @@ pub fn prepare(entry: &CatalogEntry, opts: &InstallOptions) -> Result<Prepared> 
         // release (`plugins build` keeps the hard rule).
         pin_policy: crate::cmd::repro::PinPolicy::Warn,
         cosign: false,
+        source_date_epoch: None,
     })
     .with_context(|| {
         format!(

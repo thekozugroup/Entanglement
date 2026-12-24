@@ -195,6 +195,11 @@ are stored. Fails if the daemon is not running.")]
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
+    // cargo runs this program around rustc during a package build.
+    if let Some(code) = cmd::crate_ids::run_as_rustc_wrapper() {
+        std::process::exit(code);
+    }
+
     // `iroh::net_report` probes public relay servers on startup and logs a WARN
     // per unreachable probe. On a LAN-only or offline host that is a dozen
     // alarming-looking lines dumped into the middle of `entangle pair`, none of

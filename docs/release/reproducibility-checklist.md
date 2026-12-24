@@ -16,8 +16,10 @@ Read these once; the checklist below verifies them.
 
 | Input | How it is pinned | Where |
 |---|---|---|
-| Absolute build paths | rustc runs with `--remap-path-prefix` for the project dir, every path dependency, the cargo target dir, `$CARGO_HOME`, `$RUSTUP_HOME` and the sysroot | `crates/entangle-cli/src/cmd/repro.rs` (`remap_flags`) |
-| Timestamps | The only timestamp is `created_at` in the signature bundle. It is `SOURCE_DATE_EPOCH` when set, else `REPRODUCIBLE_EPOCH` (2024-01-01T00:00:00Z) | `repro.rs` (`signing_epoch`) |
+| Absolute build paths in the wasm | rustc runs with `--remap-path-prefix` for the project dir, every path dependency, the cargo target dir, `$CARGO_HOME`, `$RUSTUP_HOME` and the sysroot | `crates/entangle-cli/src/cmd/repro.rs` (`remap_flags`) |
+| Location of path dependencies | cargo hashes it into the `-C metadata` value of every crate that uses them; the build replaces the value by one without paths and records the scheme as `build.crate_ids` | `crate_ids.rs` |
+| cargo settings outside the project | `CARGO_PROFILE_*` and other variables are removed, wrappers and compilers in configuration files are overridden, `[profile.release]`, `[patch]`, `paths` and a wasm `linker` are refused (`ENTANGLE-E0970`) | `build_env.rs` |
+| Timestamps | The only timestamp is `created_at` in the signature bundle; it is `--source-date-epoch`, else `SOURCE_DATE_EPOCH`, else the fixed `REPRODUCIBLE_EPOCH` (2024-01-01T00:00:00Z) | `repro.rs` (`resolve_epoch`) |
 | Dependency resolution | `cargo build --locked` against a committed `Cargo.lock`; packaging refuses without one (`ENTANGLE-E0830`, ATC-PKG-3) | `repro.rs` (`require_lockfile`) |
 | Rust toolchain | Every plugin project has a `rust-toolchain.toml` with an exact `channel`; packaging refuses a missing or inexact pin, or one that is not the compiler in use (`ENTANGLE-E0943`). The workspace and the CI workflows use `1.91.1` | `repro.rs` (`require_pinned_toolchain`), each plugin directory, `rust-toolchain.toml`, `.github/workflows/*.yml` |
 | Compiler wrappers | `RUSTC_WRAPPER` and its `CARGO_BUILD_*` forms, and `[build] rustc` / `rustc-wrapper` in the project's cargo config, are refused (`ENTANGLE-E0943`) | `repro.rs` (`require_no_compiler_override`) |
@@ -31,28 +33,28 @@ Read these once; the checklist below verifies them.
 | Archive contents | `entangle.toml`, `plugin.wasm`, `plugin.wasm.sig`, `provenance.json` (native plugins: `plugin.bin` and `plugin.bin.sig` instead of the wasm files) | `entangle-oci` |
 | Native plugins | Same recipe; `provenance.json` also records the host triple. Byte-identical on the same kind of host only (the executable depends on the system linker and C runtime), so native packages are outside the cross-host check | `package.rs` (`build_native_in`), `crates/entangle-cli/tests/native_plugins.rs` |
 
-`provenance.json` records the SHA-256 of the source tree and of every path
-dependency (ignoring `.git`, and `target/` and `dist/` directly under a root),
-the git commit when available, the toolchain and the build flags. It is **not**
-covered by the publisher signature; `plugins verify --rebuild` is what validates
-it.
+`provenance.json` records the source-tree SHA-256 (ignoring `.git`, and
+`target/` and `dist/` directly under the project root), the digests of path
+dependencies and workspace files, the git commit when available and whether
+the source was exactly that commit, the toolchain, the build flags, and the zstd
+version and threads of the archive. It is **not** covered by the
+publisher signature; `plugins verify --rebuild` is what validates it.
 
 ## 2. Before tagging
 
 Tick every box on the commit that will be tagged.
 
 - [ ] `Cargo.lock` is committed and current (`cargo metadata --locked` succeeds).
-      Every plugin that ships has its own committed `Cargo.lock`.
+      Every plugin that ships has its own committed `Cargo.lock`
+      (`plugins build` fails with `ENTANGLE-E0830` otherwise).
 - [ ] Every plugin that ships has a `rust-toolchain.toml` pinning the same exact
-      release as the workspace and the CI workflows. Change them together
+      release as the workspace and the CI workflows (`plugins build` fails with
+      `ENTANGLE-E0943` when the pin is missing or not exact). Change them together
       (`cargo test -p entangle-cli --test reproducible repository_plugins`
       checks the plugins).
 - [ ] No package was built with `--threads`.
 - [ ] The working tree is clean (`git status`), so the packaged source is the
-      tagged one.
-- [ ] The machine that packages sets no `RUSTC`, no `CARGO_PROFILE_*` variable,
-      and no rustc wrapper or profile in `$CARGO_HOME/config.toml`. Do not rely
-      on the packager to refuse these.
+      tagged one. A dirty tree is recorded in the package as `"git_dirty": true`.
 - [ ] `RUSTFLAGS` and `CARGO_ENCODED_RUSTFLAGS` are unset, or the same for every
       build of the package: they are kept and recorded in the provenance.
 - [ ] `SOURCE_DATE_EPOCH` is unset (fixed epoch), or set to the same value
@@ -131,10 +133,14 @@ even if no listed path changed.
 
 Do not treat these as regressions, and do not claim more.
 
-- `plugins verify --rebuild` takes the source from a local directory (`--source`,
-  default the current directory). It does not clone the recorded commit, and a
-  different git commit is only a note when the source digest matches (spec §9.3
-  says "re-clone": **not implemented**).
+- `plugins verify --rebuild` needs a local copy of the source repository: the
+  package does not record a URL. `--clone` rebuilds from a fresh clone of that copy
+  at the recorded commit (submodules are not filled in).
+- The archive's bytes are compared only when the verifying `entangle` has the
+  zstd version that the package records. With another version, a note says that
+  only the files in the archive were compared.
+- Environment variables that a build script or `env!` reads are inputs of the
+  build that nothing records, except `RUSTFLAGS` and `SOURCE_DATE_EPOCH`.
 - A package assembled from a pre-built file (`--wasm`, `--bin`) has no build
   recipe and cannot be verified by rebuilding.
 - WIT passed inline to `wit_bindgen::generate!` is not checked for exact versions.

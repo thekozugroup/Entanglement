@@ -97,7 +97,8 @@ per-request block (the one carrying the nonce); an expiry on the grant or on any
 other attenuation stays strict, so padding a frame cannot keep a lapsed grant
 alive. A presented copy is therefore usable for at most its 60 s plus its own
 frame's grace (64 s for the largest task frame), only by its holder, and only for
-the request it is bound to.
+the request it is bound to. A token with content that the verifier does not know
+is refused.
 
 A token proves *this key was paired with this node and has not been revoked
 here*. It does not prove the peer is well behaved, and it limits nothing the
