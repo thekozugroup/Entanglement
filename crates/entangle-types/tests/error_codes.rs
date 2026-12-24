@@ -40,6 +40,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-sandbox/src/agent.rs",
     "../entangle-runtime/src/native.rs",
     "../entangle-observability/src/error.rs",
+    // The Docker plugin (E0250–E0259); its text reaches the caller unchanged.
+    "../../plugins/docker/src/error.rs",
 ];
 
 /// The `ENTANGLE-` prefix a stable code always carries.

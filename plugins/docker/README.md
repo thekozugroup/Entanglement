@@ -1,0 +1,146 @@
+# docker
+
+Lets an AI agent manage Docker containers through a small fixed set of
+operations instead of the Docker socket. Whoever can use the Docker socket
+without restrictions is root on the host; this plugin holds the socket and
+offers only what is listed below.
+
+* **Tier 5**, `runtime = "native"`. Capabilities: `host.docker-socket`, and
+  read-only access to its own storage directory, where its configuration is.
+* Speaks to the Docker Engine API directly (1.41 and later: Docker 20.10 and
+  later) with bounded answers and deadlines. It does not run the `docker`
+  program.
+
+## Install and configure
+
+```sh
+entangle plugins install docker --catalog plugins   # build, sign, trust, load
+$EDITOR ~/.entangle/data/plugins/<YOUR_FINGERPRINT>/docker/docker.toml
+entangle agent run claude-code --entangle-tools     # the agent sees the tool `docker`
+```
+
+Loading the plugin creates the directory. The file is read for every request,
+so a change needs no reload. Without the file the plugin can list containers
+and read logs, but no image may run. A file that exists and cannot be read or
+has a mistake in it refuses every operation (`ENTANGLE-E0250`).
+
+```toml
+# Images that may run. A request must name one exactly as it is written here.
+# A tag can be moved to another image; a digest cannot.
+images = ["alpine:3.20", "nginx:1.27"]
+
+# "none" (default): loopback only. "bridge": Docker's default bridge.
+network = "none"
+
+# Whose logs may be read: "all" containers of the host (default), or only
+# those this plugin created ("own"). Logs can contain secrets.
+logs = "own"
+
+# uid:gid of the processes in the containers. Without it the image decides,
+# and for most images that is root.
+user = "1000:1000"
+
+# Limits. These are the defaults.
+max_containers = 8
+memory_mb = 512
+cpus = 1.0
+pids = 256
+
+# Host directories that a container may see. A request can only name one.
+[[mounts]]
+name = "work"
+source = "/srv/agent-work"
+target = "/work"
+read_only = false          # default true; false requires `user` without 0
+```
+
+Another socket, such as the one of a rootless daemon, is set with
+`socket = "/run/user/1000/docker.sock"`. This works with the Linux Landlock
+sandbox. The bubblewrap and macOS sandboxes grant only
+`/var/run/docker.sock`.
+
+## Requests
+
+The input is one JSON object; the output is JSON. Empty input means `help`.
+
+| Request | Result |
+|---|---|
+| `{"op":"help"}` | The operations, and the images, mounts and limits that apply |
+| `{"op":"list","all":true}` | Up to 200 containers of the host; `own` marks those of this plugin |
+| `{"op":"logs","container":"web","tail":100,"timestamps":false}` | The last lines (at most 2000 lines and 256 KiB), the state and the exit code |
+| `{"op":"run","image":"alpine:3.20","command":["ls","/work"],"env":{"A":"1"},"mounts":["work"]}` | Creates and starts a container; returns its name |
+| `{"op":"start","container":"entangle-…"}` | Starts a stopped container |
+| `{"op":"stop","container":"entangle-…","grace_secs":10}` | Stops it; kills it after `grace_secs` (at most 60) |
+| `{"op":"remove","container":"entangle-…","force":false}` | Removes it and its anonymous volumes |
+
+`run` does not wait for the container to finish: read `state`, `exit_code` and
+`logs` with a `logs` request. The plugin does not download images; run
+`docker pull` on the host.
+
+## What a request can never do
+
+* Change, stop or remove a container that this plugin did not create. Created
+  containers carry two labels, the plugin's id and the container's own name.
+  Both must match, so labels baked into an image do not count, and a renamed
+  container is no longer changeable.
+* Run an image that is not in `images`.
+* Get a privileged container, added capabilities, a device, or the host's
+  network, process, IPC or user namespace. A request has no field for these,
+  and unknown fields are refused. Created containers have
+  `no-new-privileges`, without `MKNOD`, `NET_RAW` and `SETFCAP`.
+* Name a host path. `mounts` selects configured entries. Before each `run` and
+  `start` the plugin checks that the source is a real directory reached
+  without symbolic links, contains no Docker, containerd or Podman control
+  socket, and does not overlap the plugin's configuration. File systems
+  mounted below the source are not included.
+* Publish a port.
+
+`start` applies the present image list, mounts and network setting to an older
+container and refuses it if they no longer allow it. Containers that are
+already running are not touched by a configuration change.
+
+## What is not covered
+
+* **The agent can still open the Docker socket itself** if your user can: the
+  agent sandbox of `entangle agent run` does not block Unix sockets (see
+  `docs/agents.md`, "What the sandbox does not contain"). The plugin gives the
+  agent a safe way; it does not close the unsafe one.
+* A directory of `source` that the agent can rename or replace with a link can
+  still change between the plugin's check and Docker's use of it. Configure
+  sources whose parent directories the agent cannot write.
+* `network = "bridge"` gives containers outgoing network access, including to
+  services of the host that listen on the bridge address.
+* `max_containers` is checked before each `run`; requests at the same moment
+  can exceed it by a few.
+* Disk use of a container's own file system is not limited. Its logs are (20 MB).
+* The gateway's policy sees one tool, `entangle/docker`. It cannot allow `list`
+  and deny `run`; leave `images` empty for that.
+
+## Errors
+
+| Code | Meaning |
+|---|---|
+| `ENTANGLE-E0250` | `docker.toml` cannot be used |
+| `ENTANGLE-E0251` | The request is malformed |
+| `ENTANGLE-E0252` | The image is not in `images` |
+| `ENTANGLE-E0253` | The container was not created by this plugin |
+| `ENTANGLE-E0254` | The mount is unknown or its source is unsafe |
+| `ENTANGLE-E0255` | The Docker socket cannot be reached, or Docker did not answer in time |
+| `ENTANGLE-E0256` | Docker refused the request; its message is included |
+| `ENTANGLE-E0257` | Docker's answer is malformed, too large, or from a version that is too old |
+| `ENTANGLE-E0258` | `max_containers` is reached |
+| `ENTANGLE-E0259` | `logs = "own"` or `network = "none"` does not allow it |
+
+## Development
+
+```sh
+cd plugins/docker
+cargo test      # uses a fake Docker server on a Unix socket; no daemon needed
+```
+
+* `src/lib.rs`: requests and policy
+* `src/config.rs`: `docker.toml` and its checks
+* `src/engine.rs`: the Docker calls and the settings of created containers
+* `src/http.rs`: HTTP/1.1 over a Unix socket
+* `tests/support/mod.rs`: the fake server, also used by
+  `crates/entangle-cli/tests/docker_plugin.rs`

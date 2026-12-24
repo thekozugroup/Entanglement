@@ -1,0 +1,29 @@
+[workspace]
+# stand-alone — not a member of the Entanglement workspace.
+
+[package]
+name = "entangle-docker"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "entangle-docker"
+path = "src/main.rs"
+
+# No Docker client crate: the few requests the plugin sends are written in
+# src/http.rs and src/engine.rs, where their limits are visible.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
