@@ -181,7 +181,11 @@ async fn without_a_daemon_a_name_still_reports_the_daemon_or_the_local_kernel() 
     let dispatch = ["--allow-local", "compute", "dispatch"];
     let out = ok(
         &home,
-        &[&dispatch[..], &["hello", "--input", "world", "--plugin-dir", pkg]].concat(),
+        &[
+            &dispatch[..],
+            &["hello", "--input", "world", "--plugin-dir", pkg],
+        ]
+        .concat(),
     )
     .await;
     assert!(out.contains("Hello, world!"), "{out}");

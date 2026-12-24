@@ -8,8 +8,8 @@
 #![cfg(target_os = "linux")]
 
 use assert_cmd::Command;
-use std::path::{Path, PathBuf};
 use std::fs;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 #[path = "../../../tests/support/fake_exe.rs"]

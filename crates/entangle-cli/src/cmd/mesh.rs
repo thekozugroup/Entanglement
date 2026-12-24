@@ -273,4 +273,3 @@ fn revoke(peer_id_hex: String) -> anyhow::Result<()> {
 fn rpc_client() -> RpcClient {
     RpcClient::new(RpcClient::default_socket())
 }
-

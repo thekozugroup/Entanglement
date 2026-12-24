@@ -668,7 +668,11 @@ fn build_kernel() -> anyhow::Result<Kernel> {
 }
 
 fn loaded_ids(kernel: &Kernel) -> Vec<String> {
-    kernel.list_plugins().iter().map(ToString::to_string).collect()
+    kernel
+        .list_plugins()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

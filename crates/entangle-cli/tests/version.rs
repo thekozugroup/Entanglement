@@ -93,8 +93,9 @@ fn version_with_no_identity_says_not_configured() {
 #[test]
 fn version_prints_the_pinned_wasmtime_release() {
     let tmp = TempDir::new().unwrap();
-    let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"))
-        .expect("workspace Cargo.toml");
+    let manifest =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"))
+            .expect("workspace Cargo.toml");
     let manifest: toml::Table = manifest.parse().expect("workspace Cargo.toml parses");
     let pinned = manifest["workspace"]["dependencies"]["wasmtime"]["version"]
         .as_str()
