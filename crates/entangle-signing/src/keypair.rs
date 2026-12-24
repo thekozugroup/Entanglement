@@ -137,11 +137,106 @@ impl IdentityPublicKey {
     }
 
     /// Verify a detached signature over `msg`.
+    ///
+    /// This is the check of RFC 8032 without the extra conditions of
+    /// [`Self::verify_strict`]: under a public key of small order, one
+    /// signature is valid for many or all messages. Use it only for a key
+    /// that is trusted before the check.
     pub fn verify(&self, msg: &[u8], sig: &Signature) -> Result<(), SignatureError> {
         use ed25519_dalek::Verifier as _;
         let raw = ed25519_dalek::Signature::from_bytes(&sig.0);
         self.verifying
             .verify(msg, &raw)
             .map_err(|e| SignatureError::VerificationFailed(e.to_string()))
+    }
+
+    /// Verify a detached signature over `msg`, and refuse a public key or a
+    /// signature point `R` of small order.
+    ///
+    /// With such a key one signature is valid for many or all messages, and
+    /// nobody needs a private key to make it. Use this check for a statement
+    /// that brings its own key, such as a revocation or a change of identity:
+    /// there a valid signature must prove that the holder of the key signed
+    /// exactly this message.
+    pub fn verify_strict(&self, msg: &[u8], sig: &Signature) -> Result<(), SignatureError> {
+        let raw = ed25519_dalek::Signature::from_bytes(&sig.0);
+        self.verifying
+            .verify_strict(msg, &raw)
+            .map_err(|e| SignatureError::VerificationFailed(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The order of the Ed25519 base point, little endian.
+    const GROUP_ORDER: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+    ];
+
+    #[test]
+    fn verify_strict_accepts_exactly_what_was_signed() {
+        let pair = IdentityKeyPair::from_seed(&[7; 32]);
+        let other = IdentityKeyPair::from_seed(&[8; 32]).public();
+        for msg in [&b""[..], b"revoke", &[0xff; 300]] {
+            let sig = pair.sign(msg);
+            pair.public().verify_strict(msg, &sig).unwrap();
+            assert!(other.verify_strict(msg, &sig).is_err());
+            assert!(pair.public().verify_strict(b"other", &sig).is_err());
+            for byte in 0..64 {
+                let mut changed = sig;
+                changed.0[byte] ^= 1;
+                assert!(
+                    pair.public().verify_strict(msg, &changed).is_err(),
+                    "byte {byte}"
+                );
+            }
+        }
+    }
+
+    /// The neutral element as public key and as `R`, with `s = 0`: the
+    /// equation `s·B = R + k·A` holds for every message.
+    #[test]
+    fn verify_strict_refuses_a_key_of_small_order_that_verify_accepts() {
+        let mut neutral = [0u8; 32];
+        neutral[0] = 1;
+        let key = IdentityPublicKey::from_bytes(&neutral).unwrap();
+        let mut forged = Signature([0; 64]);
+        forged.0[..32].copy_from_slice(&neutral);
+        for msg in [&b"revoke key A"[..], b"revoke key B", b""] {
+            key.verify(msg, &forged).unwrap();
+            let err = key.verify_strict(msg, &forged).unwrap_err();
+            assert!(matches!(err, SignatureError::VerificationFailed(_)));
+        }
+
+        // Order 2, the point (0, -1): valid for about half of all messages.
+        let mut order_two = [0xff; 32];
+        (order_two[0], order_two[31]) = (0xec, 0x7f);
+        let key = IdentityPublicKey::from_bytes(&order_two).unwrap();
+        let messages: Vec<[u8; 1]> = (0..64).map(|n| [n]).collect();
+        let accepted = |m: &&[u8; 1]| key.verify(&m[..], &forged).is_ok();
+        assert!(messages.iter().filter(accepted).count() > 0);
+        assert!(messages
+            .iter()
+            .all(|m| key.verify_strict(m, &forged).is_err()));
+    }
+
+    /// `s` and `s + group order` solve the same equation. Only the smaller
+    /// one is a signature, or one statement would have two encodings.
+    #[test]
+    fn a_second_encoding_of_a_signature_is_refused() {
+        let pair = IdentityKeyPair::from_seed(&[7; 32]);
+        let mut sig = pair.sign(b"msg");
+        let mut carry = 0u16;
+        for (byte, add) in sig.0[32..].iter_mut().zip(GROUP_ORDER) {
+            carry += u16::from(*byte) + u16::from(add);
+            *byte = carry.to_le_bytes()[0];
+            carry >>= 8;
+        }
+        assert_eq!(carry, 0);
+        assert!(pair.public().verify_strict(b"msg", &sig).is_err());
+        assert!(pair.public().verify(b"msg", &sig).is_err());
     }
 }

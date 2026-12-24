@@ -128,6 +128,27 @@ impl NetHost {
     pub fn allows_port(&self, port: u16) -> bool {
         self.port.is_none_or(|p| p == port)
     }
+
+    /// `true` when every destination that `other` allows is allowed by this
+    /// entry too. `*` covers every host, `*.x` covers `a.x` and `*.a.x` but
+    /// neither `x` nor an address. Addresses are equal when they are written
+    /// the same: the IPv4-mapped form of an address is not covered by it.
+    fn covers(&self, other: &Self) -> bool {
+        let port = self.port.is_none() || self.port == other.port;
+        let host = self.host == other.host
+            || match self.host.strip_prefix('*') {
+                Some("") => true,
+                Some(suffix) => {
+                    other.ip().is_none()
+                        && other
+                            .host
+                            .strip_suffix(suffix)
+                            .is_some_and(|before| !before.is_empty())
+                }
+                None => false,
+            };
+        port && host
+    }
 }
 
 /// `true` for a DNS name of LDH labels (`[a-z0-9-]`, 1–63 characters, no
@@ -403,6 +424,73 @@ impl CapabilityKind {
         }
     }
 
+    /// `true` when everything that `other` permits is permitted by `self`
+    /// too: same key, and no wider parameters.
+    ///
+    /// - `storage.local`: the same scope, and `rw` covers `ro`.
+    /// - `storage.share.<name>`: `rw` covers `ro`. `rw-scoped` covers only
+    ///   itself, because it is another directory.
+    /// - `net.wan`: each host of `other` is covered by one host of `self`:
+    ///   the same name or address, `*` for every host, or `*.x` for `a.x` and
+    ///   `*.a.x` (not `x`, and no address); and in each case the same port,
+    ///   or no port in `self`. A list without hosts is never covered.
+    /// - Every other capability: equality.
+    ///
+    /// Whatever is not proven to be covered is not covered, so `false` can
+    /// also mean that nobody has decided it.
+    pub fn covers(&self, other: &Self) -> bool {
+        // Every variant with every field, without `_` or `..`: a new variant
+        // or field must not compile until somebody decides its order.
+        match self {
+            CapabilityKind::StorageLocal { scope, mode } => {
+                let CapabilityKind::StorageLocal {
+                    scope: other_scope,
+                    mode: other_mode,
+                } = other
+                else {
+                    return false;
+                };
+                scope == other_scope
+                    && match mode {
+                        StorageMode::Rw => true,
+                        StorageMode::Ro => *other_mode == StorageMode::Ro,
+                    }
+            }
+            CapabilityKind::StorageShare { name, mode } => {
+                let CapabilityKind::StorageShare {
+                    name: other_name,
+                    mode: other_mode,
+                } = other
+                else {
+                    return false;
+                };
+                name == other_name
+                    && match mode {
+                        ShareMode::Rw => matches!(other_mode, ShareMode::Rw | ShareMode::Ro),
+                        ShareMode::Ro => *other_mode == ShareMode::Ro,
+                        ShareMode::RwScoped => *other_mode == ShareMode::RwScoped,
+                    }
+            }
+            CapabilityKind::NetWan { hosts } => {
+                let CapabilityKind::NetWan { hosts: other_hosts } = other else {
+                    return false;
+                };
+                !other_hosts.is_empty()
+                    && other_hosts
+                        .iter()
+                        .all(|asked| hosts.iter().any(|host| host.covers(asked)))
+            }
+            CapabilityKind::ComputeCpu
+            | CapabilityKind::ComputeGpu
+            | CapabilityKind::ComputeNpu
+            | CapabilityKind::NetLan
+            | CapabilityKind::MeshPeer
+            | CapabilityKind::AgentInvoke
+            | CapabilityKind::HostDockerSocket
+            | CapabilityKind::Custom(_) => self == other,
+        }
+    }
+
     /// Standard capability-surface variants in canonical order.
     ///
     /// Useful for `entangle perms list` and documentation pages that enumerate
@@ -421,6 +509,76 @@ impl CapabilityKind {
         ];
         VARIANTS
     }
+}
+
+/// One difference between two sets of capabilities; see
+/// [`capability_changes`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapabilityChange {
+    /// The manifest key ([`CapabilityKind::key`]).
+    pub key: String,
+    /// The capability in the old set; `None` when it was added.
+    pub old: Option<CapabilityKind>,
+    /// The capability in the new set; `None` when it was removed.
+    pub new: Option<CapabilityKind>,
+}
+
+impl CapabilityChange {
+    /// `true` when the new set permits something here that the old one does
+    /// not: the capability is new, or the old one does not
+    /// [cover](CapabilityKind::covers) it.
+    pub fn is_increase(&self) -> bool {
+        match (&self.old, &self.new) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(old), Some(new)) => !old.covers(new),
+        }
+    }
+}
+
+/// The differences between two sets of capabilities, sorted by key. Equal
+/// capabilities are left out.
+///
+/// A manifest declares each key at most once, and the two capabilities of
+/// one key are compared with each other. This function takes any slices: a
+/// key that occurs more than once on either side is not paired, so that no
+/// capability is lost. Each of its capabilities is then listed as removed
+/// (first) or added, even when both sides are the same.
+pub fn capability_changes(old: &[CapabilityKind], new: &[CapabilityKind]) -> Vec<CapabilityChange> {
+    type Sides<'a> = (Vec<&'a CapabilityKind>, Vec<&'a CapabilityKind>);
+    let mut by_key: std::collections::BTreeMap<String, Sides<'_>> = Default::default();
+    for cap in old {
+        by_key
+            .entry(cap.key().into_owned())
+            .or_default()
+            .0
+            .push(cap);
+    }
+    for cap in new {
+        by_key
+            .entry(cap.key().into_owned())
+            .or_default()
+            .1
+            .push(cap);
+    }
+    let mut changes = Vec::new();
+    for (key, (old, new)) in by_key {
+        let change =
+            |old: Option<&CapabilityKind>, new: Option<&CapabilityKind>| CapabilityChange {
+                key: key.clone(),
+                old: old.cloned(),
+                new: new.cloned(),
+            };
+        if let ([old], [new]) = (old.as_slice(), new.as_slice()) {
+            if old != new {
+                changes.push(change(Some(old), Some(new)));
+            }
+            continue;
+        }
+        changes.extend(old.iter().map(|cap| change(Some(cap), None)));
+        changes.extend(new.iter().map(|cap| change(None, Some(cap))));
+    }
+    changes
 }
 
 #[cfg(test)]
@@ -637,5 +795,352 @@ mod tests {
     #[test]
     fn custom_requires_pure() {
         assert_eq!(CapabilityKind::Custom("x".into()).min_tier(), Tier::Pure);
+    }
+
+    fn wan(hosts: &[&str]) -> CapabilityKind {
+        CapabilityKind::NetWan {
+            hosts: hosts.iter().map(|h| h.parse().unwrap()).collect(),
+        }
+    }
+
+    fn local(scope: StorageScope, mode: StorageMode) -> CapabilityKind {
+        CapabilityKind::StorageLocal { scope, mode }
+    }
+
+    fn share(name: &str, mode: ShareMode) -> CapabilityKind {
+        CapabilityKind::StorageShare {
+            name: name.into(),
+            mode,
+        }
+    }
+
+    fn custom(name: &str) -> CapabilityKind {
+        CapabilityKind::Custom(name.into())
+    }
+
+    #[test]
+    fn covers_storage() {
+        use StorageScope::{Plugin, Shared};
+        for (a, b, want) in [
+            ((Plugin, StorageMode::Rw), (Plugin, StorageMode::Ro), true),
+            ((Plugin, StorageMode::Rw), (Plugin, StorageMode::Rw), true),
+            ((Plugin, StorageMode::Ro), (Plugin, StorageMode::Ro), true),
+            ((Plugin, StorageMode::Ro), (Plugin, StorageMode::Rw), false),
+            ((Shared, StorageMode::Rw), (Plugin, StorageMode::Ro), false),
+            ((Plugin, StorageMode::Rw), (Shared, StorageMode::Ro), false),
+        ] {
+            assert_eq!(
+                local(a.0, a.1).covers(&local(b.0, b.1)),
+                want,
+                "{a:?} {b:?}"
+            );
+        }
+        use ShareMode::{Ro, Rw, RwScoped};
+        for (a, b, want) in [
+            (Rw, Rw, true),
+            (Rw, Ro, true),
+            (Rw, RwScoped, false),
+            (Ro, Rw, false),
+            (Ro, Ro, true),
+            (Ro, RwScoped, false),
+            (RwScoped, Rw, false),
+            (RwScoped, Ro, false),
+            (RwScoped, RwScoped, true),
+        ] {
+            assert_eq!(share("a", a).covers(&share("a", b)), want, "{a:?} {b:?}");
+            assert!(!share("a", a).covers(&share("b", b)), "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn covers_net_wan() {
+        let cases: &[(&[&str], &[&str], bool)] = &[
+            (&["x.com"], &["x.com"], true),
+            (&["x.com"], &["X.COM"], true),
+            (&["x.com"], &["y.com"], false),
+            (&["x.com"], &["a.x.com"], false),
+            (&["a.x.com"], &["x.com"], false),
+            // Ports.
+            (&["x.com"], &["x.com:443"], true),
+            (&["x.com:443"], &["x.com:443"], true),
+            (&["x.com:443"], &["x.com"], false),
+            (&["x.com:443"], &["x.com:80"], false),
+            // `*`.
+            (
+                &["*"],
+                &["x.com:443", "10.0.0.1", "::1", "*.x.com", "*"],
+                true,
+            ),
+            (&["*:443"], &["x.com:443", "[::1]:443", "*.x.com:443"], true),
+            (&["*:443"], &["*"], false),
+            (&["*:443"], &["x.com"], false),
+            (&["*:443"], &["x.com:80"], false),
+            (&["x.com"], &["*"], false),
+            // `*.x`.
+            (&["*.x.com"], &["a.x.com"], true),
+            (&["*.x.com"], &["a.b.x.com:443"], true),
+            (&["*.x.com"], &["*.a.x.com"], true),
+            (&["*.x.com"], &["*.x.com:443"], true),
+            (&["*.x.com:443"], &["a.x.com:443"], true),
+            (&["*.x.com:443"], &["a.x.com"], false),
+            (&["*.x.com"], &["x.com"], false),
+            (&["*.x.com"], &["evilx.com"], false),
+            (&["*.x.com"], &["x.com.evil.org"], false),
+            (&["*.x.com"], &["*.com"], false),
+            (&["*.x.com"], &["*"], false),
+            (&["*.a.x.com"], &["*.x.com"], false),
+            (&["x.com"], &["*.x.com"], false),
+            // A suffix of numbers does not reach into addresses.
+            (&["*.0.0.1"], &["10.0.0.1"], false),
+            (&["*.0.0.1"], &["*.0.0.0.1"], true),
+            // Addresses.
+            (&["10.0.0.1"], &["10.0.0.1:80"], true),
+            (&["10.0.0.1"], &["10.0.0.2"], false),
+            (&["2001:db8::1"], &["[2001:DB8:0::1]:443"], true),
+            (&["10.0.0.1"], &["::ffff:10.0.0.1"], false),
+            // Lists: order and repetition do not matter, each asked host
+            // needs one host that covers it alone.
+            (&["a.com", "b.com"], &["b.com", "a.com", "a.com:1"], true),
+            (&["a.com", "b.com"], &["a.com"], true),
+            (&["a.com"], &["a.com", "b.com"], false),
+            (&["x.com:80", "x.com:443"], &["x.com"], false),
+            // No hosts.
+            (&["*"], &[], false),
+            (&[], &["x.com"], false),
+            (&[], &[], false),
+        ];
+        for (a, b, want) in cases {
+            assert_eq!(wan(a).covers(&wan(b)), *want, "{a:?} {b:?}");
+        }
+    }
+
+    /// Capabilities of different keys never cover each other, and those
+    /// without parameters cover exactly themselves.
+    #[test]
+    fn covers_needs_the_same_key() {
+        let mut all = CapabilityKind::standard_variants().to_vec();
+        all.extend([
+            local(StorageScope::Plugin, StorageMode::Rw),
+            share("a", ShareMode::Rw),
+            wan(&["*"]),
+            custom("a"),
+            custom("b"),
+        ]);
+        for (i, a) in all.iter().enumerate() {
+            for (j, b) in all.iter().enumerate() {
+                assert_eq!(a.covers(b), i == j, "{a:?} {b:?}");
+            }
+        }
+        // One key in two spellings is not proven to be the same.
+        assert_eq!(custom("a").key(), custom("custom.a").key());
+        assert!(!custom("a").covers(&custom("custom.a")));
+    }
+
+    /// Every kind with every mode, and every `net.wan` list of one or two
+    /// hosts from a set in which each entry nearly matches another one.
+    fn many_kinds() -> Vec<CapabilityKind> {
+        const HOSTS: &[&str] = &[
+            "*",
+            "*:443",
+            "*.x.com",
+            "*.x.com:443",
+            "*.a.x.com",
+            "x.com",
+            "x.com:443",
+            "x.com:80",
+            "a.x.com",
+            "a.x.com:443",
+            "evilx.com",
+            "*.0.1",
+            "10.0.0.1",
+            "10.0.0.1:443",
+            "::1",
+        ];
+        let mut kinds = CapabilityKind::standard_variants().to_vec();
+        for mode in [StorageMode::Ro, StorageMode::Rw] {
+            kinds.push(local(StorageScope::Plugin, mode));
+            kinds.push(local(StorageScope::Shared, mode));
+        }
+        for mode in [ShareMode::Ro, ShareMode::Rw, ShareMode::RwScoped] {
+            kinds.push(share("a", mode));
+            kinds.push(share("b", mode));
+        }
+        kinds.extend([custom("a"), custom("custom.a"), wan(&[])]);
+        for (i, a) in HOSTS.iter().enumerate() {
+            kinds.push(wan(&[a]));
+            kinds.extend(HOSTS[i + 1..].iter().map(|b| wan(&[a, b])));
+        }
+        kinds
+    }
+
+    /// The destinations of a fixed set that a `net.wan` list reaches,
+    /// computed one by one and without `covers`.
+    fn reached(cap: &CapabilityKind) -> Vec<(&'static str, u16)> {
+        let CapabilityKind::NetWan { hosts } = cap else {
+            return Vec::new();
+        };
+        let mut reached = Vec::new();
+        for name in [
+            "x.com",
+            "a.x.com",
+            "b.x.com",
+            "a.a.x.com",
+            "evilx.com",
+            "y.org",
+            "0.1",
+            "a.0.1",
+            "10.0.0.1",
+            "10.0.0.2",
+            "::1",
+        ] {
+            let ip = name.parse::<std::net::IpAddr>().is_ok();
+            for port in [80, 443, 1] {
+                let allowed = hosts.iter().any(|h| {
+                    h.allows_port(port)
+                        && match h.host().split_once("*.") {
+                            Some((_, parent)) => {
+                                !ip && name.split_once('.').is_some_and(|(_, rest)| {
+                                    rest == parent || rest.ends_with(&format!(".{parent}"))
+                                })
+                            }
+                            None => h.host() == "*" || h.host() == name,
+                        }
+                });
+                if allowed {
+                    reached.push((name, port));
+                }
+            }
+        }
+        reached
+    }
+
+    /// What `covers` accepts is no wider: the tier does not rise, and no
+    /// destination is reached that was not reached before.
+    #[test]
+    fn a_covered_capability_needs_no_higher_tier_and_reaches_nothing_new() {
+        let kinds = many_kinds();
+        let mut covered = 0;
+        for a in &kinds {
+            let reach = reached(a);
+            for b in kinds.iter().filter(|b| a.covers(b)) {
+                covered += 1;
+                assert_eq!(a.key(), b.key());
+                assert!(b.min_tier() <= a.min_tier(), "{a:?} {b:?}");
+                assert!(reached(b).iter().all(|d| reach.contains(d)), "{a:?} {b:?}");
+            }
+        }
+        assert!(covered > kinds.len(), "only {covered} pairs");
+    }
+
+    #[test]
+    fn covers_is_transitive() {
+        let kinds = many_kinds();
+        for a in &kinds {
+            for b in kinds.iter().filter(|b| a.covers(b)) {
+                for c in kinds.iter().filter(|c| b.covers(c)) {
+                    assert!(a.covers(c), "{a:?} {b:?} {c:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changes_are_paired_by_key_and_sorted() {
+        let old = [
+            wan(&["a.com", "b.com"]),
+            CapabilityKind::MeshPeer,
+            local(StorageScope::Plugin, StorageMode::Ro),
+            CapabilityKind::ComputeCpu,
+        ];
+        let new = [
+            CapabilityKind::ComputeCpu,
+            local(StorageScope::Plugin, StorageMode::Rw),
+            wan(&["b.com"]),
+            CapabilityKind::AgentInvoke,
+        ];
+        let changes = capability_changes(&old, &new);
+        let shown: Vec<_> = changes
+            .iter()
+            .map(|c| {
+                (
+                    c.key.as_str(),
+                    c.old.as_ref(),
+                    c.new.as_ref(),
+                    c.is_increase(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("agent.invoke", None, Some(&new[3]), true),
+                ("mesh.peer", Some(&old[1]), None, false),
+                ("net.wan", Some(&old[0]), Some(&new[2]), false),
+                ("storage.local", Some(&old[2]), Some(&new[1]), true),
+            ]
+        );
+        assert_eq!(capability_changes(&old, &old), []);
+        assert_eq!(capability_changes(&[], &[]), []);
+        // The same hosts in another order: a change, but no increase.
+        let reordered =
+            capability_changes(&[wan(&["a.com", "b.com"])], &[wan(&["b.com", "a.com"])]);
+        assert_eq!(reordered.len(), 1);
+        assert!(!reordered[0].is_increase());
+    }
+
+    /// A key that occurs twice on one side: every capability is listed, so a
+    /// second, wider one cannot hide behind the first.
+    #[test]
+    fn repeated_keys_are_not_paired() {
+        let (narrow, wide) = (wan(&["a.com"]), wan(&["*"]));
+        for (old, new) in [
+            (vec![narrow.clone()], vec![narrow.clone(), wide.clone()]),
+            (vec![narrow.clone(), wide.clone()], vec![narrow.clone()]),
+            (vec![narrow.clone(); 2], vec![narrow.clone(); 2]),
+            (vec![], vec![custom("a"), custom("custom.a")]),
+        ] {
+            let changes = capability_changes(&old, &new);
+            let (removed, added) = changes.split_at(old.len());
+            let removed: Vec<_> = removed.iter().map(|c| (c.old.clone(), &c.new)).collect();
+            let added: Vec<_> = added.iter().map(|c| (&c.old, c.new.clone())).collect();
+            let want: Vec<_> = old.iter().map(|c| (Some(c.clone()), &None)).collect();
+            assert_eq!(removed, want);
+            let want: Vec<_> = new.iter().map(|c| (&None, Some(c.clone()))).collect();
+            assert_eq!(added, want);
+            assert!(changes[old.len()..]
+                .iter()
+                .all(CapabilityChange::is_increase));
+        }
+    }
+
+    /// Without an increase, every new capability is covered by an old one;
+    /// and nothing that differs is missing from the list.
+    #[test]
+    fn no_increase_means_everything_new_was_covered() {
+        let kinds = many_kinds();
+        // Pairs of neighbours give sets with equal and with different keys.
+        let sets: Vec<&[CapabilityKind]> = (0..=2)
+            .flat_map(|n| kinds.windows(n.max(1)).step_by(3).map(move |w| &w[..n]))
+            .collect();
+        for old in &sets {
+            for new in &sets {
+                let changes = capability_changes(old, new);
+                assert!(changes.windows(2).all(|w| w[0].key <= w[1].key));
+                for cap in new.iter() {
+                    let listed = changes.iter().any(|c| c.new.as_ref() == Some(cap));
+                    assert!(listed || old.contains(cap), "{old:?} {new:?}");
+                }
+                for cap in old.iter() {
+                    let listed = changes.iter().any(|c| c.old.as_ref() == Some(cap));
+                    assert!(listed || new.contains(cap), "{old:?} {new:?}");
+                }
+                if !changes.iter().any(CapabilityChange::is_increase) {
+                    for cap in new.iter() {
+                        let covered = old.iter().any(|o| o == cap || o.covers(cap));
+                        assert!(covered, "{old:?} {new:?}");
+                    }
+                }
+            }
+        }
     }
 }

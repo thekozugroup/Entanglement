@@ -91,9 +91,7 @@ pub const REQUEST_TOKEN_TTL_SECS: i64 = 60;
 pub const MAX_CLOCK_SKEW_SECS: i64 = 30;
 /// Longest expiry an `agent.session` attenuation may carry.
 pub const AGENT_SESSION_MAX_TTL_SECS: i64 = 3_600;
-/// Largest token a verifier parses. A `mesh.peer` token plus one
-/// per-request block is about 500 bytes.
-pub const MAX_TOKEN_BYTES: usize = 4_096;
+pub use entangle_types::token::{TokenBytes, MAX_TOKEN_BYTES};
 /// Length of a per-request nonce, in bytes.
 pub const NONCE_LEN: usize = 16;
 /// Longest agent session id ([`attenuate_agent_session`]).
