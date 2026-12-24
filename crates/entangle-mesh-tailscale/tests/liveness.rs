@@ -580,20 +580,13 @@ esac
     /// error.
     #[tokio::test]
     async fn the_output_of_the_cli_is_limited() {
-        let _g = SPAWN.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("tailscale");
-        {
-            // Written and closed before the first spawn (ETXTBSY otherwise).
-            let mut f = std::fs::File::create(&script).unwrap();
-            f.write_all(
-                b"#!/bin/sh\ncase \"$1\" in\n  status) exec yes ;;\n  \
-                  version) head -c 1000000 /dev/zero >&2; echo 1.76.0 ;;\nesac\n",
-            )
-            .unwrap();
-            f.sync_all().unwrap();
-        }
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(
+            &script,
+            "#!/bin/sh\ncase \"$1\" in\n  status) exec yes ;;\n  \
+             version) head -c 1000000 /dev/zero >&2; echo 1.76.0 ;;\nesac\n",
+        );
         let src = CliStatusSource::new(script.display().to_string())
             .with_timeout(Duration::from_secs(60));
         let err = src.fetch_status().await.unwrap_err();
