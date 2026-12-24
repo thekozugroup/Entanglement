@@ -92,7 +92,7 @@ pub use crate::admission::{
     PeerAdmission, RefusalReason, ServerLimits, CLOSE_BUSY, CLOSE_IDLE, CLOSE_NOT_ALLOWED,
 };
 pub use crate::error::{MeshIrohError, REFUSED_CODE};
-pub use crate::peer::{format_node_addr, parse_node_addr, IrohPeer};
+pub use crate::peer::{format_node_addr, parse_node_addr, HostAddr, IrohPeer};
 pub use crate::stream::{
     duplex_pair, FramedRecv, FramedSend, FramedStream, DEFAULT_DUPLEX_BUFFER, STREAM_ABANDONED,
 };

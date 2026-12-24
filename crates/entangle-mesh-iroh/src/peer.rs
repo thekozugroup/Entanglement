@@ -1,10 +1,111 @@
 //! Peer descriptors and the operator-facing "long address" format.
 
+use std::fmt;
 use std::net::SocketAddr;
 
 use entangle_types::peer_id::PeerId;
 
 use crate::error::MeshIrohError;
+
+/// Where a peer listens: an IP address, or a host name that is looked up each
+/// time the peer is dialled, so it may change its address.
+///
+/// The name decides only where the packets go. Who answers is checked against
+/// the peer's public key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostAddr {
+    /// An IPv4 or IPv6 address and a port.
+    Ip(SocketAddr),
+    /// A host name and a port.
+    Name {
+        /// The name, as written.
+        host: String,
+        /// The UDP port.
+        port: u16,
+    },
+}
+
+impl HostAddr {
+    /// The port.
+    pub const fn port(&self) -> u16 {
+        match self {
+            Self::Ip(a) => a.port(),
+            Self::Name { port, .. } => *port,
+        }
+    }
+
+    /// The IP addresses to dial. Fails if a name does not resolve.
+    pub async fn resolve(&self) -> std::io::Result<Vec<SocketAddr>> {
+        match self {
+            Self::Ip(a) => Ok(vec![*a]),
+            Self::Name { host, port } => {
+                let found: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), *port))
+                    .await?
+                    .collect();
+                if found.is_empty() {
+                    return Err(std::io::Error::other("the name has no address"));
+                }
+                Ok(found)
+            }
+        }
+    }
+}
+
+impl From<SocketAddr> for HostAddr {
+    fn from(addr: SocketAddr) -> Self {
+        Self::Ip(addr)
+    }
+}
+
+impl fmt::Display for HostAddr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ip(a) => a.fmt(f),
+            Self::Name { host, port } => write!(f, "{host}:{port}"),
+        }
+    }
+}
+
+impl std::str::FromStr for HostAddr {
+    type Err = MeshIrohError;
+
+    /// `192.0.2.7:41641`, `[2001:db8::7]:41641` or `host.example:41641`.
+    fn from_str(s: &str) -> Result<Self, MeshIrohError> {
+        if let Ok(addr) = s.parse::<SocketAddr>() {
+            return Ok(Self::Ip(addr));
+        }
+        let bad = || {
+            MeshIrohError::BadNodeAddr(
+                "addr must be host:port (an IPv4 address, an IPv6 address in [brackets] or a \
+                 host name)",
+            )
+        };
+        let (host, port) = s.rsplit_once(':').ok_or_else(bad)?;
+        let port: u16 = port.parse().map_err(|_| bad())?;
+        if !is_host_name(host) {
+            return Err(bad());
+        }
+        Ok(Self::Name {
+            host: host.to_owned(),
+            port,
+        })
+    }
+}
+
+/// Whether `s` can be looked up as a host name. A name that ends in a number
+/// is a mistyped IPv4 address (`192.0.2.300`), not a name.
+fn is_host_name(s: &str) -> bool {
+    let s = s.strip_suffix('.').unwrap_or(s);
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let last = s.rsplit('.').next().unwrap_or_default();
+    s.len() <= 253 && s.split('.').all(label) && !last.bytes().all(|b| b.is_ascii_digit())
+}
 
 /// A dialable peer: cryptographic identity plus reachability hints.
 ///
@@ -23,7 +124,7 @@ pub struct IrohPeer {
     /// The peer's raw Ed25519 public key — also its iroh `EndpointId`.
     pub public_key: [u8; 32],
     /// Last-known reachable address.
-    pub addr: SocketAddr,
+    pub addr: HostAddr,
     /// Further address hints (other interfaces, previously seen paths).
     pub extra_addrs: Vec<SocketAddr>,
 }
@@ -34,7 +135,7 @@ impl IrohPeer {
         Self {
             peer_id: PeerId::from_public_key_bytes(&public_key),
             public_key,
-            addr,
+            addr: addr.into(),
             extra_addrs: Vec::new(),
         }
     }
@@ -42,31 +143,49 @@ impl IrohPeer {
     /// Add another address hint. All hints are raced when dialling.
     #[must_use]
     pub fn with_addr(mut self, addr: SocketAddr) -> Self {
-        if addr != self.addr && !self.extra_addrs.contains(&addr) {
+        if HostAddr::Ip(addr) != self.addr && !self.extra_addrs.contains(&addr) {
             self.extra_addrs.push(addr);
         }
         self
     }
 
-    /// All reachability hints, primary first.
+    /// The addresses that are IP addresses, primary first. A host name is left
+    /// out; [`IrohPeer::resolve_addrs`] looks it up.
     pub fn addrs(&self) -> impl Iterator<Item = SocketAddr> + '_ {
-        std::iter::once(self.addr).chain(self.extra_addrs.iter().copied())
+        let primary = match &self.addr {
+            HostAddr::Ip(a) => Some(*a),
+            HostAddr::Name { .. } => None,
+        };
+        primary.into_iter().chain(self.extra_addrs.iter().copied())
+    }
+
+    /// The IP addresses to dial, primary first. A host name that does not
+    /// resolve is an error only if there is no other address.
+    pub async fn resolve_addrs(&self) -> std::io::Result<Vec<SocketAddr>> {
+        let mut out = match self.addr.resolve().await {
+            Ok(found) => found,
+            Err(e) if self.extra_addrs.is_empty() => return Err(e),
+            Err(_) => Vec::new(),
+        };
+        out.extend(&self.extra_addrs);
+        Ok(out)
     }
 
     /// Render as `<pubkey-hex>@<host>:<port>` using the primary address.
     pub fn to_node_addr(&self) -> String {
-        format_node_addr(&self.public_key, self.addr)
+        format!("{}@{}", hex::encode(self.public_key), self.addr)
     }
 }
 
 /// Render a `<pubkey-hex>@<host>:<port>` long address.
 ///
-/// Exact inverse of [`parse_node_addr`].
+/// [`parse_node_addr`] reads it back.
 pub fn format_node_addr(public_key: &[u8; 32], addr: SocketAddr) -> String {
     format!("{}@{}", hex::encode(public_key), addr)
 }
 
 /// Parse a `<pubkey_hex>@<host>:<port>` reference into an [`IrohPeer`].
+/// `host` is an IPv4 address, an IPv6 address in brackets or a host name.
 ///
 /// This is the operator-facing form printed by `entangle mesh peers` and
 /// accepted by `entangle mesh trust <node-addr>`. Spec §6.1 calls it the
@@ -88,10 +207,13 @@ pub fn parse_node_addr(s: &str) -> Result<IrohPeer, MeshIrohError> {
         bytes[i] = u8::from_str_radix(pair, 16)
             .map_err(|_| MeshIrohError::BadNodeAddr("invalid hex digit in peer id"))?;
     }
-    let addr: SocketAddr = addr_str
-        .parse()
-        .map_err(|_| MeshIrohError::BadNodeAddr("addr must be host:port"))?;
-    Ok(IrohPeer::new(bytes, addr))
+    let addr: HostAddr = addr_str.parse()?;
+    Ok(IrohPeer {
+        peer_id: PeerId::from_public_key_bytes(&bytes),
+        public_key: bytes,
+        addr,
+        extra_addrs: Vec::new(),
+    })
 }
 
 #[cfg(test)]
@@ -132,7 +254,7 @@ mod tests {
         let rendered = format_node_addr(&key, addr);
         let parsed = parse_node_addr(&rendered).expect("must round-trip");
         assert_eq!(parsed.public_key, key);
-        assert_eq!(parsed.addr, addr);
+        assert_eq!(parsed.addr, addr.into());
         assert_eq!(parsed.to_node_addr(), rendered);
     }
 
@@ -141,18 +263,58 @@ mod tests {
         let key = [0x11; 32];
         let addr: SocketAddr = "[::1]:4242".parse().unwrap();
         let parsed = parse_node_addr(&format_node_addr(&key, addr)).expect("must round-trip");
-        assert_eq!(parsed.addr, addr);
+        assert_eq!(parsed.addr, addr.into());
     }
 
     #[test]
-    fn extra_addrs_are_deduped_and_ordered() {
+    fn a_host_name_is_kept_as_written() {
+        let key = "3c".repeat(32);
+        for host in ["studio.example", "studio", "studio.local.", "my_box-2.lan"] {
+            let text = format!("{key}@{host}:41641");
+            let peer = parse_node_addr(&text).unwrap_or_else(|e| panic!("{host}: {e}"));
+            assert_eq!(
+                peer.addr,
+                HostAddr::Name {
+                    host: host.into(),
+                    port: 41641
+                }
+            );
+            assert_eq!(peer.addr.port(), 41641);
+            assert_eq!(peer.to_node_addr(), text);
+        }
+    }
+
+    #[test]
+    fn what_is_neither_an_address_nor_a_host_name_is_refused() {
+        let key = "3c".repeat(32);
+        for host in [
+            "192.0.2.300:1",
+            "192.0.2:1",
+            "::1:4242",
+            "studio.example",
+            "studio.example:",
+            "studio.example:70000",
+            ":41641",
+            "a..b:1",
+            "-a:1",
+            "a b:1",
+            "http://studio:1",
+            "user@studio:1",
+        ] {
+            let err = parse_node_addr(&format!("{key}@{host}")).expect_err(host);
+            assert!(matches!(err, MeshIrohError::BadNodeAddr(_)), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn extra_addrs_are_deduped_and_ordered() {
         let base: SocketAddr = "127.0.0.1:1".parse().unwrap();
         let other: SocketAddr = "127.0.0.1:2".parse().unwrap();
         let peer = IrohPeer::new([2; 32], base)
             .with_addr(other)
             .with_addr(other)
             .with_addr(base);
-        assert_eq!(peer.addrs().collect::<Vec<_>>(), vec![base, other]);
+        assert_eq!(peer.resolve_addrs().await.unwrap(), [base, other]);
     }
 
     #[test]

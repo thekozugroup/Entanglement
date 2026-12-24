@@ -489,6 +489,34 @@ async fn accept_returns_none_after_shutdown() {
     );
 }
 
+/// A peer address may name the host. The name is looked up when the peer is
+/// dialled; one that does not resolve fails that dial and nothing else.
+#[tokio::test]
+async fn a_peer_can_be_dialled_by_host_name() {
+    let (id_a, id_b) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+    let a = MeshIroh::start(loopback_config(), &id_a).await.unwrap();
+    let b = Arc::new(MeshIroh::start(loopback_config(), &id_b).await.unwrap());
+    let server = Arc::clone(&b);
+    tokio::spawn(async move { while let Ok(Some(_conn)) = server.accept().await {} });
+
+    let key = hex::encode(b.local_public_key());
+    let port = b.local_addrs()[0].port();
+    let by_name = parse_node_addr(&format!("{key}@localhost:{port}")).unwrap();
+    let conn = deadline("connect", a.connect(&by_name)).await.unwrap();
+    assert_eq!(conn.remote_peer_id(), b.local_peer_id());
+
+    // `.invalid` never resolves (RFC 2606).
+    let unknown = parse_node_addr(&format!("{key}@nobody.invalid:{port}")).unwrap();
+    let err = deadline("connect", a.connect(&unknown)).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            MeshIrohError::Connect { .. } | MeshIrohError::ConnectTimeout { .. }
+        ),
+        "{err}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 5. Needs infrastructure we cannot exercise offline.
 // ---------------------------------------------------------------------------

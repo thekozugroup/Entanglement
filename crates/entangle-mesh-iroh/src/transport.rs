@@ -218,16 +218,18 @@ impl MeshIroh {
         peer: &IrohPeer,
         alpn: &[u8],
     ) -> Result<MeshConn, MeshIrohError> {
-        let addr = self.peer_addr(peer)?;
-        let dialing = self.endpoint.connect(addr, alpn);
-        let conn = match timeout(self.config.connect_timeout, dialing).await {
-            Ok(Ok(conn)) => conn,
-            Ok(Err(e)) => {
-                return Err(MeshIrohError::Connect {
+        let dialing = async {
+            let addr = self.peer_addr(peer).await?;
+            self.endpoint
+                .connect(addr, alpn)
+                .await
+                .map_err(|e| MeshIrohError::Connect {
                     peer: peer.peer_id,
                     reason: e.to_string(),
                 })
-            }
+        };
+        let conn = match timeout(self.config.connect_timeout, dialing).await {
+            Ok(conn) => conn?,
             Err(_elapsed) => {
                 return Err(MeshIrohError::ConnectTimeout {
                     peer: peer.peer_id,
@@ -323,12 +325,20 @@ impl MeshIroh {
         &self.endpoint
     }
 
-    fn peer_addr(&self, peer: &IrohPeer) -> Result<EndpointAddr, MeshIrohError> {
+    /// Where to dial `peer`. A host name is looked up now.
+    async fn peer_addr(&self, peer: &IrohPeer) -> Result<EndpointAddr, MeshIrohError> {
         let id = iroh::EndpointId::from_bytes(&peer.public_key).map_err(|e| {
             MeshIrohError::Identity(format!("peer public key is not a valid Ed25519 point: {e}"))
         })?;
+        let hints = peer
+            .resolve_addrs()
+            .await
+            .map_err(|e| MeshIrohError::Connect {
+                peer: peer.peer_id,
+                reason: format!("{} cannot be looked up: {e}", peer.addr),
+            })?;
         let mut addr = EndpointAddr::new(id);
-        for hint in peer.addrs() {
+        for hint in hints {
             addr = addr.with_ip_addr(hint);
         }
         Ok(addr)

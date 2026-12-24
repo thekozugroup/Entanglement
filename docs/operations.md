@@ -2447,6 +2447,14 @@ interface).
   a few seconds and without a restart. Relays are never used then, and
   `[scheduler] relay` and `peers` have no effect.
 
+**Peer addresses.** An entry of `[scheduler] peers` is `<public key>@<host>:<port>`,
+as `entangle diag mesh` prints it on the other device. The host is an IPv4
+address, an IPv6 address in brackets (`[2001:db8::7]:41641`) or a host name
+(`studio.example:41641`). A name is looked up each time the peer is dialled, so
+the peer may change its address. Use a name with a fixed `[scheduler] bind`
+port on the peer. The name decides only where the packets go: a device with
+another key is refused.
+
 The mDNS announcement carries the port and the key while the endpoint runs.
 With a firewall on the machine, set a fixed port (`entangle config set
 scheduler.bind 0.0.0.0:41641`) and allow that UDP port on the LAN interface.

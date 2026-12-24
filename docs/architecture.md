@@ -456,7 +456,7 @@ On transition `* → tailnet-active`, the plugin re-attaches by re-running the p
 
 - **LAN-fast-path (`mesh.local`):** mDNS via `mdns-sd` on `_entangle._udp.local`.
 
-- **WAN (`mesh.iroh`):** pkarr via `iroh-dns-server`. A node is reachable from `NodeId` alone. *Implementation note: not implemented. The iroh endpoint is built with iroh's `Minimal` preset and no pkarr or DNS discovery is configured (`crates/entangle-mesh-iroh/src/transport.rs`), so a `NodeId` alone is not enough. The daemon dials the long addresses (`<pubkey-hex>@host:port`) listed in `[scheduler] peers`.*
+- **WAN (`mesh.iroh`):** pkarr via `iroh-dns-server`. A node is reachable from `NodeId` alone. *Implementation note: not implemented. The iroh endpoint is built with iroh's `Minimal` preset and no pkarr or DNS discovery is configured (`crates/entangle-mesh-iroh/src/transport.rs`), so a `NodeId` alone is not enough. The daemon dials the long addresses (`<pubkey-hex>@host:port`, where `host` may be a host name) listed in `[scheduler] peers`.*
 
 - **Tailnet (`mesh.tailscale`):** peer enumeration from `tailscale status --json` plus handshake probing as in §6.1.1; no external DNS needed.
 
