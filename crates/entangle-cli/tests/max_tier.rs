@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use entangle_bin::ownership::DaemonLock;
 use entangle_bin::plugin_state::{PluginStateStore, STATE_FILE};
 use entangle_bin::{config as dcfg, server, state::DaemonState};
 use entangle_broker::AuditKind;
@@ -814,8 +815,10 @@ async fn a_daemon_that_does_not_save_the_ceiling_is_not_asked_to_change_it() {
     let f = Fixture::new("", false).await;
     let mut old = (*f.state).clone();
     old.config_path = None;
-    let sock = f.home.join(".entangle/sock");
-    let bound = server::bind(&sock).unwrap();
+    let lock = DaemonLock::for_socket(&f.home.join(".entangle/sock"))
+        .await
+        .unwrap();
+    let bound = server::bind(&lock).unwrap();
     tokio::spawn(server::serve_listener(bound, Arc::new(old)));
     let before = f.config();
     let (code, _, err) = run(&f, &["security", "set-max-tier", "3", "--force-unload"]).await;
