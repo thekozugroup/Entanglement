@@ -20,6 +20,8 @@
 //! - [`obs`] — `logs/read` and `trace/get`: the operator read paths over the
 //!   in-memory log buffers and span store.
 //! - [`methods`] — JSON-RPC 2.0 method dispatch (`version`, `plugins/*`).
+//! - [`ownership`] — the locks that keep a second daemon away from the socket
+//!   and the state directory.
 //! - [`remote`] — cross-node scheduler transport: serving work to trusted
 //!   peers and dispatching work to them. Off unless configured.
 //! - [`server`] — Unix-domain-socket listener that drives `methods::dispatch`.
@@ -35,6 +37,7 @@ pub mod mesh;
 pub mod methods;
 pub mod metrics_server;
 pub mod obs;
+pub mod ownership;
 pub mod perms;
 pub mod plugin_state;
 pub mod remote;

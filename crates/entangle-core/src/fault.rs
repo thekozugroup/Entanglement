@@ -69,49 +69,72 @@ thread_local! {
     static CRITICAL: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Files removed just before a core-fault exit (the RPC socket).
-static REMOVE_ON_FAULT_EXIT: std::sync::Mutex<Vec<std::path::PathBuf>> =
-    std::sync::Mutex::new(Vec::new());
+/// Files removed just before a core-fault exit (the RPC socket and its token).
+static REMOVE_ON_FAULT_EXIT: std::sync::Mutex<Vec<OwnedFile>> = std::sync::Mutex::new(Vec::new());
 
-/// Remove the socket at `path` when the process exits with
-/// [`EXIT_CORE_FAULT`] (from the panic hook or [`TaskEnded::exit`]): a
-/// core-fault exit is otherwise immediate and runs no destructors. Only a
-/// socket is removed (see [`remove_if_socket`]): whatever else is at `path`
-/// then — a regular file or symbolic link the RPC server refused to replace
-/// — is left alone.
-pub fn remove_on_fault_exit(path: impl Into<std::path::PathBuf>) {
-    if let Ok(mut paths) = REMOVE_ON_FAULT_EXIT.lock() {
-        paths.push(path.into());
-    }
+/// A file this process created, identified by device and inode, so that the
+/// process removes only its own file and not one that somebody else has put at
+/// the same path since.
+///
+/// The inode number identifies the file only while the file exists. A process
+/// that keeps the socket open and holds the lock on its path (the daemon does
+/// both) cannot meet a reused number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedFile {
+    path: std::path::PathBuf,
+    dev: u64,
+    ino: u64,
 }
 
-/// Remove `path` if, and only if, it is a socket (not following a symbolic
-/// link). Returns whether it removed it. On a platform without Unix-domain
-/// sockets nothing is ever removed.
-pub fn remove_if_socket(path: &std::path::Path) -> std::io::Result<bool> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt as _;
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(path).map(|()| true),
+impl OwnedFile {
+    /// Remember the file that is at `path` now. A symbolic link is not
+    /// followed. Fails on a platform without inode numbers.
+    pub fn at(path: impl Into<std::path::PathBuf>) -> std::io::Result<Self> {
+        let path = path.into();
+        let (dev, ino) = file_identity(&path)?;
+        Ok(Self { path, dev, ino })
+    }
+
+    /// Remove the file if the path still leads to it. Returns whether it was
+    /// removed; a missing file or a different one is left as it is.
+    pub fn remove(&self) -> std::io::Result<bool> {
+        match file_identity(&self.path) {
+            Ok(now) if now == (self.dev, self.ino) => {
+                std::fs::remove_file(&self.path).map(|()| true)
+            }
             Ok(_) => Ok(false),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
         }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(false)
+}
+
+#[cfg(unix)]
+fn file_identity(path: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::symlink_metadata(path).map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_path: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// Remove `file` when the process exits with [`EXIT_CORE_FAULT`] (from the
+/// panic hook or [`TaskEnded::exit`]): a core-fault exit is otherwise
+/// immediate and runs no destructors.
+pub fn remove_on_fault_exit(file: OwnedFile) {
+    if let Ok(mut files) = REMOVE_ON_FAULT_EXIT.lock() {
+        files.push(file);
     }
 }
 
 /// Best effort: never blocks on a poisoned or contended lock while the
 /// process is going down.
 fn fault_exit() -> ! {
-    if let Ok(paths) = REMOVE_ON_FAULT_EXIT.try_lock() {
-        for p in paths.iter() {
-            let _ = remove_if_socket(p);
+    if let Ok(files) = REMOVE_ON_FAULT_EXIT.try_lock() {
+        for f in files.iter() {
+            let _ = f.remove();
         }
     }
     std::process::exit(EXIT_CORE_FAULT)
@@ -511,6 +534,35 @@ mod tests {
         assert_eq!(ended.task, "rpc");
         assert_eq!(ended.panic.as_deref(), Some("rpc loop broke"));
         s.abort_all();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_owned_file_is_removed_only_while_it_is_the_same_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, other) = (d.path().join("f"), d.path().join("other"));
+        std::fs::write(&p, "mine").unwrap();
+        std::fs::write(&other, "theirs").unwrap();
+        let mine = OwnedFile::at(&p).unwrap();
+
+        // Another file, or a link to our own file, now has the name.
+        std::fs::rename(&p, d.path().join("moved")).unwrap();
+        std::fs::rename(&other, &p).unwrap();
+        assert!(!mine.remove().unwrap());
+        assert_eq!(std::fs::read(&p).unwrap(), b"theirs");
+        std::fs::remove_file(&p).unwrap();
+        std::os::unix::fs::symlink(d.path().join("moved"), &p).unwrap();
+        assert!(!mine.remove().unwrap());
+        assert!(
+            std::fs::symlink_metadata(&p).is_ok(),
+            "the link was removed"
+        );
+
+        // The same file is removed, and a missing one is not an error.
+        std::fs::rename(d.path().join("moved"), &p).unwrap();
+        assert!(mine.remove().unwrap());
+        assert!(!p.exists());
+        assert!(!mine.remove().unwrap());
     }
 
     #[test]
