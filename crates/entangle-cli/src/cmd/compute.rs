@@ -39,6 +39,7 @@ use entangle_types::{
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use crate::cmd::plugin_ref::{self, PluginRef};
 use crate::cmd::plugins::{allow_local, OutputSink};
 use crate::config;
 use crate::daemon_not_running_error;
@@ -65,7 +66,8 @@ pub enum ComputeCmd {
 /// `entangle compute dispatch` flags.
 #[derive(Args)]
 pub struct DispatchArgs {
-    /// Plugin ID in `<publisher>/<name>@<version>` format.
+    /// Loaded plugin: `<publisher>/<name>@<version>`, or without the version
+    /// (or the publisher) when one loaded plugin matches.
     pub plugin_id: String,
 
     /// Inline input string (UTF-8). Mutually exclusive with --input-file.
@@ -565,8 +567,9 @@ async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
     let max_attempts = resolve_max_attempts(&a, workload);
     let gpu_vram_min_bytes = check_resources(&a)?;
 
+    let client = rpc_client();
     let params = ComputeDispatchParams {
-        plugin_id: a.plugin_id.clone(),
+        plugin_id: plugin_ref::resolve_on_daemon(&client, &a.plugin_id).await?,
         input: input_bytes.clone(),
         timeout_ms: a.timeout_ms,
         cpu_cores: a.cpu_cores,
@@ -578,7 +581,6 @@ async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
         max_attempts,
     };
 
-    let client = rpc_client();
     match client.compute_dispatch(params).await {
         Ok(r) => print_dispatch_output(&r, &a),
         Err(RpcError::DaemonNotRunning(_)) => {
@@ -608,20 +610,19 @@ async fn dispatch_local(
 
     let kernel = Arc::new(build_kernel()?);
 
-    // Parse plugin id.
-    let pid =
-        PluginId::from_str(&a.plugin_id).map_err(|e| anyhow::anyhow!("invalid plugin id: {e}"))?;
+    let wanted: PluginRef = a.plugin_id.parse()?;
 
     // A fresh kernel has nothing loaded: load the task plugin from its signed
     // package first, or every invoke fails "not loaded".
     let plugin_dir = match &a.plugin_dir {
         Some(d) => d.clone(),
         None => {
-            let d = config::entangle_dir().join("plugins").join(&pid.name);
+            let d = config::entangle_dir().join("plugins").join(wanted.name());
             if !d.is_dir() {
                 anyhow::bail!(
-                    "--allow-local needs the signed package of {pid}: pass --plugin-dir <DIR> \
+                    "--allow-local needs the signed package of {}: pass --plugin-dir <DIR> \
                      (looked in {})",
+                    a.plugin_id,
                     d.display()
                 );
             }
@@ -632,10 +633,11 @@ async fn dispatch_local(
         .load_plugin_from_dir(&plugin_dir)
         .await
         .map_err(|e| anyhow::anyhow!("loading plugin from {}: {e}", plugin_dir.display()))?;
-    if loaded != pid {
+    if !wanted.matches(&loaded) {
         anyhow::bail!(
-            "the plugin package in {} holds {loaded}, not {pid}",
-            plugin_dir.display()
+            "the plugin package in {} holds {loaded}, not {}",
+            plugin_dir.display(),
+            a.plugin_id
         );
     }
 
@@ -706,7 +708,7 @@ async fn dispatch_local(
         }
     };
 
-    let mut task = OneShotTask::with_defaults(pid, input_bytes);
+    let mut task = OneShotTask::with_defaults(loaded, input_bytes);
     task.resources = resources;
     task.integrity = integrity_policy;
     task.timeout_ms = a.timeout_ms;

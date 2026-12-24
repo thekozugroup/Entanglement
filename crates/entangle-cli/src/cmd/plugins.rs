@@ -26,6 +26,7 @@ use entangle_types::plugin_id::PluginId;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use crate::cmd::plugin_ref;
 use crate::config;
 
 // ---------------------------------------------------------------------------
@@ -320,12 +321,14 @@ The catalog is resolved exactly as `plugins install` resolves it:
     },
     /// Unload a plugin by its ID.
     Unload {
-        /// Plugin ID in `<publisher>/<name>@<version>` format.
+        /// Loaded plugin: `<publisher>/<name>@<version>`, or without the
+        /// version (or the publisher) when one loaded plugin matches.
         plugin_id: String,
     },
     /// Invoke a loaded plugin's `run` export.
     Invoke {
-        /// Plugin ID in `<publisher>/<name>@<version>` format.
+        /// Loaded plugin: `<publisher>/<name>@<version>`, or without the
+        /// version (or the publisher) when one loaded plugin matches.
         plugin_id: String,
         /// Inline input string (UTF-8). Mutually exclusive with --input-file.
         #[arg(long, conflicts_with = "input_file")]
@@ -664,6 +667,10 @@ fn build_kernel() -> anyhow::Result<Kernel> {
     Ok(kernel)
 }
 
+fn loaded_ids(kernel: &Kernel) -> Vec<String> {
+    kernel.list_plugins().iter().map(ToString::to_string).collect()
+}
+
 // ---------------------------------------------------------------------------
 // Session — one connection used for several operations in a row
 // ---------------------------------------------------------------------------
@@ -973,6 +980,7 @@ async fn load_local(dir: String, opts: entangle_runtime::LoadOptions) -> anyhow:
 
 async fn unload(plugin_id: String) -> anyhow::Result<()> {
     let client = rpc_client();
+    let plugin_id = plugin_ref::resolve_on_daemon(&client, &plugin_id).await?;
     match client.plugins_unload(&plugin_id).await {
         Ok(()) => {
             println!("unloaded {plugin_id}");
@@ -990,9 +998,10 @@ async fn unload(plugin_id: String) -> anyhow::Result<()> {
 }
 
 async fn unload_local(plugin_id: String) -> anyhow::Result<()> {
+    let kernel = build_kernel()?;
+    let plugin_id = plugin_ref::resolve(&plugin_id, &loaded_ids(&kernel))?;
     let id =
         PluginId::from_str(&plugin_id).map_err(|e| anyhow::anyhow!("invalid plugin id: {e}"))?;
-    let kernel = build_kernel()?;
     kernel.unload(&id).await?;
     println!("unloaded {plugin_id}");
     Ok(())
@@ -1018,6 +1027,7 @@ async fn invoke(
     };
 
     let client = rpc_client();
+    let plugin_id = plugin_ref::resolve_on_daemon(&client, &plugin_id).await?;
     match client
         .plugins_invoke(&plugin_id, input_bytes.clone(), timeout_ms)
         .await
@@ -1040,9 +1050,10 @@ async fn invoke_local(
     timeout_ms: u64,
     sink: OutputSink,
 ) -> anyhow::Result<()> {
+    let kernel = build_kernel()?;
+    let plugin_id = plugin_ref::resolve(&plugin_id, &loaded_ids(&kernel))?;
     let id =
         PluginId::from_str(&plugin_id).map_err(|e| anyhow::anyhow!("invalid plugin id: {e}"))?;
-    let kernel = build_kernel()?;
     let output = kernel.invoke(&id, &input_bytes, timeout_ms).await?;
     sink.write(&output)
 }

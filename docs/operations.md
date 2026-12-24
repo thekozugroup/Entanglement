@@ -419,6 +419,8 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0759` | A plugin id listed in `[plugins] disabled` was refused at load; run `entangle plugins enable <id>` (§16). |
 | `ENTANGLE-E0760` | `entangle plugins enable` refused: the plugin's tier is above the current `max_tier_allowed`; raise the ceiling first (§16). |
 | `ENTANGLE-E0761` | `entangle compute dispatch` refused a resource requirement: `--cpu-cores` is negative or not a finite number, or `--gpu-vram-min-mib` does not fit in 64 bits as bytes. |
+| `ENTANGLE-E0762` | A plugin was named without a version and no loaded plugin has that name (`plugins invoke`/`unload`, `compute dispatch`, `perms list`/`revoke`). `entangle plugins list` shows the loaded ones. |
+| `ENTANGLE-E0763` | A plugin was named without a version and several loaded plugins have that name (they are from different publishers); the message lists them. |
 | `ENTANGLE-E0880` | `entangle config set/get/unset`: unknown key (the message lists the keys of that section), or a key managed by another command (`wrappers.install`, `plugins.disabled`) (§26). |
 | `ENTANGLE-E0881` | `entangle config set`: the value does not have the key's type (out of range, not a transport, not an address, ...); nothing was written (§26). |
 | `ENTANGLE-E0882` | The daemon would refuse the `config.toml` (its parser, the start-up checks of `[logs]`, `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`). `entangle config set/unset` writes nothing (§26), `config validate` fails, and `entangle doctor` fails its `config` check (§4). |
@@ -2790,6 +2792,19 @@ Metrics: `entangle_aot_cache_hits_total`, `..._misses_total`,
 ---
 
 ## 25. Plugin lifecycle: lazy activation, idle teardown, hot reload
+
+### Naming a loaded plugin
+
+The exact form is `<publisher>/<name>@<version>`. `plugins invoke`, `plugins
+unload`, `compute dispatch`, `perms list` and `perms revoke` also take
+`<publisher>/<name>` or `<name>` when exactly one loaded plugin matches; with
+none they fail with `ENTANGLE-E0762`, with several (one name from several
+publishers) with `ENTANGLE-E0763` and the list. The match is made against the
+daemon's loaded plugins. `compute stream` needs the exact form.
+
+`plugins invoke` prints the output as it is, with a newline added when it does
+not end in one. Output that is not UTF-8 is printed in base64, with a note on
+stderr. `--raw` and `--output-file` give the exact bytes.
 
 ### `[lifecycle]` in `entangle.toml`
 

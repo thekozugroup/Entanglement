@@ -18,6 +18,7 @@ use entangle_rpc::methods::PermsListResult;
 use entangle_rpc::{Client as RpcClient, RpcError};
 use std::fmt::Write as _;
 
+use crate::cmd::plugin_ref;
 use crate::daemon_not_running_error;
 
 /// Arguments for the `perms` top-level subcommand.
@@ -32,7 +33,8 @@ pub struct PermsArgs {
 pub enum PermsCmd {
     /// Show each loaded plugin's declared capabilities and whether they are granted.
     List {
-        /// Only this plugin (full id, `<publisher>/<name>@<version>`).
+        /// Only this plugin: `<publisher>/<name>@<version>`, or without the
+        /// version (or the publisher) when one loaded plugin matches.
         plugin: Option<String>,
         /// Emit machine-readable JSON.
         #[arg(long)]
@@ -40,7 +42,8 @@ pub enum PermsCmd {
     },
     /// Revoke a capability from a loaded plugin until it is reloaded.
     Revoke {
-        /// Full plugin id.
+        /// Loaded plugin: `<publisher>/<name>@<version>`, or without the
+        /// version (or the publisher) when one loaded plugin matches.
         plugin: String,
         /// Capability key as declared in the manifest, e.g. `net.wan`,
         /// `storage.local`, `storage.share.photos`.
@@ -56,6 +59,10 @@ pub async fn run(args: PermsArgs) -> anyhow::Result<()> {
     };
     match args.cmd {
         PermsCmd::List { plugin, json } => {
+            let plugin = match plugin {
+                Some(p) => Some(plugin_ref::resolve_on_daemon(&client, &p).await?),
+                None => None,
+            };
             let r = client
                 .perms_list(plugin.as_deref())
                 .await
@@ -68,6 +75,7 @@ pub async fn run(args: PermsArgs) -> anyhow::Result<()> {
             Ok(())
         }
         PermsCmd::Revoke { plugin, capability } => {
+            let plugin = plugin_ref::resolve_on_daemon(&client, &plugin).await?;
             let r = client
                 .perms_revoke(&plugin, &capability)
                 .await
