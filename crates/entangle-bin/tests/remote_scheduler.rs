@@ -225,6 +225,50 @@ async fn revoking_a_peer_stops_it_mid_session() {
     }
 }
 
+/// The daemon runs with its own handle on `peers.toml`; the CLI changes the
+/// file from another process. Pairing, demoting to observer and a damaged
+/// file all count from the next request on. The token stays valid
+/// throughout, so what refuses the peer is the allowlist.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_daemon_follows_peers_toml() {
+    let (id_a, id_b) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+    let client = start_node(loopback_scheduler_config(), &id_a).await;
+    let server = start_node(loopback_scheduler_config(), &id_b).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("peers.toml");
+    let store = PeerStore::open(&path).unwrap();
+    let gate = daemon_gate(&id_b, &store);
+    spawn_task_server(Arc::clone(&server), empty_kernel(), store, gate);
+    let token = issued(&id_b, &client);
+    let code = || async {
+        match ask(&client, &server, Some(&token)).await {
+            RemoteOutcome::Err { code, .. } => code,
+            other => panic!("nothing is loaded, got {other:?}"),
+        }
+    };
+    assert_eq!(code().await, RemoteErrorCode::NotAuthorized, "not paired");
+
+    let cli = PeerStore::open(&path).unwrap();
+    let mut record = TrustedPeer::new(
+        client.local_peer_id(),
+        hex::encode(client.local_public_key()),
+        "node-a".into(),
+    );
+    cli.add(record.clone()).unwrap();
+    assert_eq!(code().await, RemoteErrorCode::PluginNotLoaded, "paired");
+
+    record.trust = TrustLevel::Observer;
+    cli.add(record.clone()).unwrap();
+    assert_eq!(code().await, RemoteErrorCode::NotAuthorized, "observer");
+
+    record.trust = TrustLevel::Trusted;
+    cli.add(record).unwrap();
+    assert_eq!(code().await, RemoteErrorCode::PluginNotLoaded, "trusted");
+
+    std::fs::write(&path, "[[peer]\n").unwrap();
+    assert_eq!(code().await, RemoteErrorCode::NotAuthorized, "damaged file");
+}
+
 /// The allowlist adapter itself, unit-checked against the three states a peer
 /// can be in.
 #[test]

@@ -256,6 +256,31 @@ fn shipped_config_set_hints_name_working_commands() {
     }
 }
 
+/// A revoked peer is not a reason to accept `multi_node = true`: the daemon
+/// would refuse to start.
+#[test]
+fn multi_node_needs_a_trusted_peer_not_a_revoked_one() {
+    let home = TempDir::new().unwrap();
+    let peers = home.path().join(".entangle/peers.toml");
+    std::fs::create_dir_all(peers.parent().unwrap()).unwrap();
+    let store = entangle_peers::PeerStore::open(&peers).unwrap();
+    let key = [7u8; 32];
+    let id = entangle_types::peer_id::PeerId::from_public_key_bytes(&key);
+    let record = entangle_peers::TrustedPeer::new(id, hex::encode(key), "p".into());
+    store.add(record.clone()).unwrap();
+    store.revoke(&id).unwrap();
+    let set = || {
+        entangle(&home)
+            .args(["config", "set", "mesh.multi_node", "true"])
+            .assert()
+    };
+    set()
+        .failure()
+        .stderr(predicate::str::contains("ENTANGLE-E0050"));
+    store.add(record).unwrap();
+    set().success();
+}
+
 /// The pairing commands are printed when a transport is switched on with no
 /// device paired, and not when one is switched off.
 #[test]

@@ -19,7 +19,7 @@ use entangle_mesh_tailscale::{
     AclMode, LivenessHandle, LivenessSnapshot, MeshTailscale, MeshTailscaleConfig, PeerAllowlist,
     TailscaleStatus,
 };
-use entangle_peers::{PeerStore, TrustLevel};
+use entangle_peers::PeerStore;
 use entangle_scheduler::{RemoteTaskServer, StreamServer, WorkerInfo, WorkerPool};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
@@ -44,22 +44,23 @@ pub fn enabled(mesh: &MeshConfig) -> bool {
     mesh.tailscale.enabled && listed
 }
 
-/// The peer store as the transport's allowlist (fails closed; revoked peers
-/// are not allowed).
+/// The peer store as the transport's allowlist: who may connect (fails
+/// closed; observers are allowed, revoked peers are not). Who may run work
+/// is decided by the scheduler's gate ([`crate::remote::PeerStoreAllowlist`]).
 #[derive(Clone)]
 pub struct StoreAllowlist(PeerStore);
 
 impl std::fmt::Debug for StoreAllowlist {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StoreAllowlist")
-            .field("trusted_peers", &self.0.len())
+            .field("trusted_peers", &self.0.trusted_count())
             .finish()
     }
 }
 
 impl PeerAllowlist for StoreAllowlist {
     fn is_allowed(&self, peer: &PeerId) -> bool {
-        matches!(self.0.get(peer), Some(p) if p.trust != TrustLevel::Revoked)
+        self.0.may_connect(peer)
     }
 }
 
@@ -108,7 +109,7 @@ pub fn build_config(mesh: &MeshConfig, store: PeerStore) -> anyhow::Result<MeshT
 ///
 /// Placement only considers pool members, and mDNS is the only other feeder,
 /// so without this a peer reachable over the tailnet alone could never be
-/// chosen for remote work. Only trusted, non-revoked peers are added.
+/// chosen for remote work. Only peers that may run work are added.
 /// A tailnet probe says nothing about hardware, so a peer the pool already
 /// knows (from mDNS) keeps its advertised capabilities and is only
 /// refreshed; a peer new to the pool gets a conservative default
@@ -145,7 +146,7 @@ impl TailnetWorkers {
             let Some(record) = self.store.get(&c.peer_id) else {
                 continue;
             };
-            if record.trust == TrustLevel::Revoked {
+            if !record.trust.may_execute() {
                 continue;
             }
             present.insert(c.peer_id);
@@ -556,6 +557,7 @@ mod version_tests {
 mod discovery_tests {
     use super::*;
     use entangle_mesh_tailscale::{AddressPolicy, TailnetState};
+    use entangle_peers::TrustLevel;
 
     async fn eventually(mut f: impl FnMut() -> bool) -> bool {
         for _ in 0..60 {

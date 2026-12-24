@@ -12,7 +12,7 @@ use entangle_mesh_local::{
     Discovery, DiscoveryConfig, DiscoveryEvent, HardwareAdvert, LocalPeer, PeerSeen,
     TransportAdvert,
 };
-use entangle_peers::{PeerStore, TrustLevel};
+use entangle_peers::PeerStore;
 use entangle_runtime::Kernel;
 use entangle_scheduler::{Dispatcher, PeerDirectory, RemoteDispatch, WorkerInfo, WorkerPool};
 use entangle_signing::{IdentityKeyPair, Keyring};
@@ -178,7 +178,8 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     );
 
     // ── 3b. Worker pool + Dispatcher ─────────────────────────────────────────
-    let worker_pool = WorkerPool::new();
+    let executors = Arc::new(remote::PeerStoreAllowlist::new(peer_store.clone()));
+    let worker_pool = WorkerPool::new().with_allowlist(executors.clone());
     let local_peer_id =
         entangle_types::peer_id::PeerId::from_public_key_bytes(identity.public().as_bytes());
 
@@ -291,6 +292,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             policy: route_policy,
             metrics: Some(registry.clone()),
             capability_tokens: Some(Arc::new(remote::PeerStoreTokens::new(peer_store.clone()))),
+            allowlist: Some(executors),
         },
     );
     let mut dispatcher = Dispatcher::new(worker_pool.clone(), kernel.clone(), local_peer_id)
@@ -571,8 +573,8 @@ async fn status(args: StatusArgs) -> anyhow::Result<()> {
 /// Forward mDNS [`DiscoveryEvent`]s into the scheduler's [`WorkerPool`].
 ///
 /// **Trust gate:** mDNS sightings are unauthenticated, so only peers present
-/// in the trusted peer store with trust ≠ [`TrustLevel::Revoked`] are admitted
-/// to the pool. The full unauthenticated sighting list stays available for
+/// in the trusted peer store that may run work ([`PeerStore::may_execute`]) are
+/// admitted to the pool. The full unauthenticated sighting list stays available for
 /// display/status via [`Discovery::snapshot_peers`] — it never feeds placement.
 ///
 /// **Resilience:** a `Lagged` receive error (event backlog overflow under
@@ -646,7 +648,7 @@ fn apply_discovery_event(
             if p.peer_id == local_peer {
                 return;
             }
-            if !is_trusted(peer_store, &p.peer_id) {
+            if !peer_store.may_execute(&p.peer_id) {
                 tracing::debug!(
                     peer_id = %p.peer_id,
                     "ignoring untrusted mDNS sighting for worker pool"
@@ -661,11 +663,6 @@ fn apply_discovery_event(
             pool.remove(&peer_id);
         }
     }
-}
-
-/// `true` when `peer_id` is in the allowlist and not revoked.
-fn is_trusted(peer_store: &PeerStore, peer_id: &PeerId) -> bool {
-    matches!(peer_store.get(peer_id), Some(p) if p.trust != TrustLevel::Revoked)
 }
 
 /// Convert an mDNS sighting into a [`WorkerInfo`], or `None` when the peer
@@ -709,7 +706,7 @@ fn resync_pool_from_snapshot(
 ) {
     let desired: HashMap<PeerId, WorkerInfo> = snapshot
         .iter()
-        .filter(|p| p.peer_id != local_peer && is_trusted(peer_store, &p.peer_id))
+        .filter(|p| p.peer_id != local_peer && peer_store.may_execute(&p.peer_id))
         .filter_map(|p| worker_info_from_sighting(p).map(|w| (p.peer_id, w)))
         .collect();
 

@@ -110,7 +110,7 @@ fn list(json: bool) -> anyhow::Result<()> {
     }
     let tokenless = peers
         .iter()
-        .filter(|p| p.trust != TrustLevel::Revoked && !p.has_capability_token())
+        .filter(|p| p.trust.may_execute() && !p.has_capability_token())
         .count();
     if tokenless > 0 {
         println!(

@@ -467,6 +467,8 @@ pub struct RouterInputs {
     /// The capability tokens to present to peers (task frames and stream
     /// `Open`s), see [`crate::capability`].
     pub capability_tokens: Option<Arc<dyn crate::capability::CapabilityTokens>>,
+    /// Who may be given work, see [`TransportRouter::with_allowlist`].
+    pub allowlist: Option<Arc<dyn crate::remote::PeerAllowlist>>,
 }
 
 /// The outbound router for `inputs`, or `None` when no transport is running
@@ -480,6 +482,9 @@ pub fn build_router(local_peer_id: PeerId, inputs: RouterInputs) -> Option<Trans
     }
     if let Some(tokens) = inputs.capability_tokens {
         router = router.with_capability_tokens(tokens);
+    }
+    if let Some(allowlist) = inputs.allowlist {
+        router = router.with_allowlist(allowlist);
     }
     let mut any = false;
     if let Some(iroh) = &inputs.iroh {
@@ -574,6 +579,8 @@ pub struct TransportRouter {
     connect_failures: Mutex<HashMap<(PeerId, TransportKind), tokio::time::Instant>>,
     /// The capability tokens presented on task frames and stream `Open`s.
     capability_tokens: Option<Arc<dyn crate::capability::CapabilityTokens>>,
+    /// Who may be given work, asked for every request and stream.
+    allowlist: Option<Arc<dyn crate::remote::PeerAllowlist>>,
 }
 
 impl std::fmt::Debug for TransportRouter {
@@ -600,7 +607,18 @@ impl TransportRouter {
             connect_backoff: DEFAULT_CONNECT_BACKOFF,
             connect_failures: Mutex::new(HashMap::new()),
             capability_tokens: None,
+            allowlist: None,
         }
+    }
+
+    /// Route only to peers `allowlist` admits at the moment of the request:
+    /// any other peer has no candidate (`ENTANGLE-E0430`), whatever address
+    /// a link still knows. Attempts restricted to one transport (`only`:
+    /// diagnostics) are not affected, they carry no work.
+    #[must_use]
+    pub fn with_allowlist(mut self, allowlist: Arc<dyn crate::remote::PeerAllowlist>) -> Self {
+        self.allowlist = Some(allowlist);
+        self
     }
 
     /// Present capability tokens from `tokens`: every stream `Open` this
@@ -706,6 +724,18 @@ impl TransportRouter {
             Some(k) => vec![k],
             None => self.policy.order_for(peer),
         };
+        let refused =
+            only.is_none() && matches!(&self.allowlist, Some(a) if !a.is_authorized(peer));
+        if refused {
+            let skipped = order
+                .into_iter()
+                .map(|transport| SkippedRoute {
+                    transport,
+                    reason: "the peer is not trusted to run work (peers.toml)".into(),
+                })
+                .collect();
+            return (Vec::new(), skipped);
+        }
         let mut out = Vec::new();
         let mut skipped = Vec::new();
         for kind in &order {

@@ -120,12 +120,28 @@ pub trait PeerAddressBook: std::fmt::Debug + Send + Sync {
 #[derive(Clone, Debug, Default)]
 pub struct PeerDirectory {
     inner: Arc<RwLock<HashMap<PeerId, IrohPeer>>>,
+    allowlist: Option<Arc<dyn PeerAllowlist>>,
 }
 
 impl PeerDirectory {
     /// An empty directory.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Show only entries of peers `allowlist` admits at the moment of the
+    /// query. The other entries stay stored, so a peer that is paired later
+    /// is found from then on, and one that is revoked is not.
+    #[must_use]
+    pub fn with_allowlist(mut self, allowlist: Arc<dyn PeerAllowlist>) -> Self {
+        self.allowlist = Some(allowlist);
+        self
+    }
+
+    fn admits(&self, peer: &PeerId) -> bool {
+        self.allowlist
+            .as_ref()
+            .is_none_or(|a| a.is_authorized(peer))
     }
 
     /// Record (or replace) the address for `peer.peer_id`.
@@ -140,22 +156,27 @@ impl PeerDirectory {
 
     /// Number of known addresses.
     pub fn len(&self) -> usize {
-        self.inner.read().len()
+        self.peers().len()
     }
 
     /// Every peer with a known address.
     pub fn peers(&self) -> Vec<PeerId> {
-        self.inner.read().keys().copied().collect()
+        let mut peers: Vec<PeerId> = self.inner.read().keys().copied().collect();
+        peers.retain(|p| self.admits(p));
+        peers
     }
 
     /// Whether the directory is empty.
     pub fn is_empty(&self) -> bool {
-        self.inner.read().is_empty()
+        self.peers().is_empty()
     }
 }
 
 impl PeerAddressBook for PeerDirectory {
     fn lookup(&self, peer: &PeerId) -> Option<IrohPeer> {
+        if !self.admits(peer) {
+            return None;
+        }
         self.inner.read().get(peer).cloned()
     }
 }

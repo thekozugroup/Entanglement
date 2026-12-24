@@ -20,7 +20,7 @@ pub struct BrokerPolicy {
     /// mesh transports activate. Single-node mode is fine.
     pub multi_node: bool,
 
-    /// Whether the peer allowlist has been populated before mesh activation.
+    /// Whether the peer allowlist holds a trusted peer before mesh activation.
     pub peer_allowlist_populated: bool,
 
     /// `[security] deny_capabilities` — capabilities the operator refuses to
@@ -196,8 +196,9 @@ pub enum PolicyError {
         ceiling: Tier,
     },
 
-    /// ENTANGLE-E0050: daemon is in multi-node mode but peer allowlist is empty.
-    #[error("ENTANGLE-E0050: daemon is in multi-node mode but peer allowlist is empty")]
+    /// ENTANGLE-E0050: daemon is in multi-node mode but the peer allowlist
+    /// holds no trusted peer.
+    #[error("ENTANGLE-E0050: daemon is in multi-node mode but peer allowlist is empty (it holds no trusted peer)")]
     MultiNodeNoAllowlist,
 
     /// ENTANGLE-E0126: a `[security] deny_capabilities` entry is not a valid
@@ -216,8 +217,10 @@ pub enum PolicyError {
 impl BrokerPolicy {
     /// Construct a `BrokerPolicy` from live state.
     ///
-    /// `peer_allowlist_populated` is derived from [`entangle_peers::PeerStore::is_empty`]
-    /// so callers cannot accidentally supply a stale bool.
+    /// `peer_allowlist_populated` is derived from
+    /// [`entangle_peers::PeerStore::trusted_count`] so callers cannot
+    /// accidentally supply a stale bool. Revoked peers and observers do not
+    /// count.
     pub fn new(
         max_tier: entangle_types::tier::Tier,
         multi_node: bool,
@@ -226,7 +229,7 @@ impl BrokerPolicy {
         Self {
             max_tier_allowed: max_tier,
             multi_node,
-            peer_allowlist_populated: !peer_store.is_empty(),
+            peer_allowlist_populated: peer_store.trusted_count() > 0,
             denied_capabilities: Vec::new(),
         }
     }
@@ -291,6 +294,25 @@ mod tests {
             p.check_startup(),
             Err(PolicyError::MultiNodeNoAllowlist)
         ));
+    }
+
+    #[test]
+    fn revoked_peers_and_observers_do_not_satisfy_multi_node() {
+        use entangle_peers::{PeerStore, TrustLevel, TrustedPeer};
+        use entangle_types::peer_id::PeerId;
+        let store = PeerStore::new();
+        for (seed, trust, starts) in [
+            (1u8, TrustLevel::Revoked, false),
+            (2, TrustLevel::Observer, false),
+            (3, TrustLevel::Trusted, true),
+        ] {
+            let id = PeerId::from_public_key_bytes(&[seed; 32]);
+            let mut peer = TrustedPeer::new(id, "00".repeat(32), "p".into());
+            peer.trust = trust;
+            store.add(peer).unwrap();
+            let policy = BrokerPolicy::new(Tier::Native, true, &store);
+            assert_eq!(policy.check_startup().is_ok(), starts, "with a {trust:?}");
+        }
     }
 
     #[test]

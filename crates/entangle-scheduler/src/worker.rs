@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::remote::PeerAllowlist;
+
 /// Hardware capability advertisement from a worker peer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkerInfo {
@@ -94,6 +96,8 @@ pub struct WorkerPool {
     /// Measured RTT (ms) per worker, and when it was measured. Only kept
     /// for workers in the pool, so bounded by `max_workers`.
     measured: Arc<RwLock<HashMap<PeerId, (u32, Instant)>>>,
+    /// Who may be given work, asked on every [`WorkerPool::live`].
+    allowlist: Option<Arc<dyn PeerAllowlist>>,
 }
 
 /// How long a measured round-trip time stands in for the advertised one.
@@ -105,6 +109,7 @@ impl Default for WorkerPool {
             inner: Arc::new(RwLock::new(HashMap::new())),
             max_workers: Self::DEFAULT_MAX_WORKERS,
             measured: Arc::default(),
+            allowlist: None,
         }
     }
 }
@@ -124,7 +129,17 @@ impl WorkerPool {
             inner: Arc::new(RwLock::new(HashMap::new())),
             max_workers,
             measured: Arc::default(),
+            allowlist: None,
         }
+    }
+
+    /// Offer only workers `allowlist` admits at the moment of the query, so a
+    /// peer that lost its trust is not selected even while its entry is
+    /// still in the pool. Without an allowlist every entry is offered.
+    #[must_use]
+    pub fn with_allowlist(mut self, allowlist: Arc<dyn PeerAllowlist>) -> Self {
+        self.allowlist = Some(allowlist);
+        self
     }
 
     /// Record a measured round-trip time to `peer` (a pool member): its
@@ -191,19 +206,26 @@ impl WorkerPool {
         self.inner.write().remove(peer_id).map(|(info, _)| info)
     }
 
-    /// Return all workers whose last update was within `ttl`.
+    /// Return all workers whose last update was within `ttl` and that the
+    /// allowlist admits ([`WorkerPool::with_allowlist`]).
     ///
     /// This is the **placement view**: [`choose`](crate::placement::choose)
     /// runs against this TTL-filtered slice, not the full set counted by
     /// [`WorkerPool::len`].
     pub fn live(&self, ttl: Duration) -> Vec<WorkerInfo> {
         let now = Instant::now();
-        self.inner
+        let mut live: Vec<WorkerInfo> = self
+            .inner
             .read()
             .values()
             .filter(|(_, ts)| now.duration_since(*ts) < ttl)
             .map(|(info, _)| info.clone())
-            .collect()
+            .collect();
+        // After the lock is released: the allowlist may read a file.
+        if let Some(allowlist) = &self.allowlist {
+            live.retain(|w| allowlist.is_authorized(&w.peer_id));
+        }
+        live
     }
 
     /// Number of workers currently retained, **including entries that have
@@ -301,6 +323,34 @@ mod tests {
         let live = pool.live(Duration::from_secs(60));
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].peer_id, peer);
+    }
+
+    /// An allowlist that changes while it is in use.
+    #[derive(Debug, Default)]
+    struct Changing(RwLock<std::collections::HashSet<PeerId>>);
+
+    impl PeerAllowlist for Changing {
+        fn is_authorized(&self, peer: &PeerId) -> bool {
+            self.0.read().contains(peer)
+        }
+    }
+
+    #[test]
+    fn a_peer_that_loses_its_trust_is_not_offered_any_more() {
+        let allowed = Arc::new(Changing::default());
+        let pool = WorkerPool::new().with_allowlist(allowed.clone());
+        let (a, b) = (make_peer(1), make_peer(2));
+        allowed.0.write().extend([a, b]);
+        pool.upsert(make_worker(a));
+        pool.upsert(make_worker(b));
+        let ttl = Duration::from_secs(60);
+        assert_eq!(pool.live(ttl).len(), 2);
+
+        allowed.0.write().remove(&a);
+        let live = pool.clone().live(ttl);
+        assert_eq!(live.len(), 1, "a clone asks the same allowlist");
+        assert_eq!(live[0].peer_id, b);
+        assert_eq!(pool.len(), 2, "the entry itself stays until it is removed");
     }
 
     #[test]
