@@ -14,6 +14,7 @@ pub const NATIVE_ARTIFACT: &str = "plugin.bin";
 /// <dir>/entangle.toml                        — manifest
 /// <dir>/plugin.wasm     | <dir>/plugin.bin   — wasm component | native executable
 /// <dir>/plugin.wasm.sig | <dir>/plugin.bin.sig — TOML signature bundle
+/// <signature bundle>.sigstore                — cosign bundle over that file (optional)
 /// ```
 /// `plugin.wasm` wins when both artifacts exist. The file name is only a
 /// convention: the kernel checks the artifact's *bytes* against the
@@ -28,6 +29,9 @@ pub struct PluginPackage {
     pub artifact_path: PathBuf,
     /// Path to the signature bundle file.
     pub signature_path: PathBuf,
+    /// Path of the cosign bundle over the signature bundle file. Most
+    /// packages have none.
+    pub cosign_path: PathBuf,
     /// Raw bytes of the artifact.
     pub bytes: Vec<u8>,
     /// Raw bytes of the manifest (`entangle.toml`).
@@ -67,9 +71,19 @@ impl PluginPackage {
             dir: dir.to_path_buf(),
             manifest_path,
             artifact_path,
+            cosign_path: entangle_signing::cosign::bundle_path(&signature_path),
             signature_path,
             bytes,
             manifest_bytes,
         })
+    }
+
+    /// The content of the cosign bundle, `None` when the package has none.
+    pub fn read_cosign_bundle(&self) -> Result<Option<Vec<u8>>, std::io::Error> {
+        match std::fs::read(&self.cosign_path) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }

@@ -78,6 +78,8 @@ pub struct BuildOptions {
     /// [`repro::PinPolicy::Warn`] for builds the CLI makes on the user's
     /// behalf (`plugins install NAME`, `quickstart`).
     pub pin_policy: repro::PinPolicy,
+    /// Also sign with cosign (`plugins build --cosign`).
+    pub cosign: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -413,7 +415,17 @@ pub struct VerifyOptions {
 
 /// `entangle plugins verify`. Prints `PASS ...` and returns `Ok`, or prints
 /// `FAIL: <first difference>` and returns an error (non-zero exit).
+///
+/// With `[trust] require_cosign` on, the package's cosign signature must be
+/// acceptable too, as for installing it.
 pub fn run_verify(opts: VerifyOptions) -> Result<()> {
+    if let Some(policy) = config::cosign_policy()? {
+        let files = repro::load_package(&opts.package)?;
+        policy
+            .verify(&files.signature, files.cosign.as_deref())
+            .map_err(|e| anyhow::anyhow!("FAIL: {e}"))?;
+        println!("[entangle] cosign signature accepted");
+    }
     let kr_path = opts.keyring.clone().unwrap_or_else(config::keyring_path);
     let keyring = entangle_signing::Keyring::load(&kr_path)
         .with_context(|| format!("loading {}", kr_path.display()))?;
@@ -484,6 +496,7 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
     let keypair = IdentityKeyPair::from_pem(&pem)
         .map_err(|e| anyhow::anyhow!("invalid identity key: {e}"))?;
     let fingerprint = keypair.fingerprint_hex();
+    let cosign_program = opts.cosign.then(crate::cmd::cosign::program).transpose()?;
 
     // Step 2 — render + validate the manifest before building, for the same
     // reason: a tier/capability mistake (ENTANGLE-E0042) is a one-second failure.
@@ -571,6 +584,11 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
         entangle_runtime::loader::WASM_ARTIFACT
     };
     write_dist_artifact(&dist, &artifact_src, artifact_name, &rendered, &keypair)?;
+    if let Some(program) = cosign_program {
+        let bundle =
+            crate::cmd::cosign::sign(&program, &dist.join(format!("{artifact_name}.sig")))?;
+        println!("[entangle] wrote {}", bundle.display());
+    }
 
     // Step 5 — reproducible archive + provenance.
     let archive = {
@@ -891,7 +909,11 @@ pub fn write_dist_artifact(
         entangle_runtime::loader::NATIVE_ARTIFACT,
     ] {
         if stale != artifact_name {
-            for p in [dist.join(stale), dist.join(format!("{stale}.sig"))] {
+            for p in [
+                dist.join(stale),
+                dist.join(format!("{stale}.sig")),
+                dist.join(format!("{stale}.sig.sigstore")),
+            ] {
                 if p.exists() {
                     std::fs::remove_file(&p)
                         .with_context(|| format!("removing stale {}", p.display()))?;
@@ -927,8 +949,10 @@ pub fn write_dist_artifact(
     );
     let sig_toml = toml::to_string(&bundle).context("serializing signature bundle")?;
     let sig_dst = dist.join(format!("{artifact_name}.sig"));
+    let before = std::fs::read(&sig_dst).ok();
     std::fs::write(&sig_dst, &sig_toml)
         .with_context(|| format!("writing {}", sig_dst.display()))?;
+    crate::cmd::cosign::remove_stale(&sig_dst, before.as_deref())?;
     println!("[entangle] wrote {}", sig_dst.display());
 
     Ok(())

@@ -564,6 +564,7 @@ pub fn prepare(entry: &CatalogEntry, opts: &InstallOptions) -> Result<Prepared> 
         // refusing: the user asked for a working plugin, not a reproducible
         // release (`plugins build` keeps the hard rule).
         pin_policy: crate::cmd::repro::PinPolicy::Warn,
+        cosign: false,
     })
     .with_context(|| {
         format!(

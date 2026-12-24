@@ -1,0 +1,291 @@
+//! `[trust] require_cosign` and `plugins build --cosign` through the CLI.
+//!
+//! The cosign program is a stand-in script. Its bundle is the line
+//! `<identity> <issuer> <checksum of the blob>`; `verify-blob` accepts it
+//! when the identity and issuer match the expressions given and the checksum
+//! is that of the blob, and `sign-blob` writes one for `$SIGN_AS`. Real
+//! cosign and a real Rekor entry are not exercised: that needs a network
+//! identity.
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::sync::OnceLock;
+
+use assert_cmd::Command;
+use entangle_oci::{pack, unpack, PackageFiles};
+use entangle_signing::{sign_artifact_at, IdentityKeyPair, Keyring, TrustEntry};
+use tempfile::TempDir;
+
+const IDENTITY: &str = "https://ci.example/alice/hello";
+const ISSUER: &str = "https://issuer.example";
+
+/// Written once per process, before any other process is started (ETXTBSY).
+fn stand_in() -> &'static Path {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let bin = TempDir::new().unwrap().keep().join("cosign");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+sum() { cksum < "$1" | cut -d' ' -f1; }
+case "$1" in
+sign-blob)
+  [ "$2 $3 $#" = "--yes --bundle 5" ] || { echo "bad arguments: $*" >&2; exit 64; }
+  [ -n "$SIGN_AS" ] || { echo "login failed" >&2; exit 1; }
+  echo "$SIGN_AS $(sum "$5")" > "$4" ;;
+verify-blob)
+  [ "$2 $4 $6 $#" = "--bundle --certificate-identity-regexp --certificate-oidc-issuer-regexp 8" ] || { echo "bad arguments: $*" >&2; exit 64; }
+  read -r id issuer sum < "$3"
+  echo "$id" | grep -Eq -- "$(echo "$5" | sed 's/(?:/(/')" || { echo "no identity matched" >&2; exit 1; }
+  echo "$issuer" | grep -Eq -- "$(echo "$7" | sed 's/(?:/(/')" || { echo "no issuer matched" >&2; exit 1; }
+  [ "$sum" = "$(sum "$8")" ] || { echo "invalid signature" >&2; exit 1; } ;;
+*) exit 64 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    })
+}
+
+struct Machine {
+    home: TempDir,
+}
+
+impl Machine {
+    /// A machine that trusts `publisher` and whose config.toml is `config`.
+    fn new(publisher: &IdentityKeyPair, config: &str) -> Self {
+        let home = TempDir::new().unwrap();
+        let mut ring = Keyring::new();
+        ring.add(TrustEntry {
+            fingerprint: publisher.fingerprint(),
+            public_key: *publisher.public().as_bytes(),
+            publisher_name: "test".into(),
+            added_at: 0,
+            note: String::new(),
+        });
+        ring.save(&home.path().join(".entangle/keyring.toml"))
+            .unwrap();
+        std::fs::write(home.path().join(".entangle/config.toml"), config).unwrap();
+        Self { home }
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::cargo_bin("entangle").unwrap();
+        cmd.env("HOME", self.home.path())
+            .env_remove("ENTANGLE_ALLOW_LOCAL")
+            .args(args);
+        cmd
+    }
+
+    fn install(&self, archive: &[u8]) -> Output {
+        let p = self.home.path().join("in.tar.zst");
+        std::fs::write(&p, archive).unwrap();
+        self.run(&["plugins", "install", p.to_str().unwrap(), "--no-load"])
+    }
+
+    fn installed(&self) -> PathBuf {
+        self.home.path().join(".entangle/plugins/hello")
+    }
+}
+
+fn err(o: &Output) -> String {
+    assert!(
+        !o.status.success(),
+        "should have failed: {}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn ok(o: &Output) -> String {
+    assert!(
+        o.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn requiring(program: &Path) -> String {
+    format!(
+        "[trust]\nrequire_cosign = true\ncosign_identity = 'https://ci\\.example/alice/.*'\n\
+         cosign_issuer = 'https://issuer\\.example'\ncosign_program = {program:?}\n"
+    )
+}
+
+fn files(k: &IdentityKeyPair) -> PackageFiles {
+    let wasm = b"\0asm\x01\x00\x00\x00 fake component".to_vec();
+    let manifest = format!(
+        "[plugin]\nid = \"{}/hello@0.1.0\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n",
+        k.fingerprint_hex()
+    );
+    let bundle = sign_artifact_at(&wasm, manifest.as_bytes(), k, 1);
+    PackageFiles {
+        manifest: manifest.into_bytes(),
+        wasm,
+        signature: toml::to_string(&bundle).unwrap().into_bytes(),
+        ..PackageFiles::default()
+    }
+}
+
+/// A bundle by `who` over the publisher signature file of `f`.
+fn bundle(f: &PackageFiles, who: &str) -> Vec<u8> {
+    let d = TempDir::new().unwrap();
+    std::fs::write(d.path().join("blob"), &f.signature).unwrap();
+    let out = d.path().join("bundle");
+    let status = std::process::Command::new(stand_in())
+        .env("SIGN_AS", who)
+        .args(["sign-blob", "--yes", "--bundle"])
+        .arg(&out)
+        .arg(d.path().join("blob"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::read(out).unwrap()
+}
+
+#[test]
+fn an_install_needs_an_acceptable_cosign_signature_once_it_is_required() {
+    let script = stand_in();
+    let alice = IdentityKeyPair::from_seed(&[1; 32]);
+    let plain = files(&alice);
+    let with = |cosign: Vec<u8>| {
+        pack(&PackageFiles {
+            cosign: Some(cosign),
+            ..plain.clone()
+        })
+        .unwrap()
+    };
+    let good = with(bundle(&plain, &format!("{IDENTITY} {ISSUER}")));
+
+    let m = Machine::new(&alice, &requiring(script));
+    let refused = |archive: &[u8], code: &str| {
+        let e = err(&m.install(archive));
+        assert!(e.contains(code) && e.contains("NOT installed"), "{e}");
+        assert!(!m.installed().exists(), "nothing may be written");
+    };
+    refused(&pack(&plain).unwrap(), "ENTANGLE-E0231");
+    // Signed by somebody else, by the right name from another issuer, and by
+    // the right identity for other bytes.
+    let mallory = format!("https://ci.example/mallory/hello {ISSUER}");
+    refused(&with(bundle(&plain, &mallory)), "ENTANGLE-E0232");
+    let elsewhere = format!("{IDENTITY} https://other.example");
+    refused(&with(bundle(&plain, &elsewhere)), "ENTANGLE-E0232");
+    let mut other = plain.clone();
+    other.signature.push(b'\n');
+    refused(
+        &with(bundle(&other, &format!("{IDENTITY} {ISSUER}"))),
+        "ENTANGLE-E0232",
+    );
+
+    // The good one installs, and the bundle stays with the plugin: the
+    // kernel checks it again at every load.
+    let out = ok(&m.install(&good));
+    assert!(out.contains("cosign signature accepted"), "{out}");
+    let on_disk = PackageFiles::read_dir(&m.installed()).unwrap();
+    assert_eq!(pack(&on_disk).unwrap(), good);
+
+    // A machine without cosign refuses even that.
+    let without = Machine::new(&alice, &requiring(&m.home.path().join("no-cosign")));
+    let e = err(&without.install(&good));
+    assert!(e.contains("ENTANGLE-E0230"), "{e}");
+    assert!(!without.installed().exists());
+
+    // The publisher signature stays required.
+    let stranger = Machine::new(&IdentityKeyPair::from_seed(&[9; 32]), &requiring(script));
+    let e = err(&stranger.install(&good));
+    assert!(e.contains("ENTANGLE-E0101"), "{e}");
+
+    // Off (the default), the bundle is neither needed nor judged.
+    let off = Machine::new(&alice, "");
+    ok(&off.install(&with(b"nonsense".to_vec())));
+}
+
+#[test]
+fn a_requirement_that_names_nobody_is_refused_not_ignored() {
+    let alice = IdentityKeyPair::from_seed(&[1; 32]);
+    let m = Machine::new(&alice, "[trust]\nrequire_cosign = true\n");
+    let e = err(&m.install(&pack(&files(&alice)).unwrap()));
+    assert!(e.contains("ENTANGLE-E0233"), "{e}");
+    assert!(!m.installed().exists());
+
+    // `config set` refuses to write such a file, and accepts the settings in
+    // an order that never leaves one behind.
+    let m = Machine::new(&alice, "");
+    let e = err(&m.run(&["config", "set", "trust.require_cosign", "true"]));
+    assert!(e.contains("ENTANGLE-E0233"), "{e}");
+    for (key, value) in [
+        ("trust.cosign_identity", "alice@example\\.org"),
+        ("trust.cosign_issuer", "https://accounts\\.example"),
+        ("trust.require_cosign", "true"),
+    ] {
+        ok(&m.run(&["config", "set", key, value]));
+    }
+    let e = err(&m.install(&pack(&files(&alice)).unwrap()));
+    assert!(e.contains("ENTANGLE-E0231"), "{e}");
+}
+
+#[test]
+fn build_cosign_puts_the_bundle_into_the_archive_and_a_changed_build_drops_it() {
+    let script = stand_in();
+    let alice = IdentityKeyPair::from_seed(&[1; 32]);
+    let m = Machine::new(&alice, &requiring(script));
+    let key = m.home.path().join("key.pem");
+    std::fs::write(&key, alice.to_pem()).unwrap();
+    let project = m.home.path().join("hello");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("entangle.toml"),
+        "[plugin]\nid = \"x/hello@0.1.0\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n",
+    )
+    .unwrap();
+    let wasm = m.home.path().join("hello.wasm");
+    std::fs::write(&wasm, b"\0asm\x01\x00\x00\x00 one").unwrap();
+    let build = |cosign: bool, sign_as: &str| {
+        let mut cmd = m.command(&["plugins", "build"]);
+        cmd.arg(&project).arg("--key").arg(&key);
+        cmd.arg("--wasm").arg(&wasm).env("SIGN_AS", sign_as);
+        if cosign {
+            cmd.arg("--cosign");
+        }
+        cmd.output().unwrap()
+    };
+    let dist = project.join("dist");
+    let archive = || std::fs::read(dist.join("hello-0.1.0.tar.zst")).unwrap();
+    let who = format!("{IDENTITY} {ISSUER}");
+
+    ok(&build(true, &who));
+    let signed = archive();
+    let in_archive = unpack(&signed).unwrap().cosign.expect("bundle packed");
+    let on_disk = std::fs::read(dist.join("plugin.wasm.sig.sigstore")).unwrap();
+    assert_eq!(in_archive, on_disk);
+    ok(&m.install(&signed));
+    let verify = |p: &Path| m.run(&["plugins", "verify", p.to_str().unwrap()]);
+    ok(&verify(&dist));
+
+    // The same plugin again: its signature file is unchanged, so the bundle
+    // still covers it.
+    ok(&build(false, ""));
+    assert_eq!(archive(), signed);
+
+    // Another artifact: the old bundle must not travel with it.
+    std::fs::write(&wasm, b"\0asm\x01\x00\x00\x00 two").unwrap();
+    ok(&build(false, ""));
+    assert_eq!(unpack(&archive()).unwrap().cosign, None);
+    let e = err(&verify(&dist));
+    assert!(e.contains("ENTANGLE-E0231"), "{e}");
+
+    // cosign failing fails the build.
+    let e = err(&build(true, ""));
+    assert!(e.contains("did not sign"), "{e}");
+    assert!(!dist.join("plugin.wasm.sig.sigstore").exists());
+}

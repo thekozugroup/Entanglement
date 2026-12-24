@@ -25,10 +25,10 @@
 //! Shamir sharing of a release key file; see `docs/governance/key-ceremony.md`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
+use entangle_signing::cosign::{verify_blob, BlobFailure, Issuer, COSIGN_TIMEOUT};
 use entangle_signing::release::{sign_release, verify_release, ReleaseSignature};
 use entangle_signing::shamir::{self, Share};
 use entangle_signing::{IdentityKeyPair, IdentityPublicKey, Keyring, TrustEntry};
@@ -366,30 +366,36 @@ fn check_ed25519(opts: &VerifyOptions, artifact: &[u8]) -> Result<String> {
 /// check verified, never the artifact path (which could be re-read with
 /// different contents).
 fn check_cosign(opts: &VerifyOptions, blob: &Path) -> Result<()> {
-    let out = Command::new(&opts.cosign)
-        .arg("verify-blob")
-        .arg("--bundle")
-        .arg(&opts.bundle)
-        .arg("--certificate-identity-regexp")
-        .arg(&opts.certificate_identity_regexp)
-        .arg("--certificate-oidc-issuer")
-        .arg(&opts.certificate_oidc_issuer)
-        .arg(blob)
-        .output();
-    match out {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
-            "ENTANGLE-E0845: cosign binary {:?} not found; the cosign (Rekor) signature cannot be \
-             verified, so the release is NOT verified. Install cosign or pass --cosign <path>.",
-            opts.cosign
+    verify_blob(
+        &opts.cosign,
+        blob,
+        &opts.bundle,
+        &opts.certificate_identity_regexp,
+        Issuer::Exact(&opts.certificate_oidc_issuer),
+        COSIGN_TIMEOUT,
+    )
+    .map_err(|e| match e {
+        BlobFailure::NotRunnable(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::anyhow!(
+                "ENTANGLE-E0845: cosign binary {:?} not found; the cosign (Rekor) signature \
+                 cannot be verified, so the release is NOT verified. Install cosign or pass \
+                 --cosign <path>.",
+                opts.cosign
+            )
+        }
+        BlobFailure::NotRunnable(e) => {
+            anyhow::anyhow!("ENTANGLE-E0845: could not run {:?}: {e}", opts.cosign)
+        }
+        BlobFailure::TimedOut(t) => anyhow::anyhow!(
+            "ENTANGLE-E0845: {:?} did not finish within {} s",
+            opts.cosign,
+            t.as_secs()
         ),
-        Err(e) => bail!("ENTANGLE-E0845: could not run {:?}: {e}", opts.cosign),
-        Ok(o) if o.status.success() => Ok(()),
-        Ok(o) => bail!(
-            "ENTANGLE-E0846: cosign verify-blob rejected {}: {}",
-            opts.artifact.display(),
-            String::from_utf8_lossy(&o.stderr).trim()
+        BlobFailure::Rejected(stderr) => anyhow::anyhow!(
+            "ENTANGLE-E0846: cosign verify-blob rejected {}: {stderr}",
+            opts.artifact.display()
         ),
-    }
+    })
 }
 
 /// Verify both signatures. Both checks run; any failure fails the call.

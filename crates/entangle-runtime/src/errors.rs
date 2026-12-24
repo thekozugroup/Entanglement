@@ -17,6 +17,11 @@ pub enum RuntimeError {
     #[error("signature: {0}")]
     Signing(#[from] entangle_signing::VerificationError),
 
+    /// The cosign signature that `[trust] require_cosign` asks for is
+    /// missing, not acceptable or could not be checked.
+    #[error("signature: {0}")]
+    Cosign(#[from] entangle_signing::CosignError),
+
     /// Broker refused to register the plugin (policy or duplicate).
     #[error("broker: {0}")]
     Broker(#[from] entangle_broker::BrokerError),
