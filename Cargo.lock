@@ -1680,6 +1680,7 @@ dependencies = [
  "dialoguer",
  "directories",
  "entangle-agent-host",
+ "entangle-aot",
  "entangle-bin",
  "entangle-biscuits",
  "entangle-broker",
