@@ -39,7 +39,8 @@ pub struct HostSupport {
     /// Whether seccomp-bpf filters can be installed and this crate knows the
     /// syscall numbers for the running architecture (Linux).
     pub seccomp: bool,
-    /// Path of the `bwrap` executable, if one is on `PATH` (Linux).
+    /// Path of the `bwrap` executable, if one of [`BWRAP_PATHS`] holds one
+    /// (Linux).
     pub bubblewrap: Option<PathBuf>,
     /// Path of `sandbox-exec` (macOS).
     pub sandbox_exec: Option<PathBuf>,
@@ -104,7 +105,10 @@ pub fn probe_uncached() -> HostSupport {
             landlock_abi: crate::linux::landlock::abi_version(),
             user_namespaces: crate::linux::userns::probe(),
             seccomp: crate::linux::seccomp::supported(),
-            bubblewrap: find_in_path("bwrap"),
+            bubblewrap: BWRAP_PATHS
+                .iter()
+                .map(PathBuf::from)
+                .find(|p| is_executable(p)),
             sandbox_exec: None,
         }
     }
@@ -143,6 +147,17 @@ pub fn probe_uncached() -> HostSupport {
         }
     }
 }
+
+/// Where `bwrap` is looked for, first hit wins. `PATH` is not searched:
+/// whoever can put a file named `bwrap` on it would choose the program that
+/// is supposed to confine a plugin. A `bwrap` installed elsewhere is not used.
+pub const BWRAP_PATHS: [&str; 4] = [
+    "/usr/bin/bwrap",
+    "/bin/bwrap",
+    "/usr/local/bin/bwrap",
+    // NixOS
+    "/run/current-system/sw/bin/bwrap",
+];
 
 /// Look `name` up on `PATH` without spawning anything.
 pub fn find_in_path(name: &str) -> Option<PathBuf> {

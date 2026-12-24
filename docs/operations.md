@@ -241,7 +241,7 @@ world-writable path like `/tmp`).
 |---|---|---|---|
 | `~/.entangle/` | Everything below | `0700` | Created at `0700` by `entangle init` and by the daemon's socket-bootstrap code; `entangle doctor`'s `dir-perms` check warns if group/other bits are set. |
 | `~/.entangle/identity.key` | PEM-encoded Ed25519 keypair — the node's cryptographic identity. `peer_id` is derived from its public key. | `0600` | Created with `create_new` + mode `0o600` applied **atomically at creation** (no write-then-chmod window where it's briefly world-readable). `entangle doctor`'s `identity-perms` check warns otherwise. |
-| `~/.entangle/config.toml` | Daemon/CLI config (§2). | no enforced mode | Absence is fine (defaults apply); a parse error fails `entangle doctor`'s `config` check and, in the daemon, fails startup outright. |
+| `~/.entangle/config.toml` | Daemon/CLI config (§2). | no enforced mode | Absence is fine (defaults apply); a file the daemon would refuse fails `entangle doctor`'s `config` check and, in the daemon, fails startup outright. |
 | `~/.entangle/keyring.toml` | Trusted publisher public keys (for verifying signed plugin artifacts). | `0600` | Enforced on every `save()`, including tightening an existing file found at looser permissions. |
 | `~/.entangle/peers.toml` | Persistent trusted-peer allowlist (pairing results). | `0600` | Written atomically via a mode-`0600` sibling temp file + rename. |
 | `~/.entangle/sock` | The daemon's Unix-domain RPC socket. | `0600` | The server **forces** mode `0600` after bind and **refuses to serve** if any group/other bit remains; every accepted connection is additionally checked against the socket owner's uid via `SO_PEERCRED` (defense-in-depth beyond the mode bit), and its first line must present the token from `~/.entangle/sock.token` (below) or it gets a `-32001` error and is closed before any method runs. |
@@ -270,7 +270,7 @@ then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 
 1. `identity` — `identity.key` present and parses as a valid Ed25519 keypair.
 2. `identity-perms` — mode is `0600` (unix only).
-3. `config` — `config.toml` absent (ok, defaults) or parses cleanly.
+3. `config` — `config.toml` absent (warns; defaults apply), or the whole file as the daemon loads it: every section and key, the value checks and the start-up checks (§26). **Fails** with `ENTANGLE-E0882` when the daemon would refuse it. The multi-node rule is reported by `peers`, not here.
 4. `keyring` — `keyring.toml` absent (ok) or parses, reporting trusted-publisher count.
 5. `peers` — `peers.toml` state; **warns** if `multi_node = true` but the file is absent or empty (daemon will refuse to start — see §5).
 6. `dir-perms` — `~/.entangle/` is `0700` (unix only).
@@ -433,9 +433,11 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0758` | Daemon refused `security/apply-max-tier`: a plugin above the new ceiling was not on the list the operator confirmed (loaded while the prompt waited); nothing changed, re-run to see the current list (§16). |
 | `ENTANGLE-E0759` | A plugin id listed in `[plugins] disabled` was refused at load; run `entangle plugins enable <id>` (§16). |
 | `ENTANGLE-E0760` | `entangle plugins enable` refused: the plugin's tier is above the current `max_tier_allowed`; raise the ceiling first (§16). |
+| `ENTANGLE-E0762` | A plugin was named without a version and no loaded plugin has that name (`plugins invoke`/`unload`, `compute dispatch`, `perms list`/`revoke`). `entangle plugins list` shows the loaded ones. |
+| `ENTANGLE-E0763` | A plugin was named without a version and several loaded plugins have that name (they are from different publishers); the message lists them. |
 | `ENTANGLE-E0880` | `entangle config set/get/unset`: unknown key (the message lists the keys of that section), or a key managed by another command (`wrappers.install`, `plugins.disabled`) (§26). |
 | `ENTANGLE-E0881` | `entangle config set`: the value does not have the key's type (out of range, not a transport, not an address, ...); nothing was written (§26). |
-| `ENTANGLE-E0882` | `entangle config set/unset`: the edited file would be refused by the daemon (its parser, the start-up checks of `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`); nothing was written (§26). |
+| `ENTANGLE-E0882` | The daemon would refuse the `config.toml` (its parser, the start-up checks of `[logs]`, `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`). `entangle config set/unset` writes nothing (§26), `config validate` fails, and `entangle doctor` fails its `config` check (§4). |
 | `ENTANGLE-E0883` | `entangle init` / `install`: input ended before a question was answered; use `--headless` and flags (§27). |
 | `ENTANGLE-E0884` | `entangle init`: a bad flag (unknown `--transport`, invalid `--label`), or the active Tailscale profile is not the one confirmed with `--tailscale-profile` / at the prompt (exit 64) (§27). |
 | `ENTANGLE-E0885` | `entangle keys gen`: the label is not a safe file name, or a key with that label exists (never overwritten) (§31). |
@@ -935,6 +937,11 @@ one `Attempt:` line each in text mode when there was more than one) and
 counted in `entangle_scheduler_retries_total` /
 `entangle_scheduler_speculative_total` (§14a).
 
+In text mode `compute dispatch` prints its report lines and `Output:` on
+stdout, the output in base64 when it is not text. To get the exact bytes use
+`--raw` (the bytes alone on stdout) or `--output-file <PATH>`; both move the
+report lines to stderr and cannot be combined with `--json`.
+
 ### Submit-time determinism check
 
 A plugin declares non-determinism in its manifest:
@@ -1030,7 +1037,8 @@ the profile; everything else is denied.
 | process | no capabilities (ambient, bounding, effective, permitted and inheritable sets emptied — a daemon run as root does not hand root to its plugins), a fresh, empty session keyring (the daemon's or login session's keys are not reachable; with seccomp the key syscalls are refused outright), `no_new_privs`, `RLIMIT_CORE=0`, address-space / CPU-time / fd rlimits, inherited fds closed at exec, empty environment, own process group (killed on timeout or when the invocation is dropped), killed if the spawning daemon/CLI dies (`PR_SET_PDEATHSIG`). |
 
 Fallbacks: **bubblewrap** when Landlock is absent; **Seatbelt** (`sandbox-exec
--p <generated profile>`) on macOS. On hosts that restrict unprivileged user
+-p <generated profile>`) on macOS. `bwrap` is used only from `/usr/bin`, `/bin`,
+`/usr/local/bin` or `/run/current-system/sw/bin`, never from `PATH`. On hosts that restrict unprivileged user
 namespaces (Ubuntu ≥ 23.10 by default) network denial still holds via seccomp
 and Landlock's TCP rules; if only Landlock TCP rules remain, the plan is
 reported as *reduced* (UDP not isolated) rather than silently accepted.
@@ -1059,8 +1067,11 @@ unless the operator sets `allow_unsandboxed_native = true`, in which case
 they run with only the process layer (and seccomp/namespaces if available) —
 `entangle doctor` then warns on every run.
 
-**Check a host.** `entangle doctor` (checks 11–12) and `entangle
-print-platform` show the exact layers and run a real trial engagement.
+**Check a host.** `entangle print-platform` prints the operating system and
+architecture, the primitives the host offers, and the layers a tier-5 plugin
+would get with and without network access. It reports what probing found and
+runs nothing under the sandbox. `entangle doctor` shows the plan without
+network access (check 11) and runs a real trial under it (check 12).
 
 Known limits: on a host without seccomp, descendants that call `setsid()`
 escape the timeout kill (they stay sandboxed); no cgroup accounting; Landlock (through ABI 7) does not cover
@@ -2828,6 +2839,19 @@ Metrics: `entangle_aot_cache_hits_total`, `..._misses_total`,
 
 ## 25. Plugin lifecycle: lazy activation, idle teardown, hot reload
 
+### Naming a loaded plugin
+
+The exact form is `<publisher>/<name>@<version>`. `plugins invoke`, `plugins
+unload`, `compute dispatch`, `perms list` and `perms revoke` also take
+`<publisher>/<name>` or `<name>` when exactly one loaded plugin matches; with
+none they fail with `ENTANGLE-E0762`, with several (one name from several
+publishers) with `ENTANGLE-E0763` and the list. The match is made against the
+daemon's loaded plugins. `compute stream` needs the exact form.
+
+`plugins invoke` prints the output as it is, with a newline added when it does
+not end in one. Output that is not UTF-8 is printed in base64, with a note on
+stderr. `--raw` and `--output-file` give the exact bytes.
+
 ### `[lifecycle]` in `entangle.toml`
 
 ```toml
@@ -2971,7 +2995,7 @@ Before anything is written, `config set` checks:
    1–5), transports must be `local`, `iroh` or `tailscale` (`ENTANGLE-E0881`);
 3. the whole edited file, exactly as the daemon loads it: its parser (every
    `deny_unknown_fields` section and field validator) and its start-up checks
-   (`[telemetry.otlp]`, an enabled `[metrics]` address, an enabled
+   (`[telemetry.otlp]`, `[logs]`, an enabled `[metrics]` address, an enabled
    `[runtime.inference]`, `[mesh] preferred` / `[mesh.overrides]`,
    `[mesh.tailscale]`), plus the multi-node rule: `[mesh]
    multi_node = true` needs a paired peer (`ENTANGLE-E0882`, naming

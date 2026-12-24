@@ -6,6 +6,10 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+use fake_exe::write_executable;
+
 fn entangle(tmp: &TempDir) -> Command {
     let mut cmd = Command::cargo_bin("entangle").expect("entangle binary built");
     cmd.env("HOME", tmp.path());
@@ -95,10 +99,6 @@ fn init_with_no_overwrite_default_preserves_existing_config() {
 // The wizard (spec §9.2, §9.1.1, §9.4.2, §11 #16-17)
 // ---------------------------------------------------------------------------
 
-/// Spawning a script another thread is still writing fails with ETXTBSY;
-/// the tests that write fake binaries take turns.
-static FAKE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 const ACTIVE: &str = r#"{"Version":"1.76.1-t1","BackendState":"Running",
  "Self":{"Online":true,"DNSName":"me.tail1.ts.net.","TailscaleIPs":["100.64.0.1"]},
  "CurrentTailnet":{"Name":"example.com","MagicDNSEnabled":true},
@@ -112,17 +112,14 @@ struct FakeTailscale {
 
 impl FakeTailscale {
     fn new(status: &str, version: &str, profiles: &str) -> Self {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = TempDir::new().unwrap();
         let script = dir.path().join("tailscale");
-        std::fs::write(
+        write_executable(
             &script,
             "#!/bin/sh\nd=$(dirname \"$0\")\ncase \"$1\" in\n  version) [ -f \"$d/version-fails\" ] && \
              { echo 'tailscale: unknown command' >&2; exit 1; }; cat \"$d/version\" ;;\n  \
              status) cat \"$d/status.json\" ;;\n  switch) cat \"$d/profiles\" ;;\n  *) exit 2 ;;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         std::fs::write(dir.path().join("status.json"), status).unwrap();
         std::fs::write(
             dir.path().join("version"),
@@ -193,7 +190,6 @@ fn headless_single_node_writes_the_label_and_no_transports() {
 /// node is not written as multi-node nor its own key allowlisted.
 #[test]
 fn headless_tailscale_on_an_active_tailnet() {
-    let _g = FAKE.lock().unwrap_or_else(|e| e.into_inner());
     let fake = FakeTailscale::new(ACTIVE, "1.76.1", ONE_PROFILE);
     let tmp = TempDir::new().unwrap();
     let a = entangle(&tmp)
@@ -241,7 +237,6 @@ fn headless_tailscale_on_an_active_tailnet() {
 /// code, before anything is written.
 #[test]
 fn tailscale_failure_modes_exit_with_the_spec_codes_and_write_nothing() {
-    let _g = FAKE.lock().unwrap_or_else(|e| e.into_inner());
     let cases = [
         (
             r#"{"BackendState":"NeedsLogin"}"#,
@@ -294,7 +289,6 @@ fn tailscale_failure_modes_exit_with_the_spec_codes_and_write_nothing() {
 /// new enough.
 #[test]
 fn the_version_floor_does_not_fail_open() {
-    let _g = FAKE.lock().unwrap_or_else(|e| e.into_inner());
     let old_daemon = ACTIVE.replace("1.76.1-t1", "1.50.0-t1");
     let no_version = ACTIVE.replace("\"Version\":\"1.76.1-t1\",", "");
     assert_ne!(no_version, ACTIVE);
@@ -345,7 +339,6 @@ fn the_version_floor_does_not_fail_open() {
 
 #[test]
 fn several_tailscale_profiles_need_confirmation() {
-    let _g = FAKE.lock().unwrap_or_else(|e| e.into_inner());
     let fake = FakeTailscale::new(ACTIVE, "1.76.1", TWO_PROFILES);
     let run = |extra: &[&str]| {
         let tmp = TempDir::new().unwrap();
@@ -372,7 +365,6 @@ fn several_tailscale_profiles_need_confirmation() {
 /// terminal (spec §9.4.2): no cursor movement, every prompt on its own line.
 #[test]
 fn interactive_wizard_runs_on_plain_line_prompts() {
-    let _g = FAKE.lock().unwrap_or_else(|e| e.into_inner());
     let fake = FakeTailscale::new(ACTIVE, "1.76.1", TWO_PROFILES);
     let tmp = TempDir::new().unwrap();
     // label, multi-node?, tailscale?, confirm profile, local?, iroh?, tier,
@@ -411,7 +403,6 @@ fn interactive_wizard_runs_on_plain_line_prompts() {
 
 #[test]
 fn interactive_single_node_and_an_unconfirmed_profile() {
-    let _g = FAKE.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempDir::new().unwrap();
     entangle(&tmp)
         .arg("init")

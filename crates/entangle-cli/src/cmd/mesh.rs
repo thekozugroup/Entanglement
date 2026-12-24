@@ -21,6 +21,7 @@ use entangle_peers::TrustedPeer;
 use entangle_rpc::{methods::MeshStatusResult, Client as RpcClient, RpcError};
 
 use crate::cmd::peers::{open_peer_store, open_revocations, parse_peer_id, report_revoked};
+use crate::cmd::plugins::allow_local;
 use crate::daemon_not_running_error;
 
 // ── Clap types ───────────────────────────────────────────────────────────────
@@ -271,10 +272,4 @@ fn revoke(peer_id_hex: String) -> anyhow::Result<()> {
 
 fn rpc_client() -> RpcClient {
     RpcClient::new(RpcClient::default_socket())
-}
-
-fn allow_local() -> bool {
-    std::env::var("ENTANGLE_ALLOW_LOCAL")
-        .map(|v| v != "0" && !v.is_empty())
-        .unwrap_or(false)
 }

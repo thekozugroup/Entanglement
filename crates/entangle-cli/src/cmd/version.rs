@@ -4,6 +4,7 @@
 //! daemon socket cannot be reached, `(not configured)` for missing files.
 
 use crate::config;
+use entangle_aot::WASMTIME_VERSION;
 use entangle_rpc::{Client as RpcClient, RpcError};
 
 /// Single workspace version shared by all first-party crates.
@@ -71,8 +72,7 @@ pub async fn run() -> anyhow::Result<()> {
     println!("Build");
     println!("  {:<18} {profile}", "Profile");
     println!("  {:<18} {rustc}", "Toolchain");
-    let wt = wasmtime_version();
-    println!("  {:<18} {wt}", "Wasmtime");
+    println!("  {:<18} {WASMTIME_VERSION}", "Wasmtime");
     println!("  {:<18} 0.2", "WASI");
     println!();
     println!("Identity");
@@ -87,13 +87,6 @@ fn rustc_version_string() -> String {
     option_env!("RUSTC_VERSION")
         .map(|s| s.to_string())
         .unwrap_or_else(|| "unknown".to_string())
-}
-
-fn wasmtime_version() -> String {
-    // WASMTIME_VERSION can be set by a build script; otherwise use the pinned major.
-    option_env!("WASMTIME_VERSION")
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "43.x".to_string())
 }
 
 fn load_fingerprint(id_path: &std::path::Path) -> String {

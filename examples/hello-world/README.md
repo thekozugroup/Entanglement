@@ -86,7 +86,7 @@ entangle plugins load examples/hello-world/dist/
 # ✓ loaded <id>
 
 entangle plugins invoke <id> --input "world"
-# output: Hello, world!
+# Hello, world!
 ```
 
 Additional flags:

@@ -10,7 +10,6 @@
 #![cfg(unix)]
 
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -21,6 +20,10 @@ use entangle_scheduler::{Dispatcher, WorkerPool};
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::peer_id::PeerId;
 use serde_json::{json, Value};
+
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+use fake_exe::write_executable;
 
 const HELLO: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
 
@@ -197,15 +200,13 @@ async fn agent_run(d: &Daemon, extra: &[&str], envs: &[(&str, &str)]) -> Run {
     let exe = std::env::current_exe().unwrap();
     let script = project.join("fake-agent.sh");
     // `$2` is the --mcp-config path the CLI passes first.
-    std::fs::write(
+    write_executable(
         &script,
         format!(
             "#!/bin/sh\nFAKE_AGENT_MCP_CONFIG=\"$2\" exec '{}' --exact fake_agent_client --nocapture\n",
             exe.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let result = project.join("result.json");
     let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("entangle"));
     cmd.current_dir(&project)
