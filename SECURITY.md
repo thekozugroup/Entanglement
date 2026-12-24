@@ -9,7 +9,15 @@ Email **security@entanglement.dev** with:
 - Affected version (commit SHA or release tag).
 - Impact assessment if you have one.
 
-A PGP key will be linked here once published; until then, plaintext email is acceptable but please do not include exploit code in plaintext for issues you believe are critical — instead, ask for an encrypted channel.
+Include the transport, operating system and relevant configuration when they
+affect the report. Use a fresh test identity in any material you share.
+
+A PGP key will be linked here once published; until then, plaintext email is
+acceptable but please do not include exploit code in plaintext for issues you
+believe are critical — instead, ask for an encrypted channel.
+
+The project has one maintainer (`docs/maintainers/roles.toml`), so one person
+reads the reports.
 
 ## Response timeline
 
@@ -20,75 +28,131 @@ A PGP key will be linked here once published; until then, plaintext email is acc
 
 ## Scope
 
-**In scope (Phase 1):**
-- `entangle-runtime`, `entangle-host`, `entangle-broker` — kernel and capability enforcement.
-- `entangle-signing` — Ed25519 publisher signing, keyring, artifact verification.
-- `entangle-manifest` — manifest parsing and tier validation.
-- `entangle-cli` and `entangled` daemon — local-only mode (UDS RPC).
+All code in this repository is in scope. That includes:
 
-**Out of scope (Phase 2+):**
-- Mesh transports (`mesh.local`, `mesh.iroh`, `mesh.tailscale`) — not implemented yet.
-- Distributed compute scheduler — not implemented yet.
-- Agent host plugin (Claude Code/Codex MCP gateway) — not implemented yet.
-- Integrity policies: `Deterministic` and `SemanticEquivalent` replication, and `TrustedExecutor`, are enforced by the submitting node (see `docs/operations.md` §11). `Attested` (TEE) is not supported. The Layer 2 spot-check re-runs a sample (1 % by default) of accepted `Deterministic` / `SemanticEquivalent` tasks on another executor (the submitter's own kernel when it has the plugin, else a randomly drawn peer) and downranks the replicas behind an output it cannot reproduce; a remote checker's contradiction counts only when an independent tie-breaking re-run corroborates it. It is detective, not preventive (the result already returned stands). Known limitations: colluders that outvote the submitter's own kernel are penalised only on sampled tasks (at probability 0 never); and because the sealed policy shows `replicas: N` to executors, a worker that is never best-ranked can tell that a `Deterministic { replicas: 1 }` frame is a spot-check and answer it honestly or make it inconclusive (see `docs/operations.md` §11).
+- The kernel and capability enforcement: `entangle-core`, `entangle-runtime`,
+  `entangle-host` (Wasmtime), `entangle-broker`, `entangle-manifest`, and the OS
+  sandbox for native plugins (`entangle-sandbox`).
+- Signing, packaging and distribution: publisher keys and the keyring, plugin
+  packages, OCI, mirror, plain HTTPS and offline installs, `entangle release
+  verify`, and the install and verification scripts.
+- The mesh: pairing, discovery, the `local`, `iroh` and `tailscale` transports,
+  capability tokens for remote work, and the distributed scheduler including
+  streaming tasks and replica checks.
+- The `entangled` daemon (Unix-socket RPC, metrics endpoint), the `entangle`
+  CLI (including backup and restore), and the agent host: the MCP gateway and
+  `entangle agent run`.
 
-Reports against unimplemented features are welcome but will be tracked as design issues, not security advisories.
+Reports about features that are not implemented (see "Not implemented" below)
+are welcome as design issues. They are not handled as security advisories.
 
-## Defense in depth
+No release has been published. Report against a commit.
 
-Per spec §3.6 the primary trust root is the publisher Ed25519 key in the user's keyring; sigstore/cosign signatures are added on release artifacts as a secondary check. Both must verify before a plugin loads.
+## What is checked
 
-Per spec §11 #16 the daemon refuses to start in multi-node mode without a populated peer allowlist; single-node mode is permitted with no allowlist.
+The full threat model is in `docs/architecture.md` §11. Operator details are in
+`docs/operations.md`.
 
-## Threat model summary
+- **Plugins.** A plugin loads only if its Ed25519 signature verifies against a
+  publisher key in the operator's keyring. Sigstore is not checked when a plugin
+  is loaded or installed. A registry or mirror is not a trust root.
+- **Release archives.** `entangle release verify` requires both an Ed25519
+  signature by a key in the separate release keyring and a cosign bundle from
+  the release workflow of this repository for the expected tag. No release key
+  has been generated yet (`docs/governance/key-ceremony.md`).
+- **Tier ceiling.** `[security] max_tier_allowed` in `config.toml` limits which
+  plugins load. `4` refuses every tier-5 plugin.
+- **WebAssembly plugins** run under Wasmtime and get only what the capability
+  broker granted.
+- **Native plugins** run as subprocesses in an OS sandbox (Landlock and seccomp
+  on Linux, Seatbelt on macOS). `docs/operations.md` §12 lists the layers and
+  where the isolation is reduced. A host with no sandbox primitive refuses
+  native plugins unless `[security] allow_unsandboxed_native = true`.
+- **Daemon RPC.** The Unix socket has mode `0600`, the daemon checks the peer's
+  user id, and each connection must present a token from a `0600` file that the
+  daemon writes at start.
+- **Multi-node startup.** With `[mesh] multi_node = true` the daemon refuses to
+  start while the peer allowlist is empty. Single-node mode needs no allowlist.
+- **Remote work** needs an allowlisted peer that is not revoked and a capability
+  token (below).
+- **Replicated results.** `Deterministic` and `SemanticEquivalent` replication
+  and `TrustedExecutor` are enforced by the submitting node
+  (`docs/operations.md` §11).
 
-The full threat model is in `docs/architecture.md` §11; the highlights:
+### Remote-work tokens
 
-- **Trust roots:** Ed25519 publisher key in the operator's keyring (primary)
-  plus sigstore/cosign signatures on release tarballs (secondary). Both must
-  verify before a plugin loads.
-- **Primary attacker classes:** a malicious plugin publisher; a malicious peer
-  on the mesh; a malicious local user with shell access on the same host.
-- **Explicit non-goals:** the runtime does **not** defend against an attacker
-  who already has root on the same host, nor against side-channel attacks
-  between plugins co-tenanted on the same OS sandbox primitive. Tier-5 is an
-  honest escape hatch — it sits behind Landlock/Seatbelt and can be disabled
-  globally with `plugin.max_tier_allowed = 4`.
-- **Cross-node tokens** use biscuit-auth; tokens can only ever attenuate,
-  never widen — enforced by `entangle-biscuits::verify_bridge` plus the
-  five mandatory bridge-attenuation facts (`dest_pin`, `rate_limit`,
-  `total_bytes_cap`, `ttl_le_3600s`, `bridge_marker`).
-- **Remote-work tokens** (`mesh.peer`, spec §6.6): a paired peer must hold a
-  biscuit rooted at the worker's own identity key, naming it as holder, to
-  have a task or stream executed; the allowlist alone is not enough. Each
-  request carries an attenuated copy that expires within 60 s, is bound to
-  that exact request and carries a nonce the worker remembers. The copy is
-  made per attempt, after the transport has connected, so dialling and
-  falling back across transports do not shorten its life, and every attempt
-  has its own nonce. Because the worker checks the token only once the whole
-  frame is in, a large frame earns a late-arrival grace: one second per
-  256 KiB the worker's transport actually received (never a declared size),
-  at most 600 s; the per-request expiry counts as passed only once
-  `now >= expires + grace`, and the nonce is remembered for that extended
-  window, so a replay inside it is still refused. The grace extends only
-  the expiry of the per-request block (the one carrying the nonce); an
-  expiry on the grant or on any other attenuation stays strict, so padding
-  a frame cannot keep a lapsed grant alive. A presented copy is therefore usable for at most its
-  60 s plus its own frame's grace (64 s for the largest task frame), only by
-  its holder, and only for the request it is bound to. A token proves
-  *this key was paired with this node and has not been revoked here*. It does
-  not prove the peer is well behaved, and it limits nothing the plugin
-  capabilities do not already limit. The pairing tokens themselves have no
-  expiry: they stay valid until revoked, and revocation is local to the
-  issuing node (no gossip), so a revoked peer keeps any access other nodes
-  granted it. Whoever can read `peers.toml` holds the tokens this node
-  presents (the file is mode 0600); whoever can write
-  `revoked-tokens.toml` can un-revoke. `[trust] require_capability_tokens =
-  false` turns the node back into an allowlist-only node and is meant for
-  migration only.
-- **Rate limiting** is a deliberate non-goal at the runtime layer: the
-  daemon does not throttle peers. Operators wanting per-peer fairness
-  install it as a `mesh.policy` plugin.
+A paired peer (`mesh.peer`, spec §6.6) must hold a biscuit rooted at the
+worker's own identity key, naming it as holder, to have a task or stream
+executed; the allowlist alone is not enough. Each request carries an attenuated
+copy that expires within 60 s, is bound to that exact request and carries a
+nonce the worker remembers. The copy is made per attempt, after the transport
+has connected, so dialling and falling back across transports do not shorten its
+life, and every attempt has its own nonce. Because the worker checks the token
+only once the whole frame is in, a large frame earns a late-arrival grace: one
+second per 256 KiB the worker's transport actually received (never a declared
+size), at most 600 s; the per-request expiry counts as passed only once
+`now >= expires + grace`, and the nonce is remembered for that extended window,
+so a replay inside it is still refused. The grace extends only the expiry of the
+per-request block (the one carrying the nonce); an expiry on the grant or on any
+other attenuation stays strict, so padding a frame cannot keep a lapsed grant
+alive. A presented copy is therefore usable for at most its 60 s plus its own
+frame's grace (64 s for the largest task frame), only by its holder, and only for
+the request it is bound to.
+
+A token proves *this key was paired with this node and has not been revoked
+here*. It does not prove the peer is well behaved, and it limits nothing the
+plugin capabilities do not already limit. The pairing tokens themselves have no
+expiry: they stay valid until revoked, and revocation is local to the issuing
+node (no gossip), so a revoked peer keeps any access other nodes granted it.
+Whoever can read `peers.toml` holds the tokens this node presents (the file is
+mode 0600); whoever can write `revoked-tokens.toml` can un-revoke.
+`[trust] require_capability_tokens = false` turns the node back into an
+allowlist-only node and is meant for migration only.
+
+## Attackers and limits
+
+The design considers a malicious plugin publisher, a malicious peer on the mesh
+and a local user without root on the same host.
+
+It does **not** defend against:
+
+- An attacker with root on the same host, or one who runs as the same user as
+  the daemon. That user can read `identity.key`, which is not encrypted on disk.
+- Side channels between plugins on the same machine.
+- A publisher you added to your keyring who then signs a harmful plugin. The
+  plugin is still limited to its grants.
+- A peer overloading this node. The daemon does not rate-limit peers.
+- An agent that you run with `entangle agent run` and do not trust. That sandbox
+  is defence in depth, not a containment boundary: local Unix sockets stay
+  reachable, network egress is not restricted, and macOS has no agent sandbox
+  (`docs/agents.md`, "What the sandbox does not contain").
+- Colluding replicas that outvote the submitter's own kernel. They are penalised
+  only on sampled tasks (never at spot-check probability 0). The sealed policy
+  also shows `replicas: N` to executors, so a worker that is never best-ranked
+  can tell that a `Deterministic { replicas: 1 }` frame is a spot-check and
+  answer it honestly or make it inconclusive. The spot-check (1 % of accepted
+  tasks by default) detects and does not prevent: the result already returned
+  stands (`docs/operations.md` §11).
+
+The metrics endpoint has no authentication. It is off by default and refuses a
+non-loopback address unless `[metrics] allow_non_loopback = true`. The `iroh`
+transport may use third-party relay servers unless `[scheduler] relay = false`.
+
+## Not implemented
+
+- Relaying between peers that share no transport (spec §6.4). The verifier for
+  bridge tokens exists (`entangle_biscuits::verify_bridge_cap`), but no daemon
+  relays traffic.
+- Remote attestation (`Attested`, TEE).
+- Restricting the network egress of an agent run by `entangle agent run`.
+- A project-run plugin mirror.
+
+## If the project stops
+
+An installed node does not need a server run by this project to load and run its
+plugins. If the project's registry or GitHub organisation disappears, point the
+CLI at another registry with `entangle mirror set <url>`, or install packages
+over HTTPS or from a file. See `docs/governance/upstream-shutdown.md`.
 
 ## Acknowledgement
 

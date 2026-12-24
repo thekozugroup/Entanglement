@@ -1773,6 +1773,8 @@ The five onboarding docs are **stub files committed in Phase 1** (M1 deliverable
 
 **Monthly maintainer rotation review (Phase-1 deliverable, M6 finalized).** First Monday of each month, the team holds a 30-minute meeting with three outputs: (1) confirm each role has ≥2 active holders; (2) confirm the maintainer roster is still current; (3) identify any crate where one maintainer has done >80% of recent commits, and rebalance via paired work or pair-review for the next month. A short note is written to `docs/governance/rotations.md`. **The spec asserts: a release MUST NOT ship if the most recent rotation note is >35 days old or shows a role with <2 active holders.**
 
+*Implementation note.* `cargo xtask commit-share` computes output (3). `cargo xtask rotation-note-check` enforces both release conditions: the newest note must be at most 35 days old and must list two holders of every role. With one maintainer it fails. `cargo xtask maintainers-check` reports the crates without two maintainers in `MAINTAINERS.md`; no CI job runs it. `entangle-cli` stands for `cargo-entangle`. In the invariant below, a "merge" is a merge commit on the first-parent history of `HEAD`, authored by the holder, whose difference to the first parent changes a crate the role owns; `# role:` lines in `.github/CODEOWNERS` give crates to roles. Squash and rebase merges leave no merge commit and do not count.
+
 **Bus-factor as checkable state.** The invariant is one line:
 
 > **INV-BUS-1:** `∀ role ∈ {core-runtime, mesh, agent, security, release}. |active_holders(role)| ≥ 2`

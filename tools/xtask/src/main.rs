@@ -8,6 +8,8 @@
 //! cargo xtask plugin build <DIR> [--key PATH]   # any plugin directory
 //! cargo xtask hello-world build [--key PATH]    # alias for examples/hello-world
 //! cargo xtask hash-it build [--key PATH]        # alias for examples/hash-it
+//! cargo xtask bus-factor | rotation-note-check | commit-share | maintainers-check
+//! cargo xtask loc-budget
 //! ```
 //!
 //! # Why this file no longer contains a build pipeline
@@ -62,14 +64,14 @@ enum Task {
         #[command(subcommand)]
         action: ExampleAction,
     },
-    /// ATC-BUS-1: every role has >= 2 active holders (>= 1 merge in 60 days).
-    /// Exits non-zero on a violation.
+    /// ATC-BUS-1: every role has >= 2 active holders (a merge into a crate the
+    /// role owns in 60 days). Exits non-zero on a violation.
     #[command(name = "bus-factor")]
     BusFactor {
         /// Roles file.
         #[arg(long, default_value = "docs/maintainers/roles.toml")]
         roles: PathBuf,
-        /// Git repository to read merges from.
+        /// Git repository to read merges and .github/CODEOWNERS from.
         #[arg(long, default_value = ".")]
         repo: PathBuf,
         /// Override "now" (unix seconds), for tests.
@@ -92,7 +94,8 @@ enum Task {
         root: PathBuf,
     },
     /// ATC-BUS-2: the newest note in docs/governance/rotations.md must be at
-    /// most 35 days old. Exits non-zero otherwise.
+    /// most 35 days old and list >= 2 holders per role. Exits non-zero
+    /// otherwise.
     #[command(name = "rotation-note-check")]
     RotationNoteCheck {
         /// Rotations file.
@@ -104,6 +107,31 @@ enum Task {
         /// Override today's date (YYYY-MM-DD), for tests.
         #[arg(long)]
         today: Option<String>,
+        /// Roles file that declares who holds each role.
+        #[arg(long, default_value = "docs/maintainers/roles.toml")]
+        roles: PathBuf,
+    },
+    /// Spec 12.1 monthly review: list each crate's largest author over the
+    /// last 60 days and flag shares over 80 %. A report; it does not fail.
+    #[command(name = "commit-share")]
+    CommitShare {
+        /// Roles file, to map authors to handles.
+        #[arg(long, default_value = "docs/maintainers/roles.toml")]
+        roles: PathBuf,
+        /// Git repository to read commits from.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Override "now" (unix seconds), for tests.
+        #[arg(long)]
+        now: Option<i64>,
+    },
+    /// Spec 12.1: every trust-footprint crate, entangle-bin and entangle-cli
+    /// names >= 2 maintainers in MAINTAINERS.md. Exits non-zero otherwise.
+    #[command(name = "maintainers-check")]
+    MaintainersCheck {
+        /// Repository root.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
     },
 }
 
@@ -200,6 +228,7 @@ fn main() -> Result<()> {
             file,
             max_age_days,
             today,
+            roles,
         } => {
             let text = std::fs::read_to_string(&file)
                 .with_context(|| format!("reading {}", file.display()))?;
@@ -208,9 +237,44 @@ fn main() -> Result<()> {
                     .with_context(|| format!("--today {t:?} is not YYYY-MM-DD"))?,
                 None => unix_now().div_euclid(86_400),
             };
-            let msg = governance::rotation_note_check(&text, today_days, max_age_days)?;
+            let roster = std::fs::read_to_string(&roles)
+                .with_context(|| format!("reading {}", roles.display()))?;
+            let roster = governance::Roster::parse(&roster)?;
+            let msg = governance::rotation_note_check(&text, &roster, today_days, max_age_days)?;
             println!("rotation notes OK: {msg}");
             Ok(())
+        }
+        Task::CommitShare { roles, repo, now } => {
+            let shares = governance::commit_share(&roles, &repo, now.unwrap_or_else(unix_now))?;
+            for s in &shares {
+                println!(
+                    "{:<28} {}/{} commits by {}{}",
+                    s.krate,
+                    s.top_commits,
+                    s.commits,
+                    s.top_author,
+                    if s.flagged() { " (FLAG)" } else { "" }
+                );
+            }
+            println!(
+                "{} of {} crate(s) with recent commits are over {} % for one author",
+                shares.iter().filter(|s| s.flagged()).count(),
+                shares.len(),
+                governance::MAX_COMMIT_SHARE_PERCENT
+            );
+            Ok(())
+        }
+        Task::MaintainersCheck { root } => {
+            let problems = governance::maintainers_check(&root)?;
+            if problems.is_empty() {
+                println!("maintainers OK: every required crate names >= 2 maintainers");
+                Ok(())
+            } else {
+                for p in &problems {
+                    eprintln!("VIOLATION {p}");
+                }
+                bail!("maintainers missing for {} crate(s)", problems.len())
+            }
         }
     }
 }

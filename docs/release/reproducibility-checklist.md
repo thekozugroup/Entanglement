@@ -3,13 +3,12 @@
 Spec: `docs/architecture.md` §9.3 ("A regression that breaks reproducibility is
 a P0 release-blocker, documented in `docs/release/reproducibility-checklist.md`").
 This is the list a release engineer works through before cutting a release tag.
-It describes what the code enforces today; where the spec text goes further,
-the gap is marked **(spec, not enforced)**.
 
-A plugin package (`*.tar.zst`) built by `entangle plugins build` must be
-**byte-identical** for the same source, toolchain and signing key, on the same
-host twice, and across hosts. A release whose packages are not reproducible is
-not releasable: see "Regression rule" at the end.
+It covers **plugin packages** (`*.tar.zst` built by `entangle plugins build`).
+A package must be byte-identical for the same source, toolchain and signing key,
+on the same host twice and, for WebAssembly plugins, across hosts. It does not
+cover the `entangle` and `entangled` binaries of a release: nothing checks that
+they can be rebuilt bit for bit.
 
 ## 1. What makes the output deterministic
 
@@ -17,128 +16,145 @@ Read these once; the checklist below verifies them.
 
 | Input | How it is pinned | Where |
 |---|---|---|
-| Absolute build paths in the wasm | rustc runs with `--remap-path-prefix` for the project dir, every path dependency, the cargo target dir, `$CARGO_HOME`, `$RUSTUP_HOME` and the sysroot | `crates/entangle-cli/src/cmd/repro.rs` (`remap_flags`) |
-| Timestamps | The only timestamp is `created_at` in the signature bundle; it is `SOURCE_DATE_EPOCH` when set, else the fixed `REPRODUCIBLE_EPOCH` (2024-01-01T00:00:00Z) | `repro.rs` (`signing_epoch`) |
+| Absolute build paths | rustc runs with `--remap-path-prefix` for the project dir, every path dependency, the cargo target dir, `$CARGO_HOME`, `$RUSTUP_HOME` and the sysroot | `crates/entangle-cli/src/cmd/repro.rs` (`remap_flags`) |
+| Timestamps | The only timestamp is `created_at` in the signature bundle. It is `SOURCE_DATE_EPOCH` when set, else `REPRODUCIBLE_EPOCH` (2024-01-01T00:00:00Z) | `repro.rs` (`signing_epoch`) |
 | Dependency resolution | `cargo build --locked` against a committed `Cargo.lock`; packaging refuses without one (`ENTANGLE-E0830`, ATC-PKG-3) | `repro.rs` (`require_lockfile`) |
-| Archive layout, mtimes, owners, modes, zstd parameters | Fixed in the packer | `crates/entangle-oci` (`pack`) |
+| Rust toolchain | Every plugin project has a `rust-toolchain.toml` with an exact `channel`; packaging refuses a missing or inexact pin, or one that is not the compiler in use (`ENTANGLE-E0943`). The workspace and the CI workflows use `1.91.1` | `repro.rs` (`require_pinned_toolchain`), each plugin directory, `rust-toolchain.toml`, `.github/workflows/*.yml` |
+| Compiler wrappers | `RUSTC_WRAPPER` and its `CARGO_BUILD_*` forms, and `[build] rustc` / `rustc-wrapper` in the project's cargo config, are refused (`ENTANGLE-E0943`) | `repro.rs` (`require_no_compiler_override`) |
+| WIT interface versions | `[build] wit_world` and every WIT import of another package must name an exact `@x.y.z`; packaging refuses a floating one (`ENTANGLE-E0942`) | `repro.rs` (`require_pinned_wit_world`, `require_pinned_wit_imports`) |
+| Archive layout, mtimes, owners, modes, zstd level | Fixed in the packer | `crates/entangle-oci` (`pack`) |
 | Manifest serialisation | `toml::to_string_pretty` over an ordered table | `package.rs` |
 | Signature | Ed25519 is deterministic: with a fixed `created_at` the bundle is a function of (artifact, manifest, key) | `entangle-signing` |
-| Rust toolchain | Every plugin project carries a `rust-toolchain.toml` with an exact `channel` (`"1.91.1"`); packaging refuses a missing or inexact pin, or one that is not the compiler in use (`ENTANGLE-E0943`). The workspace's own `rust-toolchain.toml` pins `channel = "1.91"` for building `entangle` itself; CI uses the same line | `repro.rs` (`require_pinned_toolchain`), each plugin directory, repo root, `.github/workflows/*.yml` |
-| WIT interface versions | `[build] wit_world` and every WIT import of another package must name an exact `@x.y.z`; packaging refuses a floating one (`ENTANGLE-E0942`) | `repro.rs` (`require_pinned_wit_world`, `require_pinned_wit_imports`) |
-| Compression threads | zstd level 19, one thread. `--threads N` is allowed but warns: the archive is then not bit-stable across thread counts. Release packages are built without it | `entangle-oci` (`pack`, `pack_with_threads`) |
-| Detached archive signature | `<name>-<version>.tar.zst.sig`: Ed25519 over the archive's SHA-256, deterministic, so it reproduces with the archive | `entangle-oci` (`sign_archive`) |
-| Locale and time zone | The cargo build is run with `LC_ALL=C` and `TZ=UTC` | `package.rs` |
-| Archive contents | `entangle.toml`, `plugin.wasm`, `plugin.wasm.sig`, `provenance.json`, alphabetical (native plugins: `plugin.bin`, `plugin.bin.sig`) | `entangle-oci` |
-| Native plugins | Same recipe as wasm; `provenance.json` also records the host triple. Byte-identical on the same kind of host only (the executable depends on the system linker and C runtime), so native packages are outside the cross-host check | `package.rs` (`build_native_in`), `crates/entangle-cli/tests/native_plugins.rs` |
+| Compression threads | zstd level 19, one thread. `--threads N` warns: the archive is then not bit-stable across thread counts | `entangle-oci` (`pack`, `pack_with_threads`) |
+| Detached archive signature | `<name>-<version>.tar.zst.sig`: Ed25519 by the publisher key over the plugin id and the archive's SHA-256, so it reproduces with the archive | `entangle-oci` (`sign_archive`) |
+| Locale and time zone | The cargo build runs with `LC_ALL=C` and `TZ=UTC` | `package.rs` |
+| Archive contents | `entangle.toml`, `plugin.wasm`, `plugin.wasm.sig`, `provenance.json` (native plugins: `plugin.bin` and `plugin.bin.sig` instead of the wasm files) | `entangle-oci` |
+| Native plugins | Same recipe; `provenance.json` also records the host triple. Byte-identical on the same kind of host only (the executable depends on the system linker and C runtime), so native packages are outside the cross-host check | `package.rs` (`build_native_in`), `crates/entangle-cli/tests/native_plugins.rs` |
 
-`provenance.json` records the source-tree SHA-256 (ignoring `.git`, and
-`target/` and `dist/` directly under the project root), the git commit when
-available, the toolchain and the build flags. It is **not** covered by the
-publisher signature; `plugins verify --rebuild` is what validates it.
+`provenance.json` records the SHA-256 of the source tree and of every path
+dependency (ignoring `.git`, and `target/` and `dist/` directly under a root),
+the git commit when available, the toolchain and the build flags. It is **not**
+covered by the publisher signature; `plugins verify --rebuild` is what validates
+it.
 
 ## 2. Before tagging
 
 Tick every box on the commit that will be tagged.
 
 - [ ] `Cargo.lock` is committed and current (`cargo metadata --locked` succeeds).
-      Every plugin that ships has its own committed `Cargo.lock`
-      (`plugins build` fails with `ENTANGLE-E0830` otherwise).
-- [ ] Every plugin that ships has a `rust-toolchain.toml` pinning an exact
-      release (`plugins build` fails with `ENTANGLE-E0943` otherwise), all of
-      them the same release, inside the line the workspace `rust-toolchain.toml`
-      and the CI workflows use. Do not bump one without the others
-      (`cargo test --workspace --test reproducible repository_plugins` checks it).
-- [ ] No package was built with `--threads`: the release archive is the
-      single-threaded one.
-- [ ] Working tree is clean (`git status`): a dirty tree changes the source digest.
-- [ ] No release step sets `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` differently
-      from the documented build; the reproducible build replaces
-      `build.rustflags` from `.cargo/config.toml`.
-- [ ] `SOURCE_DATE_EPOCH` is either unset (fixed epoch) or set to the same value
-      in every release job. Record the value in the release notes.
+      Every plugin that ships has its own committed `Cargo.lock`.
+- [ ] Every plugin that ships has a `rust-toolchain.toml` pinning the same exact
+      release as the workspace and the CI workflows. Change them together
+      (`cargo test -p entangle-cli --test reproducible repository_plugins`
+      checks the plugins).
+- [ ] No package was built with `--threads`.
+- [ ] The working tree is clean (`git status`), so the packaged source is the
+      tagged one.
+- [ ] The machine that packages sets no `RUSTC`, no `CARGO_PROFILE_*` variable,
+      and no rustc wrapper or profile in `$CARGO_HOME/config.toml`. Do not rely
+      on the packager to refuse these.
+- [ ] `RUSTFLAGS` and `CARGO_ENCODED_RUSTFLAGS` are unset, or the same for every
+      build of the package: they are kept and recorded in the provenance.
+- [ ] `SOURCE_DATE_EPOCH` is unset (fixed epoch), or set to the same value
+      everywhere the package is built. Record the value in the release notes.
 - [ ] The signing key used by the reproducibility jobs is the public test key
-      `tests/fixtures/repro-ci-key.pem`. It must never sign a release package.
+      `tests/fixtures/repro-ci-key.pem`. It never signs a release package.
 
-## 3. Local verification (any host)
+## 3. Local verification
 
-```
+```sh
 cargo build --release --locked -p entangle-cli
-# two builds from separate copies, in different directories, so a dropped
-# path remap changes the digest:
+bin=$PWD/target/release/entangle
+work=$(mktemp -d)
+
+# Two builds from separate copies in different directories, so that a dropped
+# path remap changes the digest.
 for n in 1 2; do
-  mkdir -p /tmp/repro$n && cp -r examples/hello-world /tmp/repro$n/
-  rm -rf /tmp/repro$n/hello-world/target
-  # point the SDK path dependency at this checkout
-  sed -i "s|../../crates/entangle-sdk|$PWD/crates/entangle-sdk|" /tmp/repro$n/hello-world/Cargo.toml
-  target/release/entangle plugins build /tmp/repro$n/hello-world \
-      --key tests/fixtures/repro-ci-key.pem --out /tmp/repro$n/out
+  mkdir -p "$work/repro$n" && cp -r examples/hello-world "$work/repro$n/"
+  rm -rf "$work/repro$n/hello-world/target" "$work/repro$n/hello-world/dist"
+  # Point the SDK path dependency at this checkout.
+  sed -i.bak "s|../../crates/entangle-sdk|$PWD/crates/entangle-sdk|" "$work/repro$n/hello-world/Cargo.toml"
+  rm "$work/repro$n/hello-world/Cargo.toml.bak"
+  "$bin" plugins build "$work/repro$n/hello-world" \
+      --key tests/fixtures/repro-ci-key.pem --out "$work/repro$n/out"
 done
-sha256sum /tmp/repro1/out/hello-world-*.tar.zst /tmp/repro2/out/hello-world-*.tar.zst   # must match
+sha256sum "$work"/repro1/out/*.tar.zst "$work"/repro2/out/*.tar.zst   # must match
+
+# Rebuild verification needs the test key trusted. Use a throwaway keyring,
+# never your own.
+pub=$(grep -v '^-' tests/fixtures/repro-ci-key.pem | base64 -d | tail -c 32 | od -An -tx1 | tr -d ' \n')
+HOME="$work/home" "$bin" keyring add "$pub" --name repro-ci
+"$bin" plugins verify "$work"/repro1/out/*.tar.zst --rebuild \
+    --source "$work/repro2/hello-world" --keyring "$work/home/.entangle/keyring.toml"
 ```
+
+On macOS use `shasum -a 256` in place of `sha256sum`.
 
 - [ ] The two SHA-256 digests are identical.
-- [ ] `entangle plugins verify <package.tar.zst> --rebuild --source <source dir>`
-      prints `PASS`. On `FAIL: <first difference>` the difference names the
-      layer (source digest, toolchain, flags, manifest, wasm, signature): fix
-      that layer, do not re-run until it passes.
-- [ ] `cargo test --workspace --test reproducible` passes (ATC-PKG-1, -3, -4 and
-      the structure check for ATC-PKG-2 in `crates/entangle-cli/tests/reproducible.rs`).
+- [ ] `plugins verify --rebuild` prints `PASS`. On `FAIL: <first difference>`
+      the message names what differs (source digest, path dependency, toolchain,
+      flags, host, manifest, artifact or signature): fix that. Do not re-run
+      until it passes.
+- [ ] `cargo test -p entangle-cli --test reproducible` passes (ATC-PKG-1, -3, -4
+      and the structure check of the workflow for ATC-PKG-2).
+
+Both builds here use the same SDK checkout. This procedure does not show that a
+build against a checkout at another path gives the same bytes.
 
 ## 4. CI verification (must be green on the release commit)
 
 `.github/workflows/reproducibility.yml` (ATC-PKG-1, ATC-PKG-2):
 
-- [ ] `serial_double_build`: two builds on ubuntu-24.04 from different
+- [ ] `serial_double_build`: two builds on one Linux runner from different
       directories produce the same SHA-256.
-- [ ] `cross_host_matrix`: hello-world is built on macos-14, ubuntu-22.04 and
-      ubuntu-24.04, each uploading its digest.
-- [ ] `compare`: exactly three digests were found and all are equal.
-      The comparison runs **only** in CI; the local ATC-PKG-2 test checks the
+- [ ] `cross_host_matrix`: every host in the matrix (Ubuntu 22.04, Ubuntu 24.04
+      and macOS) built hello-world and uploaded its digest.
+- [ ] `compare`: one digest per matrix host was found and all are equal. The
+      comparison runs **only** in CI; the local ATC-PKG-2 test checks the
       workflow's shape, not the result.
 
-The workflow runs on pushes to `main`, on pull requests touching
-`entangle-cli`, `entangle-oci`, `entangle-signing`, `entangle-sdk`,
-`examples/hello-world`, the fixture key or the workflow itself, and by manual
-dispatch. For a release, run it by dispatch on the release commit even if no
-such path changed.
+The workflow runs on pushes to `main`, on pull requests that touch the paths it
+lists, and by manual dispatch. For a release, dispatch it on the release commit
+even if no listed path changed.
 
 ## 5. After publishing
 
-- [ ] Rebuild a published package independently (a machine that did not build
-      it) with `entangle plugins verify <package> --rebuild --source <checkout of the tagged commit>`;
-      the result is `PASS`.
-- [ ] `entangle release verify` passes for the release artifacts (Ed25519 and
-      cosign), with the cosign identity pinned to the tag.
-- [ ] Attach the digests from section 3 and the CI run URL to the release notes.
+- [ ] A machine that did not build a published plugin package rebuilds it:
+      `entangle plugins verify <package> --rebuild --source <plugin directory in a checkout of the tagged commit>`
+      prints `PASS`.
+- [ ] `entangle release verify` passes for every release archive (Ed25519 and
+      cosign, with the cosign identity pinned to the tag). The Ed25519 signature
+      needs the release key (`docs/governance/key-ceremony.md`).
+- [ ] The release notes carry the digests from section 3 and the CI run URL.
 
-## 6. Known limits (do not treat as regressions, do not claim more)
+## 6. Known limits
 
-- `plugins verify --rebuild --source` takes a local directory; it does not
-  re-clone at the recorded commit. A git-commit mismatch is reported but does
-  not fail when the source digest matches (spec §9.3 says "re-clone"; **spec,
-  not implemented**).
-- The packager does not validate that `rust-toolchain.toml` is pinned to an
-  exact version nor that WIT imports carry exact `@x.y.z` versions; items 2 above
-  are manual until it does (**spec, not enforced**).
-- The spec's `--threads=N` zstd option does not exist; zstd runs single-threaded.
-- Only wasm plugins get an archive; native plugins (`plugin.bin`) do not yet.
-- The spec's example names (`cargo entangle package`, `cargo entangle verify`)
-  are `entangle plugins build` and `entangle plugins verify` in the shipped CLI.
+Do not treat these as regressions, and do not claim more.
+
+- `plugins verify --rebuild` takes the source from a local directory (`--source`,
+  default the current directory). It does not clone the recorded commit, and a
+  different git commit is only a note when the source digest matches (spec §9.3
+  says "re-clone": **not implemented**).
+- A package assembled from a pre-built file (`--wasm`, `--bin`) has no build
+  recipe and cannot be verified by rebuilding.
+- WIT passed inline to `wit_bindgen::generate!` is not checked for exact versions.
+- The spec's command names (`cargo entangle package`, `cargo entangle verify`)
+  are `entangle plugins build` and `entangle plugins verify`.
 
 ## 7. Regression rule (P0)
 
-A change that makes any of the following fail is a **P0 release-blocker**:
-the serial double build, the cross-host digest comparison, `verify --rebuild`
-on the hello-world fixture, or the `Cargo.lock` requirement.
+A change that makes any of the following fail is a **P0 release-blocker**: the
+serial double build, the cross-host digest comparison, `verify --rebuild` on the
+hello-world fixture, or the `Cargo.lock` requirement.
 
-1. Open an issue labelled `P0` and `release-blocker` naming the failing job and
-   the first differing layer (section 3).
-2. Freeze tagging: no `v*.*.*` tag, no `release.yml` dispatch, until the check is
+1. Open an issue labelled `P0` and `release-blocker` that names the failing job
+   and the first difference (section 3).
+2. Freeze tagging: no `v*.*.*` tag and no release dispatch until the check is
    green on `main` again.
-3. Fix forward or revert the offending commit. Do not weaken the workflow,
-   loosen the comparison, drop a host from the matrix, or skip a test to turn it
-   green; a legitimately intentional change to the digest (a new toolchain, a
-   new archive field) is a reviewed change to the pinned inputs in section 1 and
-   must update this file in the same change.
-4. After the fix, re-run section 3 and 4 in full and record the green run in
+3. Fix forward or revert the commit. Do not weaken the workflow, loosen the
+   comparison, drop a host from the matrix or skip a test to turn it green. An
+   intended change to the digest (a new toolchain, a new archive field) is a
+   reviewed change to the pinned inputs in section 1 and updates this file in
+   the same change.
+4. After the fix, run sections 3 and 4 again in full and record the green run in
    the issue before closing it.

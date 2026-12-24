@@ -2,7 +2,7 @@
 
 ## Responsibilities
 
-You own the kernel: `entangle-runtime`, `entangle-host`, `entangle-broker`, `entangle-types`. Every change to the plugin lifecycle, capability enforcement, manifest schema, or wasm host integration ends up on your desk.
+You own the kernel: `entangle-runtime`, `entangle-host`, `entangle-broker`, `entangle-types`, and the crates under them (`core`, `ipc`, `rpc`, `wit`, `sdk`, `aot`, `fsutil`, `observability`). `.github/CODEOWNERS` is the list. Every change to the plugin lifecycle, capability enforcement, manifest schema, or wasm host integration ends up on your desk.
 
 You also own the §16 ATC suite for these crates. If a spec change adds an acceptance criterion, you own the test that proves it.
 
@@ -30,3 +30,23 @@ Read in order:
 ## Escalation
 
 Architectural disputes that the role-quorum can't resolve within 7 days escalate to a project-wide RFC ticket. RFCs follow the spec template (problem → proposed change → alternatives → migration plan).
+
+## Depends on
+
+The roles whose code yours uses. Tell them before you change that boundary.
+
+- The security lead: `entangle-signing`, `entangle-biscuits`.
+- The mesh lead: `entangle-peers`, `entangle-biscuits`.
+- The agent lead: `entangle-sandbox`.
+- The release lead: `entangle-manifest`.
+
+## On-call and time
+
+The architecture (§12.1) requires these. Nobody has set them; a person has to
+fill them in.
+
+- On-call rotation: (to be filled in by a maintainer)
+- Expected hours per week: (to be filled in by a maintainer)
+
+The project has one maintainer, so the two-person decisions above cannot be met
+today. `cargo xtask bus-factor` reports this.

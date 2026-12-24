@@ -4,8 +4,10 @@
 # A weekly CI workflow (.github/workflows/bus-factor.yml) checks this and opens
 # a P0 issue on violation.
 #
-# A holder is *active* when they authored at least one merge commit in the
-# trailing 60 days (`cargo xtask bus-factor`, tools/xtask/src/governance.rs).
+# A holder is *active* for a role when, in the trailing 60 days, they authored a
+# merge commit on HEAD's first-parent history that changes a crate the role owns
+# in .github/CODEOWNERS (`cargo xtask bus-factor`,
+# tools/xtask/src/governance.rs). Squash and rebase merges do not count.
 # Git authors are matched to handles by author name, e-mail local part or
 # GitHub noreply address; add an `[identity.<handle>]` table with `emails` /
 # `names` lists when a holder commits under a different identity.
