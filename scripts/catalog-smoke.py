@@ -172,9 +172,20 @@ STREAMS = ("stream-lines",)
 # Metrics: the plugin whose output is compared, and its input.
 MARKDOWN = ("markdown-html", b"# Release notes for the next version\n")
 NUMBERS = ("json-query", b'{"query":"p95[*]","data":{"p95":[36,110]}}')
+LOGPROBS = (
+    "json-query",
+    b'{"query":"top[*]","data":{"top":[{"the":-0.1,"a":-2.5},{"cat":-0.3}]}}',
+)
+PICTURE = (
+    "image-resize",
+    b'{"width":80,"height":80,"fit":"contain","format":"png"}\n'
+    + png_encode(320, 180, lambda x, _: (210, 30, 45, 255) if x < 160 else (20, 80, 200, 255)),
+)
 METRICS = {
     "metric-bleu-4": MARKDOWN,
     "metric-embedding-cosine": MARKDOWN,
+    "metric-image-ssim": PICTURE,
+    "metric-logprob-kl": LOGPROBS,
     "metric-numerical-l2-relative": NUMBERS,
 }
 
@@ -342,11 +353,11 @@ class CatalogSmoke:
             return f"{metric} on {task[0]}: 1 of 1 pairs"
 
         self.report.run(f"{metric}: decides a semantic-equivalent task", agrees, needs=needs)
-        if task is not NUMBERS:
+        if task is MARKDOWN:
             return
 
         def refuses_text():
-            # Text is not a number list, so the metric reports the two equal
+            # HTML is not what this metric reads, so it reports the two equal
             # outputs as incomparable. This shows that the metric decides.
             try:
                 result = self.semantic(metric, MARKDOWN)
@@ -357,7 +368,7 @@ class CatalogSmoke:
 
         needs = [f"{metric}: build and sign", f"{MARKDOWN[0]}: load"]
         self.report.run(
-            f"{metric}: rejects outputs that are not numbers", refuses_text, needs=needs
+            f"{metric}: rejects outputs in another form", refuses_text, needs=needs
         )
 
     def listed(self):
