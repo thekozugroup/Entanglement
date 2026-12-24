@@ -13,4 +13,8 @@ pub enum BiscuitError {
     /// ENTANGLE-E0413: a claim value was malformed.
     #[error("ENTANGLE-E0413: malformed claim: {0}")]
     MalformedClaim(String),
+    /// The token is signed correctly but its content is refused
+    /// (ENTANGLE-E0130 to E0132).
+    #[error(transparent)]
+    Content(#[from] crate::content::ContentError),
 }

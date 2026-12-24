@@ -1,14 +1,15 @@
 //! Typed capability claim builder and parser.
 //!
-//! Each [`Claim`] maps 1-to-1 to one Datalog fact in the biscuit body.
+//! Each [`Claim`] maps 1-to-1 to one Datalog fact in the biscuit body. A caller
+//! passes values, never Datalog text: the fact is built from typed terms, so a
+//! capability name cannot add facts, rules or checks to the block.
 
+use biscuit_auth::builder::{Fact, Term};
 use entangle_types::peer_id::PeerId;
 
+use crate::errors::BiscuitError;
+
 /// A single Datalog fact embedded in a biscuit authority or attenuation block.
-///
-/// The canonical serialization (see [`Claim::as_datalog`]) uses biscuit-auth's
-/// text format so the string can be passed directly to the builder's `.fact()`
-/// method.
 #[allow(missing_docs)] // variant fields are self-documenting via the enum variant doc
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Claim {
@@ -29,27 +30,27 @@ pub enum Claim {
 }
 
 impl Claim {
-    /// Serialize this claim to the canonical Datalog fact string for inclusion
-    /// in a biscuit block.
-    ///
-    /// The returned string does **not** end with a semicolon; biscuit-auth's
-    /// parser accepts bare facts.
-    pub fn as_datalog(&self) -> String {
-        match self {
-            Claim::IssuedTo { peer_id } => format!("peer(\"{}\")", peer_id.to_hex()),
-            Claim::Capability { surface } => format!("capability(\"{}\")", escape(surface)),
-            Claim::Expires { unix_secs } => format!("expires({unix_secs})"),
-            Claim::DestPin { peer_id } => format!("dest_pin(\"{}\")", peer_id.to_hex()),
-            Claim::RateLimitBps { bps } => format!("rate_limit_bps({bps})"),
-            Claim::TotalBytesCap { bytes } => format!("total_bytes_cap({bytes})"),
-            Claim::BridgeMarker => "bridge(true)".into(),
-        }
+    /// The fact this claim adds to a block. Fails for a number above
+    /// `i64::MAX`, which Datalog cannot represent.
+    pub(crate) fn to_fact(&self) -> Result<Fact, BiscuitError> {
+        let integer = |name: &str, n: u64| {
+            i64::try_from(n)
+                .map(Term::Integer)
+                .map_err(|_| BiscuitError::Build(format!("{name}: {n} is too large")))
+        };
+        let (name, term) = match self {
+            Claim::IssuedTo { peer_id } => ("peer", Term::Str(peer_id.to_hex())),
+            Claim::Capability { surface } => ("capability", Term::Str(surface.clone())),
+            Claim::Expires { unix_secs } => ("expires", Term::Integer(*unix_secs)),
+            Claim::DestPin { peer_id } => ("dest_pin", Term::Str(peer_id.to_hex())),
+            Claim::RateLimitBps { bps } => ("rate_limit_bps", integer("rate_limit_bps", *bps)?),
+            Claim::TotalBytesCap { bytes } => {
+                ("total_bytes_cap", integer("total_bytes_cap", *bytes)?)
+            }
+            Claim::BridgeMarker => ("bridge", Term::Bool(true)),
+        };
+        Ok(Fact::new(name.to_owned(), vec![term]))
     }
-}
-
-/// Escape backslashes and double-quotes for biscuit Datalog string literals.
-fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 /// An ordered collection of [`Claim`]s that form the payload of a biscuit block.

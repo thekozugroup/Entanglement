@@ -1,0 +1,24 @@
+# file: accept, or the ENTANGLE error code
+valid-bridge.bsk accept
+valid-bridge-time-check.bsk accept
+missing-rate-limit.bsk E0420
+wrong-dest.bsk E0424
+expired-ttl.bsk E0412
+missing-total-bytes-cap.bsk E0420
+no-bridge-marker.bsk E0420
+missing-dest.bsk E0420
+missing-ttl.bsk E0420
+ttl-too-long.bsk E0421
+rate-limit-too-high.bsk E0422
+total-bytes-cap-too-high.bsk E0423
+wrong-signer.bsk E0410
+wrong-bridge.bsk E0128
+no-holder.bsk E0128
+not-an-attenuation.bsk E0129
+wrong-capability.bsk E0412
+unknown-fact.bsk E0130
+rule.bsk E0130
+unknown-check.bsk E0130
+second-value.bsk E0131
+failing-check.bsk E0132
+malformed-rate-limit.bsk E0413

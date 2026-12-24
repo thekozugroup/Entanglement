@@ -55,9 +55,11 @@ The full threat model is in `docs/architecture.md` §11; the highlights:
   honest escape hatch — it sits behind Landlock/Seatbelt and can be disabled
   globally with `plugin.max_tier_allowed = 4`.
 - **Cross-node tokens** use biscuit-auth; tokens can only ever attenuate,
-  never widen — enforced by `entangle-biscuits::verify_bridge` plus the
-  five mandatory bridge-attenuation facts (`dest_pin`, `rate_limit`,
-  `total_bytes_cap`, `ttl_le_3600s`, `bridge_marker`).
+  never widen — enforced by `entangle_biscuits::verify` and, for bridge
+  tokens (which no network path uses yet), `verify_bridge_cap` with the five
+  mandatory bridge-attenuation facts (`dest_pin`, `rate_limit`, `total_bytes_cap`,
+  `ttl_le_3600s`, `bridge_marker`). Content a verifier does not understand
+  refuses the token.
 - **Remote-work tokens** (`mesh.peer`, spec §6.6): a paired peer must hold a
   biscuit rooted at the worker's own identity key, naming it as holder, to
   have a task or stream executed; the allowlist alone is not enough. Each

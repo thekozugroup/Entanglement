@@ -1,30 +1,31 @@
 //! Biscuit verification and fact extraction (spec §6).
 //!
-//! [`verify`] parses a biscuit, checks token-level signature integrity, and
-//! extracts the typed [`ExtractedFacts`] by scanning each block's Datalog
-//! source individually.
+//! [`parse`] checks the signatures, [`verify`] reads the token and decides
+//! whether it grants a capability to this node.
 //!
 //! **Trust scoping** (spec §6.4, SECURITY.md): attenuation can only *narrow*
-//! a token, never widen it. Grant-conferring facts — `capability(...)` and
-//! `peer(...)` — are therefore only honored in the **authority block**
-//! (block 0, signed by the root key). Any `capability`/`peer` fact appearing
-//! in an appended block (index >= 1) is a widening attempt and causes
-//! verification to fail outright. Restriction facts (`expires`, `dest_pin`,
-//! `rate_limit_bps`, `total_bytes_cap`, `bridge(true)`) are honored from all
-//! blocks and merged so that the *tightest* value wins.
+//! a token, never widen it. `capability(...)` and `peer(...)` are accepted in
+//! the **authority block** only (block 0, signed by the root key); in an
+//! appended block they refuse the token. `expires` is accepted in every block
+//! and the earliest one counts.
 //!
-//! **Workaround**: rather than driving a `biscuit-auth` `Authorizer`
-//! with typed rules (which requires `TryFrom<Fact>` impls per fact arity that
-//! are not yet wired up), we re-parse each block's `print_block_source()`
-//! text directly. This is robust and avoids the full authorizer machinery.
+//! The verifier refuses what it does not understand: unknown facts, rules,
+//! facts with a wrong type, a second value for a fact, and checks it cannot
+//! evaluate. Checks over `time` are evaluated. See [`ContentError`].
+//!
+//! Two kinds of token do not come here: bridge tokens
+//! ([`crate::bridge::verify_bridge_cap`]) and the per-request tokens of
+//! remote work ([`crate::templates`]).
 
 use biscuit_auth::{Biscuit, PublicKey};
 use entangle_types::peer_id::PeerId;
 
-use crate::errors::BiscuitError;
-
-/// Index of the authority block — the only block whose facts may confer grants.
-const AUTHORITY_BLOCK_INDEX: usize = 0;
+pub use crate::content::ContentError;
+use crate::{
+    content::{self, TokenFacts},
+    errors::BiscuitError,
+    templates::MAX_TOKEN_BYTES,
+};
 
 // ─── Public context / result types ─────────────────────────────────────────
 
@@ -37,209 +38,86 @@ pub struct VerifyContext {
     pub local_peer_id: PeerId,
 }
 
-/// Facts extracted from a verified biscuit, split by trust scope.
-///
-/// Grant-conferring facts ([`authority_capabilities`](Self::authority_capabilities),
-/// [`issued_to`](Self::issued_to)) come from the authority block (block 0)
-/// ONLY. Restriction facts come from all blocks, merged tightest-wins.
+/// Facts extracted from a verified biscuit.
 #[derive(Clone, Debug, Default)]
 pub struct ExtractedFacts {
-    /// `capability("…")` facts found in the **authority block only**.
-    ///
-    /// A `capability` fact in an appended block (index >= 1) rejects the
-    /// token — attenuation cannot add capabilities.
+    /// `capability("…")` facts of the **authority block**.
     pub authority_capabilities: Vec<String>,
     /// `peer("…")` — the peer this token was issued to, if present.
-    ///
-    /// Read from the **authority block only**; a `peer` fact in an appended
-    /// block rejects the token — attenuation cannot rebind the holder.
     pub issued_to: Option<PeerId>,
-    /// `expires(N)` — the tightest (smallest) expiry across all blocks, if any.
+    /// `expires(N)` — the earliest expiry across all blocks, if any.
     pub expires: Option<i64>,
-    /// `dest_pin("…")` — bridge destination peer, if present.
-    ///
-    /// First-write-wins across blocks: a later block cannot re-pin the
-    /// destination chosen by an earlier block.
-    pub dest_pin: Option<PeerId>,
-    /// `rate_limit_bps(N)` — the tightest (smallest) bridge rate limit
-    /// across all blocks, if present. A later block can only lower it.
-    pub rate_limit_bps: Option<u64>,
-    /// `total_bytes_cap(N)` — the tightest (smallest) bridge lifetime byte
-    /// cap across all blocks, if present. A later block can only lower it.
-    pub total_bytes_cap: Option<u64>,
-    /// `bridge(true)` — whether the bridge marker fact is present in any block.
-    pub bridge_marker: bool,
-}
-
-// ─── Internal helpers ───────────────────────────────────────────────────────
-
-/// Parse raw biscuit bytes against `root_pubkey` and return the [`Biscuit`].
-pub fn parse(bytes: &[u8], root_pubkey: &PublicKey) -> Result<Biscuit, BiscuitError> {
-    Biscuit::from(bytes, root_pubkey).map_err(|e| BiscuitError::Parse(e.to_string()))
-}
-
-/// Extract typed facts from a biscuit, scanning each block individually so
-/// that grant-conferring facts are confined to the authority block.
-fn extract_facts(biscuit: &Biscuit) -> Result<ExtractedFacts, BiscuitError> {
-    let mut facts = ExtractedFacts::default();
-    for index in 0..biscuit.block_count() {
-        let source = biscuit
-            .print_block_source(index)
-            .map_err(|e| BiscuitError::Parse(format!("block {index}: {e}")))?;
-        scan_block_source(index, &source, &mut facts)?;
-    }
-    Ok(facts)
-}
-
-/// Scan one block's Datalog source for known fact predicates using
-/// prefix/suffix matching. Integer terms are parsed directly; string terms
-/// are unquoted.
-///
-/// `index` determines the trust scope: `capability`/`peer` facts are only
-/// accepted at [`AUTHORITY_BLOCK_INDEX`]; elsewhere they reject the token.
-fn scan_block_source(
-    index: usize,
-    block_source: &str,
-    facts: &mut ExtractedFacts,
-) -> Result<(), BiscuitError> {
-    for line in block_source.lines() {
-        // Block sources emit facts as e.g. `capability("foo");` — trim
-        // whitespace, trailing comma, and optional semicolon.
-        let line = line.trim().trim_end_matches(',').trim_end_matches(';');
-
-        if let Some(inner) = strip_predicate(line, "peer") {
-            if index != AUTHORITY_BLOCK_INDEX {
-                return Err(BiscuitError::Verify(format!(
-                    "peer fact in non-authority block {index}: \
-                     attenuation cannot rebind the issued-to peer"
-                )));
-            }
-            if let Some(hex) = parse_string_term(inner) {
-                facts.issued_to = PeerId::from_hex(&hex).ok();
-            }
-        } else if let Some(inner) = strip_predicate(line, "capability") {
-            if index != AUTHORITY_BLOCK_INDEX {
-                return Err(BiscuitError::Verify(format!(
-                    "capability fact in non-authority block {index}: \
-                     attenuation cannot add capabilities"
-                )));
-            }
-            if let Some(s) = parse_string_term(inner) {
-                facts.authority_capabilities.push(s);
-            }
-        } else if let Some(inner) = strip_predicate(line, "expires") {
-            if let Ok(n) = inner.trim().parse::<i64>() {
-                facts.expires = Some(match facts.expires {
-                    None => n,
-                    Some(prev) => prev.min(n),
-                });
-            }
-        } else if let Some(inner) = strip_predicate(line, "dest_pin") {
-            if let Some(hex) = parse_string_term(inner) {
-                let peer = PeerId::from_hex(&hex)
-                    .map_err(|e| BiscuitError::MalformedClaim(format!("dest_pin: {e}")))?;
-                // First-write-wins: a later block cannot re-pin the destination.
-                if facts.dest_pin.is_none() {
-                    facts.dest_pin = Some(peer);
-                }
-            }
-        } else if let Some(inner) = strip_predicate(line, "rate_limit_bps") {
-            if let Ok(n) = inner.trim().parse::<u64>() {
-                facts.rate_limit_bps = Some(match facts.rate_limit_bps {
-                    None => n,
-                    Some(prev) => prev.min(n),
-                });
-            }
-        } else if let Some(inner) = strip_predicate(line, "total_bytes_cap") {
-            if let Ok(n) = inner.trim().parse::<u64>() {
-                facts.total_bytes_cap = Some(match facts.total_bytes_cap {
-                    None => n,
-                    Some(prev) => prev.min(n),
-                });
-            }
-        } else if line == "bridge(true)" {
-            facts.bridge_marker = true;
-        }
-    }
-
-    Ok(())
-}
-
-/// Strip `pred(…)` and return the inner text, or `None` if line does not match.
-fn strip_predicate<'a>(line: &'a str, pred: &str) -> Option<&'a str> {
-    let prefix = format!("{pred}(");
-    if line.starts_with(&prefix) && line.ends_with(')') {
-        Some(&line[prefix.len()..line.len() - 1])
-    } else {
-        None
-    }
-}
-
-/// Parse a quoted string term `"…"` and return the unescaped content.
-fn parse_string_term(inner: &str) -> Option<String> {
-    let inner = inner.trim();
-    if inner.len() >= 2 && inner.starts_with('"') && inner.ends_with('"') {
-        let content = &inner[1..inner.len() - 1];
-        Some(content.replace("\\\"", "\"").replace("\\\\", "\\"))
-    } else {
-        None
-    }
 }
 
 // ─── Public API ─────────────────────────────────────────────────────────────
 
+/// Parse raw biscuit bytes and verify the signature chain under `root_pubkey`.
+/// Refuses more than [`MAX_TOKEN_BYTES`] bytes before parsing.
+pub fn parse(bytes: &[u8], root_pubkey: &PublicKey) -> Result<Biscuit, BiscuitError> {
+    if bytes.len() > MAX_TOKEN_BYTES {
+        return Err(BiscuitError::Parse(format!(
+            "{} bytes exceeds the {MAX_TOKEN_BYTES}-byte cap",
+            bytes.len()
+        )));
+    }
+    Biscuit::from(bytes, root_pubkey).map_err(|e| BiscuitError::Parse(e.to_string()))
+}
+
 /// Verify a biscuit and extract its typed facts.
 ///
-/// Steps:
-/// 1. Parse + signature-check against `root_pubkey` (done by [`parse`]).
-/// 2. Extract facts per block; reject `capability`/`peer` facts outside the
-///    authority block (attenuation can only narrow, never widen).
-/// 3. Ensure `expires` (tightest across all blocks, if present) is in the
-///    future.
-/// 4. Ensure `require_capability` appears in the **authority** capability
-///    list.
-/// 5. Return [`ExtractedFacts`].
+/// The token is accepted when all of this holds:
+/// 1. Every block holds only content the verifier understands, and every
+///    check holds ([`ContentError`]).
+/// 2. It is not a bridge token. A bridge token grants a relay, limited to one
+///    destination and a byte count that this function does not enforce, so it
+///    is refused as a direct grant.
+/// 3. The earliest `expires`, if there is one, is in the future.
+/// 4. The `peer` fact, if there is one, names this node.
+/// 5. The authority block grants `require_capability`.
 pub fn verify(
     biscuit: &Biscuit,
     ctx: &VerifyContext,
     require_capability: &str,
 ) -> Result<ExtractedFacts, BiscuitError> {
-    let facts = extract_facts(biscuit)?;
-
-    // Check 1: expiry — token expired when now >= expires.
-    if let Some(exp) = facts.expires {
-        if ctx.now_unix_secs >= exp {
-            return Err(BiscuitError::Verify(format!(
-                "token expired at {exp} (now={now})",
-                now = ctx.now_unix_secs
-            )));
-        }
+    let facts = content::read(biscuit, ctx.now_unix_secs)?;
+    if facts.bridge.is_some() || facts.bridge_fact_in_authority.is_some() {
+        return Err(ContentError::Unexpected(
+            "a bridge token cannot be used as a direct grant".into(),
+        )
+        .into());
     }
-
-    // Check 2: issued_to peer allowlist — if the authority block carries a
-    // `peer(P)` claim, P must match local_peer_id (skip if issued_to is
-    // absent, e.g. bridge tokens without peer claim). Authority-scoped ONLY:
-    // extract_facts has already rejected peer facts in appended blocks.
-    if let Some(ref issued) = facts.issued_to {
-        if *issued != ctx.local_peer_id {
-            return Err(BiscuitError::Verify(format!(
-                "token issued to peer {} but local peer is {}",
-                issued.to_hex(),
-                ctx.local_peer_id.to_hex()
-            )));
-        }
-    }
-
-    // Check 3: required capability must be granted by the authority block.
-    if !facts
-        .authority_capabilities
-        .iter()
-        .any(|c| c == require_capability)
-    {
+    check_expiry(&facts, ctx.now_unix_secs)?;
+    if let Some(issued) = facts.issued_to.filter(|p| *p != ctx.local_peer_id) {
         return Err(BiscuitError::Verify(format!(
-            "required capability '{require_capability}' not present in authority block"
+            "token issued to peer {} but local peer is {}",
+            issued.to_hex(),
+            ctx.local_peer_id.to_hex()
         )));
     }
+    check_capability(&facts, require_capability)?;
+    Ok(ExtractedFacts {
+        authority_capabilities: facts.capabilities,
+        issued_to: facts.issued_to,
+        expires: facts.expires,
+    })
+}
 
-    Ok(facts)
+/// Refuse a token whose earliest expiry has passed (`now >= expires`).
+pub(crate) fn check_expiry(facts: &TokenFacts, now: i64) -> Result<(), BiscuitError> {
+    match facts.expires {
+        Some(exp) if now >= exp => Err(BiscuitError::Verify(format!(
+            "token expired at {exp} (now={now})"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Refuse a token whose authority block does not grant `required`.
+pub(crate) fn check_capability(facts: &TokenFacts, required: &str) -> Result<(), BiscuitError> {
+    if facts.capabilities.iter().any(|c| c == required) {
+        return Ok(());
+    }
+    Err(BiscuitError::Verify(format!(
+        "required capability '{required}' not present in authority block"
+    )))
 }

@@ -2,7 +2,8 @@
 
 use biscuit_auth::KeyPair;
 use entangle_biscuits::{
-    claims::ClaimSet, make_bridge_attenuation, mint, parse, verify, VerifyContext,
+    attenuate_biscuit, claims::ClaimSet, make_bridge_attenuation, mint, parse, verify,
+    verify_bridge_cap, BridgeVerifyContext, VerifyContext,
 };
 use entangle_types::peer_id::PeerId;
 
@@ -143,52 +144,48 @@ fn missing_required_capability_rejected() {
 
 #[test]
 fn attenuate_with_bridge_facts_extracts_5() {
-    use entangle_biscuits::mint::attenuate_biscuit;
-
     let kp = KeyPair::new();
     let pubkey = kp.public();
 
-    // Mint a base cap for peer_a.
+    // Mint a base cap for peer_a, the bridge.
     let base_claims = ClaimSet::new()
         .issued_to(peer_a())
         .capability("compute.gpu")
         .expires(now() + 3_600);
-
     let base_bytes = mint(&kp, &base_claims).expect("base mint ok");
 
-    // Attenuate with bridge facts.
     let bridge_claims = make_bridge_attenuation(
         peer_b(),      // dest_pin
-        10_000_000,    // 10 MiB/s rate limit
-        1_000_000_000, // 1 GiB total
+        1_000_000,     // 1 MB/s rate limit
+        1_000_000_000, // 1 GB total
         now() + 1_800, // expires in 30 min (within 1h bridge TTL)
     );
-
     let attenuated =
         attenuate_biscuit(&base_bytes, &pubkey, &bridge_claims).expect("attenuation ok");
 
-    let biscuit = parse(&attenuated, &pubkey).expect("parse ok");
+    let facts = verify_bridge_cap(
+        &attenuated,
+        &pubkey,
+        &BridgeVerifyContext {
+            now_unix_secs: now(),
+            bridge_peer_id: peer_a(),
+            expected_destination: peer_b(),
+            require_capability: "compute.gpu".into(),
+        },
+    )
+    .expect("verify ok");
+    assert_eq!(facts.dest_pin, peer_b());
+    assert_eq!(facts.rate_limit_bps, 1_000_000);
+    assert_eq!(facts.total_bytes_cap, 1_000_000_000);
+    assert_eq!(facts.expires, now() + 1_800);
 
+    // The same token is not a direct grant of compute.gpu to its holder: the
+    // plain verifier does not enforce the relay restrictions, so it refuses.
+    let biscuit = parse(&attenuated, &pubkey).expect("parse ok");
     let ctx = VerifyContext {
         now_unix_secs: now(),
         local_peer_id: peer_a(),
     };
-    let facts = verify(&biscuit, &ctx, "compute.gpu").expect("verify ok");
-
-    // All 5 bridge fields must be populated.
-    assert!(facts.dest_pin.is_some(), "dest_pin should be extracted");
-    assert!(
-        facts.rate_limit_bps.is_some(),
-        "rate_limit_bps should be extracted"
-    );
-    assert!(
-        facts.total_bytes_cap.is_some(),
-        "total_bytes_cap should be extracted"
-    );
-    assert!(facts.bridge_marker, "bridge marker should be true");
-    assert!(facts.expires.is_some(), "expires should be extracted");
-
-    assert_eq!(facts.dest_pin.unwrap(), peer_b());
-    assert_eq!(facts.rate_limit_bps.unwrap(), 10_000_000);
-    assert_eq!(facts.total_bytes_cap.unwrap(), 1_000_000_000);
+    let err = verify(&biscuit, &ctx, "compute.gpu").expect_err("a bridge token is no direct grant");
+    assert!(err.to_string().contains("ENTANGLE-E0130"), "{err}");
 }
