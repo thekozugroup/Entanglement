@@ -5,10 +5,10 @@ use crate::{
     peer::{HardwareAdvert, LocalPeer, PeerSeen, TransportAdvert},
 };
 use entangle_types::peer_id::PeerId;
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -107,6 +107,9 @@ pub struct Discovery {
     service_type: String,
     /// Dialable transport advertisement, when the caller attached one.
     transport: Option<TransportAdvert>,
+    /// Address the advertised socket is bound to. A wildcard stands for every
+    /// interface address of its family.
+    bound_ip: IpAddr,
     /// Set once [`Discovery::start_announcing`] has registered the service, so
     /// a second call is rejected instead of double-registering.
     announcing: AtomicBool,
@@ -133,6 +136,7 @@ impl Discovery {
             instance_name,
             service_type: SERVICE_TYPE.to_string(),
             transport: None,
+            bound_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             announcing: AtomicBool::new(false),
             browser: Mutex::new(None),
         })
@@ -170,10 +174,28 @@ impl Discovery {
     /// Without it the announcement carries only a `peer_id`, which no peer can
     /// dial — see [`TransportAdvert`] for why. Must be called before
     /// [`Discovery::start_announcing`].
+    ///
+    /// The announced addresses are every IPv4 interface address. Use
+    /// [`Discovery::with_bound_transport`] when the bound socket is known.
     #[must_use]
     pub fn with_transport_advert(mut self, advert: TransportAdvert) -> Self {
         self.transport = Some(advert);
         self
+    }
+
+    /// [`Discovery::with_transport_advert`] for a transport bound to `socket`:
+    /// the announced port is the socket's, and the announced addresses are
+    /// those the socket accepts connections on.
+    ///
+    /// A concrete address is announced alone. A wildcard address is announced
+    /// as every interface address of its family, and the mDNS daemon adds and
+    /// removes addresses as interfaces change. Each interface only carries the
+    /// addresses of its own subnet.
+    #[must_use]
+    pub fn with_bound_transport(mut self, public_key: [u8; 32], socket: SocketAddr) -> Self {
+        self.local.port = socket.port();
+        self.bound_ip = socket.ip();
+        self.with_transport_advert(TransportAdvert::new(public_key, socket.port()))
     }
 
     /// The mDNS service type this handle uses.
@@ -209,25 +231,38 @@ impl Discovery {
         }
     }
 
-    /// Build the mDNS [`ServiceInfo`] for this node and hand it to the daemon.
+    /// Hand this node's [`ServiceInfo`] to the daemon.
     fn register_service(&self) -> Result<(), DiscoveryError> {
-        let host_ip = local_ipv4().unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
-        let hostname = format!("{}.local.", hostname(&self.local.peer_id));
-        let txt = self.txt_map();
-        let info = ServiceInfo::new(
+        self.daemon
+            .register(self.service_info()?)
+            .map_err(|e| DiscoveryError::Mdns(e.to_string()))
+    }
+
+    /// Build the mDNS [`ServiceInfo`] for this node.
+    fn service_info(&self) -> Result<ServiceInfo, DiscoveryError> {
+        let hostname = format!(
+            "{}.local.",
+            host_label(&self.service_type, &self.local.peer_id)
+        );
+        let fixed = (!self.bound_ip.is_unspecified()).then_some(self.bound_ip);
+        let mut info = ServiceInfo::new(
             &self.service_type,
             &self.instance_name,
             &hostname,
-            host_ip,
+            fixed.as_slice(),
             self.local.port,
-            txt,
+            self.txt_map(),
         )
         .map_err(|e| DiscoveryError::Mdns(e.to_string()))?;
-
-        self.daemon
-            .register(info)
-            .map_err(|e| DiscoveryError::Mdns(e.to_string()))?;
-        Ok(())
+        if fixed.is_none() {
+            info = info.enable_addr_auto();
+            info.set_interfaces(vec![if self.bound_ip.is_ipv4() {
+                IfKind::IPv4
+            } else {
+                IfKind::IPv6
+            }]);
+        }
+        Ok(info)
     }
 
     /// Spawn a Tokio task that consumes the mDNS browse stream and forwards
@@ -547,41 +582,15 @@ fn sanitize_label(input: &str) -> String {
     out
 }
 
-/// Return a DNS-safe host label for this node's mDNS address record.
+/// Host label of the address records this node announces for `service_type`.
 ///
-/// Preference order:
-/// 1. `$HOSTNAME` / `$HOST` (explicit override, e.g. in containers),
-/// 2. the trimmed contents of `/etc/hostname`,
-/// 3. `entangled-<peer_id_hex[..8]>` as a guaranteed-unique last resort.
-///
-/// The literal `"entangled"` is intentionally *not* used as a fallback: under
-/// systemd neither env var is set, so every node would advertise
-/// `entangled.local.` and mdns-sd would merge all colliding nodes' `A` records
-/// into each peer's address list. The chosen value is always sanitized to the
-/// DNS label charset.
-fn hostname(peer_id: &PeerId) -> String {
-    if let Ok(env_host) = std::env::var("HOSTNAME").or_else(|_| std::env::var("HOST")) {
-        let label = sanitize_hostname_label(&env_host);
-        if !label.is_empty() {
-            return label;
-        }
-    }
-
-    if let Ok(contents) = std::fs::read_to_string("/etc/hostname") {
-        let label = sanitize_hostname_label(contents.trim());
-        if !label.is_empty() {
-            return label;
-        }
-    }
-
-    unique_fallback_hostname(peer_id)
-}
-
-/// Guaranteed-unique-on-the-link host label derived from the peer id.
-fn unique_fallback_hostname(peer_id: &PeerId) -> String {
-    let hex = peer_id.to_hex();
-    let suffix = &hex[..hex.len().min(8)];
-    format!("entangled-{suffix}")
+/// The label must differ between every pair of announcers, including two
+/// daemons on one host and a daemon and its pairing listener, which have the
+/// same identity. Announcers that share a label have their addresses merged in
+/// every browser's cache, and the goodbye of one expires the other's.
+fn host_label(service_type: &str, peer_id: &PeerId) -> String {
+    let service = service_type.split('.').next().unwrap_or_default();
+    sanitize_hostname_label(&format!("{service}-{}", peer_id.to_hex()))
 }
 
 /// Reduce an arbitrary string to a single DNS host label: keep only ASCII
@@ -597,15 +606,6 @@ fn sanitize_hostname_label(input: &str) -> String {
         .to_ascii_lowercase()
         .trim_matches('-')
         .to_string()
-}
-
-/// Best-effort detection of the primary outbound IPv4 address by probing a
-/// UDP connect (no packets are sent).
-fn local_ipv4() -> Option<IpAddr> {
-    use std::net::UdpSocket;
-    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("8.8.8.8:80").ok()?;
-    s.local_addr().ok().map(|a| a.ip())
 }
 
 impl Drop for Discovery {
@@ -807,20 +807,66 @@ mod tests {
         );
     }
 
+    /// Two daemons on one host, and a daemon next to its own pairing listener,
+    /// must not share address records.
     #[test]
-    fn unique_fallback_hostname_is_per_peer_and_dns_safe() {
-        let id = PeerId::from_public_key_bytes(&[0x11; 32]);
-        let label = unique_fallback_hostname(&id);
-        assert!(label.starts_with("entangled-"));
-        assert!(label.ends_with(&id.to_hex()[..8]));
-        // The label already conforms to the DNS charset.
-        assert_eq!(sanitize_hostname_label(&label), label);
+    fn host_labels_differ_per_identity_and_service() {
+        let first = PeerId::from_public_key_bytes(&[0x11; 32]);
+        let second = PeerId::from_public_key_bytes(&[0x22; 32]);
+        let daemon = host_label(SERVICE_TYPE, &first);
+        assert_eq!(daemon, format!("entangle-{}", first.to_hex()));
+        assert_ne!(daemon, host_label(SERVICE_TYPE, &second));
+        assert_ne!(daemon, host_label(PAIRING_SERVICE_TYPE, &first));
+        for label in [daemon, host_label(PAIRING_SERVICE_TYPE, &second)] {
+            assert_eq!(sanitize_hostname_label(&label), label);
+        }
+    }
 
-        // Distinct peers get distinct labels (no address-list merging).
-        let other = PeerId::from_public_key_bytes(&[0x22; 32]);
-        assert_ne!(
-            unique_fallback_hostname(&id),
-            unique_fallback_hostname(&other)
-        );
+    fn bound_info(socket: &str) -> Option<ServiceInfo> {
+        // Sandboxed CI may not allow the mDNS daemon to start.
+        let discovery = Discovery::new(DiscoveryConfig::default()).ok()?;
+        let info = discovery
+            .with_bound_transport([0; 32], socket.parse().unwrap())
+            .service_info()
+            .unwrap();
+        Some(info)
+    }
+
+    #[test]
+    fn a_concrete_bound_address_is_announced_alone() {
+        for socket in ["192.168.7.9:41641", "127.0.0.1:41641", "[fd00::9]:41641"] {
+            let Some(info) = bound_info(socket) else {
+                return;
+            };
+            let socket: SocketAddr = socket.parse().unwrap();
+            assert!(!info.is_addr_auto(), "{socket}");
+            assert_eq!(
+                info.get_addresses().iter().copied().collect::<Vec<_>>(),
+                vec![socket.ip()]
+            );
+            assert_eq!(info.get_port(), 41641, "the service port is the bound one");
+            assert_eq!(info.get_property_val_str("mesh_port"), Some("41641"));
+        }
+    }
+
+    /// No address is fixed at registration, so none is guessed from a route and
+    /// the daemon follows interfaces that come and go.
+    #[test]
+    fn a_wildcard_bound_address_follows_the_interfaces() {
+        for socket in ["0.0.0.0:41641", "[::]:41641"] {
+            let Some(info) = bound_info(socket) else {
+                return;
+            };
+            assert!(info.is_addr_auto(), "{socket}");
+            assert!(info.get_addresses().is_empty(), "{socket}");
+            assert_eq!(info.get_port(), 41641);
+        }
+        // Without a bound socket the addresses are tracked as well.
+        let Ok(discovery) = Discovery::new(DiscoveryConfig::default()) else {
+            return;
+        };
+        let info = discovery.service_info().unwrap();
+        assert!(info.is_addr_auto());
+        assert!(info.get_addresses().is_empty());
     }
 }

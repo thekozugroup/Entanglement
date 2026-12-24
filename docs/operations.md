@@ -2439,6 +2439,26 @@ the candidate names (the QUIC handshake, or the tailnet's signed key
 exchange), so a stale or spoofed address can only fail to connect, never
 reach someone else.
 
+### What `mesh.local` advertises
+
+The daemon announces the socket the scheduler endpoint is bound to
+(`[scheduler] bind`): its port, and
+
+* for a concrete address (`bind = "192.168.1.10:0"`), that address alone;
+* for a wildcard (`0.0.0.0`, the default, or `[::]`), the addresses of all
+  interfaces of that family. Each interface carries only the addresses of its
+  own subnet, and the daemon follows interfaces and addresses that come and go
+  (checked every 5 seconds). No default route is needed.
+
+Without a scheduler endpoint (`"local"` without `"iroh"`) the daemon still
+announces itself, on the IPv4 interface addresses, with nothing to dial. The
+pairing listener of `entangle pair` announces its bound socket by the same
+rules.
+
+Not covered: point-to-point interfaces (most VPN tunnels) are not announced
+on, so peers reachable only over such a tunnel need `mesh.tailscale` or a
+`[scheduler] peers` address.
+
 ### The order
 
 1. A peer with a `[mesh.overrides]` entry: exactly the transports listed

@@ -239,6 +239,56 @@ async fn manual_two_instances_see_each_other() {
     assert!(saw_a_from_b, "node-b did not see node-a within 5 s");
 }
 
+/// A transport bound to one address is seen there alone, and one bound to the
+/// wildcard is seen at interface addresses, both on the bound port.
+///
+/// Run with: `cargo test -p entangle-mesh-local -- --ignored manual_bound_transports`
+#[tokio::test]
+#[ignore]
+async fn manual_bound_transports_are_seen_at_their_addresses() {
+    use entangle_mesh_local::{DiscoveryEvent, PeerSeen};
+    use std::net::SocketAddr;
+    use tokio::time::{timeout, Duration};
+
+    async fn sighting(key: [u8; 32], socket: &str) -> PeerSeen {
+        let id = PeerId::from_public_key_bytes(&key);
+        let observer = Discovery::new(make_config(&[0x0B; 32], 1, "observer")).expect("observer");
+        let mut events = observer.subscribe();
+        observer.spawn_browser().expect("browser");
+        let announcer = Discovery::new(make_config(&key, 7001, "announcer"))
+            .expect("announcer")
+            .with_bound_transport(key, socket.parse::<SocketAddr>().expect("socket"));
+        announcer.start_announcing().expect("announce");
+        let seen = timeout(Duration::from_secs(10), async {
+            loop {
+                match events.recv().await.expect("events") {
+                    DiscoveryEvent::PeerAppeared(p) if p.peer_id == id => break p,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("the announcer was not seen");
+        announcer.shutdown().ok();
+        observer.shutdown().ok();
+        seen
+    }
+
+    let concrete = sighting([0xC1; 32], "127.0.0.1:41641").await;
+    assert_eq!(
+        concrete.dial_targets(),
+        vec!["127.0.0.1:41641".parse::<SocketAddr>().unwrap()]
+    );
+
+    let wildcard = sighting([0xC2; 32], "0.0.0.0:41642").await;
+    assert_eq!(wildcard.port, 41642);
+    let targets = wildcard.dial_targets();
+    assert!(!targets.is_empty());
+    assert!(targets
+        .iter()
+        .all(|t| t.is_ipv4() && !t.ip().is_unspecified() && t.port() == 41642));
+}
+
 /// `peer_count` agrees with `snapshot_peers().len()` without cloning the table.
 #[tokio::test]
 async fn peer_count_matches_snapshot_len() {
