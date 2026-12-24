@@ -1199,15 +1199,11 @@ fn create_entangle_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Write PEM to `id_path`, restricting it to mode 0600 on Unix.
+/// Write PEM to `id_path`. The file has mode 0600 from its creation on, and a
+/// failure leaves the old key in place.
 fn write_identity_pem(id_path: &Path, pem: &str) -> anyhow::Result<()> {
-    std::fs::write(id_path, pem).with_context(|| format!("write {}", id_path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(id_path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    entangle_fsutil::write_private_atomically(id_path, pem.as_bytes())
+        .with_context(|| format!("write {}", id_path.display()))
 }
 
 /// Back up the existing identity to `identity.key.bak-<unix_ts>` (mode 0600)
@@ -1221,13 +1217,9 @@ fn backup_identity(id_path: &Path) -> anyhow::Result<PathBuf> {
     let mut name = id_path.as_os_str().to_owned();
     name.push(format!(".bak-{ts}"));
     let bak = PathBuf::from(name);
-    std::fs::copy(id_path, &bak)
+    std::fs::read(id_path)
+        .and_then(|pem| entangle_fsutil::write_private_atomically(&bak, &pem))
         .with_context(|| format!("back up {} to {}", id_path.display(), bak.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600));
-    }
     Ok(bak)
 }
 
@@ -1376,8 +1368,33 @@ mod tests {
         let (pem, _) = seed_pem(30);
         std::fs::write(&id_path, &pem).unwrap();
 
+        std::fs::set_permissions(&id_path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let bak = backup_identity(&id_path).unwrap();
         let mode = std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    /// The imported key is written to a new file that is private when it is
+    /// created: whoever has the old, readable file open does not see the new
+    /// key.
+    #[cfg(unix)]
+    #[test]
+    fn an_imported_key_is_never_in_a_readable_file() {
+        use std::io::Read as _;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let id_path = dir.path().join("identity.key");
+        std::fs::write(&id_path, "old").unwrap();
+        std::fs::set_permissions(&id_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut opened_before = std::fs::File::open(&id_path).unwrap();
+
+        let (pem, _) = seed_pem(31);
+        write_identity_pem(&id_path, &pem).unwrap();
+        let mode = std::fs::metadata(&id_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read_to_string(&id_path).unwrap(), pem);
+        let mut seen = String::new();
+        opened_before.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "old");
     }
 }
