@@ -1777,6 +1777,7 @@ dependencies = [
 name = "entangle-manifest"
 version = "0.1.0"
 dependencies = [
+ "entangle-fsutil",
  "entangle-types",
  "proptest",
  "semver",

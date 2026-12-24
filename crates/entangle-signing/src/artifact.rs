@@ -129,7 +129,8 @@ pub fn sign_artifact_at(
 /// 2. Recompute `BLAKE3(artifact)`. Mismatch → `ArtifactHashMismatch`.
 /// 3. Recompute `BLAKE3(manifest)`. Mismatch → `ManifestHashMismatch`.
 /// 4. Reject unknown algorithms.
-/// 5. Look up publisher by fingerprint. Not found → `UnknownPublisher`.
+/// 5. Look up publisher by fingerprint. Not found, or an entry whose public
+///    key does not have that fingerprint → `UnknownPublisher`.
 /// 6. Verify the Ed25519 signature over the domain-separated digest of
 ///    `artifact_blake3 || manifest_blake3`.
 /// 7. Return a reference to the matched `TrustEntry`.
@@ -169,9 +170,11 @@ pub fn verify_artifact<'k>(
         ));
     }
 
-    // Step 5: publisher lookup
+    // Step 5: publisher lookup. `Keyring::load` refuses an entry whose key and
+    // fingerprint differ; a keyring built in memory is checked here.
     let entry = keyring
         .lookup(&bundle.publisher_fingerprint)
+        .filter(|entry| entry.is_consistent())
         .ok_or(VerificationError::UnknownPublisher)?;
 
     // Step 6: signature verification — signed payload is the combined digest
@@ -186,4 +189,37 @@ pub fn verify_artifact<'k>(
         .map_err(|_| VerificationError::BadSignature)?;
 
     Ok(entry)
+}
+
+/// Check that the key that signed is the publisher that the manifest names.
+///
+/// Without this any trusted publisher could sign a package under another
+/// publisher's plugin id. `publisher` is the publisher part of the plugin id,
+/// `declared` the manifest's optional `[signature]` section as `(publisher,
+/// algorithm)`, which must agree with the bundle that verified, and `signer`
+/// the entry that [`verify_artifact`] returned.
+pub fn verify_publisher_binding(
+    publisher: &str,
+    declared: Option<(&str, &str)>,
+    signer: &TrustEntry,
+    bundle: &SignatureBundle,
+) -> Result<(), VerificationError> {
+    let signer = hex::encode(signer.fingerprint);
+    for named in [Some(publisher), declared.map(|d| d.0)]
+        .into_iter()
+        .flatten()
+    {
+        if !named.eq_ignore_ascii_case(&signer) {
+            return Err(VerificationError::PublisherMismatch {
+                manifest_publisher: named.to_owned(),
+                signer_fingerprint: signer,
+            });
+        }
+    }
+    match declared {
+        Some((_, algorithm)) if algorithm != bundle.algorithm => Err(
+            VerificationError::UnsupportedAlgorithm(algorithm.to_owned()),
+        ),
+        _ => Ok(()),
+    }
 }

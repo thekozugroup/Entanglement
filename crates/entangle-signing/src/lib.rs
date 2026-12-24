@@ -8,6 +8,7 @@
 //! # Key types
 //! - [`sign_artifact`] / [`verify_artifact`] — sign or verify a raw byte slice.
 //! - [`IdentityKeyPair`] — publisher signing key (Ed25519); generated via `entangle init`.
+//! - [`read_package_file`] — bounded read of a file from a plugin package directory.
 //! - [`Keyring`] — in-memory set of trusted publisher keys loaded from `~/.entangle/keyring.toml`.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -15,11 +16,15 @@
 pub mod artifact;
 pub mod keypair;
 pub mod keyring;
+pub mod package_io;
 pub mod release;
 pub mod shamir;
 pub mod signature;
 
-pub use artifact::{sign_artifact, sign_artifact_at, verify_artifact, VerificationError};
+pub use artifact::{
+    sign_artifact, sign_artifact_at, verify_artifact, verify_publisher_binding, VerificationError,
+};
 pub use keypair::{IdentityKeyPair, IdentityPublicKey, KeypairError};
 pub use keyring::{Keyring, KeyringError, TrustEntry};
+pub use package_io::{read_package_file, PackageFileError};
 pub use signature::{Signature, SignatureBundle, SignatureError};

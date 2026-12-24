@@ -36,6 +36,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-scheduler/src/submit.rs",
     // Keyring files (E0436–E0439).
     "../entangle-signing/src/keyring.rs",
+    // Files of a package directory (E0440, E0441).
+    "../entangle-signing/src/package_io.rs",
     "../entangle-oci/src/error.rs",
     "../entangle-sandbox/src/error.rs",
     // The agent-session sandbox (E0681, E0682).
