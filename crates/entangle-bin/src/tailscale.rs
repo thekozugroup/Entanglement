@@ -214,7 +214,7 @@ const CHANGE_GAP: Duration = Duration::from_secs(10);
 
 /// The discovery task: a round every `every`, on each liveness change, and
 /// when the set of online tailnet nodes changes (at the earliest
-/// [`CHANGE_GAP`] after the last round began), while the tailnet is active.
+/// 10 s after the last round began), while the tailnet is active.
 /// Whenever it is not active the candidate set is cleared, so no peer stays
 /// reachable via a tailnet that is down (spec §6.1.1 degradation); the next
 /// active round re-enumerates. Returns when the liveness poller goes away.
