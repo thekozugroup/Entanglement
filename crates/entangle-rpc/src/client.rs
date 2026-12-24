@@ -1,4 +1,4 @@
-use crate::{errors::RpcError, methods::*};
+use crate::{envelope, errors::RpcError, methods::*};
 use serde::{de::DeserializeOwned, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -73,13 +73,12 @@ impl Client {
         }
 
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let req = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        let line = serde_json::to_string(&req)?;
+        let line = serde_json::to_string(&envelope::Request {
+            jsonrpc: "2.0",
+            id,
+            method,
+            params,
+        })?;
 
         let stream =
             tokio::time::timeout(self.connect_timeout, UnixStream::connect(&self.socket_path))
@@ -129,25 +128,7 @@ impl Client {
             }
         };
 
-        let resp: serde_json::Value = serde_json::from_str(&resp_line)?;
-
-        if let Some(err) = resp.get("error") {
-            let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(-32000) as i32;
-            let message = err
-                .get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("")
-                .to_string();
-            return Err(RpcError::Rpc { code, message });
-        }
-
-        let result = resp
-            .get("result")
-            .ok_or_else(|| RpcError::Malformed("missing result".into()))?
-            .clone();
-
-        let typed: R = serde_json::from_value(result)?;
-        Ok(typed)
+        envelope::decode(&resp_line, id)
     }
 
     /// `version` — return daemon / runtime / types version strings.

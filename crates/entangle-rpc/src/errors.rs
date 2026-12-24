@@ -34,4 +34,9 @@ pub enum RpcError {
     /// The response did not conform to the expected JSON-RPC 2.0 structure.
     #[error("malformed response: {0}")]
     Malformed(String),
+
+    /// `ENTANGLE-E0603`: the response is not the JSON-RPC 2.0 answer to the
+    /// request: another version, another id, or both a result and an error.
+    #[error("ENTANGLE-E0603: not the response to this request: {0}")]
+    Envelope(String),
 }
