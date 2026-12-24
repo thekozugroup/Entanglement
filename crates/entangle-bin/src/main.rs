@@ -134,6 +134,18 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         "entangled starting",
     );
 
+    if cfg
+        .runtime
+        .inference
+        .adapter()
+        .context("[runtime.inference] is invalid")?
+        .is_some()
+    {
+        tracing::warn!(
+            "[runtime.inference] is enabled, but this version does not offer the models to peers yet"
+        );
+    }
+
     // ── 2. Load keyring ───────────────────────────────────────────────────────
     let keyring = if keyring_path.exists() {
         Keyring::load(&keyring_path)

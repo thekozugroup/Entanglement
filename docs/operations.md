@@ -132,6 +132,11 @@ label = "alice-laptop"     # default: absent (the host name is used); see §27
 [runtime]
 bus_capacity = 1024        # default 1024
 
+[runtime.inference]        # daemon-only; see §32
+enabled = false            # default: false
+endpoint = "http://127.0.0.1:8080"
+models = []                # required when enabled
+
 [mesh]
 transports = ["local"]     # default: [] (empty)
 multi_node = false         # default: false
@@ -170,6 +175,8 @@ service_name = "entangled"
 | `[runtime]` | `bus_capacity` | usize | `1024` | Buffered-envelope capacity of the daemon's lifecycle event bus. Daemon-only tuning knob; not written by the CLI. |
 | `[runtime]` | `aot_cache` | bool | `true` | Keep compiled wasm components in `~/.entangle/aot` so a later load (or a restart) skips compilation (§24). `false` compiles every load. Also honoured by the CLI's `--allow-local` kernel (which shares the directory). |
 | `[runtime]` | `aot_cache_max_mb`, `aot_cache_max_unused_days` | integer, integer | `512`, `30` | AOT cache limits: the maintenance loop removes entries unused this many days, then the least recently used above the size cap (§24). Daemon-only. |
+| `[runtime.inference]` | `enabled`, `endpoint`, `models` | bool, URL, array of strings | `false`, `http://127.0.0.1:8080`, `[]` | Daemon-only. An OpenAI-compatible inference server on this machine and the models to offer from it (§32). Only a loopback IP address is accepted (`ENTANGLE-E0580`, `E0581`), and at least one model must be named (`E0582`). Not checked while `enabled = false`. |
+| `[runtime.inference]` | `max_concurrent`, `max_request_bytes`, `max_response_bytes`, `max_tokens`, `timeout_secs` | integers | `2`, `1048576`, `16777216`, `4096`, `600` | Daemon-only. Limits of one inference request and of how many run at once; ranges in §32 (`ENTANGLE-E0583`). |
 | `[mesh]` | `transports` | array of strings | `[]` | Active mesh transports: `"local"` (mDNS on `_entangle._udp.local`; LAN dialling also needs `"iroh"`), `"iroh"` (the scheduler endpoint, `[scheduler]`), `"tailscale"` (also needs `[mesh.tailscale] enabled = true`, §10). See §20 for how a transport is chosen per peer. |
 | `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the spec order (§20). Anything else fails the load (`ENTANGLE-E0434`). |
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
@@ -376,6 +383,7 @@ canonical range table, maintained in
 | E0430–E0449 | Scheduler transport selection (`entangle_scheduler::transport::RouteError`; see §20): no route to the peer on any usable transport (E0430), every candidate failed to connect (E0431), a transport failed after the request was sent and it was not retried (E0432), a frame over the transport cap (E0433), an unknown transport name in `[mesh] preferred` / `[mesh.overrides]` (E0434), an unusable `[mesh.overrides]` entry (E0435) |
 | E0500–E0506 | Wasm host errors (`entangle-host`) |
 | E0507–E0519 | Host artifact checks — `E0507` runtime kind mismatch; realising capability grants — `E0508` storage grant without a data directory, `E0509` a storage directory could not be created or opened (e.g. it is a symbolic link), `E0510` a share name or plugin id that is not one safe path component; `E0511` an invocation or stream stopped because a network grant it relied on was revoked (or the plugin unloaded, or the tier ceiling lowered below it) while it ran (`entangle-host`) |
+| E0580–E0599 | Local inference server (`entangle_inference::InferenceError`; see §32): invalid `[runtime.inference]` settings (E0580–E0583), refused requests (E0584–E0587), no usable answer from the server (E0588–E0591), time limit (E0592), output not taken (E0593) |
 | E0600–E0699 | Agent-host adapter (`entangle-agent-host`) |
 | E0700–E0719 | OS-sandbox engagement (`entangle-sandbox`) — see §12 |
 | E0720–E0739 | Native-plugin supervisor (`entangle-sandbox`) — see §12 |
@@ -403,6 +411,9 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0410`–`E0413` | Biscuit-auth parse / mint / verify / malformed-claim failures. |
 | `ENTANGLE-E0450`–`E0463` | Remote-request capability tokens (`mesh.peer`, see §21): E0450 no token while `[trust] require_capability_tokens = true` (re-pair with `entangle pair`); E0451 not a biscuit or too large; E0452 does not verify under this node's identity key; E0453 issued to another peer than the presenter; E0454 does not grant `mesh.peer`; E0455 per-request expiry missing or more than 60 s (+30 s skew) ahead (a large frame's late-arrival grace extends acceptance past the per-request expiry, never this window); E0456 bound to another request; E0457 not exactly one nonce; E0458 replayed nonce; E0459 replay cache full (retry shortly); E0460 revoked on this node; E0461 a block holds content other than the accepted facts; E0462 a template restriction (`gpu_job`, `agent_session`) is not met; E0463 `revoked-tokens.toml` unreadable, so every token is refused. Expiry failures use `ENTANGLE-E0412`. |
 | `ENTANGLE-E0420`–`E0425` | Bridge (cross-node relay) biscuit attenuation violations — missing fact, TTL/rate/byte-cap ceiling exceeded, or destination-pin mismatch (E0420–E0424); E0425 is a relay whose cumulative `total_bytes_cap` budget is exhausted. |
+| `ENTANGLE-E0580`–`E0583` | `[runtime.inference]` at daemon start or `config set`: the endpoint is not `http://<loopback IP>:<port>` (E0580) or is on another machine (E0581), the list of models is empty or malformed (E0582), a limit is out of range (E0583). See §32. |
+| `ENTANGLE-E0584`–`E0587` | Inference request refused before it reaches the server: model not named in the config (E0584), `max_concurrent` requests already running (E0585), request too large (E0586) or in another format (E0587). See §32. |
+| `ENTANGLE-E0588`–`E0593` | Inference request failed: no answer from the server (E0588), an HTTP error status or a redirect (E0589), a response that is not a complete event stream (E0590) or is too large (E0591), the time limit passed (E0592), the receiver of the output went away (E0593). See §32. |
 | `ENTANGLE-E0620`–`E0624`, `E0660`–`E0671` | MCP gateway and agent sessions — see [agents.md](agents.md). E0620 is retired. |
 | `ENTANGLE-E0680`–`E0689` | Agent sessions, continued (range E0680–E0699) — see [agents.md](agents.md): `--require-sandbox` on a host that cannot engage every sandbox layer — Landlock ABI ≥ 3, seccomp, `no_new_privs` (E0680), the agent sandbox could not be prepared (E0681), an unusable sandbox path (E0682), a sandboxed session whose project directory would be the home directory or `/` (E0683), a new or changed user-level MCP server without consent — `--trust-new-servers` (E0684), the daemon cannot be reached for `--entangle-tools` (E0685), no such plugin tool or bad tool arguments (E0686), the built-in server name `entangle` is already used by a configured server (E0687), a plugin invocation through the gateway failed (E0688), an agent whose adapter is deferred — Aider, Cline, Continue (E0689). E0690–E0699 are unassigned. |
 | `ENTANGLE-E0630`, `E0640` | Retired `NotImplemented` codes for `mesh.iroh` and `mesh.tailscale`; both transports are implemented. |
@@ -2927,8 +2938,9 @@ Before anything is written, `config set` checks:
    1–5), transports must be `local`, `iroh` or `tailscale` (`ENTANGLE-E0881`);
 3. the whole edited file, exactly as the daemon loads it: its parser (every
    `deny_unknown_fields` section and field validator) and its start-up checks
-   (`[telemetry.otlp]`, an enabled `[metrics]` address, `[mesh] preferred` /
-   `[mesh.overrides]`, `[mesh.tailscale]`), plus the multi-node rule: `[mesh]
+   (`[telemetry.otlp]`, an enabled `[metrics]` address, an enabled
+   `[runtime.inference]`, `[mesh] preferred` / `[mesh.overrides]`,
+   `[mesh.tailscale]`), plus the multi-node rule: `[mesh]
    multi_node = true` needs a paired peer (`ENTANGLE-E0882`, naming
    `ENTANGLE-E0050`).
 
@@ -3212,3 +3224,60 @@ can be kept offline or shared between build machines. It is an
 overwritten (`ENTANGLE-E0885`). The command prints the public key
 (`ed25519:<hex>`) and the fingerprint `entangle keyring list` shows; on
 another machine trust it with `entangle keyring add <hex> --name alice`.
+
+---
+
+## 32. Local inference server: `[runtime.inference]`
+
+Workload A of spec §7.0 runs a language model on another machine of yours.
+The daemon does not run models itself. It can use an OpenAI-compatible server
+that already runs on the same machine, such as the llama.cpp server, Ollama
+or vLLM.
+
+**State of this feature.** The settings, their checks and the adapter that
+talks to the server exist. The stream server does not use the adapter yet, so
+paired peers cannot send requests to it. With `enabled = true` the daemon
+checks the settings at startup and logs a warning that says so.
+
+```toml
+[runtime.inference]
+enabled = true
+endpoint = "http://127.0.0.1:11434"
+models = ["llama3.3:70b", "qwen3:8b"]
+```
+
+With `entangle config set`, set `runtime.inference.models` before
+`runtime.inference.enabled`: the section is checked once it is enabled. The
+settings apply when the daemon restarts.
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `enabled` | `false` | | Use the server. |
+| `endpoint` | `http://127.0.0.1:8080` | | `http://` and an IP address in 127.0.0.0/8 or `[::1]`, a port, and optionally `/v1`. `localhost` is not accepted, because a name can resolve to another machine. |
+| `models` | none | 1–64 names of up to 256 bytes | The models to offer, as the server names them. A request cannot reach any other model. |
+| `max_concurrent` | `2` | 1–64 | Requests at once. A further one is refused, not queued. |
+| `max_request_bytes` | 1 MiB | 1 KiB–16 MiB | Size of one request. |
+| `max_response_bytes` | 16 MiB | 1 KiB–256 MiB | Bytes read from the server for one request. A server sends a few hundred bytes for each token. |
+| `max_tokens` | `4096` | 1–1000000 | Most tokens one request may ask for, and what a request that does not say gets. The server has to honour it. |
+| `timeout_secs` | `600` | 1–3600 | Longest time for one request, including the time the receiver needs to take the output. |
+
+A request is a JSON object with either `prompt` (a string) or `messages` (a
+list of objects with `role`, one of `system`, `user` and `assistant`, and
+`content`, a string). `max_tokens`, `temperature` (0–2) and `top_p` (0–1) are
+optional. Any other key is refused, including `model`: the model is chosen
+outside the request. The adapter sends it to `POST /v1/chat/completions` with
+`stream: true` and passes on the generated text only.
+
+Each request uses its own connection, which is closed when the request is
+stopped. Most servers stop generating then; one that does not stays busy until
+it is done.
+
+The daemon logs the model, sizes, duration and result of a request (log target
+`entangle::inference`), never the prompt or the generated text. For the same
+reason an error names only the HTTP status of the server, not its message:
+look in the server's own log. That log may contain prompts; the daemon has no
+influence on it.
+
+Not supported: a server that needs an API key or HTTPS, tool calls, images,
+and reasoning text that a server sends outside `content`, which is dropped.
+There is no fallback to a wasm model on the CPU.

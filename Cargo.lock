@@ -1598,6 +1598,7 @@ dependencies = [
  "entangle-broker",
  "entangle-core",
  "entangle-host",
+ "entangle-inference",
  "entangle-manifest",
  "entangle-mesh-iroh",
  "entangle-mesh-local",
