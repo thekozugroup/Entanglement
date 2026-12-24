@@ -376,6 +376,7 @@ canonical range table, maintained in
 | E0430–E0449 | Scheduler transport selection (`entangle_scheduler::transport::RouteError`; see §20): no route to the peer on any usable transport (E0430), every candidate failed to connect (E0431), a transport failed after the request was sent and it was not retried (E0432), a frame over the transport cap (E0433), an unknown transport name in `[mesh] preferred` / `[mesh.overrides]` (E0434), an unusable `[mesh.overrides]` entry (E0435) |
 | E0500–E0506 | Wasm host errors (`entangle-host`) |
 | E0507–E0519 | Host artifact checks — `E0507` runtime kind mismatch; realising capability grants — `E0508` storage grant without a data directory, `E0509` a storage directory could not be created or opened (e.g. it is a symbolic link), `E0510` a share name or plugin id that is not one safe path component; `E0511` an invocation or stream stopped because a network grant it relied on was revoked (or the plugin unloaded, or the tier ceiling lowered below it) while it ran (`entangle-host`) |
+| E0560–E0579 | `entangle image` (see §32): unusable arguments or no photos (E0560), unusable output directory (E0561), unreadable image (E0562), image over the size limits (E0563), a file is in the way of the result (E0564), no RAW converter installed (E0565), the RAW converter failed or could not be sandboxed (E0566), plugin not loaded or ambiguous (E0567), no machine could process a tile (E0568), a machine answered with something else than the tile (E0569), another run uses the output directory (E0570), some photos were not processed (E0571), a file could not be read or written (E0572) |
 | E0600–E0699 | Agent-host adapter (`entangle-agent-host`) |
 | E0700–E0719 | OS-sandbox engagement (`entangle-sandbox`) — see §12 |
 | E0720–E0739 | Native-plugin supervisor (`entangle-sandbox`) — see §12 |
@@ -3247,3 +3248,54 @@ can be kept offline or shared between build machines. It is an
 overwritten (`ENTANGLE-E0885`). The command prints the public key
 (`ed25519:<hex>`) and the fingerprint `entangle keyring list` shows; on
 another machine trust it with `entangle keyring add <hex> --name alice`.
+
+---
+
+## 32. Dehazing images on the mesh (`entangle image dehaze`)
+
+Load the plugin on this machine and on every worker. Each worker must have the
+publisher in its keyring and be paired with this machine (§28):
+
+```bash
+entangle plugins build plugins/image-dehaze
+entangle plugins load plugins/image-dehaze/dist    # the same package on each worker
+entangle image dehaze photo.jpg -o clear.png
+entangle image dehaze --recursive ./photos --output-dir ./clear --resume
+```
+
+| Flag | Meaning |
+|---|---|
+| `-o, --output FILE` | result of a single photo; an existing file is not replaced |
+| `--output-dir DIR` | results as `<name>.dehazed.png`, with the subdirectories of the input |
+| `-r, --recursive` | process directories; symbolic links in them are not followed |
+| `--resume` | keep results that are up to date, process the rest |
+| `--allow PEER` | machines that may work (repeatable); this machine only if it is listed |
+| `--replicas N` | process every tile on N machines, accept it if most agree |
+| `--plugin ID` | which plugin, if several versions are loaded |
+| `--jobs N`, `--tile-edge N`, `--timeout-ms N` | tiles at once, tile side in pixels, time per tile |
+| `--raw-converter FILE` | path of `dcraw_emu` |
+| `--plugin-dir DIR` | plugin package for `--allow-local` without a daemon |
+| `--json` | one JSON object per photo, then a summary |
+
+**Placement.** The command gives each tile to the machine with the fewest tiles
+in hand. A tile that fails goes to the next machine. A machine that fails three
+times in a row gets no more tiles in this run. Without `--allow` the machines are
+this one and all trusted peers. A worker receives pixels, but no file names and
+no metadata.
+
+**Files.** PNG and JPEG (grey or RGB) are read directly, up to 1 GiB, 64 million
+pixels and 32,768 pixels a side. Results are PNG files with the bit depth,
+transparency and colour profile of the source. An image with an ICC profile is
+treated as if the profile had the sRGB tone curve. EXIF data is not copied; the
+orientation in it is applied. Animated, CMYK and HDR (cICP) images are refused.
+
+**Resuming.** `.entangle-image/` in the output directory holds one record per
+result: hashes of source and result, plugin, and tiles per machine. `--resume`
+replaces a result only if the source or the plugin changed. It does not replace
+a file that was edited or that it did not write.
+
+**Camera RAW.** RAW files are recognised by their extension and need LibRaw's
+`dcraw_emu` on this machine (Debian and Ubuntu: `libraw-bin`, Homebrew:
+`libraw`). It runs in the OS sandbox of §12: it can read the photo and system
+libraries, write no files and use no network. Without a sandbox it is not run.
+On macOS this has not been tested.

@@ -20,6 +20,7 @@ use cmd::{
     backup::{BackupArgs, RestoreArgs},
     compute::ComputeArgs,
     diag::DiagArgs,
+    image::ImageArgs,
     init::InitArgs,
     install::{InstallArgs, UninstallArgs},
     keyring::KeyringArgs,
@@ -132,6 +133,9 @@ checking the fingerprints.")]
     /// Dispatch compute tasks via the scheduler.
     #[command(subcommand_required = true)]
     Compute(ComputeArgs),
+    /// Process photos on this machine and on paired machines (`dehaze`).
+    #[command(subcommand_required = true)]
+    Image(ImageArgs),
     /// Run an AI coding agent with its MCP tool calls mediated by the local gateway.
     #[command(subcommand_required = true)]
     Agent(AgentArgs),
@@ -246,6 +250,7 @@ async fn run() -> anyhow::Result<()> {
         Cmd::Pair(a) => cmd::pair::run(a).await,
         Cmd::Peers(a) => cmd::peers::run(a).await,
         Cmd::Compute(a) => cmd::compute::run(a).await,
+        Cmd::Image(a) => cmd::image::run(a).await,
         Cmd::Agent(a) => {
             let code = cmd::agent::run(a).await?;
             if code != 0 {

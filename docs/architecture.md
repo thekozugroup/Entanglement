@@ -607,7 +607,7 @@ This document pins three reference workloads. The scheduler must satisfy each at
 - **Task type:** `StreamingTask` (§7.1). One executor; `Integrity::TrustedExecutor { allowlist: ["abc12...desktop-nodeid"] }` (§7.5). The submitter has out-of-band reason to trust the destination — it's their own desktop. Replication is rejected at submit-time (`replication=1`, `quorum=1` enforced).
 
 - **RPC shape:** bidirectional QUIC stream over the `entangle/stream/1` ALPN (same endpoint as `entangle/scheduler/1`); `Credit`-based backpressure window of 32 chunks; partial results accepted (a half-streamed answer is still useful to the user). **Workload B — Batch image processing across a home cluster.**
-- User has 8,000 RAW photos; runs `image-tool dehaze --recursive`.
+- User has 8,000 RAW photos; runs `image-tool dehaze --recursive`. *Implementation note: the command is `entangle image dehaze --recursive <DIR> --output-dir <DIR>`. It divides each image into tiles and spreads them over the machines itself (docs/operations.md §32). RAW files need an external converter on the submitter. The speedup below has not been measured.*
 
 - Scheduler shards across 3 desktops; bandwidth-aware placement keeps blob transfers off the slow Wi-Fi link.
 
