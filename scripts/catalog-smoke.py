@@ -107,6 +107,38 @@ def image_thumbnail(invoke):
     return "320x180 -> 80x45"
 
 
+def image_dehaze(invoke):
+    # A hazy scene: a dark left half and a bright right half, both lifted
+    # towards white. Removing haze makes the dark half darker.
+    dark, bright = (30000, 31000, 32000), (60000, 60000, 60000)
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    row = b"\0" + struct.pack(">3H", *dark) * 48 + struct.pack(">3H", *bright) * 48
+    out = invoke(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">2I5B", 96, 64, 16, 2, 0, 0, 0))
+        + chunk(b"gAMA", struct.pack(">I", 100000))
+        + chunk(b"IDAT", zlib.compress(row * 64))
+        + chunk(b"IEND", b"")
+    )
+    header = struct.unpack_from(">2I2B", out, 16)
+    expect(header == (96, 64, 16, 2), f"header {header}")
+    offset, idat = 8, b""
+    while offset < len(out):
+        (length,) = struct.unpack_from(">I", out, offset)
+        if out[offset + 4 : offset + 8] == b"IDAT":
+            idat += out[offset + 8 : offset + 8 + length]
+        offset += 12 + length
+    # The first pixel of the first row has no neighbour, so every PNG filter
+    # leaves its value unchanged.
+    first = struct.unpack_from(">3H", zlib.decompress(idat), 1)
+    expect(all(got < was for got, was in zip(first, dark)), f"pixel (0, 0) is {first}")
+    return f"dark half {dark[0]} -> {first[0]}"
+
+
 def json_query_wildcard(invoke):
     data = {"services": [{"p95_ms": 36}, {"p95_ms": 110}, {"name": "jobs"}]}
     out = invoke(json.dumps({"query": "services[*].p95_ms", "data": data}).encode())
@@ -156,6 +188,7 @@ WORKLOADS = {
         ("reads foreign gzip", compress_reads_gzip),
     ),
     "csv-stats": (("column statistics", csv_statistics),),
+    "image-dehaze": (("removes haze from an RGB16 PNG", image_dehaze),),
     "image-resize": (("PNG thumbnail", image_thumbnail),),
     "json-query": (
         ("wildcard query", json_query_wildcard),
