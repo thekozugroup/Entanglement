@@ -355,23 +355,23 @@ fn prompt(current: u8, new: u8, affected: &[AffectedPlugin]) -> Result<Decision>
     Ok(Decision::Cancel)
 }
 
-/// config.toml with the tier and the disabled plugins applied, in memory
-/// (format-preserving). Fails, without writing anything, when the file cannot
-/// take the edit (unreadable, not valid TOML, a section of the wrong shape).
-fn edited_config(mode: Mode, new: u8, disabled: &[String]) -> Result<ConfigDoc> {
-    let mut doc = ConfigDoc::load(&config::config_path())?;
+/// Put the tier and the disabled plugins into `doc` (format-preserving).
+fn edit_config(doc: &mut ConfigDoc, mode: Mode, new: u8, disabled: &[String]) -> Result<()> {
     if mode == Mode::SetMaxTier {
         doc.set_int("security", "max_tier_allowed", i64::from(new))?;
     }
     for id in disabled {
         doc.add_to_str_array("plugins", "disabled", id)?;
     }
-    Ok(doc)
+    Ok(())
 }
 
 /// Persist the tier and the disabled plugins in config.toml.
 fn persist(mode: Mode, new: u8, disabled: &[String]) -> Result<()> {
-    edited_config(mode, new, disabled)?.save(&config::config_path())
+    ConfigDoc::update(&config::config_path(), |doc| {
+        edit_config(doc, mode, new, disabled)
+    })
+    .map(|_| ())
 }
 
 /// [`persist`] after the daemon already applied `new`: on failure, say that
@@ -438,7 +438,7 @@ async fn lower_or_raise(new: u8, mode: Mode, flags: Flags) -> Result<i32> {
     // durable audit lines last, so no later failure can leave the daemon
     // changed while the file still holds the old ceiling (which the next
     // daemon start would restore).
-    edited_config(mode, new, &listed)?;
+    edit_config(&mut ConfigDoc::load(&cfg_path)?, mode, new, &listed)?;
     if plan.affected.is_empty() {
         let applied = client
             .security_apply_max_tier(new, false, None)
@@ -504,9 +504,9 @@ async fn lower_or_raise(new: u8, mode: Mode, flags: Flags) -> Result<i32> {
         Decision::Cancel => {
             if mode == Mode::Reload {
                 // The operator's edit is backed out: the daemon keeps `current`.
-                let mut doc = ConfigDoc::load(&cfg_path)?;
-                doc.set_int("security", "max_tier_allowed", i64::from(current))?;
-                doc.save(&cfg_path)?;
+                ConfigDoc::update(&cfg_path, |doc| {
+                    doc.set_int("security", "max_tier_allowed", i64::from(current))
+                })?;
             }
             client
                 .security_cancel_max_tier(new)

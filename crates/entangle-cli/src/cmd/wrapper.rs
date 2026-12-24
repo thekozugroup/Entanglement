@@ -277,10 +277,10 @@ fn apply(op: Op, hosts: &[Host]) -> Result<usize> {
 }
 
 fn set_install(on: bool) -> Result<()> {
-    let path = config::config_path();
-    let mut doc = ConfigDoc::load(&path)?;
-    doc.set_bool("wrappers", "install", on)?;
-    doc.save(&path)
+    ConfigDoc::update(&config::config_path(), |doc| {
+        doc.set_bool("wrappers", "install", on)
+    })
+    .map(|_| ())
 }
 
 /// `entangle wrapper enable`: record the opt-in and install the shim in

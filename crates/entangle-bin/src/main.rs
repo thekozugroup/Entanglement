@@ -5,8 +5,11 @@
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use entangle_bin::status::{version_line, STATUS_TIMEOUT};
 use entangle_bin::worker_feed::{self, LanSource, WorkerFeed};
-use entangle_bin::{config, maintenance::MaintenanceLoop, remote, server, state::DaemonState};
+use entangle_bin::{
+    config, maintenance::MaintenanceLoop, ownership::DaemonLock, remote, server, state::DaemonState,
+};
 use entangle_broker::BrokerPolicy;
 use entangle_mesh_iroh::MeshTransport;
 use entangle_mesh_local::{Discovery, DiscoveryConfig, HardwareAdvert, LocalPeer, TransportAdvert};
@@ -81,6 +84,18 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let config_dir = config::default_config_dir().context("resolving config directory")?;
     let config_path = config_dir.join("config.toml");
     let keyring_path = config_dir.join("keyring.toml");
+
+    // ── 0. Own the socket and the state directory ─────────────────────────────
+    // Before anything is read or changed, so that a second daemon ends here
+    // (ENTANGLE-E0868) and leaves the first one alone. Leaked: the locks must
+    // outlast every task of this process, and the kernel releases them when
+    // the process ends.
+    let socket_lock: &DaemonLock = Box::leak(Box::new(DaemonLock::for_socket(&socket_path).await?));
+    if let Ok(default_socket) = config::default_socket_path() {
+        Box::leak(Box::new(
+            DaemonLock::for_home(&default_socket, socket_lock).await?,
+        ));
+    }
 
     // ── 1. Config, then tracing ──────────────────────────────────────────────
     // The config is read first because `[telemetry.otlp]` decides which
@@ -444,13 +459,23 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // ── 5. Bind the socket and register it for removal on a fault exit
     // BEFORE any supervised task runs: a core task that faults early must
     // find the socket already on disk and registered, never create-after-
-    // removal (a stale socket after a real fault).
+    // removal (a stale socket after a real fault). Only the files created here
+    // are removed, by device and inode.
     // A bind failure still ends the daemon as a core fault (status 70) through
     // the rpc-server task below, as before.
-    let bound = server::bind(&socket_path)
+    let bound = server::bind(socket_lock)
         .map_err(|e| tracing::error!(error = %e, "RPC server fatal error"))
         .ok();
-    entangle_core::fault::remove_on_fault_exit(socket_path.clone());
+    if bound.as_ref().is_some_and(|b| b.owner_uid() == 0) {
+        tracing::warn!(
+            "entangled runs as root and does not drop privileges; run it as a user of its own, \
+             as packaging/entangled.service does"
+        );
+    }
+    let owned_files = bound.as_ref().map_or(Vec::new(), |b| b.files().to_vec());
+    for file in &owned_files {
+        entangle_core::fault::remove_on_fault_exit(file.clone());
+    }
 
     // ── 6. Spawn maintenance loop and the RPC accept loop ─────────────────────
     let maint = MaintenanceLoop::new(Default::default())
@@ -468,8 +493,8 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // ── 7. Block on shutdown signal (or a core task ending) ──────────────────
     tokio::select! {
         () = wait_for_shutdown() => {}
-        // Exits with status 70, removing the socket (registered above; the
-        // next start would replace a stale one anyway).
+        // Exits with status 70, removing the socket and the token (registered
+        // above; the next start would replace stale ones anyway).
         ended = supervisor.next_ended() => ended.exit(),
     }
 
@@ -504,9 +529,11 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         }
     }
 
-    // Remove the socket file on clean shutdown (only a socket: a path the
-    // RPC server refused to replace is not ours to delete).
-    let _ = entangle_core::fault::remove_if_socket(&socket_path);
+    // Remove the socket and the token, unless another file has taken their
+    // place since.
+    for file in &owned_files {
+        let _ = file.remove();
+    }
 
     tracing::info!("entangled stopped");
     // Last: deliver the final span batches. `shutdown` blocks for at most the
@@ -540,34 +567,11 @@ async fn wait_for_shutdown() {
 // ── `status` subcommand ───────────────────────────────────────────────────────
 
 async fn status(args: StatusArgs) -> anyhow::Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::UnixStream;
-
     let socket_path = match args.socket {
         Some(path) => path,
         None => config::default_socket_path().context("resolving default socket path")?,
     };
-
-    let mut stream = UnixStream::connect(&socket_path)
-        .await
-        .with_context(|| format!("connecting to {}", socket_path.display()))?;
-
-    // Authenticate the connection (see `entangle_rpc::auth`).
-    if let Some(token) = entangle_rpc::auth::read_token(&socket_path) {
-        stream
-            .write_all(entangle_rpc::auth::auth_line(&token).as_bytes())
-            .await?;
-        stream.write_all(b"\n").await?;
-    }
-    let req = r#"{"jsonrpc":"2.0","id":1,"method":"version","params":{}}"#;
-    stream.write_all(req.as_bytes()).await?;
-    stream.write_all(b"\n").await?;
-    stream.flush().await?;
-
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line).await?;
-    println!("{line}");
+    print!("{}", version_line(&socket_path, STATUS_TIMEOUT).await?);
     Ok(())
 }
 

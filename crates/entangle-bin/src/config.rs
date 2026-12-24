@@ -813,7 +813,10 @@ impl Default for SecurityConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RuntimeConfig {
-    /// Lifecycle event bus capacity (number of buffered envelopes).
+    /// Lifecycle event bus capacity (number of buffered envelopes), from 1 to
+    /// [`MAX_BUS_CAPACITY`]. Validated when the file is loaded
+    /// (`ENTANGLE-E0872`).
+    #[serde(deserialize_with = "de_bus_capacity")]
     pub bus_capacity: usize,
     /// Keep compiled wasm components in `~/.entangle/aot` (spec §3.3
     /// "pre-compile"; see `entangle_aot`). Default `true`.
@@ -823,6 +826,21 @@ pub struct RuntimeConfig {
     /// The maintenance loop removes AOT cache entries not used for this
     /// many days (default 30).
     pub aot_cache_max_unused_days: u64,
+}
+
+/// The largest `[runtime] bus_capacity`. The bus allocates its whole buffer
+/// when the daemon starts.
+pub const MAX_BUS_CAPACITY: usize = 1 << 20;
+
+/// The channel behind the bus panics on a capacity of 0.
+fn de_bus_capacity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    let n = usize::deserialize(d)?;
+    if (1..=MAX_BUS_CAPACITY).contains(&n) {
+        return Ok(n);
+    }
+    Err(serde::de::Error::custom(format!(
+        "ENTANGLE-E0872: [runtime] bus_capacity must be from 1 to {MAX_BUS_CAPACITY}, not {n}"
+    )))
 }
 
 impl Default for RuntimeConfig {
@@ -1378,6 +1396,18 @@ max_tier_allowed = 2
         let off: Config =
             toml::from_str("[metrics]\nenabled = false\nlisten = \"nonsense\"\n").unwrap();
         off.validate().unwrap();
+    }
+
+    #[test]
+    fn a_bus_capacity_the_bus_cannot_have_is_refused() {
+        let parse = |n: usize| toml::from_str::<Config>(&format!("[runtime]\nbus_capacity = {n}"));
+        for n in [0, MAX_BUS_CAPACITY + 1] {
+            let err = parse(n).unwrap_err().to_string();
+            assert!(err.contains("ENTANGLE-E0872"), "{n}: {err}");
+        }
+        for n in [1, MAX_BUS_CAPACITY] {
+            assert_eq!(parse(n).unwrap().runtime.bus_capacity, n);
+        }
     }
 
     #[test]

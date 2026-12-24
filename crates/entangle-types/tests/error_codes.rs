@@ -42,6 +42,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-sandbox/src/agent.rs",
     "../entangle-runtime/src/native.rs",
     "../entangle-observability/src/error.rs",
+    // Daemon ownership of its socket and state directory (E0868-E0871).
+    "../entangle-bin/src/ownership.rs",
 ];
 
 /// The `ENTANGLE-` prefix a stable code always carries.

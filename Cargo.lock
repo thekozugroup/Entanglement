@@ -1597,6 +1597,7 @@ dependencies = [
  "entangle-biscuits",
  "entangle-broker",
  "entangle-core",
+ "entangle-fsutil",
  "entangle-host",
  "entangle-manifest",
  "entangle-mesh-iroh",
@@ -1723,6 +1724,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "entangle-types",
+ "tempfile",
  "thiserror 2.0.24",
  "tokio",
  "tracing",

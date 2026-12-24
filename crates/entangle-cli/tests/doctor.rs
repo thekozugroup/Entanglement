@@ -329,3 +329,37 @@ fn doctor_counts_only_trusted_peers() {
     let peers = row(&lines, "1 trusted peer(s)");
     assert!(peers.contains("[ok]"), "{peers}");
 }
+
+// ---------------------------------------------------------------------------
+// The daemon's user: the owner of the socket. Root is a warning.
+// ---------------------------------------------------------------------------
+#[cfg(unix)]
+#[test]
+fn doctor_reports_the_user_of_the_daemon() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let line = |stdout: &[u8]| {
+        String::from_utf8_lossy(stdout)
+            .lines()
+            .find(|l| l.contains("daemon-user"))
+            .expect("daemon-user line missing")
+            .to_owned()
+    };
+    let output = doctor_cmd(dir.path()).output().unwrap();
+    assert!(line(&output.stdout).contains("[skip]"));
+
+    let socket = dir.path().join(".entangle/sock");
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    let shown = line(&doctor_cmd(dir.path()).output().unwrap().stdout);
+    match fs::metadata(&socket).unwrap().uid() {
+        0 => assert!(
+            shown.contains("[warn]") && shown.contains("root"),
+            "{shown}"
+        ),
+        uid => assert!(
+            shown.contains("[ok]") && shown.contains(&format!("uid {uid}")),
+            "{shown}"
+        ),
+    }
+}

@@ -13,10 +13,11 @@
 //!   with bounded exponential backoff instead of killing the control plane.
 //! - At most [`MAX_CONCURRENT_CLIENTS`] connections are served at once, and a
 //!   connection idle for [`CLIENT_READ_TIMEOUT`] is reaped.
-//! - The socket's parent directory is created mode `0700`, the socket itself
-//!   is forced to `0600` (the server refuses to run otherwise), stale socket
-//!   files are only unlinked when they really are sockets, and each accepted
-//!   peer must present the owner's uid via `SO_PEERCRED`.
+//! - The socket is bound under a [`DaemonLock`], so a second daemon cannot
+//!   take it over; only a socket that nobody listens on is replaced. Its
+//!   parent directory is created mode `0700`, the socket itself is forced to
+//!   `0600` (the server refuses to run otherwise), and each accepted peer must
+//!   present the owner's uid via `SO_PEERCRED`.
 //! - At each start a random token is written to a `0600` file next to the
 //!   socket (`<socket>.token`, see [`entangle_rpc::auth`]); the first line
 //!   of every connection must present it, or the connection gets a
@@ -25,11 +26,13 @@
 //!   sandbox does not mediate `connect()`) but cannot read the token.
 
 use crate::methods;
+use crate::ownership::DaemonLock;
 use crate::state::DaemonState;
 use anyhow::Context as _;
+use entangle_core::fault::OwnedFile;
 use entangle_types::task::OneShotTask;
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,6 +71,7 @@ pub struct BoundSocket {
     owner_uid: u32,
     path: PathBuf,
     token: Arc<str>,
+    files: [OwnedFile; 2],
 }
 
 impl BoundSocket {
@@ -75,105 +79,86 @@ impl BoundSocket {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// The user id that owns the socket: the daemon's effective user.
+    pub fn owner_uid(&self) -> u32 {
+        self.owner_uid
+    }
+
+    /// The socket and the token file, for removal when the daemon exits.
+    pub fn files(&self) -> &[OwnedFile] {
+        &self.files
+    }
 }
 
-/// Bind a Unix-domain socket at `socket_path` and accept connections
-/// indefinitely, spawning a task per client: [`bind`] then
-/// [`serve_listener`].
+/// Own `socket_path`, bind it and accept connections indefinitely, spawning a
+/// task per client: [`DaemonLock::for_socket`], [`bind`], [`serve_listener`].
 ///
 /// All RPC handlers receive the full `Arc<DaemonState>` so they can reach
 /// the kernel, dispatcher, peer store, and identity without rebuilding them
 /// per-call.
 ///
-/// Returns an error if the socket cannot be bound, if its permissions cannot
-/// be restricted to owner-only, or if `accept()` fails
+/// Returns an error if another process uses the socket, if it cannot be bound,
+/// if its permissions cannot be restricted to owner-only, or if `accept()` fails
 /// `MAX_CONSECUTIVE_ACCEPT_ERRORS` times in a row.
 pub async fn serve(socket_path: PathBuf, state: Arc<DaemonState>) -> anyhow::Result<()> {
-    let bound = bind(&socket_path)?;
+    let lock = DaemonLock::for_socket(&socket_path).await?;
+    let bound = bind(&lock)?;
     serve_listener(bound, state).await
 }
 
-/// Create the socket's private parent directory, replace a stale socket,
-/// bind, and restrict the socket to mode `0600`. Synchronous, so a daemon can
-/// have the socket on disk (and registered for removal on a fault exit)
-/// before it starts any task that could fail. Must run inside a Tokio
-/// runtime (the listener registers with its reactor).
-pub fn bind(socket_path: &Path) -> anyhow::Result<BoundSocket> {
-    // Ensure the parent directory exists and is private to the owner.
-    if let Some(parent) = socket_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true).mode(0o700);
-            builder.create(parent).with_context(|| {
-                format!("failed to create socket directory {}", parent.display())
-            })?;
-        }
-    }
-
-    // Remove a stale socket file so bind succeeds after a crash — but only
-    // if the existing path really is a socket. Anything else (regular file,
-    // directory, symlink) is suspicious and must not be unlinked blindly.
-    match std::fs::symlink_metadata(socket_path) {
-        Ok(meta) if meta.file_type().is_socket() => {
-            std::fs::remove_file(socket_path).with_context(|| {
-                format!("failed to remove stale socket {}", socket_path.display())
-            })?;
-        }
-        Ok(meta) => anyhow::bail!(
-            "refusing to replace {}: existing path is not a socket ({:?})",
-            socket_path.display(),
-            meta.file_type()
-        ),
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(e).with_context(|| {
-                format!("failed to inspect socket path {}", socket_path.display())
-            });
-        }
-    }
-
+/// Write a new token, bind the socket that `lock` stands for and restrict it
+/// to mode `0600`. Synchronous, so a daemon can have the socket on disk (and
+/// registered for removal on a fault exit) before it starts any task that
+/// could fail. Must run inside a Tokio runtime (the listener registers with
+/// its reactor).
+///
+/// The caller keeps `lock` for as long as the socket is served.
+pub fn bind(lock: &DaemonLock) -> anyhow::Result<BoundSocket> {
+    let socket_path = lock.socket();
     // The token exists before the socket does, so a client that can
     // connect can also find it.
-    let token = write_token(socket_path)?;
-    let listener = UnixListener::bind(socket_path)
-        .with_context(|| format!("failed to bind {}", socket_path.display()))?;
-
-    // Restrict permissions to owner-only (0o600) so only the current user
-    // can connect; refuse to serve if that does not stick.
-    let owner_uid = restrict_socket(socket_path)?;
-    Ok(BoundSocket {
-        listener,
-        owner_uid,
-        path: socket_path.to_path_buf(),
-        token: token.into(),
-    })
+    let (token, token_file) = write_token(socket_path)?;
+    let mut created = vec![token_file.clone()];
+    let bound = (|| {
+        let listener = UnixListener::bind(socket_path)
+            .with_context(|| format!("failed to bind {}", socket_path.display()))?;
+        let socket_file = OwnedFile::at(socket_path)
+            .with_context(|| format!("failed to stat socket {}", socket_path.display()))?;
+        created.push(socket_file.clone());
+        // Restrict permissions to owner-only (0o600) so only the current user
+        // can connect; refuse to serve if that does not stick.
+        let owner_uid = restrict_socket(socket_path)?;
+        Ok(BoundSocket {
+            listener,
+            owner_uid,
+            path: socket_path.to_path_buf(),
+            token: token.into(),
+            files: [socket_file, token_file],
+        })
+    })();
+    if bound.is_err() {
+        for file in created {
+            let _ = file.remove();
+        }
+    }
+    bound
 }
 
 /// Write a fresh random connection token to `<socket>.token` (mode `0600`,
 /// replacing any earlier one atomically) and return it.
-fn write_token(socket_path: &Path) -> anyhow::Result<String> {
-    use std::io::{Read as _, Write as _};
-    use std::os::unix::fs::OpenOptionsExt as _;
+fn write_token(socket_path: &Path) -> anyhow::Result<(String, OwnedFile)> {
+    use std::io::Read as _;
     let mut raw = [0u8; 32];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut raw))
         .context("reading /dev/urandom for the RPC token")?;
     let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     let path = entangle_rpc::auth::token_path(socket_path);
-    let tmp = path.with_extension(format!("token.{}.tmp", std::process::id()));
-    {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .with_context(|| format!("writing {}", tmp.display()))?;
-        f.write_all(token.as_bytes())?;
-        f.sync_all()?;
-    }
-    std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
-    Ok(token)
+    entangle_fsutil::write_private_atomically(&path, token.as_bytes())
+        .and_then(|()| OwnedFile::at(&path))
+        .map(|file| (token, file))
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 /// Constant-time comparison of two tokens.
@@ -203,6 +188,7 @@ pub async fn serve_listener(bound: BoundSocket, state: Arc<DaemonState>) -> anyh
         owner_uid,
         path: socket_path,
         token,
+        files: _,
     } = bound;
 
     tracing::info!(socket_path = %socket_path.display(), "RPC server listening");
@@ -545,23 +531,38 @@ mod tests {
         assert!(v["result"]["entangled"].is_string(), "{line}");
     }
 
-    #[test]
-    fn the_token_file_is_private_and_replaced_at_each_bind() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _g = rt.enter();
+    #[tokio::test]
+    async fn the_token_file_is_private_and_replaced_at_each_bind() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("sock");
-        let a = bind(&sock).unwrap();
+        let lock = DaemonLock::for_socket(&sock).await.unwrap();
+        let a = bind(&lock).unwrap();
         let path = entangle_rpc::auth::token_path(&sock);
         let meta = std::fs::metadata(&path).unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), &*a.token);
         assert_eq!(a.token.len(), 64);
         let first = a.token.clone();
-        drop(a);
-        let b = bind(&sock).unwrap();
+        drop((a, lock));
+        let lock = DaemonLock::for_socket(&sock).await.unwrap();
+        let b = bind(&lock).unwrap();
         assert_ne!(first, b.token, "a new token at each start");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), &*b.token);
+        for file in b.files() {
+            assert!(file.remove().unwrap());
+        }
+        assert!(!sock.exists() && !path.exists());
+    }
+
+    /// The token of a daemon that could not bind is of no use to anybody.
+    #[tokio::test]
+    async fn a_failed_bind_leaves_no_token() {
+        let dir = tempfile::tempdir().unwrap();
+        // Longer than the address of a Unix socket can be.
+        let sock = dir.path().join("s".repeat(120));
+        let lock = DaemonLock::for_socket(&sock).await.unwrap();
+        assert!(bind(&lock).is_err());
+        assert!(!entangle_rpc::auth::token_path(&sock).exists());
     }
 
     #[test]
