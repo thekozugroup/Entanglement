@@ -1,0 +1,30 @@
+[workspace]
+# stand-alone — not a member of the Entanglement workspace.
+
+[package]
+name = "entangle-metric-logprob-kl"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# `libm` gives the same `exp` and `log` bits on the host and in the component;
+# `float_roundtrip` makes number parsing exact.
+[dependencies]
+libm = { version = "0.2", default-features = false }
+serde = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+# A metric targets the `entangle:integrity@0.1.0` `metric-plugin` world, not
+# the `plugin` world the SDK binds, so it uses wit-bindgen directly.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = { version = "0.57", default-features = false, features = ["macros"] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "s"
