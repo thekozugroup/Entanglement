@@ -524,10 +524,10 @@ impl DisabledPlugins {
 impl Kernel {
     /// Construct a new kernel with the given config and trusted keyring.
     ///
-    /// `keyring` is a [`Keyring`](entangle_signing::Keyring), fixed for the
-    /// kernel's lifetime, or a [`KeyringSource::file`], read again for every
-    /// load: a long-lived process uses the file, so that a publisher added or
-    /// removed counts from the next load on.
+    /// `keyring` is a [`Keyring`], fixed for the kernel's lifetime, or a
+    /// [`KeyringSource::file`], read again for every load: a long-lived
+    /// process uses the file, so that a publisher added or removed counts
+    /// from the next load on.
     pub fn new(
         config: KernelConfig,
         keyring: impl Into<KeyringSource>,
@@ -763,7 +763,7 @@ impl Kernel {
     /// The manifest's tier and capability declarations are only trusted after
     /// step 2: the signature covers `BLAKE3(manifest)`, so editing
     /// `entangle.toml` post-signing (e.g. raising the tier) fails verification
-    /// with [`VerificationError::ManifestHashMismatch`].
+    /// with [`entangle_signing::VerificationError::ManifestHashMismatch`].
     pub async fn load_plugin_from_dir(&self, dir: &Path) -> Result<PluginId, RuntimeError> {
         self.load_plugin(dir, LoadOptions::default())
             .await

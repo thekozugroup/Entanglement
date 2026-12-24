@@ -8,8 +8,7 @@
 //!
 //! - Request lines are read up to [`MAX_REQUEST_BYTES`], the largest limit of
 //!   any method ([`entangle_rpc::limits`]); the first line of a connection,
-//!   before it is authenticated, only up to
-//!   [`MAX_CONTROL_REQUEST_BYTES`](entangle_rpc::limits::MAX_CONTROL_REQUEST_BYTES).
+//!   before it is authenticated, only up to [`MAX_CONTROL_REQUEST_BYTES`].
 //!   An over-cap line gets a JSON-RPC `-32600` error and the connection is
 //!   closed, so a client cannot force an unbounded allocation. The smaller
 //!   limits of single methods are checked by [`crate::methods::dispatch`]

@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 /// degraded warning is printed as on a real such host. Honoured in debug
 /// builds only: in a release build a project's `.envrc` could otherwise
 /// switch the filesystem allowlist off.
+#[cfg(debug_assertions)]
 pub(crate) const PROBE_ENV: &str = "ENTANGLE_AGENT_SANDBOX_PROBE";
 
 /// The user's sandbox choices for one session.
@@ -38,7 +39,7 @@ pub(crate) struct SandboxOptions {
     pub max_open_files: Option<u64>,
 }
 
-/// What this host offers an agent session, with [`PROBE_ENV`] applied.
+/// What this host offers an agent session, with `PROBE_ENV` applied.
 pub(crate) fn host_support() -> HostSupport {
     #[allow(unused_mut)] // mutated in debug builds only
     let mut host = entangle_sandbox::probe().clone();
