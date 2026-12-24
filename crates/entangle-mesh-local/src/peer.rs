@@ -14,7 +14,8 @@ use std::time::SystemTime;
 pub struct HardwareAdvert {
     /// Number of logical CPU cores (fractional allowed).
     pub cpu_cores: f32,
-    /// Total host memory in bytes; `0` = unknown.
+    /// Memory in bytes: the host's total, or a lower cgroup limit on the
+    /// process; `0` = unknown.
     pub memory_bytes: u64,
     /// GPU backend, if one is present.
     pub gpu_backend: Option<entangle_types::resource::GpuBackend>,
@@ -89,16 +90,20 @@ impl TransportAdvert {
 /// Peer-seen record from mDNS browse.
 ///
 /// Everything in here except `last_seen` comes from an **untrusted** remote
-/// announcement: strings are sanitized and bounded on parse, and `public_key`
-/// is only populated when it decoded to exactly 32 bytes *and* derived to the
-/// announced `peer_id`.
+/// announcement: strings are sanitized and bounded on parse, the record is
+/// accepted only under an instance name equal to its `peer_id`, and
+/// `public_key` is only populated when it decoded to exactly 32 bytes *and*
+/// derived to the announced `peer_id`. The sender is not authenticated; only
+/// the dial is.
 #[derive(Clone, Debug)]
 pub struct PeerSeen {
     /// Ed25519 fingerprint, BLAKE3-16.
     pub peer_id: PeerId,
     /// Human-friendly display name from the TXT record.
     pub display_name: String,
-    /// All resolved addresses for this peer.
+    /// Resolved addresses that can be dialled: at most 16, IPv4 and routable
+    /// ones first. Unspecified, multicast, broadcast and IPv6 link-local
+    /// addresses are dropped, and loopback ones when there is another.
     pub addresses: Vec<IpAddr>,
     /// Announced port.
     pub port: u16,

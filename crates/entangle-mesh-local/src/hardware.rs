@@ -2,7 +2,8 @@
 //!
 //! Linux probes read sysfs and procfs files under a [`Probe`] root (`/` in
 //! production, a temporary fake tree in tests). They spawn no processes and
-//! touch no network. macOS memory is read with one `sysctl` call, and Apple
+//! touch no network. Linux memory is the host's total, or the memory limit of
+//! the process's cgroups if that is lower. macOS memory is read with one `sysctl` call, and Apple
 //! silicon is recognised from the compile-time architecture.
 //!
 //! Every probe is best-effort: a read error or an unparseable value leaves the
@@ -13,6 +14,7 @@
 
 #![cfg_attr(target_os = "macos", allow(dead_code))]
 
+use crate::cgroup;
 use crate::peer::HardwareAdvert;
 use entangle_types::resource::GpuBackend;
 use std::fs;
@@ -90,7 +92,7 @@ impl Probe {
     #[cfg(not(target_os = "macos"))]
     fn platform_probe(&self) -> (u64, Option<GpuCandidate>, Option<String>) {
         (
-            self.meminfo_total_bytes().unwrap_or(0),
+            self.memory_bytes().unwrap_or(0),
             self.drm_gpu(),
             self.accel_npu(),
         )
@@ -108,6 +110,12 @@ impl Probe {
         });
         let npu = apple_silicon.then(|| "apple".to_owned());
         (memory, gpu, npu)
+    }
+
+    /// Memory this process can use: the host's total, capped by its cgroups.
+    fn memory_bytes(&self) -> Option<u64> {
+        let total = self.meminfo_total_bytes()?;
+        Some(cgroup::memory_limit(&self.root).map_or(total, |limit| total.min(limit)))
     }
 
     /// Total memory from `<root>/proc/meminfo`, in bytes.
@@ -363,6 +371,68 @@ mod tests {
         write(dir.path(), "proc/meminfo", "MemTotal:       2048 kB\n");
         let probe = Probe::new(dir.path());
         assert_eq!(probe.detect().memory_bytes, 2048 * 1024);
+    }
+
+    /// A host with 64 GiB whose process is in `membership`, with `mounts`.
+    fn cgroup_host(membership: &str, mounts: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "proc/meminfo", "MemTotal: 67108864 kB\n");
+        write(dir.path(), "proc/self/cgroup", membership);
+        write(dir.path(), "proc/self/mountinfo", mounts);
+        dir
+    }
+
+    fn memory_of(dir: &tempfile::TempDir) -> u64 {
+        Probe::new(dir.path()).detect().memory_bytes
+    }
+
+    #[test]
+    fn a_cgroup_v2_limit_of_any_enclosing_group_applies() {
+        let dir = cgroup_host(
+            "0::/workers.slice/entangled.service\n",
+            "26 24 0:24 / /sys/fs/cgroup\\040v2 rw - cgroup2 cgroup2 rw\n",
+        );
+        let slice = "sys/fs/cgroup v2/workers.slice";
+        let leaf = format!("{slice}/entangled.service/memory.max");
+        write(dir.path(), &leaf, "max\n");
+        assert_eq!(memory_of(&dir), 64 * GIB, "no limit set");
+
+        write(dir.path(), &format!("{slice}/memory.max"), "2147483648\n");
+        assert_eq!(memory_of(&dir), 2 * GIB);
+        write(dir.path(), &leaf, "1073741824\n");
+        assert_eq!(memory_of(&dir), GIB);
+    }
+
+    #[test]
+    fn a_cgroup_v1_limit_applies_within_a_mounted_subtree() {
+        // A container without its own cgroup namespace: the group is the host's
+        // path and the mount holds only that subtree. The unified v2 mount has
+        // no memory controller.
+        let dir = cgroup_host(
+            "5:cpu,cpuacct:/docker/abc\n4:memory:/docker/abc\n0::/\n",
+            "30 24 0:25 /docker/abc /sys/fs/cgroup/cpu rw - cgroup cgroup rw,cpu\n\
+             31 24 0:26 /docker/abc /sys/fs/cgroup/memory rw - cgroup cgroup rw,memory\n\
+             32 24 0:27 / /sys/fs/cgroup/unified rw - cgroup2 cgroup2 rw\n",
+        );
+        let limit = "sys/fs/cgroup/memory/memory.limit_in_bytes";
+        // The value of a group without a limit.
+        write(dir.path(), limit, "9223372036854771712\n");
+        assert_eq!(memory_of(&dir), 64 * GIB);
+        write(dir.path(), limit, "4294967296\n");
+        assert_eq!(memory_of(&dir), 4 * GIB);
+    }
+
+    #[test]
+    fn a_cgroup_that_cannot_be_located_is_ignored() {
+        let dir = cgroup_host(
+            "0::/../outside\n4:memory:/elsewhere\n",
+            "26 24 0:24 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n\
+             31 24 0:26 /docker/abc /sys/fs/memory rw - cgroup cgroup rw,memory\n",
+        );
+        write(dir.path(), "sys/fs/outside/memory.max", "1\n");
+        write(dir.path(), "sys/fs/cgroup/memory.max", "1\n");
+        write(dir.path(), "sys/fs/memory/memory.limit_in_bytes", "1\n");
+        assert_eq!(memory_of(&dir), 64 * GIB);
     }
 
     #[test]

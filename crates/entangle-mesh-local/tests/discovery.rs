@@ -187,8 +187,10 @@ fn double_start_announcing_is_already_running() {
 async fn manual_two_instances_see_each_other() {
     use tokio::time::{timeout, Duration};
 
-    let config_a = make_config(&KEY_A, 17701, "node-a");
-    let config_b = make_config(&KEY_B, 17702, "node-b");
+    // Identities no other test announces: mDNS renames the second announcer of
+    // an instance name, and a renamed record is rejected.
+    let config_a = make_config(&[0xA1; 32], 17701, "node-a");
+    let config_b = make_config(&[0xB1; 32], 17702, "node-b");
 
     let id_a = config_a.local.peer_id;
     let id_b = config_b.local.peer_id;
@@ -237,6 +239,97 @@ async fn manual_two_instances_see_each_other() {
 
     assert!(saw_b_from_a, "node-a did not see node-b within 5 s");
     assert!(saw_a_from_b, "node-b did not see node-a within 5 s");
+}
+
+/// A transport bound to one address is seen there alone, and one bound to the
+/// wildcard is seen at interface addresses, both on the bound port.
+///
+/// Run with: `cargo test -p entangle-mesh-local -- --ignored manual_bound_transports`
+#[tokio::test]
+#[ignore]
+async fn manual_bound_transports_are_seen_at_their_addresses() {
+    use entangle_mesh_local::{DiscoveryEvent, PeerSeen};
+    use std::net::SocketAddr;
+    use tokio::time::{timeout, Duration};
+
+    async fn sighting(key: [u8; 32], socket: &str) -> PeerSeen {
+        let id = PeerId::from_public_key_bytes(&key);
+        let observer = Discovery::new(make_config(&[0x0B; 32], 1, "observer")).expect("observer");
+        let mut events = observer.subscribe();
+        observer.spawn_browser().expect("browser");
+        let announcer = Discovery::new(make_config(&key, 7001, "announcer"))
+            .expect("announcer")
+            .with_bound_transport(key, socket.parse::<SocketAddr>().expect("socket"));
+        announcer.start_announcing().expect("announce");
+        let seen = timeout(Duration::from_secs(10), async {
+            loop {
+                match events.recv().await.expect("events") {
+                    DiscoveryEvent::PeerAppeared(p) if p.peer_id == id => break p,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("the announcer was not seen");
+        announcer.shutdown().ok();
+        observer.shutdown().ok();
+        seen
+    }
+
+    let concrete = sighting([0xC1; 32], "127.0.0.1:41641").await;
+    assert_eq!(
+        concrete.dial_targets(),
+        vec!["127.0.0.1:41641".parse::<SocketAddr>().unwrap()]
+    );
+
+    let wildcard = sighting([0xC2; 32], "0.0.0.0:41642").await;
+    assert_eq!(wildcard.port, 41642);
+    let targets = wildcard.dial_targets();
+    assert!(!targets.is_empty());
+    assert!(targets
+        .iter()
+        .all(|t| t.is_ipv4() && !t.ip().is_unspecified() && t.port() == 41642));
+}
+
+/// A node that shuts down is removed at once by its goodbye, not when its
+/// records expire.
+///
+/// Run with: `cargo test -p entangle-mesh-local -- --ignored manual_a_goodbye`
+#[tokio::test]
+#[ignore]
+async fn manual_a_goodbye_removes_the_peer() {
+    use entangle_mesh_local::DiscoveryEvent;
+    use tokio::sync::broadcast::Receiver;
+    use tokio::time::{timeout, Duration};
+
+    async fn wait(events: &mut Receiver<DiscoveryEvent>, id: PeerId, appeared: bool) {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                match events.recv().await.expect("events") {
+                    DiscoveryEvent::PeerAppeared(p) if appeared && p.peer_id == id => break,
+                    DiscoveryEvent::PeerDisappeared { peer_id, .. }
+                        if !appeared && peer_id == id =>
+                    {
+                        break
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no event (appeared = {appeared})"));
+    }
+
+    let observer = Discovery::new(make_config(&[0x0C; 32], 1, "observer")).expect("observer");
+    let mut events = observer.subscribe();
+    observer.spawn_browser().expect("browser");
+    let announcer = Discovery::new(make_config(&[0xC3; 32], 7001, "leaver")).expect("announcer");
+    let id = PeerId::from_public_key_bytes(&[0xC3; 32]);
+    announcer.start_announcing().expect("announce");
+    wait(&mut events, id, true).await;
+    announcer.shutdown().expect("goodbye sent");
+    wait(&mut events, id, false).await;
+    observer.shutdown().ok();
 }
 
 /// `peer_count` agrees with `snapshot_peers().len()` without cloning the table.

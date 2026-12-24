@@ -21,8 +21,7 @@ use std::time::Duration;
 
 use entangle_mesh_iroh::{MeshConn, MeshIroh, MeshIrohConfig, MeshIrohError, MeshTransport};
 use entangle_mesh_local::{
-    Discovery, DiscoveryConfig, DiscoveryError, LocalPeer, PeerSeen, TransportAdvert,
-    PAIRING_SERVICE_TYPE,
+    Discovery, DiscoveryConfig, DiscoveryError, LocalPeer, PeerSeen, PAIRING_SERVICE_TYPE,
 };
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
@@ -477,17 +476,17 @@ fn announce_beacon(
     transport: &MeshIroh,
     session: &HostSession,
 ) -> Result<Discovery, PairingMeshError> {
-    let port = transport
+    let bound = transport
         .local_addrs()
-        .first()
-        .map(SocketAddr::port)
-        .unwrap_or(0);
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| (std::net::Ipv4Addr::UNSPECIFIED, 0).into());
 
     let discovery = Discovery::new(DiscoveryConfig {
         local: LocalPeer {
             peer_id: session.local_peer_id(),
             display_name: session.display_name().to_string(),
-            port,
+            port: bound.port(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             hardware: None,
         },
@@ -495,7 +494,7 @@ fn announce_beacon(
         channel_capacity: 16,
     })?
     .with_service_type(PAIRING_SERVICE_TYPE)?
-    .with_transport_advert(TransportAdvert::new(transport.local_public_key(), port));
+    .with_bound_transport(transport.local_public_key(), bound);
 
     discovery.start_announcing()?;
     Ok(discovery)

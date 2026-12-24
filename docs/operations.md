@@ -1617,7 +1617,7 @@ Local endpoints
 
 Trusted peers (2)
   desk  7a21…  [trusted]
-    mdns       192.168.1.31:7001   sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
+    mdns       192.168.1.31:41641  sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
     iroh       192.168.1.31:41641  address book ([scheduler] peers)  rtt 3.2 ms
     route: local -> iroh  (last used: local, 12s ago)
       skipped tailscale: not running on this node
@@ -2440,6 +2440,45 @@ Every connection authenticates the peer's `PeerId` and pins it to the key
 the candidate names (the QUIC handshake, or the tailnet's signed key
 exchange), so a stale or spoofed address can only fail to connect, never
 reach someone else.
+
+### What `mesh.local` advertises
+
+The daemon announces the socket the scheduler endpoint is bound to
+(`[scheduler] bind`): its port, and
+
+* for a concrete address (`bind = "192.168.1.10:0"`), that address alone;
+* for a wildcard (`0.0.0.0`, the default, or `[::]`), the addresses of all
+  interfaces of that family. Each interface carries only the addresses of its
+  own subnet, and the daemon follows interfaces and addresses that come and go
+  (checked every 5 seconds). No default route is needed.
+
+Without a scheduler endpoint (`"local"` without `"iroh"`) the daemon still
+announces itself, on the IPv4 interface addresses, with nothing to dial. The
+pairing listener of `entangle pair` announces its bound socket by the same
+rules.
+
+Not covered: point-to-point interfaces (most VPN tunnels) are not announced
+on, so peers reachable only over such a tunnel need `mesh.tailscale` or a
+`[scheduler] peers` address.
+
+The record also carries the node's hardware, which the scheduler places work
+by. On Linux the advertised memory is the host's total, or the lowest memory
+limit of the daemon's cgroups if that is lower (a container limit, systemd
+`MemoryMax=`); it is read once at start.
+
+### What `mesh.local` accepts
+
+A record is rejected, and the last good one for that peer kept, when its
+instance name is not its `peer_id`, its `public_key` is not the key of that
+`peer_id`, its `mesh_port` is not a port, or none of its addresses can be
+dialled. Unspecified, multicast, broadcast and IPv6 link-local addresses are
+never dialled, loopback addresses only when a record has no other, and at
+most 16 addresses per peer (IPv4 first).
+
+mDNS is not authenticated. A host on the LAN can still announce or withdraw a
+record under another peer's id; the dial then fails on the key check. Two
+announcers with one identity (a copied `~/.entangle` directory) conflict: mDNS
+renames one to `<peer-id> (2)`, and that one is ignored.
 
 ### The order
 
