@@ -15,6 +15,10 @@ use entangle_mesh_tailscale::{
     StatusSource, TailnetState, Transition,
 };
 
+#[cfg(unix)]
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+
 const S: fn(u64) -> Duration = Duration::from_secs;
 
 fn stopped(r: &str) -> TailnetState {
@@ -423,13 +427,8 @@ async fn poll_loop_uses_five_minute_cadence_when_uninstalled() {
 
 #[cfg(unix)]
 mod fake_cli {
+    use super::fake_exe::write_executable;
     use super::*;
-    use std::io::Write as _;
-    use std::os::unix::fs::PermissionsExt as _;
-
-    /// Serialises "write executable then spawn it" across tests: a concurrent
-    /// fork while a script is still open for writing yields ETXTBSY.
-    static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     const RUNNING: &str = r#"{"BackendState":"Running","Self":{"Online":true,"DNSName":"me.t.ts.net.","TailscaleIPs":["100.64.0.1"]},"Peer":{}}"#;
     const LOGIN: &str = r#"{"BackendState":"NeedsLogin","Self":null,"Peer":null}"#;
@@ -442,9 +441,9 @@ mod fake_cli {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let script = dir.path().join("tailscale");
-            let mut f = std::fs::File::create(&script).unwrap();
-            f.write_all(
-                br#"#!/bin/sh
+            write_executable(
+                &script,
+                r#"#!/bin/sh
 d=$(dirname "$0")
 case "$1" in
   version) [ -f "$d/no-version" ] && exit 3; echo 1.76.0; echo "  tailscale commit: abc" ;;
@@ -453,11 +452,7 @@ case "$1" in
            cat "$d/status.json" ;;
 esac
 "#,
-            )
-            .unwrap();
-            f.sync_all().unwrap();
-            drop(f);
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             let me = Self { dir };
             me.set_status(RUNNING);
             me
@@ -480,7 +475,6 @@ esac
 
     #[tokio::test]
     async fn cli_source_reads_the_version_and_the_profiles() {
-        let _g = SPAWN.lock().await;
         let fake = Fake::new();
         let src = CliStatusSource::new(fake.cli());
         let v = src.fetch_version().await.unwrap();
@@ -501,7 +495,6 @@ esac
 
     #[tokio::test]
     async fn cli_source_classifies_running_needslogin_down_and_missing() {
-        let _g = SPAWN.lock().await;
         let fake = Fake::new();
         let src = CliStatusSource::new(fake.cli());
 
@@ -539,7 +532,6 @@ esac
 
     #[tokio::test]
     async fn poll_loop_follows_a_fake_cli_whose_output_changes_between_polls() {
-        let _g = SPAWN.lock().await;
         let fake = Arc::new(Fake::new());
 
         // Virtual clock that flips the fake CLI's state as time passes.
@@ -586,7 +578,6 @@ esac
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_hanging_cli_is_timed_out_and_killed() {
-        let _g = SPAWN.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("tailscale");
         let pidfile = dir.path().join("pid");
@@ -594,13 +585,7 @@ esac
             "#!/bin/sh\ncase \"$1\" in\n  status) echo $$ > {}; exec sleep 30 ;;\n  version) echo 1.76.0 ;;\nesac\n",
             pidfile.display()
         );
-        {
-            // Written and closed before the first spawn (ETXTBSY otherwise).
-            let mut f = std::fs::File::create(&script).unwrap();
-            f.write_all(body.as_bytes()).unwrap();
-            f.sync_all().unwrap();
-        }
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&script, &body);
         // 2 s, not a few hundred ms: `status` hangs for 30 s either way, but
         // the quick `version` call must not time out too on a loaded machine
         // (that would report an unreadable version instead of the timeout).

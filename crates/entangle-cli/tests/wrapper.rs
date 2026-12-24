@@ -16,6 +16,10 @@ use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
 
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+use fake_exe::write_executable;
+
 struct Env {
     _tmp: TempDir,
     home: PathBuf,
@@ -28,8 +32,7 @@ fn entangle_bin() -> PathBuf {
 }
 
 fn exe(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(path, format!("#!/bin/sh\n{body}\n"));
 }
 
 impl Env {

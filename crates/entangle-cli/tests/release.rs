@@ -13,12 +13,15 @@
 
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
 use predicates::prelude::*;
 use tempfile::TempDir;
+
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+use fake_exe::write_executable;
 
 /// The identity `entangle release verify` pins for the fixture's artifact
 /// (`entanglement-v1.0.0-rc1-...`): that one tag, nothing else.
@@ -32,11 +35,6 @@ fn entangle(home: &Path) -> Command {
 }
 
 /// Path of the fake cosign script, written once per test process.
-///
-/// Writing an executable per test would leave a window in which another test
-/// thread forks while the script's write descriptor is still open, and a
-/// later `exec` of it fails with "Text file busy" (ETXTBSY). Initialising it
-/// once, before any test can spawn a process, closes that window.
 fn fake_cosign_script() -> &'static Path {
     static SCRIPT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     SCRIPT.get_or_init(|| {
@@ -58,7 +56,7 @@ fn fake_cosign(dir: &Path) -> PathBuf {
 
 /// Fake cosign that validates its arguments and records them.
 fn write_fake_cosign(bin: &Path) {
-    std::fs::write(
+    write_executable(
         bin,
         r#"#!/bin/sh
 echo "$@" > "$COSIGN_ARGS_LOG"
@@ -81,9 +79,7 @@ echo "$@" > "$COSIGN_ARGS_LOG"
 cmp -s "$8" "${EXPECT_BLOB:-$EXPECT_ARTIFACT}" || { echo "blob does not match the bundle" >&2; exit 69; }
 exit "${COSIGN_EXIT:-0}"
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 }
 
 struct Fixture {
@@ -536,12 +532,10 @@ fn atc_rel_1_release_workflow_signs_only_tag_runs_and_verifies_with_the_pinned_i
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let cosign = bin.join("cosign");
-    std::fs::write(
+    write_executable(
         &cosign,
         "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --certificate-identity-regexp ]; then printf '%s' \"$2\" > \"$OUT\"; fi\n  shift\ndone\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&cosign, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     std::fs::write(dir.path().join("entanglement-v1.0.0-rc1-x.tar.gz"), b"x").unwrap();
     let out = dir.path().join("identity");
     let status = std::process::Command::new("bash")
