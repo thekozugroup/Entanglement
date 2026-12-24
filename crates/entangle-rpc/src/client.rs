@@ -195,14 +195,27 @@ impl Client {
         self.call(method::PLUGINS_LOAD, p).await
     }
 
-    /// `plugins/unload` — unload a plugin by id.
+    /// `plugins/unload` — unload a plugin by id, with the daemon's default
+    /// drain time.
     pub async fn plugins_unload(&self, plugin_id: &str) -> Result<(), RpcError> {
+        self.plugins_unload_within(plugin_id, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// `plugins/unload` with a drain time in milliseconds
+    /// ([`PluginsUnloadParams::drain_ms`]). `None`: the daemon predates
+    /// drain times and does not report what became of the running calls.
+    pub async fn plugins_unload_within(
+        &self,
+        plugin_id: &str,
+        drain_ms: Option<u64>,
+    ) -> Result<Option<PluginDrain>, RpcError> {
         let p = PluginsUnloadParams {
             plugin_id: plugin_id.into(),
+            drain_ms,
         };
-        // Server returns `null` on success; we discard it.
-        let _: serde_json::Value = self.call(method::PLUGINS_UNLOAD, p).await?;
-        Ok(())
+        self.call(method::PLUGINS_UNLOAD, p).await
     }
 
     /// `plugins/invoke` — invoke a plugin with raw bytes input.
@@ -265,12 +278,14 @@ impl Client {
     /// `security/apply-max-tier` — apply a new ceiling at runtime; with
     /// `unload`, plugins above it are unloaded and audited. `confirmed`
     /// restricts the unload to the plugins the operator agreed to (see
-    /// [`MaxTierApplyParams::confirmed`]).
+    /// [`MaxTierApplyParams::confirmed`]). A daemon whose plan says
+    /// [`MaxTierPlan::saves`] also saves the ceiling in `config.toml`.
     pub async fn security_apply_max_tier(
         &self,
         max_tier: u8,
         unload: bool,
         confirmed: Option<Vec<String>>,
+        drain_ms: Option<u64>,
     ) -> Result<MaxTierApplied, RpcError> {
         self.call(
             method::SECURITY_APPLY_MAX_TIER,
@@ -278,22 +293,28 @@ impl Client {
                 max_tier,
                 unload,
                 confirmed,
+                drain_ms,
             },
         )
         .await
     }
 
-    /// `security/cancel-max-tier` — record a cancelled lowering (`ENTANGLE-I0216`).
-    pub async fn security_cancel_max_tier(&self, requested: u8) -> Result<(), RpcError> {
-        let _: serde_json::Value = self
-            .call(
-                method::SECURITY_CANCEL_MAX_TIER,
-                MaxTierParams {
-                    max_tier: requested,
-                },
-            )
-            .await?;
-        Ok(())
+    /// `security/cancel-max-tier` — record a cancelled lowering
+    /// (`ENTANGLE-I0216`) and, with `revert`, undo the edit of `config.toml`
+    /// that asked for it.
+    pub async fn security_cancel_max_tier(
+        &self,
+        requested: u8,
+        revert: bool,
+    ) -> Result<MaxTierCancelled, RpcError> {
+        self.call(
+            method::SECURITY_CANCEL_MAX_TIER,
+            MaxTierCancelParams {
+                max_tier: requested,
+                revert,
+            },
+        )
+        .await
     }
 
     /// `metrics/export` — the daemon's Prometheus exposition text.

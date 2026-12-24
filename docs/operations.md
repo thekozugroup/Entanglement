@@ -422,6 +422,8 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0874` | A call or stream was stopped: its plugin was unloaded, or was above a lowered tier ceiling, and the call was still running when the drain time was over (§16). The plugin was not at fault; what the call had already done is not undone. |
 | `ENTANGLE-E0875` | The daemon refused to change the tier ceiling because the new ceiling could not be saved in `config.toml`; nothing was changed (§16). |
 | `ENTANGLE-E0876` | The daemon refused to change the tier ceiling: a hot reload or another change of the ceiling did not finish within 10 s; nothing was changed, retry (§16). |
+| `ENTANGLE-E0877` | `entangle security set-max-tier` / `config reload` refused: the running daemon does not save the ceiling itself (it is older than the CLI). Restart the daemon and run the command again; nothing was changed (§16). |
+| `ENTANGLE-E0878` | The daemon is stopped and `plugins.state.toml` cannot be read, so the affected plugins are unknown; nothing was changed (§16). |
 | `ENTANGLE-E0880` | `entangle config set/get/unset`: unknown key (the message lists the keys of that section), or a key managed by another command (`wrappers.install`, `plugins.disabled`) (§26). |
 | `ENTANGLE-E0881` | `entangle config set`: the value does not have the key's type (out of range, not a transport, not an address, ...); nothing was written (§26). |
 | `ENTANGLE-E0882` | `entangle config set/unset`: the edited file would be refused by the daemon (its parser, the start-up checks of `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`); nothing was written (§26). |
@@ -1902,6 +1904,7 @@ entangle security set-max-tier 3 --force-unload  # non-interactive, loud
 # or edit config.toml by hand, then:
 entangle config reload                           # same prompt; cancel reverts your edit
 entangle config validate                         # CI: exit 1 if the daemon would refuse the file, or it would orphan plugins
+entangle plugins unload <id> --drain-timeout 60  # give running calls a minute instead of 10 s
 ```
 
 At a terminal (stdin is a tty) you see:
@@ -1951,23 +1954,33 @@ Decision [u/c]:
   unloads and disables without asking, but the affected list goes to **stderr**
   and each plugin gets an `ENTANGLE-W0214` line. There is no flag that skips
   the audit trail.
-- **Ordering.** The daemon is changed only once `config.toml` is known to take
-  the edit (otherwise `ENTANGLE-E0754` and nothing changes); right after the
-  daemon applied it the file is written, and the durable audit lines last, so
-  a failure late in the command never leaves the daemon changed while the file
-  still holds the old ceiling (which the next daemon start would restore).
+- **Ordering.** The daemon writes the new ceiling and the disabled plugins to
+  `config.toml` itself, under the file's lock (`config.toml.lock`), and only then
+  applies them. If the file cannot be written, or the daemon would refuse to
+  start with it, nothing changes (`ENTANGLE-E0875`). A crash in between leaves the
+  new ceiling saved, and it applies at the next start. The durable audit lines
+  are written last. The lock is advisory: an editor does not take it.
+- **`config reload`** first checks the whole file as the daemon does when it
+  starts, including the multi-node rule (§5). A file the daemon would refuse is
+  reported with `ENTANGLE-E0882` and nothing changes.
 - **Raising** (or lowering past every loaded plugin's tier) never unloads
   anything. Every change of the ceiling is audited: a raise as
   `ENTANGLE-I0217`, a lowering as `ENTANGLE-I0215` — also when the daemon is
   not running and only `config.toml` changes.
 - The daemon is told over RPC (`security/plan-max-tier`, `security/apply-max-tier`,
   `security/cancel-max-tier`); only the ceiling is applied at runtime, every
-  other config change needs a daemon restart. If the daemon is not running,
-  nothing is loaded (the daemon does not persist its loaded set), so only
-  `config.toml` changes and the CLI says so; the ceiling applies at next start.
+  other config change needs a daemon restart.
+- **With the daemon stopped** the CLI writes `config.toml`, and the ceiling
+  applies at the next start. The affected plugins are then the ones recorded in
+  `plugins.state.toml` (§23) that the daemon would load again. `set-max-tier`
+  lists, confirms, disables and audits them as above; `config validate` and
+  `config reload` list them and exit 1. Entries that failed at the last start or
+  are disabled do not count. If the state file cannot be read, the commands stop
+  with `ENTANGLE-E0878`.
 
 **Drain time.** A lowering and `plugins unload` give running calls and streams
-a drain time to finish, 10 seconds by default. One drain time covers
+a drain time to finish, 10 seconds by default (`--drain-timeout <SECS>` on
+`plugins unload`, `security set-max-tier` and `config reload`, 0 to 3600). One drain time covers
 all plugins of a lowering. A call that still runs after it is stopped and fails
 with `ENTANGLE-E0874`: a native plugin's process group is killed; a wasm guest is
 dropped, within about 50 ms if it computes without calling the host. The

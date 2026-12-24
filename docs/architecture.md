@@ -1491,6 +1491,8 @@ Operators frequently need to forbid entire tiers globally — not just per-plugi
 
 4. **Default = unload-and-disable.** On `u`: each plugin in the delta set is gracefully drained (current invocations complete with `task_timeout`), then unloaded; the plugin's enabled flag is set to `false` in `config.toml` so it does not resurface on next start. The daemon emits a structured `ENTANGLE-W0214` warning per plugin and a final `ENTANGLE-I0215` summary.
 
+   *Implementation note: running invocations get one drain time for all affected plugins (10 s by default, `--drain-timeout`), not their full `task_timeout`; what still runs is then stopped with `ENTANGLE-E0874`. The disabled plugins are listed in `[plugins] disabled`. The daemon saves the ceiling and this list before it applies them. With the daemon stopped, the delta set is taken from `plugins.state.toml`. See operations.md §16.*
+
 5. **Cancel.** On `c`: the proposed `max_tier_allowed` change is reverted in `config.toml` (with operator's permission to back out the edit) and the daemon continues with the previous ceiling. A `ENTANGLE-I0216` log entry records the cancelled lowering.
 
 6. **Scripted use.** `entangle security set-max-tier <N> --force-unload` is the non-interactive path: it auto-selects unload-and-disable for any plugins above `N`. **NEVER silent** — even with `--force-unload`, the operation prints the affected-plugin list to stderr and writes the audit-log entry. There is no flag that skips the audit trail.

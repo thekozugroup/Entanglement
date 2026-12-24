@@ -1,10 +1,9 @@
 //! Format-preserving edits of `~/.entangle/config.toml`.
 //!
-//! The CLI's typed [`crate::config::Config`] knows only a few sections;
-//! re-serialising it would drop comments, reorder keys and delete sections it
-//! does not model (`[mesh.tailscale]`, `[metrics]`, `[telemetry]`, ...). Every
-//! operator-facing write (`entangle wrapper`, `entangle security`,
-//! `entangle config reload|set|unset`, `entangle init`) therefore goes through
+//! Re-serialising a typed config would drop comments and reorder keys, and
+//! the CLI's own type models only a few sections. Every write of the CLI
+//! (`entangle wrapper`, `entangle security`, `entangle config set|unset`,
+//! `entangle init`) and of the daemon ([`crate::ceiling`]) therefore goes through
 //! [`toml_edit`], which keeps all bytes it was not asked to change. The write
 //! itself is atomic and keeps the file's permissions
 //! ([`entangle_fsutil::atomic_write`]).
@@ -152,13 +151,11 @@ impl ConfigDoc {
     }
 
     /// Read `section.key` as a boolean.
-    #[cfg(test)]
     pub fn get_bool(&self, section: &str, key: &str) -> Option<bool> {
         self.doc.get(section)?.get(key)?.as_bool()
     }
 
     /// Read `section.key` as an integer.
-    #[cfg(test)]
     pub fn get_int(&self, section: &str, key: &str) -> Option<i64> {
         self.doc.get(section)?.get(key)?.as_integer()
     }

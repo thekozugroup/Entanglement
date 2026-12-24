@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use entangle_bin::plugin_state::{PluginStateStore, STATE_FILE};
 use entangle_bin::{config as dcfg, server, state::DaemonState};
 use entangle_broker::AuditKind;
 use entangle_peers::PeerStore;
@@ -127,14 +128,18 @@ impl Fixture {
         let identity = IdentityKeyPair::generate();
         let local = PeerId::from_public_key_bytes(identity.public().as_bytes());
         let dispatcher = Arc::new(Dispatcher::new(pool.clone(), kernel.clone(), local));
-        let state = Arc::new(DaemonState::new(
-            kernel,
-            dispatcher,
-            pool,
-            PeerStore::new(),
-            identity,
-            "atc-max".into(),
-        ));
+        let state = Arc::new(
+            DaemonState::new(
+                kernel,
+                dispatcher,
+                pool,
+                PeerStore::new(),
+                identity,
+                "atc-max".into(),
+            )
+            .with_config_path(cdir.join("config.toml"))
+            .with_plugin_state(Arc::new(PluginStateStore::new(cdir.join(STATE_FILE)))),
+        );
 
         let mut pkgs = std::collections::BTreeMap::new();
         for (name, tier) in [("agent-host", 5u8), ("cuda-runner", 4), ("tiny", 2)] {
@@ -697,6 +702,234 @@ async fn yes_without_a_terminal_is_refused() {
     assert_eq!(f.loaded().len(), 3);
     assert_eq!(f.state.kernel.max_tier_allowed() as u8, 5);
     assert_eq!(f.config(), before);
+}
+
+// ---------------------------------------------------------------------------
+// The daemon saves the ceiling; running calls are stopped in time
+// ---------------------------------------------------------------------------
+
+async fn run(f: &Fixture, args: &[&str]) -> (Option<i32>, String, String) {
+    let c = f.cmd(args);
+    let out = tokio::task::spawn_blocking(move || run_blocking(c))
+        .await
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Load a tier-3 plugin and start a call on it that would compute for
+/// five minutes.
+async fn busy_plugin(
+    f: &Fixture,
+) -> (
+    String,
+    tokio::task::JoinHandle<Result<Vec<u8>, entangle_runtime::RuntimeError>>,
+) {
+    let (dir, id) = package(f._tmp.path(), &f.kp, "busy", 3);
+    let stress = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../entangle-host/tests/fixtures/stress.wasm"
+    ))
+    .expect("stress fixture");
+    let manifest = std::fs::read(dir.join("entangle.toml")).unwrap();
+    std::fs::write(dir.join("plugin.wasm"), &stress).unwrap();
+    let bundle = sign_artifact(&stress, &manifest, &f.kp);
+    std::fs::write(
+        dir.join("plugin.wasm.sig"),
+        toml::to_string(&bundle).unwrap(),
+    )
+    .unwrap();
+    let kernel = f.state.kernel.clone();
+    let loaded = kernel.load_plugin_from_dir(&dir).await.unwrap();
+    let mut events = kernel.bus().subscribe();
+    let call = tokio::spawn(async move { kernel.invoke(&loaded, b"spin:300000", 300_000).await });
+    while events.recv().await.unwrap().payload.phase != entangle_runtime::LifecyclePhase::Activated
+    {
+    }
+    (id, call)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lowering_stops_running_calls_and_reports_and_audits_them() {
+    let f = Fixture::new("", true).await;
+    let (id, call) = busy_plugin(&f).await;
+    let (code, out, err) = run(
+        &f,
+        &[
+            "security",
+            "set-max-tier",
+            "2",
+            "--force-unload",
+            "--drain-timeout",
+            "0",
+        ],
+    )
+    .await;
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        err.contains(&format!("{id}: 1 running call stopped")) && err.contains("ENTANGLE-E0874"),
+        "{err}"
+    );
+    let stopped = call.await.unwrap().unwrap_err();
+    assert!(stopped.to_string().contains("ENTANGLE-E0874"), "{stopped}");
+    let audited = f
+        .audit_file("ENTANGLE-W0214")
+        .into_iter()
+        .find(|v| v["plugin"] == id.as_str())
+        .expect("audited");
+    assert_eq!(audited["calls_cancelled"], 1, "{audited}");
+    assert_eq!(audited["calls_finished"], 0, "{audited}");
+    assert_eq!(f.loaded(), vec![f.id("tiny")]);
+    // The daemon wrote both the ceiling and the disabled plugins, and its
+    // plugin-state file no longer lists what it unloaded.
+    let cfg = dcfg::load_config(&f.config_path()).unwrap();
+    assert_eq!(cfg.security.max_tier_allowed as u8, 2);
+    assert_eq!(cfg.plugins.disabled.len(), 3);
+    let state = std::fs::read_to_string(f.home.join(".entangle").join(STATE_FILE)).unwrap();
+    assert!(
+        !state.contains(&id) && state.contains(&f.id("tiny")),
+        "{state}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugins_unload_stops_running_calls_at_its_drain_timeout() {
+    let f = Fixture::new("", true).await;
+    let (id, call) = busy_plugin(&f).await;
+    let (code, out, err) = run(&f, &["plugins", "unload", &id, "--drain-timeout", "0"]).await;
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains(&format!("unloaded {id}")), "{out}");
+    assert!(err.contains("1 running call stopped"), "{err}");
+    let stopped = call.await.unwrap().unwrap_err();
+    assert!(stopped.to_string().contains("ENTANGLE-E0874"), "{stopped}");
+}
+
+/// A daemon that does not save the ceiling itself would lose it at its next
+/// start: the CLI refuses before anything changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_daemon_that_does_not_save_the_ceiling_is_not_asked_to_change_it() {
+    let f = Fixture::new("", false).await;
+    let mut old = (*f.state).clone();
+    old.config_path = None;
+    let sock = f.home.join(".entangle/sock");
+    let bound = server::bind(&sock).unwrap();
+    tokio::spawn(server::serve_listener(bound, Arc::new(old)));
+    let before = f.config();
+    let (code, _, err) = run(&f, &["security", "set-max-tier", "3", "--force-unload"]).await;
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("ENTANGLE-E0877"), "{err}");
+    assert_eq!(f.state.kernel.max_tier_allowed() as u8, 5);
+    assert_eq!(f.config(), before);
+}
+
+/// Spec §9.4.1 step 7: `reload` runs the validation of a daemon start on
+/// the whole file, not only on the ceiling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn config_reload_refuses_a_file_the_daemon_would_not_start_with() {
+    let f = Fixture::new("", true).await;
+    for bad in [
+        "[mesh]\nmulti_node = true\n", // needs a paired peer (E0050)
+        "[metrics]\nenabled = true\nlisten = \"0.0.0.0:9464\"\n",
+        "[logs]\ncapture_level = \"loud\"\n",
+        "[no-such-section]\n",
+    ] {
+        let text = format!("[security]\nmax_tier_allowed = 3\n\n{bad}");
+        std::fs::write(f.config_path(), &text).unwrap();
+        let (code, out, err) = run(&f, &["config", "reload", "--force-unload"]).await;
+        assert_eq!(code, Some(1), "{bad}: {out}{err}");
+        assert!(err.contains("ENTANGLE-E0882"), "{bad}: {err}");
+        assert_eq!(f.state.kernel.max_tier_allowed() as u8, 5, "{bad}");
+        assert_eq!(f.loaded().len(), 3, "{bad}");
+        assert_eq!(f.config(), text);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// With the daemon stopped, the plugins it recorded are the affected ones
+// ---------------------------------------------------------------------------
+
+/// Spec §9.4.1: "The cap cannot be lowered silently below an active
+/// plugin's tier." A stopped daemon would load the recorded plugins again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lowering_with_the_daemon_stopped_names_and_disables_the_recorded_plugins() {
+    let f = Fixture::new("", false).await;
+    f.state.persist_plugins();
+    let before = f.config();
+    let (code, _, err) = run(&f, &["security", "set-max-tier", "3"]).await;
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("ENTANGLE-E0753"), "{err}");
+    for (name, tier) in [("agent-host", 5), ("cuda-runner", 4)] {
+        let line = err.lines().find(|l| l.contains(&f.id(name)));
+        assert!(
+            line.is_some_and(|l| l.contains(&format!("tier {tier}"))),
+            "{name}: {err}"
+        );
+    }
+    assert!(!err.contains(&f.id("tiny")), "{err}");
+    assert_eq!(f.config(), before);
+
+    let (code, out, err) = run(&f, &["security", "set-max-tier", "3", "--force-unload"]).await;
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(err.matches("ENTANGLE-W0214").count(), 2, "{err}");
+    let cfg = dcfg::load_config(&f.config_path()).unwrap();
+    assert_eq!(cfg.security.max_tier_allowed as u8, 3);
+    assert_eq!(
+        cfg.plugins.disabled,
+        [f.id("agent-host"), f.id("cuda-runner")]
+    );
+    assert_eq!(f.audit_file("ENTANGLE-W0214").len(), 2);
+    let summary = f.audit_file("ENTANGLE-I0215");
+    assert_eq!(summary.len(), 1, "{summary:?}");
+    assert_eq!(summary[0]["applied_to"], "config.toml (daemon not running)");
+
+    // They are disabled now, so nothing is affected any more.
+    let (code, out, err) = run(&f, &["config", "validate"]).await;
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_lowering_with_the_daemon_stopped_changes_nothing() {
+    let f = Fixture::new("", false).await;
+    f.state.persist_plugins();
+    let before = f.config();
+    let t = prompted(&f, &["security", "set-max-tier", "3"], "c\n").await;
+    assert_eq!(t.code, 1, "{}{}", t.stdout, t.stderr);
+    assert!(t.stdout.contains(&f.id("agent-host")), "{}", t.stdout);
+    assert_eq!(f.config(), before);
+    assert_eq!(f.audit_file("ENTANGLE-I0216").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn validate_and_reload_with_the_daemon_stopped_find_the_recorded_plugins() {
+    let f = Fixture::new("", false).await;
+    f.state.persist_plugins();
+    let lowered = f
+        .config()
+        .replace("max_tier_allowed = 5", "max_tier_allowed = 3");
+    std::fs::write(f.config_path(), &lowered).unwrap();
+    for command in ["validate", "reload"] {
+        let (code, out, err) = run(&f, &["config", command]).await;
+        assert_eq!(code, Some(1), "{command}: {out}{err}");
+        assert!(
+            out.contains(&f.id("agent-host")) && out.contains(&f.id("cuda-runner")),
+            "{command}: {out}"
+        );
+        assert!(!out.contains(&f.id("tiny")), "{command}: {out}");
+        assert_eq!(f.config(), lowered, "{command} changes nothing");
+    }
+    // A state file that cannot be read is not the same as no plugins.
+    std::fs::write(f.home.join(".entangle").join(STATE_FILE), "[[plugin").unwrap();
+    for args in [
+        &["config", "validate"][..],
+        &["security", "set-max-tier", "3", "--force-unload"],
+    ] {
+        let (code, out, err) = run(&f, args).await;
+        assert_eq!(code, Some(1), "{args:?}: {out}{err}");
+        assert!(err.contains("ENTANGLE-E0878"), "{args:?}: {err}");
+    }
 }
 
 /// With no daemon nothing is loaded: the config is edited, preserving
