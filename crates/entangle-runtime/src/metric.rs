@@ -72,6 +72,8 @@ pub struct MetricRegistry {
     /// `[plugins] disabled`: metric packages with a listed id are refused
     /// at load, like any plugin.
     disabled: DisabledPlugins,
+    /// `[trust] require_cosign`: applies to metric packages too.
+    cosign: Option<entangle_signing::CosignPolicy>,
 }
 
 impl std::fmt::Debug for MetricRegistry {
@@ -101,6 +103,7 @@ impl MetricRegistry {
                 ..ResourceLimits::default()
             },
             disabled: DisabledPlugins::default(),
+            cosign: None,
         }
     }
 
@@ -111,6 +114,14 @@ impl MetricRegistry {
     #[must_use]
     pub fn with_disabled_plugins(mut self, disabled: DisabledPlugins) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Refuse metric packages without a cosign signature that `policy`
+    /// accepts (normally [`crate::Kernel::cosign_policy`]).
+    #[must_use]
+    pub fn with_cosign_policy(mut self, policy: Option<entangle_signing::CosignPolicy>) -> Self {
+        self.cosign = policy;
         self
     }
 
@@ -130,6 +141,7 @@ impl MetricRegistry {
     /// Load and verify a signed metric package from `dir`.
     ///
     /// Idempotent: loading the same artifact again returns the same reference.
+    /// Under a cosign policy this blocks while the `cosign` program runs.
     pub fn load_from_dir(&self, dir: &Path) -> Result<MetricRef, IntegrityError> {
         let label = dir.display().to_string();
         let load_err = |reason: String| IntegrityError::MetricLoad {
@@ -141,7 +153,19 @@ impl MetricRegistry {
             .map_err(|e| load_err(format!("reading {}: {e}", pkg.signature_path.display())))?;
         let bundle: SignatureBundle =
             toml::from_str(&sig_text).map_err(|e| load_err(format!("signature bundle: {e}")))?;
-        self.load_package(&label, &pkg.bytes, &pkg.manifest_bytes, &bundle)
+        let cosign = match &self.cosign {
+            Some(_) => pkg
+                .read_cosign_bundle()
+                .map_err(|e| load_err(format!("reading {}: {e}", pkg.cosign_path.display())))?,
+            None => None,
+        };
+        self.load_verified(
+            &label,
+            &pkg.bytes,
+            &pkg.manifest_bytes,
+            &bundle,
+            Some((sig_text.as_bytes(), cosign.as_deref())),
+        )
     }
 
     /// Load and verify a metric package from memory.
@@ -154,12 +178,29 @@ impl MetricRegistry {
     /// [`IntegrityError::MetricNotInKeyring`]); the signer is the publisher the
     /// manifest names; the bytes compile as an `entangle:integrity/metric`
     /// component.
+    ///
+    /// A parsed `bundle` cannot carry a cosign signature, so under
+    /// [`MetricRegistry::with_cosign_policy`] this refuses every package; use
+    /// [`MetricRegistry::load_from_dir`].
     pub fn load_package(
         &self,
         label: &str,
         wasm: &[u8],
         manifest: &[u8],
         bundle: &SignatureBundle,
+    ) -> Result<MetricRef, IntegrityError> {
+        self.load_verified(label, wasm, manifest, bundle, None)
+    }
+
+    /// `signature_file`: the bytes `bundle` was parsed from, and the package's
+    /// cosign bundle.
+    fn load_verified(
+        &self,
+        label: &str,
+        wasm: &[u8],
+        manifest: &[u8],
+        bundle: &SignatureBundle,
+        signature_file: Option<(&[u8], Option<&[u8]>)>,
     ) -> Result<MetricRef, IntegrityError> {
         let load_err = |reason: String| IntegrityError::MetricLoad {
             source_path: label.to_owned(),
@@ -212,6 +253,12 @@ impl MetricRegistry {
                 "signed by {signer}, but the manifest names publisher {}",
                 plugin_id.publisher
             )));
+        }
+        if let Some(policy) = &self.cosign {
+            let (signed, cosign) = signature_file.unwrap_or((b"", None));
+            policy
+                .verify(signed, cosign)
+                .map_err(|e| load_err(e.to_string()))?;
         }
 
         let reference = MetricRef {

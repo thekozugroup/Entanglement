@@ -37,6 +37,8 @@ const ERROR_SOURCES: &[&str] = &[
     // Submit-time refusals and workload presets (E0470–E0473).
     "../entangle-scheduler/src/submit.rs",
     "../entangle-oci/src/error.rs",
+    // The cosign requirement for plugins (E0230-E0233).
+    "../entangle-signing/src/cosign.rs",
     "../entangle-sandbox/src/error.rs",
     // The agent-session sandbox (E0681, E0682).
     "../entangle-sandbox/src/agent.rs",

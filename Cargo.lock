@@ -2028,6 +2028,7 @@ dependencies = [
  "entangle-types",
  "hex",
  "rand_core 0.6.4",
+ "regex",
  "serde",
  "tempfile",
  "thiserror 2.0.24",

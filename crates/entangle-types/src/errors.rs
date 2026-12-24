@@ -8,6 +8,7 @@
 //! | E0042–E0043 | Tier violations                |
 //! | E0100–E0122 | Authentication / authorisation |
 //! | E0200–E0203 | Manifest / plugin id; capability parameters (E0202 malformed, E0203 unknown; see `entangle-manifest`) |
+//! | E0230–E0239 | Cosign requirement for plugins (`entangle-signing`) |
 //! | E0300–E0301 | Task execution                 |
 //! | E0302–E0305 | Integrity policy (see `entangle-runtime`) |
 //! | E0306–E0349 | Integrity verification: metrics, policy envelope, quorum, Layer-2 spot-check attestation failure (`entangle_runtime::IntegrityError`; E0306–E0319 in use) |

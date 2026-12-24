@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod compute;
 pub mod compute_stream;
 pub mod configset;
+pub mod cosign;
 pub mod diag;
 pub mod diagpair;
 pub mod dist;

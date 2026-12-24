@@ -402,6 +402,7 @@ Flags (`entangle plugins build --help`):
 | `--wasm <FILE>` | package a pre-built artifact instead of running cargo: the lockfile, toolchain-pin and WIT-import rules are not applied (only `[build] wit_world` is checked), and `provenance.json` records `"prebuilt": true` |
 | `--target <TRIPLE>` | build target (default `wasm32-wasip2`) |
 | `--threads <N>` | compress the archive with N threads (default 1). Prints a warning: with N > 1 the archive is **not bit-stable across thread counts**, so its sha256 and `.sig` differ from the default archive's. Contents are identical |
+| `--cosign` | also run `cosign sign-blob` on the publisher signature file and put the bundle in the package, for users who set `[trust] require_cosign`. The bundle holds a one-time certificate, so the archive differs for every signing |
 
 The command prints your publisher fingerprint, the fully-qualified plugin id,
 the effective tier, and then the exact next commands to run.
@@ -559,7 +560,8 @@ command prints it) with you. A pack holds one package per plugin name. See
 The layer is a zstd-compressed ustar archive of the regular files the loader
 reads from `dist/`: `entangle.toml`, `plugin.wasm`, `plugin.wasm.sig` (for a
 native plugin `plugin.bin`, `plugin.bin.sig`; never both kinds), plus the
-optional `provenance.json` (links, directories, extra or duplicate entries are
+optional cosign bundle (`plugin.wasm.sig.sigstore` or
+`plugin.bin.sig.sigstore`) and `provenance.json` (links, directories, extra or duplicate entries are
 rejected). The archive is deterministic (fixed order, zero timestamps).
 Registries that predate `artifactType` are handled via the config media type
 as OCI 1.1 prescribes. An image index is accepted if it has exactly one child

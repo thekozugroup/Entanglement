@@ -184,6 +184,7 @@ service_name = "entangled"
 | `[security]` | `deny_capabilities` | array of strings | `[]` | Capabilities the broker never grants to any plugin, whatever its manifest declares (spec §4.5): exact keys (`"net.wan"`, `"storage.share.photos"`, `"custom.telemetry"`), family prefixes (`"net.*"`, `"storage.*"`, `"storage.share.*"`, `"compute.*"`, `"custom.*"`) or `"*"`. A plugin that declares a denied capability **still loads, without it**; see §18. An invalid pattern (e.g. `"net.wann"`) is a startup error, `ENTANGLE-E0126`. Omitted from the file the CLI writes when empty. |
 | `[wrappers]` | `install` | bool | `false` | Opt-in record for the shell shim. `entangle wrapper enable` sets `true`, `disable` sets `false`; setting `false` by hand silences an installed shim at once (it checks this key whenever an agent host is launched outside a session). The daemon ignores it. See §15. |
 | `[plugins]` | `disabled` | array of strings | `[]` | Plugin ids the kernel refuses to load (`ENTANGLE-E0759`): written by a tier-ceiling lowering (§16) and by `entangle plugins disable <id>`; `entangle plugins enable <id>` removes an id. Honoured by the daemon (re-read before every `plugins load`, no restart needed) and by the CLI's `--allow-local` kernel. |
+| `[trust]` | `require_cosign`, `cosign_identity`, `cosign_issuer`, `cosign_program` | bool, regular expression, regular expression, name or absolute path | `false`, unset, unset, `cosign` | Refuse plugins without a cosign signature by that identity and issuer; see "Requiring cosign signatures on plugins" in §21 |
 
 Notes:
 
@@ -368,6 +369,7 @@ canonical range table, maintained in
 | E0100–E0122 | Authentication / authorization (signature verification, publisher trust, capability grants) |
 | E0123–E0127 | Capability broker: duplicate registration (E0123), operator `deny_capabilities` refusal (E0124), revoked capability (E0125), invalid `deny_capabilities` pattern (E0126), tier ceiling on a grant (E0127) — see §18 |
 | E0200–E0203 | Manifest / plugin id validation; malformed (E0202) or unknown (E0203) capability parameters |
+| E0230–E0239 | Cosign requirement for plugins (`[trust] require_cosign`, §21): the program is missing, cannot run or does not finish in 60 s (E0230); the plugin has no cosign signature (E0231); cosign refused it, or the identity or issuer does not match (E0232); the settings name no identity or issuer, or are not valid (E0233). Each refuses the plugin. E0234–E0239 are reserved |
 | E0300–E0301 | Task execution (output-size limit, timeout) |
 | E0302–E0305 | Integrity policy enforcement (`entangle-runtime`) |
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
@@ -2641,6 +2643,36 @@ require_capability_tokens = false   # default: true. Allowlist-only; the daemon 
 ```
 
 Set it back to `true` once every peer is re-paired.
+
+**Requiring cosign signatures on plugins.** `[trust]` also holds an optional
+second signature check for plugins (spec §3.6). It is off by default.
+
+```toml
+[trust]
+require_cosign = true
+cosign_identity = 'https://github\.com/alice/.*/release\.yml@refs/tags/v.*'
+cosign_issuer = 'https://token\.actions\.githubusercontent\.com'
+# cosign_program = "/usr/local/bin/cosign"   # default: `cosign` in the PATH
+```
+
+- Every plugin then needs a cosign signature in addition to its Ed25519
+  publisher signature, which is required in every case.
+- `plugins install`, `plugins verify`, every load (also the reload of plugins
+  at daemon start) and metric packages apply the check. Plugins that are
+  already loaded keep running until they are unloaded or the daemon restarts.
+- Both patterns must match the whole value. Set them before `require_cosign`:
+  `entangle config set` and the daemon refuse a file that requires cosign
+  without them (`ENTANGLE-E0233`).
+- A missing program (`ENTANGLE-E0230`), a missing signature (`E0231`) and a
+  signature that is refused or by another identity (`E0232`) refuse the plugin.
+- The CLI reads the settings at each command, the daemon when it starts. The
+  daemon looks `cosign` up in its own `PATH`; a service often has a short one,
+  so give the absolute path there.
+- cosign may need the network for the Sigstore trust root. A machine without
+  one must have it cached, or every plugin is refused.
+- Plugins you build yourself (`plugins install <NAME>`, `quickstart`) carry no
+  cosign signature and are refused too. Build them with
+  `entangle plugins build --cosign`.
 
 **Revoking.** `entangle peers remove <peer-id>` (and `mesh untrust` /
 `mesh revoke`) adds the revocation ids of the token this node issued to

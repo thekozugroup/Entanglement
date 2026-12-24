@@ -100,6 +100,12 @@ pub enum PluginsCmd {
         #[arg(long, value_name = "N", default_value_t = 1,
               value_parser = clap::value_parser!(u32).range(1..=256))]
         threads: u32,
+        /// Also sign with cosign (keyless: it asks you to log in, or uses the
+        /// CI job's identity) and put the bundle in the package. The package
+        /// archive is then different for every signing, because the bundle
+        /// holds a one-time certificate.
+        #[arg(long)]
+        cosign: bool,
     },
     /// Verify a built package: its publisher signature, and with `--rebuild`
     /// that it reproduces from source.
@@ -390,6 +396,7 @@ pub async fn run(args: PluginsArgs) -> anyhow::Result<()> {
             bin,
             target,
             threads,
+            cosign,
         } => crate::cmd::package::run(crate::cmd::package::BuildOptions {
             dir,
             key,
@@ -399,6 +406,7 @@ pub async fn run(args: PluginsArgs) -> anyhow::Result<()> {
             target,
             threads,
             pin_policy: crate::cmd::repro::PinPolicy::Require,
+            cosign,
         }),
         PluginsCmd::Verify {
             package,

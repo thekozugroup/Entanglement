@@ -216,11 +216,28 @@ pub fn max_tier_allowed() -> anyhow::Result<entangle_types::tier::Tier> {
     })
 }
 
+/// `[trust] require_cosign` from `~/.entangle/config.toml`: `None` when it is
+/// off or there is no file. Settings the daemon would refuse are an error
+/// here too, so a broken section never reads as "off".
+pub fn cosign_policy() -> anyhow::Result<Option<entangle_signing::CosignPolicy>> {
+    use anyhow::Context as _;
+    let path = config_path();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    Ok(entangle_bin::config::TrustSection::from_config_text(&text)
+        .with_context(|| format!("[trust] in {}", path.display()))?
+        .cosign_policy())
+}
+
 /// Kernel settings for the CLI's in-process (`--allow-local`) kernel.
 ///
 /// Honours the same `[security]` keys as the daemon — the tier ceiling
 /// (`max_tier_allowed = 4` disables tier-5 plugins) and the native-plugin
-/// sandbox opt-out, and the `deny_capabilities` list — so a local load is
+/// sandbox opt-out, and the `deny_capabilities` list — and its `[trust]`
+/// cosign requirement, so a local load is
 /// never more permissive than the daemon would be. Native plugin storage lives in `~/.entangle/data`, staged
 /// binaries in `~/.entangle/native`.
 pub fn kernel_config() -> anyhow::Result<entangle_runtime::KernelConfig> {
@@ -242,6 +259,7 @@ pub fn kernel_config() -> anyhow::Result<entangle_runtime::KernelConfig> {
         max_tier_allowed: max_tier_allowed()?,
         denied_capabilities,
         disabled_plugins: cfg.plugins.disabled.clone(),
+        cosign: cosign_policy()?,
         aot_cache: runtime_aot_cache(&config_path())
             .then(|| entangle_runtime::AotCacheConfig::new(dir.join("aot"))),
         native: entangle_runtime::NativeConfig {

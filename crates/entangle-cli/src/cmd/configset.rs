@@ -551,6 +551,38 @@ pub const KEYS: &[KeySpec] = &[
         R,
         "refuse remote requests without a capability token",
     ),
+    plain(
+        "trust.require_cosign",
+        &["trust"],
+        "require_cosign",
+        Kind::Bool,
+        Applies::CliNowDaemonRestart,
+        "refuse plugins without a cosign signature by cosign_identity (set that and cosign_issuer first)",
+    ),
+    plain(
+        "trust.cosign_identity",
+        &["trust"],
+        "cosign_identity",
+        Kind::Str,
+        Applies::CliNowDaemonRestart,
+        "regular expression for the whole certificate identity to accept",
+    ),
+    plain(
+        "trust.cosign_issuer",
+        &["trust"],
+        "cosign_issuer",
+        Kind::Str,
+        Applies::CliNowDaemonRestart,
+        "regular expression for the whole OIDC issuer to accept",
+    ),
+    plain(
+        "trust.cosign_program",
+        &["trust"],
+        "cosign_program",
+        Kind::Str,
+        Applies::CliNowDaemonRestart,
+        "the cosign program: a name in PATH or an absolute path (default cosign)",
+    ),
 ];
 
 /// Prefix of the per-peer transport override keys.
@@ -1172,7 +1204,16 @@ mod tests {
         };
         for k in KEYS.iter().filter(|k| k.managed_by.is_none()) {
             let raw = sample(k);
-            let text = set_text("", k.key, raw).unwrap_or_else(|e| panic!("{}: {e:#}", k.key));
+            // The one key that is valid only next to others.
+            let base = if k.key == "trust.require_cosign" {
+                let alone = set_text("", k.key, raw).unwrap();
+                let e = toml::from_str::<entangle_bin::config::Config>(&alone).unwrap_err();
+                assert!(e.to_string().contains("ENTANGLE-E0233"), "{e}");
+                "[trust]\ncosign_identity = \"x\"\ncosign_issuer = \"x\"\n"
+            } else {
+                ""
+            };
+            let text = set_text(base, k.key, raw).unwrap_or_else(|e| panic!("{}: {e:#}", k.key));
             let parsed: entangle_bin::config::Config = toml::from_str(&text)
                 .unwrap_or_else(|e| panic!("{} = {raw}: daemon refused:\n{text}\n{e}", k.key));
             let file: toml::Table = text.parse().unwrap();

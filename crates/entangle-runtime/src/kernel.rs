@@ -63,6 +63,11 @@ pub struct KernelConfig {
     /// every load compiles. A cache directory that cannot be used is
     /// logged (`ENTANGLE-E0786`) and the kernel runs without one.
     pub aot_cache: Option<crate::AotCacheConfig>,
+    /// `[trust] require_cosign`: refuse a plugin without a cosign signature
+    /// that this policy accepts, in addition to the publisher signature that
+    /// every plugin needs. `None` (the default): cosign bundles are not
+    /// looked at.
+    pub cosign: Option<entangle_signing::CosignPolicy>,
 }
 
 impl Default for KernelConfig {
@@ -74,6 +79,7 @@ impl Default for KernelConfig {
             native: NativeConfig::default(),
             denied_capabilities: Vec::new(),
             disabled_plugins: Vec::new(),
+            cosign: None,
             aot_cache: None,
         }
     }
@@ -580,6 +586,11 @@ impl Kernel {
         self.disabled.clone()
     }
 
+    /// The cosign requirement this kernel loads plugins under, if any.
+    pub fn cosign_policy(&self) -> Option<&entangle_signing::CosignPolicy> {
+        self.config.cosign.as_ref()
+    }
+
     /// Record this kernel's activity into `registry`.
     ///
     /// Records plugin invocations (count, duration, errors by code class),
@@ -965,6 +976,15 @@ impl Kernel {
                     VerificationError::UnsupportedAlgorithm(section.algorithm.clone()),
                 ));
             }
+        }
+        // `[trust] require_cosign`: a second signature, over the very bytes
+        // of the signature file that was verified above.
+        if let Some(policy) = self.config.cosign.clone() {
+            let cosign = pkg.read_cosign_bundle()?;
+            // The program may take seconds: not on the async threads.
+            tokio::task::spawn_blocking(move || policy.verify(&sig_bytes, cosign.as_deref()))
+                .await
+                .map_err(std::io::Error::other)??;
         }
         self.emit(
             &plugin_id,

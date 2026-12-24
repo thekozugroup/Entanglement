@@ -1,0 +1,428 @@
+//! Cosign signatures: running the `cosign` program, and the operator's
+//! requirement that plugins carry one (`[trust] require_cosign`).
+//!
+//! Cosign is a second signature, never a replacement: a plugin's Ed25519
+//! publisher signature ([`crate::verify_artifact`]) is required whether or
+//! not this policy is on.
+//!
+//! # What a plugin's cosign signature covers
+//! The signed blob is the publisher signature file (`plugin.wasm.sig` or
+//! `plugin.bin.sig`), and the bundle that `cosign sign-blob --bundle` writes
+//! is stored next to it as `<signature file>.sigstore`. The signature file
+//! holds the BLAKE3 digests of everything the publisher signed, and
+//! [`crate::verify_artifact`] compares those digests with the package, so a
+//! cosign signature over that one file covers the whole signed package. The
+//! caller must pass the same bytes to both checks.
+//!
+//! # How it is checked
+//! `cosign verify-blob` runs over private copies of the bytes, as
+//! `entangle release verify` runs it for a release. Rekor and the
+//! certificate chain are cosign's business; this module never asks it to
+//! skip a check. The certificate's identity and OIDC issuer must match the
+//! operator's two patterns. cosign searches a pattern anywhere in the text,
+//! so both are anchored here: a pattern must match the whole value.
+//!
+//! Everything that is not a clear acceptance is a refusal: a program that is
+//! missing, cannot run or does not finish in time, a package without a
+//! bundle, and settings that name no identity or issuer.
+
+use std::ffi::OsStr;
+use std::io::{Read as _, Seek as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Appended to the signature file's name to get the bundle's name
+/// (`plugin.wasm.sig.sigstore`).
+pub const COSIGN_BUNDLE_SUFFIX: &str = ".sigstore";
+
+/// The program run when the operator names none.
+pub const DEFAULT_COSIGN_PROGRAM: &str = "cosign";
+
+/// How long one `cosign verify-blob` may take. It normally needs a second;
+/// the first run on a machine also downloads the Sigstore trust root.
+pub const COSIGN_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Most of cosign's error output that is kept.
+const MAX_STDERR: u64 = 16 * 1024;
+
+/// Why a plugin was refused by a [`CosignPolicy`].
+#[derive(Debug, thiserror::Error)]
+pub enum CosignError {
+    /// The program is missing, could not run or did not finish.
+    #[error(
+        "ENTANGLE-E0230: [trust] require_cosign is on, and the cosign program {} could not be \
+         used ({reason}), so the plugin's cosign signature cannot be checked; the plugin is \
+         refused. Install cosign or set [trust] cosign_program to its path",
+        program.display()
+    )]
+    Program {
+        /// The program that was to be run.
+        program: PathBuf,
+        /// What went wrong.
+        reason: String,
+    },
+    /// The package carries no cosign bundle.
+    #[error(
+        "ENTANGLE-E0231: [trust] require_cosign is on, and the plugin has no cosign signature \
+         (a `.sig{COSIGN_BUNDLE_SUFFIX}` file next to its publisher signature); the plugin is \
+         refused. Its publisher adds one with `entangle plugins build --cosign`"
+    )]
+    Missing,
+    /// `cosign verify-blob` refused the signature.
+    #[error(
+        "ENTANGLE-E0232: cosign did not accept the plugin's signature for an identity matching \
+         `{identity}` from an issuer matching `{issuer}`; the plugin is refused: {stderr}"
+    )]
+    Rejected {
+        /// The operator's identity pattern.
+        identity: String,
+        /// The operator's issuer pattern.
+        issuer: String,
+        /// What cosign wrote to its standard error.
+        stderr: String,
+    },
+    /// The settings do not say whom to accept.
+    #[error("ENTANGLE-E0233: the [trust] cosign settings are not usable: {0}")]
+    Settings(String),
+}
+
+/// Why [`verify_blob`] did not accept a signature.
+#[derive(Debug)]
+pub enum BlobFailure {
+    /// The program could not be started or watched.
+    NotRunnable(std::io::Error),
+    /// It did not finish in the time given, and was stopped.
+    TimedOut(Duration),
+    /// It ran and reported failure; the text is its standard error.
+    Rejected(String),
+}
+
+/// The OIDC issuer a certificate must name.
+#[derive(Clone, Copy, Debug)]
+pub enum Issuer<'a> {
+    /// Exactly this issuer.
+    Exact(&'a str),
+    /// An issuer in which cosign finds this regular expression.
+    Regexp(&'a str),
+}
+
+/// Run `cosign verify-blob` for `blob` and its `bundle`.
+///
+/// Only a zero exit status is an acceptance. The identity expression is
+/// passed as it is: anchor it.
+pub fn verify_blob(
+    program: &Path,
+    blob: &Path,
+    bundle: &Path,
+    identity_regexp: &str,
+    issuer: Issuer<'_>,
+    timeout: Duration,
+) -> Result<(), BlobFailure> {
+    let (issuer_flag, issuer) = match issuer {
+        Issuer::Exact(i) => ("--certificate-oidc-issuer", i),
+        Issuer::Regexp(i) => ("--certificate-oidc-issuer-regexp", i),
+    };
+    // A file, not a pipe: nothing has to be read while the program runs, and
+    // a process it leaves behind cannot keep this one waiting.
+    let mut stderr = tempfile::tempfile().map_err(BlobFailure::NotRunnable)?;
+    let mut child = Command::new(program)
+        .arg("verify-blob")
+        .arg("--bundle")
+        .arg(bundle)
+        .arg("--certificate-identity-regexp")
+        .arg(identity_regexp)
+        .arg(issuer_flag)
+        .arg(issuer)
+        .arg(blob)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr.try_clone().map_err(BlobFailure::NotRunnable)?)
+        .spawn()
+        .map_err(BlobFailure::NotRunnable)?;
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            outcome => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(match outcome {
+                    Err(e) => BlobFailure::NotRunnable(e),
+                    _ => BlobFailure::TimedOut(timeout),
+                });
+            }
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let mut text = Vec::new();
+    if stderr.rewind().is_ok() {
+        let _ = stderr.take(MAX_STDERR).read_to_end(&mut text);
+    }
+    let text = String::from_utf8_lossy(&text).trim().to_owned();
+    Err(BlobFailure::Rejected(if text.is_empty() {
+        format!("cosign ended with {status} and no message")
+    } else {
+        text
+    }))
+}
+
+/// Whom the operator accepts as the cosign signer of a plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CosignPolicy {
+    /// The `cosign` program: a name looked up in `PATH`, or an absolute path.
+    pub program: PathBuf,
+    /// Regular expression the whole certificate identity must match.
+    pub identity: String,
+    /// Regular expression the whole OIDC issuer must match.
+    pub issuer: String,
+    /// How long the program may run.
+    pub timeout: Duration,
+}
+
+impl CosignPolicy {
+    /// Require a signature by `identity`, as attested by `issuer`, checked
+    /// with the `cosign` in `PATH`.
+    pub fn new(identity: impl Into<String>, issuer: impl Into<String>) -> Self {
+        Self {
+            program: PathBuf::from(DEFAULT_COSIGN_PROGRAM),
+            identity: identity.into(),
+            issuer: issuer.into(),
+            timeout: COSIGN_TIMEOUT,
+        }
+    }
+
+    /// Whether the settings can be used: both patterns present and valid,
+    /// and a program that is a plain name or an absolute path (a relative
+    /// path would depend on the working directory).
+    ///
+    /// [`Self::verify`] makes the same check, so settings nobody checked
+    /// refuse every plugin.
+    pub fn check(&self) -> Result<(), CosignError> {
+        for (key, pattern) in [
+            ("cosign_identity", &self.identity),
+            ("cosign_issuer", &self.issuer),
+        ] {
+            if pattern.trim().is_empty() {
+                return Err(CosignError::Settings(format!(
+                    "require_cosign needs {key}, a regular expression for whose signature to \
+                     accept"
+                )));
+            }
+            // It must be an expression on its own: `a)|(b` would otherwise
+            // close the group that `anchored` puts around it.
+            regex::Regex::new(pattern).map_err(|e| {
+                CosignError::Settings(format!("{key} is not a valid regular expression: {e}"))
+            })?;
+        }
+        let plain_name = self.program.file_name() == Some(self.program.as_os_str());
+        if !plain_name && !self.program.is_absolute() {
+            return Err(CosignError::Settings(format!(
+                "cosign_program must be a program name or an absolute path, not {:?}",
+                self.program
+            )));
+        }
+        Ok(())
+    }
+
+    /// Check the cosign signature of a plugin whose publisher signature file
+    /// has the bytes `signature_file`. `bundle` is the content of its
+    /// `.sigstore` file, `None` when the package has none.
+    ///
+    /// Blocks until the program ends or its time is up.
+    pub fn verify(&self, signature_file: &[u8], bundle: Option<&[u8]>) -> Result<(), CosignError> {
+        self.check()?;
+        let bundle = bundle.ok_or(CosignError::Missing)?;
+        let unusable = |reason: String| CosignError::Program {
+            program: self.program.clone(),
+            reason,
+        };
+        // Private copies (the directory has mode 0700): the program must see
+        // the bytes that the publisher signature was checked on, whatever
+        // happens to the package's files meanwhile.
+        let dir = tempfile::tempdir().map_err(|e| unusable(format!("temporary directory: {e}")))?;
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes)
+                .map(|()| path)
+                .map_err(|e| unusable(format!("temporary copy: {e}")))
+        };
+        let blob = write("plugin.sig", signature_file)?;
+        let bundle = write("plugin.sig.sigstore", bundle)?;
+        verify_blob(
+            &self.program,
+            &blob,
+            &bundle,
+            &anchored(&self.identity),
+            Issuer::Regexp(&anchored(&self.issuer)),
+            self.timeout,
+        )
+        .map_err(|e| match e {
+            BlobFailure::NotRunnable(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                unusable("it was not found".into())
+            }
+            BlobFailure::NotRunnable(e) => unusable(e.to_string()),
+            BlobFailure::TimedOut(t) => {
+                unusable(format!("it did not finish within {} s", t.as_secs_f32()))
+            }
+            BlobFailure::Rejected(stderr) => CosignError::Rejected {
+                identity: self.identity.clone(),
+                issuer: self.issuer.clone(),
+                stderr,
+            },
+        })
+    }
+}
+
+/// `pattern`, made to match a whole string.
+fn anchored(pattern: &str) -> String {
+    format!("^(?:{pattern})$")
+}
+
+/// The bundle's file for a signature file name or path.
+pub fn bundle_path(signature_file: &Path) -> PathBuf {
+    let mut s = signature_file.as_os_str().to_owned();
+    s.push(OsStr::new(COSIGN_BUNDLE_SUFFIX));
+    PathBuf::from(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(program: &Path) -> CosignPolicy {
+        CosignPolicy {
+            program: program.to_path_buf(),
+            ..CosignPolicy::new("https://ci.example/alice/.*", "https://issuer.example")
+        }
+    }
+
+    #[test]
+    fn settings_that_name_nobody_refuse_every_plugin() {
+        for (identity, issuer) in [("", "x"), ("x", ""), ("  ", "x"), ("x", "(")] {
+            let p = CosignPolicy::new(identity, issuer);
+            assert!(matches!(p.check(), Err(CosignError::Settings(_))));
+            // Not only a separate check: `verify` refuses too.
+            assert!(matches!(
+                p.verify(b"sig", Some(b"bundle")),
+                Err(CosignError::Settings(_))
+            ));
+        }
+        // An alternative that would escape the anchors.
+        let e = CosignPolicy::new("alice)|(.*", "x").check().unwrap_err();
+        assert!(e.to_string().starts_with("ENTANGLE-E0233"), "{e}");
+        // A path that depends on the working directory.
+        let e = policy(Path::new("tools/cosign")).check().unwrap_err();
+        assert!(e.to_string().contains("absolute path"), "{e}");
+        policy(Path::new("cosign")).check().unwrap();
+        policy(Path::new("/usr/bin/cosign")).check().unwrap();
+    }
+
+    #[test]
+    fn a_missing_program_or_bundle_is_a_refusal() {
+        let d = tempfile::tempdir().unwrap();
+        let p = policy(&d.path().join("no-such-program"));
+        assert!(matches!(p.verify(b"sig", None), Err(CosignError::Missing)));
+        let e = p.verify(b"sig", Some(b"bundle")).unwrap_err();
+        assert!(matches!(e, CosignError::Program { .. }));
+        assert!(e.to_string().contains("not found"), "{e}");
+    }
+
+    #[cfg(unix)]
+    mod with_a_program {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::OnceLock;
+
+        /// A stand-in cosign. It accepts a bundle that reads
+        /// `<identity> <issuer> <cksum of the blob>` and whose identity and
+        /// issuer match the expressions given. `HANG` in a bundle makes it
+        /// wait.
+        ///
+        /// Written once per process, before anything is started: a process
+        /// forked while the file is still open for writing would make its
+        /// execution fail (ETXTBSY).
+        fn stand_in() -> &'static Path {
+            static BIN: OnceLock<PathBuf> = OnceLock::new();
+            BIN.get_or_init(|| {
+                let dir = tempfile::tempdir().unwrap().keep();
+                let bin = dir.join("cosign");
+                std::fs::write(
+                    &bin,
+                    r#"#!/bin/sh
+[ "$1 $2 $4 $6 $#" = "verify-blob --bundle --certificate-identity-regexp --certificate-oidc-issuer-regexp 8" ] || { echo "bad arguments: $*" >&2; exit 64; }
+read -r id issuer sum < "$3"
+[ "$id" != HANG ] || { echo waiting >&2; exec sleep 30; }
+printf '%s\n' "$id" | grep -Eq -- "$(printf %s "$5" | sed 's/(?:/(/')" || { echo "no identity matched" >&2; exit 1; }
+printf '%s\n' "$issuer" | grep -Eq -- "$(printf %s "$7" | sed 's/(?:/(/')" || { echo "no issuer matched" >&2; exit 1; }
+[ "$sum" = "$(cksum < "$8" | cut -d' ' -f1)" ] || { echo "invalid signature" >&2; exit 1; }
+"#,
+                )
+                .unwrap();
+                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+                bin
+            })
+        }
+
+        fn bundle(identity: &str, issuer: &str, sum: &str) -> Vec<u8> {
+            format!("{identity} {issuer} {sum}\n").into_bytes()
+        }
+
+        fn sum_of(bytes: &[u8]) -> String {
+            let d = tempfile::tempdir().unwrap();
+            let f = d.path().join("f");
+            std::fs::write(&f, bytes).unwrap();
+            let out = Command::new("cksum")
+                .stdin(std::fs::File::open(&f).unwrap())
+                .output()
+                .unwrap();
+            let text = String::from_utf8(out.stdout).unwrap();
+            text.split(' ').next().unwrap().to_owned()
+        }
+
+        #[test]
+        fn only_the_named_identity_and_issuer_over_the_same_bytes_are_accepted() {
+            let p = policy(stand_in());
+            let (id, iss) = ("https://ci.example/alice/tool", "https://issuer.example");
+            let good = sum_of(b"sig");
+            p.verify(b"sig", Some(&bundle(id, iss, &good))).unwrap();
+            let refused = |blob: &[u8], b: Vec<u8>, why: &str| {
+                let e = p.verify(blob, Some(&b)).unwrap_err().to_string();
+                assert!(e.starts_with("ENTANGLE-E0232") && e.contains(why), "{e}");
+            };
+            refused(b"sig", bundle(id, iss, "0"), "invalid signature");
+            refused(b"other", bundle(id, iss, &good), "invalid signature");
+            refused(
+                b"sig",
+                bundle("https://ci.example/mallory/x", iss, &good),
+                "no identity",
+            );
+            // The pattern occurs in these, but is not the whole of them.
+            refused(
+                b"sig",
+                bundle(&format!("https://evil.example/{id}"), iss, &good),
+                "no identity",
+            );
+            refused(
+                b"sig",
+                bundle(id, "https://issuer.example.evil", &good),
+                "no issuer",
+            );
+        }
+
+        #[test]
+        fn a_program_that_does_not_finish_is_stopped_and_refused() {
+            let mut p = policy(stand_in());
+            p.timeout = Duration::from_millis(300);
+            let start = Instant::now();
+            let e = p.verify(b"sig", Some(b"HANG x y")).unwrap_err();
+            assert!(e.to_string().contains("did not finish"), "{e}");
+            assert!(start.elapsed() < Duration::from_secs(20));
+        }
+    }
+}
