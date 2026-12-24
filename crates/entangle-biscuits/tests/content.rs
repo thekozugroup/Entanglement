@@ -190,6 +190,10 @@ fn checks_over_time_are_evaluated() {
     assert_accepted("check if time($t), $t < 2025-01-01T00:00:01Z;");
     assert_accepted("check all time($t), $t < 2025-01-01T00:00:01Z;");
     assert_accepted("reject if time($t), $t > 2025-01-01T00:00:01Z;");
+    assert_accepted(
+        "check if time($t), $t > 2024-01-01T00:00:00Z && !($t > 2026-01-01T00:00:00Z);",
+    );
+    assert_accepted("check if time($t), $t < 2024-01-01T00:00:00Z || $t < 2026-01-01T00:00:00Z;");
     for datalog in [
         "check if time($t), $t < 2025-01-01T00:00:00Z;",
         "check all time($t), $t < 2025-01-01T00:00:00Z;",
@@ -197,8 +201,6 @@ fn checks_over_time_are_evaluated() {
         "check if false;",
         // An expression that cannot be evaluated: wrong operand types.
         "check if time($t), $t < 5;",
-        // A function this node does not provide.
-        "check if time($t), $t.extern::allowed();",
     ] {
         assert_refused(datalog, "ENTANGLE-E0132");
     }
@@ -214,6 +216,12 @@ fn checks_that_cannot_be_evaluated_are_refused() {
         "check if relay_rate_max($r), $r <= 1048576;",
         "check if time($t), user($u);",
         "check if time($t), $t < 2025-01-01T00:00:01Z or resource($r);",
+        // Only comparisons. Each level of a nested loop multiplies the time,
+        // and nothing interrupts it.
+        "check if time($t), [1, 2].any($a -> [1, 2].all($b -> $a <= $b));",
+        "check if time($t), true || [1, 2].any($a -> $a == 3);",
+        "check if time($t), \"a\".matches(\"a\");",
+        "check if time($t), $t.extern::allowed();",
     ] {
         assert_refused(datalog, "ENTANGLE-E0130");
     }

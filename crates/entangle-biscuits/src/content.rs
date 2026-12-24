@@ -27,16 +27,17 @@ use biscuit_auth::{
     builder_ext::AuthorizerExt,
     datalog::SymbolTable,
     error::{FailedCheck, Logic, Token},
-    format::schema::{term::Content, Check, SnapshotBlock},
+    format::schema::{op, op_binary, op_unary, term::Content, Check, Op, SnapshotBlock},
     Authorizer, AuthorizerBuilder, AuthorizerLimits, Biscuit,
 };
 use entangle_types::peer_id::PeerId;
 
 use crate::errors::BiscuitError;
 
-/// Upper bound for evaluating the checks of one token. A token has no rules
-/// and one `time` fact, so evaluation is linear in the token's size; the bound
-/// only stops a pathological expression.
+/// Upper bound for evaluating the checks of one token. A token has no rules,
+/// no loops ([`accepted_ops`]) and one `time` fact, so evaluation is linear in
+/// its size. The library compares the time with this bound between
+/// expressions, not inside one.
 const CHECK_TIME_LIMIT: Duration = Duration::from_secs(1);
 
 /// Why the content of a correctly signed token is refused.
@@ -271,8 +272,8 @@ fn read_block(
 }
 
 /// Whether the verifier can evaluate `check`: every predicate in it is
-/// `time(<one term>)` and it trusts no other block. `Err` says what is not
-/// accepted.
+/// `time(<one term>)`, it only compares, and it trusts no other block. `Err`
+/// says what is not accepted.
 fn accept_check(check: &Check, symbols: &SymbolTable) -> Result<(), String> {
     for query in &check.queries {
         if !query.scope.is_empty() {
@@ -286,8 +287,43 @@ fn accept_check(check: &Check, symbols: &SymbolTable) -> Result<(), String> {
                 ));
             }
         }
+        if !query.expressions.iter().all(|e| accepted_ops(&e.ops)) {
+            return Err("a check with other operations than comparisons".into());
+        }
     }
     Ok(())
+}
+
+/// Whether `ops` are what a check over `time` needs: values, comparisons and
+/// boolean operators. Anything else is refused, because the library does not
+/// look at [`CHECK_TIME_LIMIT`] inside an expression: nested `.any()` and
+/// `.all()` in a small token could keep the verifier busy for days, a row of
+/// `.matches()` for seconds.
+fn accepted_ops(ops: &[Op]) -> bool {
+    use op_binary::Kind as Binary;
+    use op_unary::Kind as Unary;
+    ops.iter().all(|op| match &op.content {
+        Some(op::Content::Value(_)) => true,
+        Some(op::Content::Unary(u)) => matches!(u.kind(), Unary::Negate | Unary::Parens),
+        Some(op::Content::Binary(b)) => matches!(
+            b.kind(),
+            Binary::LessThan
+                | Binary::GreaterThan
+                | Binary::LessOrEqual
+                | Binary::GreaterOrEqual
+                | Binary::Equal
+                | Binary::NotEqual
+                | Binary::HeterogeneousEqual
+                | Binary::HeterogeneousNotEqual
+                | Binary::And
+                | Binary::Or
+                | Binary::LazyAnd
+                | Binary::LazyOr
+        ),
+        // The right side of `&&` and `||`; one with a parameter is a loop.
+        Some(op::Content::Closure(c)) => c.params.is_empty() && accepted_ops(&c.ops),
+        None => false,
+    })
 }
 
 fn string<'a>(term: &Content, symbols: &'a SymbolTable) -> Option<&'a str> {
