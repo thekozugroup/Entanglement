@@ -1530,7 +1530,7 @@ Human-readable strings in the Entanglement CLI fall into two categories that  tr
 
 . splits:
 
-**Built-in `maintenance` plugin (kernel-internal):** AOT cache GC, biscuit expiry sweeps, blob cache GC, log rotation, plugin pre-compilation on idle. **`device-maintenance` plugin (separate, optional, ships in our marketplace):**
+**Built-in `maintenance` plugin (kernel-internal):** AOT cache GC, biscuit expiry sweeps, blob cache GC, log rotation, plugin pre-compilation on idle. *Implementation note: maintenance is a task inside `entangled`, not a plugin. It has no biscuit expiry sweep, and no blob cache GC because nothing keeps a blob cache. It rotates the log file the launchd plist or the Homebrew service redirects the daemon to; journald and Docker rotate their own (docs/operations.md §32).* **`device-maintenance` plugin (separate, optional, ships in our marketplace):**
 - Plugin auto-update (opt-in, scoped to publishers user trusts).
 
 - Health checks: disk SMART, ZFS scrub status, memory pressure, thermal events.

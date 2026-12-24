@@ -69,8 +69,8 @@ It runs `entangled run` as the logged-in user (the daemon reads
 `$HOME/.entangle`, like the CLI), restarts it on a **non-zero** exit only
 (`KeepAlive` → `SuccessfulExit = false`, the counterpart of systemd's
 `Restart=on-failure`), at most every 5 s (`ThrottleInterval`), and writes the
-JSON log lines to `~/Library/Logs/entangled.log`. Install steps are in the
-plist's header comment:
+JSON log lines to `~/Library/Logs/entangled.log`, which the daemon rotates
+(§32). Install steps are in the plist's header comment:
 
 ```bash
 sudo install -m0755 entangled /usr/local/bin/entangled
@@ -238,7 +238,6 @@ world-writable path like `/tmp`).
 | `~/.entangle/peers.toml` | Persistent trusted-peer allowlist (pairing results). | `0600` | Written atomically via a mode-`0600` sibling temp file + rename. |
 | `~/.entangle/sock` | The daemon's Unix-domain RPC socket. | `0600` | The server **forces** mode `0600` after bind and **refuses to serve** if any group/other bit remains; every accepted connection is additionally checked against the socket owner's uid via `SO_PEERCRED` (defense-in-depth beyond the mode bit), and its first line must present the token from `~/.entangle/sock.token` (below) or it gets a `-32001` error and is closed before any method runs. |
 | `~/.entangle/sock.token` | Connection token of the RPC socket (`<socket>.token` for a `--socket` elsewhere): 64 hex characters, new at each daemon start. `entangle` and `entangle_rpc::Client` read it and send `{"jsonrpc":"2.0","method":"auth","params":{"token":"…"}}` as the first line of each connection; a raw client (`nc -U`) must do the same. It keeps processes that can connect but cannot read `~/.entangle` — an agent confined by `entangle agent run`'s sandbox — out of the daemon. | `0600` | Written atomically (temp file + rename) before the socket is bound. |
-| `~/.entangle/cache/`, `~/.entangle/logs/` | Plugin artifact cache; daemon logs. | — | Managed by the built-in maintenance loop (§7). |
 | `~/.entangle/aot/` | AOT compilation cache: `cache.key` (32-byte per-node MAC key), `<key>.cwasm` (compiled component) + `<key>.meta` (sidecar with its keyed MAC). See §24. | `0700` directory, `0600` files | Created that way by the daemon; a directory or key file with group/other bits or another owner disables the cache (`ENTANGLE-E0786`); an entry file with them is refused and deleted. |
 | `~/.entangle/plugins.state.toml` | Plugins loaded at shutdown, reloaded at the next start (§23). | `0600` | Written atomically (temp file + rename) with mode `0600` on every load, unload and reload. |
 | `~/.entangle/publishers/` | Publisher keypairs from `entangle keys gen` (`<label>.key` PEM, `<label>.pub` hex), §31. | `0700` dir, `0600` keys | Created with the mode applied at creation; an existing key is never overwritten. |
@@ -3234,3 +3233,40 @@ can be kept offline or shared between build machines. It is an
 overwritten (`ENTANGLE-E0885`). The command prints the public key
 (`ed25519:<hex>`) and the fingerprint `entangle keyring list` shows; on
 another machine trust it with `entangle keyring add <hex> --name alice`.
+
+---
+
+## 32. Maintenance
+
+`entangled` runs a maintenance loop, once at startup and then every hour:
+
+| Task | What it does |
+|---|---|
+| Log rotation | The daemon's log file, when its output is redirected to one (below). |
+| AOT cache GC | §24. |
+| Key age | Warns when `identity.key` is older than 365 days. |
+| Backup reminder | Warns until `~/.entangle/.identity_backed_up` exists (§7). |
+
+A separate timer drops scheduler workers not heard from for 60 s.
+
+### Log rotation
+
+The daemon logs to stderr. journald and Docker rotate that themselves. The
+launchd plist and the Homebrew service redirect it to a file, which the daemon
+rotates once it reaches 100 MiB: the content is compressed to
+`entangled.log.<unix-millis>.gz` beside it (mode `0600`), the file is truncated
+in place, and the newest 5 archives are kept. A line written between the end of
+the copy and the truncation is lost.
+
+The files considered are `~/Library/Logs/entangled.log` (the plist) and the
+one named by the environment variable `ENTANGLED_LOG_FILE` (set by the Homebrew
+service). A file is touched only if it is the daemon's own stdout or stderr,
+opened for appending (launchd and `brew services` open it so; a shell redirect
+needs `>>`, otherwise the loop logs an error and leaves the file). The size and
+the number of archives are not configurable. A redirect to any other path is
+not rotated: name it in `ENTANGLED_LOG_FILE` or use the host's log rotation.
+
+An existing launchd installation needs only the new binary. An existing
+Homebrew service needs the formula that sets the variable, then
+`brew services restart entangle`.
+

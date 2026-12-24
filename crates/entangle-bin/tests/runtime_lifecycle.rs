@@ -65,8 +65,7 @@ async fn the_maintenance_loop_garbage_collects_the_aot_cache() {
     backdate(&old_meta, Duration::from_secs(2 * 24 * 3600));
 
     let maint = MaintenanceLoop::new(MaintenanceConfig {
-        cache_dir: tmp.path().join("cache"),
-        log_dir: tmp.path().join("logs"),
+        log_files: Vec::new(),
         identity_path: tmp.path().join("identity.key"),
         ..MaintenanceConfig::default()
     })

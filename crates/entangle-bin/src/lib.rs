@@ -30,6 +30,7 @@
 
 pub mod config;
 pub mod diag;
+pub mod log_rotation;
 pub mod maintenance;
 pub mod mesh;
 pub mod methods;
