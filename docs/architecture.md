@@ -1459,6 +1459,12 @@ endpoint = "https://telemetry.entanglement.dev"
 
 Telemetry: opt-in, anonymous, never plugin payloads or agent prompts.
 
+*Implementation note: the telemetry that exists is the OTLP trace export
+(`[telemetry.otlp]`, off by default, to a collector the operator names). It
+sends only listed span and event attribute names, leaves out the lines plugins
+print, and reduces a failed span's message to its error code, unless
+`include_plugin_output = true` (docs/operations.md §14b).*
+
 #### 9.4.1 `[security] max_tier_allowed`
 
 Operators frequently need to forbid entire tiers globally — not just per-plugin. the §4.1 mentioned "a kernel-side flag" but never showed it in `config.toml`. fixes this with an explicit field. `max_tier_allowed` is a hard ceiling on plugin tiers. Effects:
@@ -1526,7 +1532,7 @@ Human-readable strings in the Entanglement CLI fall into two categories that  tr
 
 . splits:
 
-**Built-in `maintenance` plugin (kernel-internal):** AOT cache GC, biscuit expiry sweeps, blob cache GC, log rotation, plugin pre-compilation on idle. **`device-maintenance` plugin (separate, optional, ships in our marketplace):**
+**Built-in `maintenance` plugin (kernel-internal):** AOT cache GC, biscuit expiry sweeps, blob cache GC, log rotation, plugin pre-compilation on idle. *Implementation note: maintenance is a task inside `entangled`, not a plugin. It has no biscuit expiry sweep, and no blob cache GC because nothing keeps a blob cache. It rotates the log file the launchd plist or the Homebrew service redirects the daemon to; journald and Docker rotate their own. Pre-compilation covers the packages under `~/.entangle/plugins`, one a minute while no plugin call is running, after the publisher signature check (docs/operations.md §33).* **`device-maintenance` plugin (separate, optional, ships in our marketplace):**
 - Plugin auto-update (opt-in, scoped to publishers user trusts).
 
 - Health checks: disk SMART, ZFS scrub status, memory pressure, thermal events.

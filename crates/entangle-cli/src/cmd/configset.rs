@@ -295,6 +295,14 @@ pub const KEYS: &[KeySpec] = &[
         "longest time for one inference request (default 600)",
     ),
     plain(
+        "runtime.precompile_idle",
+        &["runtime"],
+        "precompile_idle",
+        Kind::Bool,
+        R,
+        "compile installed packages while the daemon is idle (default true)",
+    ),
+    plain(
         "mesh.transports",
         &["mesh"],
         "transports",
@@ -567,6 +575,14 @@ pub const KEYS: &[KeySpec] = &[
         Kind::Str,
         R,
         "service.name resource attribute",
+    ),
+    plain(
+        "telemetry.otlp.include_plugin_output",
+        &["telemetry", "otlp"],
+        "include_plugin_output",
+        Kind::Bool,
+        R,
+        "also export what plugins print and errors quoting them",
     ),
     plain(
         "telemetry.trace_store.max_spans",

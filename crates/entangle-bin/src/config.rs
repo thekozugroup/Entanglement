@@ -260,6 +260,7 @@ impl Default for MetricsSection {
 /// enabled = true
 /// endpoint = "http://localhost:4318"   # OTLP/HTTP (JSON); 4317 is gRPC
 /// service_name = "entangled"
+/// # include_plugin_output = true     # also send what plugins print
 /// ```
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -369,6 +370,10 @@ pub struct OtlpSection {
     pub endpoint: String,
     /// `service.name` resource attribute.
     pub service_name: String,
+    /// Send the lines plugins print and the text of errors that can quote a
+    /// plugin. Off by default (spec §9.4: telemetry never carries plugin
+    /// payload).
+    pub include_plugin_output: bool,
 }
 
 impl Default for OtlpSection {
@@ -378,6 +383,7 @@ impl Default for OtlpSection {
             enabled: false,
             endpoint: d.endpoint,
             service_name: d.service_name,
+            include_plugin_output: false,
         }
     }
 }
@@ -395,6 +401,7 @@ impl TelemetrySection {
         let cfg = entangle_observability::OtelConfig {
             endpoint: self.otlp.endpoint.clone(),
             service_name: self.otlp.service_name.clone(),
+            include_plugin_output: self.otlp.include_plugin_output,
             ..Default::default()
         };
         entangle_observability::otel::validate(&cfg)?;
@@ -814,6 +821,7 @@ impl Default for SecurityConfig {
 /// aot_cache = true                 # default; false compiles every load
 /// aot_cache_max_mb = 512           # GC evicts least recently used above this
 /// aot_cache_max_unused_days = 30   # GC removes entries unused this long
+/// precompile_idle = true           # default; compile installed packages early
 /// # [runtime.inference]            # see [`InferenceSection`]
 /// ```
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -829,6 +837,10 @@ pub struct RuntimeConfig {
     /// The maintenance loop removes AOT cache entries not used for this
     /// many days (default 30).
     pub aot_cache_max_unused_days: u64,
+    /// While no plugin call is running, compile the packages installed under
+    /// `~/.entangle/plugins` into the AOT cache (spec §9.5). Default `true`;
+    /// without effect when `aot_cache` is off.
+    pub precompile_idle: bool,
     /// `[runtime.inference]` — a local inference server (see
     /// [`InferenceSection`]).
     pub inference: InferenceSection,
@@ -841,6 +853,7 @@ impl Default for RuntimeConfig {
             aot_cache: true,
             aot_cache_max_mb: 512,
             aot_cache_max_unused_days: 30,
+            precompile_idle: true,
             inference: InferenceSection::default(),
         }
     }
@@ -1332,6 +1345,10 @@ max_tier_allowed = 2
         assert_eq!(cfg.metrics.listen, "127.0.0.1:9464");
         assert!(!cfg.metrics.allow_non_loopback);
         assert!(!cfg.telemetry.otlp.enabled);
+        assert!(!cfg.telemetry.otlp.include_plugin_output);
+        assert!(cfg.runtime.precompile_idle, "on unless turned off");
+        let off: Config = toml::from_str("[runtime]\nprecompile_idle = false\n").unwrap();
+        assert!(!off.runtime.precompile_idle);
         assert_eq!(cfg.telemetry.otlp.endpoint, "http://localhost:4318");
         assert_eq!(cfg.telemetry.otlp.service_name, "entangled");
         assert!(cfg.telemetry.otel_config().unwrap().is_none());
@@ -1341,7 +1358,8 @@ max_tier_allowed = 2
     fn metrics_and_otlp_sections_parse_and_reject_unknown_keys() {
         let cfg: Config = toml::from_str(
             "[metrics]\nenabled = true\nlisten = \"0.0.0.0:9\"\nallow_non_loopback = true\n\
-             [telemetry.otlp]\nenabled = true\nendpoint = \"http://c:4318\"\nservice_name = \"n\"\n",
+             [telemetry.otlp]\nenabled = true\nendpoint = \"http://c:4318\"\nservice_name = \"n\"\n\
+             include_plugin_output = true\n",
         )
         .unwrap();
         assert!(cfg.metrics.enabled && cfg.metrics.allow_non_loopback);
@@ -1350,6 +1368,7 @@ max_tier_allowed = 2
             (otel.endpoint.as_str(), otel.service_name.as_str()),
             ("http://c:4318", "n")
         );
+        assert!(otel.include_plugin_output);
         assert!(toml::from_str::<Config>("[metrics]\nbogus = 1\n").is_err());
         assert!(toml::from_str::<Config>("[telemetry.otlp]\nbogus = 1\n").is_err());
         // Round trip keeps both sections.

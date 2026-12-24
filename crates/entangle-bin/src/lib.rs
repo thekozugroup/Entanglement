@@ -30,6 +30,7 @@
 
 pub mod config;
 pub mod diag;
+pub mod log_rotation;
 pub mod maintenance;
 pub mod mesh;
 pub mod methods;
@@ -37,6 +38,7 @@ pub mod metrics_server;
 pub mod obs;
 pub mod perms;
 pub mod plugin_state;
+pub mod precompile;
 pub mod remote;
 pub mod server;
 pub mod state;

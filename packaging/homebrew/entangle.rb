@@ -109,6 +109,9 @@ class Entangle < Formula
     working_dir Dir.home
     log_path var/"log/entangled.log"
     error_log_path var/"log/entangled.log"
+    # Nothing else rotates this file: the daemon does, when it is named here
+    # and is where its output goes (docs/operations.md §33).
+    environment_variables ENTANGLED_LOG_FILE: var/"log/entangled.log"
   end
 
   test do

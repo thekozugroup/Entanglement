@@ -460,9 +460,17 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     entangle_core::fault::remove_on_fault_exit(socket_path.clone());
 
     // ── 6. Spawn maintenance loop and the RPC accept loop ─────────────────────
+    let precompiler = cfg.runtime.precompile_idle.then(|| {
+        entangle_bin::precompile::Precompiler::new(
+            state.kernel.clone(),
+            config_dir.join("plugins"),
+            keyring_path.clone(),
+        )
+    });
     let maint = MaintenanceLoop::new(Default::default())
         .with_worker_pool(state.worker_pool.clone())
-        .with_aot_cache(state.kernel.aot_cache());
+        .with_aot_cache(state.kernel.aot_cache())
+        .with_precompiler(precompiler);
     supervisor.spawn("maintenance", maint.run(shutdown_rx.clone()));
     let state_clone = state.clone();
     supervisor.spawn("rpc-server", async move {

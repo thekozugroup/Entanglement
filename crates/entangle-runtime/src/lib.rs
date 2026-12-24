@@ -47,7 +47,7 @@ pub use integrity::{check_trusted_executor, verify_deterministic, IntegrityError
 pub use kernel::{
     CapabilityDiff, ConsentRequired, DisabledPlugins, ExpectedPackage, Kernel, KernelConfig,
     LoadOptions, LoadOutcome, LoadedPluginInfo, MaxTierOutcome, MaxTierRefusal, PluginSource,
-    Replaced,
+    Precompiled, Replaced,
 };
 pub use lifecycle::{LifecycleEvent, LifecyclePhase};
 pub use loader::PluginPackage;

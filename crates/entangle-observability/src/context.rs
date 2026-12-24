@@ -219,6 +219,8 @@ pub struct SpanEvent {
     pub name: String,
     /// The event's fields.
     pub attributes: Vec<(String, AttrValue)>,
+    /// The event is a line a plugin printed (see [`is_plugin_output`]).
+    pub plugin_output: bool,
 }
 
 /// Final status of a span.
@@ -493,6 +495,7 @@ where
                 time: SystemTime::now(),
                 name: clip(message),
                 attributes: visitor.fields,
+                plugin_output,
             });
         }
     }
