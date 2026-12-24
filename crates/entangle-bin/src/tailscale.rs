@@ -14,18 +14,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use entangle_mesh_tailscale::TailscalePeer;
 use entangle_mesh_tailscale::{
     AclMode, LivenessHandle, LivenessSnapshot, MeshTailscale, MeshTailscaleConfig, PeerAllowlist,
     TailscaleStatus,
 };
-use entangle_peers::{PeerStore, TrustLevel};
-use entangle_scheduler::{RemoteTaskServer, StreamServer, WorkerInfo, WorkerPool};
+use entangle_peers::PeerStore;
+use entangle_scheduler::{RemoteTaskServer, StreamServer};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 use tokio::sync::watch;
 
 use crate::config::MeshConfig;
+use crate::worker_feed::WorkerFeed;
 
 /// `true` when the daemon should run the `mesh.tailscale` transport.
 ///
@@ -44,22 +44,23 @@ pub fn enabled(mesh: &MeshConfig) -> bool {
     mesh.tailscale.enabled && listed
 }
 
-/// The peer store as the transport's allowlist (fails closed; revoked peers
-/// are not allowed).
+/// The peer store as the transport's allowlist: who may connect (fails
+/// closed; observers are allowed, revoked peers are not). Who may run work
+/// is decided by the scheduler's gate ([`crate::remote::PeerStoreAllowlist`]).
 #[derive(Clone)]
 pub struct StoreAllowlist(PeerStore);
 
 impl std::fmt::Debug for StoreAllowlist {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StoreAllowlist")
-            .field("trusted_peers", &self.0.len())
+            .field("trusted_peers", &self.0.trusted_count())
             .finish()
     }
 }
 
 impl PeerAllowlist for StoreAllowlist {
     fn is_allowed(&self, peer: &PeerId) -> bool {
-        matches!(self.0.get(peer), Some(p) if p.trust != TrustLevel::Revoked)
+        self.0.may_connect(peer)
     }
 }
 
@@ -104,103 +105,6 @@ pub fn build_config(mesh: &MeshConfig, store: PeerStore) -> anyhow::Result<MeshT
     })
 }
 
-/// Feeds tailnet-discovered peers into the scheduler's worker pool.
-///
-/// Placement only considers pool members, and mDNS is the only other feeder,
-/// so without this a peer reachable over the tailnet alone could never be
-/// chosen for remote work. Only trusted, non-revoked peers are added.
-/// A tailnet probe says nothing about hardware, so a peer the pool already
-/// knows (from mDNS) keeps its advertised capabilities and is only
-/// refreshed; a peer new to the pool gets a conservative default
-/// (one core, no memory, no GPU), so only light tasks are placed on it
-/// until an mDNS advert says more. Entries this feeder added are
-/// removed again when the peer leaves the candidate set or the tailnet
-/// stops being active.
-pub struct TailnetWorkers {
-    pool: WorkerPool,
-    store: PeerStore,
-    local_peer: PeerId,
-    added: std::sync::Mutex<std::collections::HashSet<PeerId>>,
-}
-
-impl TailnetWorkers {
-    /// A feeder for `pool`, gated by `store`'s trust records.
-    pub fn new(pool: WorkerPool, store: PeerStore, local_peer: PeerId) -> Self {
-        Self {
-            pool,
-            store,
-            local_peer,
-            added: std::sync::Mutex::new(std::collections::HashSet::new()),
-        }
-    }
-
-    /// Make the pool reflect `candidates` (one discovery round).
-    pub fn sync(&self, candidates: &[TailscalePeer]) {
-        let mut added = self.added.lock().unwrap_or_else(|e| e.into_inner());
-        let mut present = std::collections::HashSet::new();
-        for c in candidates {
-            if c.peer_id == self.local_peer {
-                continue;
-            }
-            let Some(record) = self.store.get(&c.peer_id) else {
-                continue;
-            };
-            if record.trust == TrustLevel::Revoked {
-                continue;
-            }
-            present.insert(c.peer_id);
-            let known = self
-                .pool
-                .live(Duration::MAX)
-                .into_iter()
-                .find(|w| w.peer_id == c.peer_id);
-            match known {
-                // Keep what mDNS (or an earlier round) recorded; refresh it.
-                Some(info) => {
-                    self.pool.upsert(info);
-                }
-                None => {
-                    let name = if record.display_name.is_empty() {
-                        c.magic_dns.clone()
-                    } else {
-                        record.display_name.clone()
-                    };
-                    if self.pool.upsert(default_worker(c.peer_id, name)) {
-                        added.insert(c.peer_id);
-                    }
-                }
-            }
-        }
-        // Peers this feeder added that the tailnet no longer offers.
-        let gone: Vec<PeerId> = added.difference(&present).copied().collect();
-        for id in gone {
-            self.pool.remove(&id);
-            added.remove(&id);
-        }
-    }
-
-    /// The tailnet is not active: forget every peer this feeder added.
-    pub fn clear(&self) {
-        self.sync(&[]);
-    }
-}
-
-/// What the pool knows about a peer seen only over the tailnet.
-fn default_worker(peer_id: PeerId, display_name: String) -> WorkerInfo {
-    WorkerInfo {
-        peer_id,
-        display_name,
-        cpu_cores: 1.0,
-        memory_bytes: 0,
-        gpu: None,
-        npu: None,
-        network_bandwidth_bps: 0,
-        rtt_ms: 20,
-        load: 0.0,
-        cost: 1.0,
-    }
-}
-
 /// How often discovery re-enumerates the tailnet while it is active.
 pub const DISCOVERY_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -214,7 +118,7 @@ pub async fn run_discovery(
     mut state: watch::Receiver<LivenessSnapshot>,
     status: watch::Receiver<Option<Arc<TailscaleStatus>>>,
     every: Duration,
-    workers: Option<Arc<TailnetWorkers>>,
+    workers: Option<Arc<WorkerFeed>>,
 ) {
     loop {
         if state.borrow().is_active() {
@@ -223,13 +127,13 @@ pub async fn run_discovery(
                 let found = t.discover(&st).await;
                 tracing::debug!(candidates = found.len(), "mesh.tailscale discovery round");
                 if let Some(w) = &workers {
-                    w.sync(&found);
+                    w.set_tailnet(found);
                 }
             }
         } else {
             let dropped = t.clear_candidates();
             if let Some(w) = &workers {
-                w.clear();
+                w.set_tailnet(Vec::new());
             }
             if dropped > 0 {
                 tracing::info!(
@@ -341,7 +245,7 @@ pub async fn start(
     store: PeerStore,
     tasks: Option<Arc<RemoteTaskServer>>,
     streams: Option<Arc<StreamServer>>,
-    workers: Option<Arc<TailnetWorkers>>,
+    workers: Option<Arc<WorkerFeed>>,
 ) -> anyhow::Result<TailscaleRuntime> {
     let cfg = build_config(mesh, store)?;
     check_version(mesh).await?;
@@ -556,6 +460,7 @@ mod version_tests {
 mod discovery_tests {
     use super::*;
     use entangle_mesh_tailscale::{AddressPolicy, TailnetState};
+    use entangle_scheduler::WorkerPool;
 
     async fn eventually(mut f: impl FnMut() -> bool) -> bool {
         for _ in 0..60 {
@@ -578,67 +483,10 @@ mod discovery_tests {
     // Needs a second loopback address (127.0.0.3): Linux routes all of 127/8
     // to `lo`; other systems configure only 127.0.0.1 by default.
 
-    fn candidate(id_key: &IdentityKeyPair) -> TailscalePeer {
-        TailscalePeer::new(
-            *id_key.public().as_bytes(),
-            "100.64.0.9:7002".parse().unwrap(),
-        )
-    }
-
-    fn store_with(keys: &[(&IdentityKeyPair, TrustLevel)]) -> PeerStore {
-        let store = PeerStore::new();
-        for (k, trust) in keys {
-            let id = PeerId::from_public_key_bytes(k.public().as_bytes());
-            let mut p = entangle_peers::TrustedPeer::new(
-                id,
-                hex::encode(k.public().as_bytes()),
-                "peer".into(),
-            );
-            p.trust = *trust;
-            store.add(p).unwrap();
-        }
-        store
-    }
-
-    #[test]
-    fn tailnet_only_peers_reach_the_worker_pool_when_trusted() {
-        let (a, b, stranger, revoked) = (
-            IdentityKeyPair::generate(),
-            IdentityKeyPair::generate(),
-            IdentityKeyPair::generate(),
-            IdentityKeyPair::generate(),
-        );
-        let store = store_with(&[(&a, TrustLevel::Trusted), (&revoked, TrustLevel::Revoked)]);
-        let pool = WorkerPool::new();
-        let me = PeerId::from_public_key_bytes(b.public().as_bytes());
-        let feeder = TailnetWorkers::new(pool.clone(), store, me);
-
-        feeder.sync(&[candidate(&a), candidate(&stranger), candidate(&revoked)]);
-        let live = pool.live(Duration::from_secs(60));
-        let a_id = PeerId::from_public_key_bytes(a.public().as_bytes());
-        assert_eq!(live.len(), 1, "only the trusted peer is placed: {live:?}");
-        assert_eq!(live[0].peer_id, a_id);
-
-        // A peer mDNS described keeps its hardware.
-        let mut rich = live[0].clone();
-        rich.cpu_cores = 32.0;
-        pool.upsert(rich);
-        feeder.sync(&[candidate(&a)]);
-        assert_eq!(pool.live(Duration::from_secs(60))[0].cpu_cores, 32.0);
-
-        // Leaving the tailnet drops what this feeder added, not other peers.
-        let other = IdentityKeyPair::generate();
-        let other_id = PeerId::from_public_key_bytes(other.public().as_bytes());
-        pool.upsert(default_worker(other_id, "mdns".into()));
-        feeder.clear();
-        let ids: Vec<_> = pool.live(Duration::MAX).iter().map(|w| w.peer_id).collect();
-        assert!(!ids.contains(&a_id), "the tailnet is gone: {ids:?}");
-        assert!(ids.contains(&other_id), "an unrelated entry stays");
-    }
-
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn leaving_active_forgets_every_tailnet_candidate() {
+        let id_b = IdentityKeyPair::generate();
         let lo = |last: u8| std::net::IpAddr::from([127, 0, 0, last]);
         let cfg = |ip, port| MeshTailscaleConfig {
             acl_mode: AclMode::TrustTailnet,
@@ -648,9 +496,7 @@ mod discovery_tests {
             ..MeshTailscaleConfig::default()
         };
         // B on 127.0.0.1:P; A probes port P (it listens on 127.0.0.3:P).
-        let b = MeshTailscale::start(&IdentityKeyPair::generate(), cfg(lo(1), 0))
-            .await
-            .unwrap();
+        let b = MeshTailscale::start(&id_b, cfg(lo(1), 0)).await.unwrap();
         let port = b.local_addr().port();
         let a = MeshTailscale::start(&IdentityKeyPair::generate(), cfg(lo(3), port))
             .await
@@ -661,17 +507,30 @@ mod discovery_tests {
 
         let (state_tx, state_rx) = watch::channel(snapshot(TailnetState::Active, 1));
         let (_status_tx, status_rx) = watch::channel(Some(st));
+        // B is trusted, so the discovery round also makes it a worker.
+        let store = PeerStore::new();
+        let key = id_b.public();
+        store
+            .add(entangle_peers::TrustedPeer::new(
+                b.local_peer_id(),
+                hex::encode(key.as_bytes()),
+                "b".into(),
+            ))
+            .unwrap();
+        let pool = WorkerPool::new();
+        let feed = Arc::new(WorkerFeed::new(pool.clone(), store, a.local_peer_id()));
         let task = tokio::spawn(run_discovery(
             a.clone(),
             state_rx,
             status_rx,
             Duration::from_secs(3600),
-            None,
+            Some(feed),
         ));
         assert!(
             eventually(|| a.candidates().len() == 1).await,
             "B discovered"
         );
+        assert!(eventually(|| pool.len() == 1).await, "B is a worker");
 
         // `tailscale logout`: liveness confirms `stopped`.
         let stopped = TailnetState::Stopped {
@@ -683,6 +542,7 @@ mod discovery_tests {
             "peers reachable only via mesh.tailscale must be marked unreachable: {:?}",
             a.candidates()
         );
+        assert!(eventually(|| pool.is_empty()).await, "no worker is left");
         task.abort();
     }
 }

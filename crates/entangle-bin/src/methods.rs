@@ -798,9 +798,11 @@ struct MeshPeerView {
     port: u16,
     version: String,
     last_seen_secs_ago: u64,
-    /// Present (and not revoked) in the local PeerStore. Never inferred from a
+    /// The local PeerStore trusts the peer to run work. Never inferred from a
     /// sighting.
     trusted: bool,
+    /// Paired in the local PeerStore, but only as an observer.
+    observer: bool,
     /// Whether the peer's advertised addresses have been cryptographically
     /// proven to belong to it. Always `false` in Phase 1 — mDNS sightings are
     /// unauthenticated, so no address ownership is verified.
@@ -822,13 +824,13 @@ struct MeshPeersView {
 /// Merge rules:
 /// - Sighted peers seed the list with `trusted=false` and their live
 ///   addresses/version.
-/// - Each non-revoked PeerStore entry is overlaid: it sets `trusted=true` and
-///   supplies the authoritative display name; a matching sighting keeps its
+/// - Each non-revoked PeerStore entry is overlaid: it sets `trusted=true` if
+///   the peer may run work (not for an observer) and supplies the
+///   authoritative display name; a matching sighting keeps its
 ///   live (still-unverified) addresses.
-/// - Trusted-but-not-sighted peers appear with empty `addresses` and
+/// - Paired-but-not-sighted peers appear with empty `addresses` and
 ///   `last_seen_secs_ago` derived from `last_seen_at`.
 async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> String {
-    use entangle_peers::TrustLevel;
     use entangle_types::peer_id::PeerId;
     use std::collections::HashMap;
     use std::time::SystemTime;
@@ -838,7 +840,7 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
         .peer_store
         .list()
         .into_iter()
-        .filter(|p| p.trust != TrustLevel::Revoked)
+        .filter(|p| p.trust.may_connect())
         .map(|p| (p.peer_id, p))
         .collect();
 
@@ -867,6 +869,7 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
                 version: p.version.clone(),
                 last_seen_secs_ago,
                 trusted: false,
+                observer: false,
                 addresses_verified: false,
             },
         );
@@ -878,7 +881,8 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
             Some(view) => {
                 // Both sighted and trusted: keep the live (unverified) addresses
                 // but take trust + authoritative display name from the store.
-                view.trusted = true;
+                view.trusted = tp.trust.may_execute();
+                view.observer = !tp.trust.may_execute();
                 view.display_name = tp.display_name.clone();
             }
             None => {
@@ -899,7 +903,8 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
                         port: 0,
                         version: String::new(),
                         last_seen_secs_ago,
-                        trusted: true,
+                        trusted: tp.trust.may_execute(),
+                        observer: !tp.trust.may_execute(),
                         addresses_verified: false,
                     },
                 );
@@ -916,20 +921,13 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
 /// Return this node's mesh status.
 ///
 /// `local_peer_id` is the real identity-derived hex. `trusted_peer_count` is
-/// the live non-revoked count from the PeerStore, while `seen_peer_count` is
+/// the live count of peers that may run work from the PeerStore, while `seen_peer_count` is
 /// the live count of discovery sightings (which may include untrusted peers) —
 /// the two are distinct and must not be conflated. `transports_active`
 /// reflects what is actually running: `["local"]` when mDNS discovery is up,
 /// `[]` when no transport is configured.
 async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> String {
-    use entangle_peers::TrustLevel;
-
-    let trusted_peer_count = state
-        .peer_store
-        .list()
-        .into_iter()
-        .filter(|p| p.trust != TrustLevel::Revoked)
-        .count();
+    let trusted_peer_count = state.peer_store.trusted_count();
 
     // Derive both the seen count and the transport list from the live
     // discovery handle rather than hardcoding either.

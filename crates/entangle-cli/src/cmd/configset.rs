@@ -941,7 +941,7 @@ pub fn validate_as_daemon(
     })?;
     if cfg.mesh.multi_node && !has_trusted_peer(peers) {
         bail!(
-            "ENTANGLE-E0882: [mesh] multi_node = true needs at least one paired peer, and \
+            "ENTANGLE-E0882: [mesh] multi_node = true needs at least one trusted peer, and \
              {} has none: the daemon would refuse to start (ENTANGLE-E0050). Pair a device \
              first (`entangle pair --print-code` here, `entangle pair <code>` there), then set it",
             peers.display()
@@ -952,7 +952,7 @@ pub fn validate_as_daemon(
 
 fn has_trusted_peer(peers: &std::path::Path) -> bool {
     entangle_peers::PeerStore::open(peers)
-        .map(|s| !s.is_empty())
+        .map(|s| s.trusted_count() > 0)
         .unwrap_or(false)
 }
 

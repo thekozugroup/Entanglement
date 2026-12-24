@@ -925,7 +925,7 @@ pub(crate) async fn ensure_initialised(
     if !transports.is_empty() {
         println!("\n{}", Style::stdout().bold("Pairing"));
         let has_peer = entangle_peers::PeerStore::open(&peers_path)
-            .map(|s| !s.is_empty())
+            .map(|s| s.trusted_count() > 0)
             .unwrap_or(false);
         if has_peer {
             println!("A paired device is already on the allowlist.");

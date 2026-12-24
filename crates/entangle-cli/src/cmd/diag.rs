@@ -155,7 +155,9 @@ pub fn render_text(r: &DiagMeshResult) -> String {
     }
 
     let _ = writeln!(out, "\nTrusted peers ({})", r.peers.len());
-    if r.peers.is_empty() {
+    if let Some(why) = &r.peer_store_error {
+        let _ = writeln!(out, "  ! every peer is refused: {why}");
+    } else if r.peers.is_empty() {
         let _ = writeln!(out, "  (none) — pair a device with `entangle pair`");
     }
     for p in &r.peers {
@@ -315,6 +317,7 @@ mod tests {
             ],
             untrusted_sightings: 1,
             probed: true,
+            peer_store_error: None,
         }
     }
 

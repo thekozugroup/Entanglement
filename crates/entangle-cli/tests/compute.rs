@@ -466,6 +466,18 @@ fn compute_stream_needs_a_paired_peer_or_allow_local() {
         .failure()
         .stderr(predicate::str::contains("ENTANGLE-E0430"))
         .stderr(predicate::str::contains("[scheduler] peers"));
+
+    // An observer may be queried, but is given no work.
+    let store = entangle_peers::PeerStore::open(tmp.path().join(".entangle/peers.toml")).unwrap();
+    let mut observer = store.get(&paired_id).unwrap();
+    observer.trust = entangle_peers::TrustLevel::Observer;
+    store.add(observer).unwrap();
+    entangle(&tmp)
+        .args(["compute", "stream", PLUGIN, "--peer", &paired_id.to_hex()])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("ENTANGLE-E0108"))
+        .stderr(predicate::str::contains("observer"));
 }
 
 /// When nothing can carry the stream to a paired peer, the command fails

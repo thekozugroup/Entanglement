@@ -13,7 +13,7 @@
 //!   active) and `iroh` (`[scheduler] peers`), ordered by `[mesh]
 //!   preferred` / `[mesh.overrides]`.
 //!
-//! mDNS sightings become `local` dial targets only for trusted,
+//! mDNS sightings become `local` dial targets only for paired,
 //! non-revoked peers that advertise their key and mesh port
 //! ([`track_sighting`]); the QUIC handshake then authenticates the key, so
 //! a spoofed sighting can at worst point at an address that fails to
@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use entangle_mesh_iroh::{IrohPeer, MeshIroh};
 use entangle_mesh_local::{DiscoveryEvent, PeerSeen};
-use entangle_peers::{PeerStore, TrustLevel};
+use entangle_peers::PeerStore;
 use entangle_runtime::Kernel;
 use entangle_scheduler::capability::CapabilityGate;
 use entangle_scheduler::{PeerDirectory, RemoteTaskServer, StreamServer, TransportKind};
@@ -99,10 +99,6 @@ pub fn serve_on_iroh(
     ]
 }
 
-fn trusted(store: &PeerStore, peer: &PeerId) -> bool {
-    matches!(store.get(peer), Some(p) if p.trust != TrustLevel::Revoked)
-}
-
 /// The `mesh.local` dial target an mDNS sighting gives: its advertised key
 /// and every resolved address on its advertised mesh port. `None` when the
 /// sighting carries no key or no address.
@@ -114,7 +110,7 @@ pub fn sighting_route(seen: &PeerSeen) -> Option<IrohPeer> {
 }
 
 /// Keep `sightings` — the `local` link's address book — in step with one
-/// discovery event: trusted, non-revoked, dialable peers other than this
+/// discovery event: paired, non-revoked, dialable peers other than this
 /// node are (re)inserted; anything else, and a peer that disappeared, is
 /// removed.
 pub fn track_sighting(
@@ -126,7 +122,7 @@ pub fn track_sighting(
     match event {
         DiscoveryEvent::PeerAppeared(p) | DiscoveryEvent::PeerUpdated(p) => {
             match sighting_route(p) {
-                Some(route) if p.peer_id != local && trusted(store, &p.peer_id) => {
+                Some(route) if p.peer_id != local && store.may_connect(&p.peer_id) => {
                     sightings.insert(route);
                 }
                 _ => {

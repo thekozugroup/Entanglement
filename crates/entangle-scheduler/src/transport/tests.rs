@@ -798,3 +798,37 @@ async fn a_frame_is_built_only_for_the_attempt_that_connected() {
     assert_eq!(built.load(Ordering::SeqCst), 1);
     assert_eq!(*slow.sent.lock(), [b"late".to_vec()]);
 }
+
+/// Trust is asked for each request: a peer that lost it has no candidate,
+/// although a link still knows its address. Diagnostics on one transport
+/// still reach it.
+#[tokio::test]
+async fn an_untrusted_peer_has_no_route() {
+    #[derive(Debug, Default)]
+    struct Switch(std::sync::atomic::AtomicBool);
+    impl crate::remote::PeerAllowlist for Switch {
+        fn is_authorized(&self, _: &PeerId) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+    let p = peer(1);
+    let trust = Arc::new(Switch::default());
+    trust.0.store(true, Ordering::SeqCst);
+    let link = Scripted::answering(TransportKind::Iroh, p);
+    let r = TransportRouter::new(peer(9))
+        .with_link(link.clone())
+        .with_allowlist(trust.clone());
+    r.request(p, b"x", None).await.unwrap();
+    assert_eq!(link.calls.load(Ordering::SeqCst), 1);
+
+    trust.0.store(false, Ordering::SeqCst);
+    let e = r.request(p, b"x", None).await.unwrap_err();
+    assert!(
+        matches!(&e, RouteError::NoRoute { detail, .. } if detail.contains("not trusted")),
+        "{e}"
+    );
+    assert_eq!(link.calls.load(Ordering::SeqCst), 1, "nothing was dialled");
+    let plan = r.plan(&p);
+    assert!(plan.candidates.is_empty() && !plan.skipped.is_empty());
+    r.request(p, b"x", Some(TransportKind::Iroh)).await.unwrap();
+}

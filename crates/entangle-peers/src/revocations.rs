@@ -20,24 +20,26 @@
 //! reason = "peers remove"
 //! ```
 //!
-//! A reader re-checks the file (path, inode, size, modification time) on
-//! every query and reloads it when it changed, so a daemon sees a CLI
-//! revocation at once, without a restart. A file that exists but cannot be
-//! read or parsed is an **error** — callers that gate on it refuse every
-//! token rather than treat it as empty.
+//! A reader re-checks the file's stamp on every query and reloads it when it
+//! changed, so a daemon sees a CLI revocation at once, without a restart. A
+//! file that exists but cannot be read or parsed is an **error**
+//! (`ENTANGLE-E0107`) — callers that gate on it refuse every token rather
+//! than treat it as empty.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use entangle_fsutil::{write_private_atomically, FileLock};
+use entangle_fsutil::{read_state_file, write_private_atomically, FileLock};
 use entangle_types::peer_id::PeerId;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
+use crate::cache::{FileCache, MAX_FILE_BYTES};
 use crate::errors::PeerStoreError;
 use crate::peer::{TrustLevel, TrustedPeer};
-use crate::store::PeerStore;
+use crate::store::{utf8, PeerStore};
 
 /// File name of the revocation set inside `~/.entangle/`.
 pub const REVOCATIONS_FILE: &str = "revoked-tokens.toml";
@@ -62,18 +64,9 @@ struct DiskFormat {
     entries: Vec<RevokedToken>,
 }
 
-/// What identifies one version of the file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stamp {
-    inode: u64,
-    len: u64,
-    modified: Option<SystemTime>,
-}
-
+/// The parsed set.
 #[derive(Default)]
-struct Cache {
-    /// `None`: not loaded yet, or the file did not exist when last checked.
-    stamp: Option<Stamp>,
+struct Revoked {
     entries: Vec<RevokedToken>,
     ids: HashSet<Vec<u8>>,
 }
@@ -81,16 +74,19 @@ struct Cache {
 /// The persisted revocation set. Clone is not provided: share it in an
 /// `Arc`.
 pub struct RevocationStore {
-    path: Option<PathBuf>,
-    cache: RwLock<Cache>,
+    backing: Backing,
+}
+
+enum Backing {
+    Memory(RwLock<Arc<Revoked>>),
+    File(FileCache<Revoked>),
 }
 
 impl std::fmt::Debug for RevocationStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RevocationStore")
-            .field("path", &self.path)
-            .field("revoked", &self.cache.read().ids.len())
-            .finish()
+            .field("path", &self.path())
+            .finish_non_exhaustive()
     }
 }
 
@@ -104,19 +100,15 @@ impl RevocationStore {
     /// An in-memory set (tests).
     pub fn new() -> Self {
         Self {
-            path: None,
-            cache: RwLock::new(Cache::default()),
+            backing: Backing::Memory(RwLock::default()),
         }
     }
 
     /// The set persisted at `path` (created on the first revocation). Fails
     /// if the file exists but cannot be read or parsed.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, PeerStoreError> {
-        let store = Self {
-            path: Some(path.as_ref().to_path_buf()),
-            cache: RwLock::new(Cache::default()),
-        };
-        store.refresh()?;
+        let store = Self::at(path);
+        store.current()?;
         Ok(store)
     }
 
@@ -127,14 +119,24 @@ impl RevocationStore {
     /// fail closed per query instead.
     pub fn at(path: impl AsRef<Path>) -> Self {
         Self {
-            path: Some(path.as_ref().to_path_buf()),
-            cache: RwLock::new(Cache::default()),
+            backing: Backing::File(FileCache::new(path.as_ref(), parse)),
         }
     }
 
     /// The backing file, if persistent.
     pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        match &self.backing {
+            Backing::Memory(_) => None,
+            Backing::File(file) => Some(file.path()),
+        }
+    }
+
+    /// The set as it is now.
+    fn current(&self) -> Result<Arc<Revoked>, PeerStoreError> {
+        match &self.backing {
+            Backing::Memory(set) => Ok(Arc::clone(&set.read())),
+            Backing::File(file) => file.current(),
+        }
     }
 
     /// Add `ids` (raw revocation ids of a token issued to `peer`) to the
@@ -169,11 +171,15 @@ impl RevocationStore {
             }
             added
         };
-        let Some(path) = &self.path else {
-            let mut cache = self.cache.write();
-            let added = add(&mut cache.entries);
-            cache.ids.extend(ids.iter().cloned());
-            return Ok(added);
+        let path = match &self.backing {
+            Backing::Memory(set) => {
+                let mut set = set.write();
+                let mut entries = set.entries.clone();
+                let added = add(&mut entries);
+                *set = Arc::new(Revoked::new(entries)?);
+                return Ok(added);
+            }
+            Backing::File(file) => file.path(),
         };
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -181,84 +187,55 @@ impl RevocationStore {
             }
         }
         let _lock = FileLock::acquire(path)?;
-        let mut entries = read_file(path)?.unwrap_or_default();
+        let mut entries = match read_state_file(path, MAX_FILE_BYTES)? {
+            Some(contents) => parse(&contents.bytes)?.entries,
+            None => Vec::new(),
+        };
         let added = add(&mut entries);
         if added > 0 {
             let text = toml::to_string(&DiskFormat { entries })?;
             write_private_atomically(path, text.as_bytes())?;
         }
-        drop(_lock);
-        self.refresh()?;
         Ok(added)
     }
 
     /// Whether any of `ids` is revoked, re-reading the file if it changed.
     pub fn any_revoked(&self, ids: &[Vec<u8>]) -> Result<bool, PeerStoreError> {
-        self.refresh()?;
-        let cache = self.cache.read();
-        Ok(ids.iter().any(|id| cache.ids.contains(id)))
+        let set = self.current()?;
+        Ok(ids.iter().any(|id| set.ids.contains(id)))
     }
 
     /// Every revoked id, re-reading the file if it changed.
     pub fn list(&self) -> Result<Vec<RevokedToken>, PeerStoreError> {
-        self.refresh()?;
-        Ok(self.cache.read().entries.clone())
+        Ok(self.current()?.entries.clone())
     }
 
     /// Number of revoked ids.
     pub fn len(&self) -> Result<usize, PeerStoreError> {
-        self.refresh()?;
-        Ok(self.cache.read().ids.len())
+        Ok(self.current()?.ids.len())
     }
 
     /// Whether nothing is revoked.
     pub fn is_empty(&self) -> Result<bool, PeerStoreError> {
         Ok(self.len()? == 0)
     }
+}
 
-    /// Reload the cache when the file changed (or appeared, or vanished).
-    fn refresh(&self) -> Result<(), PeerStoreError> {
-        let Some(path) = &self.path else {
-            return Ok(());
-        };
-        let stamp = match std::fs::metadata(path) {
-            Ok(meta) => {
-                use std::os::unix::fs::MetadataExt as _;
-                Some(Stamp {
-                    inode: meta.ino(),
-                    len: meta.len(),
-                    modified: meta.modified().ok(),
-                })
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
-        if stamp.is_some() && self.cache.read().stamp == stamp {
-            return Ok(());
-        }
-        let entries = read_file(path)?.unwrap_or_default();
-        let mut ids = HashSet::with_capacity(entries.len());
-        for e in &entries {
-            let id = hex::decode(&e.id)
-                .map_err(|err| PeerStoreError::Hex(format!("revoked id {:?}: {err}", e.id)))?;
-            ids.insert(id);
-        }
-        *self.cache.write() = Cache {
-            stamp,
-            entries,
-            ids,
-        };
-        Ok(())
+impl Revoked {
+    fn new(entries: Vec<RevokedToken>) -> Result<Self, PeerStoreError> {
+        let ids = entries
+            .iter()
+            .map(|e| {
+                hex::decode(&e.id)
+                    .map_err(|err| PeerStoreError::Hex(format!("revoked id {:?}: {err}", e.id)))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { entries, ids })
     }
 }
 
-/// The parsed file, `None` when it does not exist.
-fn read_file(path: &Path) -> Result<Option<Vec<RevokedToken>>, PeerStoreError> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(toml::from_str::<DiskFormat>(&text)?.entries)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+fn parse(bytes: &[u8]) -> Result<Revoked, PeerStoreError> {
+    Revoked::new(toml::from_str::<DiskFormat>(utf8(bytes)?)?.entries)
 }
 
 impl PeerStore {
@@ -270,7 +247,7 @@ impl PeerStore {
         peer_id: &PeerId,
         revocations: &RevocationStore,
     ) -> Result<Option<TrustedPeer>, PeerStoreError> {
-        let current = self.reload_one(peer_id)?;
+        let current = self.record(peer_id)?;
         if let Some(peer) = &current {
             revocations.revoke(&peer.issued_revocation_ids(), peer_id, "peers remove")?;
         }
@@ -285,7 +262,7 @@ impl PeerStore {
         revocations: &RevocationStore,
     ) -> Result<(), PeerStoreError> {
         let peer = self
-            .reload_one(peer_id)?
+            .record(peer_id)?
             .ok_or_else(|| PeerStoreError::NotFound(peer_id.to_hex()))?;
         revocations.revoke(&peer.issued_revocation_ids(), peer_id, "peer revoked")?;
         self.revoke(peer_id)
@@ -299,7 +276,7 @@ impl PeerStore {
         peer: TrustedPeer,
         revocations: &RevocationStore,
     ) -> Result<(), PeerStoreError> {
-        if let Some(old) = self.reload_one(&peer.peer_id)? {
+        if let Some(old) = self.record(&peer.peer_id)? {
             let fresh: HashSet<String> = peer.issued_token_revocation_ids.iter().cloned().collect();
             let stale: Vec<Vec<u8>> = old
                 .issued_revocation_ids()
@@ -316,7 +293,7 @@ impl PeerStore {
     /// revocation ids) unless `peer` carries its own, so re-trusting a
     /// paired peer never loses the ability to revoke what it was issued.
     pub fn add_keeping_tokens(&self, mut peer: TrustedPeer) -> Result<(), PeerStoreError> {
-        if let Some(old) = self.reload_one(&peer.peer_id)? {
+        if let Some(old) = self.record(&peer.peer_id)? {
             if peer.capability_token.is_none() && old.trust != TrustLevel::Revoked {
                 peer.capability_token = old.capability_token;
             }
@@ -329,11 +306,8 @@ impl PeerStore {
 
     /// The current on-disk record of `peer_id` (in-memory for a
     /// non-persistent store).
-    fn reload_one(&self, peer_id: &PeerId) -> Result<Option<TrustedPeer>, PeerStoreError> {
-        match self.path() {
-            Some(path) => Ok(PeerStore::open(path)?.get(peer_id)),
-            None => Ok(self.get(peer_id)),
-        }
+    fn record(&self, peer_id: &PeerId) -> Result<Option<TrustedPeer>, PeerStoreError> {
+        Ok(self.current()?.get(peer_id).cloned())
     }
 }
 

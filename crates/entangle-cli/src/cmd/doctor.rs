@@ -7,7 +7,7 @@ use std::io::IsTerminal as _;
 use std::path::Path;
 
 use crate::config::{self, entangle_dir};
-use entangle_peers::PeerStore;
+use entangle_peers::{PeerStore, TrustLevel};
 use entangle_signing::{IdentityKeyPair, Keyring};
 
 // ---------------------------------------------------------------------------
@@ -197,20 +197,61 @@ fn check_peers() -> CheckResult {
     }
 
     match PeerStore::open(&peers_path) {
-        Err(e) => CheckResult::fail("peers", "parse error", format!("{e}")),
+        Err(e) => CheckResult::fail(
+            "peers",
+            "peers.toml cannot be used: every peer is refused",
+            format!("fix {}: {}", peers_path.display(), one_line(&e)),
+        ),
         Ok(store) => {
-            let n = store.len();
-            if multi_node && store.is_empty() {
+            let trusted = store.trusted_count();
+            let all = store.list();
+            let count = |level| all.iter().filter(|p| p.trust == level).count();
+            let mut summary = format!("{trusted} trusted peer(s)");
+            for (n, level) in [
+                (count(TrustLevel::Observer), "observer"),
+                (count(TrustLevel::Revoked), "revoked"),
+            ] {
+                if n > 0 {
+                    summary.push_str(&format!(", {n} {level}"));
+                }
+            }
+            if multi_node && trusted == 0 {
                 CheckResult::warn(
                     "peers",
-                    "multi_node enabled but peers.toml empty",
-                    "daemon will refuse to start — run `entangle pair` to add peers",
+                    "multi_node enabled but no peer in peers.toml is trusted",
+                    format!(
+                        "{summary}: daemon will refuse to start — run `entangle pair` to add peers"
+                    ),
                 )
             } else {
-                CheckResult::ok("peers", format!("{n} trusted peer(s)"))
+                CheckResult::ok("peers", summary)
             }
         }
     }
+}
+
+/// The capability-token revocation set (`revoked-tokens.toml`).
+fn check_revoked_tokens() -> CheckResult {
+    const NAME: &str = "revoked-tokens";
+    let path = entangle_dir().join(entangle_peers::REVOCATIONS_FILE);
+    match entangle_peers::RevocationStore::open(&path).and_then(|set| set.len()) {
+        Err(e) => CheckResult::fail(
+            NAME,
+            "the revocation set cannot be used: every remote request is refused",
+            format!("fix {}: {}", path.display(), one_line(&e)),
+        ),
+        Ok(n) => CheckResult::ok(NAME, format!("{n} revoked capability token id(s)")),
+    }
+}
+
+/// An error on one line (a TOML error quotes the file on several).
+fn one_line(e: &dyn std::fmt::Display) -> String {
+    e.to_string()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 // ---------------------------------------------------------------------------
@@ -975,6 +1016,7 @@ pub async fn run() -> anyhow::Result<()> {
         check_config(),
         check_keyring(),
         check_peers(),
+        check_revoked_tokens(),
         check_dir_perms(),
         check_rust_toolchain(),
         check_wasm_target(),

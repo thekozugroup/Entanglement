@@ -255,3 +255,77 @@ fn doctor_tailscale_row_does_not_call_an_unparsable_config_not_enabled() {
     assert!(!row.contains("not enabled"), "{row}");
     assert!(row.contains("parse"), "{row}");
 }
+
+// ---------------------------------------------------------------------------
+// peers and revoked-tokens rows: trust levels, damaged files.
+// ---------------------------------------------------------------------------
+
+/// The rows of a home whose `.entangle` holds `files`.
+fn rows_with(files: &[(&str, &str)]) -> (Vec<String>, bool) {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".entangle");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("identity.key"),
+        entangle_signing::IdentityKeyPair::generate().to_pem(),
+    )
+    .unwrap();
+    for (name, content) in files {
+        fs::write(dir.join(name), content).unwrap();
+    }
+    let output = doctor_cmd(home.path()).output().unwrap();
+    let lines = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    (lines, output.status.success())
+}
+
+fn row<'a>(lines: &'a [String], needle: &str) -> &'a str {
+    lines
+        .iter()
+        .find(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no {needle} row: {lines:#?}"))
+}
+
+#[test]
+fn doctor_fails_on_a_damaged_trust_file() {
+    let damaged = "[[peer]\nnot toml";
+    let (lines, success) = rows_with(&[("peers.toml", damaged), ("revoked-tokens.toml", damaged)]);
+    assert!(!success);
+    let peers = row(&lines, "every peer is refused");
+    assert!(peers.contains("[fail]"), "{peers}");
+    let revoked = row(&lines, "every remote request is refused");
+    assert!(
+        revoked.contains("[fail]") && revoked.contains("revoked-tokens"),
+        "{revoked}"
+    );
+}
+
+#[test]
+fn doctor_counts_only_trusted_peers() {
+    use entangle_peers::{PeerStore, TrustLevel, TrustedPeer};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("peers.toml");
+    let store = PeerStore::open(&path).unwrap();
+    let add = |seed: u8, trust| {
+        let key = [seed; 32];
+        let id = entangle_types::peer_id::PeerId::from_public_key_bytes(&key);
+        let mut peer = TrustedPeer::new(id, hex::encode(key), "p".into());
+        peer.trust = trust;
+        store.add(peer).unwrap();
+    };
+    add(1, TrustLevel::Revoked);
+    add(2, TrustLevel::Observer);
+    let config = ("config.toml", "[mesh]\nmulti_node = true\n");
+    let (lines, _) = rows_with(&[config, ("peers.toml", &fs::read_to_string(&path).unwrap())]);
+    let peers = row(&lines, "multi_node");
+    assert!(
+        peers.contains("[warn]") && peers.contains("0 trusted peer(s), 1 observer, 1 revoked"),
+        "{peers}"
+    );
+    add(3, TrustLevel::Trusted);
+    let (lines, _) = rows_with(&[config, ("peers.toml", &fs::read_to_string(&path).unwrap())]);
+    let peers = row(&lines, "1 trusted peer(s)");
+    assert!(peers.contains("[ok]"), "{peers}");
+}

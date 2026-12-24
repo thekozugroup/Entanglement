@@ -483,7 +483,7 @@ On device B: `entangle pair 734-291`
 
 > **Implementation note (deviations).** The `mesh.peer` tokens minted here have no expiry: they live until revoked locally (`entangle peers remove`; §6.5 gossip is not implemented), not 24 h as §6.1.1 states. Per-request attenuations carry the 60 s expiry. Control frames carry no token, since they execute nothing; task frames and stream `Open`s do.
 
-5. Pairing is bidirectional and revocable: `entangle peers list`, `entangle peers remove <nodeid>`. **Failure modes (each with an explicit message):**
+5. Pairing is bidirectional and revocable: `entangle peers list`, `entangle peers remove <nodeid>`. *Implementation note: the daemon follows `peers.toml`, so pairing and revoking take effect on the next request without a restart. An unreadable file denies every peer (`ENTANGLE-E0107`).* **Failure modes (each with an explicit message):**
 
 - *Code expired*: B says "code expired; ask A to run `entangle pair` again."
 - *Fingerprint mismatch*: hard error with a link to "what this means" docs (probable MITM on rendezvous).
@@ -803,6 +803,8 @@ Submitter accumulates the signed chain locally. On stall, disconnect, or `Cancel
 ### 7.2 Resource advertising
 
 Standard lifecycle §7.2 — gossiped capability surface records with cpu/gpu/npu/storage/links.
+
+*Implementation note (deviation): there is no gossip. A peer's hardware is known only from its mDNS record; a trusted peer known from the tailnet or from `[scheduler] peers` is placed as one core without memory or accelerators. The worker pool is refreshed every 20 s and holds only peers that are `trusted` in `peers.toml`.*
 
 ### 7.3 Placement
 

@@ -67,7 +67,7 @@ use entangle_mesh_iroh::{parse_node_addr, IrohPeer, MeshIroh, MeshIrohConfig, AL
 use entangle_mesh_tailscale::{
     LivenessSnapshot, MeshTailscale, MeshTailscaleConfig, StaticAllowlist as TailnetAllowlist,
 };
-use entangle_peers::{PeerStore, TrustLevel};
+use entangle_peers::PeerStore;
 use entangle_runtime::Kernel;
 use entangle_scheduler::stream::{
     ChunkPoll, StreamError, StreamHandle, StreamOptions, StreamServer, TRUSTED_EXECUTOR_HINT,
@@ -558,8 +558,7 @@ async fn browse_lan(peer: PeerId, store: &PeerStore) -> Result<PeerDirectory, St
     .flatten();
     let _ = discovery.shutdown();
     let sightings = PeerDirectory::new();
-    let trusted = matches!(store.get(&peer), Some(p) if p.trust != TrustLevel::Revoked);
-    if let Some(route) = found.filter(|_| trusted) {
+    if let Some(route) = found.filter(|_| store.may_execute(&peer)) {
         sightings.insert(route);
     }
     Ok(sightings)
@@ -597,6 +596,8 @@ fn stream_router(
             policy: routing.policy.clone(),
             metrics: None,
             capability_tokens: Some(Arc::new(tokens)),
+            // `run_remote` has just checked the one peer this run dials.
+            allowlist: None,
         },
     )
 }
@@ -697,15 +698,11 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
     let routing = Routing::from_config(&raw_config()?)?;
     let (peer, address) = resolve_target(spec, &routing)?;
     let store = PeerStore::open(config::entangle_dir().join("peers.toml"))?;
-    if !matches!(store.get(&peer), Some(p) if p.trust != TrustLevel::Revoked) {
-        anyhow::bail!(
-            "peer {peer} is not trusted: pair it first (`entangle mesh trust` / `entangle pair`)"
-        );
-    }
+    let record = store.require_executor(&peer)?;
     // The Open carries a per-request attenuation of the token the peer
     // minted for this node while pairing (`peers.toml`).
     let tokens = StaticTokens::new();
-    match store.get(&peer).and_then(|p| p.presentable_token()) {
+    match record.presentable_token() {
         Some((token, issuer_public_key)) => tokens.insert(
             peer,
             HeldToken {

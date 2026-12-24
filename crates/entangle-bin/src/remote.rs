@@ -26,11 +26,18 @@
 //!    it is not a claim the peer makes in its payload; **and**
 //! 2. that exact `PeerId` is present in the persisted `PeerStore` (the
 //!    `entangle mesh trust` allowlist); **and**
-//! 3. its trust level is not [`TrustLevel::Revoked`].
+//! 3. its trust level admits work: only
+//!    [`TrustLevel::Trusted`](entangle_peers::TrustLevel::Trusted) does
+//!    ([`PeerStore::may_execute`]).
 //!
-//! Anything else — unknown peer, revoked peer, empty store — is refused
-//! before the request payload is even parsed. A node that has paired with
-//! nobody executes work for nobody.
+//! Anything else — unknown peer, observer, revoked peer, empty or unusable
+//! store — is refused before the request payload is even parsed. A node that
+//! has paired with nobody executes work for nobody. The store follows
+//! `peers.toml`, so pairing and revoking a peer count from the next request
+//! on, without a restart.
+//!
+//! The same allowlist filters the worker pool and the outbound router, so
+//! this node also gives work only to trusted peers.
 //!
 //! # The capability gate
 //!
@@ -48,9 +55,9 @@ use std::sync::Arc;
 
 use entangle_biscuits::templates::RevocationList;
 use entangle_mesh_iroh::{
-    parse_node_addr, MeshIroh, MeshIrohConfig, MeshTransport, ALPN_SCHEDULER, ALPN_STREAM,
+    parse_node_addr, IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, ALPN_SCHEDULER, ALPN_STREAM,
 };
-use entangle_peers::{PeerStore, RevocationStore, TrustLevel};
+use entangle_peers::{PeerStore, RevocationStore};
 use entangle_runtime::Kernel;
 use entangle_scheduler::capability::{CapabilityGate, CapabilityTokens, HeldToken};
 use entangle_scheduler::{PeerAllowlist, PeerDirectory, RemoteTaskServer, StreamServer};
@@ -87,23 +94,41 @@ impl PeerStoreAllowlist {
 impl std::fmt::Debug for PeerStoreAllowlist {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PeerStoreAllowlist")
-            .field("trusted_peers", &self.store.len())
+            .field("trusted_peers", &self.store.trusted_count())
             .finish()
     }
 }
 
 impl PeerAllowlist for PeerStoreAllowlist {
     fn is_authorized(&self, peer: &PeerId) -> bool {
-        // Fails closed: `get` returning `None` (unknown peer) and a `Revoked`
-        // trust level both fall through to `false`.
-        matches!(self.store.get(peer), Some(p) if p.trust != TrustLevel::Revoked)
+        self.store.may_execute(peer)
+    }
+}
+
+/// The peers this node may contact at all: trusted ones and observers
+/// ([`PeerStore::may_connect`]). For address books, which diagnostics also
+/// read; it admits nobody to run work.
+#[derive(Clone)]
+pub struct PeerStoreContacts {
+    store: PeerStore,
+}
+
+impl std::fmt::Debug for PeerStoreContacts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerStoreContacts").finish_non_exhaustive()
+    }
+}
+
+impl PeerAllowlist for PeerStoreContacts {
+    fn is_authorized(&self, peer: &PeerId) -> bool {
+        self.store.may_connect(peer)
     }
 }
 
 /// Outbound tokens from the peer store: for each peer, the `mesh.peer`
 /// token it minted for this node while pairing (`capability_token` in
-/// `peers.toml`). A revoked peer, or one paired before tokens existed, has
-/// none.
+/// `peers.toml`). A peer that may not run work, or one paired before tokens
+/// existed, has none.
 #[derive(Clone)]
 pub struct PeerStoreTokens {
     store: PeerStore,
@@ -171,7 +196,7 @@ pub fn capability_gate(
         let tokenless: Vec<String> = store
             .list()
             .into_iter()
-            .filter(|p| p.trust != TrustLevel::Revoked && !p.has_capability_token())
+            .filter(|p| p.trust.may_execute() && !p.has_capability_token())
             .map(|p| p.peer_id.to_hex())
             .collect();
         tracing::warn!(
@@ -290,19 +315,23 @@ pub fn spawn_stream_server(
 /// Build the outbound address book from `[scheduler] peers`.
 ///
 /// Each entry is a `<pubkey-hex>@host:port` long address, the same form
-/// `entangle mesh peers` prints. An entry is admitted only if the peer it
-/// names is **also** trusted in the peer store: this node dispatches work
-/// only to machines the operator has paired with, so a stale or hostile
-/// config line cannot by itself redirect work to a stranger.
+/// `entangle mesh peers` prints. Several entries with the same key give one
+/// peer several addresses, dialled together with the first as the primary.
 ///
-/// Unparseable and untrusted entries are logged and skipped rather than
-/// failing startup — one bad line should not take the daemon down.
+/// The book shows an entry only while the peer it names is on the allowlist
+/// (checked at every lookup): this node dispatches work only to machines the
+/// operator has paired with, so a stale or hostile config line cannot by
+/// itself redirect work to a stranger. An entry of a peer that is not paired
+/// yet is logged, and used once the peer is paired.
+///
+/// Unparseable entries are logged and skipped rather than failing startup —
+/// one bad line should not take the daemon down.
 pub fn directory_from_config(
     cfg: &SchedulerConfig,
     store: &PeerStore,
     local_peer_id: PeerId,
 ) -> PeerDirectory {
-    let directory = PeerDirectory::new();
+    let mut peers: Vec<IrohPeer> = Vec::new();
     for entry in &cfg.peers {
         let peer = match parse_node_addr(entry) {
             Ok(p) => p,
@@ -315,15 +344,24 @@ pub fn directory_from_config(
             tracing::debug!(entry = %entry, "[scheduler] peers: skipping our own address");
             continue;
         }
-        if !matches!(store.get(&peer.peer_id), Some(p) if p.trust != TrustLevel::Revoked) {
+        match peers.iter_mut().find(|p| p.peer_id == peer.peer_id) {
+            Some(known) => *known = known.clone().with_addr(peer.addr),
+            None => peers.push(peer),
+        }
+    }
+    let directory = PeerDirectory::new().with_allowlist(Arc::new(PeerStoreContacts {
+        store: store.clone(),
+    }));
+    for peer in peers {
+        if store.may_connect(&peer.peer_id) {
+            tracing::info!(peer_id = %peer.peer_id, addr = %peer.addr, more = ?peer.extra_addrs, "scheduler peer address loaded");
+        } else {
             tracing::warn!(
                 peer_id = %peer.peer_id,
-                "[scheduler] peers: skipping an address for a peer that is not trusted \
-                 (pair it with `entangle mesh trust` first)"
+                "[scheduler] peers: this peer is not paired, so its address is not used until it \
+                 is (`entangle pair`, `entangle mesh trust`)"
             );
-            continue;
         }
-        tracing::info!(peer_id = %peer.peer_id, addr = %peer.addr, "scheduler peer address loaded");
         directory.insert(peer);
     }
     directory
@@ -332,7 +370,7 @@ pub fn directory_from_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use entangle_peers::TrustedPeer;
+    use entangle_peers::{TrustLevel, TrustedPeer};
     use entangle_scheduler::PeerAddressBook;
 
     fn peer_id(byte: u8) -> PeerId {
@@ -421,6 +459,83 @@ mod tests {
                 .is_none(),
             "an untrusted peer must not become a dispatch target via config alone"
         );
+    }
+
+    #[test]
+    fn an_observer_is_not_authorized_to_run_work() {
+        let store = PeerStore::new();
+        let mut observer =
+            TrustedPeer::new(peer_id(4), hex::encode([4u8; 32]), "watcher".to_owned());
+        observer.trust = TrustLevel::Observer;
+        observer.capability_token = Some("aa".into());
+        store.add(observer).unwrap();
+        assert!(!PeerStoreAllowlist::new(store.clone()).is_authorized(&peer_id(4)));
+        assert!(PeerStoreTokens::new(store).token_for(&peer_id(4)).is_none());
+    }
+
+    /// The daemon's gates share its `PeerStore` with nobody: the CLI writes
+    /// the file from another process.
+    #[test]
+    fn the_gates_follow_peers_toml_without_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let daemon = PeerStore::open(&path).unwrap();
+        let allow = PeerStoreAllowlist::new(daemon.clone());
+        let tokens = PeerStoreTokens::new(daemon.clone());
+        let key = [0xab; 32];
+        let id = PeerId::from_public_key_bytes(&key);
+        let cfg = SchedulerConfig {
+            peers: vec![format!("{}@127.0.0.1:4001", hex::encode(key))],
+            ..SchedulerConfig::default()
+        };
+        let directory = directory_from_config(&cfg, &daemon, peer_id(9));
+        assert!(!allow.is_authorized(&id) && directory.lookup(&id).is_none());
+
+        let cli = PeerStore::open(&path).unwrap();
+        let paired = |token: &[u8]| {
+            TrustedPeer::new(id, hex::encode(key), "node".into()).with_tokens(Some(token), &[])
+        };
+        cli.add(paired(b"first")).unwrap();
+        assert!(allow.is_authorized(&id));
+        assert_eq!(tokens.token_for(&id).unwrap().token, b"first");
+        assert!(
+            directory.lookup(&id).is_some(),
+            "a configured address is used once the peer is paired"
+        );
+
+        cli.add(paired(b"second")).unwrap();
+        assert_eq!(
+            tokens.token_for(&id).unwrap().token,
+            b"second",
+            "re-pairing replaces the token that is presented"
+        );
+
+        cli.revoke(&id).unwrap();
+        assert!(!allow.is_authorized(&id));
+        assert!(tokens.token_for(&id).is_none());
+        assert!(directory.lookup(&id).is_none() && directory.is_empty());
+    }
+
+    #[test]
+    fn several_entries_of_one_peer_give_it_several_addresses() {
+        let store = PeerStore::new();
+        let key = [0xad; 32];
+        let id = PeerId::from_public_key_bytes(&key);
+        trusted(&store, id);
+        let entry = |addr: &str| format!("{}@{addr}", hex::encode(key));
+        let cfg = SchedulerConfig {
+            peers: vec![
+                entry("127.0.0.1:4001"),
+                entry("127.0.0.2:4001"),
+                entry("127.0.0.1:4001"),
+            ],
+            ..SchedulerConfig::default()
+        };
+        let route = directory_from_config(&cfg, &store, peer_id(9))
+            .lookup(&id)
+            .unwrap();
+        assert_eq!(route.addr.to_string(), "127.0.0.1:4001");
+        assert_eq!(route.extra_addrs, ["127.0.0.2:4001".parse().unwrap()]);
     }
 
     #[test]

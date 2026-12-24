@@ -244,3 +244,50 @@ fn daemon_refreshes_plugins_disabled_from_config() {
     state.refresh_disabled_plugins();
     assert!(!kernel.is_plugin_disabled(&id));
 }
+
+/// The mesh reports of a running daemon follow `peers.toml`, tell an observer
+/// from a trusted peer, and say when the file cannot be used.
+#[tokio::test]
+async fn mesh_reports_follow_the_peer_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("peers.toml");
+    let state = build_state_with_store(PeerStore::open(&path).unwrap());
+    let call = |method: &'static str| {
+        let state = state.clone();
+        async move {
+            let req = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{{}}}}"#);
+            let resp: serde_json::Value =
+                serde_json::from_str(&methods::dispatch(&req, &state).await).unwrap();
+            resp["result"].clone()
+        }
+    };
+    assert_eq!(call("mesh/status").await["trusted_peer_count"], 0);
+
+    let cli = PeerStore::open(&path).unwrap();
+    let (trusted, mut observer) = (make_trusted_peer(1, "alice"), make_trusted_peer(2, "bob"));
+    observer.trust = entangle_peers::TrustLevel::Observer;
+    cli.add(trusted).unwrap();
+    cli.add(observer).unwrap();
+    assert_eq!(call("mesh/status").await["trusted_peer_count"], 1);
+    let peers = call("mesh/peers").await["peers"].clone();
+    let flags = |name: &str| {
+        let p = peers.as_array().unwrap().iter();
+        let p = p.clone().find(|p| p["display_name"] == name).unwrap();
+        (p["trusted"].as_bool(), p["observer"].as_bool())
+    };
+    assert_eq!(flags("alice"), (Some(true), Some(false)));
+    assert_eq!(flags("bob"), (Some(false), Some(true)));
+    let diag = call("diag/mesh").await;
+    assert_eq!(diag["peers"].as_array().unwrap().len(), 2);
+    assert!(diag.get("peer_store_error").is_none(), "{diag}");
+
+    std::fs::write(&path, "[[peer]\n").unwrap();
+    assert_eq!(call("mesh/status").await["trusted_peer_count"], 0);
+    let diag = call("diag/mesh").await;
+    assert!(diag["peers"].as_array().unwrap().is_empty());
+    let error = diag["peer_store_error"].as_str().unwrap();
+    assert!(
+        error.contains("ENTANGLE-E0107") && error.contains("peers.toml"),
+        "{error}"
+    );
+}

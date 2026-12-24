@@ -15,6 +15,21 @@ pub enum TrustLevel {
     Revoked,
 }
 
+impl TrustLevel {
+    /// Whether a peer at this level may submit work here and be given work:
+    /// only [`TrustLevel::Trusted`]. The one rule behind every execution
+    /// gate, worker feeder and route.
+    pub const fn may_execute(self) -> bool {
+        matches!(self, Self::Trusted)
+    }
+
+    /// Whether a peer at this level may connect and be queried: every level
+    /// but [`TrustLevel::Revoked`].
+    pub const fn may_connect(self) -> bool {
+        matches!(self, Self::Trusted | Self::Observer)
+    }
+}
+
 /// An authenticated, trusted peer stored in the allowlist.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TrustedPeer {
@@ -90,10 +105,11 @@ impl TrustedPeer {
     }
 
     /// The token to present to this peer and the key it is rooted at (the
-    /// peer's own): `None` when the peer is revoked, holds no token, or its
-    /// record does not decode.
+    /// peer's own): `None` when the peer may not run work
+    /// ([`TrustLevel::may_execute`]), holds no token, or its record does not
+    /// decode.
     pub fn presentable_token(&self) -> Option<(Vec<u8>, [u8; 32])> {
-        if self.trust == TrustLevel::Revoked {
+        if !self.trust.may_execute() {
             return None;
         }
         Some((self.capability_token_bytes()?, self.public_key_bytes()?))
