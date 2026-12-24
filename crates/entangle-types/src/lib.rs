@@ -12,11 +12,15 @@
 //! - [`plugin_id::PluginId`] — `"<publisher-hex>/<name>@<version>"` identifier.
 //! - [`tier::Tier`] — capability tier 1–5 (Pure … Native).
 //! - [`capability::CapabilityKind`] — enumeration of all declarable capabilities.
+//!
+//! Small pure functions that several crates use for security decisions:
+//! - [`net`] — address classes (LAN, loopback, public, never reachable).
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod capability;
 pub mod errors;
+pub mod net;
 pub mod peer_id;
 pub mod plugin_id;
 pub mod resource;
