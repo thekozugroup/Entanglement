@@ -27,6 +27,7 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-runtime/src/integrity.rs",
     "../entangle-host/src/errors.rs",
     "../entangle-biscuits/src/bridge.rs",
+    "../entangle-biscuits/src/content.rs",
     // Remote capability tokens (E0450–E0469). E0411/E0412 are shared on
     // purpose with `BiscuitError` (biscuits/src/errors.rs, not covered).
     "../entangle-biscuits/src/templates.rs",

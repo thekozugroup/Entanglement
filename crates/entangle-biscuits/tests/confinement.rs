@@ -3,14 +3,14 @@
 //!
 //! A token holder can always append attenuation blocks — they are signed by
 //! fresh ephemeral keys, not the root key. The verifier must therefore never
-//! honor a `capability(...)` or `peer(...)` fact from an appended block, and
-//! must merge restriction facts tightest-wins so an appended block can only
-//! narrow the grant.
+//! honor a `capability(...)` or `peer(...)` fact from an appended block, must
+//! let the earliest `expires` win, and must refuse a second value for a bridge
+//! fact, so an appended block can only narrow the grant.
 
 use biscuit_auth::KeyPair;
 use entangle_biscuits::{
     attenuate_biscuit, claims::ClaimSet, make_bridge_attenuation, mint, parse, verify,
-    verify_bridge_cap, BiscuitError, BridgeVerifyContext, VerifyContext,
+    verify_bridge_cap, BiscuitError, BridgeVerifyContext, ContentError, VerifyContext,
 };
 use entangle_types::peer_id::PeerId;
 
@@ -56,8 +56,8 @@ fn appended_capability_is_not_granted() {
     let err = verify(&biscuit, &ctx(peer(0xAA)), "host.docker-socket")
         .expect_err("appended capability must NOT be granted");
     assert!(
-        matches!(err, BiscuitError::Verify(_)),
-        "expected Verify error, got: {err}"
+        matches!(err, BiscuitError::Content(ContentError::Unexpected(_))),
+        "expected ContentError::Unexpected, got: {err}"
     );
     assert!(
         err.to_string().contains("capability"),
@@ -95,8 +95,8 @@ fn appended_peer_cannot_rebind() {
     let err = verify(&biscuit, &ctx(peer(0xBB)), "compute.cpu")
         .expect_err("appended peer fact must not rebind the token");
     assert!(
-        matches!(err, BiscuitError::Verify(_)),
-        "expected Verify error, got: {err}"
+        matches!(err, BiscuitError::Content(ContentError::Unexpected(_))),
+        "expected ContentError::Unexpected, got: {err}"
     );
     assert!(
         err.to_string().contains("peer"),
@@ -108,47 +108,56 @@ fn appended_peer_cannot_rebind() {
         .expect_err("token with a rebinding block must be rejected outright");
 }
 
-// ─── (c) appended rate_limit_bps cannot RAISE the bridge limit ─────────────
+// ─── (c) bridge facts cannot be stated a second time ───────────────────────
 
+/// Whoever holds a bridge token can append a block with another value for a
+/// bridge fact. The verifier does not pick one of the two: it refuses the
+/// token, for a higher value, a lower one and another destination alike.
 #[test]
-fn appended_rate_limit_cannot_raise_bridge_limit() {
+fn appended_bridge_facts_reject_the_token() {
     let kp = KeyPair::new();
     let pubkey = kp.public();
     let dest = peer(0x01);
+    let other_dest = peer(0x02);
+    let bridge = peer(0xAA);
 
-    let base = mint(&kp, &ClaimSet::new().capability("compute.gpu")).expect("mint ok");
-
-    // Legitimate bridge attenuation: 1 MB/s.
+    let base = mint(
+        &kp,
+        &ClaimSet::new().issued_to(bridge).capability("compute.gpu"),
+    )
+    .expect("mint ok");
     let bridged = attenuate_biscuit(
         &base,
         &pubkey,
         &make_bridge_attenuation(dest, 1_000_000, 10_000_000, NOW + 1_800),
     )
     .expect("bridge attenuation ok");
-
-    // Attacker appends a much higher rate limit, trying to raise the cap.
-    let raised = attenuate_biscuit(
-        &bridged,
-        &pubkey,
-        &ClaimSet::new().rate_limit_bps(500_000_000),
-    )
-    .expect("attenuation ok");
-
-    let bridge_ctx = BridgeVerifyContext {
+    let bridge_ctx = |expected_destination| BridgeVerifyContext {
         now_unix_secs: NOW,
-        local_peer_id: peer(0xAA),
-        expected_destination: dest,
+        bridge_peer_id: bridge,
+        expected_destination,
         require_capability: "compute.gpu".into(),
     };
-    let facts = verify_bridge_cap(&raised, &pubkey, &bridge_ctx).expect("verify ok");
-    assert_eq!(
-        facts.rate_limit_bps, 1_000_000,
-        "tightest rate limit must win; an appended block cannot raise it"
-    );
-    assert_eq!(
-        facts.total_bytes_cap, 10_000_000,
-        "total_bytes_cap must be unchanged"
-    );
+    verify_bridge_cap(&bridged, &pubkey, &bridge_ctx(dest)).expect("control: verifies as is");
+
+    for second in [
+        ClaimSet::new().rate_limit_bps(1_048_576),
+        ClaimSet::new().rate_limit_bps(1),
+        ClaimSet::new().total_bytes_cap(1 << 30),
+        ClaimSet::new().dest_pin(other_dest),
+        ClaimSet::new().dest_pin(dest),
+        ClaimSet::new().bridge_marker(),
+    ] {
+        let token = attenuate_biscuit(&bridged, &pubkey, &second).expect("attenuation ok");
+        for destination in [dest, other_dest] {
+            let err = verify_bridge_cap(&token, &pubkey, &bridge_ctx(destination))
+                .expect_err("a second value for a bridge fact must reject the token");
+            assert!(
+                err.to_string().contains("ENTANGLE-E0131"),
+                "{second:?}: {err}"
+            );
+        }
+    }
 }
 
 // ─── (d) appended expires yields the tighter authority expiry ──────────────
@@ -188,41 +197,4 @@ fn appended_expires_keeps_tighter_authority_expiry() {
     };
     verify(&biscuit, &late_ctx, "compute.cpu")
         .expect_err("token must be expired past the authority expiry");
-}
-
-// ─── extra: appended dest_pin cannot re-pin the destination ────────────────
-
-#[test]
-fn appended_dest_pin_cannot_repin_destination() {
-    let kp = KeyPair::new();
-    let pubkey = kp.public();
-    let dest = peer(0x01);
-    let attacker_dest = peer(0x02);
-
-    let base = mint(&kp, &ClaimSet::new().capability("compute.gpu")).expect("mint ok");
-    let bridged = attenuate_biscuit(
-        &base,
-        &pubkey,
-        &make_bridge_attenuation(dest, 1_000_000, 10_000_000, NOW + 1_800),
-    )
-    .expect("bridge attenuation ok");
-
-    // Attacker appends a different dest_pin, trying to re-route the relay.
-    let repinned = attenuate_biscuit(&bridged, &pubkey, &ClaimSet::new().dest_pin(attacker_dest))
-        .expect("attenuation ok");
-
-    // Verifying for the attacker's destination must fail: first pin wins.
-    let mut bridge_ctx = BridgeVerifyContext {
-        now_unix_secs: NOW,
-        local_peer_id: peer(0xAA),
-        expected_destination: attacker_dest,
-        require_capability: "compute.gpu".into(),
-    };
-    verify_bridge_cap(&repinned, &pubkey, &bridge_ctx)
-        .expect_err("appended dest_pin must not re-route the bridge");
-
-    // The original destination still verifies.
-    bridge_ctx.expected_destination = dest;
-    let facts = verify_bridge_cap(&repinned, &pubkey, &bridge_ctx).expect("verify ok");
-    assert_eq!(facts.dest_pin, dest, "first-written dest_pin must win");
 }
