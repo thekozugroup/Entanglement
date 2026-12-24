@@ -1,13 +1,14 @@
 use crate::{
+    cache::{FileCache, MAX_FILE_BYTES},
     errors::PeerStoreError,
     peer::{TrustLevel, TrustedPeer},
 };
-use entangle_fsutil::{write_private_atomically, FileLock};
+use entangle_fsutil::{read_state_file, write_private_atomically, FileLock};
 use entangle_types::peer_id::PeerId;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -18,41 +19,130 @@ struct DiskFormat {
     peers: Vec<TrustedPeer>,
 }
 
+/// Every peer on the allowlist, by id.
+type PeerMap = HashMap<PeerId, TrustedPeer>;
+
 /// Thread-safe, optionally-persistent peer allowlist.
 ///
-/// Clone is cheap — the inner map is `Arc`-wrapped.
+/// A persistent store follows its file: every query sees what the file holds
+/// at that moment, also after a change by another process. A file that
+/// exists but cannot be read or parsed denies every peer:
+/// [`PeerStore::get`] finds nobody, [`PeerStore::list`] is empty, and
+/// [`PeerStore::check`] says why.
+///
+/// Clone is cheap: clones share the cached file.
 #[derive(Clone)]
 pub struct PeerStore {
-    inner: Arc<RwLock<HashMap<PeerId, TrustedPeer>>>,
-    /// `None` = in-memory only (useful in tests).
-    path: Option<PathBuf>,
+    backing: Arc<Backing>,
+}
+
+enum Backing {
+    /// In-memory only (useful in tests).
+    Memory(RwLock<Arc<PeerMap>>),
+    File(FileCache<PeerMap>),
 }
 
 impl PeerStore {
     /// Create an in-memory-only store (no persistence).
     pub fn new() -> Self {
         Self {
-            inner: Arc::new(RwLock::new(HashMap::new())),
-            path: None,
+            backing: Arc::new(Backing::Memory(RwLock::default())),
         }
     }
 
-    /// Open (or create) the TOML file at `path`.
+    /// Open the TOML file at `path`. Fails if it exists but cannot be read
+    /// or parsed.
     ///
     /// If the file does not yet exist the store starts empty and will create
     /// it (including parent directories) on the first write.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, PeerStoreError> {
-        let path = path.as_ref().to_path_buf();
-        let map = load_map(&path)?;
+        let path = path.as_ref();
+        for skipped in &load(path)?.skipped {
+            eprintln!("entangle-peers: {skipped}");
+        }
         Ok(Self {
-            inner: Arc::new(RwLock::new(map)),
-            path: Some(path),
+            backing: Arc::new(Backing::File(FileCache::new(path, |bytes| {
+                let loaded = parse(bytes)?;
+                for skipped in &loaded.skipped {
+                    tracing::warn!("{skipped}");
+                }
+                Ok(loaded.map)
+            }))),
         })
     }
 
     /// The backing file, if persistent.
     pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        match &*self.backing {
+            Backing::Memory(_) => None,
+            Backing::File(file) => Some(file.path()),
+        }
+    }
+
+    /// The allowlist as it is now, or [`PeerStoreError::Unusable`].
+    pub(crate) fn current(&self) -> Result<Arc<PeerMap>, PeerStoreError> {
+        match &*self.backing {
+            Backing::Memory(map) => Ok(Arc::clone(&map.read())),
+            Backing::File(file) => file.current(),
+        }
+    }
+
+    /// [`PeerStore::current`], with nobody on it when the file is unusable
+    /// (the cache has logged that).
+    fn current_or_deny(&self) -> Arc<PeerMap> {
+        self.current().unwrap_or_default()
+    }
+
+    /// Whether the allowlist can be used. An error
+    /// ([`PeerStoreError::Unusable`]) means that every peer is denied until
+    /// the file is fixed.
+    pub fn check(&self) -> Result<(), PeerStoreError> {
+        self.current().map(drop)
+    }
+
+    /// Whether `peer_id` may submit work here and be given work: paired at a
+    /// level that [`TrustLevel::may_execute`] admits. `false` for an unknown
+    /// peer and while the file is unusable.
+    pub fn may_execute(&self, peer_id: &PeerId) -> bool {
+        self.current_or_deny()
+            .get(peer_id)
+            .is_some_and(|p| p.trust.may_execute())
+    }
+
+    /// Whether `peer_id` may connect and be queried
+    /// ([`TrustLevel::may_connect`]). `false` for an unknown peer and while
+    /// the file is unusable.
+    pub fn may_connect(&self, peer_id: &PeerId) -> bool {
+        self.current_or_deny()
+            .get(peer_id)
+            .is_some_and(|p| p.trust.may_connect())
+    }
+
+    /// The record of `peer_id` if it may run work, else the reason why not
+    /// ([`PeerStoreError::NotTrusted`], [`PeerStoreError::Unusable`]).
+    pub fn require_executor(&self, peer_id: &PeerId) -> Result<TrustedPeer, PeerStoreError> {
+        let map = self.current()?;
+        let reason = match map.get(peer_id) {
+            Some(p) if p.trust.may_execute() => return Ok(p.clone()),
+            Some(p) if p.trust.may_connect() => {
+                "it is paired as an observer, which may connect and be queried but not run work"
+            }
+            Some(_) => "it is revoked; pair it again with `entangle pair`",
+            None => "pair it first (`entangle pair` / `entangle mesh trust`)",
+        };
+        Err(PeerStoreError::NotTrusted {
+            peer: *peer_id,
+            reason,
+        })
+    }
+
+    /// Number of peers that may run work. Observers and revoked peers do not
+    /// count, and an unusable file has none.
+    pub fn trusted_count(&self) -> usize {
+        self.current_or_deny()
+            .values()
+            .filter(|p| p.trust.may_execute())
+            .count()
     }
 
     /// Add or replace a peer (last-write-wins on `peer_id` collision).
@@ -68,24 +158,24 @@ impl PeerStore {
         self.locked_mutate(|map| Ok(map.remove(peer_id)))
     }
 
-    /// Retrieve a peer by id.
+    /// Retrieve a peer by id, whatever its trust level.
     pub fn get(&self, peer_id: &PeerId) -> Option<TrustedPeer> {
-        self.inner.read().get(peer_id).cloned()
+        self.current_or_deny().get(peer_id).cloned()
     }
 
     /// Return all peers in an unspecified order.
     pub fn list(&self) -> Vec<TrustedPeer> {
-        self.inner.read().values().cloned().collect()
+        self.current_or_deny().values().cloned().collect()
     }
 
     /// `true` when no peers are present.
     pub fn is_empty(&self) -> bool {
-        self.inner.read().is_empty()
+        self.current_or_deny().is_empty()
     }
 
     /// Number of peers in the store.
     pub fn len(&self) -> usize {
-        self.inner.read().len()
+        self.current_or_deny().len()
     }
 
     /// Flip a peer's trust level to [`TrustLevel::Revoked`].
@@ -120,20 +210,21 @@ impl PeerStore {
     // Private helpers
     // ------------------------------------------------------------------
 
-    /// Run a read-modify-write against the in-memory map and persist it.
+    /// Run a read-modify-write and persist it.
     ///
     /// For persistent stores this holds an advisory exclusive [`FileLock`]
-    /// across the whole operation and re-loads the file from disk under that
-    /// lock, so concurrent CLI invocations serialize and cannot clobber each
-    /// other's changes (each `save` rewrites the whole file from the snapshot).
-    /// For in-memory stores it simply mutates the map.
+    /// across the whole operation and changes a fresh copy of the file, so
+    /// concurrent CLI invocations serialize and cannot clobber each other's
+    /// changes (each `save` rewrites the whole file). The cache follows the
+    /// saved file, so a failed save changes nothing. For in-memory stores it
+    /// simply mutates the map.
     fn locked_mutate<F, R>(&self, f: F) -> Result<R, PeerStoreError>
     where
-        F: FnOnce(&mut HashMap<PeerId, TrustedPeer>) -> Result<R, PeerStoreError>,
+        F: FnOnce(&mut PeerMap) -> Result<R, PeerStoreError>,
     {
-        let Some(path) = &self.path else {
-            let mut map = self.inner.write();
-            return f(&mut map);
+        let path = match &*self.backing {
+            Backing::Memory(map) => return f(Arc::make_mut(&mut map.write())),
+            Backing::File(file) => file.path(),
         };
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -142,10 +233,7 @@ impl PeerStore {
         }
         // Serialize concurrent writers; released when `_lock` drops.
         let _lock = FileLock::acquire(path)?;
-        let mut map = self.inner.write();
-        // Refresh from disk under the lock so we don't overwrite changes made
-        // by another process since we last read.
-        *map = load_map(path)?;
+        let mut map = load(path)?.map;
         let result = f(&mut map)?;
         save_map(path, &map)?;
         Ok(result)
@@ -156,35 +244,53 @@ impl PeerStore {
 // Free helpers: load, save
 // ----------------------------------------------------------------------
 
-/// Load and validate the on-disk allowlist.
+/// The usable entries of an allowlist file, and one message per entry that
+/// was skipped.
+#[derive(Default)]
+struct Loaded {
+    map: PeerMap,
+    skipped: Vec<String>,
+}
+
+/// Load and validate the on-disk allowlist. A missing file is empty.
+fn load(path: &Path) -> Result<Loaded, PeerStoreError> {
+    match read_state_file(path, MAX_FILE_BYTES)? {
+        Some(contents) => parse(&contents.bytes),
+        None => Ok(Loaded::default()),
+    }
+}
+
+/// Parse and validate an allowlist.
 ///
-/// A missing file yields an empty map. Entries whose `public_key_hex` does not
-/// decode to a 32-byte key that derives to their recorded `peer_id` are skipped
-/// with a warning rather than failing the whole load, so a single corrupt entry
-/// cannot block daemon startup. Malformed TOML still surfaces as
-/// [`PeerStoreError::Parse`].
-fn load_map(path: &Path) -> Result<HashMap<PeerId, TrustedPeer>, PeerStoreError> {
-    if !path.exists() {
-        return Ok(HashMap::new());
-    }
-    let s = std::fs::read_to_string(path)?;
-    let parsed: DiskFormat = toml::from_str(&s)?;
-    let mut map = HashMap::with_capacity(parsed.peers.len());
+/// Entries whose `public_key_hex` does not decode to a 32-byte key that
+/// derives to their recorded `peer_id` are skipped rather than failing the
+/// whole load, so a single corrupt entry denies only the peer it names.
+/// Malformed TOML is [`PeerStoreError::Parse`].
+fn parse(bytes: &[u8]) -> Result<Loaded, PeerStoreError> {
+    let parsed: DiskFormat = toml::from_str(utf8(bytes)?)?;
+    let mut loaded = Loaded::default();
     for peer in parsed.peers {
-        if let Err(e) = peer.validate() {
-            eprintln!(
-                "entangle-peers: skipping peer {} with invalid id/key: {e}",
+        match peer.validate() {
+            Ok(()) => {
+                loaded.map.insert(peer.peer_id, peer);
+            }
+            Err(e) => loaded.skipped.push(format!(
+                "skipping peer {} with invalid id/key: {e}",
                 peer.peer_id.to_hex()
-            );
-            continue;
+            )),
         }
-        map.insert(peer.peer_id, peer);
     }
-    Ok(map)
+    Ok(loaded)
+}
+
+/// `bytes` as text; TOML files are UTF-8.
+pub(crate) fn utf8(bytes: &[u8]) -> Result<&str, PeerStoreError> {
+    std::str::from_utf8(bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e).into())
 }
 
 /// Serialize `map` to TOML and write it durably over `path`.
-fn save_map(path: &Path, map: &HashMap<PeerId, TrustedPeer>) -> Result<(), PeerStoreError> {
+fn save_map(path: &Path, map: &PeerMap) -> Result<(), PeerStoreError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -454,5 +560,120 @@ mod tests {
         b.add(make_peer(2, "b")).unwrap();
 
         assert_eq!(PeerStore::open(&path).unwrap().len(), 2);
+    }
+
+    fn at_level(seed: u8, trust: TrustLevel) -> TrustedPeer {
+        let mut peer = make_peer(seed, "p");
+        peer.trust = trust;
+        peer
+    }
+
+    /// The daemon's handle and the CLI's are different stores on one file.
+    #[test]
+    fn an_open_store_sees_what_another_process_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let daemon = PeerStore::open(&path).unwrap();
+        let clone = daemon.clone();
+        let cli = PeerStore::open(&path).unwrap();
+        let peer = make_peer(1, "a");
+        let id = peer.peer_id;
+        assert!(daemon.is_empty() && !daemon.may_execute(&id));
+
+        cli.add(peer).unwrap();
+        for store in [&daemon, &clone] {
+            assert_eq!(store.len(), 1);
+            assert_eq!(store.list().len(), 1);
+            assert!(store.get(&id).is_some() && store.may_execute(&id));
+        }
+
+        cli.revoke(&id).unwrap();
+        assert_eq!(daemon.get(&id).unwrap().trust, TrustLevel::Revoked);
+        assert!(!daemon.may_execute(&id) && !daemon.may_connect(&id));
+
+        cli.remove(&id).unwrap();
+        assert!(daemon.get(&id).is_none() && clone.is_empty());
+    }
+
+    #[test]
+    fn an_unusable_file_denies_every_peer_until_it_is_fixed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let store = PeerStore::open(&path).unwrap();
+        let peer = make_peer(1, "a");
+        let id = peer.peer_id;
+        store.add(peer).unwrap();
+        assert!(store.may_execute(&id));
+        let good = std::fs::read(&path).unwrap();
+
+        std::fs::write(&path, "[[peer]\nnot toml").unwrap();
+        assert!(!store.may_execute(&id) && !store.may_connect(&id));
+        assert!(store.get(&id).is_none() && store.list().is_empty());
+        assert_eq!((store.len(), store.trusted_count()), (0, 0));
+        for e in [
+            store.check().unwrap_err(),
+            store.require_executor(&id).unwrap_err(),
+        ] {
+            assert!(matches!(e, PeerStoreError::Unusable { .. }), "{e}");
+        }
+        // A write must not replace the damaged file with a new one.
+        assert!(store.add(make_peer(2, "b")).is_err());
+        assert!(PeerStore::open(&path).is_err());
+
+        std::fs::write(&path, good).unwrap();
+        store.check().unwrap();
+        assert!(store.may_execute(&id));
+
+        // Only a missing file means that there are no peers.
+        std::fs::remove_file(&path).unwrap();
+        store.check().unwrap();
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn a_failed_change_is_not_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let store = PeerStore::open(&path).unwrap();
+        store.add(make_peer(1, "a")).unwrap();
+        let result: Result<(), _> = store.locked_mutate(|map| {
+            map.clear();
+            Err(PeerStoreError::Hex("no".into()))
+        });
+        assert!(result.is_err());
+        assert_eq!(store.len(), 1);
+    }
+
+    #[test]
+    fn only_trusted_peers_may_run_work() {
+        let store = PeerStore::new();
+        for (seed, trust, connect, execute) in [
+            (1, TrustLevel::Trusted, true, true),
+            (2, TrustLevel::Observer, true, false),
+            (3, TrustLevel::Revoked, false, false),
+        ] {
+            let mut peer = at_level(seed, trust);
+            peer.capability_token = Some("aa".into());
+            let id = peer.peer_id;
+            store.add(peer.clone()).unwrap();
+            assert_eq!(store.may_connect(&id), connect, "{trust:?}");
+            assert_eq!(store.may_execute(&id), execute, "{trust:?}");
+            assert_eq!(store.require_executor(&id).is_ok(), execute, "{trust:?}");
+            assert_eq!(
+                peer.presentable_token().is_some(),
+                execute,
+                "a peer that gets no work gets no token: {trust:?}"
+            );
+        }
+        assert_eq!((store.len(), store.trusted_count()), (3, 1));
+        let reason = |seed| {
+            store
+                .require_executor(&make_peer(seed, "").peer_id)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(reason(2).contains("ENTANGLE-E0108") && reason(2).contains("observer"));
+        assert!(reason(3).contains("revoked"), "{}", reason(3));
+        assert!(reason(4).contains("entangle pair"), "{}", reason(4));
     }
 }

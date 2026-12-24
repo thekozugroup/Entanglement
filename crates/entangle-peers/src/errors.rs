@@ -16,6 +16,30 @@ pub enum PeerStoreError {
     /// A hex string was malformed.
     #[error("invalid hex: {0}")]
     Hex(String),
+    /// `ENTANGLE-E0107` — a trust file (`peers.toml`, `revoked-tokens.toml`)
+    /// exists but cannot be read or parsed. It is never treated as empty:
+    /// everything it governs is refused until it is fixed.
+    #[error(
+        "ENTANGLE-E0107: {} cannot be used, so everything it governs is refused until it is \
+         fixed: {}",
+        path.display(),
+        reason.trim_end()
+    )]
+    Unusable {
+        /// The trust file.
+        path: std::path::PathBuf,
+        /// Why it cannot be read or parsed.
+        reason: String,
+    },
+    /// `ENTANGLE-E0108` — the peer may not run work: it is not paired, only
+    /// an observer, or revoked.
+    #[error("ENTANGLE-E0108: peer {peer} is not trusted to run work: {reason}")]
+    NotTrusted {
+        /// The peer.
+        peer: entangle_types::peer_id::PeerId,
+        /// Its state in the allowlist, and what to do about it.
+        reason: &'static str,
+    },
     /// The stored public key does not derive to the recorded peer id.
     #[error("peer id/key mismatch for {0}")]
     IdKeyMismatch(String),

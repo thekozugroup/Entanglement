@@ -9,6 +9,11 @@
 //! introduces `PeerSeen` for unauthenticated mDNS sightings; the two
 //! types are intentionally separate.
 //!
+//! # Trust levels
+//! [`TrustLevel::may_execute`] decides who may submit and run work,
+//! [`TrustLevel::may_connect`] who may connect and be queried. Every gate
+//! uses one of the two.
+//!
 //! # Persistence
 //! By default the store is backed by `~/.entangle/peers.toml`.  Each entry is
 //! stored as a `[[peer]]` TOML array-of-tables for human readability and easy
@@ -16,10 +21,15 @@
 //! capability token this node presents to it and the revocation ids of the
 //! token this node issued to it; [`RevocationStore`]
 //! (`~/.entangle/revoked-tokens.toml`) is the local set of revoked token ids.
+//!
+//! Both stores follow their file: a change by another process counts from the
+//! next query on. A file that exists but cannot be read or parsed denies
+//! everything it governs (`ENTANGLE-E0107`); only a missing file is empty.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod cache;
 /// Error types for peer store operations.
 pub mod errors;
 /// [`TrustedPeer`] and [`TrustLevel`] domain types.

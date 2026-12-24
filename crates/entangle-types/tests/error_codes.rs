@@ -32,6 +32,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-biscuits/src/templates.rs",
     "../entangle-scheduler/src/stream/error.rs",
     "../entangle-scheduler/src/transport/error.rs",
+    // Trust files (E0107, E0108).
+    "../entangle-peers/src/errors.rs",
     // Submit-time refusals and workload presets (E0470–E0473).
     "../entangle-scheduler/src/submit.rs",
     "../entangle-oci/src/error.rs",
