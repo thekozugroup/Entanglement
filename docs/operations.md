@@ -733,8 +733,8 @@ kernel.
 ### Setting up a metric
 
 Metrics are wasm components implementing `entangle:integrity/metric@0.1.0`.
-Two ship in the catalog: `metric-bleu-4` (text) and
-`metric-numerical-l2-relative` (number lists). Install one on the submitter:
+The catalog's metrics are listed under "Stdlib metrics" below. Install one on
+the submitter:
 
 ```bash
 entangle plugins install metric-bleu-4      # builds, signs with your key, trusts it — never loaded
@@ -983,8 +983,7 @@ attestation hardware.
 | BLEU-4 | `plugins/metric-bleu-4` | `1 − BLEU-4` over whitespace tokens |
 | Relative L2 | `plugins/metric-numerical-l2-relative` | `‖a − b‖ / max(‖a‖, ‖b‖)` over numeric vectors |
 | Embedding cosine | `plugins/metric-embedding-cosine` | `1 − cos` of a pinned feature-hashing embedding (words and character trigrams) for text, of the vectors themselves for outputs that are a JSON array of two or more numbers (a bare number or `[42]` is an answer, compared as text); a threshold around `0.3` accepts paraphrases. Not a neural sentence model (see its README). |
-
-`image-ssim` (spec §7.5) is not provided.
+| Image SSIM | `plugins/metric-image-ssim` | `1 − SSIM` of two PNG or JPEG outputs of equal size; other inputs are incomparable (see its README). |
 
 ## 12. Native (tier 4–5) plugins and the OS sandbox
 

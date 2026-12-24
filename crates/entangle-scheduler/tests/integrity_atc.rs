@@ -1284,6 +1284,28 @@ async fn stdlib_metric_components_match_their_documented_math() {
     let scalars = registry.compare(&cosine, b"42", b"1").await.unwrap();
     assert!(scalars > 0.5, "{scalars}");
     assert_eq!(registry.instantiations(&cosine), 6);
+
+    // image-ssim: decodes inside the component. The expected value is the one
+    // the plugin's own tests check against scikit-image.
+    let (ssim, _d4) = load(
+        "metric-image-ssim",
+        fixture("tests/fixtures/metric-image-ssim.wasm"),
+    );
+    let jpeg = |name: &str| fixture(&format!("../../plugins/metric-image-ssim/testdata/{name}"));
+    let (baseline, coarse) = (jpeg("baseline.jpg"), jpeg("coarse.jpg"));
+    assert_eq!(
+        registry.compare(&ssim, &baseline, &baseline).await.unwrap(),
+        0.0
+    );
+    let d = registry.compare(&ssim, &baseline, &coarse).await.unwrap();
+    assert!(d > 0.02 && d < 0.1, "{d}");
+    assert_eq!(
+        registry
+            .compare(&ssim, &baseline, b"not an image")
+            .await
+            .unwrap(),
+        f64::INFINITY
+    );
 }
 
 /// A worker refuses a work unit whose metric reference names one publisher

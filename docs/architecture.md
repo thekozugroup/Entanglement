@@ -902,7 +902,7 @@ The threat model (§11) names them separately. **SemanticEquivalent metric TCB �
 | `entangle-metric-bleu-4` | BLEU-4 over token streams | Generic NLG eval. |
 | `entangle-metric-embedding-cosine` | Cosine over a pinned sentence-embedding model | Semantic equivalence of free-text outputs. [Implementation: the pinned model is a self-contained feature-hashing embedding (words and character trigrams into 512 signed buckets), not a neural sentence-embedding model; numeric outputs are compared as embeddings directly.] |
 | `entangle-metric-numerical-l2-relative` | Relative L2 over numeric tensors | Numerical workloads (matrix multiply, simulation). |
-| `entangle-metric-image-ssim` | SSIM over images | Vision pipelines; fixed reference impl. |
+| `entangle-metric-image-ssim` | SSIM over images | Vision pipelines; fixed reference impl. [Implementation: `plugins/metric-image-ssim` compares PNG or JPEG outputs of equal size, decoded inside the component with size limits; the distance is `1 - SSIM`.] |
 
 The stdlib set is deliberately small and is curated by the `security-lead` role (§12.1). New entries require the same review as any L2 crate addition. **Rule 2 — Custom metrics MUST be signed by a key on the SUBMITTER's keyring (not the worker's).** A custom metric plugin (e.g. `acme-metric-domain-specific-similarity`) can be used iff:
 
@@ -1568,7 +1568,7 @@ Apache-2.0 OR MIT (dual). Closes. ---
 
 ## 10. Crate Layout
 
-*Implementation note: the tree below is the design. The workspace as built has the 28 crates under `crates/` plus `tools/xtask`, listed in STATUS.md; the 27th, `entangle-aot` (the plugin AOT compilation cache, §2.1/§9.5), is a separate crate because it holds the one `unsafe` call Wasmtime requires to load a compiled artifact (`Component::deserialize`), which `entangle-host`'s `forbid(unsafe_code)` keeps out. None of the `entangle-plugin-*`, `entangle-agent-host-<agent>`, `entangle-metric-*`, `entangle-sdk-rust`, `entangle-https-fetch`, `entangle-i18n` or `cargo-entangle` crates exist. The transports, scheduler, observability and MCP gateway are ordinary crates, not plugins; the claude-code, codex and opencode adapters are modules of `entangle-agent-host`; the metric plugins are `plugins/metric-bleu-4` and `plugins/metric-numerical-l2-relative`.*
+*Implementation note: the tree below is the design. The workspace as built has the 28 crates under `crates/` plus `tools/xtask`, listed in STATUS.md; the 27th, `entangle-aot` (the plugin AOT compilation cache, §2.1/§9.5), is a separate crate because it holds the one `unsafe` call Wasmtime requires to load a compiled artifact (`Component::deserialize`), which `entangle-host`'s `forbid(unsafe_code)` keeps out. None of the `entangle-plugin-*`, `entangle-agent-host-<agent>`, `entangle-metric-*`, `entangle-sdk-rust`, `entangle-https-fetch`, `entangle-i18n` or `cargo-entangle` crates exist. The transports, scheduler, observability and MCP gateway are ordinary crates, not plugins; the claude-code, codex and opencode adapters are modules of `entangle-agent-host`; the metric plugins are `plugins/metric-bleu-4`, `plugins/metric-numerical-l2-relative`, `plugins/metric-embedding-cosine` and `plugins/metric-image-ssim`.*
 
 Workspace re-shaped to honor the smaller-core decision  and the `entangle-*` crates.io prefix policy 1.1). **Every** first-party crate uses the `entangle-` prefix; no plugin crate names collide with the unprefixed `entangle` Bitcoin-Stratum crate. ```
 entanglement/                                    # the project (GitHub: thekozugroup/entanglement)
