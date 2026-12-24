@@ -39,6 +39,7 @@ use entangle_types::{
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use crate::cmd::plugins::allow_local;
 use crate::config;
 use crate::daemon_not_running_error;
 
@@ -181,17 +182,30 @@ fn rpc_client() -> RpcClient {
     RpcClient::new(RpcClient::default_socket())
 }
 
-fn allow_local() -> bool {
-    std::env::var("ENTANGLE_ALLOW_LOCAL")
-        .map(|v| !v.is_empty())
-        .unwrap_or(false)
-}
-
 fn build_kernel() -> anyhow::Result<Kernel> {
     let kr_path = config::keyring_path();
     let keyring = Keyring::load(&kr_path)?;
     Kernel::new(config::kernel_config()?, keyring)
         .map_err(|e| anyhow::anyhow!("failed to build kernel: {e}"))
+}
+
+/// Refuse resource requirements that do not describe an amount, and return
+/// `--gpu-vram-min-mib` in bytes.
+fn check_resources(a: &DispatchArgs) -> anyhow::Result<u64> {
+    if !a.cpu_cores.is_finite() || a.cpu_cores < 0.0 {
+        anyhow::bail!(
+            "ENTANGLE-E0761: --cpu-cores must be a finite number of cores, 0 or more, got {}",
+            a.cpu_cores
+        );
+    }
+    a.gpu_vram_min_mib.checked_mul(1024 * 1024).ok_or_else(|| {
+        anyhow::anyhow!(
+            "ENTANGLE-E0761: --gpu-vram-min-mib must be at most {} (the byte count must fit \
+             in 64 bits), got {}",
+            u64::MAX / (1024 * 1024),
+            a.gpu_vram_min_mib
+        )
+    })
 }
 
 /// `--replicas` when no preset decides: 2.
@@ -515,7 +529,7 @@ async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
     let integrity_rpc = resolve_integrity(&a, workload)?;
     let max_output_bytes = resolve_max_output_bytes(&a, workload);
     let max_attempts = resolve_max_attempts(&a, workload);
-    let gpu_vram_min_bytes = a.gpu_vram_min_mib * 1024 * 1024;
+    let gpu_vram_min_bytes = check_resources(&a)?;
 
     let params = ComputeDispatchParams {
         plugin_id: a.plugin_id.clone(),

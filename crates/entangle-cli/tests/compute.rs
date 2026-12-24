@@ -536,3 +536,47 @@ fn compute_stream_help_lists_its_flags() {
         .stdout(predicate::str::contains("--json"))
         .stdout(predicate::str::contains("--partial"));
 }
+
+/// Impossible resource requirements are refused before anything is contacted.
+#[test]
+fn dispatch_refuses_impossible_resource_requirements() {
+    let tmp = TempDir::new().unwrap();
+    let plugin = "0123456789abcdef0123456789abcdef/demo@0.1.0";
+    for flag in [
+        "--cpu-cores=-1",
+        "--cpu-cores=NaN",
+        "--cpu-cores=inf",
+        // 2^44 MiB is 2^64 bytes.
+        "--gpu-vram-min-mib=17592186044416",
+    ] {
+        entangle(&tmp)
+            .args(["compute", "dispatch", plugin, flag])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("ENTANGLE-E0761"));
+    }
+}
+
+/// Only a yes-like `ENTANGLE_ALLOW_LOCAL` turns the local fallback on.
+#[test]
+fn allow_local_variable_must_say_yes() {
+    let tmp = TempDir::new().unwrap();
+    let plugin = "0123456789abcdef0123456789abcdef/demo@0.1.0";
+    let run = |value: &str| {
+        let out = entangle(&tmp)
+            .env("ENTANGLE_ALLOW_LOCAL", value)
+            .args(["compute", "dispatch", plugin])
+            .assert()
+            .failure();
+        String::from_utf8_lossy(&out.get_output().stderr).into_owned()
+    };
+    for off in ["", "0", "false", "no", "off", "2"] {
+        let err = run(off);
+        assert!(err.contains("daemon not running"), "{off:?}: {err}");
+    }
+    // The local path is taken, and then finds no package for the plugin.
+    for on in ["1", "true", "YES", "on"] {
+        let err = run(on);
+        assert!(err.contains("--plugin-dir"), "{on:?}: {err}");
+    }
+}

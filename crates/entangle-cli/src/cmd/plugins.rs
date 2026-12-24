@@ -640,11 +640,15 @@ fn rpc_client() -> RpcClient {
     RpcClient::new(RpcClient::default_socket())
 }
 
-/// Returns true when `ENTANGLE_ALLOW_LOCAL` is set to a non-empty value.
-fn allow_local() -> bool {
-    std::env::var("ENTANGLE_ALLOW_LOCAL")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false)
+/// True when `--allow-local` was given (`main` sets the variable) or
+/// `ENTANGLE_ALLOW_LOCAL` is `1`, `true`, `yes` or `on`. Any other value,
+/// `0` and `false` included, leaves the local fallback off.
+pub(crate) fn allow_local() -> bool {
+    std::env::var("ENTANGLE_ALLOW_LOCAL").is_ok_and(|v| {
+        ["1", "true", "yes", "on"]
+            .iter()
+            .any(|on| v.trim().eq_ignore_ascii_case(on))
+    })
 }
 
 use crate::daemon_not_running_error;
