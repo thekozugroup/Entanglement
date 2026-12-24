@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const HELLO: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
+const STREAM_PROBE: &[u8] =
+    include_bytes!("../../entangle-host/tests/fixtures/stream-caps-probe.wasm");
 
 struct Home {
     dir: tempfile::TempDir,
@@ -64,20 +66,24 @@ impl Home {
         std::thread::sleep(Duration::from_millis(150));
     }
 
-    fn precompiler(&self) -> Precompiler {
+    fn kernel(&self) -> Arc<Kernel> {
         let kernel = Kernel::new(
             KernelConfig {
                 aot_cache: Some(AotCacheConfig::new(self.path("aot"))),
                 ..KernelConfig::default()
             },
-            Keyring::new(),
+            Keyring::load(&self.path("keyring.toml")).unwrap(),
         )
         .unwrap();
-        Precompiler::new(
-            Arc::new(kernel),
-            self.path("plugins"),
-            self.path("keyring.toml"),
-        )
+        Arc::new(kernel)
+    }
+
+    fn precompiler_for(&self, kernel: Arc<Kernel>) -> Precompiler {
+        Precompiler::new(kernel, self.path("plugins"), self.path("keyring.toml"))
+    }
+
+    fn precompiler(&self) -> Precompiler {
+        self.precompiler_for(self.kernel())
     }
 
     fn compiled_entries(&self) -> usize {
@@ -144,6 +150,43 @@ async fn the_keyring_on_disk_decides_and_an_unreadable_one_trusts_nobody() {
     // Trusted again: the changed keyring makes it worth another look.
     std::fs::write(home.path("keyring.toml"), keyring).unwrap();
     std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(precompiler.step().await, Some(home.path("plugins/alpha")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_compiled_while_a_stream_is_running() {
+    let home = Home::new();
+    // A stream plugin that waits for more input after its first chunk.
+    let probe = home.path("probe");
+    let manifest = format!(
+        "[plugin]\nid = \"{}/probe@0.1.0\"\nversion = \"0.1.0\"\ntier = 1\n\
+         runtime = \"wasm\"\n",
+        home.kp.fingerprint_hex()
+    );
+    std::fs::create_dir_all(&probe).unwrap();
+    std::fs::write(probe.join("entangle.toml"), &manifest).unwrap();
+    std::fs::write(probe.join("plugin.wasm"), STREAM_PROBE).unwrap();
+    std::fs::write(
+        probe.join("plugin.wasm.sig"),
+        toml::to_string(&sign_artifact(STREAM_PROBE, manifest.as_bytes(), &home.kp)).unwrap(),
+    )
+    .unwrap();
+    home.install("alpha");
+    let kernel = home.kernel();
+    let id = kernel.load_plugin_from_dir(&probe).await.unwrap();
+    let mut precompiler = home.precompiler_for(Arc::clone(&kernel));
+
+    let (port, mut driver) = entangle_host::stream_port(1);
+    let mut running = Box::pin(kernel.invoke_stream(&id, b"info x\n", port, 30_000));
+    tokio::select! {
+        r = &mut running => panic!("the plugin waits for its input to end, got {r:?}"),
+        chunk = driver.chunks.recv() => chunk.expect("first chunk").ack.sent(),
+    }
+    let cached = home.compiled_entries();
+    assert_eq!(precompiler.step().await, None);
+    assert_eq!(home.compiled_entries(), cached);
+
+    drop(running);
     assert_eq!(precompiler.step().await, Some(home.path("plugins/alpha")));
 }
 
