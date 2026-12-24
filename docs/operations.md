@@ -1014,7 +1014,8 @@ the profile; everything else is denied.
 | process | no capabilities (ambient, bounding, effective, permitted and inheritable sets emptied — a daemon run as root does not hand root to its plugins), a fresh, empty session keyring (the daemon's or login session's keys are not reachable; with seccomp the key syscalls are refused outright), `no_new_privs`, `RLIMIT_CORE=0`, address-space / CPU-time / fd rlimits, inherited fds closed at exec, empty environment, own process group (killed on timeout or when the invocation is dropped), killed if the spawning daemon/CLI dies (`PR_SET_PDEATHSIG`). |
 
 Fallbacks: **bubblewrap** when Landlock is absent; **Seatbelt** (`sandbox-exec
--p <generated profile>`) on macOS. On hosts that restrict unprivileged user
+-p <generated profile>`) on macOS. `bwrap` is used only from `/usr/bin`, `/bin`,
+`/usr/local/bin` or `/run/current-system/sw/bin`, never from `PATH`. On hosts that restrict unprivileged user
 namespaces (Ubuntu ≥ 23.10 by default) network denial still holds via seccomp
 and Landlock's TCP rules; if only Landlock TCP rules remain, the plan is
 reported as *reduced* (UDP not isolated) rather than silently accepted.
