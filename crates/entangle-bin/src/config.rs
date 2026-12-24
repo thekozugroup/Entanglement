@@ -42,7 +42,8 @@ pub struct Config {
     pub telemetry: TelemetrySection,
     /// In-memory log ring buffers behind `entangle logs` (daemon-only section).
     pub logs: LogsSection,
-    /// Trust policy for remote requests (daemon-only section).
+    /// Trust policy for remote requests and for plugins (daemon-only section).
+    #[serde(deserialize_with = "de_trust")]
     pub trust: TrustSection,
 }
 
@@ -140,7 +141,8 @@ impl Config {
 
     /// The checks the daemon makes on a parsed file before it starts
     /// anything (beyond those `toml::from_str` already makes): the OTLP
-    /// exporter settings, the metrics listen address (when enabled), the
+    /// exporter settings, the log buffer settings, the metrics listen address
+    /// (when enabled), the
     /// transport routing policy, and the `mesh.tailscale` settings.
     ///
     /// `entangle config set` runs this on the edited file before writing it,
@@ -150,6 +152,10 @@ impl Config {
         self.telemetry
             .otel_config()
             .context("[telemetry.otlp] is invalid")?;
+        self.logs
+            .log_config()
+            .map_err(anyhow::Error::msg)
+            .context("[logs] is invalid")?;
         if self.metrics.enabled {
             crate::metrics_server::resolve_listen(&self.metrics).context("[metrics] is invalid")?;
         }
@@ -177,19 +183,90 @@ impl Config {
 /// (`entangle_remote_capability_checks_total{outcome="tokenless_accepted"}`)
 /// — so peers paired before tokens existed keep working until they re-pair;
 /// a request that **does** carry a token is still fully verified.
+///
+/// The section also holds the optional cosign requirement for plugins
+/// (spec §3.6):
+///
+/// ```toml
+/// [trust]
+/// require_cosign = true              # default false
+/// cosign_identity = 'https://github\.com/alice/.*/release\.yml@refs/tags/v.*'
+/// cosign_issuer = 'https://token\.actions\.githubusercontent\.com'
+/// # cosign_program = "/usr/local/bin/cosign"   # default: `cosign` in PATH
+/// ```
+///
+/// With it, a plugin is installed and loaded only if it carries a cosign
+/// signature whose certificate identity and OIDC issuer match the two regular
+/// expressions, each as a whole. A missing program, a missing signature and
+/// one by somebody else all refuse the plugin. The Ed25519 publisher
+/// signature is required with and without this setting. A section that turns
+/// the requirement on without naming an identity and an issuer does not
+/// parse (`ENTANGLE-E0233`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct TrustSection {
     /// Refuse remote requests that carry no capability token.
     pub require_capability_tokens: bool,
+    /// Refuse plugins without an acceptable cosign signature.
+    pub require_cosign: bool,
+    /// Regular expression for the whole certificate identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cosign_identity: Option<String>,
+    /// Regular expression for the whole OIDC issuer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cosign_issuer: Option<String>,
+    /// The `cosign` program: a name in `PATH`, or an absolute path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cosign_program: Option<PathBuf>,
 }
 
 impl Default for TrustSection {
     fn default() -> Self {
         Self {
             require_capability_tokens: true,
+            require_cosign: false,
+            cosign_identity: None,
+            cosign_issuer: None,
+            cosign_program: None,
         }
     }
+}
+
+impl TrustSection {
+    /// The cosign requirement, `None` when it is off. Missing patterns stay
+    /// empty, and such a policy refuses every plugin.
+    pub fn cosign_policy(&self) -> Option<entangle_signing::CosignPolicy> {
+        self.require_cosign.then(|| {
+            let mut policy = entangle_signing::CosignPolicy::new(
+                self.cosign_identity.clone().unwrap_or_default(),
+                self.cosign_issuer.clone().unwrap_or_default(),
+            );
+            if let Some(program) = &self.cosign_program {
+                policy.program = program.clone();
+            }
+            policy
+        })
+    }
+
+    /// The `[trust]` section of the config file text `text`, checked as the
+    /// daemon checks it. Other sections are not looked at. For the CLI, which
+    /// applies the cosign requirement when it installs a plugin.
+    pub fn from_config_text(text: &str) -> anyhow::Result<Self> {
+        #[derive(Deserialize)]
+        struct Only {
+            #[serde(default, deserialize_with = "de_trust")]
+            trust: TrustSection,
+        }
+        Ok(toml::from_str::<Only>(text)?.trust)
+    }
+}
+
+fn de_trust<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TrustSection, D::Error> {
+    let section = TrustSection::deserialize(d)?;
+    if let Some(policy) = section.cosign_policy() {
+        policy.check().map_err(serde::de::Error::custom)?;
+    }
+    Ok(section)
 }
 
 /// `[wrappers]` section (CLI-owned; accepted so the daemon still starts).
@@ -884,6 +961,7 @@ pub fn kernel_config(cfg: &Config, config_dir: &std::path::Path) -> entangle_run
         bus_capacity: cfg.runtime.bus_capacity,
         denied_capabilities: cfg.security.deny_capabilities.clone(),
         disabled_plugins: cfg.plugins.disabled.clone(),
+        cosign: cfg.trust.cosign_policy(),
         aot_cache: cfg.runtime.aot_cache_config(config_dir),
         native: entangle_runtime::NativeConfig {
             allow_unsandboxed: cfg.security.allow_unsandboxed_native,
@@ -1424,5 +1502,37 @@ max_tier_allowed = 2
             toml::from_str::<Config>("[trust]\nrequire_tokens = false\n").is_err(),
             "a typo is a startup error, not a silently ignored setting"
         );
+    }
+
+    #[test]
+    fn a_cosign_requirement_must_say_whom_to_accept() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.trust.cosign_policy(), None, "off by default");
+        for bad in [
+            "require_cosign = true",
+            "require_cosign = true\ncosign_identity = 'a'",
+            "require_cosign = true\ncosign_issuer = 'a'",
+            "require_cosign = true\ncosign_identity = 'a('\ncosign_issuer = 'a'",
+        ] {
+            let text = format!("[trust]\n{bad}\n");
+            let e = toml::from_str::<Config>(&text).expect_err(bad).to_string();
+            assert!(e.contains("ENTANGLE-E0233"), "{e}");
+            assert!(TrustSection::from_config_text(&text).is_err());
+        }
+        // A section built in code without the check: the kernel gets a policy
+        // that refuses everything, not no policy.
+        let mut cfg = Config::default();
+        cfg.trust.require_cosign = true;
+        let policy = kernel_config(&cfg, std::path::Path::new("/x")).cosign;
+        assert!(policy.expect("a policy").check().is_err());
+
+        let text = "[trust]\nrequire_cosign = true\ncosign_identity = 'a'\n\
+                    cosign_issuer = 'b'\ncosign_program = '/opt/cosign'\n[other]\nx = 1\n";
+        let policy = TrustSection::from_config_text(text)
+            .unwrap()
+            .cosign_policy();
+        let policy = policy.unwrap();
+        assert_eq!(policy.program, std::path::Path::new("/opt/cosign"));
+        assert_eq!((&*policy.identity, &*policy.issuer), ("a", "b"));
     }
 }

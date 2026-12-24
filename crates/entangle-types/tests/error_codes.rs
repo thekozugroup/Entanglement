@@ -25,6 +25,8 @@ use std::path::PathBuf;
 const ERROR_SOURCES: &[&str] = &[
     "src/errors.rs",
     "../entangle-runtime/src/integrity.rs",
+    // Reloads, drains and stopped calls (E0759, E0781-E0791, E0874).
+    "../entangle-runtime/src/errors.rs",
     "../entangle-host/src/errors.rs",
     "../entangle-biscuits/src/bridge.rs",
     // Remote capability tokens (E0450–E0469). E0411/E0412 are shared on
@@ -41,6 +43,8 @@ const ERROR_SOURCES: &[&str] = &[
     // Files of a package directory (E0440, E0441).
     "../entangle-signing/src/package_io.rs",
     "../entangle-oci/src/error.rs",
+    // The cosign requirement for plugins (E0230-E0233).
+    "../entangle-signing/src/cosign.rs",
     "../entangle-sandbox/src/error.rs",
     // The agent-session sandbox (E0681, E0682).
     "../entangle-sandbox/src/agent.rs",
@@ -48,6 +52,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-observability/src/error.rs",
     // Daemon ownership of its socket and state directory (E0868-E0871).
     "../entangle-bin/src/ownership.rs",
+    // `entangle image` (E0560–E0572).
+    "../entangle-cli/src/cmd/image/error.rs",
 ];
 
 /// The `ENTANGLE-` prefix a stable code always carries.

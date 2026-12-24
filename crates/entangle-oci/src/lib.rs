@@ -61,8 +61,8 @@ pub use offline::{
 };
 pub use package::{
     pack, pack_dir, pack_frame_count, pack_with_threads, unpack, verify_package, PackageFiles,
-    VerifiedPackage, FILE_MANIFEST, FILE_NATIVE, FILE_NATIVE_SIGNATURE, FILE_PROVENANCE,
-    FILE_SIGNATURE, FILE_WASM,
+    VerifiedPackage, FILE_COSIGN, FILE_MANIFEST, FILE_NATIVE, FILE_NATIVE_COSIGN,
+    FILE_NATIVE_SIGNATURE, FILE_PROVENANCE, FILE_SIGNATURE, FILE_WASM,
 };
 pub use reference::{Digest, Reference, Selector};
 pub use types::*;

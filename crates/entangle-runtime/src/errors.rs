@@ -17,6 +17,11 @@ pub enum RuntimeError {
     #[error("signature: {0}")]
     Signing(#[from] entangle_signing::VerificationError),
 
+    /// The cosign signature that `[trust] require_cosign` asks for is
+    /// missing, not acceptable or could not be checked.
+    #[error("signature: {0}")]
+    Cosign(#[from] entangle_signing::CosignError),
+
     /// Broker refused to register the plugin (policy or duplicate).
     #[error("broker: {0}")]
     Broker(#[from] entangle_broker::BrokerError),
@@ -158,4 +163,13 @@ pub enum RuntimeError {
         /// The panic message.
         message: String,
     },
+
+    /// The call or stream was stopped because its plugin was unloaded, or
+    /// was above a lowered tier ceiling, and the call was still running when
+    /// the drain deadline passed (spec §9.4.1).
+    #[error(
+        "ENTANGLE-E0874: the call was stopped: plugin {0} was unloaded and the call had not \
+         finished when the drain time was over"
+    )]
+    Stopped(PluginId),
 }

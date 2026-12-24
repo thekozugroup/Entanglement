@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
-use entangle_types::tier::Tier;
+use entangle_types::{plugin_id::PluginId, tier::Tier};
 
 use crate::{Kernel, KernelConfig, LifecyclePhase};
 
@@ -85,7 +85,29 @@ fn write_plugin_package_as(
     tier: u8,
 ) -> String {
     let plugin_id_str = format!("{publisher}/test-plugin@0.1.0");
+    write_package_with_id(dir, signer, &plugin_id_str, wasm_bytes, tier);
+    plugin_id_str
+}
 
+/// Like [`write_plugin_package`], for a plugin called `name`.
+fn write_named_plugin_package(
+    dir: &std::path::Path,
+    keypair: &IdentityKeyPair,
+    wasm_bytes: &[u8],
+    tier: u8,
+    name: &str,
+) {
+    let id = format!("{}/{name}@0.1.0", keypair.fingerprint_hex());
+    write_package_with_id(dir, keypair, &id, wasm_bytes, tier);
+}
+
+fn write_package_with_id(
+    dir: &std::path::Path,
+    signer: &IdentityKeyPair,
+    plugin_id_str: &str,
+    wasm_bytes: &[u8],
+    tier: u8,
+) {
     // Per spec §4.4.1 case 3: tier 1-3 require runtime=wasm, tier 4-5 require runtime=native.
     let runtime = if tier <= 3 { "wasm" } else { "native" };
     let manifest_toml = format!(
@@ -108,8 +130,6 @@ description = "runtime integration test plugin"
     let bundle = sign_artifact(wasm_bytes, manifest_toml.as_bytes(), signer);
     let sig_toml = toml::to_string(&bundle).expect("serialize bundle");
     std::fs::write(dir.join("plugin.wasm.sig"), sig_toml.as_bytes()).expect("write sig");
-
-    plugin_id_str
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────
@@ -658,8 +678,8 @@ fn stress_wasm() -> Vec<u8> {
 }
 
 /// Spec §9.4.1 step 4: each plugin above a lowered ceiling is drained —
-/// invocations already running complete — and only then unloaded and
-/// reported (ENTANGLE-W0214). `apply_max_tier` must not return, and must not
+/// invocations that end within the drain time complete — and only then
+/// unloaded and reported (ENTANGLE-W0214). `apply_max_tier` must not return, and must not
 /// audit the plugin as unloaded, while an invocation of it is still running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lowering_drains_in_flight_invocations_before_unloading() {
@@ -696,6 +716,7 @@ async fn lowering_drains_in_flight_invocations_before_unloading() {
         "the drained invocation completes: {result:?}"
     );
     assert_eq!(outcome.unloaded, vec![id.clone()]);
+    assert_eq!(outcome.drains, vec![report(&id, 1, 0)]);
     assert!(kernel
         .broker()
         .audit_log()
@@ -801,6 +822,206 @@ async fn lowering_drains_active_streams_before_unloading() {
         matches!((idled, unloaded), (Some(i), Some(u)) if i < u),
         "expected Idled before Unloaded, got {phases:?}"
     );
+}
+
+fn report(id: &PluginId, finished: u32, cancelled: u32) -> crate::DrainReport {
+    crate::DrainReport {
+        plugin: id.clone(),
+        finished,
+        cancelled,
+        still_running: 0,
+    }
+}
+
+fn stopped<T>(result: &Result<T, crate::RuntimeError>, id: &PluginId) -> bool {
+    matches!(result, Err(crate::RuntimeError::Stopped(p)) if p == id)
+}
+
+/// A lowering that unloads what it must, with `drain` for running calls.
+fn lowering(new: Tier, drain: Duration) -> crate::MaxTierChange<'static> {
+    crate::MaxTierChange {
+        unload: true,
+        drain,
+        ..crate::MaxTierChange::to(new)
+    }
+}
+
+/// How long the calls below would run if nothing stopped them. The tests
+/// fail before that.
+const LONG: Duration = Duration::from_secs(300);
+
+/// Lowering the ceiling ends within a bounded time: a guest that computes
+/// without ever calling the host, and a stream that waits for input, are
+/// both stopped once the drain time is over, their plugins unloaded and
+/// audited. One deadline covers all affected plugins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lowering_stops_what_still_runs_at_the_drain_deadline() {
+    let keypair = IdentityKeyPair::generate();
+    let kernel =
+        std::sync::Arc::new(Kernel::new(KernelConfig::default(), keyring_for(&keypair)).unwrap());
+    let (busy_dir, stream_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_named_plugin_package(busy_dir.path(), &keypair, &stress_wasm(), 3, "busy");
+    write_named_plugin_package(
+        stream_dir.path(),
+        &keypair,
+        &stream_lines_wasm(),
+        3,
+        "lines",
+    );
+    let busy = kernel.load_plugin_from_dir(busy_dir.path()).await.unwrap();
+    let lines = kernel
+        .load_plugin_from_dir(stream_dir.path())
+        .await
+        .unwrap();
+
+    let mut sub = kernel.bus().subscribe();
+    let (k, id) = (kernel.clone(), busy.clone());
+    let call = tokio::spawn(async move { k.invoke(&id, b"spin:300000", 300_000).await });
+    wait_for_phase(&mut sub, LifecyclePhase::Activated).await;
+    let (port, mut driver) = entangle_host::stream_port(1);
+    let (k, id) = (kernel.clone(), lines.clone());
+    let stream = tokio::spawn(async move { k.invoke_stream(&id, b"", port, 300_000).await });
+    wait_for_phase(&mut sub, LifecyclePhase::Activated).await;
+
+    let started = std::time::Instant::now();
+    let drain = Duration::from_millis(300);
+    let outcome = kernel
+        .change_max_tier(lowering(Tier::Sandboxed, drain), |_| async { Ok(()) })
+        .await
+        .unwrap();
+    assert!(started.elapsed() >= drain, "{:?}", started.elapsed());
+    assert!(started.elapsed() < LONG, "{:?}", started.elapsed());
+    let mut unloaded = outcome.unloaded.clone();
+    unloaded.sort_by_key(ToString::to_string);
+    assert_eq!(unloaded, vec![busy.clone(), lines.clone()]);
+    assert_eq!(
+        outcome.drains,
+        vec![report(&busy, 0, 1), report(&lines, 0, 1)]
+    );
+
+    let call = call.await.unwrap();
+    assert!(stopped(&call, &busy), "{call:?}");
+    assert!(call.unwrap_err().to_string().contains("ENTANGLE-E0874"));
+    let stream = stream.await.unwrap();
+    assert!(stopped(&stream, &lines), "{stream:?}");
+    assert!(
+        driver.chunks.recv().await.is_none(),
+        "the port of the stopped stream is closed"
+    );
+    assert!(kernel.broker().registered_tiers().is_empty());
+    let w0214 = kernel
+        .broker()
+        .audit_log()
+        .snapshot()
+        .iter()
+        .filter(|e| e.code() == Some("ENTANGLE-W0214"))
+        .count();
+    assert_eq!(w0214, 2);
+}
+
+/// `unload` has the same bound, and the plugin can be loaded again after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unload_stops_what_still_runs_at_its_deadline() {
+    let keypair = IdentityKeyPair::generate();
+    let kernel =
+        std::sync::Arc::new(Kernel::new(KernelConfig::default(), keyring_for(&keypair)).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin_package(dir.path(), &keypair, &stress_wasm(), 3);
+    let id = kernel.load_plugin_from_dir(dir.path()).await.unwrap();
+    let mut sub = kernel.bus().subscribe();
+    let (k, pid) = (kernel.clone(), id.clone());
+    let call = tokio::spawn(async move { k.invoke(&pid, b"spin:300000", 300_000).await });
+    wait_for_phase(&mut sub, LifecyclePhase::Activated).await;
+
+    let drained = kernel.unload_within(&id, Duration::ZERO).await.unwrap();
+    assert_eq!(drained, report(&id, 0, 1));
+    let result = call.await.unwrap();
+    assert!(stopped(&result, &id), "{result:?}");
+    assert!(kernel.broker().registered_tiers().is_empty());
+
+    kernel.load_plugin_from_dir(dir.path()).await.unwrap();
+    assert_eq!(
+        kernel.invoke(&id, b"spin:1", 60_000).await.unwrap(),
+        b"spun"
+    );
+}
+
+/// An unload whose caller goes away still completes: the grants of a plugin
+/// that left the map do not stay behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unload_completes_when_its_caller_is_dropped() {
+    let keypair = IdentityKeyPair::generate();
+    let kernel =
+        std::sync::Arc::new(Kernel::new(KernelConfig::default(), keyring_for(&keypair)).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin_package(dir.path(), &keypair, &stress_wasm(), 3);
+    let id = kernel.load_plugin_from_dir(dir.path()).await.unwrap();
+    let mut sub = kernel.bus().subscribe();
+    let (k, pid) = (kernel.clone(), id.clone());
+    let call = tokio::spawn(async move { k.invoke(&pid, b"spin:300000", 300_000).await });
+    wait_for_phase(&mut sub, LifecyclePhase::Activated).await;
+
+    let unload = kernel.unload_within(&id, Duration::from_millis(500));
+    let gave_up = tokio::time::timeout(Duration::from_millis(100), unload).await;
+    assert!(gave_up.is_err(), "{gave_up:?}");
+    assert!(stopped(&call.await.unwrap(), &id));
+    wait_for_phase(&mut sub, LifecyclePhase::Unloaded).await;
+    assert!(kernel.broker().registered_tiers().is_empty());
+}
+
+/// The new ceiling is saved before anything changes: while `save` runs the
+/// old ceiling holds and calls start as before, a load waits and is then
+/// judged by the new ceiling, and a failed save changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_ceiling_is_saved_before_it_is_applied() {
+    let keypair = IdentityKeyPair::generate();
+    let kernel =
+        std::sync::Arc::new(Kernel::new(KernelConfig::default(), keyring_for(&keypair)).unwrap());
+    let (dir, late_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_plugin_package(dir.path(), &keypair, &stress_wasm(), 3);
+    write_named_plugin_package(late_dir.path(), &keypair, &loadable_wasm(), 3, "late");
+    let id = kernel.load_plugin_from_dir(dir.path()).await.unwrap();
+    let events = kernel.broker().audit_log().len();
+
+    let change = lowering(Tier::Sandboxed, Duration::from_secs(10));
+    let refused = kernel
+        .change_max_tier(change, |_| async { Err("disk full".to_owned()) })
+        .await;
+    assert!(
+        matches!(&refused, Err(crate::MaxTierRefusal::NotSaved(why)) if why == "disk full"),
+        "{refused:?}"
+    );
+    assert_eq!(kernel.max_tier_allowed(), Tier::Native);
+    assert_eq!(kernel.list_plugins(), vec![id.clone()]);
+    assert_eq!(kernel.broker().audit_log().len(), events, "nothing audited");
+
+    let (k, pid) = (kernel.clone(), id.clone());
+    let mut sub = kernel.bus().subscribe();
+    let (started, late) = tokio::sync::oneshot::channel();
+    let save = |affected: Vec<PluginId>| async move {
+        assert_eq!(affected, vec![pid.clone()]);
+        assert_eq!(k.max_tier_allowed(), Tier::Native);
+        assert_eq!(k.invoke(&pid, b"spin:1", 60_000).await.unwrap(), b"spun");
+        // A load that starts now passes the old ceiling and is registered.
+        let kk = k.clone();
+        let late = tokio::spawn(async move { kk.load_plugin_from_dir(late_dir.path()).await });
+        wait_for_phase(&mut sub, LifecyclePhase::Registered).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(k.list_plugins(), vec![pid], "a load landed during the save");
+        started.send(late).expect("the test waits for the load");
+        Ok(())
+    };
+    let outcome = kernel.change_max_tier(change, save).await.unwrap();
+    assert_eq!(outcome.unloaded, vec![id]);
+    let refused = late
+        .await
+        .expect("started by the save")
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(refused.to_string().contains("ENTANGLE-E0043"), "{refused}");
+    assert!(kernel.list_plugins().is_empty());
+    assert!(kernel.broker().registered_tiers().is_empty());
 }
 
 /// Spec §9.4.1: raising the ceiling is "a privileged, audited operation" —

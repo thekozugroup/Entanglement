@@ -107,6 +107,24 @@ async fn concurrent_timeouts_do_not_cross_cancel() {
     }
 }
 
+/// Dropping an invocation stops its guest even when the guest computes
+/// without ever calling the host: it yields at its epoch checks. On one
+/// thread nothing else could run otherwise until the guest's own deadline.
+#[tokio::test]
+async fn a_computing_guest_yields_and_can_be_stopped_by_its_caller() {
+    let engine = HostEngine::new().expect("engine");
+    let plugin = load_stress(&engine);
+    let started = std::time::Instant::now();
+    let call = plugin.run_one_shot(&engine, b"spin:60000", 60_000);
+    let gave_up = tokio::time::timeout(Duration::from_millis(200), call).await;
+    assert!(gave_up.is_err(), "the guest ended: {gave_up:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the caller could not stop the guest for {:?}",
+        started.elapsed()
+    );
+}
+
 /// A failing instantiation (initial memory denied by the limiter) does not
 /// disturb a concurrent invocation.
 ///

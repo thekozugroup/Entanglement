@@ -22,6 +22,7 @@ rand_core = { workspace = true, features = ["getrandom"] }
 serde = { workspace = true, features = ["derive"] }
 toml = { workspace = true }
 thiserror = { workspace = true }
-
-[dev-dependencies]
+# `cosign`: a check of the operator's patterns before they are wrapped in
+# anchors, and private copies of the bytes handed to the program.
+regex = { workspace = true }
 tempfile = { workspace = true }

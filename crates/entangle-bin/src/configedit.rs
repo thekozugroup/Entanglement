@@ -1,18 +1,17 @@
 //! Format-preserving edits of `~/.entangle/config.toml`.
 //!
-//! The CLI's typed [`crate::config::Config`] knows only a few sections;
-//! re-serialising it would drop comments, reorder keys and delete sections it
-//! does not model (`[mesh.tailscale]`, `[metrics]`, `[telemetry]`, ...). Every
-//! operator-facing write (`entangle wrapper`, `entangle security`,
-//! `entangle config reload|set|unset`, `entangle init`) therefore goes through
+//! Re-serialising a typed config would drop comments and reorder keys, and
+//! the CLI's own type models only a few sections. Every write of the CLI
+//! (`entangle wrapper`, `entangle security`, `entangle config set|unset`,
+//! `entangle init`) and of the daemon ([`crate::ceiling`]) therefore goes through
 //! [`toml_edit`], which keeps all bytes it was not asked to change. The write
 //! itself is atomic and keeps the file's permissions
 //! ([`entangle_fsutil::atomic_write`]).
 //!
-//! Every writer goes through [`ConfigDoc::update`], which holds the lock of
-//! config.toml from the read to the write, so two commands that run at the
-//! same time cannot undo each other's change. An editor that the operator uses
-//! does not take the lock.
+//! Every writer holds the lock of config.toml from the read to the write, so
+//! two changes made at the same time cannot undo each other: the commands
+//! through [`ConfigDoc::update`], a change of the tier ceiling through
+//! [`crate::ceiling`]. An editor that the operator uses does not take the lock.
 //!
 //! Tables are addressed by path (`["mesh", "tailscale"]`). Values are read
 //! through standard (`[mesh.tailscale]`) and inline (`mesh = { ... }`)
@@ -89,8 +88,9 @@ impl ConfigDoc {
         }
     }
 
-    /// Write atomically to `path` (see [`entangle_fsutil::atomic_write`]).
-    fn save(&self, path: &Path) -> Result<()> {
+    /// Write atomically to `path` (see [`entangle_fsutil::atomic_write`]). The
+    /// caller holds the lock of `path` since before it read the document.
+    pub(crate) fn save(&self, path: &Path) -> Result<()> {
         entangle_fsutil::atomic_write(path, self.to_text().as_bytes(), 0o644)
             .with_context(|| format!("writing {}", path.display()))
     }
@@ -181,19 +181,16 @@ impl ConfigDoc {
     }
 
     /// Read `section.key` as a boolean.
-    #[cfg(test)]
     pub fn get_bool(&self, section: &str, key: &str) -> Option<bool> {
         self.doc.get(section)?.get(key)?.as_bool()
     }
 
     /// Read `section.key` as an integer.
-    #[cfg(test)]
     pub fn get_int(&self, section: &str, key: &str) -> Option<i64> {
         self.doc.get(section)?.get(key)?.as_integer()
     }
 
     /// Strings in the array `section.key` (empty when absent).
-    #[cfg(test)]
     pub fn get_str_array(&self, section: &str, key: &str) -> Vec<String> {
         self.get_str_array_at(&[section], key)
     }

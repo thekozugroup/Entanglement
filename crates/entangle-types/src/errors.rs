@@ -8,6 +8,7 @@
 //! | E0042–E0043 | Tier violations                |
 //! | E0100–E0122 | Authentication / authorisation |
 //! | E0200–E0203 | Manifest / plugin id; capability parameters (E0202 malformed, E0203 unknown; see `entangle-manifest`) |
+//! | E0230–E0239 | Cosign requirement for plugins (`entangle-signing`) |
 //! | E0300–E0301 | Task execution                 |
 //! | E0302–E0305 | Integrity policy (see `entangle-runtime`) |
 //! | E0306–E0349 | Integrity verification: metrics, policy envelope, quorum, Layer-2 spot-check attestation failure (`entangle_runtime::IntegrityError`; E0306–E0319 in use) |
@@ -20,6 +21,7 @@
 //! | E0500–E0506 | Wasm host (see `entangle-host`) |
 //! | E0507       | Host artifact checks: runtime-kind sniffing (see `entangle-host`) |
 //! | E0508–E0519 | Host: realising capability grants in a wasm instance (storage root, scope directories, unsafe paths; E0508–E0510 in use, and E0511 for an invocation stopped because a network grant was withdrawn while it ran; see `entangle-host`) |
+//! | E0560–E0579 | `entangle image`: files, plugin choice, RAW converter, tiles (`entangle-cli/src/cmd/image/error.rs`) |
 //! | E0600–E0629 | Agent host: adapters, MCP gateway (see `entangle-agent-host`) |
 //! | E0630–E0639 | `mesh.iroh` transport (see `entangle-mesh-iroh`) |
 //! | E0640–E0649 | `mesh.tailscale` transport (see `entangle-mesh-tailscale`) |
@@ -33,7 +35,8 @@
 //! | E0780–E0799 | Runtime lifecycle: manifest `[lifecycle]`, hot reload, plugin-state restore, AOT compilation cache, fault isolation (`entangle-manifest`, `entangle-runtime`, `entangle-aot`, `entangle-bin`, `entangle-core::fault`; E0780–E0791 in use) |
 //! | E0800–E0829 | Plugin distribution (see `entangle-oci`): OCI registries and mirror listings (E0800–E0819); listing rollback and its state file (E0820, E0821), plain-HTTPS download URLs (E0822), detached archive signatures (E0823), `.entanglepack` files (E0824), mirror URLs (E0825) |
 //! | E0830–E0859 | Packaging reproducibility, release verification, release-key ceremony (E0830–E0839 packaging in `entangle-cli` `cmd::package`; E0840–E0849 release signatures in `entangle-signing::release` and `entangle-cli` `cmd::release`; E0850–E0859 Shamir sharing in `entangle-signing::shamir`) |
-//! | E0860–E0879 | Operator backup / restore archive (`entangle-cli` `cmd::backup`; E0860–E0867 in use) |
+//! | E0860–E0873 | Operator backup / restore archive (`entangle-cli` `cmd::backup`; E0860–E0867 in use) |
+//! | E0874–E0879 | Unloading and tier-ceiling changes: a call stopped at the drain deadline (`entangle-runtime`, E0874); a ceiling change refused because config.toml could not be saved (E0875) or a hot reload was in progress (E0876); a running daemon that does not save the ceiling itself (E0877); a plugin-state file that cannot be read while the daemon is stopped (E0878, `entangle-cli`) |
 //! | E0880–E0899 | Operator CLI flows: `config set/get/unset`, the `init` wizard and Tailscale detection (E0891 is the 1.62.0 Tailscale version floor and E0893 a Tailscale version that cannot be read, both also enforced by the daemon; `entangle_mesh_tailscale::MeshTailscaleError::UnsupportedVersion` / `VersionUnknown`), `keys gen`, pairing UX (`entangle_pairing::PairingError`), `install` / `uninstall` / `agent host cleanup` (see `entangle-cli` `cmd::configset`, `cmd::init`, `cmd::keys`, `cmd::pair`, `cmd::install`) |
 //! | E0900       | I/O                            |
 //! | E0920–E0939 | Operator log and trace stores: `entangle logs`, `entangle trace` (`entangle_observability::QueryError`, `entangle-bin` RPC `logs/read`, `trace/get`; E0920–E0924 in use) |

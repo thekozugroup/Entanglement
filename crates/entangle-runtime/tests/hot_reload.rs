@@ -907,3 +907,56 @@ async fn a_ceiling_lowered_during_a_reload_never_strands_a_migration() {
         }
     }
 }
+
+/// A version that a hot reload replaced keeps draining without a deadline,
+/// but not above a ceiling lowered since: its calls are stopped with those
+/// of the loaded plugins, although only loaded plugins are listed as
+/// affected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lowering_the_ceiling_stops_calls_of_a_replaced_version_above_it() {
+    use entangle_types::tier::Tier;
+    let f = Fixture::new();
+    let (v1, v2) = (f.id("probe", "0.1.0"), f.id("probe", "0.2.0"));
+    f.kernel
+        .load_plugin_from_dir(&f.package("probe", "0.1.0", PROBE, 3, ""))
+        .await
+        .unwrap();
+    let mut sub = f.kernel.bus().subscribe();
+    let (k, id) = (f.kernel.clone(), v1.clone());
+    let call = tokio::spawn(async move { k.invoke(&id, b"spin:300000", 300_000).await });
+    loop {
+        let env = sub.recv().await.unwrap();
+        if env.payload.phase == LifecyclePhase::Activated {
+            break;
+        }
+    }
+    let replaced = f
+        .kernel
+        .load_plugin(
+            &f.package("probe", "0.2.0", PROBE, 1, ""),
+            LoadOptions::default(),
+        )
+        .await
+        .unwrap()
+        .replaced
+        .unwrap();
+    assert!(!*replaced.drained.borrow(), "the call still runs on 0.1.0");
+
+    let change = entangle_runtime::MaxTierChange {
+        drain: Duration::ZERO,
+        ..entangle_runtime::MaxTierChange::to(Tier::Pure)
+    };
+    let outcome = f
+        .kernel
+        .change_max_tier(change, |_| async { Ok(()) })
+        .await
+        .expect("0.2.0 is not above the ceiling");
+    assert!(outcome.unloaded.is_empty(), "{outcome:?}");
+    assert_eq!(outcome.drains.len(), 1, "{outcome:?}");
+    assert_eq!(outcome.drains[0].plugin, v1);
+    assert_eq!(outcome.drains[0].cancelled, 1);
+    let err = call.await.unwrap().unwrap_err();
+    assert!(err.to_string().contains("ENTANGLE-E0874"), "{err}");
+    drained(replaced.drained).await;
+    assert_eq!(f.call(&v2, "x").await, format!("{v2}|x"));
+}

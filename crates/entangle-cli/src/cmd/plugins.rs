@@ -100,6 +100,12 @@ pub enum PluginsCmd {
         #[arg(long, value_name = "N", default_value_t = 1,
               value_parser = clap::value_parser!(u32).range(1..=256))]
         threads: u32,
+        /// Also sign with cosign (keyless: it asks you to log in, or uses the
+        /// CI job's identity) and put the bundle in the package. The package
+        /// archive is then different for every signing, because the bundle
+        /// holds a one-time certificate.
+        #[arg(long)]
+        cosign: bool,
     },
     /// Verify a built package: its publisher signature, and with `--rebuild`
     /// that it reproduces from source.
@@ -319,9 +325,16 @@ The catalog is resolved exactly as `plugins install` resolves it:
         plugin_id: String,
     },
     /// Unload a plugin by its ID.
+    ///
+    /// New calls are refused at once. Calls and streams that already run may
+    /// finish within the drain time; then they are stopped.
     Unload {
         /// Plugin ID in `<publisher>/<name>@<version>` format.
         plugin_id: String,
+        /// Seconds that running calls and streams may take to finish before
+        /// they are stopped (0 to 3600).
+        #[arg(long, value_name = "SECS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(0..=3600))]
+        drain_timeout: u64,
     },
     /// Invoke a loaded plugin's `run` export.
     Invoke {
@@ -383,6 +396,7 @@ pub async fn run(args: PluginsArgs) -> anyhow::Result<()> {
             bin,
             target,
             threads,
+            cosign,
         } => crate::cmd::package::run(crate::cmd::package::BuildOptions {
             dir,
             key,
@@ -392,6 +406,7 @@ pub async fn run(args: PluginsArgs) -> anyhow::Result<()> {
             target,
             threads,
             pin_policy: crate::cmd::repro::PinPolicy::Require,
+            cosign,
         }),
         PluginsCmd::Verify {
             package,
@@ -564,7 +579,10 @@ pub async fn run(args: PluginsArgs) -> anyhow::Result<()> {
             )
             .await
         }
-        PluginsCmd::Unload { plugin_id } => unload(plugin_id).await,
+        PluginsCmd::Unload {
+            plugin_id,
+            drain_timeout,
+        } => unload(plugin_id, drain_timeout).await,
         PluginsCmd::Invoke {
             plugin_id,
             input,
@@ -965,10 +983,15 @@ async fn load_local(dir: String, opts: entangle_runtime::LoadOptions) -> anyhow:
 // unload
 // ---------------------------------------------------------------------------
 
-async fn unload(plugin_id: String) -> anyhow::Result<()> {
+async fn unload(plugin_id: String, drain_secs: u64) -> anyhow::Result<()> {
     let client = rpc_client();
-    match client.plugins_unload(&plugin_id).await {
-        Ok(()) => {
+    let drain_ms = drain_secs.saturating_mul(1000);
+    match client
+        .plugins_unload_within(&plugin_id, Some(drain_ms))
+        .await
+    {
+        Ok(drain) => {
+            crate::cmd::security::report_drains(drain.as_slice());
             println!("unloaded {plugin_id}");
             Ok(())
         }

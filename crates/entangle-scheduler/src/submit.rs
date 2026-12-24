@@ -35,7 +35,8 @@ pub enum SubmitError {
          nondeterminism ({reasons}): its replicas cannot be expected to agree byte for byte. \
          hint: use Integrity::SemanticEquivalent with a metric (--integrity \
          semantic-equivalent --metric <metric-bleu-4 | metric-embedding-cosine | \
-         metric-numerical-l2-relative> --threshold <d>), or trusted-executor"
+         metric-numerical-l2-relative | metric-image-ssim | \
+         metric-logprob-kl> --threshold <d>), or trusted-executor"
     )]
     NondeterministicPlugin {
         /// The plugin.

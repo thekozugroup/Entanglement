@@ -18,10 +18,13 @@ use std::path::Path;
 use std::str::FromStr as _;
 
 use entangle_signing::package_io::{
-    read_package_file, PackageFileError, MAX_COMPONENT_BYTES, MAX_MANIFEST_BYTES, MAX_NATIVE_BYTES,
-    MAX_PROVENANCE_BYTES, MAX_SIGNATURE_BYTES,
+    read_optional_package_file, read_package_file, PackageFileError, MAX_COMPONENT_BYTES,
+    MAX_COSIGN_BUNDLE_BYTES, MAX_MANIFEST_BYTES, MAX_NATIVE_BYTES, MAX_PROVENANCE_BYTES,
+    MAX_SIGNATURE_BYTES,
 };
-use entangle_signing::{verify_artifact, Keyring, SignatureBundle, VerificationError};
+use entangle_signing::{
+    verify_artifact, CosignError, CosignPolicy, Keyring, SignatureBundle, VerificationError,
+};
 use entangle_types::plugin_id::PluginId;
 
 use crate::error::{OciError, Result};
@@ -44,6 +47,15 @@ pub const FILE_NATIVE_SIGNATURE: &str = "plugin.bin.sig";
 /// rebuilding from source and comparing.
 pub const FILE_PROVENANCE: &str = "provenance.json";
 
+/// Optional cosign bundle over the publisher signature file, stored as that
+/// file's name plus `.sigstore` (`plugin.wasm.sig.sigstore`,
+/// `plugin.bin.sig.sigstore`). [`verify_package`] does not judge it: whether
+/// one is required, and whose, is the installing machine's setting
+/// ([`VerifiedPackage::check_cosign`]).
+pub const FILE_COSIGN: &str = "plugin.wasm.sig.sigstore";
+/// [`FILE_COSIGN`] of a native plugin.
+pub const FILE_NATIVE_COSIGN: &str = "plugin.bin.sig.sigstore";
+
 /// Zstd compression level used by [`pack`]. Part of the reproducible-package
 /// contract (ATC-PKG-1): changing it changes every package digest.
 pub const ZSTD_LEVEL: i32 = 19;
@@ -56,7 +68,7 @@ pub const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
 /// A package holds one artifact: a wasm component (`plugin.wasm`, the common
 /// case) or, when [`PackageFiles::native`] is set, a native executable
 /// (`plugin.bin`, tier 4-5 plugins). The two never mix in one package.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PackageFiles {
     /// `entangle.toml` bytes (the exact bytes the signature covers).
     pub manifest: Vec<u8>,
@@ -64,6 +76,9 @@ pub struct PackageFiles {
     pub wasm: Vec<u8>,
     /// The signature bundle (TOML): `plugin.wasm.sig`, or `plugin.bin.sig`.
     pub signature: Vec<u8>,
+    /// The cosign bundle over the `signature` bytes, when the publisher made
+    /// one.
+    pub cosign: Option<Vec<u8>>,
     /// `provenance.json` bytes, when the builder recorded provenance.
     pub provenance: Option<Vec<u8>>,
     /// The artifact is a native executable, stored as `plugin.bin` /
@@ -91,39 +106,42 @@ impl PackageFiles {
         }
     }
 
+    /// The cosign bundle's file name.
+    pub fn cosign_name(&self) -> &'static str {
+        if self.native {
+            FILE_NATIVE_COSIGN
+        } else {
+            FILE_COSIGN
+        }
+    }
+
     /// Read the files from a build output directory. Like the loader, a
     /// `plugin.wasm` is preferred when both artifacts are present. Each file
     /// must be a regular file (a symbolic link is refused) within its limit,
     /// see [`entangle_signing::package_io`].
     pub fn read_dir(dir: &Path) -> Result<Self> {
-        let rd = |name: &str, max: u64| {
-            read_package_file(&dir.join(name), max)
-                .map_err(|e| OciError::InvalidPackage(e.to_string()))
+        let refused = |e: PackageFileError| OciError::InvalidPackage(e.to_string());
+        let rd = |name: &str, max: u64| read_package_file(&dir.join(name), max).map_err(refused);
+        let rd_optional = |name: &str, max: u64| {
+            read_optional_package_file(&dir.join(name), max).map_err(refused)
         };
         // Not `exists()`, which follows a link: the read refuses links.
         let present = |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok();
-        let native = !present(FILE_WASM) && present(FILE_NATIVE);
-        let (artifact, max_artifact, signature) = if native {
-            (FILE_NATIVE, MAX_NATIVE_BYTES, FILE_NATIVE_SIGNATURE)
+        let mut files = Self {
+            native: !present(FILE_WASM) && present(FILE_NATIVE),
+            ..Self::default()
+        };
+        let max_artifact = if files.native {
+            MAX_NATIVE_BYTES
         } else {
-            (FILE_WASM, MAX_COMPONENT_BYTES, FILE_SIGNATURE)
+            MAX_COMPONENT_BYTES
         };
-        let provenance = match read_package_file(&dir.join(FILE_PROVENANCE), MAX_PROVENANCE_BYTES) {
-            Ok(bytes) => Some(bytes),
-            Err(PackageFileError::Io { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound =>
-            {
-                None
-            }
-            Err(e) => return Err(OciError::InvalidPackage(e.to_string())),
-        };
-        Ok(Self {
-            manifest: rd(FILE_MANIFEST, MAX_MANIFEST_BYTES)?,
-            wasm: rd(artifact, max_artifact)?,
-            signature: rd(signature, MAX_SIGNATURE_BYTES)?,
-            provenance,
-            native,
-        })
+        files.manifest = rd(FILE_MANIFEST, MAX_MANIFEST_BYTES)?;
+        files.wasm = rd(files.artifact_name(), max_artifact)?;
+        files.signature = rd(files.signature_name(), MAX_SIGNATURE_BYTES)?;
+        files.cosign = rd_optional(files.cosign_name(), MAX_COSIGN_BUNDLE_BYTES)?;
+        files.provenance = rd_optional(FILE_PROVENANCE, MAX_PROVENANCE_BYTES)?;
+        Ok(files)
     }
 
     /// Write the files into `dir` (created if needed) in the loader's layout.
@@ -138,6 +156,9 @@ impl PackageFiles {
             std::fs::set_permissions(&artifact, std::fs::Permissions::from_mode(0o755))?;
         }
         std::fs::write(dir.join(self.signature_name()), &self.signature)?;
+        if let Some(c) = &self.cosign {
+            std::fs::write(dir.join(self.cosign_name()), c)?;
+        }
         if let Some(p) = &self.provenance {
             std::fs::write(dir.join(FILE_PROVENANCE), p)?;
         }
@@ -224,6 +245,9 @@ fn package_tar(files: &PackageFiles) -> Vec<u8> {
     ] {
         tar_entry(&mut tar, name, data);
     }
+    if let Some(c) = &files.cosign {
+        tar_entry(&mut tar, files.cosign_name(), c);
+    }
     if let Some(p) = &files.provenance {
         tar_entry(&mut tar, FILE_PROVENANCE, p);
     }
@@ -267,7 +291,8 @@ pub(crate) fn tar_entry(out: &mut Vec<u8>, name: &str, data: &[u8]) {
 }
 
 /// Unpack a package, rejecting anything but the expected regular files (one
-/// artifact with its signature, the manifest, optional provenance).
+/// artifact with its signature, the manifest, optional cosign bundle and
+/// provenance).
 pub fn unpack(bytes: &[u8]) -> Result<PackageFiles> {
     let bad = |m: String| OciError::InvalidPackage(m);
     let mut tar = Vec::new();
@@ -284,6 +309,7 @@ pub fn unpack(bytes: &[u8]) -> Result<PackageFiles> {
 
     let (mut manifest, mut wasm, mut signature, mut provenance) = (None, None, None, None);
     let (mut native_bin, mut native_sig) = (None, None);
+    let (mut cosign, mut native_cosign) = (None, None);
     for (name, data) in tar_entries(&tar).map_err(bad)? {
         let slot = match name {
             FILE_MANIFEST => &mut manifest,
@@ -291,6 +317,8 @@ pub fn unpack(bytes: &[u8]) -> Result<PackageFiles> {
             FILE_SIGNATURE => &mut signature,
             FILE_NATIVE => &mut native_bin,
             FILE_NATIVE_SIGNATURE => &mut native_sig,
+            FILE_COSIGN => &mut cosign,
+            FILE_NATIVE_COSIGN => &mut native_cosign,
             FILE_PROVENANCE => &mut provenance,
             other => return Err(bad(format!("unexpected entry {other:?}"))),
         };
@@ -299,9 +327,9 @@ pub fn unpack(bytes: &[u8]) -> Result<PackageFiles> {
         }
         *slot = Some(data.to_vec());
     }
-    let native = native_bin.is_some() || native_sig.is_some();
+    let native = native_bin.is_some() || native_sig.is_some() || native_cosign.is_some();
     if native {
-        if wasm.is_some() || signature.is_some() {
+        if wasm.is_some() || signature.is_some() || cosign.is_some() {
             return Err(bad(format!(
                 "a package holds one artifact: {FILE_WASM} and {FILE_NATIVE} entries are mixed"
             )));
@@ -312,6 +340,7 @@ pub fn unpack(bytes: &[u8]) -> Result<PackageFiles> {
             manifest: need(manifest, FILE_MANIFEST)?,
             wasm: need(native_bin, FILE_NATIVE)?,
             signature: need(native_sig, FILE_NATIVE_SIGNATURE)?,
+            cosign: native_cosign,
             provenance,
             native: true,
         });
@@ -322,6 +351,7 @@ pub fn unpack(bytes: &[u8]) -> Result<PackageFiles> {
         manifest: need(manifest, FILE_MANIFEST)?,
         wasm: need(wasm, FILE_WASM)?,
         signature: need(signature, FILE_SIGNATURE)?,
+        cosign,
         provenance,
         native: false,
     })
@@ -399,6 +429,17 @@ pub struct VerifiedPackage {
     pub signer_fingerprint: String,
 }
 
+impl VerifiedPackage {
+    /// Apply this machine's cosign requirement (`[trust] require_cosign`) to
+    /// a package whose publisher signature has already verified.
+    ///
+    /// The same check the kernel makes at every load. Blocks while the
+    /// `cosign` program runs.
+    pub fn check_cosign(&self, policy: &CosignPolicy) -> std::result::Result<(), CosignError> {
+        policy.verify(&self.files.signature, self.files.cosign.as_deref())
+    }
+}
+
 /// Verify package bytes against the **publisher** keyring.
 ///
 /// This is the same Ed25519 check a local `plugin.wasm.sig` gets
@@ -468,17 +509,18 @@ mod tests {
             manifest: b"[plugin]\nid = \"x\"\n".to_vec(),
             wasm: [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9].repeat(200),
             signature: b"sig".to_vec(),
-            provenance: None,
-            native: false,
+            ..PackageFiles::default()
         }
     }
 
     /// Every file of a package directory is bounded and must be a regular
-    /// file. A provenance file that is refused is not taken for a missing one.
+    /// file. A provenance file or cosign bundle that is refused is not taken for
+    /// a missing one.
     #[test]
     fn read_dir_refuses_links_and_oversized_files() {
         for native in [false, true] {
             let files = PackageFiles {
+                cosign: Some(b"bundle".to_vec()),
                 provenance: Some(b"{}".to_vec()),
                 native,
                 ..sample()
@@ -493,6 +535,7 @@ mod tests {
                     }
                 }),
                 (files.signature_name(), MAX_SIGNATURE_BYTES),
+                (files.cosign_name(), MAX_COSIGN_BUNDLE_BYTES),
                 (FILE_PROVENANCE, MAX_PROVENANCE_BYTES),
             ];
             for (name, max) in limits {
@@ -528,6 +571,7 @@ mod tests {
     fn native_packages_use_plugin_bin_and_do_not_mix_with_wasm() {
         let mut f = sample();
         f.native = true;
+        f.cosign = Some(b"bundle".to_vec());
         f.provenance = Some(b"{}".to_vec());
         let packed = pack(&f).unwrap();
         assert_eq!(unpack(&packed).unwrap(), f);
@@ -552,6 +596,7 @@ mod tests {
                 FILE_MANIFEST,
                 FILE_NATIVE,
                 FILE_NATIVE_SIGNATURE,
+                FILE_NATIVE_COSIGN,
                 FILE_PROVENANCE
             ]
         );
@@ -599,6 +644,11 @@ mod tests {
         let a = pack(&f).unwrap();
         assert_eq!(unpack(&a).unwrap(), f);
         assert_eq!(a, pack(&f).unwrap());
+        let d = tempfile::tempdir().unwrap();
+        let mut signed = f;
+        signed.cosign = Some(b"bundle".to_vec());
+        signed.write_dir(d.path()).unwrap();
+        assert_eq!(PackageFiles::read_dir(d.path()).unwrap(), signed);
     }
 
     /// The tar stream inside the archive carries no machine- or time-specific
@@ -606,6 +656,7 @@ mod tests {
     #[test]
     fn packed_tar_is_normalised() {
         let mut f = sample();
+        f.cosign = Some(b"bundle".to_vec());
         f.provenance = Some(b"{}".to_vec());
         let packed = pack(&f).unwrap();
         let mut tar = Vec::new();
@@ -630,7 +681,8 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(names, sorted, "entries are in alphabetical order");
-        assert_eq!(names.len(), 4);
+        assert_eq!(names.len(), 5);
+        assert_eq!(unpack(&packed).unwrap(), f);
     }
 
     /// `--threads N`: several frames, still one valid package; the bytes

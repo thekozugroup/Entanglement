@@ -1,9 +1,10 @@
 //! The [`Kernel`] — top-level orchestrator that wires together all subsystems.
 
 use crate::{
+    drain::{DrainReport, Inflight, InflightToken, DEFAULT_DRAIN, STOP_GRACE},
     errors::RuntimeError,
     lifecycle::{LifecycleEvent, LifecyclePhase},
-    loader::{read_signature, PluginPackage},
+    loader::{read_cosign_bundle, read_signature, PluginPackage},
     native::{NativeConfig, NativePlugin},
     slot::{ActiveGuard, Events, WasmSlot},
     trust::KeyringSource,
@@ -63,6 +64,11 @@ pub struct KernelConfig {
     /// every load compiles. A cache directory that cannot be used is
     /// logged (`ENTANGLE-E0786`) and the kernel runs without one.
     pub aot_cache: Option<crate::AotCacheConfig>,
+    /// `[trust] require_cosign`: refuse a plugin without a cosign signature
+    /// that this policy accepts, in addition to the publisher signature that
+    /// every plugin needs. `None` (the default): cosign bundles are not
+    /// looked at.
+    pub cosign: Option<entangle_signing::CosignPolicy>,
 }
 
 impl Default for KernelConfig {
@@ -74,6 +80,7 @@ impl Default for KernelConfig {
             native: NativeConfig::default(),
             denied_capabilities: Vec::new(),
             disabled_plugins: Vec::new(),
+            cosign: None,
             aot_cache: None,
         }
     }
@@ -91,10 +98,10 @@ struct LoadedRecord {
     /// authority the broker has withdrawn.
     sandbox_grants: Vec<entangle_broker::GrantedCapability>,
     loaded_at: Instant,
-    /// Held shared by every running invocation (taken while the record is
-    /// still in the map); [`Kernel::unload`] takes it exclusively after
-    /// removing the record, i.e. waits for those invocations to finish.
-    inflight: Arc<tokio::sync::RwLock<()>>,
+    /// The running invocations. Each one enters while the record is still in
+    /// the map, so once the record is removed only those already counted are
+    /// left to drain.
+    inflight: Arc<Inflight>,
     /// Where it was loaded from and what was verified.
     source: PluginSource,
 }
@@ -119,10 +126,6 @@ pub struct PluginSource {
     pub nondeterminism: Result<Vec<String>, String>,
 }
 
-/// A running invocation's (one-shot or stream) share of
-/// [`LoadedRecord::inflight`].
-type InflightToken = tokio::sync::OwnedRwLockReadGuard<()>;
-
 /// A loaded plugin as reported by the lowering workflow ([`Kernel::plugins_above`]).
 #[derive(Clone, Debug)]
 pub struct LoadedPluginInfo {
@@ -145,10 +148,42 @@ pub struct MaxTierOutcome {
     pub new: Tier,
     /// Plugins that were unloaded to honour it.
     pub unloaded: Vec<PluginId>,
+    /// What became of the calls running on them, and on versions above the
+    /// new ceiling that a hot reload or an earlier unload had already
+    /// replaced or removed. Sorted by plugin id.
+    pub drains: Vec<DrainReport>,
 }
 
-/// Why [`Kernel::apply_max_tier`] refused to lower the ceiling. Nothing was
-/// changed in either case.
+/// A requested change of the tier ceiling (see [`Kernel::change_max_tier`]).
+#[derive(Clone, Copy, Debug)]
+pub struct MaxTierChange<'a> {
+    /// The new ceiling.
+    pub new: Tier,
+    /// Unload plugins above it. When `false` and there are any, the change
+    /// is refused.
+    pub unload: bool,
+    /// The plugins the operator agreed to unload; any other one above the
+    /// new ceiling makes the change fail. `None`: all of them.
+    pub confirmed: Option<&'a [PluginId]>,
+    /// How long running calls and streams may finish before they are
+    /// stopped, for all affected plugins together.
+    pub drain: std::time::Duration,
+}
+
+impl MaxTierChange<'_> {
+    /// Change the ceiling to `new`, with the default drain time and without
+    /// permission to unload anything.
+    pub fn to(new: Tier) -> Self {
+        Self {
+            new,
+            unload: false,
+            confirmed: None,
+            drain: DEFAULT_DRAIN,
+        }
+    }
+}
+
+/// Why [`Kernel::change_max_tier`] refused. Nothing was changed.
 #[derive(Clone, Debug)]
 pub enum MaxTierRefusal {
     /// Lowering would unload these plugins and unloading was not authorised.
@@ -157,6 +192,10 @@ pub enum MaxTierRefusal {
     /// plugins above the new ceiling are not on it (typically loaded after
     /// the operator saw the list). They are never unloaded unseen.
     Unconfirmed(Vec<LoadedPluginInfo>),
+    /// A hot reload was in progress and did not finish in time.
+    ReloadInProgress,
+    /// The caller could not save the new ceiling; this is its message.
+    NotSaved(String),
 }
 
 /// Options for [`Kernel::load_plugin`] that matter when the load replaces
@@ -364,10 +403,12 @@ pub struct Kernel {
     /// (and migrated from) is still the one loaded when it swaps.
     reload_locks: ReloadLocks,
     /// Held shared by a hot reload from before its new version is
-    /// registered until its swap, and exclusively by
-    /// [`Kernel::apply_max_tier`] while it changes the ceiling: a ceiling
-    /// lowering never lands between a reload's `migrate` hook (which changes
-    /// storage both versions share, irreversibly) and its swap.
+    /// registered until its swap, by any other load while it enters
+    /// `plugins`, and exclusively by [`Kernel::change_max_tier`] while it
+    /// saves and changes the ceiling: a ceiling lowering never lands between
+    /// a reload's `migrate` hook (which changes storage both versions share,
+    /// irreversibly) and its swap, and no plugin is added between the moment
+    /// the affected plugins are computed and the moment they are removed.
     reload_gate: tokio::sync::RwLock<()>,
 }
 
@@ -399,7 +440,15 @@ impl Drop for PluginLock {
 }
 
 /// The kernel's set of draining versions (its `draining` field).
-type Draining = Arc<Mutex<HashMap<PluginId, tokio::sync::watch::Receiver<bool>>>>;
+type Draining = Arc<Mutex<HashMap<PluginId, DrainingVersion>>>;
+
+/// A version that is out of the map while its calls finish.
+struct DrainingVersion {
+    /// Turns `true` once it is unregistered.
+    done: tokio::sync::watch::Receiver<bool>,
+    tier: Tier,
+    inflight: Arc<Inflight>,
+}
 
 /// A version marked draining (see [`Kernel::mark_draining`]): removed from
 /// the set — and its watch set to `true` — by [`DrainingMark::finish`] once
@@ -440,6 +489,10 @@ impl Drop for DrainingMark {
 /// How long a load of a version that is still draining waits for the drain
 /// to end before it is refused (`ENTANGLE-E0790`).
 const DRAINING_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long a change of the tier ceiling waits for a hot reload in progress
+/// before it is refused ([`MaxTierRefusal::ReloadInProgress`]).
+const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The `[plugins] disabled` set: plugin ids refused at load. Cheap to clone;
 /// clones share one set, so an update through
@@ -540,6 +593,11 @@ impl Kernel {
     /// a [`crate::MetricRegistry`] so metric packages honour the list too.
     pub fn disabled_plugins(&self) -> DisabledPlugins {
         self.disabled.clone()
+    }
+
+    /// The cosign requirement this kernel loads plugins under, if any.
+    pub fn cosign_policy(&self) -> Option<&entangle_signing::CosignPolicy> {
+        self.config.cosign.as_ref()
     }
 
     /// Record this kernel's activity into `registry`.
@@ -844,7 +902,7 @@ impl Kernel {
         // little (a call about to return), then say so — rather than letting
         // the broker refuse a duplicate registration of an id no listing
         // shows any more.
-        let draining = self.draining.lock().get(&plugin_id).cloned();
+        let draining = self.draining.lock().get(&plugin_id).map(|d| d.done.clone());
         if let Some(mut rx) = draining {
             let done = tokio::time::timeout(DRAINING_WAIT, rx.wait_for(|d| *d)).await;
             if !matches!(done, Ok(Ok(_))) {
@@ -857,9 +915,14 @@ impl Kernel {
         // using; every refusal must come before it. The ceiling is fixed from
         // here to the swap (a lowering waits for this gate), so it is checked
         // again now and holds at the swap.
-        let _reload_gate = match previous {
-            Some(_) => {
+        let reload_gate = match &previous {
+            Some(prev) => {
                 let gate = self.reload_gate.read().await;
+                // A ceiling lowering that held the gate may have unloaded it.
+                if !self.plugins.read().contains_key(prev) {
+                    self.record_reload("refused");
+                    return Err(RuntimeError::ReloadRaced(Box::new(plugin_id)));
+                }
                 self.broker
                     .policy()
                     .check_plugin_load(effective_tier)
@@ -876,7 +939,7 @@ impl Kernel {
         );
 
         // ── Step 2: Signature (artifact + manifest) ──────────────────────────
-        let (bundle, keyring) = {
+        let ((signature_file, bundle), keyring) = {
             let signature_path = pkg.signature_path.clone();
             let source = self.keyring.clone();
             blocking(move || Ok((read_signature(&signature_path)?, source.load()?))).await?
@@ -891,6 +954,17 @@ impl Kernel {
             signer,
             &bundle,
         )?;
+        // `[trust] require_cosign`: a second signature, over the very bytes
+        // of the signature file that was verified above.
+        if let Some(policy) = self.config.cosign.clone() {
+            let cosign_path = pkg.cosign_path.clone();
+            // The program may take seconds: not on the async threads.
+            blocking(move || {
+                let cosign = read_cosign_bundle(&cosign_path)?;
+                Ok(policy.verify(&signature_file, cosign.as_deref())?)
+            })
+            .await?;
+        }
         self.emit(
             &plugin_id,
             effective_tier,
@@ -975,6 +1049,10 @@ impl Kernel {
         // not in `plugins` yet, nor refused it. Under the lock either the
         // lowering already happened (refused here) or it happens after the
         // insert (it then sees and unloads the plugin).
+        let _gate = match reload_gate {
+            Some(gate) => gate,
+            None => self.reload_gate.read().await,
+        };
         let replaced_record = {
             let mut plugins = self.plugins.write();
             if let Err(e) = self.broker.policy().check_plugin_load(effective_tier) {
@@ -1042,7 +1120,7 @@ impl Kernel {
                         plugin,
                         sandbox_grants,
                         loaded_at,
-                        inflight: Arc::new(tokio::sync::RwLock::new(())),
+                        inflight: Inflight::new(),
                         source: PluginSource {
                             dir: pkg.dir.clone(),
                             artifact_digest,
@@ -1172,12 +1250,12 @@ impl Kernel {
         }
         // Called while the reload still holds the plugin lock: a load of
         // this id waits for the drain from the moment it is possible.
-        let mark = self.mark_draining(&id);
+        let mark = self.mark_draining(&id, &record);
         let rx = mark.watch();
         let broker = Arc::clone(&self.broker);
         let events = self.events.clone();
         tokio::spawn(async move {
-            let _drained = record.inflight.write().await;
+            record.inflight.idle().await;
             if let Err(e) = broker.unregister_plugin(&id) {
                 tracing::warn!(plugin = %id, error = %e, "replaced plugin version was already unregistered");
             }
@@ -1190,9 +1268,16 @@ impl Kernel {
     /// Mark `id` draining: out of `plugins` but still registered with the
     /// broker until its calls and streams end. A load of it waits for (or is
     /// refused during) the drain instead of racing the registration.
-    fn mark_draining(&self, id: &PluginId) -> DrainingMark {
+    fn mark_draining(&self, id: &PluginId, record: &LoadedRecord) -> DrainingMark {
         let (tx, rx) = tokio::sync::watch::channel(false);
-        self.draining.lock().insert(id.clone(), rx);
+        self.draining.lock().insert(
+            id.clone(),
+            DrainingVersion {
+                done: rx,
+                tier: record.effective_tier,
+                inflight: Arc::clone(&record.inflight),
+            },
+        );
         DrainingMark {
             draining: Arc::clone(&self.draining),
             id: id.clone(),
@@ -1256,8 +1341,9 @@ impl Kernel {
         // Acquire the read lock, clone what we need, then release it before
         // the async call so we don't hold a lock across an .await point.
         // The in-flight token is held until this invocation returns, so an
-        // unload (or a ceiling lowering) drains it before unregistering.
-        let (resolved, plugin, effective_tier, _inflight) = self.record(plugin_id)?;
+        // unload (or a ceiling lowering) waits for it, or stops it at the
+        // drain deadline, before unregistering the plugin.
+        let (resolved, plugin, effective_tier, inflight) = self.record(plugin_id)?;
         let plugin_id = &resolved;
         if plugin.world() != "plugin" {
             return Err(RuntimeError::WrongWorld {
@@ -1268,7 +1354,11 @@ impl Kernel {
         }
         // The instance (created now for a lazy or idled-out plugin, which
         // publishes `Instantiated`), held active until the call ends.
-        let instance = self.instance(&plugin).await?;
+        let stopped = || RuntimeError::Stopped(plugin_id.clone());
+        let instance = inflight
+            .run(self.instance(&plugin))
+            .await
+            .ok_or_else(stopped)??;
 
         self.emit(plugin_id, effective_tier, LifecyclePhase::Activated);
         // The plugin call is contained (spec §2.1, `entangle_core::fault`):
@@ -1292,14 +1382,15 @@ impl Kernel {
                 (PluginImpl::Wasm(_), None) => unreachable!("a wasm plugin has an instance"),
             }
         };
-        let result = entangle_core::fault::contain(call)
-            .await
-            .unwrap_or_else(|p| {
+        let result = match inflight.run(entangle_core::fault::contain(call)).await {
+            None => Err(stopped()),
+            Some(contained) => contained.unwrap_or_else(|p| {
                 Err(RuntimeError::HostPanicked {
                     plugin: plugin_id.clone(),
                     message: p.message,
                 })
-            });
+            }),
+        };
         self.emit(plugin_id, effective_tier, LifecyclePhase::Idled);
 
         result
@@ -1503,10 +1594,11 @@ impl Kernel {
         // The in-flight token is held for the whole stream, exactly as for a
         // one-shot invocation: an unload, and so a ceiling lowering that
         // affects this plugin, waits for the stream to end (it returns, times
-        // out, or its future is dropped) before releasing the plugin's grants.
+        // out, or its future is dropped), or stops it at the drain deadline,
+        // before releasing the plugin's grants.
         // It is declared before the `Idled` guard, so it is released after
         // `Idled` is published.
-        let (resolved, plugin, effective_tier, _inflight) = self.record(plugin_id)?;
+        let (resolved, plugin, effective_tier, inflight) = self.record(plugin_id)?;
         let plugin_id = &resolved;
         if plugin.world() != "stream-plugin" {
             return Err(RuntimeError::WrongWorld {
@@ -1517,7 +1609,12 @@ impl Kernel {
         }
         // Held for the whole stream: a plugin with a stream in progress is
         // active and never torn down for idleness.
-        let Some((CompiledPlugin::Stream(plugin), _active)) = self.instance(&plugin).await? else {
+        let stopped = || RuntimeError::Stopped(plugin_id.clone());
+        let instance = inflight
+            .run(self.instance(&plugin))
+            .await
+            .ok_or_else(stopped)??;
+        let Some((CompiledPlugin::Stream(plugin), _active)) = instance else {
             unreachable!("a stream-plugin world plugin is a wasm stream component");
         };
 
@@ -1531,17 +1628,18 @@ impl Kernel {
             effective_tier,
         };
         // Contained exactly like a one-shot call (spec §2.1).
-        let result = entangle_core::fault::contain(plugin.run_stream(
+        let run = entangle_core::fault::contain(plugin.run_stream(
             &self.engine,
             input,
             port,
             timeout_ms,
             entangle_host::state::ResourceLimits::default(),
-        ))
-        .await
-        .map_err(|p| RuntimeError::HostPanicked {
-            plugin: plugin_id.clone(),
-            message: p.message,
+        ));
+        let result = inflight.run(run).await.ok_or_else(stopped)?.map_err(|p| {
+            RuntimeError::HostPanicked {
+                plugin: plugin_id.clone(),
+                message: p.message,
+            }
         })?;
         Ok(result?)
     }
@@ -1614,10 +1712,9 @@ impl Kernel {
     /// reloaded.
     ///
     /// The caller holds the token for as long as the plugin's code runs
-    /// (a one-shot call or a whole stream). It is taken while the record is
-    /// still in the map, so an unload that removes the record afterwards
-    /// waits for the caller to drop it (taking it never fails here: unload
-    /// only waits for the token after the record is gone).
+    /// (a one-shot call or a whole stream) and runs that code through
+    /// [`InflightToken::run`]. The token is taken while the record is still
+    /// in the map, so an unload that removes the record afterwards counts it.
     fn record(
         &self,
         requested: &PluginId,
@@ -1644,16 +1741,11 @@ impl Kernel {
                 capability: g.kind.key().into_owned(),
             }));
         }
-        let token = record
-            .inflight
-            .clone()
-            .try_read_owned()
-            .map_err(|_| RuntimeError::NotLoaded(plugin_id.clone()))?;
         Ok((
             plugin_id.clone(),
             record.plugin.clone(),
             record.effective_tier,
-            token,
+            record.inflight.enter(),
         ))
     }
 
@@ -1727,46 +1819,68 @@ impl Kernel {
         }
     }
 
-    /// Unload a currently-loaded plugin, draining it first.
+    /// Unload a currently-loaded plugin: [`Kernel::unload_within`] with
+    /// [`DEFAULT_DRAIN`].
+    pub async fn unload(&self, plugin: &PluginId) -> Result<(), RuntimeError> {
+        self.unload_within(plugin, DEFAULT_DRAIN).await.map(|_| ())
+    }
+
+    /// Unload a currently-loaded plugin, letting its running calls finish
+    /// for at most `drain`.
     ///
     /// From the moment this is called new invocations and streams fail with
-    /// [`RuntimeError::NotLoaded`]; invocations already running, one-shot
+    /// [`RuntimeError::NotLoaded`]. Invocations already running, one-shot
     /// ([`Kernel::invoke`]) and streaming ([`Kernel::invoke_stream`]) alike,
-    /// are waited for (each is bounded by its own timeout, and a stream also
-    /// ends when its caller drops it), so the plugin's broker
-    /// grants are not released while its code still runs (spec §9.4.1 step 4:
-    /// "gracefully drained, then unloaded"). Then de-registers from the
-    /// broker and emits a [`LifecyclePhase::Unloaded`] event.
-    pub async fn unload(&self, plugin: &PluginId) -> Result<(), RuntimeError> {
+    /// are waited for; the ones still running after `drain` are stopped and
+    /// fail with [`RuntimeError::Stopped`]. The report says how many ended
+    /// each way, and how many could not be interrupted (see
+    /// [`DrainReport`]). Only then is the plugin de-registered from the
+    /// broker, which releases its grants, and [`LifecyclePhase::Unloaded`]
+    /// published. Once started, the unload completes even if this future is
+    /// dropped.
+    pub async fn unload_within(
+        &self,
+        plugin: &PluginId,
+        drain: std::time::Duration,
+    ) -> Result<DrainReport, RuntimeError> {
         // Not while a load of this plugin is between its checks and its swap
         // (it would swap against a version that is gone); the drain below
         // runs without the lock.
         let plugin_lock = self.lock_plugin(plugin).await;
-        let (record, mark) = {
-            let mut plugins = self.plugins.write();
-            let record = plugins
-                .remove(plugin)
-                .ok_or_else(|| RuntimeError::NotLoaded(plugin.clone()))?;
-            // Replaced versions answered through this one: no longer.
-            self.aliases.write().retain(|_, current| current != plugin);
-            // Draining from before the plugin lock is released: a load of
-            // this id waits for the drain rather than racing the broker
-            // registration still held.
-            (record, self.mark_draining(plugin))
-        };
+        let leaving = self
+            .take_out(&mut self.plugins.write(), plugin)
+            .ok_or_else(|| RuntimeError::NotLoaded(plugin.clone()))?;
         drop(plugin_lock);
+        let (report, unregistered) = joined(leaving.finish(self, deadline_in(drain))).await;
+        unregistered?;
+        Ok(report)
+    }
+
+    /// Remove `plugin` from the map: nothing new starts on it from here on.
+    /// [`Leaving::finish`] then drains it.
+    fn take_out(
+        &self,
+        plugins: &mut HashMap<PluginId, LoadedRecord>,
+        plugin: &PluginId,
+    ) -> Option<Leaving> {
+        let record = plugins.remove(plugin)?;
+        // Replaced versions answered through this one: no longer.
+        self.aliases.write().retain(|_, current| current != plugin);
+        // Draining from before the plugin lock (or the map's) is released: a
+        // load of this id waits for the drain rather than racing the broker
+        // registration still held.
+        let mark = self.mark_draining(plugin, &record);
         if let Some(m) = &self.metrics {
             m.loaded_at.lock().remove(&plugin.to_string());
         }
         if let PluginImpl::Wasm(slot) = &record.plugin {
             slot.retire();
         }
-        let _drained = record.inflight.write().await;
-        let unregistered = self.broker.unregister_plugin(plugin);
-        mark.finish();
-        unregistered?;
-        self.emit(plugin, record.effective_tier, LifecyclePhase::Unloaded);
-        Ok(())
+        Some(Leaving {
+            id: plugin.clone(),
+            record,
+            mark,
+        })
     }
 
     /// The tier ceiling currently in force (may differ from the configured
@@ -1797,105 +1911,199 @@ impl Kernel {
         v
     }
 
-    /// Apply a new tier ceiling at runtime (spec §9.4.1).
-    ///
-    /// Raising (or keeping) the ceiling unloads nothing. Lowering it unloads
-    /// every plugin above the new ceiling **only if `unload` is true**;
-    /// otherwise, when the delta set is non-empty, nothing changes and the
-    /// affected plugins are returned in [`MaxTierRefusal::NeedsUnload`] so the
-    /// caller can prompt. With `confirmed` (the list the operator was shown
-    /// and agreed to), a delta set containing any other plugin is refused
-    /// with [`MaxTierRefusal::Unconfirmed`] and nothing changes.
-    ///
-    /// Once the new ceiling is set, every affected plugin is suspended at
-    /// once, before its turn to be unloaded comes: new invocations and
-    /// streams are refused (`ENTANGLE-E0043`, or `NotLoaded` once its unload
-    /// started), and its capabilities stop exactly as on a revocation
-    /// (`Kernel::revoke_capability`) — `capability.fetch` is refused
-    /// (`ENTANGLE-E0127`), new sockets and name lookups are refused, and an
-    /// invocation or stream running on a network grant is stopped
-    /// (`ENTANGLE-E0511`); an open storage directory stays open until the
-    /// invocation ends. The unload goes through [`Kernel::unload`], which
-    /// drains invocations still running (including active streams) and then
-    /// releases the broker grants (audited); only then is the
-    /// plugin's `ENTANGLE-W0214` audit event recorded (one per plugin),
-    /// then an `ENTANGLE-I0215` summary. Afterwards loads above the ceiling
-    /// fail with `ENTANGLE-E0043`. Raising records `ENTANGLE-I0217`; applying
-    /// the ceiling already in force records nothing.
+    /// Apply a new tier ceiling at runtime without saving it anywhere:
+    /// [`Kernel::change_max_tier`] with the default drain time.
     pub async fn apply_max_tier(
         &self,
         new: Tier,
         unload: bool,
         confirmed: Option<&[PluginId]>,
     ) -> Result<MaxTierOutcome, MaxTierRefusal> {
-        // The delta set and the ceiling change are one step under the
-        // `plugins` write lock, which a load also holds when it re-checks the
-        // ceiling and records the plugin: a load in flight either landed
-        // before (it is in the delta set and unloaded below) or lands after
-        // (it is refused with ENTANGLE-E0043). Concurrent calls serialise here.
-        // Exclusive: no hot reload is between its last ceiling check and its
-        // swap (see `reload_gate`). Released before the unloads below.
-        let gate = self.reload_gate.write().await;
-        let (old, affected) = {
-            let plugins = self.plugins.write();
-            let old = self.max_tier_allowed();
-            let affected = if new < old {
-                Self::above(&plugins, new)
-            } else {
-                Vec::new()
-            };
-            if !affected.is_empty() && !unload {
-                return Err(MaxTierRefusal::NeedsUnload(affected));
+        let change = MaxTierChange {
+            unload,
+            confirmed,
+            ..MaxTierChange::to(new)
+        };
+        self.change_max_tier(change, |_| async { Ok(()) }).await
+    }
+
+    /// Save and apply a new tier ceiling at runtime (spec §9.4.1).
+    ///
+    /// Raising (or keeping) the ceiling unloads nothing. Lowering it unloads
+    /// every plugin above the new ceiling **only if `change.unload` is
+    /// true**; otherwise, when the delta set is non-empty, nothing changes
+    /// and the affected plugins are returned in
+    /// [`MaxTierRefusal::NeedsUnload`] so the caller can prompt. With
+    /// `change.confirmed` (the list the operator was shown and agreed to), a
+    /// delta set containing any other plugin is refused with
+    /// [`MaxTierRefusal::Unconfirmed`] and nothing changes.
+    ///
+    /// `save` is called with the plugins that will be unloaded before
+    /// anything changes. If it fails, nothing changes
+    /// ([`MaxTierRefusal::NotSaved`]); so a crash can leave the new ceiling
+    /// saved and not applied, never the reverse. Calls and streams keep
+    /// starting while it runs; loads wait for it.
+    ///
+    /// Then, in one step, the new ceiling is set and every affected plugin
+    /// is taken out: new invocations and streams are refused
+    /// (`NotLoaded`), and its capabilities stop exactly as on a revocation
+    /// (`Kernel::revoke_capability`) — `capability.fetch` is refused
+    /// (`ENTANGLE-E0127`), new sockets and name lookups are refused, and an
+    /// invocation or stream running on a network grant is stopped
+    /// (`ENTANGLE-E0511`); an open storage directory stays open until the
+    /// invocation ends. Invocations still running are drained as by
+    /// [`Kernel::unload_within`], all plugins at the same time and with the
+    /// same deadline. As each plugin is drained its broker grants are
+    /// released (audited) and its `ENTANGLE-W0214` audit event is recorded;
+    /// an `ENTANGLE-I0215` summary follows. Calls still running on a version
+    /// above the new ceiling that a hot reload replaced earlier, or that is
+    /// being unloaded, are stopped at the same deadline.
+    ///
+    /// Afterwards loads above the ceiling fail with `ENTANGLE-E0043`. Raising
+    /// records `ENTANGLE-I0217`; applying the ceiling already in force
+    /// records nothing.
+    ///
+    /// Time bound: [`MaxTierRefusal::ReloadInProgress`] after 10 s if a hot
+    /// reload does not finish, else the time `save` takes, plus
+    /// `change.drain`, plus [`crate::STOP_GRACE`].
+    pub async fn change_max_tier<S, F>(
+        &self,
+        change: MaxTierChange<'_>,
+        save: S,
+    ) -> Result<MaxTierOutcome, MaxTierRefusal>
+    where
+        S: FnOnce(Vec<PluginId>) -> F,
+        F: std::future::Future<Output = Result<(), String>>,
+    {
+        let new = change.new;
+        // Exclusive: no load enters the map and no hot reload is between its
+        // last ceiling check and its swap (see `reload_gate`). A load in
+        // flight either landed before (it is in the delta set) or lands after
+        // (it is refused with ENTANGLE-E0043). Concurrent calls serialise
+        // here. Released before the drain.
+        let gate = tokio::time::timeout(RELOAD_WAIT, self.reload_gate.write())
+            .await
+            .map_err(|_| MaxTierRefusal::ReloadInProgress)?;
+        let old = self.max_tier_allowed();
+        let affected = if new < old {
+            self.plugins_above(new)
+        } else {
+            Vec::new()
+        };
+        if !affected.is_empty() && !change.unload {
+            return Err(MaxTierRefusal::NeedsUnload(affected));
+        }
+        if let Some(confirmed) = change.confirmed {
+            let unseen: Vec<LoadedPluginInfo> = affected
+                .iter()
+                .filter(|a| !confirmed.contains(&a.plugin))
+                .cloned()
+                .collect();
+            if !unseen.is_empty() {
+                return Err(MaxTierRefusal::Unconfirmed(unseen));
             }
-            if let Some(confirmed) = confirmed {
-                let unseen: Vec<LoadedPluginInfo> = affected
-                    .iter()
-                    .filter(|a| !confirmed.contains(&a.plugin))
-                    .cloned()
-                    .collect();
-                if !unseen.is_empty() {
-                    return Err(MaxTierRefusal::Unconfirmed(unseen));
-                }
-            }
+        }
+        save(affected.iter().map(|a| a.plugin.clone()).collect())
+            .await
+            .map_err(MaxTierRefusal::NotSaved)?;
+
+        let (leaving, superseded) = {
+            let mut plugins = self.plugins.write();
             self.broker.set_max_tier_allowed(new);
-            (old, affected)
+            // Versions already on their way out: not in the map, but their
+            // calls run above the new ceiling all the same.
+            let superseded: Vec<(PluginId, Arc<Inflight>)> = self
+                .draining
+                .lock()
+                .iter()
+                .filter(|(_, d)| d.tier > new)
+                .map(|(id, d)| (id.clone(), Arc::clone(&d.inflight)))
+                .collect();
+            // `None`: the operator unloaded it while the ceiling was saved.
+            // It is gone either way, and still reported as affected.
+            let leaving: Vec<(LoadedPluginInfo, Option<Leaving>)> = affected
+                .into_iter()
+                .map(|info| {
+                    let leaving = self.take_out(&mut plugins, &info.plugin);
+                    (info, leaving)
+                })
+                .collect();
+            (leaving, superseded)
         };
         drop(gate);
-        let mut unloaded = Vec::new();
-        for info in &affected {
-            // A concurrent unload by the operator is fine: the plugin is gone
-            // either way, and is still reported as affected.
-            let _ = self.unload(&info.plugin).await;
-            self.broker
-                .audit_log()
-                .record(entangle_broker::AuditEvent::PluginDisabledByCeiling {
-                    plugin: info.plugin.clone(),
-                    tier: info.tier,
-                    old_ceiling: old,
-                    new_ceiling: new,
-                    at: std::time::SystemTime::now(),
-                });
-            unloaded.push(info.plugin.clone());
+
+        let deadline = deadline_in(change.drain);
+        let unloaded: Vec<PluginId> = leaving.iter().map(|(i, _)| i.plugin.clone()).collect();
+        let mut tasks: tokio::task::JoinSet<Option<DrainReport>> = tokio::task::JoinSet::new();
+        for (info, leaving) in leaving {
+            let broker = Arc::clone(&self.broker);
+            let finish = leaving.map(|l| l.finish(self, deadline));
+            tasks.spawn(async move {
+                let report = match finish {
+                    Some(finish) => Some(finish.await.0),
+                    None => None,
+                };
+                broker
+                    .audit_log()
+                    .record(entangle_broker::AuditEvent::PluginDisabledByCeiling {
+                        plugin: info.plugin,
+                        tier: info.tier,
+                        old_ceiling: old,
+                        new_ceiling: new,
+                        at: std::time::SystemTime::now(),
+                    });
+                report
+            });
         }
-        if new < old {
-            self.broker
-                .audit_log()
-                .record(entangle_broker::AuditEvent::CeilingLowered {
-                    old_ceiling: old,
-                    new_ceiling: new,
-                    unloaded: unloaded.len() as u32,
-                    at: std::time::SystemTime::now(),
-                });
-        } else if new > old {
-            self.broker
-                .audit_log()
-                .record(entangle_broker::AuditEvent::CeilingRaised {
-                    old_ceiling: old,
-                    new_ceiling: new,
-                    at: std::time::SystemTime::now(),
-                });
+        for (id, inflight) in superseded {
+            tasks.spawn(async move {
+                let report = inflight.drain(&id, deadline, STOP_GRACE).await;
+                log_drain(&report);
+                Some(report)
+            });
         }
-        Ok(MaxTierOutcome { old, new, unloaded })
+        let audit = Arc::clone(&self.broker);
+        let count = unloaded.len() as u32;
+        // In a task of its own, so that every plugin taken out above is
+        // unregistered and audited even if this future is dropped.
+        let mut drains = joined(async move {
+            let mut drains = Vec::new();
+            while let Some(done) = tasks.join_next().await {
+                match done {
+                    Ok(report) => drains.extend(report),
+                    Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+                    Err(_) => {}
+                }
+            }
+            let at = std::time::SystemTime::now();
+            if new < old {
+                audit
+                    .audit_log()
+                    .record(entangle_broker::AuditEvent::CeilingLowered {
+                        old_ceiling: old,
+                        new_ceiling: new,
+                        unloaded: count,
+                        at,
+                    });
+            } else if new > old {
+                audit
+                    .audit_log()
+                    .record(entangle_broker::AuditEvent::CeilingRaised {
+                        old_ceiling: old,
+                        new_ceiling: new,
+                        at,
+                    });
+            }
+            drains
+        })
+        .await;
+        drains.sort_by_key(|d| d.plugin.to_string());
+        Ok(MaxTierOutcome {
+            old,
+            new,
+            unloaded,
+            drains,
+        })
     }
 
     /// Record that the operator cancelled a ceiling lowering
@@ -1949,6 +2157,82 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| RuntimeError::Io(std::io::Error::other(e)))?
 }
 
+/// A plugin taken out of the kernel's map (see [`Kernel::take_out`]).
+struct Leaving {
+    id: PluginId,
+    record: LoadedRecord,
+    mark: DrainingMark,
+}
+
+impl Leaving {
+    /// Drain the running calls until `deadline`, then release the plugin's
+    /// grants and publish `Unloaded`. The future owns all it needs, so it can
+    /// run in a task of its own.
+    fn finish(
+        self,
+        kernel: &Kernel,
+        deadline: tokio::time::Instant,
+    ) -> impl std::future::Future<Output = (DrainReport, Result<(), BrokerError>)> + Send + 'static
+    {
+        let broker = Arc::clone(&kernel.broker);
+        let events = kernel.events.clone();
+        async move {
+            let Self { id, record, mark } = self;
+            let report = record.inflight.drain(&id, deadline, STOP_GRACE).await;
+            log_drain(&report);
+            let unregistered = broker.unregister_plugin(&id);
+            events.emit(&id, record.effective_tier, LifecyclePhase::Unloaded);
+            if report.still_running == 0 {
+                mark.finish();
+            } else {
+                // The same version must not run beside a call that is still
+                // in it: loads of it are refused until that call is gone.
+                tokio::spawn(async move {
+                    record.inflight.idle().await;
+                    mark.finish();
+                });
+            }
+            (report, unregistered)
+        }
+    }
+}
+
+/// Calls that were cut short are worth a line in the daemon's log.
+fn log_drain(report: &DrainReport) {
+    let DrainReport {
+        plugin,
+        finished,
+        cancelled,
+        still_running,
+    } = report;
+    if *still_running > 0 {
+        tracing::warn!(%plugin, finished, cancelled, still_running, "plugin unloaded while host code still runs for some of its calls; they end when that code returns");
+    } else if *cancelled > 0 {
+        tracing::warn!(%plugin, finished, cancelled, "calls stopped at the drain deadline");
+    }
+}
+
+/// The deadline `wait` from now; about 30 years when that overflows.
+fn deadline_in(wait: std::time::Duration) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    now.checked_add(wait)
+        .unwrap_or_else(|| now + std::time::Duration::from_secs(86_400 * 365 * 30))
+}
+
+/// Run `work` in a task of its own, which completes even if the caller is
+/// dropped, and return its result.
+async fn joined<T: Send + 'static>(
+    work: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    match tokio::spawn(work).await {
+        Ok(result) => result,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        // Never aborted: the runtime is shutting down and drops the caller
+        // too.
+        Err(_) => std::future::pending().await,
+    }
+}
+
 /// Parse and validate an `entangle.toml` manifest from raw bytes.
 ///
 /// The kernel deliberately parses the same in-memory bytes whose hash is
@@ -1993,7 +2277,8 @@ impl StreamRecorder<'_> {
         };
         let message = match result {
             Ok(_) => None,
-            Err(RuntimeError::Host(entangle_host::HostError::Timeout(_))) => None,
+            Err(RuntimeError::Host(entangle_host::HostError::Timeout(_)))
+            | Err(RuntimeError::Stopped(_)) => None,
             Err(_) if torn_down => None,
             Err(e) => Some(e.to_string()),
         };

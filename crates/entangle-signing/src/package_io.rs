@@ -23,6 +23,9 @@ pub const MAX_COMPONENT_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_NATIVE_BYTES: u64 = 1024 * 1024 * 1024;
 /// Largest `provenance.json` (1 MiB).
 pub const MAX_PROVENANCE_BYTES: u64 = 1024 * 1024;
+/// Largest cosign bundle, `<signature file>.sigstore` (1 MiB). A bundle with
+/// its certificate and transparency log proof is a few tens of KiB.
+pub const MAX_COSIGN_BUNDLE_BYTES: u64 = 1024 * 1024;
 
 /// Why a package file was not read.
 #[derive(Debug, Error)]
@@ -67,6 +70,21 @@ pub fn read_package_file(path: &Path, max_len: u64) -> Result<Vec<u8>, PackageFi
     })
 }
 
+/// [`read_package_file`] for a file that a package need not have: `None` when
+/// there is no file at `path`. A file that is refused is an error, not `None`.
+pub fn read_optional_package_file(
+    path: &Path,
+    max_len: u64,
+) -> Result<Option<Vec<u8>>, PackageFileError> {
+    match read_package_file(path, max_len) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(PackageFileError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +110,7 @@ mod tests {
                 text.contains("ENTANGLE-E0440") && text.contains(why),
                 "{text}"
             );
+            assert!(read_optional_package_file(path, max).is_err());
         }
 
         let missing = dir.path().join("missing");
@@ -102,5 +121,10 @@ mod tests {
             "{err}"
         );
         assert!(err.to_string().contains("missing"), "{err}");
+        assert!(read_optional_package_file(&missing, 8).unwrap().is_none());
+        assert_eq!(
+            read_optional_package_file(&file, 8).unwrap().unwrap(),
+            b"12345678"
+        );
     }
 }

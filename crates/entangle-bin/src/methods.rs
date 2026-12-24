@@ -18,7 +18,7 @@
 //! - `diag/mesh`    → mesh triage report, optionally with per-peer round-trip probes
 //! - `security/plan-max-tier` → params `MaxTierParams` → `MaxTierPlan` (dry run)
 //! - `security/apply-max-tier` → params `MaxTierApplyParams` → `MaxTierApplied`
-//! - `security/cancel-max-tier` → params `MaxTierParams` → null
+//! - `security/cancel-max-tier` → params `MaxTierCancelParams` → `MaxTierCancelled`
 //! - `perms/list`   → params `{ "plugin_id"?: "<id>" }` → `PermsListResult`: each
 //!   plugin's declared capabilities and their grant state (granted / denied /
 //!   revoked / not-granted)
@@ -33,10 +33,10 @@
 use crate::state::DaemonState;
 use entangle_rpc::methods::{
     method, AffectedPlugin, ComputeDispatchParams, ComputeDispatchResult, ComputeIntegrity,
-    DiagMeshParams, MaxTierApplied, MaxTierApplyParams, MaxTierParams, MaxTierPlan,
-    MeshStatusResult, MetricsExportResult, PermsListParams, PermsRevokeParams, PermsRevokeResult,
-    PluginsInvokeParams, PluginsInvokeResult, PluginsListResult, PluginsLoadParams,
-    PluginsLoadResult, PluginsUnloadParams,
+    DiagMeshParams, MaxTierApplied, MaxTierApplyParams, MaxTierCancelParams, MaxTierCancelled,
+    MaxTierParams, MaxTierPlan, MeshStatusResult, MetricsExportResult, PermsListParams,
+    PermsRevokeParams, PermsRevokeResult, PluginDrain, PluginsInvokeParams, PluginsInvokeResult,
+    PluginsListResult, PluginsLoadParams, PluginsLoadResult, PluginsUnloadParams,
 };
 use entangle_runtime::MaxTierRefusal;
 use serde::{Deserialize, Serialize};
@@ -189,7 +189,7 @@ async fn route(req: Req, state: &Arc<DaemonState>) -> String {
             handle_security_apply(req.id, req.params, state).await
         }
         m if m == method::SECURITY_CANCEL_MAX_TIER => {
-            handle_security_cancel(req.id, req.params, state)
+            handle_security_cancel(req.id, req.params, state).await
         }
         m if m == method::METRICS_EXPORT => ok_resp(
             req.id,
@@ -296,10 +296,11 @@ async fn handle_plugins_unload(
         Ok(pid) => pid,
         Err(e) => return error_resp(id, -32602, format!("invalid plugin id: {e}")),
     };
-    match state.kernel.unload(&plugin_id).await {
-        Ok(()) => {
+    let drain = drain_time(p.drain_ms);
+    match state.kernel.unload_within(&plugin_id, drain).await {
+        Ok(report) => {
             state.persist_plugins();
-            ok_resp(id, serde_json::Value::Null)
+            ok_resp(id, drain_wire(&report))
         }
         // An entry that failed to restore at startup is not loaded; unloading
         // its id forgets it (see `plugin_state`).
@@ -312,7 +313,13 @@ async fn handle_plugins_unload(
             if let Some(store) = &state.plugin_state {
                 store.record(&state.kernel, Some(&plugin_id));
             }
-            ok_resp(id, serde_json::Value::Null)
+            ok_resp(
+                id,
+                PluginDrain {
+                    plugin_id: p.plugin_id,
+                    ..PluginDrain::default()
+                },
+            )
         }
         Err(e) => error_resp(id, -32000, format!("server error: {e}")),
     }
@@ -344,6 +351,22 @@ async fn handle_plugins_invoke(
 fn parse_tier(id: &serde_json::Value, n: u8) -> Result<entangle_types::tier::Tier, String> {
     entangle_types::tier::Tier::try_from(n)
         .map_err(|e| error_resp(id.clone(), -32602, format!("invalid max_tier {n}: {e}")))
+}
+
+/// The drain time a client asked for, or the default.
+fn drain_time(drain_ms: Option<u64>) -> std::time::Duration {
+    drain_ms.map_or(entangle_runtime::DEFAULT_DRAIN, |ms| {
+        std::time::Duration::from_millis(ms.min(entangle_rpc::methods::MAX_DRAIN_MS))
+    })
+}
+
+fn drain_wire(report: &entangle_runtime::DrainReport) -> PluginDrain {
+    PluginDrain {
+        plugin_id: report.plugin.to_string(),
+        finished: report.finished,
+        cancelled: report.cancelled,
+        still_running: report.still_running,
+    }
 }
 
 fn affected_wire(infos: &[entangle_runtime::LoadedPluginInfo]) -> Vec<AffectedPlugin> {
@@ -384,13 +407,16 @@ fn handle_security_plan(
             current: current as u8,
             requested: requested as u8,
             affected,
+            saves: state.config_path.is_some(),
         },
     )
 }
 
-/// `security/apply-max-tier`: change the ceiling at runtime. Never unloads
+/// `security/apply-max-tier`: save the ceiling in `config.toml`, together
+/// with the plugins to disable, then change it at runtime. Never unloads
 /// unless `unload` is set; the CLI sets it only after the operator chose
-/// unload-and-disable or passed `--force-unload`.
+/// unload-and-disable or passed `--force-unload`. A state without a config
+/// path (tests, embedders) saves nothing, which the plan says.
 async fn handle_security_apply(
     id: serde_json::Value,
     params: serde_json::Value,
@@ -418,11 +444,23 @@ async fn handle_security_apply(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    match state
-        .kernel
-        .apply_max_tier(new, p.unload, confirmed.as_deref())
+    let change = entangle_runtime::MaxTierChange {
+        new,
+        unload: p.unload,
+        confirmed: confirmed.as_deref(),
+        drain: drain_time(p.drain_ms),
+    };
+    let path = state.config_path.clone();
+    let save = |affected: Vec<entangle_types::plugin_id::PluginId>| async move {
+        let Some(path) = path else { return Ok(()) };
+        config_change(move || {
+            let disabled: Vec<String> = affected.iter().map(ToString::to_string).collect();
+            crate::ceiling::save(&path, new, &disabled, crate::ceiling::LOCK_WAIT)
+        })
         .await
-    {
+        .map(|_| ())
+    };
+    match state.kernel.change_max_tier(change, save).await {
         Ok(o) => {
             if !o.unloaded.is_empty() {
                 state.persist_plugins();
@@ -433,6 +471,7 @@ async fn handle_security_apply(
                     old: o.old as u8,
                     new: o.new as u8,
                     unloaded: o.unloaded.iter().map(|p| p.to_string()).collect(),
+                    drains: o.drains.iter().map(drain_wire).collect(),
                 },
             )
         }
@@ -458,16 +497,41 @@ async fn handle_security_apply(
                 ids(&unseen)
             ),
         ),
+        Err(MaxTierRefusal::ReloadInProgress) => error_resp(
+            id,
+            -32001,
+            "ENTANGLE-E0876: a hot reload or another change of the ceiling is in progress and \
+             did not finish in time; nothing was changed, retry",
+        ),
+        Err(MaxTierRefusal::NotSaved(why)) => error_resp(
+            id,
+            -32001,
+            format!(
+                "ENTANGLE-E0875: the new ceiling could not be saved; nothing was changed: {why}"
+            ),
+        ),
     }
 }
 
-/// `security/cancel-max-tier`: audit a cancelled lowering (`ENTANGLE-I0216`).
-fn handle_security_cancel(
+/// Run a change of `config.toml` on a blocking thread; the error is the
+/// whole chain in one line.
+async fn config_change<T: Send + 'static>(
+    change: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    match tokio::task::spawn_blocking(change).await {
+        Ok(result) => result.map_err(|e| format!("{e:#}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `security/cancel-max-tier`: audit a cancelled lowering (`ENTANGLE-I0216`)
+/// and, on request, take the operator's edit back out of `config.toml`.
+async fn handle_security_cancel(
     id: serde_json::Value,
     params: serde_json::Value,
     state: &Arc<DaemonState>,
 ) -> String {
-    let p: MaxTierParams = match serde_json::from_value(params) {
+    let p: MaxTierCancelParams = match serde_json::from_value(params) {
         Ok(v) => v,
         Err(e) => return error_resp(id, -32602, format!("invalid params: {e}")),
     };
@@ -476,7 +540,31 @@ fn handle_security_cancel(
         Err(resp) => return resp,
     };
     state.kernel.record_lowering_cancelled(requested);
-    ok_resp(id, serde_json::Value::Null)
+    let current = state.kernel.max_tier_allowed();
+    let reverted = match &state.config_path {
+        Some(path) if p.revert => {
+            let path = path.clone();
+            let undo = config_change(move || {
+                crate::ceiling::revert(&path, requested, current, crate::ceiling::LOCK_WAIT)
+            });
+            match undo.await {
+                Ok(reverted) => reverted,
+                Err(why) => {
+                    return error_resp(
+                        id,
+                        -32001,
+                        format!(
+                            "ENTANGLE-E0875: the ceiling stays {}, but config.toml could not be \
+                             changed back and still asks for {}: {why}",
+                            current as u8, p.max_tier
+                        ),
+                    )
+                }
+            }
+        }
+        _ => false,
+    };
+    ok_resp(id, MaxTierCancelled { reverted })
 }
 
 // ── perms/* ───────────────────────────────────────────────────────────────────

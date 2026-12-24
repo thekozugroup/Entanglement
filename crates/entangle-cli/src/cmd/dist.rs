@@ -9,8 +9,10 @@
 //! 1. [`entangle_oci::verify_package`] against the user's publisher keyring;
 //! 2. [`check_policy`]: the manifest is valid, its effective tier is within
 //!    `[security] max_tier_allowed` (`ENTANGLE-E0043`), the plugin is not in
-//!    `[plugins] disabled` (`ENTANGLE-E0759`), and the artifact is what the
-//!    manifest's `runtime` says it is (`ENTANGLE-E0507`);
+//!    `[plugins] disabled` (`ENTANGLE-E0759`), the artifact is what the
+//!    manifest's `runtime` says it is (`ENTANGLE-E0507`), and the package has
+//!    the cosign signature that `[trust] require_cosign` asks for, if it is on
+//!    (`ENTANGLE-E0230`..`E0233`);
 //! 3. [`write_verified`]: staged next to the destination and swapped in whole;
 //! 4. [`load_installed`]: the kernel verifies the signature again.
 //!
@@ -103,14 +105,17 @@ pub(crate) fn check_policy_with(
     Ok(Cleared { verified, id, tier })
 }
 
-/// [`check_policy_with`] using this machine's `~/.entangle/config.toml`.
+/// [`check_policy_with`] using this machine's `~/.entangle/config.toml`,
+/// and its cosign requirement (`[trust] require_cosign`).
 pub(crate) fn check_policy(verified: VerifiedPackage) -> Result<Cleared> {
     let cfg = config::load(&config::config_path())?;
-    check_policy_with(
+    let cleared = check_policy_with(
         verified,
         cfg.security.max_tier_allowed,
         &cfg.plugins.disabled,
-    )
+    )?;
+    crate::cmd::cosign::require(&cleared.verified)?;
+    Ok(cleared)
 }
 
 /// The default install directory is keyed on the plugin name only; do not let
@@ -957,8 +962,7 @@ mod tests {
             manifest: manifest.into_bytes(),
             wasm: artifact.to_vec(),
             signature: toml::to_string(&bundle).unwrap().into_bytes(),
-            provenance: None,
-            native: false,
+            ..PackageFiles::default()
         })
         .unwrap();
         let mut ring = Keyring::new();
@@ -979,8 +983,7 @@ mod tests {
             manifest: format!("[plugin]\nid = \"{tag}\"\n").into_bytes(),
             wasm: WASM.to_vec(),
             signature: b"sig".to_vec(),
-            provenance: None,
-            native: false,
+            ..PackageFiles::default()
         }
     }
 
