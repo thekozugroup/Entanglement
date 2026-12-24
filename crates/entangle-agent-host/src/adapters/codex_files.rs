@@ -8,7 +8,7 @@
 //! `-c key=value` arguments.
 //!
 //! A session replaces only `$CODEX_HOME/config.toml`. The other files stay
-//! in effect, so [`overrides`] adds a `-c` argument for each server they
+//! in effect, so [`CodexFiles::overrides`] adds a `-c` argument for each server they
 //! declare. Codex refuses to start when one entry has both a `command` and a
 //! `url`, so a server started by a command there cannot be pointed at the
 //! gateway under its own name: it is turned off, and served under another
