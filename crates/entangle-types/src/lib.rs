@@ -15,6 +15,7 @@
 //!
 //! Small pure functions that several crates use for security decisions:
 //! - [`net`] — address classes (LAN, loopback, public, never reachable).
+//! - [`proxy`] — the values of `https_proxy` and `no_proxy`.
 //! - [`text`] — cleaning of untrusted text before it is shown.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -24,6 +25,7 @@ pub mod errors;
 pub mod net;
 pub mod peer_id;
 pub mod plugin_id;
+pub mod proxy;
 pub mod resource;
 pub mod task;
 pub mod text;
