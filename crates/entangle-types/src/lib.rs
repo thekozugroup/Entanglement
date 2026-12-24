@@ -17,6 +17,7 @@
 //! - [`net`] — address classes (LAN, loopback, public, never reachable).
 //! - [`proxy`] — the values of `https_proxy` and `no_proxy`.
 //! - [`text`] — cleaning of untrusted text before it is shown.
+//! - [`token`] — the bytes of a capability token, with their limit.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -30,3 +31,4 @@ pub mod resource;
 pub mod task;
 pub mod text;
 pub mod tier;
+pub mod token;
