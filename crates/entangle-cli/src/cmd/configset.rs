@@ -185,7 +185,7 @@ pub const KEYS: &[KeySpec] = &[
         "bus_capacity",
         Kind::Int {
             min: 1,
-            max: 1 << 20,
+            max: entangle_bin::config::MAX_BUS_CAPACITY as i64,
         },
         R,
         "lifecycle event bus capacity",

@@ -5,6 +5,7 @@
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use entangle_bin::status::{version_line, STATUS_TIMEOUT};
 use entangle_bin::{
     config, maintenance::MaintenanceLoop, ownership::DaemonLock, remote, server, state::DaemonState,
 };
@@ -555,34 +556,11 @@ async fn wait_for_shutdown() {
 // ── `status` subcommand ───────────────────────────────────────────────────────
 
 async fn status(args: StatusArgs) -> anyhow::Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::UnixStream;
-
     let socket_path = match args.socket {
         Some(path) => path,
         None => config::default_socket_path().context("resolving default socket path")?,
     };
-
-    let mut stream = UnixStream::connect(&socket_path)
-        .await
-        .with_context(|| format!("connecting to {}", socket_path.display()))?;
-
-    // Authenticate the connection (see `entangle_rpc::auth`).
-    if let Some(token) = entangle_rpc::auth::read_token(&socket_path) {
-        stream
-            .write_all(entangle_rpc::auth::auth_line(&token).as_bytes())
-            .await?;
-        stream.write_all(b"\n").await?;
-    }
-    let req = r#"{"jsonrpc":"2.0","id":1,"method":"version","params":{}}"#;
-    stream.write_all(req.as_bytes()).await?;
-    stream.write_all(b"\n").await?;
-    stream.flush().await?;
-
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line).await?;
-    println!("{line}");
+    print!("{}", version_line(&socket_path, STATUS_TIMEOUT).await?);
     Ok(())
 }
 

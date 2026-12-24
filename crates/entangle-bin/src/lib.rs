@@ -25,6 +25,7 @@
 //! - [`remote`] — cross-node scheduler transport: serving work to trusted
 //!   peers and dispatching work to them. Off unless configured.
 //! - [`server`] — Unix-domain-socket listener that drives `methods::dispatch`.
+//! - [`status`] — the request behind `entangled status`, with its time limit.
 //! - [`state`] — shared `DaemonState` constructed once at startup.
 
 #![forbid(unsafe_code)]
@@ -43,4 +44,5 @@ pub mod plugin_state;
 pub mod remote;
 pub mod server;
 pub mod state;
+pub mod status;
 pub mod tailscale;
