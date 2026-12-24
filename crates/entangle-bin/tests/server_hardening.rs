@@ -1,5 +1,5 @@
 //! Integration tests for the hardened UDS server transport:
-//! request-size cap, socket permissions, stale-socket handling, and
+//! request-size limits, socket permissions, stale-socket handling, and
 //! accept-loop permit recycling.
 //!
 //! Hermetic: every test binds its own socket under a fresh temp dir; no
@@ -76,10 +76,11 @@ async fn connect_with_retry(socket_path: &PathBuf) -> UnixStream {
     panic!("failed to connect to test RPC server within 500 ms");
 }
 
-/// A `version` request padded (via an ignored string param) to exactly
-/// `total_len` bytes, excluding the trailing `\n`.
-fn padded_version_request(id: u64, total_len: usize) -> String {
-    let prefix = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"version","params":{{"pad":""#);
+/// A request for `method` with `fields` in `params`, padded (via an ignored
+/// string param) to exactly `total_len` bytes, excluding the trailing `\n`.
+fn padded_request(id: u64, method: &str, fields: &str, total_len: usize) -> String {
+    let prefix =
+        format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{{{fields}"pad":""#);
     let suffix = r#""}}"#;
     let pad_len = total_len
         .checked_sub(prefix.len() + suffix.len())
@@ -92,32 +93,151 @@ fn padded_version_request(id: u64, total_len: usize) -> String {
     req
 }
 
-// ── request-size cap ──────────────────────────────────────────────────────────
+/// Valid `plugins/invoke` parameters naming a plugin that is not loaded.
+const INVOKE_FIELDS: &str =
+    r#""plugin_id":"0123456789abcdef0123456789abcdef/absent@0.1.0","input":[1],"timeout_ms":1,"#;
+
+/// Send one line on an authenticated connection and read the reply.
+async fn round_trip(stream: &mut BufReader<UnixStream>, request: &str) -> serde_json::Value {
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.write_all(b"\n").await.unwrap();
+    stream.flush().await.unwrap();
+    let mut line = String::new();
+    stream.read_line(&mut line).await.unwrap();
+    serde_json::from_str(&line).expect("response must be valid JSON")
+}
+
+// ── request-size limits ───────────────────────────────────────────────────────
 
 /// A request line of exactly `MAX_REQUEST_BYTES` (plus its `\n` delimiter)
-/// must be served normally — no off-by-one at the cap.
+/// for a method with task input is dispatched: no off-by-one at the cap.
 #[tokio::test(flavor = "multi_thread")]
 async fn request_at_exactly_the_cap_succeeds() {
     let sock = tmp_sock("cap_exact");
-    let mut stream = start_and_connect(&sock, make_state()).await;
+    let mut stream = BufReader::new(start_and_connect(&sock, make_state()).await);
 
-    let req = padded_version_request(42, server::MAX_REQUEST_BYTES);
-    stream.write_all(req.as_bytes()).await.unwrap();
-    stream.write_all(b"\n").await.unwrap();
-    stream.flush().await.unwrap();
+    for method in ["plugins/invoke", "compute/dispatch"] {
+        let fields = if method == "plugins/invoke" {
+            INVOKE_FIELDS.to_owned()
+        } else {
+            format!(
+                r#"{INVOKE_FIELDS}"cpu_cores":0,"memory_bytes":0,"gpu_required":false,"gpu_vram_min_bytes":0,"integrity":{{"kind":"none"}},"#
+            )
+        };
+        let req = padded_request(42, method, &fields, server::MAX_REQUEST_BYTES);
+        let v = round_trip(&mut stream, &req).await;
+        assert_eq!(v["jsonrpc"], "2.0");
+        assert_eq!(v["id"], 42);
+        // The handler ran: it looked the plugin up.
+        assert_eq!(v["error"]["code"], -32000, "{method}: {v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("not loaded"),
+            "{method}: {v}"
+        );
+    }
+}
+
+/// Every other method, known or not, has the small limit. An over-limit
+/// request is answered with `-32600` under its own id, and the connection
+/// goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_methods_have_the_small_limit() {
+    use entangle_rpc::limits::MAX_CONTROL_REQUEST_BYTES as SMALL;
+    let sock = tmp_sock("cap_small");
+    let mut stream = BufReader::new(start_and_connect(&sock, make_state()).await);
+
+    let v = round_trip(&mut stream, &padded_request(1, "version", "", SMALL)).await;
+    assert!(v["result"]["entangled"].is_string(), "{v}");
+    let v = round_trip(&mut stream, &padded_request(2, "no/such", "", SMALL)).await;
+    assert_eq!(v["error"]["code"], -32601, "{v}");
+
+    for (id, method) in [(3, "version"), (4, "plugins/load"), (5, "no/such")] {
+        let v = round_trip(&mut stream, &padded_request(id, method, "", SMALL + 1)).await;
+        assert_eq!(v["id"], id, "{v}");
+        assert_eq!(v["error"]["code"], -32600, "{method}: {v}");
+        let message = v["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with("ENTANGLE-E0604: "), "{message}");
+        assert_eq!(v["error"]["data"]["code"], "ENTANGLE-E0604", "{v}");
+    }
+
+    let v = round_trip(&mut stream, &padded_request(6, "version", "", 100)).await;
+    assert_eq!(v["id"], 6, "the connection is still served: {v}");
+}
+
+/// A structured id is refused; it is not stored and echoed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_array_or_object_id_is_an_invalid_request() {
+    let sock = tmp_sock("bad_id");
+    let mut stream = BufReader::new(start_and_connect(&sock, make_state()).await);
+    for id in ["[1,2,3]", r#"{"a":[1]}"#, "true"] {
+        let req = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"version"}}"#);
+        let v = round_trip(&mut stream, &req).await;
+        assert_eq!(v["error"]["code"], -32600, "{id}: {v}");
+        assert!(v["id"].is_null(), "{v}");
+    }
+    let v = round_trip(
+        &mut stream,
+        r#"{"jsonrpc":"2.0","id":"abc","method":"version"}"#,
+    )
+    .await;
+    assert_eq!(v["id"], "abc", "{v}");
+    assert!(v["result"]["entangled"].is_string(), "{v}");
+}
+
+/// Task parameters are decoded from the line itself; what does not fit them
+/// is refused under the request's id.
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_task_parameters_are_refused() {
+    let sock = tmp_sock("bad_params");
+    let mut stream = BufReader::new(start_and_connect(&sock, make_state()).await);
+    for (params, code) in [
+        ("null", -32602),
+        (r#"{"plugin_id":"x","input":[256],"timeout_ms":1}"#, -32602),
+        (r#"{"plugin_id":"x","input":[],"timeout_ms":1e999}"#, -32700),
+    ] {
+        let req =
+            format!(r#"{{"jsonrpc":"2.0","id":9,"method":"plugins/invoke","params":{params}}}"#);
+        let v = round_trip(&mut stream, &req).await;
+        assert_eq!(
+            (v["id"].as_u64(), v["error"]["code"].as_i64()),
+            (Some(9), Some(code)),
+            "{v}"
+        );
+    }
+    let v = round_trip(
+        &mut stream,
+        r#"{"jsonrpc":"2.0","id":10,"method":"plugins/invoke"}"#,
+    )
+    .await;
+    assert_eq!(v["error"]["code"], -32602, "{v}");
+}
+
+/// Before the token was presented the server reads no more than the small
+/// limit: a stranger cannot make it buffer a task-sized line.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unauthenticated_connection_gets_the_small_limit() {
+    use entangle_rpc::limits::MAX_CONTROL_REQUEST_BYTES as SMALL;
+    let sock = tmp_sock("cap_unauth");
+    drop(start_and_connect(&sock, make_state()).await);
+    let mut stream = UnixStream::connect(&sock).await.unwrap();
+    // No delimiter and the write side stays open: only the cap ends the read.
+    stream.write_all(&vec![b'x'; SMALL + 1]).await.unwrap();
 
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    reader.read_line(&mut line).await.unwrap();
-
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        reader.read_line(&mut line),
+    )
+    .await
+    .expect("refused at the small cap, not after the read timeout")
+    .unwrap();
     let v: serde_json::Value = serde_json::from_str(&line).expect("response must be valid JSON");
-    assert_eq!(v["jsonrpc"], "2.0");
-    assert_eq!(v["id"], 42);
-    assert!(
-        v["result"]["entangled"].is_string(),
-        "at-cap request must be dispatched normally: {v}"
-    );
-    assert!(v.get("error").is_none(), "unexpected error field: {v}");
+    assert_eq!(v["error"]["code"], -32600, "{v}");
+    assert_eq!(v["error"]["data"]["code"], "ENTANGLE-E0604", "{v}");
 }
 
 /// One byte over the cap gets a JSON-RPC `-32600` error and the connection

@@ -22,8 +22,10 @@
 pub mod auth;
 /// Typed async client for the `entangled` Unix-domain socket.
 pub mod client;
+mod envelope;
 /// Error types for RPC operations.
 pub mod errors;
+pub mod limits;
 /// Shared request/response types that mirror the wire format.
 pub mod methods;
 

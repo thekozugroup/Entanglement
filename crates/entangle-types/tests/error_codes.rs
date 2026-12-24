@@ -41,6 +41,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-runtime/src/native.rs",
     "../entangle-observability/src/error.rs",
     "../entangle-inference/src/error.rs",
+    // The local RPC client (E0603–E0609).
+    "../entangle-rpc/src/errors.rs",
 ];
 
 /// The `ENTANGLE-` prefix a stable code always carries.

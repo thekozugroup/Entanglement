@@ -80,7 +80,7 @@ pub struct DispatchArgs {
     pub timeout_ms: u64,
 
     /// Required CPU cores (fractional; 0 = no requirement).
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = parse_cpu_cores, allow_negative_numbers = true)]
     pub cpu_cores: f32,
 
     /// Required host memory in bytes (0 = no requirement).
@@ -293,6 +293,24 @@ fn resolve_max_attempts(a: &DispatchArgs, workload: Option<Workload>) -> Option<
     a.max_attempts.or(match workload {
         Some(Workload::C) => Some(3),
         _ => None,
+    })
+}
+
+/// `--cpu-cores`: a finite number, 0 or more. `f32` also parses `nan`,
+/// `inf` and negative numbers.
+fn parse_cpu_cores(s: &str) -> Result<f32, String> {
+    match s.parse::<f32>() {
+        Ok(n) if n.is_finite() && n >= 0.0 => Ok(n),
+        _ => Err("ENTANGLE-E0605: must be a finite number, 0 or more".to_owned()),
+    }
+}
+
+/// `--gpu-vram-min-mib` in bytes.
+fn gpu_vram_min_bytes(mib: u64) -> anyhow::Result<u64> {
+    mib.checked_mul(1024 * 1024).ok_or_else(|| {
+        anyhow::anyhow!(
+            "ENTANGLE-E0605: --gpu-vram-min-mib {mib} is more bytes than fit in 64 bits"
+        )
     })
 }
 
@@ -515,7 +533,7 @@ async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
     let integrity_rpc = resolve_integrity(&a, workload)?;
     let max_output_bytes = resolve_max_output_bytes(&a, workload);
     let max_attempts = resolve_max_attempts(&a, workload);
-    let gpu_vram_min_bytes = a.gpu_vram_min_mib * 1024 * 1024;
+    let gpu_vram_min_bytes = gpu_vram_min_bytes(a.gpu_vram_min_mib)?;
 
     let params = ComputeDispatchParams {
         plugin_id: a.plugin_id.clone(),
@@ -692,6 +710,25 @@ mod tests {
         let mut full = vec!["dispatch", "0123456789abcdef0123456789abcdef/demo@0.1.0"];
         full.extend_from_slice(argv);
         Cli::try_parse_from(full).expect("args").a
+    }
+
+    #[test]
+    fn resource_numbers_out_of_range_are_refused() {
+        use clap::Parser as _;
+        let id = "0123456789abcdef0123456789abcdef/demo@0.1.0";
+        for bad in ["nan", "NaN", "inf", "-inf", "-1", "-0.5", "1e39", "two"] {
+            let flag = format!("--cpu-cores={bad}");
+            let Err(err) = Cli::try_parse_from(["dispatch", id, &flag]) else {
+                panic!("{bad} was accepted");
+            };
+            assert!(err.to_string().contains("ENTANGLE-E0605"), "{bad}: {err}");
+        }
+        assert_eq!(args(&["--cpu-cores", "0"]).cpu_cores, 0.0);
+        assert_eq!(args(&["--cpu-cores", "2.5"]).cpu_cores, 2.5);
+
+        assert_eq!(gpu_vram_min_bytes(3).unwrap(), 3 * 1024 * 1024);
+        let err = gpu_vram_min_bytes(u64::MAX).unwrap_err();
+        assert!(err.to_string().contains("ENTANGLE-E0605"), "{err}");
     }
 
     #[test]

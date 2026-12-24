@@ -6,9 +6,14 @@
 //!
 //! # Hardening
 //!
-//! - Request lines are capped at [`MAX_REQUEST_BYTES`]; an over-cap line gets
-//!   a JSON-RPC `-32600` error and the connection is closed, so a client
-//!   cannot force an unbounded allocation.
+//! - Request lines are read up to [`MAX_REQUEST_BYTES`], the largest limit of
+//!   any method ([`entangle_rpc::limits`]); the first line of a connection,
+//!   before it is authenticated, only up to
+//!   [`MAX_CONTROL_REQUEST_BYTES`](entangle_rpc::limits::MAX_CONTROL_REQUEST_BYTES).
+//!   An over-cap line gets a JSON-RPC `-32600` error and the connection is
+//!   closed, so a client cannot force an unbounded allocation. The smaller
+//!   limits of single methods are checked by [`crate::methods::dispatch`]
+//!   once the line is read.
 //! - The accept loop survives transient `accept()` failures (e.g. `EMFILE`)
 //!   with bounded exponential backoff instead of killing the control plane.
 //! - At most [`MAX_CONCURRENT_CLIENTS`] connections are served at once, and a
@@ -27,7 +32,7 @@
 use crate::methods;
 use crate::state::DaemonState;
 use anyhow::Context as _;
-use entangle_types::task::OneShotTask;
+use entangle_rpc::limits::MAX_CONTROL_REQUEST_BYTES;
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -37,14 +42,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 
-/// Maximum accepted length of one request line in bytes, excluding the
-/// trailing `\n`.
-///
-/// Sized above the JSON-inflated ceiling of the largest legal payload: task
-/// input travels as a JSON array of numbers (`[255,255,…]`), which expands
-/// raw bytes by up to ~4x, and [`OneShotTask::DEFAULT_MAX_INPUT_BYTES`] is
-/// 16 MiB — so 64 MiB of inflated payload plus 64 KiB of envelope headroom.
-pub const MAX_REQUEST_BYTES: usize = 4 * OneShotTask::DEFAULT_MAX_INPUT_BYTES as usize + 64 * 1024;
+pub use entangle_rpc::limits::MAX_REQUEST_BYTES;
 
 /// Maximum number of concurrently served client connections. Additional
 /// connections wait in the listen backlog until a permit frees up.
@@ -328,17 +326,22 @@ async fn serve_client(
 ) -> anyhow::Result<()> {
     let (rd, mut wr) = stream.into_split();
 
-    // Allow one byte past the cap so `read_until` can distinguish a line of
-    // exactly `MAX_REQUEST_BYTES` plus its delimiter (legal) from a line that
-    // exhausted the cap before any delimiter arrived (over-cap).
-    let line_limit = MAX_REQUEST_BYTES as u64 + 1;
-    let mut reader = BufReader::new(rd).take(line_limit);
+    let mut reader = BufReader::new(rd).take(0);
     let mut buf: Vec<u8> = Vec::new();
     let mut authenticated = false;
 
     loop {
         buf.clear();
-        reader.set_limit(line_limit);
+        // Unauthenticated input gets the small cap.
+        let cap = if authenticated {
+            MAX_REQUEST_BYTES
+        } else {
+            MAX_CONTROL_REQUEST_BYTES
+        };
+        // One byte past the cap, so that a line of exactly the cap plus its
+        // delimiter (legal) differs from a line that used up the limit before
+        // any delimiter arrived (over-cap).
+        reader.set_limit(cap as u64 + 1);
 
         let n = match tokio::time::timeout(read_timeout, reader.read_until(b'\n', &mut buf)).await {
             Ok(read) => read?,
@@ -355,9 +358,9 @@ async fn serve_client(
         // limit is exhausted. No trailing delimiter *and* more bytes than the
         // cap means the line was truncated at the limit: reject and close
         // without buffering any further client input.
-        if buf.last() != Some(&b'\n') && buf.len() > MAX_REQUEST_BYTES {
+        if buf.last() != Some(&b'\n') && buf.len() > cap {
             let resp = format!(
-                r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":-32600,"message":"invalid request: request exceeds {MAX_REQUEST_BYTES} bytes"}}}}"#
+                r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":-32600,"message":"ENTANGLE-E0604: invalid request: request exceeds {cap} bytes","data":{{"code":"ENTANGLE-E0604"}}}}}}"#
             );
             wr.write_all(resp.as_bytes()).await?;
             wr.write_all(b"\n").await?;

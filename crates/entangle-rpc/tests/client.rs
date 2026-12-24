@@ -78,7 +78,7 @@ async fn test_rpc_error_method_not_found() {
     let err = client.version().await.expect_err("should be rpc error");
 
     match err {
-        RpcError::Rpc { code, message } => {
+        RpcError::Rpc { code, message, .. } => {
             assert_eq!(code, -32601);
             assert_eq!(message, "method not found");
         }
@@ -161,4 +161,22 @@ async fn max_response_bytes_refuses_an_oversized_reply() {
     let client = Client::new(&sock).with_max_response_bytes(REPLY.len());
     let out = client.plugins_invoke("p", vec![], 1000).await.unwrap();
     assert_eq!(out.output, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+/// A request over the daemon's limit for its method is not sent.
+#[tokio::test]
+async fn an_oversized_request_is_refused_before_it_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("limit.sock");
+    // Nothing accepts on this socket: the call must fail without it.
+    let _listener = UnixListener::bind(&sock).unwrap();
+    let client = Client::new(&sock);
+
+    let long = "x".repeat(entangle_rpc::limits::MAX_CONTROL_REQUEST_BYTES);
+    let err = client.plugins_unload(&long).await.unwrap_err();
+    assert!(
+        matches!(&err, RpcError::RequestTooLarge { method, .. } if method == "plugins/unload"),
+        "{err}"
+    );
+    assert!(err.to_string().starts_with("ENTANGLE-E0604: "), "{err}");
 }
