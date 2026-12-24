@@ -362,13 +362,6 @@ appended-only; retired codes are never reissued to a different meaning). The
 canonical range table, maintained in
 `crates/entangle-types/src/errors.rs`, is:
 
-On the daemon socket, an error object also carries `data.code`, the code the
-message starts with (after prefixes such as `dispatch error:`), so a script
-need not parse the message. When another node refused or failed a
-`compute/dispatch`, `data.remote_code` holds that node's reason as a stable
-label (`not-authorized`, `plugin-not-loaded`, `capability-rejected`, …).
-Neither field is present for an error without a code.
-
 | Range | Domain |
 |---|---|
 | E0042–E0043 | Tier violations (plugin tier vs. capability requirement, or vs. daemon ceiling) |
@@ -468,6 +461,13 @@ and the crate that owns it is:
 ```bash
 grep -rn "ENTANGLE-E<code>" crates/*/src/
 ```
+
+On the daemon socket, an error object also carries `data.code`, the code the
+message starts with (after prefixes such as `dispatch error:`), so a script
+need not parse the message. When another node refused or failed a
+`compute/dispatch`, `data.remote_code` holds that node's reason as a stable
+label (`not-authorized`, `plugin-not-loaded`, `capability-rejected`, …).
+Neither field is present for an error without a code.
 
 ---
 
