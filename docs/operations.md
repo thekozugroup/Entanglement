@@ -2748,8 +2748,7 @@ relay_urls = ["https://relay.example"]   # your own relay; empty: the public one
 * The address names the relay the peer was connected to when you copied it.
   With several relays a device may choose another one later, for example after
   it moves. With one relay in `relay_urls` it cannot.
-* Neither `entangle pair` nor the mDNS announcement passes the relay on. Copy
-  the address by hand.
+* The mDNS announcement does not pass the relay on: copy the address by hand.
 * What the operator of a relay can see: the IP address and the public key of
   each device that is connected to it, which devices exchange data over it, and
   when and how much. The device is connected, and so visible, even while it
@@ -3528,7 +3527,7 @@ Colour (headings, `warning:`) is used only on a terminal, never with
 ```bash
 entangle pair --print-code       # this device shows a code and waits (same as --responder)
 entangle pair 734-291            # the other device enters it (finds the first over mDNS)
-entangle pair --peer <pubkey-hex>@<host>:<port> --code 734-291   # across networks, no mDNS
+entangle pair --peer <address> --code 734-291   # by an address the first one prints, no mDNS
 entangle pair --manual           # copy-paste blobs, no network at all
 entangle diag pair [--json]      # what pairing can use on this host
 ```
@@ -3542,6 +3541,22 @@ the direct addresses for `--peer`. After the exchange each side shows the
 other's short and SHA-256 fingerprints; compare them with the other screen
 before confirming.
 
+**Across networks, and relays.** `entangle pair` uses the relays that the
+daemon would use (§20), and prints which:
+
+- With `"iroh"` in `[mesh] transports` and `[scheduler] relay = true` it
+  connects to one relay: a public one of n0, or one of `relay_urls` if that is
+  set. Each direct address on the code screen then has a `?relay=<url>` part,
+  and the other device can enter it with `--peer` from any network. The other
+  device must be allowed to use that relay by its own settings, else it tries
+  the direct address only and says so. If no relay answers within 5 s, the
+  addresses are shown without one.
+- With `relay = false`, or without `"iroh"` in `transports` (as on a fresh
+  installation), no relay is contacted. Both devices then need a direct UDP
+  path to each other: the same LAN, a forwarded port, or a tailnet. To use
+  relays: `entangle config set mesh.iroh.enabled true`.
+- If `config.toml` cannot be read, no relay is used, and a warning says so.
+
 **Failure modes** (spec §6.3), each with a stable code:
 
 - *Code expired* (`ENTANGLE-E0886`): the device that showed it says no device
@@ -3550,15 +3565,15 @@ before confirming.
   new code.
 - *Fingerprint mismatch* (`ENTANGLE-E0887`): see below.
 - *No reachability* (`ENTANGLE-E0888`): the error lists each transport tried —
-  the mDNS browse (`mesh.local`), the QUIC dial (`mesh.iroh`, direct UDP and,
-  unless disabled, relay fallback) with its addresses — and why each failed,
+  the mDNS browse (`mesh.local`), the QUIC dial (`mesh.iroh`, direct UDP and
+  the relay in the address, if it may be used) with its addresses — and why each failed,
   says that the tailnet is not searched (pass the tailnet address the other
   device prints to `--peer`), and suggests `entangle diag pair`.
 
 Every attempt is recorded (`~/.entangle/pairing-attempts.json`, last 20, no
 codes or tokens). `entangle diag pair` needs no daemon; it checks, live:
 mDNS browsing, a QUIC endpoint bound as `entangle pair` would (its addresses
-and whether relay fallback is on), the tailnet (state, version against the
+and the relays it may use), the tailnet (state, version against the
 1.62.0 floor, profiles), the transports in `config.toml` and the pairing port,
 shows the last attempts with what each tried, and prints hints (`--no-mdns`
 skips the browse, `--bind` the endpoint address, `--json` for scripts).

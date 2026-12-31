@@ -70,6 +70,7 @@ pub use fingerprint::ShortFingerprint;
 pub use mesh::{
     dial_and_pair, dial_and_pair_with_grant, discover_pairing_hosts, parse_node_addr,
     start_pairing_transport, IrohPeer, PairingCandidate, PairingListener, PairingMeshError,
+    PairingRelays,
 };
 pub use net::{
     Dialer, HostConfig, HostSession, PairingNetError, PairingOffer, PairingWire, RejectReason,

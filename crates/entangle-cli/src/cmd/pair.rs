@@ -56,6 +56,7 @@ use entangle_signing::{IdentityPublicKey, Signature};
 use entangle_types::peer_id::PeerId;
 
 use crate::cmd::pairlog::Tried;
+use crate::cmd::pairnet::PairNetwork;
 use crate::config::entangle_dir;
 use crate::identity::ensure_identity;
 
@@ -493,6 +494,7 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
     let display_name = resolve_display_name(&args);
     let ttl = Duration::from_secs(args.timeout.clamp(10, 3600));
     let mdns = !args.no_mdns;
+    let network = PairNetwork::load();
 
     let listener = PairingListener::start(
         kp,
@@ -502,6 +504,7 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
             max_attempts: args.max_attempts.max(1),
         },
         args.bind_addr()?,
+        &network.relays,
         mdns,
     )
     .await;
@@ -558,6 +561,10 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
     }
     for addr in listener.node_addrs() {
         eprintln!("  Direct address: entangle pair --peer {addr}");
+    }
+    eprintln!("  Relays: {}", network.describe_relays());
+    if network.relays.is_on() && listener.relay_url().is_none() {
+        eprintln!("  (no relay answered, so the addresses above are direct ones only)");
     }
     eprintln!();
 
@@ -698,8 +705,9 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
     let local_peer_id = PeerId::from_public_key_bytes(kp.public().as_bytes());
     let local_fingerprint = ShortFingerprint::from_public_key(kp.public().as_bytes());
 
+    let network = PairNetwork::load();
     let mut tried = Vec::new();
-    let (target, target_name) = match resolve_target(&args, local_peer_id, &mut tried).await {
+    let (mut target, target_name) = match resolve_target(&args, local_peer_id, &mut tried).await {
         Ok(t) => t,
         Err(e) => {
             record_attempt(
@@ -715,14 +723,16 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
     };
     let code = read_code(&args, &target_name)?;
 
+    network.restrict(&mut target);
     eprintln!("\nPairing with {target_name}…");
+    eprintln!("Relays: {}", network.describe_relays());
     // This device's token for the target, minted up front so it can be
     // revoked if the exchange fails after it was sent.
     let target_id = PeerId::from_public_key_bytes(&target.public_key);
     let issued = grant::issue(&kp, target_id).context("minting the capability token")?;
     let issued_ids = issued.revocation_ids.clone();
     let bind = args.bind_addr()?;
-    let transport = match start_pairing_transport(&kp, bind).await {
+    let transport = match start_pairing_transport(&kp, bind, &network.relays).await {
         Ok(t) => t,
         Err(e) => {
             tried.push(Tried::new(
@@ -742,7 +752,6 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
             return Err(err);
         }
     };
-    let relay = transport.config().allow_derp_relay;
     let paired =
         dial_and_pair_with_grant(&transport, &target, &kp, &display_name, code, issued).await;
     transport.shutdown().await;
@@ -753,10 +762,9 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
             .map(|a| a.to_string())
             .collect::<Vec<_>>()
             .join(", "),
-        if relay {
-            "direct UDP, relay fallback on"
-        } else {
-            "direct UDP only"
+        match &target.relay {
+            Some(url) => format!("direct UDP, and the relay {url}"),
+            None => "direct UDP only".to_owned(),
         }
     );
     let paired = match paired {

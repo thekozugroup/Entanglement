@@ -407,7 +407,10 @@ There are two channels:
   expired, the fingerprints did not match (see [operations.md, "Fingerprint
   mismatch"](operations.md#fingerprint-mismatch)) or the device could not be
   reached (with each transport tried); `entangle diag pair` shows what pairing
-  can use on each device.
+  can use on each device. Devices on different networks need `--peer` with the
+  address that the code screen prints. If they have no direct path to each
+  other, both also need the `iroh` transport, which allows relays (`entangle
+  config set mesh.iroh.enabled true`); without it pairing contacts no relay.
 - **Copy-paste (`--manual`).** Three text blobs are carried between the devices
   by hand. Use it on air-gapped hosts or where neither mDNS nor QUIC can
   cross. Any `--*-file` blob option also selects it.

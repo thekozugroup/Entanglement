@@ -31,6 +31,7 @@ pub mod pack;
 pub mod package;
 pub mod pair;
 pub mod pairlog;
+pub(crate) mod pairnet;
 pub mod peers;
 pub mod perms;
 pub(crate) mod plugin_ref;

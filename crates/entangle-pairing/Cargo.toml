@@ -42,3 +42,6 @@ entangle-peers = { workspace = true }
 # grants the listener no stream credit), which `entangle-mesh-iroh` rightly
 # has no knob for. Same workspace entry, so no new features or crates.
 iroh = { workspace = true }
+# A relay server in this process, for `tests/relay_pairing.rs`. The same crate
+# and feature as in `entangle-mesh-iroh`.
+iroh-relay = { version = "1.0", default-features = false, features = ["server"] }

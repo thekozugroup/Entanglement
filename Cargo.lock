@@ -2002,6 +2002,7 @@ dependencies = [
  "entangle-types",
  "hex",
  "iroh",
+ "iroh-relay",
  "rand_core 0.6.4",
  "regex",
  "serde",

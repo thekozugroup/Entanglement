@@ -37,7 +37,8 @@ use crate::net::{
 use crate::{PairedPeer, PairingCode, ShortFingerprint};
 
 pub use entangle_mesh_iroh::{
-    format_node_addr, parse_node_addr, IrohPeer, MeshTransport as PairingTransportExt, ALPN_CONTROL,
+    format_node_addr, parse_node_addr, IrohPeer, MeshTransport as PairingTransportExt, RelayUrl,
+    ALPN_CONTROL,
 };
 
 /// Default listen address for a pairing listener: every interface, kernel-chosen
@@ -47,6 +48,9 @@ pub const DEFAULT_PAIRING_BIND: &str = "0.0.0.0:0";
 
 /// How long to wait for a dial to complete before giving up.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the listener waits for its connection to a relay before it shows
+/// its addresses. Without one by then the addresses are shown without a relay.
+const RELAY_WAIT: Duration = Duration::from_secs(5);
 /// How long one request/response round-trip may take.
 const ROUND_TRIP_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the listener spends delivering one response before it gives up on
@@ -93,14 +97,82 @@ pub enum PairingMeshError {
     NoAddress(String),
 }
 
+/// Which relays a pairing endpoint may use: the ones the daemon of this node
+/// would use, or none.
+///
+/// Every function that opens a pairing endpoint takes this, so that a caller
+/// cannot reach a relay without having decided to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PairingRelays {
+    /// Direct addresses only. No relay is contacted.
+    #[default]
+    None,
+    /// The public relays of n0, the company behind iroh.
+    Public,
+    /// These, and no others.
+    Only(Vec<RelayUrl>),
+}
+
+impl PairingRelays {
+    /// The relays for a node with these settings: `iroh` says whether
+    /// `[mesh] transports` has `"iroh"`, `relay` and `urls` are `[scheduler]
+    /// relay` and `relay_urls`.
+    pub fn from_settings(iroh: bool, relay: bool, urls: Vec<RelayUrl>) -> Self {
+        match (iroh && relay, urls.is_empty()) {
+            (false, _) => Self::None,
+            (true, true) => Self::Public,
+            (true, false) => Self::Only(urls),
+        }
+    }
+
+    /// Whether any relay may be used.
+    pub fn is_on(&self) -> bool {
+        *self != Self::None
+    }
+
+    /// Whether `url`, named by the other device, may be used.
+    pub fn allows(&self, url: &RelayUrl) -> bool {
+        match self {
+            Self::None => false,
+            Self::Public => true,
+            Self::Only(urls) => urls.contains(url),
+        }
+    }
+
+    /// Take the relay out of `peer` if it may not be used, and return it.
+    pub fn restrict(&self, peer: &mut IrohPeer) -> Option<RelayUrl> {
+        peer.relay.take_if(|url| !self.allows(url))
+    }
+}
+
+impl std::fmt::Display for PairingRelays {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("none (direct addresses only)"),
+            Self::Public => f.write_str("the public relays of n0"),
+            Self::Only(urls) => {
+                for (i, url) in urls.iter().enumerate() {
+                    write!(f, "{}{url}", if i == 0 { "" } else { ", " })?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Transport config used by both ends of the pairing flow.
 ///
-/// Relay is left enabled so a cross-network `--peer <long-address>` pairing can
-/// still hole-punch, but the frame cap is tightened to the pairing protocol's
-/// own maximum: this endpoint never carries anything else.
-pub fn pairing_transport_config(bind: SocketAddr) -> MeshIrohConfig {
+/// The relays are the caller's decision ([`PairingRelays`]). The frame cap is
+/// the pairing protocol's own maximum: this endpoint never carries anything
+/// else.
+pub fn pairing_transport_config(bind: SocketAddr, relays: &PairingRelays) -> MeshIrohConfig {
     MeshIrohConfig {
         bind,
+        allow_derp_relay: relays.is_on(),
+        relay_urls: match relays {
+            PairingRelays::Only(urls) => urls.clone(),
+            PairingRelays::None | PairingRelays::Public => Vec::new(),
+        },
         alpn: ALPN_CONTROL.to_vec(),
         connect_timeout: DIAL_TIMEOUT,
         request_timeout: ROUND_TRIP_TIMEOUT,
@@ -128,8 +200,9 @@ pub fn loopback_pairing_config() -> MeshIrohConfig {
 pub async fn start_pairing_transport(
     identity: &IdentityKeyPair,
     bind: SocketAddr,
+    relays: &PairingRelays,
 ) -> Result<Arc<MeshIroh>, MeshIrohError> {
-    start_pairing_transport_with(identity, pairing_transport_config(bind)).await
+    start_pairing_transport_with(identity, pairing_transport_config(bind, relays)).await
 }
 
 /// [`start_pairing_transport`] with an explicit transport config.
@@ -166,13 +239,20 @@ impl PairingListener {
     /// announce is *not* fatal: the listener still works for a peer given the
     /// long address printed by [`PairingListener::node_addrs`], which is the
     /// cross-subnet path.
+    ///
+    /// With `relays`, this waits at most 5 s for the connection to one, so
+    /// that the addresses name it.
     pub async fn start(
         identity: IdentityKeyPair,
         config: HostConfig,
         bind: SocketAddr,
+        relays: &PairingRelays,
         announce: bool,
     ) -> Result<Self, PairingMeshError> {
-        let transport = start_pairing_transport(&identity, bind).await?;
+        let transport = start_pairing_transport(&identity, bind, relays).await?;
+        if relays.is_on() {
+            let _ = tokio::time::timeout(RELAY_WAIT, transport.endpoint().online()).await;
+        }
         Self::with_transport(transport, identity, config, announce)
     }
 
@@ -235,9 +315,16 @@ impl PairingListener {
     /// `<pubkey-hex>@<host>:<port>` strings this listener can be dialed on.
     ///
     /// The escape hatch when mDNS cannot cross the network in between: the
-    /// other device takes one of these with `entangle pair --peer …`.
+    /// other device takes one of these with `entangle pair --peer …`. Each
+    /// names the relay this endpoint is connected to, if there is one
+    /// (`?relay=<url>`).
     pub fn node_addrs(&self) -> Vec<String> {
-        self.transport.node_addrs()
+        self.transport.node_addrs_with_relay()
+    }
+
+    /// The relay this endpoint is connected to.
+    pub fn relay_url(&self) -> Option<RelayUrl> {
+        self.transport.relay_url()
     }
 
     /// True if an mDNS beacon is live.
