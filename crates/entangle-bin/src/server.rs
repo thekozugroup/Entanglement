@@ -10,7 +10,9 @@
 //!   any method ([`entangle_rpc::limits`]); the first line of a connection,
 //!   before it is authenticated, only up to [`MAX_CONTROL_REQUEST_BYTES`].
 //!   An over-cap line gets a JSON-RPC error and the connection is closed, so a
-//!   client cannot force an unbounded allocation. The smaller limits of
+//!   client cannot force an unbounded allocation. An over-cap first line gets
+//!   the `-32001` error for a missing token, whatever it contains. The smaller
+//!   limits of
 //!   single methods are checked by [`crate::methods::dispatch`] once the line
 //!   is read.
 //! - At most [`MAX_LARGE_REQUESTS`] lines longer than
@@ -354,6 +356,14 @@ fn is_cut(buf: &[u8], cap: usize) -> bool {
     buf.last() != Some(&b'\n') && buf.len() > cap
 }
 
+/// The answer to a first line that does not carry the token.
+fn unauthorized() -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":{},"message":"unauthorized: the first line of a connection must carry the token from <socket>.token"}}}}"#,
+        entangle_rpc::auth::UNAUTHORIZED,
+    )
+}
+
 async fn serve_client(
     stream: UnixStream,
     state: Arc<DaemonState>,
@@ -419,12 +429,18 @@ async fn serve_client(
         // `read_until` stops at the delimiter, at EOF, or when the `Take`
         // limit is exhausted. No trailing delimiter *and* more bytes than the
         // cap means the line was truncated at the limit: reject and close
-        // without buffering any further client input. A first line this long
-        // cannot carry the token and gets the answer for that, below.
-        if authenticated && is_cut(&buf, cap) {
-            let resp = format!(
-                r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":-32600,"message":"ENTANGLE-E0604: invalid request: request exceeds {cap} bytes","data":{{"code":"ENTANGLE-E0604"}}}}}}"#
-            );
+        // without buffering any further client input. This comes before the
+        // checks below, because the cut can be inside a character and the
+        // read part can be blank. A first line this long cannot carry the
+        // token and gets the answer for that.
+        if is_cut(&buf, cap) {
+            let resp = if authenticated {
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":-32600,"message":"ENTANGLE-E0604: invalid request: request exceeds {cap} bytes","data":{{"code":"ENTANGLE-E0604"}}}}}}"#
+                )
+            } else {
+                unauthorized()
+            };
             return Ok(send(&mut wr, resp, read_timeout).await?);
         }
 
@@ -442,12 +458,7 @@ async fn serve_client(
                 authenticated = true;
                 continue;
             }
-            let resp = format!(
-                r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":{},"message":"unauthorized: the first line of a connection must carry the token from {}"}}}}"#,
-                entangle_rpc::auth::UNAUTHORIZED,
-                "<socket>.token"
-            );
-            return Ok(send(&mut wr, resp, read_timeout).await?);
+            return Ok(send(&mut wr, unauthorized(), read_timeout).await?);
         }
 
         let line = RequestLine {
@@ -604,6 +615,30 @@ mod tests {
         reader.read_line(&mut line).await.unwrap();
         let v: serde_json::Value = serde_json::from_str(&line).expect("JSON");
         assert!(v["result"]["entangled"].is_string(), "{line}");
+    }
+
+    /// A first line over the cap is refused whatever it contains: nothing but
+    /// blanks, or a character that the cap cuts in two.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_over_cap_first_line_is_refused_whatever_it_contains() {
+        for (what, first) in [
+            ("ASCII", "x".repeat(MAX_CONTROL_REQUEST_BYTES + 1)),
+            ("blank", " ".repeat(MAX_CONTROL_REQUEST_BYTES + 1)),
+            ("two-byte", "\u{e9}".repeat(MAX_CONTROL_REQUEST_BYTES)),
+        ] {
+            let (client, server) = UnixStream::pair().expect("socketpair");
+            let state = make_state();
+            let task =
+                tokio::spawn(
+                    async move { serve_client(server, state, "t", CLIENT_READ_TIMEOUT).await },
+                );
+            let mut client = BufReader::new(client);
+            // The daemon may close before it has read the whole line.
+            let _ = client.write_all(first.as_bytes()).await;
+            let v = reply(&mut client).await;
+            assert_eq!(v["error"]["code"], -32001, "{what}: {v}");
+            assert!(task.await.unwrap().is_ok(), "{what}");
+        }
     }
 
     async fn reply(reader: &mut BufReader<UnixStream>) -> serde_json::Value {
