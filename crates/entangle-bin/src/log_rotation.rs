@@ -89,7 +89,11 @@ mod unix {
     /// `Ok(None)` when there is nothing to do, including when `log` is not
     /// one of `outputs`, and when the disk was too full for the archive and
     /// `log` was cut to its last [`super::KEEP_TAIL_BYTES`] instead
-    /// (`ENTANGLE-E0929`). An error leaves `log` as it was.
+    /// (`ENTANGLE-E0929`). An error leaves `log` as it was, with two
+    /// exceptions: it is already empty when deleting an old archive fails,
+    /// and it is empty or holds a part of its tail when writing the tail back
+    /// fails. What is missing then is in the archive in the first case, and
+    /// lost in the second.
     pub fn rotate(
         log: &Path,
         threshold: u64,

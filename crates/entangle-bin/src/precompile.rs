@@ -16,6 +16,7 @@
 //! package whose compilation ends the process is not tried again after the
 //! restart.
 
+use crate::state::DaemonState;
 use entangle_fsutil::FileStamp;
 use entangle_runtime::{Kernel, PrecompilePlan, Precompiled};
 use entangle_signing::Keyring;
@@ -48,6 +49,13 @@ impl Precompiler {
             keyring_unreadable: false,
             refresh_policy: Box::new(|| {}),
         }
+    }
+
+    /// [`Precompiler::new`] for the kernel of a running daemon, which re-reads
+    /// `[plugins] disabled` from its config.toml at each step.
+    pub fn for_daemon(state: Arc<DaemonState>, packages: PathBuf, keyring: PathBuf) -> Self {
+        Self::new(Arc::clone(&state.kernel), packages, keyring)
+            .with_policy_refresh(move || state.refresh_disabled_plugins())
     }
 
     /// Call `refresh` at the start of each step, so that the kernel knows the

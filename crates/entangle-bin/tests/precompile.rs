@@ -3,8 +3,12 @@
 
 use entangle_bin::maintenance::{MaintenanceConfig, MaintenanceLoop};
 use entangle_bin::precompile::Precompiler;
+use entangle_bin::state::DaemonState;
+use entangle_peers::PeerStore;
 use entangle_runtime::{AotCacheConfig, Kernel, KernelConfig};
+use entangle_scheduler::{Dispatcher, WorkerPool};
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
+use entangle_types::peer_id::PeerId;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -288,8 +292,8 @@ async fn a_metric_package_is_not_compiled() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_package_that_does_not_compile_uses_up_the_step() {
     let home = Home::new();
-    // Changes the magic of a nested type section: well-formed sections, and
-    // not a valid component.
+    // Appends a type section whose content is invalid: the sections are well
+    // formed, and the component is not valid.
     let mut broken = HELLO.to_vec();
     broken.extend([7, 1, 0xff]);
     home.install_component("broken", &broken);
@@ -315,6 +319,39 @@ async fn the_policy_of_the_moment_decides() {
     assert_eq!(home.compiled_entries(), 0);
     // Enabled again: no file of the package has changed.
     disabled.lock().unwrap().clear();
+    assert_eq!(precompiler.step().await, Some(home.path("plugins/alpha")));
+}
+
+/// The daemon's precompiler follows `[plugins] disabled` in config.toml.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_disabled_in_the_config_file_is_not_compiled_by_the_daemon() {
+    let home = Home::new();
+    home.install("alpha");
+    let config = home.path("config.toml");
+    let kernel = home.kernel();
+    let (pool, identity) = (WorkerPool::new(), IdentityKeyPair::generate());
+    let peer = PeerId::from_public_key_bytes(identity.public().as_bytes());
+    let dispatcher = Dispatcher::new(pool.clone(), Arc::clone(&kernel), peer);
+    let state = DaemonState::new(
+        kernel,
+        Arc::new(dispatcher),
+        pool,
+        PeerStore::new(),
+        identity,
+        "precompile".into(),
+    )
+    .with_config_path(config.clone());
+    let mut precompiler = Precompiler::for_daemon(
+        Arc::new(state),
+        home.path("plugins"),
+        home.path("keyring.toml"),
+    );
+
+    let disabled = format!("[plugins]\ndisabled = [\"{}\"]\n", home.id("alpha"));
+    std::fs::write(&config, disabled).unwrap();
+    assert_eq!(precompiler.step().await, None);
+    assert_eq!(home.compiled_entries(), 0);
+    std::fs::write(&config, "[plugins]\ndisabled = []\n").unwrap();
     assert_eq!(precompiler.step().await, Some(home.path("plugins/alpha")));
 }
 
