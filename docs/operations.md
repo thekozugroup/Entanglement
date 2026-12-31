@@ -244,7 +244,7 @@ world-writable path like `/tmp`).
 | `~/.entangle/` | Everything below | `0700` | Created at `0700` by `entangle init`, by the daemon and by a command that is the first to write a file there. At each start the daemon removes group/other bits from an existing directory and logs a warning; if it may not (the directory belongs to another user), it logs that and goes on. `entangle doctor`'s `dir-perms` check warns if group/other bits are set. |
 | `~/.entangle/identity.key` | PEM-encoded Ed25519 keypair — the node's cryptographic identity. `peer_id` is derived from its public key. | `0600` | Written to a private temp file that then gets its name (hard link): the file has mode `0600` and its whole content from the moment it exists, and it never replaces another key. `entangle doctor`'s `identity-perms` check warns otherwise. |
 | `~/.entangle/config.toml` | Daemon/CLI config (§2). | no enforced mode | Absence is fine (defaults apply, and the daemon logs it). A file that cannot be read is not absent: a symlink whose target is missing, or something else than a regular file, stops the daemon and the commands that need the settings. A file the daemon would refuse fails `entangle doctor`'s `config` check and, in the daemon, fails startup outright. |
-| `~/.entangle/keyring.toml` | Trusted publisher public keys (for verifying signed plugin artifacts). | `0600` | Every change takes the lock `keyring.toml.lock`, then replaces the file atomically (temp file + rename) with mode `0600`, also when the old file had a looser mode. Do not edit the file while an `entangle` command changes it: an editor does not take the lock. |
+| `~/.entangle/keyring.toml` | Trusted publisher public keys (for verifying signed plugin artifacts). | `0600` | Every change takes the lock `keyring.toml.lock`, then replaces the file atomically (temp file + rename) with mode `0600`, also when the old file had a looser mode. Do not edit the file while an `entangle` command changes it: an editor does not take the lock. `entangle restore` does not take it either, so run no other `entangle` command that changes a keyring while it runs. Only the owner of the file can change it: `entangle` refuses to replace the keyring of another user (`ENTANGLE-E0439`), also as root, because the owner's daemon could not read the new file. For a system service use `sudo -u entangle env HOME=/var/lib/entangle entangle keyring …`. |
 | `~/.entangle/peers.toml` | Persistent trusted-peer allowlist (pairing results). | `0600` | Written atomically via a mode-`0600` sibling temp file + rename. A running daemon follows the file. A missing file means no peers; a file that cannot be read or parsed denies every peer (`ENTANGLE-E0107`, §21a). |
 | `~/.entangle/sock` | The daemon's Unix-domain RPC socket. | `0600` | The server **forces** mode `0600` after bind and **refuses to serve** if any group/other bit remains; every accepted connection is additionally checked against the socket owner's uid via `SO_PEERCRED` (defense-in-depth beyond the mode bit), and its first line must present the token from `~/.entangle/sock.token` (below) or it gets a `-32001` error and is closed before any method runs. |
 | `~/.entangle/sock.token` | Connection token of the RPC socket (`<socket>.token` for a `--socket` elsewhere): 64 hex characters, new at each daemon start. `entangle` and `entangle_rpc::Client` read it and send `{"jsonrpc":"2.0","method":"auth","params":{"token":"…"}}` as the first line of each connection; a raw client (`nc -U`) must do the same. It keeps processes that can connect but cannot read `~/.entangle` — an agent confined by `entangle agent run`'s sandbox — out of the daemon. | `0600` | Written atomically (temp file + rename) before the socket is bound, and only by the daemon that holds `sock.lock`. |
@@ -461,7 +461,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0436` | A keyring file exists but cannot be read, is not a regular file, or is larger than 4 MiB. Nothing is trusted until it is readable again; it is not treated as an empty keyring. |
 | `ENTANGLE-E0437` | A keyring file is not valid TOML, or an entry lacks a field. The message gives the line. Fix the line, or restore the file from a backup. |
 | `ENTANGLE-E0438` | A keyring entry's public key does not have the fingerprint recorded next to it, so the key would vouch for another publisher. Delete the entry and add the right key with `entangle keyring add`. |
-| `ENTANGLE-E0439` | A keyring file cannot be locked or written. It keeps its old content. |
+| `ENTANGLE-E0439` | A keyring file cannot be locked or written, or it belongs to another user (for root: also a new file in another user's directory). It keeps its old content. If it names another owner, run the command as that user (§3). |
 | `ENTANGLE-E0440` | A file of a package directory is a symbolic link, is not a regular file, or is larger than its limit (§13, "Size limits"). Nothing was loaded. Replace the link with the file itself. |
 | `ENTANGLE-E0441` | `plugin.wasm.sig` or `plugin.bin.sig` is not a TOML signature bundle. Build or download the package again. |
 | `ENTANGLE-E0450`–`E0463` | Remote-request capability tokens (`mesh.peer`, see §21): E0450 no token while `[trust] require_capability_tokens = true` (re-pair with `entangle pair`); E0451 not a biscuit or too large; E0452 does not verify under this node's identity key; E0453 issued to another peer than the presenter; E0454 does not grant `mesh.peer`; E0455 per-request expiry missing or more than 60 s (+30 s skew) ahead (a large frame's late-arrival grace extends acceptance past the per-request expiry, never this window); E0456 bound to another request; E0457 not exactly one nonce; E0458 replayed nonce; E0459 replay cache full (retry shortly); E0460 revoked on this node; E0461 a block holds content other than the accepted facts; E0462 a template restriction (`gpu_job`, `agent_session`) is not met; E0463 `revoked-tokens.toml` unreadable, so every token is refused. Expiry failures use `ENTANGLE-E0412`. |
@@ -849,9 +849,10 @@ publisher key must be in the **submitter's** keyring (`entangle keyring list`);
 anything else is refused with `ENTANGLE-E0307` before a single replica is
 sent. The daemon reads `keyring.toml` again when it loads a metric, when it
 accepts a task and before each comparison, so a key added or removed counts
-without a restart. The metric runs only on the submitter, at tier 2 (no
-filesystem, no network, 256 MiB memory, 10 s per comparison) — workers never
-load it.
+without a restart. The same component signed by another publisher, or packaged
+under another version, is a metric of its own and can be used beside the first.
+The metric runs only on the submitter, at tier 2 (no filesystem, no network,
+256 MiB memory, 10 s per comparison) — workers never load it.
 
 ### What the verifier refuses
 
@@ -2631,7 +2632,8 @@ normalised and zstd uses fixed parameters.
   `~/.entangle/keyring.toml`; an untrusted publisher is a failure), then every other field of
   `provenance.json` and the bytes of the archive. It prints `PASS`
   (exit 0) or `FAIL: <first difference>` (non-zero). Without `--rebuild` it only checks
-  the publisher signature.
+  the publisher signature, and that the signer is the publisher named in the plugin id and in the
+  optional `[signature]` section (`ENTANGLE-E0105`), as an install does.
   With `--clone` the source is a fresh local clone of the git repository that holds
   `--source`, at the recorded commit; changes in the working directory do not matter then.
   The source may be at another commit than the recorded one, but its files must be those of

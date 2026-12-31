@@ -203,6 +203,49 @@ async fn revoking_the_publisher_key_disables_a_loaded_metric() {
     );
 }
 
+/// The same component signed by another publisher, or under another version,
+/// is a metric of its own: what was loaded first does not stand in for it,
+/// also after the first publisher's key was removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_component_under_another_publisher_or_version_is_its_own_metric() {
+    let (old, new) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+    let (registry, keyring) = registry_trusting(&old);
+    let wasm = wat_metric(LEN_DIFF);
+    let v1 = manifest(&old, "len-diff", 2, "");
+    let first = registry
+        .load_from_dir(package(&old, &wasm, &v1).path())
+        .unwrap();
+    assert_eq!(registry.compare(&first, b"abc", b"a").await.unwrap(), 2.0);
+
+    let v2 = v1.replace("0.1.0", "0.2.0");
+    let raised = registry
+        .load_from_dir(package(&old, &wasm, &v2).path())
+        .unwrap();
+    assert_eq!(raised.plugin.version.to_string(), "0.2.0");
+    assert_eq!(registry.find_by_plugin(&raised.plugin), Some(raised));
+
+    keyring.write().remove(&old.fingerprint());
+    keyring.write().add(trust(&new));
+    let resigned = registry
+        .load_from_dir(package(&new, &wasm, &manifest(&new, "len-diff", 2, "")).path())
+        .unwrap();
+    assert_eq!(resigned.publisher_key, *new.public().as_bytes());
+    assert_eq!(resigned.artifact_blake3, first.artifact_blake3);
+    assert!(registry.contains(&resigned));
+    assert_eq!(
+        registry.compare(&resigned, b"abc", b"a").await.unwrap(),
+        2.0
+    );
+    assert_eq!(registry.instantiations(&resigned), 1);
+
+    // The removed publisher's metric stays refused.
+    assert!(matches!(
+        registry.compare(&first, b"abc", b"a").await,
+        Err(IntegrityError::MetricNotInKeyring { .. })
+    ));
+    assert_eq!(registry.instantiations(&first), 1);
+}
+
 /// Metrics run at tier 2 with no capabilities; a package asking for more is
 /// refused before it is compiled.
 #[test]

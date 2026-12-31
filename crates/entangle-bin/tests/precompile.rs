@@ -4,7 +4,7 @@
 use entangle_bin::maintenance::{MaintenanceConfig, MaintenanceLoop};
 use entangle_bin::precompile::Precompiler;
 use entangle_runtime::{AotCacheConfig, Kernel, KernelConfig};
-use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
+use entangle_signing::{sign_artifact, CosignPolicy, IdentityKeyPair, Keyring, TrustEntry};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,6 +12,16 @@ use std::time::{Duration, Instant};
 const HELLO: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
 const STREAM_PROBE: &[u8] =
     include_bytes!("../../entangle-host/tests/fixtures/stream-caps-probe.wasm");
+
+fn entry(kp: &IdentityKeyPair) -> TrustEntry {
+    TrustEntry {
+        fingerprint: kp.fingerprint(),
+        public_key: *kp.public().as_bytes(),
+        publisher_name: "precompile".into(),
+        added_at: 0,
+        note: String::new(),
+    }
+}
 
 struct Home {
     dir: tempfile::TempDir,
@@ -25,13 +35,7 @@ impl Home {
             kp: IdentityKeyPair::generate(),
         };
         let mut keyring = Keyring::new();
-        keyring.add(TrustEntry {
-            fingerprint: home.kp.fingerprint(),
-            public_key: *home.kp.public().as_bytes(),
-            publisher_name: "precompile".into(),
-            added_at: 0,
-            note: String::new(),
-        });
+        keyring.add(entry(&home.kp));
         keyring.save(&home.path("keyring.toml")).unwrap();
         home
     }
@@ -151,6 +155,61 @@ async fn the_keyring_on_disk_decides_and_an_unreadable_one_trusts_nobody() {
     std::fs::write(home.path("keyring.toml"), keyring).unwrap();
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(precompiler.step().await, Some(home.path("plugins/alpha")));
+}
+
+/// A keyring replaced while a step walks the packages counts at the next step,
+/// also for the packages that this step still checked against the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyring_replaced_during_a_step_makes_every_package_worth_another_look() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut home = Home::new();
+    home.install("alpha");
+    // `beta` is signed by somebody whom the keyring does not have yet.
+    let trusted = std::mem::replace(&mut home.kp, IdentityKeyPair::generate());
+    home.install("beta");
+    let mut both = Keyring::new();
+    for kp in [&trusted, &home.kp] {
+        both.add(entry(kp));
+    }
+    both.save(&home.path("both.toml")).unwrap();
+    for name in ["alpha", "beta"] {
+        let bundle = home.path("plugins").join(name);
+        std::fs::write(bundle.join("plugin.wasm.sig.sigstore"), "accepted").unwrap();
+    }
+    // The stand-in for cosign accepts everything. Its first run, for `alpha`,
+    // replaces the keyring and waits until the file's times have settled.
+    let script = home.path("cosign");
+    let (both, keyring) = (home.path("both.toml"), home.path("keyring.toml"));
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ -e '{both}' ]; then mv '{both}' '{keyring}'; sleep 0.3; exit 1; fi\n",
+            both = both.display(),
+            keyring = keyring.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let kernel = Kernel::new(
+        KernelConfig {
+            aot_cache: Some(AotCacheConfig::new(home.path("aot"))),
+            cosign: Some(CosignPolicy {
+                program: script,
+                ..CosignPolicy::new("id", "issuer")
+            }),
+            ..KernelConfig::default()
+        },
+        Keyring::load(&keyring).unwrap(),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    let mut precompiler = home.precompiler_for(Arc::new(kernel));
+
+    assert_eq!(precompiler.step().await, None);
+    assert!(!both.exists(), "the keyring was replaced during the step");
+    assert_eq!(precompiler.step().await, Some(home.path("plugins/alpha")));
+    assert_eq!(precompiler.step().await, Some(home.path("plugins/beta")));
 }
 
 #[tokio::test(flavor = "multi_thread")]

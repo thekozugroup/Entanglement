@@ -45,6 +45,11 @@ impl Precompiler {
     /// Compile the next package that needs it, if the daemon is idle.
     /// Returns the directory compiled.
     pub async fn step(&mut self) -> Option<PathBuf> {
+        // Taken before the keyring is read, and the same for every package of
+        // this step: a keyring replaced meanwhile must not be recorded as the
+        // one that a package was checked against.
+        let keyring_stamp = FileStamp::of(&self.keyring).ok().flatten();
+        let keyring_settled = keyring_stamp.is_none_or(|stamp| stamp.is_settled());
         // Read at each step, so a publisher removed since the daemon started
         // is not compiled for. A keyring that cannot be read trusts nobody.
         let keyring = match Keyring::load(&self.keyring) {
@@ -68,13 +73,13 @@ impl Precompiler {
             if !self.kernel.is_idle() {
                 return None;
             }
-            let stamps = self.stamps(&dir);
+            let stamps = stamps(&dir, keyring_stamp);
             if self.seen.get(&dir) == Some(&stamps) {
                 continue;
             }
             // A file changed within the clock's resolution can keep its
             // stamp: look again at the next step.
-            if stamps.iter().flatten().all(FileStamp::is_settled) {
+            if keyring_settled && stamps.iter().flatten().all(FileStamp::is_settled) {
                 self.seen.insert(dir.clone(), stamps);
             }
             match self.compile(dir.clone(), Arc::clone(&keyring)).await {
@@ -97,19 +102,6 @@ impl Precompiler {
         None
     }
 
-    fn stamps(&self, dir: &Path) -> Stamps {
-        let of = |path: PathBuf| FileStamp::of(&path).ok().flatten();
-        let signature = dir.join(format!("{}.sig", entangle_runtime::loader::WASM_ARTIFACT));
-        [
-            of(dir.join("entangle.toml")),
-            of(dir.join(entangle_runtime::loader::WASM_ARTIFACT)),
-            of(entangle_signing::cosign::bundle_path(&signature)),
-            of(signature),
-            of(dir.join(entangle_runtime::loader::NATIVE_ARTIFACT)),
-            of(self.keyring.clone()),
-        ]
-    }
-
     /// Off the async worker threads, and contained: a compiler panic on one
     /// package must not take the daemon down (and again after every restart).
     async fn compile(&self, dir: PathBuf, keyring: Arc<Keyring>) -> Result<Precompiled, String> {
@@ -124,6 +116,19 @@ impl Precompiler {
         .map_err(|e| e.to_string())?
         .map_err(|panic| format!("the compiler panicked: {}", panic.message))?
     }
+}
+
+fn stamps(dir: &Path, keyring: Option<FileStamp>) -> Stamps {
+    let of = |path: PathBuf| FileStamp::of(&path).ok().flatten();
+    let signature = dir.join(format!("{}.sig", entangle_runtime::loader::WASM_ARTIFACT));
+    [
+        of(dir.join("entangle.toml")),
+        of(dir.join(entangle_runtime::loader::WASM_ARTIFACT)),
+        of(entangle_signing::cosign::bundle_path(&signature)),
+        of(signature),
+        of(dir.join(entangle_runtime::loader::NATIVE_ARTIFACT)),
+        keyring,
+    ]
 }
 
 /// The package directories under `root`, in name order. Hidden entries are
