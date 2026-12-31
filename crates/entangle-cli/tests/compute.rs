@@ -469,6 +469,31 @@ fn compute_stream_prints_chunks_as_they_arrive() {
     assert_eq!(lines[2]["chunks"], 2);
 }
 
+/// `entangle compute stream ... | head -1`: a quiet end with status 141.
+#[test]
+fn compute_stream_ends_quietly_when_its_output_is_closed() {
+    let tmp = TempDir::new().unwrap();
+    let pkg = tmp.path().join("pkg");
+    let id = install_stream_lines(&tmp, &pkg);
+    for more in [&[][..], &["--json"], &["--partial", "discard"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_entangle"))
+            .env("HOME", tmp.path())
+            .args(["--allow-local", "compute", "stream", &id])
+            .args(["--input", "one\ntwo\nthree", "--plugin-dir"])
+            .arg(&pkg)
+            .args(more)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(141), "{more:?}: {stderr}");
+        assert!(!stderr.contains("panicked"), "{more:?}: {stderr}");
+        assert!(!stderr.contains("Error:"), "{more:?}: {stderr}");
+    }
+}
+
 /// A stream with a Deterministic policy is refused at submit time with the
 /// scheduler's E0350 hint, before anything is dialled (ATC-INT-4, CLI end).
 #[test]

@@ -7,11 +7,12 @@ You need the `entangle` CLI and a Rust toolchain. You do **not** need a checkout
 of the Entanglement repository.
 
 ```sh
-rustup target add wasm32-wasip2   # once per machine
 entangle init                     # once per machine — creates your publisher key
 ```
 
-`entangle init --non-interactive` skips the wizard and takes the defaults.
+`entangle init --non-interactive` skips the wizard and takes the defaults. The
+compiler and the `wasm32-wasip2` target that a new project needs are installed
+in [§1](#1-scaffold).
 
 ---
 
@@ -724,7 +725,7 @@ alone with `= 4`).
 | `ENTANGLE-E0101: publisher fingerprint not in keyring` | run `entangle keyring add <PUBLIC_KEY_HEX> --name …` |
 | `ENTANGLE-E0104: manifest hash mismatch` | `dist/entangle.toml` was edited after signing; rebuild |
 | `[signature] publisher = … does not match the signing key` | an optional `[signature]` section pins a different signer; drop it or sign with that key via `--key` |
-| `the wasm32-wasip2 target is not installed` | `rustup target add wasm32-wasip2` |
+| `the wasm32-wasip2 target is not installed` | `rustup target add wasm32-wasip2` in the project directory, so that it is added to the pinned toolchain |
 | `ENTANGLE-E0943: rust-toolchain.toml missing` / `not an exact release` / `pins Rust X, but the compiler … is Rust Y` | pin the compiler exactly and build with it; see [What a project must pin](#what-a-project-must-pin) |
 | `ENTANGLE-E0970: cargo configuration outside … changes this build` | move the listed setting into the project, or remove it |
 | `ENTANGLE-E0971` | `SOURCE_DATE_EPOCH` is not a number of seconds; `git log -1 --format=%ct` prints one |
