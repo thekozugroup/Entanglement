@@ -43,9 +43,10 @@ struct Responder {
     stderr: BufReader<std::process::ChildStderr>,
 }
 
-/// Start `entangle pair --responder --yes` on loopback and read its banner.
+/// Start `entangle pair --yes` on loopback, which shows a code, and read its
+/// banner.
 fn start_responder(home: &TempDir, peers: &Path, identity: &Path) -> Responder {
-    start_responder_with(home, peers, identity, &["--yes"])
+    start_responder_with(home, peers, identity, &["--yes", "--timeout", "60"])
 }
 
 fn start_responder_with(
@@ -55,21 +56,10 @@ fn start_responder_with(
     extra: &[&str],
 ) -> Responder {
     let mut child = StdCommand::new(binary())
-        .args([
-            "pair",
-            "--responder",
-            "--display-name",
-            "studio",
-            "--bind",
-            "127.0.0.1:0",
-            "--no-mdns",
-            "--timeout",
-            "60",
-            "--peers-file",
-            peers.to_str().unwrap(),
-            "--identity-file",
-            identity.to_str().unwrap(),
-        ])
+        .args(["pair", "--display-name", "studio", "--no-mdns"])
+        .args(["--bind", "127.0.0.1:0"])
+        .args(["--peers-file", peers.to_str().unwrap()])
+        .args(["--identity-file", identity.to_str().unwrap()])
         .args(extra)
         .env("HOME", home.path())
         .stdin(Stdio::null())
@@ -155,7 +145,7 @@ impl WaitTimeout for std::process::Child {
 // 1. The network flow, end to end, two processes.
 // ---------------------------------------------------------------------------
 
-/// The headline behaviour: `entangle pair --responder` on one device, a
+/// The headline behaviour: `entangle pair` without a code on one device, a
 /// 6-digit code typed on the other, and both devices end up holding each
 /// other in `peers.toml`. Not a blob in sight.
 #[test]
@@ -444,7 +434,7 @@ fn a_rejected_pairing_stores_nothing_on_either_side() {
         let (r_work, i_work) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let r_peers = r_work.path().join("peers.toml");
         let i_peers = i_work.path().join("peers.toml");
-        let yes = |agrees: bool| if agrees { &["--yes"][..] } else { &[] };
+        let yes = |agrees: bool| if agrees { &["--yes"][..] } else { &["--no-qr"] };
         let responder = start_responder_with(
             &r_home,
             &r_peers,
@@ -1003,12 +993,49 @@ fn print_code_shows_sha256_and_qr_then_expires_with_a_remedy() {
     assert!(qr_rows > 10, "a QR code is drawn:\n{stderr}");
     assert!(stderr.contains("ENTANGLE-E0886: code expired"), "{stderr}");
     assert!(stderr.contains("entangle pair --print-code"), "{stderr}");
+    assert!(
+        stderr.contains("The code expired. For the next 10s"),
+        "{stderr}"
+    );
 
     let log = std::fs::read_to_string(work.path().join("pairing-attempts.json")).unwrap();
     assert!(
         log.contains("\"show-code\"") && log.contains("\"failed\""),
         "{log}"
     );
+}
+
+/// A device that enters the code after it expired is told so by the device
+/// that showed it, which then ends.
+#[test]
+fn a_device_that_enters_the_code_late_is_told_that_it_expired() {
+    let (r_home, i_home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let work = TempDir::new().unwrap();
+    let mut responder = start_responder_with(
+        &r_home,
+        &work.path().join("r-peers.toml"),
+        &work.path().join("r-identity.key"),
+        &["--yes", "--timeout", "10"],
+    );
+    let mut line = String::new();
+    while !line.contains("The code expired.") {
+        line.clear();
+        assert!(responder.stderr.read_line(&mut line).unwrap() > 0, "ended");
+    }
+    let i_peers = work.path().join("i-peers.toml");
+    entangle(&i_home)
+        .args(["pair", &responder.code, "--peer", &responder.node_addr])
+        .args(["--yes", "--no-mdns", "--bind", "127.0.0.1:0"])
+        .args(["--peers-file", i_peers.to_str().unwrap()])
+        .timeout(Duration::from_secs(60))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "ENTANGLE-E0886: code expired; ask",
+        ))
+        .stderr(predicate::str::contains("ENTANGLE-E0888").not());
+    let (ok, text) = responder.finish();
+    assert!(!ok && text.contains("ENTANGLE-E0886"), "{text}");
 }
 
 /// No reachability: the error lists each transport tried and why it failed,

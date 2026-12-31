@@ -2,11 +2,11 @@
 //!
 //! Two channels, one protocol (`entangle-pairing`):
 //!
-//! * **Over the network (default).** One device runs `entangle pair
-//!   --responder`: it binds its own QUIC endpoint, announces itself over mDNS
-//!   and shows a 6-digit code. The other runs `entangle pair`, picks the
-//!   device from a list (or is given `--peer <long-address>`), types the code,
-//!   compares fingerprints, and confirms. No daemon is required on either side.
+//! * **Over the network (default).** One device runs `entangle pair`: it binds
+//!   its own QUIC endpoint, announces itself over mDNS and shows a 6-digit
+//!   code. The other runs `entangle pair <code>` and picks the device from a
+//!   list (or is given `--peer <long-address>`). Then both users compare the
+//!   fingerprints and confirm. No daemon is required on either side.
 //! * **Copy-paste (`--manual`).** The original flow: four text blobs —
 //!   `ENT-REQ-` / `ENT-ACC-` / `ENT-FIN-` / `ENT-GRANT-` — carried between the
 //!   machines by hand. It needs no connectivity at all, which is why it is kept: air-gapped
@@ -71,6 +71,10 @@ use crate::identity::ensure_identity;
 
 const EXPIRY_SECS: u64 = 5 * 60; // 5 minutes
 
+/// How long the device that showed a code still answers after it expired, to
+/// say so to a device that enters it late.
+const EXPIRED_GRACE: Duration = Duration::from_secs(60);
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -82,18 +86,21 @@ fn now_secs() -> u64 {
 
 /// Pair this device with another using a short-code + fingerprint exchange.
 ///
-/// Run `entangle pair --responder` on one device and `entangle pair` on the
-/// other. The responder shows a 6-digit code; type it on the initiator.
+/// Run `entangle pair` on one device. It shows a 6-digit code. Then run
+/// `entangle pair <code>` on the other one. With `--peer` and no code this
+/// device asks for the code.
 #[derive(Args, Debug)]
 pub struct PairArgs {
-    /// Act as the responder: show a pairing code and wait for the other device.
+    /// Show a pairing code and wait for the other device, which is also what
+    /// happens without a code and without `--peer`. With `--manual`: enter the
+    /// code that the other device shows.
     #[arg(long)]
     pub responder: bool,
 
     /// Show a pairing code on this device and wait for the other device to
-    /// type it (`entangle pair <code>` there). Same as --responder, over the
-    /// network only: on the copy-paste channel the device that runs
-    /// `entangle pair --manual` without --responder shows the code.
+    /// type it (`entangle pair <code>` there). Over the network only: on the
+    /// copy-paste channel the device that runs `entangle pair --manual`
+    /// without --responder shows the code.
     #[arg(
         long,
         conflicts_with_all = [
@@ -209,6 +216,19 @@ pub struct PairArgs {
     pub no_qr: bool,
 }
 
+/// What this device does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// Network: show a code and wait.
+    ShowCode,
+    /// Network: find the other device and enter its code.
+    EnterCode,
+    /// Copy-paste: show the code and write the first blob.
+    ManualInitiator,
+    /// Copy-paste: enter the code.
+    ManualResponder,
+}
+
 impl PairArgs {
     /// True when any copy-paste blob option was given: those only make sense
     /// on the manual channel, so they select it without a redundant `--manual`
@@ -228,9 +248,20 @@ impl PairArgs {
         self.manual || self.uses_blob_files()
     }
 
-    /// This device shows the code (`--responder` / `--print-code`).
-    fn shows_code(&self) -> bool {
-        self.responder || self.print_code
+    fn role(&self) -> Role {
+        if self.is_manual() {
+            return if self.responder {
+                Role::ManualResponder
+            } else {
+                Role::ManualInitiator
+            };
+        }
+        let enters = self.supplied_code().is_some() || self.peer.is_some();
+        if self.responder || self.print_code || !enters {
+            Role::ShowCode
+        } else {
+            Role::EnterCode
+        }
     }
 
     /// The code the user supplied, from either spelling.
@@ -375,11 +406,11 @@ pub async fn pair_from_wizard(label: &str) -> anyhow::Result<()> {
 }
 
 pub async fn run(args: PairArgs) -> anyhow::Result<()> {
-    match (args.is_manual(), args.shows_code()) {
-        (true, true) => run_manual_responder(args).await,
-        (true, false) => run_manual_initiator(args).await,
-        (false, true) => run_responder(args).await,
-        (false, false) => run_initiator(args).await,
+    match args.role() {
+        Role::ShowCode => run_responder(args).await,
+        Role::EnterCode => run_initiator(args).await,
+        Role::ManualInitiator => run_manual_initiator(args).await,
+        Role::ManualResponder => run_manual_responder(args).await,
     }
 }
 
@@ -547,7 +578,6 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
     let pending = match result {
         Ok(p) => p,
         Err(e) => {
-            listener.shutdown().await;
             let err = match &e {
                 PairingMeshError::Timeout(after) => anyhow::anyhow!(
                     "ENTANGLE-E0886: code expired: no device paired within {}s. Run `entangle \
@@ -567,6 +597,16 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
                 Some(format!("{err:#}")),
                 tried,
             );
+            if matches!(e, PairingMeshError::Timeout(_)) {
+                let grace = ttl.min(EXPIRED_GRACE);
+                eprintln!(
+                    "The code expired. For the next {}s a device that enters it is told so \
+                     (Ctrl-C ends this command).",
+                    grace.as_secs()
+                );
+                listener.linger(grace).await;
+            }
+            listener.shutdown().await;
             return Err(err);
         }
     };
@@ -1399,6 +1439,36 @@ fn finish_manual_responder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(clap::Parser)]
+    struct Line {
+        #[command(flatten)]
+        args: PairArgs,
+    }
+
+    #[test]
+    fn a_code_or_peer_makes_this_the_entering_side() {
+        use clap::Parser as _;
+        for (line, role) in [
+            ("", Role::ShowCode),
+            ("--no-mdns --yes", Role::ShowCode),
+            ("--print-code", Role::ShowCode),
+            ("--responder", Role::ShowCode),
+            ("734-291", Role::EnterCode),
+            ("--code 734-291", Role::EnterCode),
+            ("--peer studio", Role::EnterCode),
+            ("--peer studio 734-291", Role::EnterCode),
+            ("--manual", Role::ManualInitiator),
+            ("--manual --responder", Role::ManualResponder),
+            ("--manual --responder --code 734-291", Role::ManualResponder),
+            ("--consume-grant-file x", Role::ManualInitiator),
+            ("--responder --emit-grant-file x", Role::ManualResponder),
+        ] {
+            let words = std::iter::once("pair").chain(line.split_whitespace());
+            let args = Line::try_parse_from(words).expect(line).args;
+            assert_eq!(args.role(), role, "entangle pair {line}");
+        }
+    }
 
     #[test]
     fn dial_failures_say_what_happened_and_what_to_do() {

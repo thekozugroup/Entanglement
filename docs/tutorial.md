@@ -396,14 +396,13 @@ out-of-band) plus a fingerprint comparison.
 
 There are two channels:
 
-- **Over the network (default).** On device B run `entangle pair
-  --print-code` (the older spelling `--responder` still works). It binds a
+- **Over the network (default).** On device B run `entangle pair`. It binds a
   QUIC endpoint, announces itself over mDNS and shows a 6-digit code, its
   fingerprint (short and full SHA-256) and a QR code. On device A run
-  `entangle pair <code>` (or just `entangle pair` and type the code), pick
-  device B from the list if several are waiting (or pass `--peer
-  <pubkey-hex>@<host>:<port>`), compare the fingerprints and confirm. Neither
-  side needs a running daemon. If it fails, the error says whether the code
+  `entangle pair <code>` and pick device B from the list if several are waiting
+  (or pass `--peer <address>` with an address that B shows). Then compare the
+  fingerprints and confirm on both devices. If one of them says no, neither
+  stores anything. Neither side needs a running daemon. If it fails, the error says whether the code
   expired, the fingerprints did not match (see [operations.md, "Fingerprint
   mismatch"](operations.md#fingerprint-mismatch)) or the device could not be
   reached (with each transport tried); `entangle diag pair` shows what pairing
@@ -607,7 +606,7 @@ error reference in [operations.md §6](operations.md#6-reading-entangle-exxxx-er
 | `entangle doctor` | Health check |
 | `entangle logs <plugin\|scheduler\|mesh\|gateway\|daemon> [--follow]` | Read the daemon's log buffers |
 | `entangle trace task <id>` | Show a dispatched task's span tree |
-| `entangle pair --print-code` | Show a pairing code and wait (same as `--responder`) |
+| `entangle pair` | Show a pairing code and wait (same as `--print-code`) |
 | `entangle pair <code>` | Enter the code shown on the other device |
 | `entangle pair --manual` | Pair by copy-paste blobs instead of the network |
 | `entangle diag pair` | What pairing can use on this host, and the last attempts |

@@ -377,7 +377,7 @@ so you can fix it before restarting the daemon.
 **Fix:** pair at least one device first —
 
 ```bash
-entangle pair              # initiator side; run `entangle pair --responder` on the peer
+entangle pair              # shows a code; enter it on the other device: `entangle pair <code>`
 ```
 
 — which persists a trusted peer to `peers.toml`, then start (or restart) the
@@ -3533,9 +3533,9 @@ Colour (headings, `warning:`) is used only on a terminal, never with
 ## 28. Pairing
 
 ```bash
-entangle pair --print-code       # this device shows a code and waits (same as --responder)
+entangle pair                    # this device shows a code and waits (also: --print-code, --responder)
 entangle pair 734-291            # the other device enters it (finds the first over mDNS)
-entangle pair --peer <address> --code 734-291   # by an address the first one prints, no mDNS
+entangle pair --peer <address>   # by an address the first one prints, no mDNS; asks for the code
 entangle pair --manual           # copy-paste blobs, no network at all
 entangle diag pair [--json]      # what pairing can use on this host
 ```
@@ -3601,7 +3601,9 @@ daemon would use (§20), and prints which:
 - *Code expired* (`ENTANGLE-E0886`): the device that showed it says no device
   paired in time; the device that typed it says "code expired; ask <device> to
   run `entangle pair --print-code` again". Both name the command that makes a
-  new code.
+  new code. The device that showed the code goes on answering for as long as
+  the code was valid, at most 60 s, so that it can tell a late device; one that
+  comes even later cannot reach it (`ENTANGLE-E0888`).
 - *Fingerprint mismatch* (`ENTANGLE-E0887`): see below.
 - *No reachability* (`ENTANGLE-E0888`): the error lists each transport tried —
   the mDNS browse (`mesh.local`), the QUIC dial (`mesh.iroh`, direct UDP and
