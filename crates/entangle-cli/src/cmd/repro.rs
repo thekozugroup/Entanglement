@@ -1449,6 +1449,9 @@ pub struct ArchiveInfo {
     pub sha256: String,
     /// Path of the detached signature, `<archive>.sig`.
     pub signature: PathBuf,
+    /// What the publisher should know about the archive. For the caller to
+    /// print: a closed output must not end the command between two files.
+    pub warnings: Vec<String>,
 }
 
 /// Write `dist/provenance.json`, the package archive
@@ -1476,13 +1479,14 @@ pub fn write_archive(
         &files.manifest,
         threads,
     )?;
+    let mut warnings = Vec::new();
     if prov.git_dirty == Some(true) {
-        eprintln!(
-            "warning: the source is not exactly git commit {} (changed, untracked or ignored \
+        warnings.push(format!(
+            "the source is not exactly git commit {} (changed, untracked or ignored \
              files, or a dependency outside the repository); provenance.json records \
              \"git_dirty\": true",
             prov.git_commit.as_deref().unwrap_or_default()
-        );
+        ));
     }
     files.provenance = Some(serde_json::to_vec_pretty(&prov)?);
     // Too small to split: the archive is the single-threaded one, and says so.
@@ -1503,20 +1507,20 @@ pub fn write_archive(
     if threads > 1 {
         let frames = entangle_oci::pack_frame_count(&files, threads);
         if frames > 1 {
-            eprintln!(
-                "warning: --threads {threads}: the archive is compressed as {frames} independent \
+            warnings.push(format!(
+                "--threads {threads}: the archive is compressed as {frames} independent \
                  zstd frames and is NOT bit-stable across thread counts. Its sha256 and \
                  detached signature differ from the default single-threaded archive (and from \
                  any other --threads value); publish the default one where a third party is \
                  expected to reproduce the digest."
-            );
+            ));
         } else {
-            eprintln!(
-                "warning: --threads {threads}: this package is small enough to be compressed as \
+            warnings.push(format!(
+                "--threads {threads}: this package is small enough to be compressed as \
                  one zstd frame, so this archive is identical to the default one. For a larger \
                  package --threads output is NOT bit-stable across thread counts; publish the \
                  default archive where a third party is expected to reproduce the digest."
-            );
+            ));
         }
     }
     let stem = plugin_id
@@ -1534,6 +1538,7 @@ pub fn write_archive(
         path,
         sha256: hex::encode(Sha256::digest(&bytes)),
         signature,
+        warnings,
     })
 }
 

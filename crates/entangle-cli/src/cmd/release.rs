@@ -543,9 +543,15 @@ fn split_key(key: &Path, threshold: u8, shares: u8, out_dir: Option<&Path>) -> R
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "key".into());
+    // All shares first: a closed output ends the command at the first line it
+    // prints.
+    let mut written = Vec::new();
     for s in &parts {
         let path = dir.join(format!("{stem}.share-{}", s.index));
         write_secret_new(&path, format!("{}\n", s.encode()).as_bytes())?;
+        written.push(path);
+    }
+    for path in &written {
         println!("wrote {}", path.display());
     }
     println!(

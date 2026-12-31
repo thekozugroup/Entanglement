@@ -719,6 +719,20 @@ pub fn run(opts: NewOptions) -> Result<()> {
 
     for (path, contents) in &files {
         std::fs::write(path, contents).with_context(|| format!("writing {}", path.display()))?;
+    }
+    // `plugins build` refuses to build without a Cargo.lock (ENTANGLE-E0830),
+    // so pin dependencies now. Best effort: needs a reachable registry.
+    let lockfile = (!opts.no_lockfile).then(|| {
+        std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
+            .args(["generate-lockfile", "--manifest-path"])
+            .arg(dir.join("Cargo.toml"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+    });
+
+    // Only now: a closed output ends the command at the first line it prints.
+    for (path, _) in &files {
         println!("  created {}", path.display());
     }
 
@@ -735,17 +749,7 @@ pub fn run(opts: NewOptions) -> Result<()> {
              rust-toolchain.toml with an exact `channel` before building."
         );
     }
-    // `plugins build` refuses to build without a Cargo.lock (ENTANGLE-E0830),
-    // so pin dependencies now. Best effort: needs a reachable registry.
-    if !opts.no_lockfile {
-        let status = std::process::Command::new(
-            std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()),
-        )
-        .args(["generate-lockfile", "--manifest-path"])
-        .arg(dir.join("Cargo.toml"))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    if let Some(status) = lockfile {
         match status {
             Ok(st) if st.success() => println!("  created {}", dir.join("Cargo.lock").display()),
             _ => println!(
