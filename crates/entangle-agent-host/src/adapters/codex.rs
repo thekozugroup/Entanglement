@@ -5,7 +5,7 @@ use super::{
     gateway_route_url, parse_server_entry, Adapter, ConfigFormat, LaunchPlan, McpServerSpec,
     SandboxPaths, Snapshot,
 };
-use crate::discovery::Discovery;
+use crate::discovery::{read_optional, Discovery};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::BTreeMap;
@@ -50,7 +50,7 @@ impl Adapter for CodexAdapter {
     }
 
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError> {
-        let bytes = std::fs::read(path).unwrap_or_default();
+        let bytes = read_optional(path)?.unwrap_or_default();
         Ok(Snapshot {
             original_bytes: bytes,
             format: ConfigFormat::Toml,

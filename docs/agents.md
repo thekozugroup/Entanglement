@@ -84,7 +84,18 @@ against Claude Code 2.1.357, Codex 0.180.0 and OpenCode 1.19.6.
 | OpenCode | see [OpenCode](#opencode) | see [OpenCode](#opencode) |
 
 * **Disabled servers stay disabled**: `enabled = false`, Claude Code's
-  `disabledMcpServers`, `disabledMcpjsonServers` and `deniedMcpServers`.
+  `disabledMcpServers`, `disabledMcpjsonServers` (for `.mcp.json` only) and
+  `deniedMcpServers`. As in Claude Code, an entry that is left out for such a
+  reason does not hide a server of the same name in a file of lower
+  precedence.
+* **Claude Code's `allowedMcpServers` is applied** by name, command and URL,
+  from your, the project's and the administrator's settings (only the latter
+  with `allowManagedMcpServersOnly`). Claude Code applies its lists a second
+  time, to the address that a server has in a session
+  (`http://127.0.0.1:<port>/mcp/<name>`). When it would block a server there,
+  a note names it; `{"serverUrl": "http://127.0.0.1:*/*"}` in
+  `allowedMcpServers` lets the gateway pass. With `--config`, Entanglement does
+  not read these settings.
 * **Tool restrictions and timeouts are kept.** Codex's `enabled_tools`,
   `disabled_tools`, approval modes and timeouts and Claude Code's `timeout`
   are copied to the session config. The gateway applies the tool lists as
@@ -97,6 +108,12 @@ against Claude Code 2.1.357, Codex 0.180.0 and OpenCode 1.19.6.
   name** in the session, `<name>-project`. Codex merges that file over the
   session config and refuses an entry with both a command and a URL, so the
   original entry is turned off and the gateway's is added next to it.
+  `--allow` and `--deny` patterns with either name apply to it.
+* **Files are read up to 64 MiB** and must be regular files (or links to one).
+  Anything else stops the session, except for a file above the project, which
+  is only noted.
+* **A linked git work tree** uses the servers that Claude Code keeps for its
+  main repository, when the repository's `.git/worktrees` knows the work tree.
 
 These servers do not go through the gateway:
 
@@ -120,8 +137,11 @@ the servers' commands and connects to the remote ones. So `entangle agent
 run` first lists every stdio server that the project's files declare (name,
 command, arguments, directory, and the *names* of its environment
 variables, never their values) and every remote HTTP server, with or
-without headers (name, URL without query or credentials, header *names*),
-and then:
+without headers (name, URL without query or credentials, header *names*, and
+the names of the variables of your environment whose values the server gets in
+its URL or headers). A URL whose host or path contains a reference such as
+`${API_BASE_URL}` is shown as written, because the value decides where the
+server is. Then it:
 
 * starts the session if `--trust-project-servers` was given;
 * otherwise, when stdin is a terminal, asks `Start these servers? [y/N]`
@@ -138,16 +158,25 @@ The sandboxed agent can write its own config (`~/.claude.json`,
 there would be started by the gateway of your *next* session, outside the
 sandbox. So `entangle agent run` keeps a record of the user-level servers you
 have approved — one SHA-256 digest per server over its command, arguments,
-directory and environment (values included) or its URL and header names, per
+directory and environment (values included) or its URL and header names, and
+its tool restrictions, per
 agent and config file (for `~/.claude.json`, also per project section) — in
 `~/.entangle/agent-host/approved-servers.json`, which the agent cannot reach.
+`${VAR}` and `{env:VAR}` count as written, not with their value. A file is
+known by its path; replacing it by a symbolic link does not make it a new one.
 At session start, for each file that is not a project file:
 
 * the first session of an agent lists the servers once (name and command or
   URL) and records them. Later, a server in a file or project section that has
-  no record yet counts as new;
-* afterwards an unchanged set (or one with servers removed) starts without a
-  prompt;
+  no record yet counts as new, also in a file that you name with `--config`
+  for the first time;
+* afterwards an unchanged set (or one with servers or tools removed) starts
+  without a prompt;
+* a server that gets back a tool which its `enabled_tools` or
+  `disabled_tools` withheld, and one that your configuration turned off at the
+  last session, need consent like a changed one. The agent can write those
+  settings too. This also applies when you made the change yourself, for
+  example in Claude Code's `/mcp`;
 * a server that is new or whose definition changed is listed in full (as for
   project servers) and needs `--trust-new-servers` or a `y` at the terminal
   prompt; without a terminal the session is refused with `ENTANGLE-E0684`.
@@ -594,10 +623,10 @@ as "not supported yet", and the shell wrapper installs no shim for them.
     content-type or invalid JSON is `ENTANGLE-E0671`. Each request opens its own
     connection (`Connection: close`);
   - for a **project** file (not `--config`), every HTTP server is listed in
-    the consent prompt too (URL without query, header *names*): it is a host
-    chosen by the repository, whose tool descriptions and results reach the
-    agent, and the environment references in its headers would send your
-    variables there.
+    the consent prompt too (URL without query, header *names*, names of the
+    environment variables it gets): it is a host chosen by the repository,
+    whose tool descriptions and results reach the agent, and the environment
+    references in its URL and headers send your variables there.
 * Connections: at most 128 open at once (further ones wait unaccepted);
   a connection that has not sent a complete request head after 30 s, or
   has been idle that long between keep-alive requests, is closed.
@@ -646,17 +675,23 @@ Every line has `seq`, `unix_ms`, `session`, `agent` and `event`:
 | `session_ended` | `tool_calls`, `denied`, `refused`, `not_written`. Missing when the session was killed |
 
 **Tool arguments and results are not written**, nor is the text of a server's
-error. `--audit-payloads` adds them as `arguments` and `reply` for that
-session, each cut at 64 KiB; they can hold file contents and secrets, and are
-written unredacted.
+error, also when the server refuses to start a session with the gateway.
+`--audit-payloads` adds arguments and results as `arguments` and `reply` for
+that session, each cut at 64 KiB, until the file is half full; they can hold
+file contents and secrets, and are written unredacted.
 
 Read it with `entangle logs gateway` (`--follow`, `--filter`, `--level`,
 `--since`, `--tail`, `--json`), during the session or later; no daemon is
 needed. Denied calls and refused requests are `WARN`, a call that could not
 be completed is `ERROR`.
 
-Limits: 32 MiB per session, after which events are only counted; 1000 refused
-requests per session, since any local process can cause them. At the start of
+Limits: 32 MiB per session. When the file is full (`limit_reached`), the calls
+that are running are still written, and **the gateway denies every further tool
+call** (`ENTANGLE-E0661`) until you start a new session, so that no tool runs
+without a record. What can be caused without running a tool has a smaller
+share and is only counted after it: 1000 refused requests, which any local
+process can cause, and denied calls up to a quarter of the file. The end of the
+session prints a warning when events were only counted. At the start of
 a session, files not written for 30 days are deleted, then the oldest ones
 until the rest is at most 256 MiB; the file of a running session is kept.
 

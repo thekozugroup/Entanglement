@@ -1562,3 +1562,61 @@ async fn non_loopback_bind_is_still_refused() {
     .expect_err("must refuse");
     assert!(err.to_string().contains("ENTANGLE-E0622"));
 }
+
+/// A server that never answers `initialize`: the first request holds the
+/// process lock, the second one waits for it. Shutdown must not wait for the
+/// request timeout, and must not let the second one start a new process.
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_does_not_wait_for_a_stuck_handshake() {
+    let dir = tempfile::tempdir().unwrap();
+    let pids = dir.path().join("pids");
+    let token = generate_bearer_token();
+    // The first `sleep` leaves the process group and keeps the pipes open.
+    let script = format!(
+        "echo $$ >> '{}'; setsid sleep 25 & exec sleep 600",
+        pids.display()
+    );
+    let server = McpServerSpec::Stdio {
+        command: "sh".into(),
+        args: vec!["-c".into(), script],
+        env: BTreeMap::new(),
+    };
+    let gw = Gateway::new(GatewayConfig {
+        bearer_token: token.clone(),
+        ..GatewayConfig::default()
+    })
+    .with_servers(BTreeMap::from([("s".to_owned(), server)]))
+    .with_request_timeout(Duration::from_secs(300))
+    .start()
+    .await
+    .unwrap();
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+    let request = format!(
+        "POST /mcp/s HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nAuthorization: Bearer \
+         {token}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut clients = Vec::new();
+    for _ in 0..2 {
+        let mut s = TcpStream::connect(gw.addr).await.unwrap();
+        s.write_all(request.as_bytes()).await.unwrap();
+        clients.push(s);
+        // The second request comes after the first has started the server.
+        let started = || std::fs::read_to_string(&pids).is_ok_and(|t| t.ends_with('\n'));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !started() {
+            assert!(Instant::now() < deadline, "the server did not start");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(20), gw.shutdown())
+        .await
+        .expect("shutdown waits for the handshake");
+    let pids = std::fs::read_to_string(&pids).unwrap();
+    assert_eq!(
+        pids.lines().count(),
+        1,
+        "started after the shutdown: {pids}"
+    );
+}

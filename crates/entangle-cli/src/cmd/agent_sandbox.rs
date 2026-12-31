@@ -101,7 +101,12 @@ pub(crate) fn project_dir(cwd: &Path, home: Option<&Path>) -> PathBuf {
 /// `refs/`. A directory that equals or contains a [`sensitive_roots`] entry
 /// is never returned.
 pub(crate) fn linked_worktree_git_dir(project: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(project.join(".git")).ok()?;
+    // Files of the project: a FIFO or an endless device must not be read.
+    let read = |file: PathBuf| {
+        let contents = entangle_fsutil::read_state_file(&file, 64 * 1024).ok()??;
+        String::from_utf8(contents.bytes).ok()
+    };
+    let text = read(project.join(".git"))?;
     let gitdir = text.lines().next()?.strip_prefix("gitdir:")?.trim();
     let gitdir = if Path::new(gitdir).is_absolute() {
         PathBuf::from(gitdir)
@@ -110,14 +115,16 @@ pub(crate) fn linked_worktree_git_dir(project: &Path, home: Option<&Path>) -> Op
     };
     let gitdir = std::fs::canonicalize(gitdir).ok()?;
     // `<gitdir>/gitdir` names the work tree's `.git` file.
-    let back = std::fs::read_to_string(gitdir.join("gitdir")).ok()?;
+    let back = read(gitdir.join("gitdir"))?;
     let back = std::fs::canonicalize(back.trim()).ok()?;
-    if back != std::fs::canonicalize(project.join(".git")).ok()? {
+    // A symbolic link to the `.git` file of a work tree does not make the
+    // project one.
+    if back != std::fs::canonicalize(project).ok()?.join(".git") {
         return None;
     }
     // `<gitdir>/commondir` holds the path of the shared git directory,
     // usually `../..`.
-    let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
+    let common = read(gitdir.join("commondir"))?;
     let common = common.trim();
     let common = if Path::new(common).is_absolute() {
         PathBuf::from(common)
@@ -636,6 +643,19 @@ mod tests {
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let (main_git, wt) = worktree_fixture(&root);
         assert_eq!(linked_worktree_git_dir(&wt, None), Some(main_git));
+        // Not a work tree, but a link to the file of one.
+        let linked = root.join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::os::unix::fs::symlink(wt.join(".git"), linked.join(".git")).unwrap();
+        assert_eq!(linked_worktree_git_dir(&linked, None), None);
+        // A FIFO is not waited for.
+        let fifo = root.join("fifo");
+        std::fs::create_dir(&fifo).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(fifo.join(".git"))
+            .status();
+        assert!(made.unwrap().success());
+        assert_eq!(linked_worktree_git_dir(&fifo, None), None);
         // An ordinary repository (a `.git` directory) and no repository.
         assert_eq!(linked_worktree_git_dir(&root.join("main"), None), None);
         assert_eq!(linked_worktree_git_dir(&root, None), None);

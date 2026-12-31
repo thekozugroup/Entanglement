@@ -90,13 +90,22 @@ fn record_root_in(file: &Path, root: &Path) -> Result<()> {
 }
 
 /// Every directory that may hold session directories: the current one, the
-/// default one and the recorded ones.
-pub(crate) fn session_roots() -> Result<Vec<PathBuf>> {
+/// default one and the recorded ones. A record that cannot be read is only
+/// warned about: the uninstall has to go on without it.
+pub(crate) fn session_roots() -> Vec<PathBuf> {
     let mut roots = vec![
         crate::cmd::agent::sessions_root(),
         crate::config::entangle_dir().join("sessions"),
     ];
-    roots.extend(load::<Vec<PathBuf>>(&roots_file())?);
+    match load::<Vec<PathBuf>>(&roots_file()) {
+        Ok(recorded) => roots.extend(recorded),
+        Err(e) => eprintln!(
+            "warning: {e:#}. Session directories in other places than {} and {} are not looked \
+             at; delete the file to get rid of this warning",
+            roots[0].display(),
+            roots[1].display()
+        ),
+    }
     let mut out: Vec<PathBuf> = Vec::new();
     for r in roots {
         let r = std::path::absolute(&r).unwrap_or(r);
@@ -104,7 +113,7 @@ pub(crate) fn session_roots() -> Result<Vec<PathBuf>> {
             out.push(r);
         }
     }
-    Ok(out)
+    out
 }
 
 /// Agent name -> path of the executable -> SHA-256 of the file.

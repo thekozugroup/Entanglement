@@ -405,8 +405,11 @@ impl HttpTarget {
                 }
                 None
             } else if !ctype.starts_with("application/json") {
-                return Err(HttpError::Failed(format!(
-                    "unexpected content-type {ctype:?} (expected application/json or text/event-stream)"
+                // The header itself is text of the server: not part of an
+                // error, which the audit file records.
+                tracing::debug!(content_type = ?ctype, "unexpected content-type");
+                return Err(HttpError::Failed(String::from(
+                    "unexpected content-type (expected application/json or text/event-stream)",
                 )));
             } else {
                 let v: Value = serde_json::from_slice(&bytes)

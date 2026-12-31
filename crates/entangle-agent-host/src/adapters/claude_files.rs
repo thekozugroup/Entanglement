@@ -12,15 +12,16 @@
 //!
 //! The state file is `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`.
 //! For one name, local wins over project, and project over user; the entries
-//! are not merged. A session serves the `.mcp.json` files up to the
-//! repository root only. Servers of plugins and claude.ai connectors have no
-//! entry in these files: the session's `--strict-mcp-config` turns them off,
-//! and a note names them.
+//! are not merged. An entry that is invalid, disabled or not allowed is
+//! skipped before that, so it does not hide one of a lower scope. A session
+//! serves the `.mcp.json` files up to the repository root only. Servers of
+//! plugins and claude.ai connectors have no entry in these files: the
+//! session's `--strict-mcp-config` turns them off, and a note names them.
 
-use super::{parse_server_entry, ConfigFormat, McpServerSpec, Snapshot};
+use super::{gateway_route_url, parse_server_entry, ConfigFormat, McpServerSpec, Snapshot};
 use crate::discovery::{
-    current_dir, duration, env_dir, home, read_json, repository_dirs, Discovery, FoundServer,
-    Original, Scope, ServerSettings,
+    current_dir, duration, env_dir, home, read_json, read_optional, repository_dirs, sent_env,
+    Discovery, FoundServer, Original, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -81,70 +82,113 @@ impl ClaudeFiles {
 
         let mut notes = Vec::new();
         let mut originals = vec![Original::read(&self.state, true)?];
-        let mut found: BTreeMap<String, Entry> = BTreeMap::new();
-        let mut dormant = BTreeSet::new();
-        let mut add = |entries: Vec<(String, Entry)>| {
-            for (name, entry) in entries {
-                if let Some(hidden) = found.insert(name.clone(), entry) {
-                    if hidden.scope == Scope::User {
-                        dormant.insert((hidden.file, hidden.section, name));
-                    }
-                }
-            }
-        };
-
         // Lowest precedence first.
-        add(entries(&state, &self.state, None, Scope::User)?);
+        let mut layers = entries(&state, &self.state, None, Scope::User)?;
         for dir in repository.iter().rev() {
             let file = dir.join(".mcp.json");
             let Some(v) = read_json(&file)? else { continue };
             originals.push(Original::read(&file, false)?);
-            add(entries(&v, &file, None, Scope::Project)?);
+            layers.extend(entries(&v, &file, None, Scope::Project)?);
         }
-        let section = Some(format!("project {project}"));
-        add(entries(&project_state, &self.state, section, Scope::User)?);
+        let section = format!("project {project}");
+        layers.extend(entries(
+            &project_state,
+            &self.state,
+            Some(section.clone()),
+            Scope::User,
+        )?);
 
-        // Claude Code also reads the files above the repository.
+        // Claude Code also reads the files above the repository. They can
+        // belong to other users, so a bad one does not stop the session.
         for dir in self.cwd.ancestors().skip(repository.len()) {
             let file = dir.join(".mcp.json");
-            let Ok(Some(v)) = read_json(&file) else {
-                continue;
-            };
-            for (name, _) in entries(&v, &file, None, Scope::Project)? {
-                notes.push(format!(
-                    "MCP server '{name}' in {file} is not available in this session: the file is \
-                     outside the project (use --config {file} for a session with that file's \
-                     servers)"
-                ));
+            let above = read_json(&file).and_then(|v| match v {
+                Some(v) => entries(&v, &file, None, Scope::Project),
+                None => Ok(Vec::new()),
+            });
+            match above {
+                Ok(entries) => notes.extend(entries.into_iter().map(|(name, _)| {
+                    format!(
+                        "MCP server '{name}' in {file} is not available in this session: the \
+                         file is outside the project (use --config {file} for a session with \
+                         that file's servers)"
+                    )
+                })),
+                Err(e) => notes.push(format!(
+                    "a file above the project was not looked at for MCP servers: {e}"
+                )),
             }
         }
 
         let rules = self.rules(&project_state)?;
-        let mut servers = BTreeMap::new();
-        let mut source = Map::new();
-        for (name, entry) in found {
-            let refused = match entry.found(&name, &mut notes) {
+        let mut found: BTreeMap<String, (Entry, FoundServer)> = BTreeMap::new();
+        let mut left_out = Vec::new();
+        let mut dormant = BTreeSet::new();
+        let mut disabled =
+            BTreeMap::from([(String::new(), BTreeSet::new()), (section, BTreeSet::new())]);
+        for (name, entry) in layers {
+            let user = entry.scope == Scope::User;
+            let place = (entry.file.clone(), entry.section.clone(), name.clone());
+            let refused = match entry.found() {
                 Some(server) => match rules.refusal(&name, &server) {
                     None => {
-                        source.insert(name.clone(), entry.value);
-                        servers.insert(name, server);
+                        if let Some((hidden, _)) = found.insert(name.clone(), (entry, server)) {
+                            if hidden.scope == Scope::User {
+                                dormant.insert((hidden.file, hidden.section, name));
+                            }
+                        }
                         continue;
                     }
-                    Some(why) => why.to_owned(),
+                    Some(refusal) => {
+                        for (context, names) in &mut disabled {
+                            if user && context.is_empty() == refusal.everywhere {
+                                names.insert(name.clone());
+                            }
+                        }
+                        refusal.why
+                    }
                 },
-                None => "its entry has neither a command nor a url".to_owned(),
+                None => "its entry has neither a command nor a url",
             };
-            notes.push(format!(
-                "MCP server '{name}' in {} is not available in this session: {refused}",
-                entry.file
-            ));
-            if entry.scope == Scope::User {
-                dormant.insert((entry.file, entry.section, name));
+            left_out.push((name, entry.file, refused));
+            if user {
+                dormant.insert(place);
             }
         }
+        for (name, file, refused) in left_out {
+            let instead = found.get(&name).map_or_else(String::new, |(used, _)| {
+                format!("; the server of that name in {} is used", used.file)
+            });
+            notes.push(format!(
+                "MCP server '{name}' in {file} is not available in this session: \
+                 {refused}{instead}"
+            ));
+        }
+        for (name, (entry, _)) in &found {
+            entry.login_notes(name, &mut notes);
+        }
+        let blocked: Vec<&str> = found
+            .keys()
+            .map(String::as_str)
+            .filter(|n| rules.blocks_route(n))
+            .collect();
+        if !blocked.is_empty() {
+            notes.push(format!(
+                "Claude Code will block these MCP servers in this session: {}. In a session each \
+                 server has an address of the gateway, and your `allowedMcpServers` or \
+                 `deniedMcpServers` has rules on commands or URLs that do not let it pass. \
+                 {{\"serverUrl\": \"http://127.0.0.1:*/*\"}} in `allowedMcpServers` covers the \
+                 gateway; the rules on the servers themselves are applied by Entanglement",
+                blocked.join(", ")
+            ));
+        }
         notes.extend(self.unrouted(&state));
+        let source: Map<String, Value> = found
+            .iter()
+            .map(|(name, (entry, _))| (name.clone(), entry.value.clone()))
+            .collect();
         Ok(Discovery {
-            servers,
+            servers: found.into_iter().map(|(n, (_, s))| (n, s)).collect(),
             unmediated: BTreeMap::new(),
             notes,
             session_source: Snapshot {
@@ -154,6 +198,7 @@ impl ClaudeFiles {
             },
             originals,
             dormant,
+            disabled,
         })
     }
 
@@ -166,17 +211,29 @@ impl ClaudeFiles {
         rules
             .disabled_project
             .extend(list(project_state, "disabledMcpjsonServers").filter_map(name));
-        for file in [
-            self.managed_settings.clone(),
-            self.dir.join("settings.json"),
-            self.cwd.join(".claude/settings.json"),
-            self.cwd.join(".claude/settings.local.json"),
+        let mut managed_only = false;
+        for (file, own) in [
+            (self.managed_settings.clone(), true),
+            (self.dir.join("settings.json"), true),
+            (self.cwd.join(".claude/settings.json"), false),
+            (self.cwd.join(".claude/settings.local.json"), false),
         ] {
             let Some(v) = read_json(&file)? else { continue };
             rules
                 .disabled_project
                 .extend(list(&v, "disabledMcpjsonServers").filter_map(name));
-            rules.denied.extend(list(&v, "deniedMcpServers").cloned());
+            let denied = if own {
+                &mut rules.denied
+            } else {
+                &mut rules.denied_here
+            };
+            denied.extend(list(&v, "deniedMcpServers").cloned());
+            if !managed_only && v.get("allowedMcpServers").is_some_and(Value::is_array) {
+                let allowed = list(&v, "allowedMcpServers").cloned();
+                rules.allowed.get_or_insert_default().extend(allowed);
+            }
+            managed_only |= file == self.managed_settings
+                && v.get("allowManagedMcpServersOnly") == Some(&Value::Bool(true));
         }
         Ok(rules)
     }
@@ -244,8 +301,9 @@ pub(crate) fn discover_file(
         let v: Value = serde_json::from_slice(&snapshot.original_bytes)
             .map_err(|e| AdapterError::Parse(e.to_string()))?;
         for (name, entry) in entries(&v, file, None, Scope::User).unwrap_or_default() {
-            match entry.found(&name, &mut notes) {
+            match entry.found() {
                 Some(s) => {
+                    entry.login_notes(&name, &mut notes);
                     servers.insert(name, s);
                 }
                 None => notes.push(format!(
@@ -266,6 +324,7 @@ pub(crate) fn discover_file(
         }],
         session_source: snapshot,
         dormant: BTreeSet::new(),
+        disabled: BTreeMap::new(),
     })
 }
 
@@ -278,8 +337,8 @@ struct Entry {
 }
 
 impl Entry {
-    fn found(&self, name: &str, notes: &mut Vec<String>) -> Option<FoundServer> {
-        let declared = parse_server_entry(&self.value)?;
+    /// Notes about settings that the gateway does not use.
+    fn login_notes(&self, name: &str, notes: &mut Vec<String>) {
         for (key, what) in [
             ("headersHelper", "a headers helper"),
             ("oauth", "OAuth settings"),
@@ -292,6 +351,16 @@ impl Entry {
                 ));
             }
         }
+    }
+
+    /// The server the entry declares, or `None` when it declares none.
+    fn found(&self) -> Option<FoundServer> {
+        let declared = parse_server_entry(&self.value)?;
+        let mut sends_env = BTreeSet::new();
+        if !matches!(declared, McpServerSpec::Stdio { .. }) {
+            sends_env = sent_env(&self.value, true);
+            sends_env.retain(|v| !HIDDEN_FROM_REMOTE.contains(&v.as_str()));
+        }
         Some(FoundServer {
             run: expanded(&self.value, &declared),
             declared,
@@ -302,6 +371,7 @@ impl Entry {
             scope: self.scope,
             file: self.file.clone(),
             section: self.section.clone(),
+            sends_env,
         })
     }
 }
@@ -333,36 +403,82 @@ fn entries(
     }
 }
 
-/// The settings that turn servers off.
+/// The settings that turn servers off. Claude Code sees only gateway URLs in
+/// a session, so the rules on commands and URLs are applied here.
 #[derive(Default)]
 struct Rules {
-    /// User and local servers, by name.
+    /// Servers of any scope, by name (the switch in `/mcp`).
     disabled: BTreeSet<String>,
     /// `.mcp.json` servers, by name.
     disabled_project: BTreeSet<String>,
-    /// `deniedMcpServers` entries. Claude Code sees only gateway URLs in a
-    /// session, so the rules on commands and URLs are applied here.
+    /// `deniedMcpServers` entries of the user and the administrator.
     denied: Vec<Value>,
+    /// Those of the project's settings.
+    denied_here: Vec<Value>,
+    /// `allowedMcpServers` entries, `None` when no file has the setting.
+    allowed: Option<Vec<Value>>,
+}
+
+/// Why a server is left out.
+struct Refusal {
+    why: &'static str,
+    /// The rule holds in every project, not only in this one.
+    everywhere: bool,
 }
 
 impl Rules {
-    fn refusal(&self, name: &str, server: &FoundServer) -> Option<&'static str> {
-        let disabled = match server.scope {
-            Scope::User => &self.disabled,
-            Scope::Project => &self.disabled_project,
+    fn refusal(&self, name: &str, server: &FoundServer) -> Option<Refusal> {
+        let denied = |rules: &[Value]| rules.iter().any(|r| covers(r, name, &server.run));
+        let (why, everywhere) = if denied(&self.denied) {
+            ("the setting `deniedMcpServers` forbids it", true)
+        } else if self.disabled.contains(name)
+            || (server.scope == Scope::Project && self.disabled_project.contains(name))
+        {
+            ("it is disabled in your Claude Code configuration", false)
+        } else if denied(&self.denied_here) {
+            ("the setting `deniedMcpServers` forbids it", false)
+        } else if !self.allows(name, &server.run) {
+            ("the setting `allowedMcpServers` does not cover it", false)
+        } else {
+            return None;
         };
-        if disabled.contains(name) {
-            return Some("it is disabled in your Claude Code configuration");
-        }
-        self.denied
+        Some(Refusal { why, everywhere })
+    }
+
+    /// `allowedMcpServers`: once it has a rule on commands, a stdio server
+    /// must match one of those, and once it has a rule on URLs, a remote
+    /// server must; a name is enough only without them.
+    fn allows(&self, name: &str, spec: &McpServerSpec) -> bool {
+        let Some(allowed) = &self.allowed else {
+            return true;
+        };
+        let key = match spec {
+            McpServerSpec::Stdio { .. } => "serverCommand",
+            McpServerSpec::Http { .. } | McpServerSpec::LegacySse { .. } => "serverUrl",
+        };
+        let by_name = !allowed.iter().any(|r| r.get(key).is_some());
+        allowed
             .iter()
-            .any(|rule| denies(rule, name, &server.run))
-            .then_some("the setting `deniedMcpServers` forbids it")
+            .filter(|r| by_name || r.get(key).is_some())
+            .any(|r| covers(r, name, spec))
+    }
+
+    /// Whether Claude Code itself will apply the rules to the gateway's
+    /// address for the server `name`, and refuse it.
+    fn blocks_route(&self, name: &str) -> bool {
+        // Any port: it is not known yet.
+        let route = McpServerSpec::Http {
+            url: gateway_route_url("http://127.0.0.1:49152/mcp", name),
+            headers: BTreeMap::new(),
+        };
+        let denied = self.denied.iter().chain(&self.denied_here);
+        !self.allows(name, &route) || denied.into_iter().any(|r| covers(r, name, &route))
     }
 }
 
-/// Whether one `deniedMcpServers` entry covers the server.
-fn denies(rule: &Value, name: &str, spec: &McpServerSpec) -> bool {
+/// Whether one entry of `deniedMcpServers` or `allowedMcpServers` covers the
+/// server.
+fn covers(rule: &Value, name: &str, spec: &McpServerSpec) -> bool {
     if let Some(n) = rule.get("serverName").and_then(Value::as_str) {
         return n == name;
     }
@@ -482,14 +598,24 @@ fn project_key(cwd: &Utf8Path) -> Utf8PathBuf {
 }
 
 /// The main repository of the linked work tree `root`, or `None` when it is
-/// not one.
+/// not one. `.git` is a file of the project: it is believed only when the
+/// main repository knows the work tree, as `git worktree add` leaves it
+/// (`<repository>/.git/worktrees/<name>/gitdir` names the `.git` file).
+/// Otherwise an unpacked archive could name another project and get its
+/// servers.
 fn main_repository(root: &Utf8Path) -> Option<Utf8PathBuf> {
-    let text = std::fs::read_to_string(root.join(".git")).ok()?;
-    let git_dir = root.join(text.strip_prefix("gitdir:")?.trim());
-    let common = std::fs::read_to_string(git_dir.join("commondir")).ok()?;
-    let common = std::fs::canonicalize(git_dir.join(common.trim())).ok()?;
-    let common = Utf8PathBuf::from_path_buf(common).ok()?;
-    (common.file_name() == Some(".git"))
+    let read = |file: &Utf8Path| String::from_utf8(read_optional(file).ok()??).ok();
+    let real = |path: Utf8PathBuf| path.canonicalize_utf8().ok();
+    let dot_git = root.join(".git");
+    let text = read(&dot_git)?;
+    let git_dir = real(root.join(text.lines().next()?.strip_prefix("gitdir:")?.trim()))?;
+    let back = real(git_dir.join(read(&git_dir.join("gitdir"))?.trim()))?;
+    let common = real(git_dir.join(read(&git_dir.join("commondir"))?.trim()))?;
+    // Not `real(dot_git)`: a symbolic link to the `.git` file of a work tree
+    // does not make this directory one.
+    let here = real(root.to_owned())?.join(".git");
+    let known = back == here && git_dir.parent() == Some(&*common.join("worktrees"));
+    (known && common.file_name() == Some(".git"))
         .then(|| common.parent().map(Utf8Path::to_owned))
         .flatten()
 }
@@ -605,7 +731,7 @@ mod tests {
                 "okurl": {"type": "http", "url": "https://good.example/mcp"},
             }),
             // `on` is a user server: the list for `.mcp.json` does not
-            // concern it.
+            // concern it. The other list holds for every scope.
             json!({"disabledMcpServers": ["off", "mcp"], "disabledMcpjsonServers": ["on"]}),
         );
         f.write(
@@ -627,8 +753,8 @@ mod tests {
         );
         let d = f.files.discover().unwrap();
         let served: Vec<&str> = d.servers.keys().map(String::as_str).collect();
-        assert_eq!(served, ["mcp", "okurl", "on"]);
-        for name in ["off", "byname", "bycmd", "byurl", "p1", "p2"] {
+        assert_eq!(served, ["okurl", "on"]);
+        for name in ["off", "mcp", "byname", "bycmd", "byurl", "p1", "p2"] {
             assert!(
                 d.notes.iter().any(|n| n.contains(&format!("'{name}'"))),
                 "{name}: {:?}",
@@ -637,6 +763,113 @@ mod tests {
         }
         let text = String::from_utf8(d.session_source.original_bytes).unwrap();
         assert!(!text.contains("bad"), "{text}");
+        // Which of the user's servers are off, everywhere and here.
+        let off = |context: &str| d.disabled[context].iter().cloned().collect::<Vec<_>>();
+        assert_eq!(off(""), ["bycmd", "byname", "byurl"]);
+        assert_eq!(off(&format!("project {}/work/repo", f.root)), ["off"]);
+    }
+
+    /// Claude Code skips such an entry before it looks at the scopes, so the
+    /// user's own server of that name is used (checked with 2.1.358).
+    #[test]
+    fn a_server_that_is_left_out_does_not_hide_another_scope() {
+        let f = fixture();
+        f.state(
+            json!({"a": cmd("mine"), "b": cmd("mine"), "c": cmd("mine")}),
+            json!({"disabledMcpjsonServers": ["a"]}),
+        );
+        f.write(
+            "work/repo/.mcp.json",
+            json!({"mcpServers": {"a": cmd("theirs"), "b": cmd("theirs"), "c": {"x": 1}}}),
+        );
+        f.write(
+            "home/.claude/settings.json",
+            json!({"deniedMcpServers": [{"serverCommand": ["theirs"]}]}),
+        );
+        let d = f.files.discover().unwrap();
+        let mine = |n| (n, "mine", Scope::User);
+        assert_eq!(commands(&d), [mine("a"), mine("b"), mine("c")]);
+        assert_eq!(d.notes.len(), 3, "{:?}", d.notes);
+        for note in &d.notes {
+            assert!(note.contains("/repo/.mcp.json is not available"), "{note}");
+            assert!(note.ends_with("home/.claude.json is used"), "{note}");
+        }
+        assert!(d.dormant.is_empty(), "{:?}", d.dormant);
+    }
+
+    /// The semantics were checked with Claude Code 2.1.358.
+    #[test]
+    fn an_allowlist_is_applied_to_the_real_servers() {
+        let f = fixture();
+        f.state(
+            json!({
+                "cmd": cmd("good"), "named": cmd("other"),
+                "url": {"type": "http", "url": "https://good.example/mcp"},
+                "web": {"type": "http", "url": "https://web.example/mcp"},
+            }),
+            json!({}),
+        );
+        let served = |allowed: Value| {
+            f.write(
+                "home/.claude/settings.json",
+                json!({ "allowedMcpServers": allowed }),
+            );
+            let d = f.files.discover().unwrap();
+            let names: Vec<String> = d.servers.keys().cloned().collect();
+            let blocked = d.notes.iter().filter(|n| n.contains("will block")).count();
+            assert_eq!(names.len() + d.notes.len() - blocked, 4, "{:?}", d.notes);
+            (names.join(" "), blocked == 1)
+        };
+        let (command, url) = (
+            json!({"serverCommand": ["good"]}),
+            json!({"serverUrl": "https://good.example/*"}),
+        );
+        let name = |n: &str| json!({ "serverName": n });
+        // A rule on commands makes the name of a stdio server insufficient,
+        // and the gateway's address of a server has no command.
+        assert_eq!(
+            served(json!([command, name("named"), name("web")])),
+            ("cmd web".into(), true)
+        );
+        assert_eq!(
+            served(json!([url, name("named"), name("web")])),
+            ("named url".into(), true)
+        );
+        assert_eq!(
+            served(json!([name("named"), name("web")])),
+            ("named web".into(), false)
+        );
+        let gateway = json!({"serverUrl": "http://127.0.0.1:*/*"});
+        assert_eq!(
+            served(json!([command, url, gateway])),
+            ("cmd url".into(), false)
+        );
+        assert_eq!(served(json!([])), (String::new(), false));
+        // The lists of all files add up, unless the administrator says no.
+        f.write("managed.json", json!({"allowedMcpServers": [name("web")]}));
+        assert_eq!(served(json!([name("cmd")])).0, "cmd web");
+        f.write(
+            "managed.json",
+            json!({"allowManagedMcpServersOnly": true, "allowedMcpServers": [name("web")]}),
+        );
+        assert_eq!(served(json!([name("cmd")])).0, "web");
+    }
+
+    /// Anyone can put a file into a directory such as `/tmp`.
+    #[test]
+    fn a_bad_file_above_the_repository_is_only_noted() {
+        for text in ["{", r#"{"mcpServers": 3}"#] {
+            let f = fixture();
+            f.state(json!({"u": cmd("u")}), json!({}));
+            fs::write(f.root.join("work/.mcp.json"), text).unwrap();
+            let d = f.files.discover().unwrap();
+            assert_eq!(d.servers.len(), 1);
+            assert!(
+                d.notes.len() == 1 && d.notes[0].contains("work/.mcp.json"),
+                "{:?}",
+                d.notes
+            );
+        }
     }
 
     #[test]
@@ -673,6 +906,8 @@ mod tests {
         assert_eq!(url, "https://x/value");
         assert_eq!(headers["B"], "value");
         assert_eq!(headers["A"], "", "credentials are not sent to a server");
+        let sent = BTreeSet::from(["ENTANGLE_TEST_CLAUDE_VAR".to_owned()]);
+        assert_eq!(d.servers["h"].sends_env, sent);
     }
 
     /// In a linked work tree Claude Code uses the main repository's section.
@@ -683,11 +918,30 @@ mod tests {
         let meta = f.root.join("work/repo/.git/worktrees/wt");
         fs::create_dir_all(&meta).unwrap();
         fs::write(meta.join("commondir"), "../..\n").unwrap();
+        fs::write(meta.join("gitdir"), f.root.join("work/wt/.git").as_str()).unwrap();
         let wt = f.root.join("work/wt");
         fs::create_dir(&wt).unwrap();
         fs::write(wt.join(".git"), format!("gitdir: {meta}\n")).unwrap();
         f.files.cwd = wt;
         assert_eq!(f.files.discover().unwrap().servers.len(), 1);
+        // A directory with a `.git` file that names the repository, or a
+        // work tree of it, is not a work tree of it.
+        let evil = f.root.join("work/evil");
+        fs::create_dir_all(evil.join("fake")).unwrap();
+        fs::write(evil.join("fake/commondir"), "../../repo/.git").unwrap();
+        fs::write(evil.join("fake/gitdir"), evil.join(".git").as_str()).unwrap();
+        f.files.cwd = evil.clone();
+        for git_dir in ["fake", meta.as_str()] {
+            fs::write(evil.join(".git"), format!("gitdir: {git_dir}\n")).unwrap();
+            let servers = f.files.discover().unwrap().servers;
+            assert!(servers.is_empty(), "{git_dir}: {servers:?}");
+        }
+        #[cfg(unix)]
+        {
+            fs::remove_file(evil.join(".git")).unwrap();
+            std::os::unix::fs::symlink(f.root.join("work/wt/.git"), evil.join(".git")).unwrap();
+            assert!(f.files.discover().unwrap().servers.is_empty());
+        }
         // Another directory has none.
         f.files.cwd = f.root.join("work");
         assert!(f.files.discover().unwrap().servers.is_empty());

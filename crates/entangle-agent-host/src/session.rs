@@ -9,7 +9,7 @@
 
 use crate::{
     adapters::{find_adapter, Adapter, LaunchPlan, McpServerSpec},
-    discovery::{Discovery, FoundServer, Original, Scope, ServerSettings},
+    discovery::{read_optional, Discovery, FoundServer, Original, Scope, ServerSettings},
     errors::{AdapterError, SessionError},
 };
 use camino::{Utf8Path, Utf8PathBuf};
@@ -304,7 +304,10 @@ impl AgentSession {
             .iter()
             .filter_map(|before| {
                 let after = Original {
-                    bytes: std::fs::read(&before.path).unwrap_or_default(),
+                    bytes: read_optional(&before.path)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
                     ..before.clone()
                 };
                 let (was, is) = (before.relevant(), after.relevant());

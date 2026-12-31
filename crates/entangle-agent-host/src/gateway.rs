@@ -332,6 +332,9 @@ fn hex_encode(bytes: &[u8; 32]) -> String {
 pub struct ToolCall {
     /// Gateway route (downstream server) name.
     pub server: String,
+    /// The server's name in the agent's configuration when that differs, see
+    /// [`ServerSettings::declared_name`].
+    pub declared_server: Option<String>,
     /// Tool name from `params.name`.
     pub tool: String,
     /// `params.arguments`, or `null`.
@@ -434,6 +437,11 @@ pub trait AuditSink: Send + Sync + std::fmt::Debug {
     fn tool_call(&self, record: &AuditRecord, arguments: &Value, reply: Option<&Value>);
     /// A refused request.
     fn refused(&self, request: &RefusedRequest);
+    /// Whether no further tool call can be recorded. The gateway then denies
+    /// every call, so that none runs without a record.
+    fn full(&self) -> bool {
+        false
+    }
 }
 
 /// Extension point run around every `tools/call` (spec §8.3
@@ -455,7 +463,9 @@ pub trait GatewayHooks: Send + Sync + std::fmt::Debug {
 /// [`Policy::validate`] (run by [`Gateway::start`]) refuses patterns that
 /// could never match. A call is denied if any `deny` pattern matches;
 /// otherwise, if `allow` is non-empty it must match one of them; an empty
-/// `allow` list allows everything not denied.
+/// `allow` list allows everything not denied. A server that is served under
+/// another name than its configuration gives it
+/// ([`ServerSettings::declared_name`]) is matched by both names.
 #[derive(Clone, Debug, Default)]
 pub struct Policy {
     /// Allow patterns (empty = allow all).
@@ -512,12 +522,22 @@ impl Policy {
 
     /// Evaluate the policy for `server/tool`.
     pub fn evaluate(&self, server: &str, tool: &str) -> Decision {
-        if self.deny.iter().any(|p| Self::matches(p, server, tool)) {
+        self.evaluate_named(server, None, tool)
+    }
+
+    fn evaluate_named(&self, server: &str, declared: Option<&str>, tool: &str) -> Decision {
+        let any = |patterns: &[String]| {
+            patterns.iter().any(|p| {
+                Self::matches(p, server, tool)
+                    || declared.is_some_and(|d| Self::matches(p, d, tool))
+            })
+        };
+        if any(&self.deny) {
             return Decision::Deny {
                 reason: format!("{server}/{tool} matches a deny rule"),
             };
         }
-        if !self.allow.is_empty() && !self.allow.iter().any(|p| Self::matches(p, server, tool)) {
+        if !self.allow.is_empty() && !any(&self.allow) {
             return Decision::Deny {
                 reason: format!("{server}/{tool} is not in the allow list"),
             };
@@ -528,7 +548,7 @@ impl Policy {
 
 impl GatewayHooks for Policy {
     fn before_tool(&self, call: &ToolCall) -> Decision {
-        self.evaluate(&call.server, &call.tool)
+        self.evaluate_named(&call.server, call.declared_server.as_deref(), &call.tool)
     }
 }
 
@@ -541,6 +561,12 @@ enum DsError {
     /// HTTP downstream refused before contact (URL scheme, bad header).
     Unsupported(String),
     Spawn(String),
+    /// The server refused the gateway's own `initialize`. `why` is the
+    /// server's text: for the client, not for the audit.
+    Refused {
+        why: String,
+        http: bool,
+    },
     Closed,
     Timeout,
     /// HTTP downstream status/protocol failure.
@@ -571,6 +597,14 @@ impl DsError {
                 -32002,
                 format!("ENTANGLE-E0662: failed to start downstream '{server}': {e}"),
             ),
+            Self::Refused { why, http } => {
+                let refused = format!("initialize was refused: {why}");
+                if *http {
+                    Self::Http(refused).rpc(server)
+                } else {
+                    Self::Spawn(refused).rpc(server)
+                }
+            }
             Self::Closed => (
                 -32003,
                 format!("ENTANGLE-E0663: downstream '{server}' closed the connection"),
@@ -580,6 +614,19 @@ impl DsError {
                 format!("ENTANGLE-E0663: downstream '{server}' timed out"),
             ),
         }
+    }
+
+    /// The message for the audit: without text that the server sent.
+    fn audit_text(&self, server: &str) -> String {
+        match self {
+            Self::Refused { http, .. } => Self::Refused {
+                why: "the server's reason is only in the reply to the agent".into(),
+                http: *http,
+            }
+            .rpc(server),
+            other => other.rpc(server),
+        }
+        .1
     }
 }
 
@@ -986,9 +1033,25 @@ impl StdioProc {
 
     /// [`Self::write_line`] bounded by `timeout`.
     async fn write_line_within(&self, msg: &Value, timeout: Duration) -> Result<(), DsError> {
-        tokio::time::timeout(timeout, self.write_line(msg))
+        tokio::time::timeout(timeout, self.unless_killed(self.write_line(msg)))
             .await
             .unwrap_or(Err(DsError::Timeout))
+    }
+
+    /// Run `fut` until it ends or the process is killed. A killed process
+    /// does not always close its pipes: a child of it that left the process
+    /// group can still hold them.
+    async fn unless_killed<T>(
+        &self,
+        fut: impl std::future::Future<Output = Result<T, DsError>>,
+    ) -> Result<T, DsError> {
+        let mut killed = self.kill_tx.subscribe();
+        tokio::select! {
+            // A reply that has arrived counts.
+            biased;
+            r = fut => r,
+            () = async { let _ = killed.wait_for(|k| *k).await; } => Err(DsError::Closed),
+        }
     }
 
     /// Send a request and wait for its response. Writing it (including
@@ -1014,7 +1077,7 @@ impl StdioProc {
             written.store(true, Ordering::Relaxed);
             rx.await.map_err(|_| DsError::Closed)
         };
-        match tokio::time::timeout(timeout, exchange).await {
+        match tokio::time::timeout(timeout, self.unless_killed(exchange)).await {
             Ok(Ok(mut resp)) => {
                 resp["id"] = orig_id;
                 Ok(resp)
@@ -1046,7 +1109,7 @@ impl StdioProc {
     /// Mark the process dead and tell the reaper to kill it (non-blocking).
     fn start_kill(&self) {
         self.alive.store(false, Ordering::Release);
-        let _ = self.kill_tx.send(true);
+        self.kill_tx.send_replace(true);
     }
 
     /// Kill the process and wait until it has exited.
@@ -1097,6 +1160,9 @@ struct Downstream {
     /// See [`Gateway::with_server_settings`].
     settings: ServerSettings,
     proc: tokio::sync::Mutex<Option<Arc<StdioProc>>>,
+    /// The process started last, also while its handshake still holds
+    /// `proc`, and whether starting another one is over.
+    started: Mutex<Started>,
     /// `protocolVersion` from the latest client `initialize`. A respawned
     /// process is handshaken with it, so its cached result carries the
     /// version the client negotiated rather than a gateway default.
@@ -1108,6 +1174,13 @@ struct Downstream {
     /// A server implemented in-process (see [`crate::builtin`]); `spec` is
     /// then a placeholder that is never started.
     builtin: Option<Arc<dyn crate::builtin::BuiltinServer>>,
+}
+
+/// See [`Downstream::started`].
+#[derive(Default)]
+struct Started {
+    proc: std::sync::Weak<StdioProc>,
+    closing: bool,
 }
 
 /// One HTTP downstream: the validated target (or why it was refused) and the
@@ -1129,8 +1202,8 @@ struct HttpRoute {
     closing: watch::Sender<bool>,
 }
 
-/// How long shutdown waits for an HTTP route's session state before giving
-/// up on the `DELETE`.
+/// How long shutdown waits for a route's state, which an abandoned handshake
+/// releases as soon as its task runs.
 const SHUTDOWN_LOCK_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -1266,7 +1339,10 @@ impl Downstream {
                 .pointer("/error/message")
                 .and_then(Value::as_str)
                 .unwrap_or("no result");
-            return Err(DsError::Http(format!("initialize was refused: {why}")));
+            return Err(DsError::Refused {
+                why: why.to_owned(),
+                http: true,
+            });
         };
         let protocol = result
             .get("protocolVersion")
@@ -1471,15 +1547,25 @@ impl Downstream {
             }
         }
         tracing::info!(server = %self.name, command = %command, "starting downstream MCP server");
-        let p = StdioProc::spawn(
-            &self.name,
-            command,
-            args,
-            env,
-            self.settings.cwd.as_deref(),
-            self.timeout,
-            self.max_message,
-        )?;
+        let p = {
+            // One lock for the check and the start: shutdown either sees the
+            // new process or prevents it.
+            let mut started = self.started.lock();
+            if started.closing {
+                return Err(DsError::Closed);
+            }
+            let p = StdioProc::spawn(
+                &self.name,
+                command,
+                args,
+                env,
+                self.settings.cwd.as_deref(),
+                self.timeout,
+                self.max_message,
+            )?;
+            started.proc = Arc::downgrade(&p);
+            p
+        };
         let version = self
             .client_version
             .lock()
@@ -1515,7 +1601,10 @@ impl Downstream {
                 .pointer("/error/message")
                 .and_then(Value::as_str)
                 .unwrap_or("no result");
-            return Err(DsError::Spawn(format!("initialize was refused: {why}")));
+            return Err(DsError::Refused {
+                why: why.to_owned(),
+                http: false,
+            });
         };
         *p.init_result.lock() = Some(result);
         let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
@@ -1632,8 +1721,18 @@ impl Downstream {
             self.http_shutdown(route).await;
             return;
         }
-        if let Some(p) = self.proc.lock().await.take() {
+        // A handshake holds the process lock until the server has answered,
+        // so the process is killed first, whoever holds the lock.
+        let running = {
+            let mut started = self.started.lock();
+            started.closing = true;
+            started.proc.upgrade()
+        };
+        if let Some(p) = running {
             p.kill().await;
+        }
+        if let Ok(mut p) = tokio::time::timeout(SHUTDOWN_LOCK_WAIT, self.proc.lock()).await {
+            *p = None;
         }
     }
 }
@@ -2090,6 +2189,7 @@ async fn handle_notification(
     if method == "tools/call" {
         let call = ToolCall {
             server: server.to_string(),
+            declared_server: ds.settings.declared_name.clone(),
             tool: msg
                 .pointer("/params/name")
                 .and_then(Value::as_str)
@@ -2103,7 +2203,8 @@ async fn handle_notification(
         // The policy still sees the attempt (hooks may count or alert on
         // it), but the message is dropped whatever it decides.
         let policy = sh.hooks.before_tool(&call);
-        tracing::warn!(
+        // The agent can send any number of these; the audit has a limit.
+        tracing::debug!(
             server = %call.server,
             tool = %clip(call.tool.clone(), AUDIT_TOOL_CAP),
             policy = ?policy,
@@ -2183,6 +2284,7 @@ async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) 
     };
     let call = ToolCall {
         server: server.to_string(),
+        declared_server: ds.settings.declared_name.clone(),
         tool: tool.to_string(),
         arguments: msg
             .pointer("/params/arguments")
@@ -2206,7 +2308,12 @@ async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) 
 
     let decision = match ds.settings.refusal(&call.tool) {
         Some(why) => Decision::Deny { reason: why.into() },
-        None => sh.hooks.before_tool(&call),
+        None => match sh.hooks.before_tool(&call) {
+            Decision::Allow if sh.sink.as_ref().is_some_and(|s| s.full()) => Decision::Deny {
+                reason: "the audit file of this session is full; start a new session".into(),
+            },
+            decision => decision,
+        },
     };
     if let Decision::Deny { reason } = decision {
         let text = format!(
@@ -2229,9 +2336,10 @@ async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) 
         }
         Err(e) => {
             let (code, text) = e.rpc(server);
+            let message = e.audit_text(server);
             (
-                rpc_error(id, code, text.clone()),
-                AuditOutcome::TransportError { message: text },
+                rpc_error(id, code, text),
+                AuditOutcome::TransportError { message },
             )
         }
     };
@@ -2488,10 +2596,19 @@ impl Gateway {
             policy.validate()?;
             for pat in policy.allow.iter().chain(&policy.deny) {
                 let known = pat == "*"
-                    || self.servers.keys().chain(self.builtins.keys()).any(|n| {
-                        pat.strip_prefix(n.as_str())
-                            .is_some_and(|r| r.starts_with('/'))
-                    });
+                    || self
+                        .servers
+                        .keys()
+                        .chain(self.builtins.keys())
+                        .chain(
+                            self.settings
+                                .values()
+                                .filter_map(|s| s.declared_name.as_ref()),
+                        )
+                        .any(|n| {
+                            pat.strip_prefix(n.as_str())
+                                .is_some_and(|r| r.starts_with('/'))
+                        });
                 if !known {
                     tracing::warn!(pattern = %pat, "policy pattern names no configured MCP server");
                 }
@@ -2521,6 +2638,7 @@ impl Gateway {
                         timeout: self.request_timeout,
                         settings: self.settings.get(name).cloned().unwrap_or_default(),
                         proc: tokio::sync::Mutex::new(None),
+                        started: Mutex::default(),
                         client_version: Mutex::new(None),
                         max_message: self.max_downstream_message,
                         http: HttpRoute::new(spec),
@@ -2543,6 +2661,7 @@ impl Gateway {
                         timeout: self.request_timeout,
                         settings: ServerSettings::default(),
                         proc: tokio::sync::Mutex::new(None),
+                        started: Mutex::default(),
                         client_version: Mutex::new(None),
                         max_message: self.max_downstream_message,
                         http: None,
@@ -2801,6 +2920,31 @@ mod tests {
         };
         assert_eq!(p.evaluate("fs", "dir/read"), Decision::Allow);
         assert!(matches!(p.evaluate("fs", "read"), Decision::Deny { .. }));
+    }
+
+    /// A server that has to be served under another name keeps the rules
+    /// written for the name in the configuration.
+    #[test]
+    fn policy_applies_to_the_declared_name_too() {
+        let call = |tool: &str| ToolCall {
+            server: "p-project".into(),
+            declared_server: Some("p".into()),
+            tool: tool.into(),
+            arguments: Value::Null,
+        };
+        let policy = |allow: &[&str], deny: &[&str]| Policy {
+            allow: allow.iter().map(|s| (*s).to_owned()).collect(),
+            deny: deny.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        for deny in ["p/drop", "p/*", "p-project/drop"] {
+            let d = policy(&[], &[deny]).before_tool(&call("drop"));
+            assert!(matches!(d, Decision::Deny { .. }), "{deny}: {d:?}");
+        }
+        assert_eq!(
+            policy(&["p/read"], &["p/drop"]).before_tool(&call("read")),
+            Decision::Allow
+        );
+        assert!(policy(&["p/read"], &[]).before_tool(&call("drop")) != Decision::Allow);
     }
 
     #[test]
