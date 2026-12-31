@@ -102,6 +102,25 @@ async fn no_process_outlives_the_group() {
     }
 }
 
+/// Another process can count, end and remove a group that it finds by its path.
+#[tokio::test]
+async fn an_existing_group_is_opened_by_its_path() {
+    let Some(test) = Delegated::new() else { return };
+    let parent = GroupParent::open(&test.dir).unwrap();
+    let group = parent.create(&NO_LIMITS).unwrap();
+    let dir = group.dir().to_path_buf();
+    let mut child = script(&group, "while :; do :; done").spawn().unwrap();
+    let opened = InvocationGroup::open(&dir, Some(1)).unwrap();
+    opened.cpu_exceeded().await.unwrap();
+    opened.close().await;
+    child.wait().unwrap();
+    assert!(!dir.exists());
+    let gone = InvocationGroup::open(&dir, None).unwrap_err();
+    assert!(gone.to_string().contains("ENTANGLE-E0969"), "{gone}");
+    // Its owner finds it removed.
+    group.close().await;
+}
+
 /// A group that is still busy when its owner drops it is removed later, also
 /// if somebody made a group in it.
 #[test]

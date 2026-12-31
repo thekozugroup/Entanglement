@@ -13,10 +13,17 @@ use entangle_bin::config::AgentSection;
 use entangle_sandbox::cgroup::{discover, CgroupState};
 use entangle_sandbox::{AgentPlan, Controllers, GroupLimits, InvocationGroup, Platform};
 use std::ops::RangeInclusive;
-use std::sync::Arc;
 
-mod watch;
-use watch::Watch;
+#[cfg(target_os = "linux")]
+pub(crate) mod guard;
+#[cfg(not(target_os = "linux"))]
+mod other;
+#[cfg(target_os = "linux")]
+mod session;
+#[cfg(not(target_os = "linux"))]
+pub(crate) use other::SessionGroup;
+#[cfg(target_os = "linux")]
+pub(crate) use session::SessionGroup;
 
 /// `--sandbox-max-cpu-secs`: at most a year.
 pub(crate) const CPU_SECS: RangeInclusive<i64> = 1..=31_536_000;
@@ -138,8 +145,10 @@ impl SessionLimits {
             })
             .transpose()?;
         if let Some(group) = &group {
-            // Before the agent can change the terminal. The gateway's MCP
-            // servers inherit this. They run in the background with pipes in
+            // Before the agent can change the terminal. The count does not need
+            // this. Without it a line of the log, written from the background,
+            // could stop this process and with it the gateway. The gateway's MCP
+            // servers inherit it. They run in the background with pipes in
             // place of stdio, so for them it only means that writing to the
             // terminal itself does not stop them.
             group.ignore_sigttou();
@@ -164,8 +173,8 @@ impl SessionLimits {
         }
         let grouped = matches!(group, Ok(Some(_)));
         let on = group.ok().flatten().unwrap_or_default();
-        // The CLI counts the CPU time of a group and ends it. Without scopes the
-        // agent can send this process any signal.
+        // The guard counts the CPU time of a group and ends it. Without scopes
+        // the agent can send it any signal.
         let counted = grouped && plan.scopes;
         if let Err(reason) = group {
             missing.push(format!(
@@ -233,81 +242,13 @@ impl SessionLimits {
     }
 }
 
-/// The control group of a running session. Dropping it ends every process in it.
-#[derive(Debug)]
-pub(crate) struct SessionGroup {
-    // First: dropping it ends the thread, which has the group too.
-    watch: Watch,
-    group: Arc<InvocationGroup>,
-}
-
-impl SessionGroup {
-    /// Watch over `group`, in which the process `agent` was started: end it when
-    /// its CPU time is used up or the agent has ended.
-    pub(crate) fn watch(
-        group: Option<InvocationGroup>,
-        agent: Option<u32>,
-    ) -> Result<Option<Self>> {
-        let Some(group) = group.map(Arc::new) else {
-            return Ok(None);
-        };
-        let (counted, killed) = (group.clone(), group.clone());
-        let exceeded = async move { counted.cpu_exceeded().await.map_err(|e| e.to_string()) };
-        let watch = Watch::start(exceeded, watch::ended(agent), move || killed.kill())
-            .context("starting the thread that watches the limits of the session")?;
-        Ok(Some(Self { watch, group }))
-    }
-
-    /// End every process of the session. The text for the user if it was ended
-    /// at its CPU time.
-    pub(crate) fn end(&mut self) -> Option<String> {
-        self.group.kill();
-        self.watch.finish().map(|over| match over {
-            Ok(()) => cpu_message(&self.group),
-            Err(e) => format!("the agent session was ended: {e}"),
-        })
-    }
-
-    /// The text for an agent that ended with `code` because it was killed at the
-    /// CPU limit of its own process, which is the same number.
-    pub(crate) fn killed_at_cpu_limit(&self, code: i32) -> Option<String> {
-        (code == ENDED && self.group.cpu_used_up()).then(|| cpu_message(&self.group))
-    }
-
-    /// Remove the group. Returns what the user should know about its memory
-    /// limit.
-    pub(crate) async fn close(self) -> Option<String> {
-        let Self { watch, group } = self;
-        drop(watch);
-        let killed = group.oom_kills();
-        // The thread has ended, so this is the only one. Dropping it would do.
-        if let Some(group) = Arc::into_inner(group) {
-            group.close().await;
-        }
-        (killed > 0).then(|| {
-            format!(
-                "warning: the kernel ended {killed} process(es) of this session at its memory \
-                 limit (--sandbox-max-memory-mb)"
-            )
-        })
-    }
-}
-
-/// Wait until the session was ended at its CPU time. Never returns without a
-/// group or a limit.
-pub(crate) async fn cpu_used_up(group: Option<&mut SessionGroup>) {
+/// Wait until the session was ended before the agent ended by itself. Never
+/// returns without a group. [`SessionGroup::end`] has the reason.
+pub(crate) async fn ended_early(group: Option<&mut SessionGroup>) {
     match group {
-        Some(group) => group.watch.over().await,
+        Some(group) => group.over().await,
         None => std::future::pending().await,
     }
-}
-
-fn cpu_message(group: &InvocationGroup) -> String {
-    format!(
-        "ENTANGLE-E0993: the agent session was ended: the agent and what it started used up \
-         their {} s of CPU time (--sandbox-max-cpu-secs or [agent] max_cpu_time_secs)",
-        group.limits().cpu_time_secs.unwrap_or_default()
-    )
 }
 
 /// Without a group nobody knows how much CPU time the agent had used, so the
@@ -422,10 +363,10 @@ mod tests {
         assert!(holds.is_empty() && missing[0].contains("Linux only"));
     }
 
-    /// Where the agent can send signals to this process, only what the kernel
+    /// Where the agent can send signals to the guard, only what the kernel
     /// enforces is said to hold.
     #[test]
-    fn a_limit_that_this_process_enforces_needs_signal_scoping() {
+    fn a_limit_that_the_guard_enforces_needs_signal_scoping() {
         let limits = SessionLimits {
             cpu_secs: Some(5),
             processes: Some(9),
