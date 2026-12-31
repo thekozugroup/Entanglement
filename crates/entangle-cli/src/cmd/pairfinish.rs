@@ -252,24 +252,35 @@ mod tests {
         }
     }
 
-    /// The other device takes our token, `meanwhile` runs, and it goes on.
-    /// Returns the revocation ids of our token.
+    /// Once our token is on record in `peers`, `meanwhile` runs with its
+    /// revocation ids. Only then does the other device send its token, without
+    /// which we store nothing. Returns the ids.
     async fn other_side(
         mut theirs: AcceptedPairing,
         their_id: IdentityKeyPair,
+        peers: &Path,
         meanwhile: impl FnOnce(&[Vec<u8>]),
     ) -> (Vec<Vec<u8>>, AcceptedPairing) {
+        let id = PeerId::from_public_key_bytes(their_id.public().as_bytes());
+        let recorded = loop {
+            let record = PeerStore::open(peers).unwrap().get(&id);
+            match record.map(|p| p.issued_revocation_ids()) {
+                Some(ids) if !ids.is_empty() => break ids,
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        };
+        meanwhile(&recorded);
         let own = grant::issue(&their_id, theirs.peer().peer_id).unwrap();
         let granted = theirs.exchange(&own.bytes, None).await.unwrap();
         let ids = entangle_biscuits::templates::verify_mesh_peer_grant(
             &granted.token,
             &hex_key(&theirs.peer().pubkey_hex),
-            PeerId::from_public_key_bytes(their_id.public().as_bytes()),
+            id,
             entangle_biscuits::templates::now_unix_secs(),
         )
         .unwrap()
         .revocation_ids;
-        meanwhile(&ids);
+        assert_eq!(ids, recorded);
         (ids, theirs)
     }
 
@@ -342,7 +353,7 @@ mod tests {
                     complete(&t.files, &t.our_id, t.ours, peer, None, Some, pending()),
                     async {
                         let damage = |_: &[Vec<u8>]| std::fs::write(&peers, "[[peer]").unwrap();
-                        let (ids, theirs) = other_side(t.theirs, t.their_id, damage).await;
+                        let (ids, theirs) = other_side(t.theirs, t.their_id, &peers, damage).await;
                         // We store last if we entered the code, so the other
                         // device reports its store first.
                         if !we_show {
@@ -369,13 +380,14 @@ mod tests {
         let peer = record(&t.ours);
         let id = peer.peer_id;
         let revocations = RevocationStore::open(t.home.path().join(REVOCATIONS_FILE)).unwrap();
+        let peers = t.home.path().join("peers.toml");
         let revoke = |ids: &[Vec<u8>]| {
             revocations.revoke(ids, &id, "test").unwrap();
         };
         let (result, _) = in_time(async {
             tokio::join!(
                 complete(&t.files, &t.our_id, t.ours, peer, None, Some, pending()),
-                other_side(t.theirs, t.their_id, revoke)
+                other_side(t.theirs, t.their_id, &peers, revoke)
             )
         })
         .await;
