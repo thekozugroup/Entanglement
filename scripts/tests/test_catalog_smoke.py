@@ -115,7 +115,8 @@ class Profiles(unittest.TestCase):
         run.run()
         self.assertEqual(built, [("daemon", "compress"), ("docker", "docker")])
         self.assertEqual(loaded, [("daemon", "compress")])
-        self.assertNotIn("docker: has a smoke check", rows(report))
+        # Its lines all come from `docker_checks`, not from the cap 2 loops.
+        self.assertEqual([name for name in rows(report) if name.startswith("docker:")], [])
 
     def test_docker_list_is_named_as_not_covered_without_landlock(self):
         report = quiet()
