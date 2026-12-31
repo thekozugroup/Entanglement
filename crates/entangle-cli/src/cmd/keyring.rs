@@ -38,7 +38,9 @@ pub enum KeyringCmd {
     /// Remove a key by its 16-byte fingerprint (32 hex chars).
     ///
     /// A running daemon refuses to load this publisher's plugins from then on.
-    /// Plugins that are already loaded keep running until they are unloaded.
+    /// Plugins that are already loaded keep running until they are unloaded,
+    /// and the key can be added again. To stop trusting a key for good, use
+    /// `entangle trust revoke`.
     Remove {
         /// Fingerprint hex to remove.
         fingerprint_hex: String,

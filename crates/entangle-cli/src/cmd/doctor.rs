@@ -173,7 +173,7 @@ fn check_config() -> CheckResult {
 
 fn check_keyring() -> CheckResult {
     let path = config::keyring_path();
-    // Only counts the entries, revoked or not.
+    // Only counts the entries; `check_revoked_publishers` reports the revoked keys.
     match Keyring::load(&path, &RevocationSet::new()) {
         Err(e) => CheckResult::fail(
             "keyring",
@@ -188,6 +188,18 @@ fn check_keyring() -> CheckResult {
             let count = kr.entries().count();
             CheckResult::ok("keyring", format!("{count} trusted publisher(s)"))
         }
+    }
+}
+
+fn check_revoked_publishers() -> CheckResult {
+    let name = "revoked-publishers";
+    match config::load_revocations() {
+        Err(e) => CheckResult::fail(
+            name,
+            "unusable: no plugin can be loaded, and the daemon does not start",
+            e.to_string(),
+        ),
+        Ok(set) => CheckResult::ok(name, format!("{} revoked key(s)", set.revoked_keys().len())),
     }
 }
 
@@ -1051,6 +1063,7 @@ pub async fn run() -> anyhow::Result<()> {
         check_identity_perms(),
         check_config(),
         check_keyring(),
+        check_revoked_publishers(),
         check_peers(),
         check_revoked_tokens(),
         check_dir_perms(),

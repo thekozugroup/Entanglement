@@ -62,6 +62,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-bin/src/ownership.rs",
     // `entangle image` (E0560–E0572).
     "../entangle-cli/src/cmd/image/error.rs",
+    // `entangle trust` (E0955, E0956).
+    "../entangle-cli/src/cmd/trust.rs",
     "../entangle-inference/src/error.rs",
     // The local RPC client (E0603–E0609).
     "../entangle-rpc/src/errors.rs",

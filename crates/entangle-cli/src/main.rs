@@ -100,6 +100,9 @@ is downloaded — the starter plugin is built from source in a local catalog (se
     /// Author plugins (new, build) and manage loaded ones (list, load, unload, invoke).
     #[command(subcommand_required = true)]
     Plugins(PluginsArgs),
+    /// Revoke publisher keys on this node: `revoke`, `lift`, `revocations`.
+    #[command(subcommand_required = true)]
+    Trust(cmd::trust::TrustArgs),
     /// Bundle signed plugin packages into a `.entanglepack` for offline install.
     #[command(long_about = "\
 Bundle signed plugin packages into one .entanglepack file for a machine that
@@ -248,6 +251,7 @@ async fn run() -> anyhow::Result<()> {
         Cmd::Keyring(a) => cmd::keyring::run(a).await,
         Cmd::Keys(a) => cmd::keys::run(a).await,
         Cmd::Plugins(a) => cmd::plugins::run(a).await,
+        Cmd::Trust(a) => cmd::trust::run(a).await,
         Cmd::Pack(a) => cmd::pack::run(a).await,
         Cmd::Mirror(a) => cmd::mirror::run(a).await,
         Cmd::Release(a) => cmd::release::run(a).await,

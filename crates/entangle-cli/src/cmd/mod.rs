@@ -46,6 +46,7 @@ pub mod security;
 pub mod shell_history;
 pub mod source_git;
 pub mod trace;
+pub mod trust;
 pub mod ui;
 pub mod version;
 pub mod wrapper;
