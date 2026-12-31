@@ -857,6 +857,7 @@ async fn diag_mesh_reports_paths_and_probes_round_trips() {
             }
             .into(),
             metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 9464))),
+            node: None,
         }),
     );
 
@@ -1145,6 +1146,7 @@ async fn diag_mesh_shows_the_chosen_transport_and_probes_the_tailnet_path() {
         }
         .into(),
         metrics_listen: None,
+        node: None,
     });
 
     // Before any traffic: the route is planned, nothing used yet.

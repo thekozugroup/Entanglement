@@ -12,7 +12,7 @@
 //! attempts.
 
 use clap::{Args, Subcommand};
-use entangle_rpc::methods::{DiagMeshParams, DiagMeshResult};
+use entangle_rpc::methods::{DiagMeshParams, DiagMeshResult, DiagWorker};
 use entangle_rpc::{Client as RpcClient, RpcError};
 use std::fmt::Write as _;
 
@@ -154,6 +154,11 @@ pub fn render_text(r: &DiagMeshResult) -> String {
         }
     }
 
+    if let Some(worker) = &r.local_worker {
+        let _ = writeln!(out, "\nThis node");
+        write_worker(&mut out, worker);
+    }
+
     let _ = writeln!(out, "\nTrusted peers ({})", r.peers.len());
     if let Some(why) = &r.peer_store_error {
         let _ = writeln!(out, "  ! every peer is refused: {why}");
@@ -219,6 +224,9 @@ pub fn render_text(r: &DiagMeshResult) -> String {
                 let _ = writeln!(out, "      skipped {skip}");
             }
         }
+        if let Some(worker) = &p.worker {
+            write_worker(&mut out, worker);
+        }
     }
     if r.probed {
         let reachable = r
@@ -244,6 +252,53 @@ pub fn render_text(r: &DiagMeshResult) -> String {
         );
     }
     out
+}
+
+/// The most plugins listed for one node. `--json` has all of them.
+const LISTED_PLUGINS: usize = 8;
+
+/// A node as a place for tasks.
+fn write_worker(out: &mut String, w: &DiagWorker) {
+    let _ = write!(out, "    worker: {} core(s)", w.cpu_cores);
+    if w.memory_bytes > 0 {
+        let gib = w.memory_bytes as f64 / f64::from(1u32 << 30);
+        let _ = write!(out, ", {gib:.1} GiB");
+    }
+    if let Some(gpu) = &w.gpu {
+        let _ = write!(out, ", GPU {gpu}");
+    }
+    if let Some(npu) = &w.npu {
+        let _ = write!(out, ", NPU {npu}");
+    }
+    let _ = write!(
+        out,
+        "; {} task slot(s), {} running, {} of them from this node; cost {}",
+        w.task_slots, w.running_tasks, w.reserved, w.cost
+    );
+    let known = match w.source.as_str() {
+        "local" => String::new(),
+        "report" => format!(
+            "; reported {}s ago{}",
+            w.report_age_secs.unwrap_or_default(),
+            if w.report == "current" {
+                String::new()
+            } else {
+                format!(" (last question: {})", w.report)
+            }
+        ),
+        "mdns" => format!("; as announced over mDNS (report: {})", w.report),
+        _ => format!("; hardware not known, assumed (report: {})", w.report),
+    };
+    let _ = writeln!(out, "{known}");
+    if !w.plugins.is_empty() {
+        let more = w.plugins.len().saturating_sub(LISTED_PLUGINS) + w.plugins_omitted as usize;
+        let listed = w.plugins[..w.plugins.len().min(LISTED_PLUGINS)].join(", ");
+        let _ = write!(out, "      plugins: {listed}");
+        if more > 0 {
+            let _ = write!(out, ", and {more} more");
+        }
+        let _ = writeln!(out);
+    }
 }
 
 /// What to try when a trusted peer has no known path.
@@ -306,6 +361,21 @@ mod tests {
                         last_used_secs: Some(3),
                         overridden: false,
                     }),
+                    worker: Some(DiagWorker {
+                        source: "report".into(),
+                        report: "current".into(),
+                        report_age_secs: Some(12),
+                        cpu_cores: 8.0,
+                        memory_bytes: 16 << 30,
+                        gpu: Some("cuda, 8.0 GiB".into()),
+                        npu: None,
+                        cost: 1.5,
+                        task_slots: 8,
+                        running_tasks: 3,
+                        reserved: 1,
+                        plugins: (0..10).map(|i| format!("ab/p{i}@1.0.0")).collect(),
+                        plugins_omitted: 0,
+                    }),
                 },
                 DiagPeer {
                     peer_id: "cc33".into(),
@@ -313,11 +383,13 @@ mod tests {
                     trust: "observer".into(),
                     paths: vec![],
                     route: None,
+                    worker: None,
                 },
             ],
             untrusted_sightings: 1,
             probed: true,
             peer_store_error: None,
+            local_worker: None,
         }
     }
 
@@ -342,8 +414,33 @@ mod tests {
             "1 untrusted mDNS sighting(s)",
             "route: iroh  (last used: iroh, 3s ago)",
             "skipped tailscale: tailnet stopped (NeedsLogin)",
+            "worker: 8 core(s), 16.0 GiB, GPU cuda, 8.0 GiB; 8 task slot(s), 3 running, 1 of \
+             them from this node; cost 1.5; reported 12s ago",
+            "ab/p7@1.0.0, and 2 more",
         ] {
             assert!(t.contains(needle), "missing {needle:?} in:\n{t}");
         }
+    }
+
+    /// The result of a daemon that knows nothing about workers, and a peer
+    /// about which only the defaults are known.
+    #[test]
+    fn a_guess_is_not_shown_as_a_fact() {
+        let mut old = serde_json::to_value(sample()).unwrap();
+        old["peers"][0].as_object_mut().unwrap().remove("worker");
+        let mut r: DiagMeshResult = serde_json::from_value(old).unwrap();
+        assert!(!render_text(&r).contains("worker:"));
+        r.peers[0].worker = Some(DiagWorker {
+            source: "default".into(),
+            report: "unsupported".into(),
+            cpu_cores: 1.0,
+            task_slots: 1,
+            ..DiagWorker::default()
+        });
+        let t = render_text(&r);
+        assert!(
+            t.contains("hardware not known, assumed (report: unsupported)"),
+            "{t}"
+        );
     }
 }

@@ -11,7 +11,7 @@ use entangle_observability::traces::TraceStore;
 use entangle_observability::Registry;
 use entangle_peers::PeerStore;
 use entangle_runtime::Kernel;
-use entangle_scheduler::{Dispatcher, PeerDirectory, WorkerPool};
+use entangle_scheduler::{Dispatcher, NodeCapabilities, PeerDirectory, WorkerPool};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 use std::net::SocketAddr;
@@ -42,6 +42,8 @@ pub struct MeshDiagSources {
     pub tailscale: Slot<TailscaleDiag>,
     /// Where the metrics endpoint listens, when enabled.
     pub metrics_listen: Option<SocketAddr>,
+    /// This node as a place for tasks.
+    pub node: Option<Arc<NodeCapabilities>>,
 }
 
 /// All runtime state the daemon needs to serve RPC requests.

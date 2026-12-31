@@ -129,7 +129,9 @@ async fn an_unpaired_peer_is_refused_by_the_daemon() {
             RemoteErrorCode::NotAuthorized,
             "an unpaired peer must be refused as unauthorized"
         ),
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("the daemon executed work for an unpaired peer")
         }
     }
@@ -164,7 +166,9 @@ async fn a_paired_peer_gets_past_the_gate() {
             RemoteErrorCode::PluginNotLoaded,
             "a paired peer must pass authorization and fail on the missing plugin instead"
         ),
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("a plugin that is not loaded cannot have produced output")
         }
     }
@@ -219,7 +223,9 @@ async fn revoking_a_peer_stops_it_mid_session() {
             RemoteErrorCode::NotAuthorized,
             "a revoked peer must lose the right to submit work immediately"
         ),
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("a revoked peer got work executed")
         }
     }
@@ -320,8 +326,13 @@ async fn a_configured_peer_is_given_work_while_it_is_trusted() {
     let dispatcher = Dispatcher::new(pool, empty_kernel(), a.local_peer_id())
         .with_remote(Arc::new(RemoteDispatch::with_router(Arc::new(router))));
     // Nothing is loaded anywhere, so the error tells who was asked.
+    // Each task asks for a plugin that nobody has refused yet: B is left out
+    // for its trust alone.
+    let tasks = std::sync::atomic::AtomicUsize::new(0);
     let run = || async {
-        let task = OneShotTask::with_defaults(demo_plugin(), b"world".to_vec());
+        let n = tasks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let plugin = format!("{}/p{n}@1.0.0", "ab".repeat(16)).parse().unwrap();
+        let task = OneShotTask::with_defaults(plugin, b"world".to_vec());
         deadline("dispatch", dispatcher.dispatch_one_shot(task))
             .await
             .expect_err("no plugin is loaded")
@@ -337,7 +348,7 @@ async fn a_configured_peer_is_given_work_while_it_is_trusted() {
     feed.refresh();
     let e = run().await.to_string();
     assert!(
-        e.contains(&b.local_peer_id().to_hex()) && e.contains("plugin"),
+        e.contains(&b.local_peer_id().to_hex()[..8]) && e.contains("refused the task: plugin"),
         "B was asked and has no such plugin: {e}"
     );
 

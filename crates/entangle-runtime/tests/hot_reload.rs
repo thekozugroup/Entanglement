@@ -960,3 +960,103 @@ async fn lowering_the_ceiling_stops_calls_of_a_replaced_version_above_it() {
     drained(replaced.drained).await;
     assert_eq!(f.call(&v2, "x").await, format!("{v2}|x"));
 }
+
+/// What other nodes are told about the plugins of this one: the version that
+/// answers, with the versions it replaced, and nothing that would be refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_inventory_names_what_answers_and_leaves_out_what_is_refused() {
+    let f = Fixture::new();
+    for (name, version, wasm) in [
+        ("probe", "0.1.0", PROBE),
+        ("probe", "0.2.0", PROBE),
+        ("probe", "0.10.0", PROBE),
+        ("lines", "1.0.0", STREAM_PROBE),
+    ] {
+        f.kernel
+            .load_plugin_from_dir(&f.package(name, version, wasm, 1, ""))
+            .await
+            .unwrap();
+    }
+    f.kernel
+        .load_plugin_from_dir(&f.package("hello", "1.0.0", HELLO, 2, ""))
+        .await
+        .unwrap();
+    let inventory = f.kernel.inventory();
+    let ids: Vec<_> = inventory
+        .iter()
+        .map(|p| (p.id.clone(), p.world, p.replaces.clone()))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            (f.id("hello", "1.0.0"), "plugin", vec![]),
+            (f.id("lines", "1.0.0"), "stream-plugin", vec![]),
+            (
+                f.id("probe", "0.10.0"),
+                "plugin",
+                vec![f.id("probe", "0.2.0"), f.id("probe", "0.1.0")]
+            ),
+        ]
+    );
+    assert_eq!(inventory[0].digest, *blake3::hash(HELLO).as_bytes());
+    assert_eq!(inventory[1].digest, *blake3::hash(STREAM_PROBE).as_bytes());
+
+    let k = &f.kernel;
+    assert!(k.serves(&f.id("probe", "0.1.0"), "plugin"), "replaced id");
+    assert!(!k.serves(&f.id("probe", "0.10.0"), "stream-plugin"));
+    assert!(k.serves(&f.id("lines", "1.0.0"), "stream-plugin"));
+    assert!(!k.serves(&f.id("probe", "9.0.0"), "plugin"));
+
+    // The ceiling is lowered below a loaded plugin.
+    assert!(k.serves(&f.id("hello", "1.0.0"), "plugin"));
+    k.broker()
+        .set_max_tier_allowed(entangle_types::tier::Tier::Pure);
+    assert!(!k.serves(&f.id("hello", "1.0.0"), "plugin"));
+    assert!(k.inventory().iter().all(|p| p.id.name != "hello"));
+    assert_eq!(k.list_plugins().len(), 3, "it is still loaded");
+}
+
+/// A call that ends in any way is not counted any more: a count that stayed
+/// would make this node look full for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn running_calls_are_counted_until_they_end() {
+    let f = Fixture::new();
+    let id = f
+        .kernel
+        .load_plugin_from_dir(&f.package("probe", "0.1.0", PROBE, 1, ""))
+        .await
+        .unwrap();
+    let k = &f.kernel;
+    f.call(&id, "x").await;
+    assert_eq!(k.active_invocations(), 0, "after a success");
+    k.invoke(&id, b"spin:60000", 50).await.unwrap_err();
+    assert_eq!(k.active_invocations(), 0, "after a timeout");
+    k.invoke(&f.id("absent", "1.0.0"), b"", 50)
+        .await
+        .unwrap_err();
+    assert_eq!(k.active_invocations(), 0, "after a refusal");
+
+    let calls = two_long_calls(k, &id);
+    let started = std::time::Instant::now();
+    while k.active_invocations() < 2 {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    for call in calls {
+        call.abort();
+        assert!(call.await.is_err_and(|e| e.is_cancelled()));
+    }
+    assert_eq!(k.active_invocations(), 0, "after dropped calls");
+}
+
+/// Two long calls, each on its own task.
+fn two_long_calls(k: &Arc<Kernel>, id: &PluginId) -> Vec<tokio::task::JoinHandle<()>> {
+    (0..2)
+        .map(|_| {
+            let (k, id) = (Arc::clone(k), id.clone());
+            tokio::spawn(async move {
+                let _ = k.invoke(&id, b"spin:60000", 60_000).await;
+            })
+        })
+        .collect()
+}

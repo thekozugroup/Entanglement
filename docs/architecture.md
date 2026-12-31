@@ -116,7 +116,9 @@ A panic in the capability broker would kill the daemon. commits:
 > 70; the broker's grant-table updates are critical sections that always
 > exit; one plugin call (`Kernel::invoke` / `invoke_stream`) is contained
 > (`ENTANGLE-E0788`: that call fails, the daemon keeps running); and the
-> long-lived core tasks (RPC server, maintenance loop, scheduler servers) run
+> long-lived core tasks (RPC server, maintenance loop, scheduler servers, and
+> the background loops for discovery, the worker pool, probes, reports,
+> reputation, metrics and the tailnet) run
 > under a supervisor that exits with status 70 when one ends. Plugin state is
 > reconstructed from `~/.entangle/plugins.state.toml` through the full load
 > path. See `docs/operations.md` §22–§23.
@@ -864,11 +866,13 @@ Submitter accumulates the signed chain locally. On stall, disconnect, or `Cancel
 
 Standard lifecycle §7.2 — gossiped capability surface records with cpu/gpu/npu/storage/links.
 
-*Implementation note (deviation): there is no gossip. A peer's hardware is known only from its mDNS record; a trusted peer known from the tailnet or from `[scheduler] peers` is placed as one core without memory or accelerators. The worker pool is refreshed every 3 s and holds only peers that are `trusted` in `peers.toml`.*
+*Implementation note (deviation): there is no gossip. A node asks each trusted peer for its record about every 20 s, over the scheduler protocol, which already authenticates the peer and checks its trust. The record holds CPU, memory, GPU, NPU, cost, task slots, running tasks, free stream places and the loaded plugins. It has no storage field, because no task can ask for storage, and no link field, because the submitter measures the round trip itself (§7.3). Until a peer has answered, its hardware comes from its mDNS record; a peer known only from the tailnet or from `[scheduler] peers` is then placed as one core without memory or accelerators. What it answered is kept while it is trusted, also when no source reports it for a while. The worker pool is refreshed every 3 s and holds only peers that are `trusted` in `peers.toml`.*
 
 ### 7.3 Placement
 
 Greedy bin-packing with multi-criteria score (resource fit + locality + link quality + load − cost). Tie-breaker: lower NodeId lex order wins. Network-bandwidth-aware placement remains a differentiator — placement reads link quality from the gossip record..iroh.computer` being marketing latency is honored: link quality is **measured locally** by `iroh-net-report` probes between this node and each peer; the public benchmark is referenced only as evidence the underlying transport is observable.
+
+*Implementation note: the submitting node is a candidate for its own tasks. A node that lacks a resource or the plugin, or whose reputation is excluded, is left out. The others are ordered by: answered the last question for its record, has a free task slot, is known to have the plugin, load (among full nodes), score, this node first, lower peer id. This node wins a tie because nothing has to be sent; between other nodes the tie-breaker is the one above. Load is the number of running tasks divided by the task slots of the node (`[scheduler] task_slots`, by default one per core), and an attempt counts from the moment it is placed. Slots are not enforced: tasks are not packed by the CPU and memory they declare, because nothing limits a task to them. Bandwidth is part of the score but never excludes a node, because nothing measures it. Link quality is the round trip that this node measures with a control frame, not an `iroh-net-report` probe.*
 
 ### 7.4 Work unit format
 
@@ -952,7 +956,7 @@ enum IntegrityPolicy {
 
 - **Layer 2 (deterministic-replay attestation).** Applies to `Deterministic` and `SemanticEquivalent` tasks. The scheduler spot-checks 1% of completed tasks. Attestation failures downrank the offending peer. [Implementation: "completed" means accepted; the re-run happens after the result is returned and never changes it, on the submitter's own kernel when it has the plugin, else on a randomly drawn remote executor that ran none of the task's replicas (an outvoted local replica's output counts as the re-run). One re-run never outweighs the replicas: a mismatch is decisive only from a `Deterministic` re-run on the submitter's own kernel; otherwise an independent tie-breaking re-run decides — it corroborates the mismatch, which downranks every remote replica behind the accepted output (the offending peers), or it reproduces the accepted output, which downranks the remote checker instead; with no tie-breaker nobody is blamed. A confirmation credits the replicas. Tasks whose accepted output the submitter's own kernel already produced are not re-run. The rate is `[scheduler] spot_check_probability`.]
 
-- **Layer 3 (per-peer correctness reputation).** EWMA of `correct / total` per peer per policy variant. Thresholds 0.95 / 0.90 / 0.80. Reputation is maintained *separately* per policy: a peer can be trusted for `Deterministic` jobs and not for `SemanticEquivalent`, and that asymmetry is preserved. **Submit-time validation.** `entangle-scheduler` rejects mismatched combinations at submit-time with a clear error:
+- **Layer 3 (per-peer correctness reputation).** EWMA of `correct / total` per peer per policy variant. Thresholds 0.95 / 0.90 / 0.80. Reputation is maintained *separately* per policy: a peer can be trusted for `Deterministic` jobs and not for `SemanticEquivalent`, and that asymmetry is preserved. [Implementation: an excluded peer gets no task of that policy, not a first try either, also when the task's allowlist names it. An accepted result under `None` and `TrustedExecutor` raises the score; a single `Deterministic` run does not, because nobody compared its output. An exclusion ends in probation 24 h after the last observation, because a peer without work could not recover. The scores are kept in `~/.entangle/reputation.toml` over a restart and never leave the node.] **Submit-time validation.** `entangle-scheduler` rejects mismatched combinations at submit-time with a clear error:
 
 ```
 error: task uses StreamingTask + Integrity::Deterministic

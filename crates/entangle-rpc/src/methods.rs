@@ -413,6 +413,47 @@ pub struct DiagPeer {
     /// one it last used. Absent when this node dispatches nothing remotely.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<DiagRoute>,
+    /// What placement knows about it as a worker. Absent when it is none, and
+    /// from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<DiagWorker>,
+}
+
+/// A node as a place for tasks (spec §7.2, §7.3).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiagWorker {
+    /// Where the hardware is known from: `report` (the node itself), `mdns`,
+    /// `default` (nothing is known: one core) or `local` (this node).
+    pub source: String,
+    /// What the last question for a report came to: `current`, `unsupported`,
+    /// `other-version`, `not-authorized`, `failed`, or `none` (not asked).
+    pub report: String,
+    /// The age of the last report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_age_secs: Option<u64>,
+    /// CPU cores.
+    pub cpu_cores: f32,
+    /// Memory; 0 = unknown.
+    pub memory_bytes: u64,
+    /// The best GPU as text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<String>,
+    /// Vendor of the NPU.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub npu: Option<String>,
+    /// `[scheduler] cost` of the node.
+    pub cost: f32,
+    /// How many tasks it wants to run at once.
+    pub task_slots: u32,
+    /// How many it ran at the time of the report.
+    pub running_tasks: u32,
+    /// How many of this node's tasks run there now.
+    pub reserved: u32,
+    /// The plugins it can run.
+    pub plugins: Vec<String>,
+    /// Plugin ids that did not fit into the report.
+    pub plugins_omitted: u32,
 }
 
 /// Transport selection for one peer (spec §6.1).
@@ -465,6 +506,9 @@ pub struct DiagMeshResult {
     /// refused then, and `peers` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_store_error: Option<String>,
+    /// This node as a place for tasks. Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_worker: Option<DiagWorker>,
 }
 
 /// Parameters for the `perms/list` RPC method.

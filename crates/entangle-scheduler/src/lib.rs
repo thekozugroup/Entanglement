@@ -13,6 +13,10 @@
 //! * [`integrity`] — the submitter-side acceptance pipeline: submit-time
 //!   validation, the output-size short-circuit (INV-INT-2), hash quorum and
 //!   `SemanticEquivalent` metric verification (spec §7.5).
+//! * [`report`] — what a node tells its peers about its hardware, plugins and
+//!   load; [`report_poll`] — asking the workers for it.
+//! * [`reserve`] — choosing a node and counting the attempt on it in one
+//!   step.
 //! * [`reputation`] — per-peer, per-policy-variant correctness reputation.
 //! * [`rtt`] — measured round-trip times to workers for placement
 //!   ([`RttProber`]).
@@ -49,13 +53,17 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod bytes_codec;
 pub mod capability;
 pub mod dispatcher;
 pub mod errors;
 pub mod integrity;
 pub mod placement;
 pub mod remote;
+pub mod report;
+pub mod report_poll;
 pub mod reputation;
+pub mod reserve;
 pub mod retry;
 pub mod rtt;
 pub mod spot_check;
@@ -73,13 +81,18 @@ pub use dispatcher::{
 pub use integrity::{
     IntegrityVerifier, OutputSizeExceededWarning, ReplicaReport, ReplicaStatus, TELEMETRY_TARGET,
 };
-pub use placement::{choose, rank, PlacementChoice, PlacementError};
+pub use placement::{
+    choose, rank, ExcludedNode, Exclusion, NoMatch, PlacementChoice, PlacementError,
+};
 pub use remote::{
     send_control_over, serve_tasks, PeerAddressBook, PeerAllowlist, PeerDirectory, RemoteAttempt,
     RemoteDispatch, RemoteReplica, RemoteTaskServer, StaticAllowlist, MAX_REMOTE_TASK_TIMEOUT_MS,
     RUNNING_INTERVAL, WORKER_SILENCE,
 };
+pub use report::{NodeCapabilities, ReportError, WorkerReport};
+pub use report_poll::ReportPoller;
 pub use reputation::{ReputationReason, ReputationStore, ReputationTier};
+pub use reserve::{PlacementRequest, PlacementView};
 pub use retry::{DurationHistory, RetryCause, SpeculationConfig};
 pub use rtt::RttProber;
 pub use spot_check::{
@@ -100,4 +113,4 @@ pub use wire::{
     RemoteTaskResponse, RequestFrame, WireError,
 };
 pub use work_unit::{PolicyEnvelope, PolicyHash};
-pub use worker::{WorkerInfo, WorkerPool};
+pub use worker::{ReportStatus, Reservation, WorkerInfo, WorkerPool, WorkerSnapshot};
