@@ -258,25 +258,24 @@ impl Dispatcher {
         workers
     }
 
-    /// A node for a retry (`retry`: the cause and the worker that failed) or
-    /// a backup copy (`None`), claimed as a replica holder: the best that
-    /// holds no replica of the task and was not tried for this one; for a
-    /// single-replica task lost after the request was sent, the same worker
-    /// when there is no other.
+    /// A node for a retry or, with `backup`, for a backup copy, claimed as a
+    /// replica holder: the best that holds no replica of the task and was not
+    /// tried for this one; for a single-replica task that was lost after the
+    /// request was sent, `lost`, the worker it was lost on, when there is no
+    /// other.
     pub(super) fn claim_failover(
         &self,
         ctx: &SlotCtx,
         tried: &HashSet<PeerId>,
-        retry: Option<(RetryCause, PeerId)>,
+        backup: bool,
+        lost: Option<PeerId>,
     ) -> Option<Reservation> {
-        match (self.claim(ctx, tried, retry.is_none()), retry) {
+        match (self.claim(ctx, tried, backup), lost) {
             (Ok(place), _) => Some(place),
             // Only while it is still eligible: live in the pool, its
             // reputation not `Excluded`, resources as before.
-            (Err(_), Some((cause, last)))
-                if !ctx.replicated && cause.may_return_to_same_worker() =>
-            {
-                let (only, nobody) = ([last], HashSet::new());
+            (Err(_), Some(lost)) if !ctx.replicated => {
+                let (only, nobody) = ([lost], HashSet::new());
                 let request = PlacementRequest {
                     allowlist: Some(&only),
                     ..request_of(&ctx.task, &nobody)
@@ -312,14 +311,28 @@ impl Dispatcher {
     }
 
     /// The next node after `refused` nodes, the last one just now, did not
-    /// have the plugin loaded. The error names them.
+    /// have the plugin loaded. The error names them. A replica for which no
+    /// other worker is left runs here, also next to others of the same task,
+    /// as in [`Dispatcher::place_replicas`].
     pub(super) async fn after_refusal(
         &self,
         ctx: &SlotCtx,
         tried: &HashSet<PeerId>,
         refused: &[PeerId],
     ) -> Result<Reservation, PlacementError> {
+        let here = || {
+            let me = self.local_peer_id;
+            let can =
+                ctx.replicated && !refused.contains(&me) && self.local_gaps(&ctx.task).is_none();
+            can.then(|| {
+                ctx.holders.lock().insert(me);
+                self.workers.hold(me)
+            })
+        };
         if refused.len() > MAX_REFUSALS {
+            if let Some(place) = here() {
+                return Ok(place);
+            }
             let names = self.workers.snapshot(self.worker_ttl);
             return Err(PlacementError::NoMatch(Box::new(NoMatch {
                 plugin: Some(ctx.task.plugin.clone()),
@@ -342,6 +355,9 @@ impl Dispatcher {
             Ok(place) => return Ok(place),
             Err(e) => e,
         };
+        if let Some(place) = here() {
+            return Ok(place);
+        }
         let left = ctx.deadline.saturating_duration_since(Instant::now());
         if self.refresh_reports(left).await && Instant::now() < ctx.deadline {
             return self.claim(ctx, tried, false);

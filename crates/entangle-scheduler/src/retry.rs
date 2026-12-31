@@ -23,7 +23,11 @@
 //! may have it, without a backoff and without using up an attempt, asks each
 //! node at most once, and stops after
 //! [`MAX_REFUSALS`](crate::dispatcher::MAX_REFUSALS) moves. If no node is
-//! left it fails with `ENTANGLE-E0404`, which names them.
+//! left, a replica of a replicated task runs on this node when this node can
+//! run it, and a single-replica task that was lost before goes back to the
+//! worker it was lost on, as a retry. Otherwise it fails: with
+//! `ENTANGLE-E0404`, which names the nodes, when nothing ran, and with the
+//! error of the attempt that may have run when there was one.
 //!
 //! Streams have two more causes ([`RetryCause::Stalled`],
 //! [`RetryCause::Busy`]; see [`crate::stream::supervise`]), and there a

@@ -871,15 +871,23 @@ impl Dispatcher {
             place,
             AttemptKind::First,
         );
-        let mut retries: u32 = 0;
+        // The attempts that count against the task's retry policy: neither
+        // refused ones nor backup copies.
+        let mut used: u32 = 0;
         // A backup copy was considered (the threshold passed) — at most once.
         let mut speculated = false;
         // A backup copy was actually started.
         let mut backup_launched = false;
         // Results that were not valid, in arrival order.
         let mut rejected: Vec<ReplicaResult> = Vec::new();
-        // The nodes that did not have the plugin loaded any more.
+        // The nodes that did not have the plugin loaded any more, and what
+        // was said when no other was left.
         let mut refused: Vec<PeerId> = Vec::new();
+        let mut nobody_else: Option<PlacementError> = None;
+        // The last attempt that was lost after it was sent.
+        let mut lost: Option<Lost> = None;
+        // The last of `rejected` that may have run.
+        let mut may_have_run: Option<usize> = None;
         loop {
             // A backup copy is started once, while exactly one attempt runs.
             let backup_at = match ctx.threshold {
@@ -953,70 +961,90 @@ impl Dispatcher {
                     attempts[run.attempt].outcome = AttemptOutcome::Failed(describe_failure(&replica));
                     let answered_invalid = replica.outcome.is_ok();
                     let failed_peer = replica.peer;
+                    if !matches!(cause, Some(RetryCause::Refused | RetryCause::Unreachable)) {
+                        may_have_run = Some(rejected.len());
+                    }
                     rejected.push(replica);
                     // Lost after the request was sent: the worker may still
                     // be running this copy (only the connection was lost).
                     // Tell it to stop before anything else is tried — never
                     // run a second copy next to an orphaned first one.
-                    let lost = cause == Some(RetryCause::LostAfterSend) && !answered_invalid;
+                    if cause == Some(RetryCause::LostAfterSend) && !answered_invalid {
+                        lost = Some(Lost {
+                            peer: failed_peer,
+                            task_id: run.task_id,
+                            told: false,
+                            stopped: false,
+                        });
+                    }
+                    if matches!(cause, Some(RetryCause::Refused | RetryCause::Unreachable)) {
+                        // It is not back, or not for this task.
+                        lost = lost.filter(|l| l.peer != failed_peer);
+                    }
+                    if cause != Some(RetryCause::Refused) && run.kind != AttemptKind::Speculative {
+                        used += 1;
+                    }
                     if cause == Some(RetryCause::Refused) {
                         refused.push(failed_peer);
                         self.workers
                             .forget_plugin(&failed_peer, &ctx.task.plugin, run.revision);
                     }
                     if !running.is_empty() {
-                        if lost {
-                            self.cancel_remote(failed_peer, run.task_id);
+                        if let Some(l) = lost.as_mut().filter(|l| !l.told) {
+                            l.told = true;
+                            self.cancel_remote(l.peer, l.task_id);
                         }
                         // Another copy is still running: it may yet win.
                         continue;
                     }
-                    let Some(cause) = cause.filter(|_| !answered_invalid) else { break };
+                    let Some(mut cause) = cause.filter(|_| !answered_invalid) else { break };
                     if cause == RetryCause::Refused {
                         // Nothing ran, so this uses neither a retry nor a
                         // backoff.
                         if Instant::now() >= ctx.deadline {
                             break;
                         }
-                        let place = match self.after_refusal(&ctx, &tried, &refused).await {
-                            Ok(place) => place,
-                            Err(e) => {
-                                // The answer for the caller is not the last
-                                // refusal but what every node lacks.
-                                if let Some(last) = rejected.last_mut() {
-                                    last.outcome = Err(e.into());
+                        match self.after_refusal(&ctx, &tried, &refused).await {
+                            Ok(place) => {
+                                tracing::info!(
+                                    refused_by = %failed_peer,
+                                    next = %place.peer(),
+                                    plugin = %ctx.task.plugin,
+                                    "the plugin is not loaded there; trying another node"
+                                );
+                                if let Some(reg) = &self.metrics {
+                                    catalog::scheduler_retry(reg, "one_shot", cause.label());
                                 }
-                                break;
+                                tried.insert(place.peer());
+                                self.launch(
+                                    &ctx,
+                                    &mut set,
+                                    &mut running,
+                                    &mut attempts,
+                                    slot,
+                                    place,
+                                    AttemptKind::Retry(cause),
+                                );
+                                continue;
                             }
-                        };
-                        tracing::info!(
-                            refused_by = %failed_peer,
-                            next = %place.peer(),
-                            plugin = %ctx.task.plugin,
-                            "the plugin is not loaded there; trying another node"
-                        );
-                        if let Some(reg) = &self.metrics {
-                            catalog::scheduler_retry(reg, "one_shot", cause.label());
+                            Err(e) => nobody_else = Some(e),
                         }
-                        tried.insert(place.peer());
-                        self.launch(
-                            &ctx,
-                            &mut set,
-                            &mut running,
-                            &mut attempts,
-                            slot,
-                            place,
-                            AttemptKind::Retry(cause),
-                        );
-                        continue;
+                        // The worker that was lost before may be back. That
+                        // is a retry like any other.
+                        if lost.is_none() {
+                            break;
+                        }
+                        cause = RetryCause::LostAfterSend;
                     }
-                    let may_retry = retries + 1 < u32::from(ctx.task.retry.attempts())
+                    let may_retry = used < u32::from(ctx.task.retry.attempts())
                         && Instant::now() < ctx.deadline;
-                    if lost {
-                        if may_retry {
-                            self.cancel_now(failed_peer, run.task_id).await;
-                        } else {
-                            self.cancel_remote(failed_peer, run.task_id);
+                    if let Some(l) = &mut lost {
+                        if may_retry && !l.stopped {
+                            (l.told, l.stopped) = (true, true);
+                            self.cancel_now(l.peer, l.task_id).await;
+                        } else if !l.told {
+                            l.told = true;
+                            self.cancel_remote(l.peer, l.task_id);
                         }
                     }
                     if !may_retry {
@@ -1026,14 +1054,14 @@ impl Dispatcher {
                     if now >= ctx.deadline {
                         break;
                     }
-                    let wait = ctx.task.retry.backoff(retries + 1).min(ctx.deadline - now);
+                    let wait = ctx.task.retry.backoff(used.max(1)).min(ctx.deadline - now);
                     tokio::time::sleep(wait).await;
                     if Instant::now() >= ctx.deadline {
                         break;
                     }
                     // Claimed after the backoff, so the target is eligible
                     // now (a worker excluded or removed meanwhile is not).
-                    let Some(place) = self.claim_failover(&ctx, &tried, Some((cause, failed_peer))) else {
+                    let Some(place) = self.claim_failover(&ctx, &tried, false, lost.as_ref().map(|l| l.peer)) else {
                         tracing::info!(
                             peer = %failed_peer,
                             cause = cause.label(),
@@ -1043,12 +1071,11 @@ impl Dispatcher {
                         break;
                     };
                     let target = place.peer();
-                    retries += 1;
                     tracing::info!(
                         failed = %failed_peer,
                         next = %target,
                         cause = cause.label(),
-                        retry = retries,
+                        retry = used,
                         waited_ms = wait.as_millis() as u64,
                         plugin = %ctx.task.plugin,
                         "retrying a failed attempt"
@@ -1069,7 +1096,7 @@ impl Dispatcher {
                 }
                 () = sleep_until_opt(backup_at) => {
                     speculated = true;
-                    match self.claim_failover(&ctx, &tried, None) {
+                    match self.claim_failover(&ctx, &tried, true, None) {
                         Some(place) => {
                             let target = place.peer();
                             tracing::info!(
@@ -1102,11 +1129,28 @@ impl Dispatcher {
         }
         // Nothing valid: report the most telling result — an answer that
         // broke an integrity guard (acceptance penalises and reports it),
-        // else the last failure — and penalise the other discarded answers.
+        // else the last failure of an attempt that may have run, else the
+        // last failure — and penalise the other discarded answers.
         let pick = rejected
             .iter()
             .position(|r| discarded_penalty(r, &ctx).is_some())
+            .or(may_have_run)
             .unwrap_or(rejected.len().saturating_sub(1));
+        if let (Some(e), Some(picked)) = (nobody_else, rejected.get_mut(pick)) {
+            match &mut picked.outcome {
+                // Nothing ran: the answer for the caller is not the last
+                // refusal but what every node lacks.
+                outcome if may_have_run.is_none() => *outcome = Err(e.into()),
+                Err(DispatchError::RemoteTransport { reason, .. }) => {
+                    let e = match e {
+                        PlacementError::NoMatch(why) => why.to_string(),
+                        e @ PlacementError::NoWorkers => e.to_string(),
+                    };
+                    *reason = format!("{reason}; then {e}");
+                }
+                _ => {}
+            }
+        }
         let replica = if rejected.is_empty() {
             ReplicaResult {
                 peer: first,
@@ -1880,6 +1924,16 @@ struct SlotCtx {
     holders: Arc<parking_lot::Mutex<HashSet<PeerId>>>,
     /// When to start a backup copy of a slow attempt, if at all.
     threshold: Option<Duration>,
+}
+
+/// An attempt that was lost after it was sent. Its worker may still run it.
+struct Lost {
+    peer: PeerId,
+    task_id: TaskId,
+    /// The worker was told to stop it.
+    told: bool,
+    /// Its answer to that was waited for.
+    stopped: bool,
 }
 
 /// An attempt in flight.

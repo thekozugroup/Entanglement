@@ -39,6 +39,8 @@ enum Behaviour {
     NoReports,
     /// Takes a task, and then its connection dies.
     DiesOnTask,
+    /// The same for the next task only.
+    DiesOnce,
     /// Takes a task and answers this much later.
     Slow(Duration),
     /// Takes everything and never answers.
@@ -93,6 +95,10 @@ impl Link for Net {
         match behaviour.unwrap_or_default() {
             Behaviour::Silent => std::future::pending().await,
             Behaviour::DiesOnTask if kind == "task" => {
+                return Err(LinkError::Transport("connection lost".into()));
+            }
+            Behaviour::DiesOnce if kind == "task" => {
+                self.behaviour.lock().remove(&peer);
                 return Err(LinkError::Transport("connection lost".into()));
             }
             Behaviour::Slow(d) if kind == "task" => tokio::time::sleep(d).await,
@@ -399,6 +405,97 @@ async fn a_refusal_moves_the_task_on_and_costs_no_attempt() {
         result.attempts.iter().map(|a| a.kind).collect::<Vec<_>>(),
         [AttemptKind::First, AttemptKind::Retry(RetryCause::Refused)]
     );
+}
+
+/// The only worker with the plugin loses its connection once. The retry goes to
+/// a worker that turns out not to have the plugin, and then back to the first,
+/// as it would without the second. The refusal uses up none of the two
+/// attempts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_task_goes_back_when_the_others_refuse_it() {
+    let w = World::new(2);
+    w.behave(1, Behaviour::NoReports);
+    w.load_on(&[0]).await;
+    w.behave(0, Behaviour::DiesOnce);
+    let d = w.dispatcher(1.0);
+    let mut task = w.task();
+    task.retry.max_attempts = 2;
+    let result = d.dispatch_one_shot(task.clone()).await.expect("runs");
+    assert_eq!(output(&result), b"Hello, x!");
+    let (a, b) = (w.nodes[0].id, w.nodes[1].id);
+    let lost = AttemptKind::Retry(RetryCause::LostAfterSend);
+    assert_eq!(
+        result
+            .attempts
+            .iter()
+            .map(|a| (a.peer, a.kind))
+            .collect::<Vec<_>>(),
+        [(a, AttemptKind::First), (b, lost), (a, lost)]
+    );
+    // The lost copy was stopped before anything else ran.
+    let log: Vec<_> = w
+        .net
+        .log
+        .lock()
+        .iter()
+        .filter(|l| l.1 != "report")
+        .copied()
+        .collect();
+    assert_eq!(log, [(a, "task"), (a, "cancel"), (b, "task"), (a, "task")]);
+    assert_eq!(w.reserved(), 0);
+}
+
+/// A task that may have run somewhere does not fail with `E0404`, which says
+/// that nothing was run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_was_sent_is_not_reported_as_never_run() {
+    let w = World::new(2);
+    w.behave(1, Behaviour::NoReports);
+    w.load_on(&[0]).await;
+    w.behave(0, Behaviour::DiesOnTask);
+    let d = w.dispatcher(1.0);
+    let err = d.dispatch_one_shot(w.task()).await.unwrap_err();
+    assert!(
+        matches!(&err, DispatchError::RemoteTransport { peer, .. } if *peer == w.nodes[0].id),
+        "{err}"
+    );
+    let text = err.to_string();
+    assert!(text.contains("ENTANGLE-E0432"), "{text}");
+    assert!(!text.contains("ENTANGLE-E0404"), "{text}");
+    assert!(text.contains("this node: plugin not loaded"), "{text}");
+    assert!(
+        text.contains("refused the task: plugin not loaded"),
+        "{text}"
+    );
+    assert_eq!(w.sent("task"), 4, "three attempts and a refusal");
+}
+
+/// This node runs every replica for which there is no other node, also when
+/// the others say so only after they were asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn replicas_that_are_refused_run_here() {
+    for replicas in [2, 3] {
+        let w = World::new(2);
+        for i in 0..2 {
+            w.behave(i, Behaviour::NoReports);
+        }
+        w.learn().await;
+        w.load(&w.kernel).await;
+        let mut task = w.task();
+        task.integrity = IntegrityPolicy::Deterministic { replicas };
+        let result = w.dispatcher(1.0).dispatch_one_shot(task.clone()).await;
+        let result = result.expect("this node can run them");
+        assert_eq!(output(&result), b"Hello, x!");
+        assert_eq!(w.sent("task"), 2);
+        assert_eq!(result.replicas.len(), usize::from(replicas));
+        assert!(result.replicas.iter().all(|r| !r.remote));
+        assert_eq!(w.reserved(), 0);
+
+        // Without the plugin here, nobody runs them.
+        w.kernel.unload(&w.plugin).await.unwrap();
+        let err = w.dispatcher(1.0).dispatch_one_shot(task).await.unwrap_err();
+        assert!(err.to_string().contains("ENTANGLE-E0404"), "{err}");
+    }
 }
 
 /// Ten workers that give no report and do not have the plugin: the input goes

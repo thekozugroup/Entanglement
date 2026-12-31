@@ -450,7 +450,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
-| `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. |
+| `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. (When an earlier attempt was sent and lost, the error is `ENTANGLE-E0402` with the reason of that attempt, because the task may have run; the nodes and what they lack are named at its end.) |
 | `ENTANGLE-E0405` | No node is known that could run the task: no worker is in the pool, and this node was not considered. |
 | `ENTANGLE-E0406` | `reputation.toml` cannot be used: it is damaged, too large, or of another version. The daemon starts without what it knew about the reputation of peers and replaces the file. It is not a trust file, so nothing is refused because of it (§11, "Reputation"). |
 | `ENTANGLE-E0409` | `reputation.toml` cannot be written. The daemon goes on and tries again every minute; a restart in the meantime forgets the observations since the last write. |
@@ -1007,7 +1007,8 @@ together do not all go to the same one.
 Nothing ran there, so the task moves on at once and this uses up none of its
 attempts. It asks each node once and stops after 8 moves, because each one
 sends the input again. The node is not asked for this plugin again for 60 s,
-unless a new report lists it.
+unless a new report lists it. A replica of a replicated task that no other node
+is left for runs on this node, if this node can run it.
 
 **When nobody is left** this node asks the workers for new reports, waits at
 most 2 s and at most half of the task's `timeout_ms`, and then refuses the
@@ -1119,7 +1120,8 @@ back up:
 * **Where** — another node that can run the task, in the order above, this
   node included; never one that holds a replica of the same task and never one this replica
   already tried. A single-replica task lost after send may go back to the
-  same worker when there is no other (it may have restarted) and it is still
+  same worker when there is no other (it may have restarted), or when the
+  others refused the task because they do not have the plugin, and it is still
   eligible; an unreachable worker is never retried. The target is chosen
   when the backoff ends, so a worker excluded (reputation) or removed from
   the pool during the backoff is not used.
