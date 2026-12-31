@@ -885,7 +885,7 @@ impl SubmitterMachine {
     /// The executor showed that it is alive, in a way that counts like a
     /// `Pong` ([`Heartbeat::on_progress`]). Called for every verified chunk;
     /// the driver calls it for a `Ping` that arrives while this end's data
-    /// frames are still being written.
+    /// frames are still on their way.
     pub fn on_progress(&mut self) {
         if let Some(hb) = self.heartbeat.as_mut() {
             hb.on_progress();

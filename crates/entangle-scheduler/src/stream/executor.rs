@@ -570,7 +570,7 @@ impl ExecutorMachine {
     /// The submitter showed that it is alive, in a way that counts like a
     /// `Pong` ([`Heartbeat::on_progress`]). Called for accepted input and
     /// credit; the driver calls it for a `Ping` that arrives while this end's
-    /// data frames are still being written.
+    /// data frames are still on their way.
     pub fn on_progress(&mut self) {
         self.heartbeat.on_progress();
     }

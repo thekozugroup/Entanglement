@@ -2358,6 +2358,84 @@ async fn pings_alone_do_not_keep_the_stream() {
     );
 }
 
+/// A transport that takes every frame at once and delivers it over a link of
+/// `rate` bytes per second.
+struct BufferedSend(tokio::sync::mpsc::UnboundedSender<Vec<u8>>);
+
+impl BufferedSend {
+    fn new(mut inner: Box<dyn crate::transport::FrameSend>, rate: u64) -> Self {
+        let (taken, mut buffer) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        tokio::spawn(async move {
+            while let Some(frame) = buffer.recv().await {
+                tokio::time::sleep(Duration::from_millis(frame.len() as u64 * 1000 / rate)).await;
+                if inner.send(&frame).await.is_err() {
+                    return;
+                }
+            }
+            let _ = inner.finish().await;
+        });
+        Self(taken)
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::transport::FrameSend for BufferedSend {
+    async fn send(&mut self, payload: &[u8]) -> Result<(), crate::transport::FrameError> {
+        self.0
+            .send(payload.to_vec())
+            .map_err(|_| crate::transport::FrameError::Io("reset".into()))
+    }
+    async fn finish(&mut self) -> Result<(), crate::transport::FrameError> {
+        Ok(())
+    }
+}
+
+/// The transport has taken all chunks into its buffer, and the plugin
+/// computes. The first credit, and the answer to this end's ping, need longer
+/// than three heartbeats, but a chunk arrives every 600 ms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chunks_in_the_buffer_of_the_transport_keep_the_stream() {
+    use entangle_host::{stream_port, OUTPUT_HANDLE};
+
+    let task = task_with(ChannelSpec {
+        max_chunk_bytes: 64 * 1024,
+        max_total_bytes: 1 << 20,
+        credit_window: 16,
+        heartbeat_ms: 1_000,
+        ..channel()
+    });
+    let (mut handle, machine, exec_io) = driven_pair(
+        &task,
+        StreamCeilings::default(),
+        entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER,
+    )
+    .await;
+    let (mut port, driver_port) = stream_port(1);
+    let plugin = async move {
+        for i in 0..12u8 {
+            port.yield_chunk(OUTPUT_HANDLE, vec![i; 30_000]).await?;
+        }
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        port.yield_chunk(OUTPUT_HANDLE, vec![12]).await
+    };
+    let (send, recv, _) = crate::transport::StreamIo::from(exec_io).into_parts();
+    let executor = tokio::spawn(driver::drive_executor_halves(
+        machine,
+        Box::new(BufferedSend::new(send, 50_000)),
+        recv,
+        driver_port,
+        plugin,
+        None,
+    ));
+    handle.finish_input().await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(40), handle.collect())
+        .await
+        .expect("the stream ends");
+    assert!(result.is_complete(), "{:?}", result.outcome);
+    assert_eq!(result.received_chunks, 13);
+    assert_eq!(executor.await.unwrap().outcome, Ok(()));
+}
+
 /// A `next` that is dropped while it waits (a timeout, a `select!`) does not
 /// lose the chunk that the driver hands out for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

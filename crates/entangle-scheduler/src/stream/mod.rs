@@ -51,6 +51,7 @@ pub mod server;
 pub mod signing;
 pub mod submitter;
 pub mod supervise;
+mod transit;
 pub mod trust;
 pub mod validate;
 

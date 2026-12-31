@@ -34,7 +34,8 @@
 //! On a slow link this end's own `Ping` waits behind its data, and so does
 //! the answer to it. What a peer cannot send unless it is alive therefore
 //! counts like a `Pong`: a chunk, an input chunk, a grant of credit, and a
-//! `Ping` that arrives while this end's data frames are still being written.
+//! `Ping` that arrives while this end's data frames are still being written,
+//! or can still be on their way after the transport took them (`transit.rs`).
 //!
 //! On the submitter, a write that fails does not end the stream by itself:
 //! frames the executor sent before it went away are read first, for as long
@@ -63,6 +64,7 @@ use super::frame::{
 use super::heartbeat::MISSED_PONGS_LIMIT;
 use super::partial::{finalize, StreamContext, StreamOutcome, StreamResult};
 use super::submitter::{ChunkPoll, InputSend, SubmitterMachine, SubmitterOptions, VerifiedChunk};
+use super::transit::InTransit;
 use super::trust::{StreamTrust, TrustTimer};
 use super::StreamEvent;
 use crate::remote::PeerAllowlist;
@@ -175,6 +177,8 @@ pub(super) struct Writing {
     pub(super) progress: watch::Receiver<WriteProgress>,
     /// Frames handed to the data queue.
     pub(super) handed: u64,
+    /// The frames of the data queue that the peer has not confirmed.
+    in_transit: InTransit,
     /// Set: the writer drops the chunks that are still in its queue.
     pub(super) withhold: Arc<AtomicBool>,
     /// Aborted when dropped: what was not written by then is not sent.
@@ -190,19 +194,46 @@ impl Writing {
         self.withhold.store(true, Ordering::Release);
     }
 
-    /// `true` while data frames of this end wait to be written and the
-    /// writer has completed one within the last three heartbeats.
+    /// Queue `frame` in `out`. For a `Ping`, note how much data was written
+    /// before it.
+    fn queue(&mut self, frame: Frame, out: &mut Outbound) -> Result<(), StreamError> {
+        if let Frame::Ping { seq, .. } = &frame {
+            let written = self.progress.borrow().data;
+            self.in_transit.ping(*seq, written);
+        }
+        out.push(frame)
+    }
+
+    /// `true` when `frame` is a `Ping` that counts like a `Pong`: this end's
+    /// data is still on its way, so its own pings, or the answers to them,
+    /// can be waiting behind it.
     ///
-    /// Both are needed. Without the first, a peer that lost this end's pongs
-    /// could keep a stream open with pings alone. Without the second, a
-    /// transport that takes no more data would look alive.
-    fn backlog_moves(&self, out: &Outbound, heartbeat: Duration, now: Instant) -> bool {
+    /// Without that condition, a peer whose pongs are lost could keep a
+    /// stream open with pings alone.
+    fn ping_counts(
+        &self,
+        frame: &Frame,
+        out: &Outbound,
+        heartbeat: Duration,
+        now: Instant,
+    ) -> bool {
+        matches!(frame, Frame::Ping { .. }) && self.data_moves(out, heartbeat, now)
+    }
+
+    /// While data frames wait to be written: `true` if the writer has
+    /// completed one within the last three heartbeats. A transport that takes
+    /// no more data does not look alive.
+    ///
+    /// Once the transport has taken all of them: `true` for as long as the
+    /// unconfirmed ones may need on a slow link ([`InTransit`]).
+    fn data_moves(&self, out: &Outbound, heartbeat: Duration, now: Instant) -> bool {
         let progress = *self.progress.borrow();
-        let waiting = !out.data.is_empty() || progress.data < self.handed;
-        waiting
-            && progress.last_data.is_some_and(|at| {
-                now.saturating_duration_since(at) <= heartbeat * MISSED_PONGS_LIMIT
-            })
+        if out.data.is_empty() && progress.data >= self.handed {
+            return self.in_transit.may_be_moving(now);
+        }
+        progress
+            .last_data
+            .is_some_and(|at| now.saturating_duration_since(at) <= heartbeat * MISSED_PONGS_LIMIT)
     }
 }
 
@@ -246,6 +277,7 @@ pub(super) fn spawn_writer(mut send: Box<dyn FrameSend>) -> Writing {
         data,
         progress,
         handed: 0,
+        in_transit: InTransit::default(),
         withhold,
         task: AbortOnDrop(task),
     }
@@ -456,7 +488,7 @@ where
                 None => {}
             }
         }
-        move_frames_executor(&mut m, &mut out);
+        move_frames_executor(&mut m, &mut wq, &mut out);
         while let Some(event) = m.poll_event() {
             if let (StreamEvent::Stalled(_), Some(reg)) = (&event, &metrics) {
                 entangle_observability::catalog::stream_stalled(reg, StallReaction::Wait.outcome());
@@ -493,9 +525,8 @@ where
                     match decode_frame(&bytes, Side::Submitter) {
                         Ok(frame) => {
                             let now = Instant::now();
-                            if matches!(frame, Frame::Ping { .. })
-                                && wq.backlog_moves(&out, m.limits().heartbeat, now)
-                            {
+                            wq.in_transit.heard(&frame, now);
+                            if wq.ping_counts(&frame, &out, m.limits().heartbeat, now) {
                                 m.on_progress();
                             }
                             let _ = m.on_frame(frame, now);
@@ -531,6 +562,7 @@ where
             permit = wq.data.reserve(), if !out.data.is_empty() => match permit {
                 Ok(permit) => {
                     if let Some(frame) = out.data.pop_front() {
+                        wq.in_transit.handed(frame.len(), Instant::now());
                         permit.send(frame);
                         wq.handed += 1;
                     }
@@ -630,9 +662,9 @@ where
     }
 }
 
-fn move_frames_executor(m: &mut ExecutorMachine, out: &mut Outbound) {
+fn move_frames_executor(m: &mut ExecutorMachine, wq: &mut Writing, out: &mut Outbound) {
     while let Some(frame) = m.poll_transmit() {
-        if let Err(e) = out.push(frame) {
+        if let Err(e) = wq.queue(frame, out) {
             m.fail(StreamError::Transport(e.to_string()));
         }
     }
@@ -1283,7 +1315,7 @@ async fn drive_submitter(
             }
         }
         while let Some(frame) = m.poll_transmit() {
-            if let Err(e) = out.push(frame) {
+            if let Err(e) = wq.queue(frame, &mut out) {
                 m.fail(StreamError::Transport(e.to_string()));
             }
         }
@@ -1297,7 +1329,7 @@ async fn drive_submitter(
         }
         // A reaction may have queued an `Extend` or a `Cancel`.
         while let Some(frame) = m.poll_transmit() {
-            if let Err(e) = out.push(frame) {
+            if let Err(e) = wq.queue(frame, &mut out) {
                 m.fail(StreamError::Transport(e.to_string()));
             }
         }
@@ -1325,9 +1357,8 @@ async fn drive_submitter(
                         Ok(frame) => {
                             let now = Instant::now();
                             let is_chunk = matches!(frame, Frame::Chunk(_));
-                            if matches!(frame, Frame::Ping { .. })
-                                && wq.backlog_moves(&out, m.heartbeat_interval(), now)
-                            {
+                            wq.in_transit.heard(&frame, now);
+                            if wq.ping_counts(&frame, &out, m.heartbeat_interval(), now) {
                                 m.on_progress();
                             }
                             if m.on_frame(frame, now).is_ok() && is_chunk && writer_lost.is_some() {
@@ -1366,6 +1397,7 @@ async fn drive_submitter(
             permit = wq.data.reserve(), if !out.data.is_empty() => match permit {
                 Ok(permit) => {
                     if let Some(frame) = out.data.pop_front() {
+                        wq.in_transit.handed(frame.len(), Instant::now());
                         permit.send(frame);
                         wq.handed += 1;
                     }
@@ -1631,6 +1663,7 @@ mod tests {
         let heartbeat = Duration::from_secs(1);
         let now = Instant::now() + Duration::from_secs(60);
         let ago = |secs| Some(now - Duration::from_secs(secs));
+        let unconfirmed = std::cell::Cell::new(0);
         let moves = |handed, data, last_data, waiting: Option<Vec<u8>>| {
             let (urgent, _) = mpsc::channel(1);
             let (data_tx, _) = mpsc::channel(1);
@@ -1639,11 +1672,16 @@ mod tests {
                 data,
                 last_data,
             });
+            let mut in_transit = InTransit::default();
+            if unconfirmed.get() > 0 {
+                in_transit.handed(unconfirmed.get(), now - Duration::from_secs(5));
+            }
             let writing = Writing {
                 urgent,
                 data: data_tx,
                 progress,
                 handed,
+                in_transit,
                 withhold: Arc::default(),
                 task: AbortOnDrop(tokio::spawn(async {})),
             };
@@ -1651,7 +1689,7 @@ mod tests {
                 data: waiting.into_iter().collect(),
                 ..Outbound::default()
             };
-            writing.backlog_moves(&out, heartbeat, now)
+            writing.data_moves(&out, heartbeat, now)
         };
         // Frames wait in the writer's queue, or in front of it, and the last
         // one was written a moment ago.
@@ -1659,6 +1697,11 @@ mod tests {
         assert!(moves(3, 3, ago(3), Some(vec![0])));
         // Everything is written: nothing holds this end's pings back.
         assert!(!moves(3, 3, ago(0), None));
+        unconfirmed.set(100);
+        assert!(!moves(3, 3, ago(0), None));
+        // Unless the transport may still be busy with what it took.
+        unconfirmed.set(1 << 20);
+        assert!(moves(3, 3, ago(5), None));
         // The transport takes nothing any more, or never did.
         assert!(!moves(5, 3, ago(4), None));
         assert!(!moves(5, 0, None, None));
