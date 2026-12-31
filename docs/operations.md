@@ -2899,14 +2899,16 @@ whichever transport it picks. The serving side's `transport` label is the
 transport that carried the frame (`iroh` covers LAN dialling).
 
 **What a connection to the iroh endpoint can hold.** A peer that is not in
-`peers.toml`, or is revoked there, is closed right after the QUIC handshake:
-nothing it sends is read, and it takes none of the places below. The numbers
-are fixed:
+`peers.toml`, or is revoked there, is closed right after the QUIC handshake, and
+it takes none of the places for open connections. Until that decision the
+endpoint holds at most 64 KiB of what the peer sent, and none of it is given to
+the program. The numbers are fixed:
 
 | Limit | Value | Past it |
 |---|---|---|
 | Open connections, for tasks and for streams separately | 256 in total, 16 per peer | the connection is closed as "busy"; the caller reports `ENTANGLE-E0320` and may use another transport |
-| Handshakes in progress | 64 in total, 8 per source (one IPv4 address, one IPv6 /64, or one key behind a relay) | the packet is refused. From 32 on, a source must first prove that it receives packets at its address |
+| Handshakes in progress from sources that proved that they receive packets at their address | 64 in total, 8 per source (one IPv4 address, one IPv6 /64, or one key behind a relay) | the packet is refused |
+| Handshakes in progress without this proof | 32 in total, 1 per source | the source is asked for the proof (a QUIC retry), which a peer gives by itself; the packet takes no place |
 | Handshake | 10 s | dropped |
 | First request on a connection, and the header of every request | 10 s | the connection is closed |
 | Body of a request | 10 s plus its size at 64 KiB/s | the connection is closed |
@@ -2950,6 +2952,8 @@ the task or stream server.
 
 Being on the peer allowlist is not enough to make this node run anything
 (spec §6.1.1): every remote task frame and every stream `Open` must also carry
+| Open streams on one connection | 4 | the peer waits before it opens another one |
+| Data that a peer sent and nobody has read yet | 1.25 MB per stream, 5 MB per connection, also on connections that this node opened | the peer waits before it sends more |
 a biscuit capability token (spec §6.6). Control frames (cancel, heartbeat)
 carry none, since they never execute anything.
 

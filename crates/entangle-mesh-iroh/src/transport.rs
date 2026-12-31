@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
-use iroh::endpoint::{Connection, ConnectionError, PathId, RecvStream, SendStream};
+use iroh::endpoint::{
+    ConnectError, ConnectingError, Connection, ConnectionError, PathId, QuicTransportConfig,
+    RecvStream, SendStream, TransportErrorCode,
+};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -31,6 +34,44 @@ const ROUTED_QUEUE_DEPTH: usize = 64;
 /// A live `mesh.iroh` transport.
 ///
 /// Cheap to clone-by-`Arc`; the underlying [`Endpoint`] is itself a handle.
+/// Streams a peer may have open at the same time on one connection. An
+/// exchange and a stream task use one each.
+const MAX_PEER_STREAMS: u32 = 4;
+
+/// Bytes a peer may send on one stream before this side reads them: enough
+/// for 12.5 MB/s at a round trip of 100 ms.
+const STREAM_WINDOW: u32 = 1_250_000;
+
+/// Bytes a peer may send on one connection before this side reads them. This
+/// is what a connection can hold of data that nobody reads. It has room for
+/// every stream to be full, so that unread streams do not keep the one that
+/// is being read from receiving data.
+const CONNECTION_WINDOW: u32 = MAX_PEER_STREAMS * STREAM_WINDOW;
+
+/// The same before the peer is known and allowed: a dialler can send data
+/// together with its first packets.
+const START_WINDOW: u32 = 64 * 1024;
+
+/// The flow control of every connection, inbound and outbound. Without
+/// limits of its own an endpoint accepts 100 streams of each kind and has no
+/// limit for all of them together. Unidirectional streams and datagrams are
+/// not part of any protocol here and are refused.
+fn flow_control() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(MAX_PEER_STREAMS.into())
+        .max_concurrent_uni_streams(0u32.into())
+        .stream_receive_window(STREAM_WINDOW.into())
+        .receive_window(START_WINDOW.into())
+        .datagram_receive_buffer_size(None)
+        .build()
+}
+
+/// Let the peer of `conn`, which is known and allowed, send as much as the
+/// protocols need.
+pub(crate) fn open_window(conn: &Connection) {
+    conn.set_receive_window(CONNECTION_WINDOW.into());
+}
+
 #[derive(Clone)]
 pub struct MeshIroh {
     config: MeshIrohConfig,
@@ -176,6 +217,7 @@ impl MeshIroh {
             .secret_key(secret)
             .alpns(config.accepted_alpns())
             .relay_mode(relay_mode)
+            .transport_config(flow_control())
             // Replace iroh's default `0.0.0.0` + `[::]` sockets with exactly
             // the address the operator configured, so `bind` means bind.
             .clear_ip_transports()
@@ -223,13 +265,19 @@ impl MeshIroh {
     ) -> Result<MeshConn, MeshIrohError> {
         let dialing = async {
             let addr = self.peer_addr(peer).await?;
-            self.endpoint
-                .connect(addr, alpn)
-                .await
-                .map_err(|e| MeshIrohError::Connect {
-                    peer: peer.peer_id,
-                    reason: e.to_string(),
-                })
+            let mut again = MAX_REPEATED_DIALS;
+            loop {
+                match self.endpoint.connect(addr.clone(), alpn).await {
+                    Err(e) if again > 0 && is_misplaced_token(&e) => again -= 1,
+                    dialled => {
+                        return dialled.map_err(|e| MeshIrohError::Connect {
+                            peer: peer.peer_id,
+                            reason: e.to_string(),
+                        })
+                    }
+                }
+            }
+        open_window(&conn.inner);
         };
         let conn = match timeout(self.config.connect_timeout, dialing).await {
             Ok(conn) => conn?,
@@ -387,6 +435,27 @@ impl MeshIroh {
         }
         Ok(addr)
     }
+}
+
+/// How often a dial is repeated after [`is_misplaced_token`].
+const MAX_REPEATED_DIALS: usize = 4;
+
+/// Whether a dial failed because the packet that proves this node's address
+/// reached the peer from another one of its addresses first. A dial sends its
+/// first packets to every known address of the peer, which can be from
+/// several addresses of this node, and the peer accepts the proof only from
+/// the one it was made for. Another dial may arrive in the right order.
+fn is_misplaced_token(e: &ConnectError) -> bool {
+    let (ConnectError::Connection { source, .. }
+    | ConnectError::Connecting {
+        source: ConnectingError::ConnectionError { source, .. },
+        ..
+    }) = e
+    else {
+        return false;
+    };
+    matches!(source, ConnectionError::ConnectionClosed(close)
+        if close.error_code == TransportErrorCode::INVALID_TOKEN)
 }
 
 fn secret_seed(identity: &IdentityKeyPair) -> Result<[u8; 32], MeshIrohError> {
