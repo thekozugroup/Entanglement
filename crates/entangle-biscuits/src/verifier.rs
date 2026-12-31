@@ -58,7 +58,8 @@ pub struct ExtractedFacts {
 ///
 /// Every key in a token is an Ed25519 key. This crate makes no other, and a
 /// block that a P-256 key signs has more than one revocation id for the same
-/// content. A third party's block is parsed, so that the refusal can name it.
+/// content. A third party's block with an Ed25519 key is parsed here; reading
+/// the token's content refuses it, on every path, with an error that names it.
 pub(crate) fn token_limits() -> DeserializationLimits {
     let ed25519 = Some(HashSet::from([Algorithm::Ed25519]));
     let mut limits = DeserializationLimits::allow_everything();

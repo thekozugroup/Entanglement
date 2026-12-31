@@ -477,6 +477,20 @@ mod tests {
         IdentityKeyPair::generate()
     }
 
+    /// Both proofs of a session sign the initiator's nonce, so a proof counts
+    /// in one session only.
+    #[test]
+    fn every_initiator_requests_with_its_own_nonce() {
+        let nonce = || {
+            Initiator::start(make_keypair(), "Alice".into())
+                .request()
+                .nonce
+        };
+        let (a, b) = (nonce(), nonce());
+        assert_ne!(a, b);
+        assert!(a != [0; 32] && b != [0; 32]);
+    }
+
     /// Full happy-path: both sides end up with matching peer_ids and fingerprints.
     #[test]
     fn pairing_happy_path_yields_matching_pairs() {

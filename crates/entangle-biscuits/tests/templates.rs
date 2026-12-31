@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
-use biscuit_auth::builder::{BlockBuilder, Fact, Term};
-use biscuit_auth::Biscuit;
+use biscuit_auth::builder::{Algorithm, BlockBuilder, Fact, Term};
+use biscuit_auth::datalog::SymbolTable;
+use biscuit_auth::{Biscuit, PrivateKey};
 use entangle_biscuits::templates::{
     attenuate_agent_session, attenuate_for_request, attenuate_gpu_job, late_arrival_grace_secs,
     mint_mesh_peer, present_for_request, root_keypair, root_public_key, verify_agent_session,
@@ -169,6 +170,157 @@ fn malformed_and_oversized_bytes_are_refused() {
         let err = verify_request(&junk, &check(&root, b.id(), TASK)).unwrap_err();
         assert!(matches!(err, TokenError::Malformed(_)), "{err}");
     }
+}
+
+/// Every key in a token is an Ed25519 key, also on the paths of this module:
+/// the key that the authority block names for the next block, the one that an
+/// appended block names, a third party's.
+#[test]
+fn keys_of_other_algorithms_are_refused() {
+    let (w, b) = (Node::new(), Node::new());
+    let root_key = root_keypair(&w.key).unwrap();
+    let root = root_key.public();
+    let verifier = RequestVerifier::new(&w.public()).unwrap();
+    let issuer = w.public();
+    let block = |fact: &str| BlockBuilder::new().fact(fact).unwrap();
+    let request_block = || {
+        block(&format!("expires({})", NOW + 30))
+            .fact(format!("nonce(\"{}\")", hex::encode([1; 16])).as_str())
+            .unwrap()
+            .fact(format!("request_binding(\"{}\")", hex::encode(BINDING)).as_str())
+            .unwrap()
+    };
+    // The same grant as `mint_mesh_peer` makes, with a chosen next key.
+    let grant_with = |next: &PrivateKey| {
+        Biscuit::builder()
+            .fact(format!("peer(\"{}\")", b.id().to_hex()).as_str())
+            .unwrap()
+            .fact("capability(\"mesh.peer\")")
+            .unwrap()
+            .build_with_key_pair(&root_key, SymbolTable::default(), next)
+            .unwrap()
+    };
+    let malformed = |what: &str, outcome: Result<(), TokenError>| {
+        let err = outcome.expect_err(what);
+        assert!(matches!(err, TokenError::Malformed(_)), "{what}: {err}");
+        assert!(err.to_string().starts_with("ENTANGLE-E0451"), "{err}");
+    };
+    let refused = |what: &str, token: &Biscuit| {
+        let t = token.to_vec().unwrap();
+        Biscuit::from(&t, root).expect("control: the library accepts it");
+        let grant = verify_mesh_peer_grant(&t, &issuer, b.id(), NOW);
+        malformed(what, grant.map(drop));
+        let gpu = verify_gpu_job(&t, &root, b.id(), NOW, true);
+        malformed(what, gpu.map(drop));
+        let session = verify_agent_session(&t, &root, b.id(), "s", NOW);
+        malformed(what, session.map(drop));
+        let request = verifier.verify_at(&t, b.id(), BINDING, TASK, NOW);
+        malformed(what, request.map(drop));
+        malformed(what, attenuate_gpu_job(&t, &issuer, None).map(drop));
+        let present = present_for_request(&t, &issuer, BINDING, NOW);
+        malformed(what, present.map(drop));
+    };
+
+    let grant = grant_with(&PrivateKey::new());
+    for algorithm in [Algorithm::Secp256r1, Algorithm::Secp384r1] {
+        let other = PrivateKey::new_with_algorithm(algorithm);
+        refused("authority block", &grant_with(&other));
+        for restriction in [
+            block("gpu_job(true)"),
+            block("agent_session(\"s\")"),
+            request_block(),
+        ] {
+            let appended = grant.append_with_key(&other, restriction).unwrap();
+            refused("appended block", &appended);
+        }
+        let third = grant.third_party_request().unwrap();
+        let signed = third.create_block(&other, request_block()).unwrap();
+        let token = grant.append_third_party(other.public(), signed).unwrap();
+        refused("third party", &token);
+    }
+
+    // Controls: the same tokens with Ed25519 keys.
+    let t = grant.to_vec().unwrap();
+    verify_mesh_peer_grant(&t, &issuer, b.id(), NOW).unwrap();
+    let append = |facts| {
+        let token = grant.append_with_key(&PrivateKey::new(), facts).unwrap();
+        token.to_vec().unwrap()
+    };
+    let gpu = append(block("gpu_job(true)"));
+    verify_gpu_job(&gpu, &root, b.id(), NOW, true).unwrap();
+    let request = append(request_block());
+    verifier
+        .verify_at(&request, b.id(), BINDING, TASK, NOW)
+        .unwrap();
+}
+
+/// A block that another key than the token's own chain signs is refused, also
+/// if it only narrows the token.
+#[test]
+fn blocks_of_a_third_party_are_refused() {
+    let (w, b) = (Node::new(), Node::new());
+    let root = root_public_key(&w.public()).unwrap();
+    let verifier = RequestVerifier::new(&w.public()).unwrap();
+    let other = PrivateKey::new();
+    let expires = |t: i64| {
+        BlockBuilder::new()
+            .fact(format!("expires({t})").as_str())
+            .unwrap()
+    };
+    let with_third_party = |token: &[u8]| {
+        let token = Biscuit::from(token, root).unwrap();
+        let request = token.third_party_request().unwrap();
+        let block = request.create_block(&other, expires(NOW + 20)).unwrap();
+        let token = token.append_third_party(other.public(), block).unwrap();
+        token.to_vec().unwrap()
+    };
+    let refused = |outcome: Result<(), TokenError>| {
+        let err = outcome.unwrap_err();
+        assert!(matches!(err, TokenError::UnexpectedContent(_)), "{err}");
+        assert!(err.to_string().contains("third party"), "{err}");
+    };
+
+    let token = grant(&w, &b);
+    let foreign = with_third_party(&token);
+    refused(verify_mesh_peer_grant(&foreign, &w.public(), b.id(), NOW).map(drop));
+    let gpu = attenuate_gpu_job(&token, &w.public(), None).unwrap();
+    let gpu = with_third_party(&gpu);
+    refused(verify_gpu_job(&gpu, &root, b.id(), NOW, true).map(drop));
+    let session = attenuate_agent_session(&token, &w.public(), "s", NOW + 30, NOW).unwrap();
+    let session = with_third_party(&session);
+    refused(verify_agent_session(&session, &root, b.id(), "s", NOW).map(drop));
+    // The foreign block before the presenter's own block, and after it.
+    let before = present_for_request(&foreign, &w.public(), BINDING, NOW).unwrap();
+    let after = present_for_request(&token, &w.public(), BINDING, NOW).unwrap();
+    for presented in [before, with_third_party(&after)] {
+        refused(
+            verifier
+                .verify_at(&presented, b.id(), BINDING, TASK, NOW)
+                .map(drop),
+        );
+    }
+
+    // Control: the same block signed by the token's own chain.
+    let own = append_raw(&after, &w, &[&format!("expires({})", NOW + 20)], &[]);
+    verifier
+        .verify_at(&own, b.id(), BINDING, TASK, NOW)
+        .unwrap();
+}
+
+#[test]
+fn every_presentation_has_its_own_nonce() {
+    let (w, b) = (Node::new(), Node::new());
+    let root = root_public_key(&w.public()).unwrap();
+    let token = grant(&w, &b);
+    let nonce = || {
+        let t = present_for_request(&token, &w.public(), BINDING, NOW).unwrap();
+        verify_request(&t, &check(&root, b.id(), TASK))
+            .unwrap()
+            .nonce
+    };
+    let (first, second) = (nonce(), nonce());
+    assert_ne!(first, second);
+    assert!(first != [0; 16] && second != [0; 16]);
 }
 
 #[test]

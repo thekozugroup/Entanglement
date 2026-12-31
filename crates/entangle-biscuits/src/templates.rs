@@ -34,11 +34,12 @@
 //! The verifier ([`verify_request`], [`RequestVerifier`]) then requires, in
 //! this order: the token parses and its signature chain verifies under the
 //! verifier's **own** public key; every block holds only facts this module
-//! defines (grant facts only in the authority block); the `peer` fact names
-//! the presenter; `capability("mesh.peer")` is granted; no `expires` in the
-//! chain has passed — the per-request block's own one give or take the
-//! late-arrival grace of a large frame ([`late_arrival_grace_secs`]), every
-//! other one strictly; the tightest `expires` exists and is no more than
+//! defines (grant facts only in the authority block) and none is signed by a
+//! third party; the `peer` fact names the presenter; `capability("mesh.peer")`
+//! is granted; no `expires` in the chain has passed — the per-request block's
+//! own one give or take the late-arrival grace of a large frame
+//! ([`late_arrival_grace_secs`]), every other one strictly; the tightest
+//! `expires` exists and is no more than
 //! [`REQUEST_TOKEN_TTL_SECS`] + [`MAX_CLOCK_SKEW_SECS`] away; every
 //! `request_binding` equals the request's digest; there is exactly one
 //! nonce; every template restriction in the chain is satisfied by the
@@ -177,7 +178,8 @@ pub enum TokenError {
          nodes hold a mesh.peer token"
     )]
     Missing,
-    /// ENTANGLE-E0451: the bytes are not a biscuit, or are too large.
+    /// ENTANGLE-E0451: the bytes are not a biscuit, are too large, or hold a
+    /// key of another algorithm than Ed25519.
     #[error("ENTANGLE-E0451: capability token is malformed: {0}")]
     Malformed(String),
     /// ENTANGLE-E0452: the signature chain does not verify under the
@@ -236,7 +238,7 @@ pub enum TokenError {
     Revoked,
     /// ENTANGLE-E0461: a block holds something other than this module's
     /// facts (a rule, a check, an unknown fact, a grant fact outside the
-    /// authority block, a duplicate holder).
+    /// authority block, a duplicate holder), or a third party signed it.
     #[error("ENTANGLE-E0461: capability token contains content this node does not accept: {0}")]
     UnexpectedContent(String),
     /// ENTANGLE-E0462: a template restriction in the token (`gpu_job`,
@@ -538,14 +540,23 @@ struct Scanned {
 
 /// Read every block's facts. Anything but a template fact — a rule, a check,
 /// an unknown predicate, a grant fact (`peer`, `capability`) outside the
-/// authority block, a restriction fact inside it, a second `peer` — rejects
-/// the token: a verifier that skipped what it does not understand could be
-/// made to skip a restriction.
+/// authority block, a restriction fact inside it, a second `peer`, a block
+/// signed by a third party — rejects the token: a verifier that skipped what
+/// it does not understand could be made to skip a restriction.
 fn scan(biscuit: &Biscuit) -> Result<Scanned, TokenError> {
     let mut s = Scanned {
         blocks: biscuit.block_count(),
         ..Scanned::default()
     };
+    if let Some(index) = biscuit
+        .external_public_keys()
+        .iter()
+        .position(Option::is_some)
+    {
+        return Err(TokenError::UnexpectedContent(format!(
+            "block {index}: signed by a third party"
+        )));
+    }
     for index in 0..s.blocks {
         let source = biscuit
             .print_block_source(index)

@@ -809,6 +809,25 @@ mod tests {
         }
     }
 
+    /// Both proofs of a session sign the host's nonce, so a proof counts in
+    /// one session only.
+    #[test]
+    fn every_host_session_offers_its_own_nonce() {
+        let kp = IdentityKeyPair::generate();
+        let nonce = || {
+            let h = host(DEFAULT_SESSION_TTL, DEFAULT_MAX_ATTEMPTS);
+            let hello = Dialer::new(&kp, "laptop", h.code()).hello();
+            let reply = h.handle(*kp.public().as_bytes(), &hello.encode().unwrap());
+            match PairingWire::decode(&reply).unwrap() {
+                PairingWire::Offer(o) => o.nonce,
+                other => panic!("expected an offer, got {other:?}"),
+            }
+        };
+        let (a, b) = (nonce(), nonce());
+        assert_ne!(a, b);
+        assert!(a != [0; 32] && b != [0; 32]);
+    }
+
     #[test]
     fn correct_code_pairs_both_sides_mutually() {
         let h = host(DEFAULT_SESSION_TTL, DEFAULT_MAX_ATTEMPTS);

@@ -87,6 +87,13 @@ mod tests {
     }
 
     #[test]
+    fn generated_codes_differ() {
+        // 20 equal codes out of 900,000 by chance do not happen.
+        let first = PairingCode::generate();
+        assert!((0..19).any(|_| PairingCode::generate() != first));
+    }
+
+    #[test]
     fn display_grouped_inserts_dash() {
         let code = PairingCode::from_u32(123_456).unwrap();
         assert_eq!(code.display_grouped(), "123-456");
