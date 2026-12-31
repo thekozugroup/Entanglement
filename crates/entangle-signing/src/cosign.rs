@@ -355,8 +355,10 @@ const COPIES_PREFIX: &str = "cosign-";
 const COPIES_STALE: Duration = Duration::from_secs(3600);
 
 /// A new directory in `parent`, with mode 0700 and removed when dropped.
-/// Removes what killed processes left there.
+/// Removes what killed processes left there. Refused in the state directory of
+/// another user, who could not use what root creates there.
 fn private_dir(parent: &Path) -> std::io::Result<tempfile::TempDir> {
+    entangle_fsutil::check_owner(parent.parent().unwrap_or(parent))?;
     entangle_fsutil::create_private_dir(parent)?;
     for old in std::fs::read_dir(parent)?.flatten() {
         let stale = || {
@@ -954,6 +956,22 @@ printf '%s\n' "$issuer" | grep -Eq -- "$(printf %s "$7" | sed 's/(?:/(/')" || { 
             p.program = d.path().join("no-such-program");
             assert!(p.verify(b"sig", Some(&bundle_with("s"))).is_err());
             assert!(empty());
+
+            // Nothing is created in the state directory of another user.
+            let other = d.path().join("other");
+            std::fs::create_dir(&other).unwrap();
+            // Only root can give it away. Another user takes one of root.
+            let other = match std::os::unix::fs::chown(&other, Some(65534), None) {
+                Ok(()) => other,
+                Err(_) => PathBuf::from("/usr"),
+            };
+            p.copies_in = Some(other.join("entangle-tmp"));
+            let e = p.verify(b"sig", Some(&bundle_with("s"))).unwrap_err();
+            assert!(
+                e.to_string().contains("run the command as its owner"),
+                "{e}"
+            );
+            assert!(!other.join("entangle-tmp").exists());
 
             // Created with the parents, for the owner only.
             let fresh = d.path().join("fresh/tmp");
