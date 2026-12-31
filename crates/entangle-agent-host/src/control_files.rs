@@ -24,6 +24,9 @@ pub enum Compare {
     /// Whether it is the same file. For code, rules and instructions with
     /// settings at the top. Its text is not kept.
     Contents,
+    /// Nothing: the path is a directory with more entries than are looked at,
+    /// so files in it may be missing from the comparison.
+    TooMany,
 }
 
 /// One file to look at before and after a session.
@@ -45,9 +48,10 @@ impl ControlFile {
     }
 
     /// The files in `dir` and the directories in it, `depth` levels deep,
-    /// that `is_one` accepts by name. At most [`MAX_ENTRIES`] entries are
-    /// looked at; if there are more, `dir` itself is returned, which counts
-    /// as a file that cannot be read.
+    /// that `is_one` accepts by name. At most [`MAX_ENTRIES`] of these are
+    /// returned, and in more than one level at most that many entries are
+    /// looked at. If there are more, the directory itself is returned with
+    /// [`Compare::TooMany`].
     pub(crate) fn in_dir(
         dir: &Utf8Path,
         depth: usize,
@@ -56,12 +60,20 @@ impl ControlFile {
     ) -> Vec<Self> {
         let mut out = Vec::new();
         let mut left = MAX_ENTRIES;
+        // A single level can be a directory of the user with any other files.
+        let one_level = depth <= 1;
         let mut dirs = vec![(dir.to_owned(), depth)];
         while let Some((dir, depth)) = dirs.pop() {
             for entry in dir.read_dir_utf8().into_iter().flatten().flatten() {
+                if one_level && !is_one(entry.file_name()) {
+                    continue;
+                }
                 left -= 1;
                 if left == 0 {
-                    out.push(Self { path: dir, compare });
+                    out.push(Self {
+                        path: dir,
+                        compare: Compare::TooMany,
+                    });
                     return out;
                 }
                 let path = entry.into_path();
@@ -111,6 +123,7 @@ impl Original {
                 read_optional(&path).map_err(|e| e.to_string())
             }
             Compare::Contents => digest(&path).map_err(|e| e.to_string()),
+            Compare::TooMany => Err(format!("it has more than {MAX_ENTRIES} entries")),
         };
         let (bytes, unreadable) = match read {
             Ok(bytes) => (bytes.unwrap_or_default(), None),
@@ -155,7 +168,7 @@ impl Original {
         match self.compare {
             Compare::Settings => Some(self.bytes.clone()),
             Compare::ClaudeState => Some(sections(&self.bytes, MCP_SECTIONS)),
-            Compare::Contents => None,
+            Compare::Contents | Compare::TooMany => None,
         }
     }
 
@@ -516,10 +529,8 @@ mod tests {
         }
         // A directory that contains itself.
         symlink("..", root.join("a/loop")).unwrap();
-        let list = |depth| {
-            let is_one = |n: &str| n.ends_with(".md");
-            ControlFile::in_dir(&root, depth, Compare::Contents, is_one)
-        };
+        let is_one = |n: &str| n.ends_with(".md");
+        let list = |depth| ControlFile::in_dir(&root, depth, Compare::Contents, is_one);
         assert_eq!(list(1).len(), 1);
         assert_eq!(list(2).len(), 2);
         for i in 0..MAX_ENTRIES {
@@ -528,7 +539,19 @@ mod tests {
         // Reported as a file that cannot be read.
         let last = list(2).pop().unwrap();
         assert_eq!(last.path, root.join("a"));
-        assert!(Original::absent(last).change().is_some());
+        assert!(Original::absent(last.clone()).change().is_some());
+        assert_eq!(Original::read(last).change(), None, "it was so before");
+        // Other files do not count in a single level.
+        let list = || ControlFile::in_dir(&root.join("a"), 1, Compare::Settings, is_one);
+        let files = list();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, root.join("a/y.md"));
+        for i in 0..MAX_ENTRIES {
+            fs::write(root.join(format!("a/{i}.md")), "").unwrap();
+        }
+        let files = list();
+        assert!(files.len() <= MAX_ENTRIES);
+        assert_eq!(files.last().unwrap().compare, Compare::TooMany);
     }
 
     #[test]

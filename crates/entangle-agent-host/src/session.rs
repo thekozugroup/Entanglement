@@ -73,6 +73,10 @@ impl AgentSession {
                     "{} cannot be read, so a change of it in this session will not be noticed: {e}",
                     original.path
                 )),
+                Some(e) if original.compare == Compare::TooMany => found.notes.push(format!(
+                    "not every file in {} is looked at, so a change in it may not be noticed: {e}",
+                    original.path
+                )),
                 // The agent would not start with it either, or skip it.
                 Some(e) => return Err(AdapterError::Io(e.clone()).into()),
             }
