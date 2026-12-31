@@ -146,16 +146,22 @@ mod tests {
     #[tokio::test]
     async fn an_error_of_this_node_is_not_described_to_the_submitter() {
         let publisher = Publisher::new();
-        // It has no directory for the storage that the plugin may use.
-        let kernel = publisher.kernel();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data = dir.path().join("data");
+        let mut config = entangle_runtime::KernelConfig::default();
+        config.native.data_dir = Some(data.clone());
+        let kernel = publisher.kernel_with(config);
         let extra = "tier = 2\n[capabilities]\n\"storage.local\" = {}";
         let id = publisher.load(&kernel, LINES, extra).await;
+        // A file is where the storage of the plugin should be.
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::write(&data, "").expect("writes");
         let (port, _driver) = entangle_host::stream_port(4);
         let executor = KernelExecutor(kernel);
         let stream = executor.run(id, Vec::new(), port, 20_000, digest(LINES));
         let why = stream.await.expect_err("nowhere to store");
         let text =
             "the plugin could not be started; the log of the node that ran it has the details";
-        assert_eq!(why, format!("ENTANGLE-E0508: {text}"));
+        assert_eq!(why, format!("ENTANGLE-E0509: {text}"));
     }
 }

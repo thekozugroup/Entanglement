@@ -36,6 +36,10 @@ impl Publisher {
     }
 
     pub fn kernel(&self) -> Arc<Kernel> {
+        self.kernel_with(KernelConfig::default())
+    }
+
+    pub fn kernel_with(&self, config: KernelConfig) -> Arc<Kernel> {
         let mut keyring = Keyring::new();
         keyring.add(TrustEntry {
             fingerprint: self.key.fingerprint(),
@@ -44,7 +48,7 @@ impl Publisher {
             added_at: 0,
             note: String::new(),
         });
-        Arc::new(Kernel::new(KernelConfig::default(), keyring).expect("kernel"))
+        Arc::new(Kernel::new(config, keyring).expect("kernel"))
     }
 
     pub fn id(&self) -> PluginId {
