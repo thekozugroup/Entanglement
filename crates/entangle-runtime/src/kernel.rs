@@ -139,6 +139,47 @@ pub struct PluginSource {
     /// declaration keys have the wrong type: nothing can then be said, and
     /// a check must fail closed.
     pub nondeterminism: Result<Vec<String>, String>,
+    /// The functions its component imports, read when it was compiled
+    /// ([`CompiledPlugin::imported_functions`]). Empty for a native plugin.
+    pub imports: Vec<String>,
+}
+
+impl PluginSource {
+    /// `artifact_digest` as bytes.
+    pub fn component(&self) -> Option<[u8; 32]> {
+        let mut digest = [0u8; 32];
+        hex::decode_to_slice(&self.artifact_digest, &mut digest).ok()?;
+        Some(digest)
+    }
+}
+
+/// The output of a one-shot call and what produced it
+/// ([`Kernel::invoke_pinned`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedOutput {
+    /// The output bytes.
+    pub output: Vec<u8>,
+    /// BLAKE3 of the artifact that ran.
+    pub component: [u8; 32],
+}
+
+/// What a one-shot call asks for besides its input.
+#[derive(Clone, Copy, Default)]
+struct CallSpec {
+    /// The artifact that must run.
+    component: Option<[u8; 32]>,
+    /// The seed of the plugin's hash maps.
+    hash_seed: Option<u128>,
+}
+
+/// The seed of a plugin's hash maps in a `Deterministic` run. It is a
+/// function of the input, so every replica iterates in the same order, and
+/// nobody can prepare colliding keys for a seed known beforehand.
+fn hash_seed(input: &[u8]) -> u128 {
+    let key = blake3::derive_key("entangle/wasi/insecure-seed/v1", input);
+    let mut seed = [0u8; 16];
+    seed.copy_from_slice(&key[..16]);
+    u128::from_be_bytes(seed)
 }
 
 /// A plugin this kernel can run now ([`Kernel::inventory`]).
@@ -393,6 +434,24 @@ impl PluginImpl {
             Self::Native(_) => "plugin",
         }
     }
+
+    fn imports(&self) -> Vec<String> {
+        match self {
+            Self::Wasm(p) => p.imports().to_vec(),
+            Self::Native(_) => Vec::new(),
+        }
+    }
+}
+
+/// What [`Kernel::record`] takes from a loaded plugin for one call.
+struct Called {
+    /// The version that answers.
+    id: PluginId,
+    plugin: PluginImpl,
+    effective_tier: Tier,
+    /// BLAKE3 of its artifact.
+    component: [u8; 32],
+    inflight: InflightToken,
 }
 
 /// The kernel's metric state (see [`Kernel::with_metrics`]).
@@ -1267,6 +1326,7 @@ impl Kernel {
                             }),
                         );
                     }
+                    let imports = plugin.imports();
                     slot.insert(LoadedRecord {
                         effective_tier,
                         plugin,
@@ -1279,6 +1339,7 @@ impl Kernel {
                             manifest_digest,
                             lifecycle,
                             nondeterminism,
+                            imports,
                         },
                     });
                     if let Some(m) = &self.metrics {
@@ -1452,6 +1513,55 @@ impl Kernel {
         input: &[u8],
         timeout_ms: u64,
     ) -> Result<Vec<u8>, RuntimeError> {
+        self.invoke_pinned(plugin_id, input, timeout_ms, None)
+            .await
+            .map(|out| out.output)
+    }
+
+    /// As [`Kernel::invoke`], and report which artifact ran. With `component`
+    /// the call runs only if the plugin that answers for `plugin_id` was
+    /// loaded from the artifact with this BLAKE3 digest;
+    /// [`RuntimeError::ComponentMismatch`] otherwise.
+    pub async fn invoke_pinned(
+        &self,
+        plugin_id: &PluginId,
+        input: &[u8],
+        timeout_ms: u64,
+        component: Option<[u8; 32]>,
+    ) -> Result<PinnedOutput, RuntimeError> {
+        let spec = CallSpec {
+            component,
+            hash_seed: None,
+        };
+        self.invoke_as(plugin_id, input, timeout_ms, spec).await
+    }
+
+    /// Run `task` once, whatever its integrity policy asks for: the artifact
+    /// it names, and for `Deterministic` with a hash seed that depends only
+    /// on the input. Verifying the output is up to the caller.
+    pub async fn invoke_once(
+        &self,
+        task: &entangle_types::task::OneShotTask,
+    ) -> Result<PinnedOutput, RuntimeError> {
+        let deterministic = matches!(
+            task.integrity,
+            entangle_types::task::IntegrityPolicy::Deterministic { .. }
+        );
+        let spec = CallSpec {
+            component: task.component,
+            hash_seed: deterministic.then(|| hash_seed(&task.input)),
+        };
+        self.invoke_as(&task.plugin, &task.input, task.timeout_ms, spec)
+            .await
+    }
+
+    async fn invoke_as(
+        &self,
+        plugin_id: &PluginId,
+        input: &[u8],
+        timeout_ms: u64,
+        spec: CallSpec,
+    ) -> Result<PinnedOutput, RuntimeError> {
         let mut recorder = InvocationRecorder {
             kernel: self,
             plugin_id,
@@ -1467,7 +1577,7 @@ impl Kernel {
             otel.status_message = tracing::field::Empty,
         );
         let result = self
-            .invoke_inner(plugin_id, input, timeout_ms)
+            .invoke_inner(plugin_id, input, timeout_ms, spec)
             .instrument(span.clone())
             .await;
         // The call's result, not what the plugin printed, is the span's status.
@@ -1484,13 +1594,20 @@ impl Kernel {
         plugin_id: &PluginId,
         input: &[u8],
         timeout_ms: u64,
-    ) -> Result<Vec<u8>, RuntimeError> {
+        spec: CallSpec,
+    ) -> Result<PinnedOutput, RuntimeError> {
         // Acquire the read lock, clone what we need, then release it before
         // the async call so we don't hold a lock across an .await point.
         // The in-flight token is held until this invocation returns, so an
         // unload (or a ceiling lowering) waits for it, or stops it at the
         // drain deadline, before unregistering the plugin.
-        let (resolved, plugin, effective_tier, inflight) = self.record(plugin_id)?;
+        let Called {
+            id: resolved,
+            plugin,
+            effective_tier,
+            component,
+            inflight,
+        } = self.record(plugin_id, spec.component)?;
         let plugin_id = &resolved;
         if plugin.world() != "plugin" {
             return Err(RuntimeError::WrongWorld {
@@ -1521,7 +1638,15 @@ impl Kernel {
         let call = async {
             match (plugin, instance) {
                 (_, Some((CompiledPlugin::OneShot(p), _active))) => p
-                    .run_one_shot(&self.engine, input, timeout_ms)
+                    .run_one_shot_with(
+                        &self.engine,
+                        input,
+                        timeout_ms,
+                        entangle_host::RunOptions {
+                            hash_seed: spec.hash_seed,
+                            ..Default::default()
+                        },
+                    )
                     .await
                     .map(|r| r.output)
                     .map_err(RuntimeError::from),
@@ -1536,7 +1661,7 @@ impl Kernel {
             }
         };
         let call = inflight.run(entangle_core::fault::contain(call));
-        match self.revocation.run(plugin_id, call).await {
+        let result = match self.revocation.run(plugin_id, call).await {
             Err(revoked) => {
                 inflight.stopped_by_caller();
                 Err(revoked.into())
@@ -1548,7 +1673,8 @@ impl Kernel {
                     message: p.message,
                 })
             }),
-        }
+        };
+        result.map(|output| PinnedOutput { output, component })
     }
 
     /// The sandbox plan a loaded native plugin runs under (`None` for wasm
@@ -1709,6 +1835,22 @@ impl Kernel {
         port: StreamPort,
         timeout_ms: u64,
     ) -> Result<StreamRunResult, RuntimeError> {
+        self.invoke_stream_pinned(plugin_id, input, port, timeout_ms, None)
+            .await
+    }
+
+    /// As [`Kernel::invoke_stream`], but only if the plugin that answers for
+    /// `plugin_id` was loaded from the artifact with the BLAKE3 digest
+    /// `component`, when one is given; [`RuntimeError::ComponentMismatch`]
+    /// otherwise.
+    pub async fn invoke_stream_pinned(
+        &self,
+        plugin_id: &PluginId,
+        input: &[u8],
+        port: StreamPort,
+        timeout_ms: u64,
+        component: Option<[u8; 32]>,
+    ) -> Result<StreamRunResult, RuntimeError> {
         let span = tracing::info_span!(
             "plugin.invoke",
             plugin = %plugin_id,
@@ -1730,7 +1872,7 @@ impl Kernel {
         // the plugin's resulting failure is the teardown, not its own.
         let teardown = port.teardown_signal();
         let result = self
-            .invoke_stream_inner(plugin_id, input, port, timeout_ms)
+            .invoke_stream_inner(plugin_id, input, port, timeout_ms, component)
             .instrument(span.clone())
             .await;
         let torn_down = teardown.torn_down();
@@ -1750,6 +1892,7 @@ impl Kernel {
         input: &[u8],
         port: StreamPort,
         timeout_ms: u64,
+        component: Option<[u8; 32]>,
     ) -> Result<StreamRunResult, RuntimeError> {
         // The in-flight token is held for the whole stream, exactly as for a
         // one-shot invocation: an unload, and so a ceiling lowering that
@@ -1758,7 +1901,13 @@ impl Kernel {
         // before releasing the plugin's grants.
         // It is declared before the `Idled` guard, so it is released after
         // `Idled` is published.
-        let (resolved, plugin, effective_tier, inflight) = self.record(plugin_id)?;
+        let Called {
+            id: resolved,
+            plugin,
+            effective_tier,
+            inflight,
+            ..
+        } = self.record(plugin_id, component)?;
         let plugin_id = &resolved;
         if plugin.world() != "stream-plugin" {
             return Err(RuntimeError::WrongWorld {
@@ -1867,6 +2016,14 @@ impl Kernel {
             .map(|record| record.source.clone())
     }
 
+    /// BLAKE3 of the artifact that answers calls of `plugin`
+    /// ([`Kernel::resolve`]); `None` when nothing answers.
+    pub fn component(&self, plugin: &PluginId) -> Option<[u8; 32]> {
+        let plugins = self.plugins.read();
+        let id = self.resolve_in(&plugins, plugin)?;
+        plugins.get(&id)?.source.component()
+    }
+
     /// Why a loaded plugin may not start a call now, if so.
     fn check_startable(&self, id: &PluginId, record: &LoadedRecord) -> Result<(), RuntimeError> {
         // Above a ceiling lowered since it loaded (it is waiting to be
@@ -1906,8 +2063,7 @@ impl Kernel {
             .iter()
             .filter(|(id, record)| self.check_startable(id, record).is_ok())
             .filter_map(|(id, record)| {
-                let mut digest = [0u8; 32];
-                hex::decode_to_slice(&record.source.artifact_digest, &mut digest).ok()?;
+                let digest = record.source.component()?;
                 let mut replaces = replaced.remove(id).unwrap_or_default();
                 replaces.sort_by(|a, b| b.version.cmp(&a.version));
                 Some(LoadedPlugin {
@@ -1945,7 +2101,8 @@ impl Kernel {
     /// after a hot reload), implementation and tier and take its in-flight
     /// token, releasing the lock before any `.await`. A plugin
     /// above the ceiling in force (lowered since it loaded) is refused
-    /// (`ENTANGLE-E0043`), and a native plugin whose sandbox was derived
+    /// (`ENTANGLE-E0043`), one loaded from another artifact than `expected`
+    /// is refused (`ENTANGLE-E0214`), and a native plugin whose sandbox was derived
     /// from a grant since revoked is refused (`ENTANGLE-E0125`) until it is
     /// reloaded.
     ///
@@ -1956,7 +2113,8 @@ impl Kernel {
     fn record(
         &self,
         requested: &PluginId,
-    ) -> Result<(PluginId, PluginImpl, Tier, InflightToken), RuntimeError> {
+        expected: Option<[u8; 32]>,
+    ) -> Result<Called, RuntimeError> {
         let plugins = self.plugins.read();
         // A version replaced by a hot reload answers through its successor.
         let (plugin_id, record) = self
@@ -1964,21 +2122,34 @@ impl Kernel {
             .and_then(|id| plugins.get_key_value(&id))
             .ok_or_else(|| RuntimeError::NotLoaded(requested.clone()))?;
         self.check_startable(plugin_id, record)?;
-        Ok((
-            plugin_id.clone(),
-            record.plugin.clone(),
-            record.effective_tier,
-            record.inflight.enter(),
-        ))
+        // Compared with the record that runs, under the same lock: a hot
+        // reload cannot put another artifact between the check and the run.
+        let component = record.source.component().unwrap_or_default();
+        if let Some(expected) = expected.filter(|expected| *expected != component) {
+            return Err(RuntimeError::ComponentMismatch {
+                plugin: plugin_id.clone(),
+                expected,
+            });
+        }
+        Ok(Called {
+            id: plugin_id.clone(),
+            plugin: record.plugin.clone(),
+            effective_tier: record.effective_tier,
+            component,
+            inflight: record.inflight.enter(),
+        })
     }
 
     /// Invoke a [`entangle_types::task::OneShotTask`] honoring its
     /// [`entangle_types::task::IntegrityPolicy`] (spec §7.5).
     ///
     /// Phase 1 enforcement:
-    /// - `IntegrityPolicy::None` — delegates straight to [`Kernel::invoke`].
+    /// Every run goes through [`Kernel::invoke_once`], so each one runs the
+    /// artifact the task names, if it names one.
+    ///
+    /// - `IntegrityPolicy::None` — one run.
     /// - `IntegrityPolicy::TrustedExecutor` — checks that `local_peer` appears in
-    ///   the allowlist; then delegates to [`Kernel::invoke`].
+    ///   the allowlist; then one run.
     /// - `IntegrityPolicy::Deterministic { replicas: N }` — when `N >= 2`, runs the
     ///   plugin locally `N` times and BLAKE3-compares all outputs. Returns the
     ///   canonical (first) output on agreement, [`RuntimeError::Integrity`] on mismatch.
@@ -1996,34 +2167,30 @@ impl Kernel {
         &self,
         task: &entangle_types::task::OneShotTask,
         local_peer: entangle_types::peer_id::PeerId,
-    ) -> Result<Vec<u8>, RuntimeError> {
+    ) -> Result<PinnedOutput, RuntimeError> {
         use crate::integrity::{
             check_trusted_executor, verify_deterministic, IntegrityError, ReplicaOutput,
         };
         use entangle_types::task::IntegrityPolicy;
 
         match &task.integrity {
-            IntegrityPolicy::None => {
-                self.invoke(&task.plugin, &task.input, task.timeout_ms)
-                    .await
-            }
+            IntegrityPolicy::None => self.invoke_once(task).await,
             IntegrityPolicy::TrustedExecutor { .. } => {
                 check_trusted_executor(&task.integrity, &local_peer)?;
-                self.invoke(&task.plugin, &task.input, task.timeout_ms)
-                    .await
+                self.invoke_once(task).await
             }
             IntegrityPolicy::Deterministic { replicas } => {
                 if *replicas == 0 || *replicas == 1 {
                     // N=0 and N=1 are no-ops: fall through to a single invoke.
-                    return self
-                        .invoke(&task.plugin, &task.input, task.timeout_ms)
-                        .await;
+                    return self.invoke_once(task).await;
                 }
                 let mut outs: Vec<ReplicaOutput> = Vec::with_capacity(*replicas as usize);
+                let mut component = None;
                 for _ in 0..*replicas {
-                    let bytes = self
-                        .invoke(&task.plugin, &task.input, task.timeout_ms)
-                        .await?;
+                    let run = self.invoke_once(task).await?;
+                    // The first output is returned, so its artifact is reported.
+                    component.get_or_insert(run.component);
+                    let bytes = run.output;
                     let h = blake3::hash(&bytes);
                     outs.push(ReplicaOutput {
                         blake3: *h.as_bytes(),
@@ -2031,7 +2198,10 @@ impl Kernel {
                     });
                 }
                 let chosen = verify_deterministic(&outs, *replicas)?;
-                Ok(chosen.bytes.clone())
+                Ok(PinnedOutput {
+                    output: chosen.bytes.clone(),
+                    component: component.unwrap_or_default(),
+                })
             }
             IntegrityPolicy::SemanticEquivalent { .. } => Err(RuntimeError::Integrity(
                 IntegrityError::VerifierRequired("SemanticEquivalent"),
@@ -2629,7 +2799,7 @@ struct InvocationRecorder<'a> {
 }
 
 impl InvocationRecorder<'_> {
-    fn finish(&mut self, result: &Result<Vec<u8>, RuntimeError>) {
+    fn finish<T>(&mut self, result: &Result<T, RuntimeError>) {
         self.done = true;
         let Some(m) = &self.kernel.metrics else {
             return;

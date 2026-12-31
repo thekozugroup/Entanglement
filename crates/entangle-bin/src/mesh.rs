@@ -27,7 +27,7 @@ use entangle_peers::PeerStore;
 use entangle_runtime::Kernel;
 use entangle_scheduler::capability::CapabilityGate;
 use entangle_scheduler::{
-    NodeCapabilities, PeerDirectory, RemoteTaskServer, StreamServer, TransportKind,
+    NodeCapabilities, Offer, PeerDirectory, RemoteTaskServer, StreamServer, TransportKind,
 };
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
@@ -45,6 +45,16 @@ pub struct SchedulerServers {
 }
 
 impl SchedulerServers {
+    /// Take the tasks that `offer` allows. Call this before
+    /// [`SchedulerServers::with_capabilities`], and before anything else keeps
+    /// one of the servers.
+    #[must_use]
+    pub fn with_offer(mut self, offer: Offer) -> Self {
+        self.streams = Arc::new((*self.streams).clone().with_offer(offer.clone()));
+        self.tasks = Arc::new((*self.tasks).clone().with_offer(offer));
+        self
+    }
+
     /// Let the task server tell the peers that may submit work what this node
     /// can run and how busy it is.
     #[must_use]

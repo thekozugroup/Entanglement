@@ -41,7 +41,15 @@ fn older_peers_and_revocations_decide_as_before() {
         let request = templates::present_for_request(token, &node, [1; 32], now).unwrap();
         let verifier = RequestVerifier::new(&node).unwrap();
         let verified = verifier
-            .verify_at(&request, peer_id, [1; 32], Operation::Stream, now)
+            .verify_at(
+                &request,
+                peer_id,
+                [1; 32],
+                Operation::Stream {
+                    requests_gpu: false,
+                },
+                now,
+            )
             .unwrap();
         revoked.any_revoked(&verified.revocation_ids).unwrap()
     };

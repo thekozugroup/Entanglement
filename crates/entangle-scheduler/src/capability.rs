@@ -11,8 +11,12 @@
 //! ([`entangle_biscuits::templates::present_for_request`]) with a 60 s
 //! expiry, a fresh nonce and a binding to the request:
 //!
-//! * a task: [`task_binding`] — `BLAKE3("entangle/capability/task/v1" ‖ 0x00
-//!   ‖ task_id ‖ u32 BE len(plugin) ‖ plugin ‖ BLAKE3(input) ‖ policy_hash)`;
+//! * a task: [`task_binding`] — BLAKE3 over
+//!   `"entangle/capability/task/v2" ‖ 0x00`, the task id, the plugin id with
+//!   its length, `BLAKE3(input)`, the policy hash, the limits of input and
+//!   output and the timeout, the component, the override of the import check
+//!   and the resource specification: everything in the frame that the
+//!   executor acts on;
 //! * a stream: [`stream_binding`] — `BLAKE3("entangle/capability/stream/v1"
 //!   ‖ 0x00 ‖ task_id ‖ policy_hash ‖ request)`, where `request` is the
 //!   stream's [`request_digest`](crate::stream::request_digest) (plugin,
@@ -73,7 +77,7 @@ use crate::work_unit::PolicyHash;
 pub use entangle_biscuits::templates::{MAX_TOKEN_BYTES, REQUEST_TOKEN_TTL_SECS};
 
 /// Domain separator of [`task_binding`].
-pub const TASK_BINDING_DOMAIN: &[u8] = b"entangle/capability/task/v1";
+pub const TASK_BINDING_DOMAIN: &[u8] = b"entangle/capability/task/v2";
 /// Domain separator of [`stream_binding`].
 pub const STREAM_BINDING_DOMAIN: &[u8] = b"entangle/capability/stream/v1";
 
@@ -117,6 +121,15 @@ impl HeldToken {
     /// [`REQUEST_TOKEN_TTL_SECS`] from now.
     pub fn present(&self, binding: [u8; 32]) -> Result<Vec<u8>, TokenError> {
         templates::present_for_request(&self.token, &self.issuer_public_key, binding, token_clock())
+    }
+
+    /// As [`HeldToken::present`], for a request that asks for a GPU: the
+    /// token is narrowed to `compute.gpu-job` first, which such a request
+    /// needs. The holder does this by itself, so it is no permission that the
+    /// issuer gives; it makes a token for GPU work useless for other work.
+    pub fn present_for_gpu(&self, binding: [u8; 32]) -> Result<Vec<u8>, TokenError> {
+        let token = templates::attenuate_gpu_job(&self.token, &self.issuer_public_key, None)?;
+        templates::present_for_request(&token, &self.issuer_public_key, binding, token_clock())
     }
 }
 
@@ -199,7 +212,8 @@ impl CapabilityTokens for StaticTokens {
     }
 }
 
-/// The per-request token for `peer` from `tokens`, bound to `binding`; `None`
+/// The per-request token for `peer` from `tokens`, bound to `binding`, and for
+/// a request that asks for a GPU narrowed to such requests; `None`
 /// when there is no token source, no token for `peer`, or the stored token
 /// cannot be attenuated (logged: the request then goes without one, and a
 /// peer that requires tokens refuses it with an error naming the fix).
@@ -210,13 +224,19 @@ pub fn present_to(
     tokens: Option<&Arc<dyn CapabilityTokens>>,
     peer: &PeerId,
     binding: [u8; 32],
+    requests_gpu: bool,
 ) -> Option<Vec<u8>> {
     let held = tokens?.token_for(peer)?;
     if PeerId::from_public_key_bytes(&held.issuer_public_key) != *peer {
         tracing::warn!(%peer, "capability token for this peer is rooted at another key; sending none");
         return None;
     }
-    match held.present(binding) {
+    let presented = if requests_gpu {
+        held.present_for_gpu(binding)
+    } else {
+        held.present(binding)
+    };
+    match presented {
         Ok(token) => Some(token),
         Err(e) => {
             tracing::warn!(%peer, error = %e, "stored capability token is unusable; sending none (re-pair with `entangle pair`)");
@@ -227,16 +247,47 @@ pub fn present_to(
 
 /// The request binding of a task frame (see the module docs).
 pub fn task_binding(request: &RemoteTaskRequest) -> [u8; 32] {
+    // Without `..`: a field that is added to the frame does not compile until
+    // somebody decides here whether it is bound.
+    let RemoteTaskRequest {
+        task_id,
+        plugin,
+        input,
+        timeout_ms,
+        max_input_bytes,
+        max_output_bytes,
+        // Bound through its hash, which the executor compares with it.
+        policy: _,
+        policy_hash,
+        component,
+        resources,
+        assume_deterministic,
+        // Diagnostics, which grant nothing.
+        traceparent: _,
+        // The token itself.
+        capability: _,
+    } = request;
     let mut h = blake3::Hasher::new();
     h.update(TASK_BINDING_DOMAIN);
     h.update(&[0]);
-    h.update(&request.task_id);
+    h.update(task_id);
     // A plugin id is far below 4 GiB; saturate rather than wrap regardless.
-    let plugin_len = u32::try_from(request.plugin.len()).unwrap_or(u32::MAX);
-    h.update(&plugin_len.to_be_bytes());
-    h.update(request.plugin.as_bytes());
-    h.update(blake3::hash(&request.input).as_bytes());
-    h.update(&request.policy_hash.0);
+    let len = |bytes: &[u8]| u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_be_bytes();
+    h.update(&len(plugin.as_bytes()));
+    h.update(plugin.as_bytes());
+    h.update(blake3::hash(input).as_bytes());
+    h.update(&policy_hash.0);
+    for limit in [max_input_bytes, max_output_bytes, timeout_ms] {
+        h.update(&limit.to_be_bytes());
+    }
+    match component {
+        None => h.update(&[0]),
+        Some(digest) => h.update(&[1]).update(digest),
+    };
+    h.update(&[u8::from(*assume_deterministic)]);
+    let resources = resources.canonical();
+    h.update(&len(&resources));
+    h.update(&resources);
     *h.finalize().as_bytes()
 }
 
@@ -262,28 +313,30 @@ pub fn stream_binding(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GatePath {
     /// `entangle/scheduler/1` task frames.
-    Task,
+    Task {
+        /// Whether the task asks for a GPU.
+        requests_gpu: bool,
+    },
     /// `entangle/stream/1` `Open` frames.
-    Stream,
+    Stream {
+        /// Whether the stream asks for a GPU.
+        requests_gpu: bool,
+    },
 }
 
 impl GatePath {
     /// The metric label.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Task => "task",
-            Self::Stream => "stream",
+            Self::Task { .. } => "task",
+            Self::Stream { .. } => "stream",
         }
     }
 
     fn operation(self) -> Operation<'static> {
         match self {
-            // The task frame carries no resource spec: a task never counts
-            // as requesting a GPU, so a `compute.gpu-job` token is refused.
-            Self::Task => Operation::Task {
-                requests_gpu: false,
-            },
-            Self::Stream => Operation::Stream,
+            Self::Task { requests_gpu } => Operation::Task { requests_gpu },
+            Self::Stream { requests_gpu } => Operation::Stream { requests_gpu },
         }
     }
 }
@@ -483,6 +536,46 @@ mod tests {
         assert!(REMOTE_CAPABILITY_OUTCOMES.contains(&"tokenless_accepted"));
     }
 
+    const CPU_TASK: GatePath = GatePath::Task {
+        requests_gpu: false,
+    };
+    const CPU_STREAM: GatePath = GatePath::Stream {
+        requests_gpu: false,
+    };
+
+    /// A request that asks for a GPU needs a token for GPU work, and such a
+    /// token is good for nothing else. The token is narrowed for each attempt
+    /// from what the submitter holds.
+    #[test]
+    fn a_gpu_request_and_a_gpu_token_belong_together() {
+        let worker = IdentityKeyPair::generate();
+        let me = PeerId::from_public_key_bytes(&[3; 32]);
+        let worker_id = PeerId::from_public_key_bytes(worker.public().as_bytes());
+        let tokens = StaticTokens::new();
+        tokens.paired_with(&worker, me).unwrap();
+        let source: Arc<dyn CapabilityTokens> = Arc::new(tokens);
+        let gate = CapabilityGate::for_identity(&worker).unwrap();
+        for stream in [false, true] {
+            for (token_gpu, requests_gpu) in
+                [(false, false), (true, true), (true, false), (false, true)]
+            {
+                let token = present_to(Some(&source), &worker_id, [5; 32], token_gpu).unwrap();
+                let path = if stream {
+                    GatePath::Stream { requests_gpu }
+                } else {
+                    GatePath::Task { requests_gpu }
+                };
+                let result = gate.check(me, Some(&token), [5; 32], path, token.len());
+                if token_gpu == requests_gpu {
+                    assert!(matches!(result, Ok(Admission::Verified(_))), "{path:?}");
+                } else {
+                    let error = result.unwrap_err().error.to_string();
+                    assert!(error.starts_with("ENTANGLE-E0462"), "{path:?}: {error}");
+                }
+            }
+        }
+    }
+
     fn request(task_id: u8, plugin: &str, input: &[u8], policy: u8) -> RemoteTaskRequest {
         RemoteTaskRequest {
             task_id: [task_id; 16],
@@ -494,41 +587,58 @@ mod tests {
             policy: vec![],
             policy_hash: PolicyHash([policy; 32]),
             traceparent: None,
+            component: None,
+            resources: crate::wire_resources::WireResources::default(),
+            assume_deterministic: false,
             capability: None,
-            report_component: false,
         }
     }
 
     #[test]
-    fn the_task_binding_covers_what_identifies_the_request() {
+    fn the_task_binding_covers_every_field_that_the_executor_acts_on() {
+        use entangle_types::resource::{NpuRequirement, ResourceSpec};
         let base = request(1, "p/x@1.0.0", b"in", 1);
-        let b = task_binding(&base);
-        assert_ne!(
-            b,
-            task_binding(&request(2, "p/x@1.0.0", b"in", 1)),
-            "task id"
-        );
-        assert_ne!(
-            b,
-            task_binding(&request(1, "p/y@1.0.0", b"in", 1)),
-            "plugin"
-        );
-        assert_ne!(
-            b,
-            task_binding(&request(1, "p/x@1.0.0", b"other", 1)),
-            "input"
-        );
-        assert_ne!(
-            b,
-            task_binding(&request(1, "p/x@1.0.0", b"in", 2)),
-            "policy"
-        );
-        // Not bound: the clamped limits, the trace context, the token.
+        type Change = fn(&mut RemoteTaskRequest);
+        let changes: [(&str, Change); 11] = [
+            ("task id", |r| r.task_id = [2; 16]),
+            ("plugin", |r| r.plugin = "p/y@1.0.0".into()),
+            ("input", |r| r.input = b"other".to_vec()),
+            ("policy", |r| r.policy_hash = PolicyHash([2; 32])),
+            ("timeout", |r| r.timeout_ms = 2),
+            ("input limit", |r| r.max_input_bytes = 2),
+            ("output limit", |r| r.max_output_bytes = 2),
+            ("component", |r| r.component = Some([0; 32])),
+            ("override", |r| r.assume_deterministic = true),
+            ("resources", |r| {
+                r.resources = (&ResourceSpec {
+                    memory_bytes: 1,
+                    ..ResourceSpec::default()
+                })
+                    .into();
+            }),
+            ("npu", |r| {
+                r.resources = (&ResourceSpec {
+                    npu: Some(NpuRequirement {
+                        vendor: String::new(),
+                    }),
+                    ..ResourceSpec::default()
+                })
+                    .into();
+            }),
+        ];
+        let mut bindings = vec![task_binding(&base)];
+        for (what, change) in changes {
+            let mut changed = base.clone();
+            change(&mut changed);
+            let binding = task_binding(&changed);
+            assert!(!bindings.contains(&binding), "{what} is not bound");
+            bindings.push(binding);
+        }
+        // Not bound: the trace context and the token.
         let mut same = base.clone();
-        same.timeout_ms = 99;
         same.traceparent = Some("00-x".into());
         same.capability = Some(vec![1]);
-        assert_eq!(b, task_binding(&same));
+        assert_eq!(bindings[0], task_binding(&same));
         assert_ne!(
             stream_binding(&[1; 16], &PolicyHash([1; 32]), &[0; 32]),
             stream_binding(&[1; 16], &PolicyHash([1; 32]), &[1; 32])
@@ -547,8 +657,16 @@ mod tests {
         for _ in 0..20 {
             for peer in peers {
                 for token in [None, Some(&b"no token"[..])] {
-                    gate.check(peer, token, [0; 32], GatePath::Stream, 0)
-                        .unwrap_err();
+                    gate.check(
+                        peer,
+                        token,
+                        [0; 32],
+                        GatePath::Stream {
+                            requests_gpu: false,
+                        },
+                        0,
+                    )
+                    .unwrap_err();
                 }
             }
         }
@@ -572,21 +690,19 @@ mod tests {
         let on = CapabilityGate::for_identity(&worker)
             .unwrap()
             .with_metrics(reg.clone());
-        let refusal = on
-            .check(peer, None, [0; 32], GatePath::Task, 0)
-            .unwrap_err();
+        let refusal = on.check(peer, None, [0; 32], CPU_TASK, 0).unwrap_err();
         assert!(refusal.is_missing());
         let off = CapabilityGate::for_identity(&worker)
             .unwrap()
             .require_tokens(false)
             .with_metrics(reg.clone());
         assert_eq!(
-            off.check(peer, None, [0; 32], GatePath::Stream, 0),
+            off.check(peer, None, [0; 32], CPU_STREAM, 0),
             Ok(Admission::Tokenless)
         );
         // A token, when present, is verified even with the gate off.
         assert!(off
-            .check(peer, Some(&[1, 2, 3]), [0; 32], GatePath::Task, 3)
+            .check(peer, Some(&[1, 2, 3]), [0; 32], CPU_TASK, 3)
             .is_err());
         let text = reg.render();
         assert!(text.contains("outcome=\"tokenless_accepted\""), "{text}");
@@ -603,18 +719,18 @@ mod tests {
         let tokens = StaticTokens::new();
         tokens.paired_with(&worker, me_id).unwrap();
         let source: Arc<dyn CapabilityTokens> = Arc::new(tokens);
-        let token = present_to(Some(&source), &worker_id, [5; 32]).unwrap();
+        let token = present_to(Some(&source), &worker_id, [5; 32], false).unwrap();
         assert!(
-            present_to(Some(&source), &me_id, [5; 32]).is_none(),
+            present_to(Some(&source), &me_id, [5; 32], false).is_none(),
             "no token for us"
         );
         let gate = CapabilityGate::for_identity(&worker).unwrap();
         assert!(matches!(
-            gate.check(me_id, Some(&token), [5; 32], GatePath::Task, token.len()),
+            gate.check(me_id, Some(&token), [5; 32], CPU_TASK, token.len()),
             Ok(Admission::Verified(_))
         ));
         assert_eq!(
-            gate.check(me_id, Some(&token), [5; 32], GatePath::Task, token.len())
+            gate.check(me_id, Some(&token), [5; 32], CPU_TASK, token.len())
                 .unwrap_err()
                 .error,
             TokenError::Replayed

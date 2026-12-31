@@ -6,6 +6,7 @@
 use std::io::IsTerminal as _;
 use std::path::Path;
 
+use crate::cmd::trusted_executors;
 use crate::config::{self, entangle_dir};
 use entangle_peers::{PeerStore, TrustLevel};
 use entangle_signing::{IdentityKeyPair, Keyring, RevocationSet};
@@ -266,6 +267,37 @@ fn check_peers() -> CheckResult {
             }
         }
     }
+}
+
+/// `[compute.peers] trusted`: entries that do not count. No row without a
+/// list, or when another row says why the files cannot be read.
+fn check_trusted_executors() -> Option<CheckResult> {
+    const NAME: &str = "trusted-executors";
+    let found = trusted_executors::usable().ok()?;
+    if found.ignored.is_empty() {
+        return (!found.peers.is_empty()).then(|| {
+            CheckResult::ok(
+                NAME,
+                format!("{} node(s) in compute.peers.trusted", found.peers.len()),
+            )
+        });
+    }
+    let ignored: Vec<String> = found
+        .ignored
+        .iter()
+        .map(|(peer, why)| format!("{} ({why})", peer.to_hex()))
+        .collect();
+    Some(CheckResult::warn(
+        NAME,
+        format!(
+            "{} entries of compute.peers.trusted are ignored",
+            found.ignored.len()
+        ),
+        format!(
+            "{} — pair the node with `entangle pair`, or remove the entry",
+            ignored.join(", ")
+        ),
+    ))
 }
 
 /// The capability-token revocation set (`revoked-tokens.toml`).
@@ -1195,6 +1227,7 @@ pub async fn run() -> anyhow::Result<()> {
         check_rust_toolchain(),
         check_wasm_target(),
     ];
+    results.extend(check_trusted_executors());
 
     let (daemon_reach, daemon_ver, listens) = check_daemon().await;
     let daemon_reachable = matches!(daemon_reach.status, Status::Ok);

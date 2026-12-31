@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use entangle_host::stream_port;
 use entangle_mesh_iroh::{IrohPeer, MeshIroh, ALPN_STREAM};
-use entangle_runtime::Kernel;
+use entangle_runtime::{Kernel, RuntimeError};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
@@ -65,6 +65,7 @@ use super::validate::{
     check_executor_allowed, check_stream_integrity, validate_submit, StreamCeilings,
 };
 use super::{StreamEvent, STREAM_TRACE_TARGET};
+use crate::admission::Offer;
 use crate::capability::{stream_binding, Admission, CapabilityGate, GatePath};
 use crate::refusals::RefusalLog;
 use crate::remote::PeerAllowlist;
@@ -112,6 +113,8 @@ pub struct StreamServer {
     in_flight: InFlight,
     events: Option<mpsc::UnboundedSender<(PeerId, StreamEvent)>>,
     metrics: Option<entangle_observability::Registry>,
+    /// What this node has.
+    offer: Offer,
     /// Of peers that may submit work, or could when their stream began.
     refusals: RefusalLog,
     /// Of all others.
@@ -165,9 +168,18 @@ impl StreamServer {
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             events: None,
             metrics: None,
+            offer: Offer::default(),
             refusals: RefusalLog::default(),
             outsiders: RefusalLog::default(),
         }
+    }
+
+    /// Take the streams whose resources `offer` has. Without this only
+    /// streams that ask for none are taken.
+    #[must_use]
+    pub fn with_offer(mut self, offer: Offer) -> Self {
+        self.offer = offer;
+        self
     }
 
     /// Verify capability tokens with `gate` (e.g. the one the task server
@@ -224,12 +236,16 @@ impl StreamServer {
         self.executors.iter().flat_map(|e| e.plugins()).collect()
     }
 
-    /// The executor that runs `plugin`, or why the kernel does not.
-    fn executor_for(&self, plugin: &PluginId) -> Result<Arc<dyn StreamExecutor>, String> {
+    /// The executor that runs `plugin` and the digest of what it runs, or why
+    /// the kernel does not.
+    fn executor_for(
+        &self,
+        plugin: &PluginId,
+    ) -> Result<(Arc<dyn StreamExecutor>, [u8; 32]), String> {
         let mut refusal = None;
         for executor in &self.executors {
             match executor.serves(plugin) {
-                Ok(_) => return Ok(Arc::clone(executor)),
+                Ok(digest) => return Ok((Arc::clone(executor), digest)),
                 Err(why) => {
                     refusal.get_or_insert(why);
                 }
@@ -362,7 +378,9 @@ impl StreamServer {
                     peer,
                     open.capability.as_deref(),
                     binding,
-                    GatePath::Stream,
+                    GatePath::Stream {
+                        requests_gpu: open.resources.requests_gpu(),
+                    },
                     received_open_len,
                 )
                 .map(|admission| (gate, admission))
@@ -464,8 +482,18 @@ impl StreamServer {
                 return Err(err);
             }
         };
-        let executor = match self.executor_for(&plugin) {
-            Ok(executor) => executor,
+        if let Err(refusal) = self.offer.check_resources(&open.resources.to_spec()) {
+            return Err(self
+                .refuse_unused(
+                    &mut send,
+                    transport,
+                    Reason::ResourcesUnavailable,
+                    refusal.to_string(),
+                )
+                .await);
+        }
+        let (executor, component) = match self.executor_for(&plugin) {
+            Ok(found) => found,
             Err(message) => {
                 self.refuse(&mut send, transport, Reason::PluginNotLoaded, &message)
                     .await;
@@ -476,6 +504,18 @@ impl StreamServer {
                 });
             }
         };
+
+        if let Some(expected) = open.component.filter(|asked| *asked != component) {
+            let refusal = RuntimeError::ComponentMismatch { plugin, expected };
+            return Err(self
+                .refuse_unused(
+                    &mut send,
+                    transport,
+                    Reason::ComponentMismatch,
+                    refusal.to_string(),
+                )
+                .await);
+        }
 
         let key = (peer, open.task_id);
         let busy = {
@@ -535,6 +575,7 @@ impl StreamServer {
                 request,
                 limits,
                 local_peer: self.local_peer_id,
+                component,
             },
             ChunkSigner::new(
                 self.identity.clone(),
@@ -550,7 +591,9 @@ impl StreamServer {
         let slot = Arc::clone(&in_flight);
         let plugin_run = async move {
             let _slot = slot;
-            executor.run(plugin, input, port, timeout_ms).await
+            executor
+                .run(plugin, input, port, timeout_ms, component)
+                .await
         };
         let events = self.events.clone().map(|tx| {
             let (etx, mut erx) = mpsc::unbounded_channel::<StreamEvent>();
@@ -590,6 +633,23 @@ impl StreamServer {
             );
         }
         refuse(send, reason, message).await;
+    }
+
+    /// [`StreamServer::refuse`] before anything was done for the stream, and
+    /// the error to return.
+    async fn refuse_unused(
+        &self,
+        send: &mut Box<dyn FrameSend>,
+        transport: TransportKind,
+        reason: Reason,
+        message: String,
+    ) -> StreamError {
+        self.refuse(send, transport, reason, &message).await;
+        StreamError::PeerAborted {
+            by: Side::Executor,
+            reason,
+            message,
+        }
     }
 }
 

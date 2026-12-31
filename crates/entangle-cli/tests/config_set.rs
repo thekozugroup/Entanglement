@@ -107,6 +107,8 @@ fn refused_edits_leave_the_file_byte_for_byte_unchanged() {
         (vec!["security.max_tier_allowed", "9"], "ENTANGLE-E0881"),
         (vec!["mesh.tailscale.prot", "1"], "ENTANGLE-E0880"),
         (vec!["mesh.overrides.bob", "iroh"], "ENTANGLE-E0882"),
+        (vec!["compute.peers.trusted", "bob"], "ENTANGLE-E0223"),
+        (vec!["compute.refuse_metrics", "bleu"], "ENTANGLE-E0223"),
         (vec!["scheduler.bind", "0.0.0.0"], "ENTANGLE-E0881"),
         (vec!["scheduler.peers", "abc"], "\"abc\""),
         // multi-node with no paired peer: the daemon would not start.

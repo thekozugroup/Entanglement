@@ -8,10 +8,8 @@
 //! The local kernel starts empty, so the task plugin is loaded first from its
 //! signed package (`--plugin-dir`, default `~/.entangle/plugins/<name>`).
 //!
-//! Phase 1 note: the daemon's WorkerPool is empty — dispatches with zero
-//! resource requirements fall back to local kernel execution. Tasks that
-//! specify non-zero resources will fail until the pool is populated via
-//! mesh-local advertisement.
+//! This process knows no other node: the task runs if this machine has what the
+//! task asks for (`this_node`), and is refused otherwise.
 //!
 //! `--integrity semantic-equivalent` replicates the task and compares the
 //! outputs pairwise with a signed metric component (spec §7.5). The metric
@@ -23,16 +21,18 @@
 use anyhow::Context as _;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use clap::{Args, Subcommand};
+use entangle_bin::compute_rpc;
 use entangle_rpc::{
-    methods::{ComputeDispatchParams, ComputeDispatchResult, ComputeIntegrity, ComputeReplica},
+    methods::{
+        ComputeDispatchParams, ComputeDispatchResult, ComputeIntegrity, FEATURE_DISPATCH_POLICY,
+    },
     Client as RpcClient, RpcError,
 };
 use entangle_runtime::Kernel;
-use entangle_scheduler::{DispatchResult, Dispatcher, WorkerPool, Workload};
+use entangle_scheduler::{Dispatcher, NodeCapabilities, SubmitError, WorkerPool, Workload};
 use entangle_types::{
     peer_id::PeerId,
     plugin_id::PluginId,
-    resource::{GpuBackend, GpuRequirement, ResourceSpec},
     task::{IntegrityPolicy, OneShotTask},
 };
 use std::path::{Path, PathBuf};
@@ -41,6 +41,8 @@ use std::str::FromStr;
 use crate::cmd::logs::{escape_controls, task_error};
 use crate::cmd::plugin_ref::{self, PluginRef};
 use crate::cmd::plugins::{allow_local, OutputSink};
+use crate::cmd::resource_args::ResourceArgs;
+use crate::cmd::{this_node, trusted_executors};
 use crate::config;
 use crate::daemon_not_running_error;
 
@@ -82,32 +84,36 @@ pub struct DispatchArgs {
     #[arg(long, default_value_t = 30_000)]
     pub timeout_ms: u64,
 
-    /// Required CPU cores (fractional; 0 = no requirement).
-    #[arg(long, default_value_t = 0.0, value_parser = parse_cpu_cores, allow_negative_numbers = true)]
-    pub cpu_cores: f32,
+    #[command(flatten)]
+    pub needs: ResourceArgs,
 
-    /// Required host memory in bytes (0 = no requirement).
-    #[arg(long, default_value_t = 0)]
-    pub memory_bytes: u64,
+    /// Run exactly this component: its BLAKE3 digest in hex, as `Component:`
+    /// shows it. A node with another build of the plugin does not run the
+    /// task.
+    #[arg(long, value_name = "BLAKE3")]
+    pub component: Option<String>,
 
-    /// Require a GPU (any backend).
-    #[arg(long)]
-    pub gpu: bool,
+    /// Use this node (hex peer id) before others that can run the task, the
+    /// first one given before the second. Excludes no node. May be repeated.
+    #[arg(long, value_name = "PEER_ID", value_delimiter = ',')]
+    pub prefer: Vec<String>,
 
-    /// Minimum GPU VRAM required in mebibytes (0 = no requirement).
-    #[arg(long, default_value_t = 0)]
-    pub gpu_vram_min_mib: u64,
-
-    /// Integrity policy: none | deterministic | semantic-equivalent | trusted-executor.
-    /// Default: the --workload preset's, else none.
+    /// Integrity policy: `none`, `deterministic`, `semantic-equivalent` or
+    /// `trusted-executor[=<peer-id>,...]`. Default: the --workload preset's,
+    /// else none. A trusted-executor task that names no node uses
+    /// compute.peers.trusted of the config.
     #[arg(long)]
     pub integrity: Option<String>,
 
     /// Reference-workload preset (spec §7.0): `a` (LLM offload to your own
-    /// machine: trusted-executor over the --allow ids, 1 MiB output cap),
-    /// `b` (batch on a trusted mesh: deterministic, 1 replica),
-    /// `b-federated` (deterministic, 3 replicas) or `c` (test runs:
-    /// deterministic, 1 replica, 3 attempts). Explicit flags override it.
+    /// machine: trusted-executor over the --allow ids, else over
+    /// compute.peers.trusted, 1 MiB output cap),
+    /// `a-federated` (LLM work on machines that do not know each other:
+    /// semantic-equivalent with metric-bleu-4, 3 replicas, 2 agreeing pairs,
+    /// distance below 0.15), `b` (batch on a trusted mesh: deterministic, 1
+    /// replica), `b-federated` (deterministic, 3 replicas) or `c` (test runs:
+    /// deterministic, 1 replica, 3 attempts, --rerun-failed). Explicit flags
+    /// override it.
     #[arg(long)]
     pub workload: Option<String>,
 
@@ -128,8 +134,21 @@ pub struct DispatchArgs {
     #[arg(long)]
     pub replicas: Option<u8>,
 
-    /// Allow-listed peer hex ids for --integrity trusted-executor.
-    /// May be repeated.
+    /// deterministic: run the task although the plugin's component imports
+    /// functions whose results can differ, such as a clock, because its
+    /// output does not depend on them. What the plugin's manifest declares is
+    /// not overridden.
+    #[arg(long)]
+    pub assume_deterministic: bool,
+
+    /// If the plugin fails, run the task once more, on another node if there
+    /// is one. A success of the second run is reported as flaky. Not with
+    /// several replicas.
+    #[arg(long)]
+    pub rerun_failed: bool,
+
+    /// Allow-listed peer hex ids for --integrity trusted-executor. They
+    /// replace compute.peers.trusted of the config. May be repeated.
     #[arg(long = "allow")]
     pub allow: Vec<String>,
 
@@ -259,17 +278,16 @@ fn resolve_integrity(
 ) -> anyhow::Result<ComputeIntegrity> {
     match (a.integrity.as_deref(), workload) {
         (None, Some(w)) => {
+            if w == Workload::AFederated {
+                return semantic_equivalent(a, Some(w));
+            }
             if !stray_semantic_flags(a).is_empty() {
                 return parse_integrity(a);
             }
-            let executors = a
-                .allow
-                .iter()
-                .map(|h| {
-                    PeerId::from_hex(h)
-                        .map_err(|e| anyhow::anyhow!("invalid --allow peer id '{h}': {e}"))
-                })
-                .collect::<anyhow::Result<Vec<_>>>()?;
+            if w == Workload::A {
+                return trusted_executor(a);
+            }
+            let executors = trusted_executors::named(None, &a.allow)?;
             Ok(match w.integrity(&executors)? {
                 IntegrityPolicy::TrustedExecutor { allowlist } => {
                     ComputeIntegrity::TrustedExecutor {
@@ -280,7 +298,12 @@ fn resolve_integrity(
                 IntegrityPolicy::Deterministic { replicas } => ComputeIntegrity::Deterministic {
                     replicas: a.replicas.unwrap_or(replicas),
                 },
-                _ => ComputeIntegrity::None,
+                other @ (IntegrityPolicy::None
+                | IntegrityPolicy::SemanticEquivalent { .. }
+                | IntegrityPolicy::Attested { .. }) => anyhow::bail!(
+                    "workload {w} has the policy {}, which this command cannot send",
+                    other.kind()
+                ),
             })
         }
         _ => parse_integrity(a),
@@ -303,26 +326,108 @@ fn resolve_max_attempts(a: &DispatchArgs, workload: Option<Workload>) -> Option<
     })
 }
 
-/// `--cpu-cores`: a finite number, 0 or more. `f32` also parses `nan`,
-/// `inf` and negative numbers.
-fn parse_cpu_cores(s: &str) -> Result<f32, String> {
-    match s.parse::<f32>() {
-        Ok(n) if n.is_finite() && n >= 0.0 => Ok(n),
-        _ => Err("ENTANGLE-E0605: must be a finite number, 0 or more".to_owned()),
-    }
+/// The metric of workload a-federated: the plugin id of the package in
+/// `~/.entangle/plugins/metric-bleu-4`.
+fn installed_bleu() -> anyhow::Result<String> {
+    let manifest = config::entangle_dir()
+        .join("plugins/metric-bleu-4")
+        .join("entangle.toml");
+    let text = match std::fs::read_to_string(&manifest) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(SubmitError::PresetNeedsMetric.into())
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", manifest.display())),
+    };
+    let manifest: entangle_manifest::Manifest =
+        toml::from_str(&text).with_context(|| format!("reading {}", manifest.display()))?;
+    Ok(manifest.plugin.id)
 }
 
-/// `--gpu-vram-min-mib` in bytes.
-fn gpu_vram_min_bytes(mib: u64) -> anyhow::Result<u64> {
-    mib.checked_mul(1024 * 1024).ok_or_else(|| {
-        anyhow::anyhow!(
-            "ENTANGLE-E0605: --gpu-vram-min-mib {mib} is more bytes than fit in 64 bits"
-        )
+/// The `semantic-equivalent` policy from its flags. With the preset
+/// `a-federated` each flag that is not given has the value of the preset.
+fn semantic_equivalent(
+    a: &DispatchArgs,
+    preset: Option<Workload>,
+) -> anyhow::Result<ComputeIntegrity> {
+    let metric = match (&a.metric, preset) {
+        (Some(metric), _) => metric.clone(),
+        (None, Some(_)) => installed_bleu()?,
+        (None, None) => anyhow::bail!(
+            "--integrity semantic-equivalent needs --metric <PLUGIN_ID> \
+             (e.g. <your-fingerprint>/metric-bleu-4@0.1.0)"
+        ),
+    };
+    let id = PluginId::from_str(&metric)
+        .map_err(|e| anyhow::anyhow!("invalid --metric plugin id: {e}"))?;
+    let threshold = a
+        .threshold
+        .or(preset.map(|_| Workload::A_FEDERATED_THRESHOLD))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "--integrity semantic-equivalent needs --threshold <DISTANCE> \
+                 (e.g. 0.15 for metric-bleu-4)"
+            )
+        })?;
+    if !threshold.is_finite() || threshold <= 0.0 {
+        anyhow::bail!("--threshold must be a finite distance > 0, got {threshold}");
+    }
+    let replicas = a
+        .replicas
+        .unwrap_or(preset.map_or(DEFAULT_REPLICAS, |_| Workload::A_FEDERATED_REPLICAS));
+    if replicas < 2 {
+        anyhow::bail!(
+            "--integrity semantic-equivalent needs --replicas 2 or more \
+             (it compares replica pairs)"
+        );
+    }
+    let pairs = usize::from(replicas) * (usize::from(replicas) - 1) / 2;
+    let quorum = a
+        .quorum
+        .or(preset.map(|_| Workload::A_FEDERATED_QUORUM))
+        .unwrap_or_else(|| default_quorum(replicas));
+    if quorum == 0 || usize::from(quorum) > pairs {
+        anyhow::bail!(
+            "--quorum must be between 1 and {pairs} (the replica pair count for \
+             --replicas {}), got {quorum}",
+            replicas
+        );
+    }
+    Ok(ComputeIntegrity::SemanticEquivalent {
+        replicas,
+        quorum,
+        metric,
+        metric_dir: resolve_metric_dir(a.metric_dir.as_deref(), &id.name)?,
+        threshold,
     })
 }
 
+/// `trusted-executor` over the nodes that the command names. Without one the
+/// list is empty, and whoever submits the task uses the list of its config.
+fn trusted_executor(a: &DispatchArgs) -> anyhow::Result<ComputeIntegrity> {
+    let nodes = trusted_executors::named(a.integrity.as_deref(), &a.allow)?;
+    Ok(ComputeIntegrity::TrustedExecutor {
+        allowlist: nodes.iter().map(PeerId::to_hex).collect(),
+    })
+}
+
+/// Whether a failed run is repeated: `--rerun-failed`, or workload c unless
+/// replicas are compared.
+fn resolve_rerun(
+    a: &DispatchArgs,
+    workload: Option<Workload>,
+    integrity: &ComputeIntegrity,
+) -> bool {
+    let single = match integrity {
+        ComputeIntegrity::None | ComputeIntegrity::TrustedExecutor { .. } => true,
+        ComputeIntegrity::Deterministic { replicas } => *replicas <= 1,
+        ComputeIntegrity::SemanticEquivalent { .. } => false,
+    };
+    a.rerun_failed || (workload == Some(Workload::C) && single)
+}
+
 fn parse_integrity(a: &DispatchArgs) -> anyhow::Result<ComputeIntegrity> {
-    let integrity = a.integrity.as_deref().unwrap_or("none");
+    let (integrity, _) = trusted_executors::split_policy(a.integrity.as_deref().unwrap_or("none"));
     let replicas = a.replicas.unwrap_or(DEFAULT_REPLICAS);
     // These flags configure verification only under semantic-equivalent.
     // Dropping them silently would run the task once, unverified, while the
@@ -341,116 +446,12 @@ fn parse_integrity(a: &DispatchArgs) -> anyhow::Result<ComputeIntegrity> {
     match integrity {
         "none" => Ok(ComputeIntegrity::None),
         "deterministic" => Ok(ComputeIntegrity::Deterministic { replicas }),
-        "trusted-executor" => {
-            // Reject any malformed allowlist entry up front rather than
-            // silently dropping it; the daemon receives only valid hex ids.
-            for h in &a.allow {
-                PeerId::from_hex(h)
-                    .map_err(|e| anyhow::anyhow!("invalid --allow peer id '{h}': {e}"))?;
-            }
-            Ok(ComputeIntegrity::TrustedExecutor {
-                allowlist: a.allow.clone(),
-            })
-        }
-        "semantic-equivalent" => {
-            let metric = a.metric.clone().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "--integrity semantic-equivalent needs --metric <PLUGIN_ID> \
-                     (e.g. <your-fingerprint>/metric-bleu-4@0.1.0)"
-                )
-            })?;
-            let id = PluginId::from_str(&metric)
-                .map_err(|e| anyhow::anyhow!("invalid --metric plugin id: {e}"))?;
-            let threshold = a.threshold.ok_or_else(|| {
-                anyhow::anyhow!(
-                    "--integrity semantic-equivalent needs --threshold <DISTANCE> \
-                     (e.g. 0.15 for metric-bleu-4)"
-                )
-            })?;
-            if !threshold.is_finite() || threshold <= 0.0 {
-                anyhow::bail!("--threshold must be a finite distance > 0, got {threshold}");
-            }
-            if replicas < 2 {
-                anyhow::bail!(
-                    "--integrity semantic-equivalent needs --replicas 2 or more \
-                     (it compares replica pairs)"
-                );
-            }
-            let pairs = usize::from(replicas) * (usize::from(replicas) - 1) / 2;
-            let quorum = a.quorum.unwrap_or_else(|| default_quorum(replicas));
-            if quorum == 0 || usize::from(quorum) > pairs {
-                anyhow::bail!(
-                    "--quorum must be between 1 and {pairs} (the replica pair count for \
-                     --replicas {}), got {quorum}",
-                    replicas
-                );
-            }
-            Ok(ComputeIntegrity::SemanticEquivalent {
-                replicas,
-                quorum,
-                metric,
-                metric_dir: resolve_metric_dir(a.metric_dir.as_deref(), &id.name)?,
-                threshold,
-            })
-        }
+        trusted_executors::POLICY => trusted_executor(a),
+        "semantic-equivalent" => semantic_equivalent(a, None),
         other => Err(anyhow::anyhow!(
             "unknown integrity mode '{other}'; expected one of: none, deterministic, \
              semantic-equivalent, trusted-executor"
         )),
-    }
-}
-
-/// The scheduler's attempt records in RPC form.
-fn rpc_attempts(
-    attempts: &[entangle_scheduler::Attempt],
-) -> Vec<entangle_rpc::methods::ComputeAttempt> {
-    attempts
-        .iter()
-        .map(|a| entangle_rpc::methods::ComputeAttempt {
-            replica: a.replica,
-            peer: a.peer.to_hex(),
-            remote: a.remote,
-            kind: a.kind.label().to_owned(),
-            cause: match a.kind {
-                entangle_scheduler::AttemptKind::Retry(cause) => Some(cause.label().to_owned()),
-                _ => None,
-            },
-            outcome: a.outcome.label().to_owned(),
-            error: match &a.outcome {
-                entangle_scheduler::AttemptOutcome::Failed(why) => Some(why.clone()),
-                _ => None,
-            },
-            elapsed_ms: u64::try_from(a.elapsed.as_millis()).unwrap_or(u64::MAX),
-        })
-        .collect()
-}
-
-/// Render a local dispatch result in the same shape the daemon returns.
-fn compute_result(result: DispatchResult) -> ComputeDispatchResult {
-    ComputeDispatchResult {
-        chosen_peer: result.chosen.peer_id.to_hex(),
-        score: result.chosen.score,
-        reason: result.chosen.reason,
-        output: result.output,
-        // A local (daemonless) dispatch keeps no trace store to look up.
-        task_id: None,
-        policy_hash: Some(result.policy_hash.to_hex()),
-        replicas: result
-            .replicas
-            .iter()
-            .map(|r| ComputeReplica {
-                peer: r.peer.to_hex(),
-                remote: r.remote,
-                status: r.status.label().to_owned(),
-                error: r.status.error().map(str::to_owned),
-                observed_policy_hash: r.observed_policy_hash.map(|h| h.to_hex()),
-                output_bytes: r.output_bytes,
-            })
-            .collect(),
-        pair_agreement: result.pair_agreement,
-        spot_check: Some(result.spot_check.label().to_owned()),
-        attempts: rpc_attempts(&result.attempts),
-        executed_component: result.executed_component.map(hex::encode),
     }
 }
 
@@ -472,6 +473,7 @@ fn print_dispatch_output(r: &ComputeDispatchResult, a: &DispatchArgs) -> anyhow:
             "spot_check": r.spot_check,
             "attempts": r.attempts,
             "executed_component": r.executed_component,
+            "flaky": r.flaky,
         });
         println!("{}", serde_json::to_string(&body)?);
         return Ok(());
@@ -499,6 +501,9 @@ fn write_report(
     writeln!(w, "Reason: {}", r.reason)?;
     if let Some(t) = &r.task_id {
         writeln!(w, "Task: {t}  (entangle trace task {t})")?;
+    }
+    if r.flaky {
+        writeln!(w, "Result: flaky (the plugin failed, then succeeded)")?;
     }
     if with_output {
         match std::str::from_utf8(&r.output) {
@@ -534,6 +539,16 @@ fn write_report(
             }
         }
     }
+    if r.replicas
+        .iter()
+        .any(|rep| rep.component_match == Some(false))
+    {
+        writeln!(
+            w,
+            "Note: a node ran another build of the plugin than the one loaded here \
+             (--component <BLAKE3> names one)"
+        )?;
+    }
     if r.replicas.len() > 1 {
         if let Some(h) = &r.policy_hash {
             writeln!(w, "Policy: {h}")?;
@@ -562,6 +577,21 @@ fn write_report(
 // dispatch implementation
 // ---------------------------------------------------------------------------
 
+/// Refuse to send a task with options that the running daemon would ignore. A
+/// daemon that does not run is left to the request itself.
+async fn require_dispatch_policy(client: &RpcClient) -> anyhow::Result<()> {
+    match client.version().await {
+        Ok(v) if v.features.iter().any(|f| f == FEATURE_DISPATCH_POLICY) => Ok(()),
+        Ok(v) => anyhow::bail!(
+            "ENTANGLE-E0224: the running daemon ({}) does not know some of the options of this \
+             command and would run the task without them; restart the daemon with this version",
+            v.entangled
+        ),
+        Err(RpcError::DaemonNotRunning(_)) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
     OutputSink::from_flags(a.output_file.clone(), a.raw).check()?;
     let input_bytes: Vec<u8> = match (a.input.as_deref(), a.input_file.as_deref()) {
@@ -576,28 +606,33 @@ async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
     let integrity_rpc = resolve_integrity(&a, workload)?;
     let max_output_bytes = resolve_max_output_bytes(&a, workload);
     let max_attempts = resolve_max_attempts(&a, workload);
-    let gpu_vram_min_bytes = gpu_vram_min_bytes(a.gpu_vram_min_mib)?;
 
     let client = rpc_client();
-    let params = ComputeDispatchParams {
-        plugin_id: plugin_ref::resolve_on_daemon(&client, &a.plugin_id).await?,
-        input: input_bytes.clone(),
+    let mut params = ComputeDispatchParams {
         timeout_ms: a.timeout_ms,
-        cpu_cores: a.cpu_cores,
-        memory_bytes: a.memory_bytes,
-        gpu_required: a.gpu,
-        gpu_vram_min_bytes,
-        integrity: integrity_rpc.clone(),
+        rerun_failed: resolve_rerun(&a, workload, &integrity_rpc),
+        integrity: integrity_rpc,
         max_output_bytes,
         max_attempts,
+        assume_deterministic: a.assume_deterministic,
+        component: a.component.clone(),
+        prefer: a.prefer.clone(),
+        input: input_bytes,
+        ..ComputeDispatchParams::default()
     };
+    compute_rpc::set_resources(&mut params, a.needs.spec()?);
+    // Refuse a value that cannot be read before the daemon is asked.
+    compute_rpc::task_needs(&params).map_err(anyhow::Error::msg)?;
+    params.plugin_id = plugin_ref::resolve_on_daemon(&client, &a.plugin_id).await?;
 
-    match client.compute_dispatch(params).await {
+    if params.needs_dispatch_policy() {
+        require_dispatch_policy(&client).await?;
+    }
+    match client.compute_dispatch(params.clone()).await {
         Ok(r) => print_dispatch_output(&r, &a),
         Err(RpcError::DaemonNotRunning(_)) => {
             if allow_local() {
-                let limits = (max_output_bytes, max_attempts);
-                dispatch_local(&a, input_bytes, gpu_vram_min_bytes, integrity_rpc, limits).await
+                dispatch_local(&a, params).await
             } else {
                 Err(daemon_not_running_error())
             }
@@ -610,13 +645,7 @@ async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
 // Local-kernel fallback (--allow-local)
 // ---------------------------------------------------------------------------
 
-async fn dispatch_local(
-    a: &DispatchArgs,
-    input_bytes: Vec<u8>,
-    gpu_vram_min_bytes: u64,
-    integrity: ComputeIntegrity,
-    (max_output_bytes, max_attempts): (Option<u64>, Option<u8>),
-) -> anyhow::Result<()> {
+async fn dispatch_local(a: &DispatchArgs, params: ComputeDispatchParams) -> anyhow::Result<()> {
     use std::sync::Arc;
 
     let kernel = Arc::new(build_kernel()?);
@@ -652,38 +681,22 @@ async fn dispatch_local(
         );
     }
 
-    // Build ResourceSpec.
-    let gpu_req = if a.gpu || gpu_vram_min_bytes > 0 {
-        Some(GpuRequirement {
-            vram_min_bytes: gpu_vram_min_bytes,
-            backend: GpuBackend::Any,
-        })
-    } else {
-        None
-    };
-    let resources = ResourceSpec {
-        cpu_cores: a.cpu_cores,
-        memory_bytes: a.memory_bytes,
-        gpu: gpu_req,
-        ..ResourceSpec::default()
-    };
-
-    let local_peer_id = PeerId::from_public_key_bytes(&[0u8; 32]);
-    let dispatcher = Dispatcher::new(WorkerPool::new(), kernel, local_peer_id);
+    let me = trusted_executors::own_id();
+    let node = NodeCapabilities::new(kernel.clone(), this_node::describe(me)?);
+    let dispatcher = Dispatcher::new(WorkerPool::new(), kernel, me).with_local(Arc::new(node));
 
     // Map integrity.
-    let integrity_policy = match integrity {
+    let integrity_policy = match params.integrity.clone() {
         ComputeIntegrity::None => IntegrityPolicy::None,
         ComputeIntegrity::Deterministic { replicas } => IntegrityPolicy::Deterministic { replicas },
         ComputeIntegrity::TrustedExecutor { allowlist } => {
-            // Hard-error on any malformed entry instead of silently dropping it.
-            let peers: Vec<PeerId> = allowlist
-                .iter()
-                .map(|h| {
-                    PeerId::from_hex(h)
-                        .map_err(|e| anyhow::anyhow!("invalid --allow peer id '{h}': {e}"))
-                })
-                .collect::<anyhow::Result<_>>()?;
+            let mut peers = trusted_executors::named(None, &allowlist)?;
+            if peers.is_empty() {
+                peers = trusted_executors::usable()?.peers;
+            }
+            if peers.is_empty() {
+                return Err(SubmitError::NoTrustedExecutors.into());
+            }
             IntegrityPolicy::TrustedExecutor { allowlist: peers }
         }
         ComputeIntegrity::SemanticEquivalent {
@@ -719,14 +732,15 @@ async fn dispatch_local(
         }
     };
 
-    let mut task = OneShotTask::with_defaults(loaded, input_bytes);
-    task.resources = resources;
+    let mut task = OneShotTask::with_defaults(loaded, vec![]);
+    compute_rpc::apply_params(&params, &mut task).map_err(anyhow::Error::msg)?;
+    task.input = params.input;
     task.integrity = integrity_policy;
-    task.timeout_ms = a.timeout_ms;
-    if let Some(n) = max_output_bytes {
+    task.timeout_ms = params.timeout_ms;
+    if let Some(n) = params.max_output_bytes {
         task.max_output_bytes = n;
     }
-    if let Some(n) = max_attempts {
+    if let Some(n) = params.max_attempts {
         task.retry.max_attempts = n;
     }
 
@@ -735,13 +749,13 @@ async fn dispatch_local(
         .await
         .map_err(|e| anyhow::anyhow!("dispatch error: {}", escape_controls(&e.to_string())))?;
 
-    print_dispatch_output(&compute_result(result), a)
+    print_dispatch_output(&compute_rpc::compute_result(result), a)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use entangle_rpc::methods::ComputeAttempt;
+    use entangle_rpc::methods::{ComputeAttempt, ComputeReplica};
 
     #[derive(clap::Parser)]
     struct Cli {
@@ -778,6 +792,8 @@ mod tests {
             error: replica_error,
             observed_policy_hash: None,
             output_bytes: None,
+            component: None,
+            component_match: None,
         };
         let result = ComputeDispatchResult {
             chosen_peer: "aa".into(),
@@ -791,6 +807,7 @@ mod tests {
             spot_check: None,
             attempts: vec![attempt(error), attempt(None), attempt(None)],
             executed_component: None,
+            flaky: false,
         };
         let mut report = Vec::new();
         write_report(&mut report, &result, true).expect("write");
@@ -806,22 +823,44 @@ mod tests {
     }
 
     #[test]
-    fn resource_numbers_out_of_range_are_refused() {
-        use clap::Parser as _;
-        let id = "0123456789abcdef0123456789abcdef/demo@0.1.0";
-        for bad in ["nan", "NaN", "inf", "-inf", "-1", "-0.5", "1e39", "two"] {
-            let flag = format!("--cpu-cores={bad}");
-            let Err(err) = Cli::try_parse_from(["dispatch", id, &flag]) else {
-                panic!("{bad} was accepted");
-            };
-            assert!(err.to_string().contains("ENTANGLE-E0605"), "{bad}: {err}");
+    fn every_workload_has_a_policy_of_its_own() {
+        let me = PeerId::from_public_key_bytes(&[5; 32]).to_hex();
+        let metric = "0123456789abcdef0123456789abcdef/metric-x@0.1.0";
+        for w in Workload::ALL {
+            let mut argv = vec!["--workload", w.as_str(), "--allow", &me];
+            if w == Workload::AFederated {
+                argv.extend(["--metric", metric]);
+            }
+            let a = args(&argv);
+            let got = resolve_integrity(&a, parse_workload(&a).unwrap()).unwrap();
+            assert_ne!(got, ComputeIntegrity::None, "{w}");
         }
-        assert_eq!(args(&["--cpu-cores", "0"]).cpu_cores, 0.0);
-        assert_eq!(args(&["--cpu-cores", "2.5"]).cpu_cores, 2.5);
+    }
 
-        assert_eq!(gpu_vram_min_bytes(3).unwrap(), 3 * 1024 * 1024);
-        let err = gpu_vram_min_bytes(u64::MAX).unwrap_err();
-        assert!(err.to_string().contains("ENTANGLE-E0605"), "{err}");
+    #[test]
+    fn a_flag_replaces_one_value_of_workload_a_federated() {
+        let id = "0123456789abcdef0123456789abcdef/metric-x@0.1.0";
+        let policy = |extra: &[&str]| {
+            let mut argv = vec!["--workload", "a-federated", "--metric", id];
+            argv.extend_from_slice(extra);
+            let a = args(&argv);
+            resolve_integrity(&a, parse_workload(&a).unwrap())
+        };
+        let expected = |replicas, quorum, threshold| ComputeIntegrity::SemanticEquivalent {
+            replicas,
+            quorum,
+            metric: id.into(),
+            metric_dir: None,
+            threshold,
+        };
+        assert_eq!(policy(&[]).unwrap(), expected(3, 2, 0.15));
+        assert_eq!(
+            policy(&["--threshold", "0.4"]).unwrap(),
+            expected(3, 2, 0.4)
+        );
+        assert_eq!(policy(&["--quorum", "3"]).unwrap(), expected(3, 3, 0.15));
+        assert_eq!(policy(&["--replicas", "4"]).unwrap(), expected(4, 2, 0.15));
+        assert!(policy(&["--replicas", "2"]).is_err(), "one pair, quorum 2");
     }
 
     #[test]
@@ -838,8 +877,11 @@ mod tests {
         );
         assert_eq!(resolve_max_output_bytes(&a, w), Some(1024 * 1024));
         assert_eq!(resolve_max_attempts(&a, w), None);
-        let err = resolve_integrity(&args(&["--workload", "a"]), w).unwrap_err();
-        assert!(err.to_string().contains("ENTANGLE-E0472"), "{err}");
+        // Without --allow the submitter uses the list of its config.
+        assert_eq!(
+            resolve_integrity(&args(&["--workload", "a"]), w).unwrap(),
+            ComputeIntegrity::TrustedExecutor { allowlist: vec![] }
+        );
         // b / b-federated / c: deterministic; c retries.
         for (name, replicas) in [("b", 1), ("b-federated", 3), ("c", 1)] {
             let a = args(&["--workload", name]);
@@ -905,6 +947,43 @@ mod tests {
             resolve_integrity(&plain, None).unwrap(),
             ComputeIntegrity::None
         );
+    }
+
+    #[test]
+    fn workload_c_runs_a_failed_task_again_unless_replicas_are_compared() {
+        for (argv, rerun) in [
+            (&["--workload", "c"][..], true),
+            (&["--workload", "c", "--replicas", "3"], false),
+            (&["--workload", "c", "--integrity", "none"], true),
+            (&["--workload", "b"], false),
+            (&[], false),
+            (&["--rerun-failed"], true),
+            // The daemon refuses this combination.
+            (
+                &["--workload", "c", "--replicas", "3", "--rerun-failed"],
+                true,
+            ),
+        ] {
+            let a = args(argv);
+            let w = parse_workload(&a).unwrap();
+            let integrity = resolve_integrity(&a, w).unwrap();
+            assert_eq!(resolve_rerun(&a, w, &integrity), rerun, "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn the_policy_can_name_its_nodes() {
+        let ids = [1u8, 2].map(|n| PeerId::from_public_key_bytes(&[n; 32]).to_hex());
+        let policy = format!("trusted-executor={}", ids.join(","));
+        let a = args(&["--integrity", &policy]);
+        assert_eq!(
+            resolve_integrity(&a, None).unwrap(),
+            ComputeIntegrity::TrustedExecutor {
+                allowlist: ids.to_vec()
+            }
+        );
+        let bad = args(&["--integrity", "trusted-executor=desk"]);
+        assert!(resolve_integrity(&bad, None).is_err());
     }
 
     #[test]

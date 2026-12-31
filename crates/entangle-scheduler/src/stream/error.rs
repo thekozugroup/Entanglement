@@ -67,6 +67,12 @@ pub enum Reason {
     /// The `Open` frame's capability token was refused (`ENTANGLE-E0451`–
     /// `E0463`, `E0412`; the message says which check). **No work was done.**
     CapabilityRejected,
+    /// The executor has the plugin as another component than the task names
+    /// (`ENTANGLE-E0214`). **No work was done.** Only an answer to an `Open`.
+    ComponentMismatch,
+    /// The executor lacks something that the task asks for
+    /// (`ENTANGLE-E0216`). **No work was done.** Only an answer to an `Open`.
+    ResourcesUnavailable,
 }
 
 impl Reason {
@@ -93,6 +99,8 @@ impl Reason {
             Self::Internal => "internal",
             Self::CapabilityRequired => "capability-required",
             Self::CapabilityRejected => "capability-rejected",
+            Self::ComponentMismatch => "component-mismatch",
+            Self::ResourcesUnavailable => "resources-unavailable",
         }
     }
 }
@@ -121,9 +129,15 @@ impl std::fmt::Display for Side {
     }
 }
 
+/// The first characters of a digest, enough to tell two builds apart.
+fn short(digest: &str) -> &str {
+    digest.get(..16).unwrap_or(digest)
+}
+
 /// Everything that can go wrong with a streaming task.
 ///
-/// Codes `ENTANGLE-E0350`–`E0399` belong to this enum, and `E0474`–`E0476`
+/// Codes `ENTANGLE-E0350`–`E0399` belong to this enum, `E0215` that a
+/// one-shot task shares with it, and `E0474`–`E0476`
 /// of the scheduler failure-handling range (see the range table in
 /// `entangle_types::errors`).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -293,6 +307,22 @@ pub enum StreamError {
         observed: String,
     },
 
+    /// `ENTANGLE-E0215` — the executor accepted the stream with another
+    /// component than the one the task names. No chunk was delivered.
+    #[error(
+        "ENTANGLE-E0215: executor {executor} runs component {}..., and the task asks for {}...",
+        short(reported),
+        short(expected)
+    )]
+    ComponentMismatch {
+        /// The executor's peer id (hex).
+        executor: String,
+        /// The digest the task names (hex).
+        expected: String,
+        /// The digest the executor reported (hex).
+        reported: String,
+    },
+
     /// `ENTANGLE-E0368` — the chosen executor is not in the task's
     /// `TrustedExecutor` allowlist.
     #[error("ENTANGLE-E0368: executor {peer} is not in the task's TrustedExecutor allowlist")]
@@ -398,6 +428,7 @@ impl StreamError {
             // (every executor knows it).
             Self::Preempted { .. } | Self::IdleTimeout { .. } => Reason::Cancelled,
             Self::TrustEnded { .. } => Reason::NotAuthorized,
+            Self::ComponentMismatch { .. } => Reason::ComponentMismatch,
             Self::AttemptsExhausted { last, .. } => last.reason(),
         }
     }
@@ -407,6 +438,7 @@ impl StreamError {
         match self {
             Self::InvalidIntegrityForStreaming { .. } => "ENTANGLE-E0350",
             Self::InvalidTask { .. } => "ENTANGLE-E0351",
+            Self::ComponentMismatch { .. } => "ENTANGLE-E0215",
             Self::BadChunkSignature { .. } => "ENTANGLE-E0352",
             Self::StreamBytesExceeded { .. } => "ENTANGLE-E0353",
             Self::ChunkSizeExceeded { .. } => "ENTANGLE-E0354",

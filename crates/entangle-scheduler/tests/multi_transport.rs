@@ -401,6 +401,7 @@ async fn a_one_shot_task_runs_over_the_tailscale_transport() {
         rtt_ms: 1,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     });
     let metrics = Registry::new();
     let a_kernel = Arc::new(Kernel::new(KernelConfig::default(), Keyring::new()).unwrap());

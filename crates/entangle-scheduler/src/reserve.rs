@@ -12,12 +12,13 @@
 //! 1. a worker that did not answer the last question for a report comes after
 //!    all others: one that is switched off looks idle for ever;
 //! 2. a node with a free task slot before a full one;
-//! 3. a node that is known to have the plugin before one of which this is not
+//! 3. the nodes that the task prefers, in the order it names them;
+//! 4. a node that is known to have the plugin before one of which this is not
 //!    known;
-//! 4. among full nodes the one with the lower load;
-//! 5. the higher [score](crate::placement);
-//! 6. this node, because nothing has to be sent;
-//! 7. the lower peer id.
+//! 5. among full nodes the one with the lower load;
+//! 6. the higher [score](crate::placement);
+//! 7. this node, because nothing has to be sent;
+//! 8. the lower peer id.
 //!
 //! Task slots are advice. A node that is full still runs what it is given,
 //! so a task never fails because every node is busy.
@@ -51,6 +52,12 @@ pub struct PlacementRequest<'a> {
     pub kind: PolicyKind,
     /// The only nodes that may run it, if it names them.
     pub allowlist: Option<&'a [PeerId]>,
+    /// The nodes it prefers, the best first. This orders the nodes that can
+    /// run the task and makes none eligible.
+    pub prefer: &'a [PeerId],
+    /// The component that must run. A node that reports another one for the
+    /// plugin is left out; one that reports none is asked.
+    pub component: Option<&'a [u8; 32]>,
     /// Nodes that hold or had a copy of the same task.
     pub exclude: &'a HashSet<PeerId>,
     /// Take only a node with a free slot (backup copies).
@@ -79,6 +86,8 @@ struct Candidate {
     silent: bool,
     occupied: u32,
     slots: u32,
+    /// Its place among the preferred nodes; `usize::MAX` for all others.
+    preference: usize,
     known: bool,
     local: bool,
     score: f32,
@@ -94,6 +103,7 @@ impl Candidate {
         self.silent
             .cmp(&other.silent)
             .then(self.full().cmp(&other.full()))
+            .then(self.preference.cmp(&other.preference))
             .then(other.known.cmp(&self.known))
             .then_with(|| {
                 if self.full() && other.full() {
@@ -122,6 +132,7 @@ struct LocalAnswers {
     peer: PeerId,
     info: WorkerInfo,
     plugin: PluginState,
+    component: Option<[u8; 32]>,
     running: u32,
     slots: u32,
 }
@@ -210,6 +221,9 @@ impl WorkerPool {
                     ..node.worker_info().clone()
                 },
                 plugin: node.knows(request.plugin, request.stream),
+                component: request
+                    .component
+                    .and_then(|_| node.component(request.plugin)),
                 running: node.running_tasks(),
                 slots: node.task_slots(),
             }),
@@ -237,6 +251,16 @@ fn evaluate(
 ) -> (Vec<Candidate>, Vec<ExcludedNode>) {
     let mut candidates = Vec::new();
     let mut excluded = Vec::new();
+    let preference = |peer: &PeerId| {
+        let place = request.prefer.iter().position(|p| p == peer);
+        place.unwrap_or(usize::MAX)
+    };
+    let other_component = |reported: Option<[u8; 32]>| {
+        let differs = request
+            .component
+            .is_some_and(|asked| reported.is_some_and(|r| r != *asked));
+        differs.then_some(Exclusion::OtherComponent)
+    };
     let mut judge = |candidate: Candidate, mut reasons: Vec<Exclusion>| {
         let gaps = resource_gaps(&candidate.info, request.resources);
         if candidate.hardware_known {
@@ -275,19 +299,22 @@ fn evaluate(
         let occupied = local.running.max(held);
         let mut info = local.info.clone();
         info.load = occupied as f32 / local.slots.max(1) as f32;
-        let reasons = plugin_gap(local.plugin, request.stream);
+        let reasons = plugin_gap(local.plugin, request.stream)
+            .into_iter()
+            .chain(other_component(local.component));
         judge(
             Candidate {
                 hardware_known: true,
                 silent: false,
                 occupied,
                 slots: local.slots,
+                preference: preference(&local.peer),
                 known: true,
                 local: true,
                 score: score(&info, request.resources),
                 info,
             },
-            reasons.into_iter().collect(),
+            reasons.collect(),
         );
     }
 
@@ -329,6 +356,10 @@ fn evaluate(
                 state == PluginState::Loaded
             }
         };
+        if request.component.is_some() {
+            let reported = entry.component(&answers.plugin, request.stream);
+            reasons.extend(other_component(reported));
+        }
         let info = entry.info(held);
         judge(
             Candidate {
@@ -336,6 +367,7 @@ fn evaluate(
                 silent: entry.status == ReportStatus::Failed,
                 occupied: entry.occupied(held),
                 slots: entry.slots(),
+                preference: preference(peer),
                 known,
                 local: false,
                 score: score(&info, request.resources),

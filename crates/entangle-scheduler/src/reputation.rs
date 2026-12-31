@@ -113,6 +113,9 @@ pub enum ReputationReason {
     OversizedOutput,
     /// Its echoed policy hash differed from the dispatched one (INV-INT-1).
     PolicyHashMismatch,
+    /// It reported another component than the one the task names
+    /// (`ENTANGLE-E0215`).
+    ComponentMismatch,
     /// Its replica disagreed with the accepted quorum / majority.
     DisagreedWithQuorum,
     /// Every metric comparison involving its output failed (the metric
@@ -147,6 +150,7 @@ impl ReputationReason {
         match self {
             Self::OversizedOutput => "oversized-output",
             Self::PolicyHashMismatch => "policy-hash-mismatch",
+            Self::ComponentMismatch => "component-mismatch",
             Self::DisagreedWithQuorum => "disagreed-with-quorum",
             Self::IncomparableOutput => "incomparable-output",
             Self::BadChunkSignature => "bad-chunk-signature",

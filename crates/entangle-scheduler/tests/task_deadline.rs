@@ -676,6 +676,7 @@ async fn retried_after_a_frozen_worker(
             rtt_ms,
             load: 0.0,
             cost,
+            custom: Default::default(),
         });
     }
     let link: Arc<dyn Link> = match via {
@@ -756,7 +757,7 @@ async fn tasks_beyond_this_nodes_places_wait_and_control_frames_do_not(via: Via)
                 RequestFrame::Task(task) => {
                     count.fetch_add(1, Ordering::SeqCst);
                     let _ = finished.wait_for(|finish| *finish).await;
-                    RemoteTaskResponse::ok(b"done".to_vec(), task.policy_hash)
+                    RemoteTaskResponse::ok(b"done".to_vec(), task.policy_hash, [0xCD; 32])
                 }
             };
             encode_response(&answer).expect("encode")
@@ -1011,10 +1012,14 @@ async fn a_peer_of_the_previous_wire_version_gets_a_clear_error(via: Via) {
         .expect("plugin id");
     let task = OneShotTask::with_defaults(plugin, b"x".to_vec());
     let refused = attempt(&submitter.client(), &task, peer_of(&old_key)).await;
-    let error = refused.result.expect_err("v2 is not v3").to_string();
+    let error = refused.result.expect_err("v2 is not v4").to_string();
     assert!(error.contains("ENTANGLE-E0330"), "{error}");
-    assert!(error.contains("version 2 (this node speaks 3)"), "{error}");
-    assert_eq!(refused.cause, None, "asking again would not help");
+    assert!(error.contains("version 2 (this node speaks 4)"), "{error}");
+    assert_eq!(
+        refused.cause,
+        Some(entangle_scheduler::RetryCause::Refused),
+        "it did no work, so another worker is asked"
+    );
 
     // A v2 submitter asks this node.
     let worker = Worker::start(via, &IdentityKeyPair::generate(), submitter.peer_id).await;
@@ -1034,7 +1039,7 @@ async fn a_peer_of_the_previous_wire_version_gets_a_clear_error(via: Via) {
         RemoteOutcome::Err { code, message } => {
             assert_eq!(code, RemoteErrorCode::UnsupportedVersion);
             assert!(
-                message.contains("version 2 (this node speaks 3)"),
+                message.contains("version 2 (this node speaks 4)"),
                 "{message}"
             );
         }

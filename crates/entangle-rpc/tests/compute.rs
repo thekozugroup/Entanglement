@@ -43,13 +43,7 @@ async fn compute_dispatch_returns_typed_result_from_fake_server() {
         plugin_id: "pub/myplugin@0.1.0".into(),
         input: b"test-input".to_vec(),
         timeout_ms: 5_000,
-        cpu_cores: 0.0,
-        memory_bytes: 0,
-        gpu_required: false,
-        gpu_vram_min_bytes: 0,
-        integrity: ComputeIntegrity::None,
-        max_output_bytes: None,
-        max_attempts: None,
+        ..Default::default()
     };
     let result: ComputeDispatchResult = client
         .compute_dispatch(params)
@@ -84,13 +78,8 @@ async fn compute_dispatch_deterministic_integrity_serialises() {
         plugin_id: "pub/plugin@0.1.0".into(),
         input: vec![],
         timeout_ms: 1_000,
-        cpu_cores: 0.0,
-        memory_bytes: 0,
-        gpu_required: false,
-        gpu_vram_min_bytes: 0,
         integrity: ComputeIntegrity::Deterministic { replicas: 3 },
-        max_output_bytes: None,
-        max_attempts: None,
+        ..Default::default()
     };
     let result = client
         .compute_dispatch(params)
@@ -117,15 +106,10 @@ async fn compute_dispatch_trusted_executor_integrity_serialises() {
         plugin_id: "pub/plugin@0.1.0".into(),
         input: vec![],
         timeout_ms: 1_000,
-        cpu_cores: 0.0,
-        memory_bytes: 0,
-        gpu_required: false,
-        gpu_vram_min_bytes: 0,
         integrity: ComputeIntegrity::TrustedExecutor {
             allowlist: vec!["deadbeef".into(), "cafebabe".into()],
         },
-        max_output_bytes: None,
-        max_attempts: None,
+        ..Default::default()
     };
     let result = client
         .compute_dispatch(params)
@@ -145,13 +129,7 @@ async fn compute_dispatch_no_daemon_returns_not_running() {
         plugin_id: "pub/plugin@0.1.0".into(),
         input: vec![],
         timeout_ms: 1_000,
-        cpu_cores: 0.0,
-        memory_bytes: 0,
-        gpu_required: false,
-        gpu_vram_min_bytes: 0,
-        integrity: ComputeIntegrity::None,
-        max_output_bytes: None,
-        max_attempts: None,
+        ..Default::default()
     };
     let err = client
         .compute_dispatch(params)

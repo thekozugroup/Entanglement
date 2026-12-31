@@ -42,6 +42,8 @@
 pub mod audit_trail;
 pub mod capabilities;
 pub mod ceiling;
+pub mod compute_config;
+pub mod compute_rpc;
 pub mod config;
 pub mod configedit;
 pub mod diag;

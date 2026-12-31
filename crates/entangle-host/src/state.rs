@@ -190,6 +190,9 @@ impl HostState {
     /// [`crate::capability::realise`]) and whose `capability.fetch` decides
     /// through `ctx`'s broker.
     ///
+    /// `hash_seed` is what `wasi:random/insecure-seed` returns; `None`: a
+    /// random number, another one for each instance.
+    ///
     /// Fails with [`HostError::StorageScope`] if a granted directory cannot
     /// be opened.
     pub fn with_capabilities(
@@ -198,9 +201,13 @@ impl HostState {
         limits: ResourceLimits,
         grants: &WasiGrants,
         ctx: Option<CapabilityContext>,
+        hash_seed: Option<u128>,
     ) -> Result<Self, HostError> {
         let mut builder = WasiCtxBuilder::new();
         builder.max_random_size(MAX_RANDOM_BYTES);
+        if let Some(seed) = hash_seed {
+            builder.insecure_random_seed(seed);
+        }
         let (out, err) = crate::output::CapturedOutput::pair(&plugin_id);
         builder.stdout(out).stderr(err);
         for p in &grants.preopens {
@@ -440,6 +447,7 @@ mod tests {
             Tier::Pure,
             ResourceLimits::default(),
             &WasiGrants::default(),
+            None,
             None,
         )
         .unwrap();

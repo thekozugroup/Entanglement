@@ -53,8 +53,10 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod admission;
 mod bytes_codec;
 pub mod capability;
+pub mod determinism;
 pub mod dispatcher;
 pub mod errors;
 pub mod host_only;
@@ -73,9 +75,11 @@ pub mod stream;
 pub mod submit;
 pub mod transport;
 pub mod wire;
+pub mod wire_resources;
 pub mod work_unit;
 pub mod worker;
 
+pub use admission::{Offer, RefusedMetric, MAX_REFUSED_METRICS};
 pub use capability::{CapabilityGate, CapabilityTokens, HeldToken, StaticTokens};
 pub use dispatcher::{
     Attempt, AttemptKind, AttemptOutcome, DispatchError, DispatchResult, Dispatcher,
@@ -115,3 +119,9 @@ pub use wire::{
 };
 pub use work_unit::{PolicyEnvelope, PolicyHash};
 pub use worker::{ReportStatus, Reservation, WorkerInfo, WorkerPool, WorkerSnapshot};
+
+/// Signed plugins for the tests of this crate's own functions.
+#[cfg(test)]
+#[path = "../tests/dispatch_policy/support.rs"]
+#[allow(dead_code)]
+mod test_support;

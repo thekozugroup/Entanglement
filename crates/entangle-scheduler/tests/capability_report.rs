@@ -47,6 +47,7 @@ fn node() -> Node {
         rtt_ms: 0,
         load: 0.0,
         cost: 2.5,
+        custom: Default::default(),
     };
     let capabilities =
         Arc::new(NodeCapabilities::new(kernel.clone(), hardware).with_streams(Arc::new(streams)));

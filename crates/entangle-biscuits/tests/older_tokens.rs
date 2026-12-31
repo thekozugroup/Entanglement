@@ -126,7 +126,9 @@ fn older_template_tokens_keep_their_restrictions() {
         root: &root,
         presenter: holder(),
         binding,
-        operation: Operation::Stream,
+        operation: Operation::Stream {
+            requests_gpu: false,
+        },
         now_unix_secs: now,
         received_frame_len: 0,
     };

@@ -273,7 +273,7 @@ mod tests {
             ..WasiGrants::default()
         };
         let limits = ResourceLimits::default();
-        HostState::with_capabilities(id, Tier::Pure, limits, &grants, None).unwrap()
+        HostState::with_capabilities(id, Tier::Pure, limits, &grants, None, None).unwrap()
     }
 
     #[tokio::test]

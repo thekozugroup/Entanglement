@@ -386,6 +386,7 @@ async fn maintenance_goes_on_while_a_precompile_step_waits_for_cosign() {
         rtt_ms: 1,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     });
     until("the stale worker is evicted", || pool.is_empty()).await;
 

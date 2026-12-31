@@ -30,6 +30,8 @@
 #![warn(missing_docs)]
 
 mod cache;
+/// Which peers may be trusted for correct results.
+pub mod correctness;
 /// Error types for peer store operations.
 pub mod errors;
 /// When each peer last answered, in a file of its own.

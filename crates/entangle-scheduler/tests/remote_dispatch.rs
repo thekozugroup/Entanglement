@@ -246,6 +246,7 @@ fn worker_for(peer: PeerId) -> WorkerInfo {
         rtt_ms: 1,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     }
 }
 
@@ -283,6 +284,10 @@ fn task_for(plugin: PluginId, input: &[u8]) -> OneShotTask {
         integrity: IntegrityPolicy::None,
         timeout_ms: 10_000,
         retry: Default::default(),
+        component: None,
+        affinity: Default::default(),
+        assume_deterministic: false,
+        rerun_failed: false,
     }
 }
 
@@ -1659,7 +1664,7 @@ async fn a_plugin_with_the_docker_socket_does_not_run_for_a_peer() {
     // The peer is told that the plugin failed, not what it wrote to stderr.
     match send_input(shell, script).await {
         RemoteOutcome::Err { code, message } => {
-            assert_eq!(code, RemoteErrorCode::Execution);
+            assert_eq!(code, RemoteErrorCode::PluginFailed);
             assert!(message.starts_with("ENTANGLE-E0725"), "{message}");
             assert!(!message.contains("local-detail"), "{message}");
         }

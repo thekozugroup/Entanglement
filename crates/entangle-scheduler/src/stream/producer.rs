@@ -27,7 +27,9 @@ pub trait StreamExecutor: std::fmt::Debug + Send + Sync {
     /// identity. `Err` with the text that the peer is told.
     fn serves(&self, plugin: &PluginId) -> Result<[u8; 32], String>;
 
-    /// Run `plugin` on `input`: read further input from `port` and write the
+    /// Run `plugin` on `input`, if `component` is still the digest that
+    /// [`StreamExecutor::serves`] gives for it, and fail otherwise: the peer
+    /// was told that this is what runs. Read further input from `port` and write the
     /// output to it. Return when the output is complete, or with an error
     /// text after `timeout_ms` at the latest.
     ///
@@ -39,6 +41,7 @@ pub trait StreamExecutor: std::fmt::Debug + Send + Sync {
         input: Vec<u8>,
         port: StreamPort,
         timeout_ms: u64,
+        component: [u8; 32],
     ) -> Result<(), String>;
 }
 
@@ -70,10 +73,7 @@ impl StreamExecutor for KernelExecutor {
         }
         // The version that answers for `plugin` after a hot reload.
         self.0
-            .resolve(plugin)
-            .and_then(|current| self.0.loaded_source(&current))
-            .and_then(|source| blake3::Hash::from_hex(source.artifact_digest).ok())
-            .map(|digest| *digest.as_bytes())
+            .component(plugin)
             .ok_or_else(|| format!("plugin {plugin} is not loaded on this node"))
     }
 
@@ -83,11 +83,58 @@ impl StreamExecutor for KernelExecutor {
         input: Vec<u8>,
         port: StreamPort,
         timeout_ms: u64,
+        component: [u8; 32],
     ) -> Result<(), String> {
         self.0
-            .invoke_stream(&plugin, &input, port, timeout_ms)
+            .invoke_stream_pinned(&plugin, &input, port, timeout_ms, Some(component))
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{digest, Publisher};
+
+    const LINES: &[u8] = include_bytes!("../../tests/fixtures/stream-lines.wasm");
+
+    /// The peer was told which component runs. When another one has taken its
+    /// place since, the stream fails and yields nothing.
+    #[tokio::test]
+    async fn a_stream_runs_only_the_component_that_was_announced() {
+        let publisher = Publisher::new();
+        let kernel = publisher.kernel();
+        let id = publisher.load(&kernel, LINES, "").await;
+        let executor = KernelExecutor(Arc::clone(&kernel));
+        let announced = executor.serves(&id).expect("loaded");
+        assert_eq!(announced, digest(LINES));
+
+        // The same program with an empty custom section: another artifact.
+        let rebuilt = [LINES, &[0, 2, 1, b'x']].concat();
+        kernel.unload(&id).await.expect("unloads");
+        publisher.load(&kernel, &rebuilt, "").await;
+        let current = executor.serves(&id).expect("loaded");
+        assert_eq!(current, digest(&rebuilt));
+
+        let run = |component| {
+            let (port, driver) = entangle_host::stream_port(4);
+            let input = b"a\nb\n".to_vec();
+            (
+                executor.run(id.clone(), input, port, 20_000, component),
+                driver,
+            )
+        };
+        let (stream, mut driver) = run(announced);
+        let why = stream.await.expect_err("it was replaced");
+        assert!(why.starts_with("ENTANGLE-E0214"), "{why}");
+        assert!(driver.chunks.recv().await.is_none(), "no chunk");
+
+        let (stream, mut driver) = run(current);
+        tokio::select! {
+            ended = stream => panic!("ended without a chunk: {ended:?}"),
+            chunk = driver.chunks.recv() => assert_eq!(chunk.expect("a chunk").bytes, b"a\n"),
+        }
     }
 }

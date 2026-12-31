@@ -241,6 +241,7 @@ async fn a_refusal_by_the_other_node_carries_its_remote_code() {
         rtt_ms: 1,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     });
     let remote = Arc::new(RemoteDispatch::new(
         Arc::clone(&a) as Arc<dyn MeshTransport>,

@@ -276,6 +276,7 @@ fn default_worker(peer_id: PeerId, display_name: &str, rtt_ms: u32) -> WorkerInf
         rtt_ms,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     }
 }
 
@@ -579,6 +580,7 @@ mod tests {
             memory_bytes: 1 << 34,
             gpu: None,
             npu: None,
+            custom: vec![],
             cost: 1.0,
             task_slots: 8,
             running_tasks: 0,

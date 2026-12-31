@@ -8,7 +8,7 @@
 //! | Template | Shape | Lifetime | Consumed by |
 //! |---|---|---|---|
 //! | [`MESH_PEER`] | authority block: `peer("<holder>")`, `capability("mesh.peer")`, optional `expires(T)`; rooted at the **issuer's** identity key | long-lived: until revoked | every `entangle/scheduler/1` task and `entangle/stream/1` `Open` ([`verify_request`]) |
-//! | [`COMPUTE_GPU_JOB`] | a `mesh.peer` token plus an attenuation block `gpu_job(true)` and an optional `expires(T)` | the issuer's choice | nothing yet: a task frame carries no resource spec, so a worker cannot tell a GPU task from another and refuses the restriction ([`TokenError::RestrictionNotMet`]) |
+//! | [`COMPUTE_GPU_JOB`] | a `mesh.peer` token plus an attenuation block `gpu_job(true)` and an optional `expires(T)` | the issuer's choice | every task and `Open` that asks for a GPU, and no other: the restriction and the request must agree ([`TokenError::RestrictionNotMet`]) |
 //! | [`AGENT_SESSION`] | a `mesh.peer` token plus `agent_session("<id>")` and a required `expires(T)` at most [`AGENT_SESSION_MAX_TTL_SECS`] away | short | nothing yet: there is no `entangle/agent/1` server |
 //!
 //! # Who mints what
@@ -813,15 +813,16 @@ pub fn verify_agent_session(
 /// restrictions it satisfies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation<'a> {
-    /// A one-shot task (`entangle/scheduler/1`). `requests_gpu` is whether
-    /// the task asks for a GPU; the wire carries no resource spec today, so
-    /// the scheduler always passes `false`.
+    /// A one-shot task (`entangle/scheduler/1`).
     Task {
         /// Whether the task requests a GPU.
         requests_gpu: bool,
     },
     /// A streaming task (`entangle/stream/1`).
-    Stream,
+    Stream {
+        /// Whether the stream requests a GPU.
+        requests_gpu: bool,
+    },
     /// An operation inside one agent session.
     AgentSession(&'a str),
 }
@@ -829,9 +830,18 @@ pub enum Operation<'a> {
 /// Every restriction in the chain must be satisfied; a restriction the
 /// operation cannot satisfy (or a verifier cannot check) refuses the token.
 fn check_restrictions(scanned: &Scanned, op: Operation<'_>) -> Result<(), TokenError> {
-    if scanned.gpu_job && !matches!(op, Operation::Task { requests_gpu: true }) {
+    let requests_gpu = match op {
+        Operation::Task { requests_gpu } | Operation::Stream { requests_gpu } => requests_gpu,
+        Operation::AgentSession(_) => false,
+    };
+    if scanned.gpu_job && !requests_gpu {
         return Err(TokenError::RestrictionNotMet(format!(
             "a {COMPUTE_GPU_JOB} token only authorises tasks that request a GPU"
+        )));
+    }
+    if requests_gpu && !scanned.gpu_job {
+        return Err(TokenError::RestrictionNotMet(format!(
+            "a task that requests a GPU needs a {COMPUTE_GPU_JOB} token"
         )));
     }
     if !scanned.agent_sessions.is_empty() {

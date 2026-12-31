@@ -19,7 +19,10 @@ impl RuntimeError {
     pub fn peer_text(&self) -> String {
         match self {
             // The call names the plugin, and these say no more than that.
-            Self::NotLoaded(_) | Self::WrongWorld { .. } | Self::Stopped(_) => self.to_string(),
+            Self::NotLoaded(_)
+            | Self::ComponentMismatch { .. }
+            | Self::WrongWorld { .. }
+            | Self::Stopped(_) => self.to_string(),
             Self::Host(e) => match e {
                 HostError::Timeout(_)
                 | HostError::PluginReturnedError(_)

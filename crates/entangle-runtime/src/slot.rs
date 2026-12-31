@@ -64,6 +64,7 @@ pub(crate) struct WasmSlot {
     plugin_id: PluginId,
     tier: Tier,
     world: &'static str,
+    imports: Vec<String>,
     lifecycle: Lifecycle,
     /// The verified artifact, kept when the instance can be dropped (lazy
     /// activation or an idle timeout) so it can be recreated without
@@ -93,11 +94,13 @@ impl WasmSlot {
         lifecycle: Lifecycle,
     ) -> Self {
         let world = compiled.world();
+        let imports = compiled.imported_functions();
         let instance = (lifecycle.activation == Activation::Eager).then_some(compiled);
         Self {
             plugin_id,
             tier,
             world,
+            imports,
             lifecycle,
             bytes: lifecycle.can_be_torn_down().then(|| Arc::from(bytes)),
             ctx,
@@ -115,6 +118,12 @@ impl WasmSlot {
     /// The `entangle:plugin` world the component implements.
     pub(crate) fn world(&self) -> &'static str {
         self.world
+    }
+
+    /// The functions the component imports
+    /// ([`CompiledPlugin::imported_functions`]).
+    pub(crate) fn imports(&self) -> &[String] {
+        &self.imports
     }
 
     /// Whether an instance is resident right now.

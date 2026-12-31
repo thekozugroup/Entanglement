@@ -30,6 +30,7 @@ fn worker(p: PeerId) -> WorkerInfo {
         rtt_ms: 1,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     }
 }
 
@@ -46,6 +47,7 @@ fn report(cores: f32) -> WorkerReport {
         free_stream_slots: 0,
         plugins: vec![],
         plugins_omitted: 0,
+        custom: vec![],
     }
 }
 

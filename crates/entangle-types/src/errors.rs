@@ -9,6 +9,7 @@
 //! | E0100–E0122 | Authentication / authorisation |
 //! | E0128–E0140 | Bridge tokens and strict token content (`entangle_biscuits::bridge::BridgeError` E0128, E0129, E0133–E0136; `entangle_biscuits::ContentError` E0130–E0132) |
 //! | E0200–E0203 | Manifest / plugin id; capability parameters (E0202 malformed, E0203 unknown; see `entangle-manifest`) |
+//! | E0214–E0229 | What a task asks for and what a node offers: the component digest, resources, the trusted executors, the determinism of the imports, `[compute]` settings |
 //! | E0230–E0239 | Cosign requirement for plugins (`entangle-signing`) |
 //! | E0250–E0259 | The Docker plugin (`plugins/docker`) |
 //! | E0290–E0293 | Changes of the peer trust files (E0290, `entangle-peers`); a task for a plugin that the daemon has not loaded (E0293, `entangle-bin`) |

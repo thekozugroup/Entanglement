@@ -51,14 +51,21 @@
 //! they only address the caller's own in-flight tasks and never execute
 //! anything.
 //!
+//! The token also says whether the task asks for a GPU, and is bound to
+//! everything in the frame that the executor acts on: the component, the
+//! resources, the limits and the deadline.
+//!
 //! A plugin that holds `host.docker-socket` never runs for a peer
 //! ([`crate::host_only`]); its task is refused with
 //! [`RemoteErrorCode::NotAuthorized`].
 //!
-//! On top of that the executor clamps what an authorized peer can ask for:
+//! The executor refuses a task whose resources this node does not have and a
+//! metric that its operator does not accept ([`crate::admission`]), and runs
+//! only the component that the task names, if it names one. It then clamps
+//! what an authorized peer can ask for:
 //! the timeout is capped ([`MAX_REMOTE_TASK_TIMEOUT_MS`]) so a caller cannot
 //! pin a worker indefinitely, input and output sizes are capped, and the task
-//! always runs with [`IntegrityPolicy::None`] — exactly once — so a caller
+//! always runs exactly once, whatever its integrity policy is, so a caller
 //! cannot request N replicas and amplify one frame into N executions.
 //!
 //! # Integrity envelope (INV-INT-1)
@@ -86,7 +93,6 @@
 //!
 //! [`ALPN_SCHEDULER`]: entangle_mesh_iroh::ALPN_SCHEDULER
 //! [`MeshTransport`]: entangle_mesh_iroh::MeshTransport
-//! [`IntegrityPolicy::None`]: entangle_types::task::IntegrityPolicy::None
 //! [`TransportRouter`]: crate::transport::TransportRouter
 
 use std::collections::{HashMap, HashSet};
@@ -99,11 +105,11 @@ use entangle_mesh_iroh::{
 use entangle_runtime::{IntegrityError, Kernel, RuntimeError};
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
-use entangle_types::resource::ResourceSpec;
 use entangle_types::task::{IntegrityPolicy, OneShotTask, TaskId};
 use parking_lot::{Mutex, RwLock};
 use tracing::Instrument as _;
 
+use crate::admission::Offer;
 use crate::capability::{present_to, task_binding, CapabilityGate, CapabilityTokens, GatePath};
 use crate::dispatcher::DispatchError;
 use crate::refusals::RefusalLog;
@@ -236,10 +242,6 @@ pub struct RemoteDispatch {
     overhead: Duration,
     /// Instead of [`worker_silence`].
     worker_silence: Option<Duration>,
-    /// Peers that answered a frame carrying a `traceparent` extension with
-    /// `MalformedRequest` (a pre-extension build): we stop attaching it for
-    /// them.
-    no_trace_extension: Arc<Mutex<HashSet<PeerId>>>,
     /// Where the token to present to each peer comes from; `None` falls back
     /// to the router's ([`TransportRouter::capability_tokens`]).
     tokens: Option<Arc<dyn CapabilityTokens>>,
@@ -275,7 +277,6 @@ impl RemoteDispatch {
             router,
             overhead: DEFAULT_REMOTE_OVERHEAD,
             worker_silence: None,
-            no_trace_extension: Arc::default(),
             tokens: None,
         }
     }
@@ -400,6 +401,7 @@ impl RemoteDispatch {
             response,
             transport: kind,
             cause,
+            other_version,
             not_sent,
             ..
         } = self
@@ -408,6 +410,17 @@ impl RemoteDispatch {
             .await;
         span.record("transport", TransportKind::label(kind));
         let result = response.and_then(|response| match response.outcome {
+            // The one place that every remote attempt passes: the output of
+            // another component than the task names is not given to anybody.
+            RemoteOutcome::Ok { .. }
+                if task.component.is_some() && response.component != task.component =>
+            {
+                Err(DispatchError::ComponentMismatch {
+                    peer,
+                    expected: task.component.unwrap_or_default(),
+                    reported: response.component.unwrap_or_default(),
+                })
+            }
             RemoteOutcome::Ok {
                 output,
                 observed_policy_hash,
@@ -431,12 +444,21 @@ impl RemoteDispatch {
         if let Err(e) = &result {
             entangle_observability::context::record_error(&span, &e.to_string());
         }
-        // Only a failure is retryable.
-        let cause = if result.is_err() { cause } else { None };
+        // Only a failure is retryable. A worker of another version decoded
+        // nothing, so it did no work.
+        let cause = match &result {
+            Ok(_) => None,
+            Err(DispatchError::RemoteRejected { code, .. }) if code.another_may_run_it() => {
+                Some(RetryCause::Refused)
+            }
+            Err(_) if other_version.is_some() => Some(RetryCause::Refused),
+            Err(_) => cause,
+        };
         RemoteAttempt {
             result,
             transport: kind,
             cause,
+            other_version,
             not_sent,
         }
     }
@@ -457,13 +479,7 @@ impl RemoteDispatch {
     }
 
     /// Send the task frame, carrying the current span's `traceparent` when a
-    /// trace is being recorded and the peer is known to accept it.
-    ///
-    /// A peer built before the extension existed rejects such a frame as
-    /// malformed; that one answer makes us resend the identical task without
-    /// it — on the transport that answered — and remember not to attach it
-    /// for that peer again. (The rejected frame was refused at decode time,
-    /// so nothing ran.)
+    /// trace is being recorded.
     async fn dispatch_traced(
         &self,
         task: &OneShotTask,
@@ -471,61 +487,25 @@ impl RemoteDispatch {
         envelope: &PolicyEnvelope,
     ) -> RoundTrip {
         let budget = Duration::from_millis(task.timeout_ms).saturating_add(self.overhead);
-        let legacy = self.no_trace_extension.lock().contains(&peer);
-        let traceparent = if legacy {
-            None
-        } else {
-            entangle_observability::context::current_traceparent()
-        };
-        // `TrustedExecutor` records the executed component's digest with the
-        // result (spec §7.5): ask the executor to report it.
-        let report_component =
-            !legacy && matches!(task.integrity, IntegrityPolicy::TrustedExecutor { .. });
-        let body = RemoteTaskRequest::sealed(task, envelope);
+        let body = RemoteTaskRequest::sealed(task, envelope)
+            .with_traceparent(entangle_observability::context::current_traceparent());
         // The capability token is attenuated per attempt, once the attempt's
         // link has connected ([`TaskFrame`]): dialling and falling back
-        // across transports never use up its 60 s, and every attempt — a
-        // resend included — carries a fresh nonce, a new request as far as
-        // the executor's replay cache is concerned.
-        let binding = task_binding(&body);
-        let request = RemoteRequest::task(
-            body.clone()
-                .with_traceparent(traceparent.clone())
-                .with_component_report(report_component),
-        );
-        let first = self
-            .round_trip(
-                peer,
-                &request,
-                Some(binding),
-                budget,
-                task.max_output_bytes,
-                None,
-            )
-            .await;
-        let rejected_extension = (traceparent.is_some() || report_component)
-            && matches!(
-                &first.response,
-                Ok(RemoteTaskResponse {
-                    outcome: RemoteOutcome::Err {
-                        code: RemoteErrorCode::MalformedRequest,
-                        ..
-                    },
-                    ..
-                })
-            );
-        if !rejected_extension {
-            return first;
-        }
-        tracing::debug!(%peer, "peer rejected an optional extension (traceparent, executed component); resending without them");
-        self.no_trace_extension.lock().insert(peer);
+        // across transports never use up its 60 s, and every attempt carries
+        // a fresh nonce, a new request as far as the executor's replay cache
+        // is concerned.
+        let bound = TokenFor {
+            binding: task_binding(&body),
+            requests_gpu: body.resources.requests_gpu(),
+        };
+        let request = RemoteRequest::task(body);
         self.round_trip(
             peer,
-            &RemoteRequest::task(body),
-            Some(binding),
+            &request,
+            Some(bound),
             budget,
             task.max_output_bytes,
-            first.transport,
+            None,
         )
         .await
     }
@@ -608,15 +588,15 @@ impl RemoteDispatch {
         &self,
         peer: PeerId,
         request: &RemoteRequest,
-        capability: Option<[u8; 32]>,
+        capability: Option<TokenFor>,
         budget: Duration,
         max_output_bytes: u64,
         only: Option<TransportKind>,
     ) -> RoundTrip {
-        let tokens = capability.and_then(|binding| {
+        let tokens = capability.and_then(|bound| {
             self.token_source()
                 .filter(|source| source.token_for(&peer).is_some())
-                .map(|source| (Arc::clone(source), binding))
+                .map(|source| (Arc::clone(source), bound))
         });
         let frame = match TaskFrame::new(request, peer, tokens) {
             Ok(f) => Arc::new(f),
@@ -916,9 +896,21 @@ pub struct RemoteAttempt {
     /// Why the failure may be retried; `None` for a success and for every
     /// failure the rule in [`crate::retry`] does not retry.
     pub cause: Option<RetryCause>,
+    /// The version of the scheduler protocol that the peer speaks, if it is
+    /// not this node's.
+    pub other_version: Option<u16>,
     /// No place for the request became free in time (`ENTANGLE-E0332`): the
     /// peer never got it.
     pub not_sent: bool,
+}
+
+/// The request that a capability token is made for.
+#[derive(Clone, Copy)]
+struct TokenFor {
+    /// See [`task_binding`].
+    binding: [u8; 32],
+    /// Whether it needs a token for GPU work.
+    requests_gpu: bool,
 }
 
 /// One request as it goes out on each attempt: encoded once without a
@@ -933,7 +925,7 @@ struct TaskFrame {
     tokenless: Vec<u8>,
     peer: PeerId,
     /// Where the token comes from, and what it is bound to.
-    tokens: Option<(Arc<dyn CapabilityTokens>, [u8; 32])>,
+    tokens: Option<(Arc<dyn CapabilityTokens>, TokenFor)>,
     /// The length of the frame the last attempt built.
     sent_len: std::sync::atomic::AtomicUsize,
     /// Whether an attempt asked for the frame, i.e. may have sent it.
@@ -947,7 +939,7 @@ impl TaskFrame {
     fn new(
         request: &RemoteRequest,
         peer: PeerId,
-        tokens: Option<(Arc<dyn CapabilityTokens>, [u8; 32])>,
+        tokens: Option<(Arc<dyn CapabilityTokens>, TokenFor)>,
     ) -> Result<Self, WireError> {
         let tokenless = encode_request(request)?;
         if tokens.is_some() {
@@ -974,8 +966,9 @@ impl TaskFrame {
     /// 60 s from now) appended to the tokenless frame.
     fn build(&self) -> Vec<u8> {
         let mut frame = self.tokenless.clone();
-        if let Some((source, binding)) = &self.tokens {
-            if let Some(token) = present_to(Some(source), &self.peer, *binding) {
+        if let Some((source, bound)) = &self.tokens {
+            let token = present_to(Some(source), &self.peer, bound.binding, bound.requests_gpu);
+            if let Some(token) = token {
                 // `new` left room for any token `present_to` returns, so
                 // this fails only for a token over the cap; the frame then
                 // goes without one, and a peer that requires tokens refuses
@@ -1256,6 +1249,8 @@ pub struct RemoteTaskServer {
     metrics: Option<entangle_observability::Registry>,
     /// What this node reports about itself; `None`: no report.
     capabilities: Option<Arc<NodeCapabilities>>,
+    /// What this node has, and which metrics its operator refuses.
+    offer: Offer,
     /// Of peers that may submit work.
     refusals: RefusalLog,
     /// Of all others.
@@ -1297,9 +1292,18 @@ impl RemoteTaskServer {
             running_interval: None,
             metrics: None,
             capabilities: None,
+            offer: Offer::default(),
             refusals: RefusalLog::default(),
             outsiders: RefusalLog::default(),
         }
+    }
+
+    /// Take the tasks that `offer` allows. Without this only tasks that ask
+    /// for no resources are taken.
+    #[must_use]
+    pub fn with_offer(mut self, offer: Offer) -> Self {
+        self.offer = offer;
+        self
     }
 
     /// Answer the question for a capability report
@@ -1538,7 +1542,9 @@ impl RemoteTaskServer {
                     from,
                     task.capability.as_deref(),
                     binding,
-                    GatePath::Task,
+                    GatePath::Task {
+                        requests_gpu: task.resources.requests_gpu(),
+                    },
                     received_frame_len,
                 ) {
                     let code = if refusal.is_missing() {
@@ -1589,7 +1595,6 @@ impl RemoteTaskServer {
     }
 
     async fn run_task_inner(&self, from: PeerId, request: RemoteTaskRequest) -> RemoteTaskResponse {
-        let report_component = request.report_component;
         // The caller's own declared ceiling was already enforced by
         // `decode_request`; this is *this node's* ceiling, which the caller
         // cannot raise.
@@ -1630,6 +1635,9 @@ impl RemoteTaskServer {
                 );
             }
         }
+        if let Err(refusal) = self.offer.check_metric(envelope.policy()) {
+            return RemoteTaskResponse::err(refusal.code(), refusal.to_string());
+        }
 
         let plugin: PluginId = match request.plugin.parse() {
             Ok(id) => id,
@@ -1651,14 +1659,26 @@ impl RemoteTaskServer {
             );
         }
 
-        // §7.5, the executor's half: a `Deterministic` replica of a plugin
-        // whose manifest here declares non-determinism is refused before it
-        // runs (the submitter may not have the plugin to check).
-        if let Err(refusal) =
-            crate::submit::check_determinism(&self.kernel, &plugin, envelope.policy())
-        {
-            return RemoteTaskResponse::err(RemoteErrorCode::Nondeterministic, refusal.to_string());
+        let resources = request.resources.to_spec();
+        if let Err(refusal) = self.offer.check_resources(&resources) {
+            tracing::info!(peer = %from, plugin = %plugin, %refusal, "scheduler: refused task");
+            return RemoteTaskResponse::err(refusal.code(), refusal.to_string());
         }
+
+        // §7.5, the executor's half: a `Deterministic` replica of a plugin
+        // whose manifest here declares non-determinism, or whose component
+        // imports it, is refused before it runs (the submitter may not have
+        // the plugin to check). What was checked is the component that runs.
+        let component = match crate::determinism::component_to_run(
+            &self.kernel,
+            &plugin,
+            envelope.policy(),
+            request.component,
+            request.assume_deterministic,
+        ) {
+            Ok(component) => component,
+            Err(refusal) => return RemoteTaskResponse::err(refusal.code(), refusal.to_string()),
+        };
 
         // Register as in flight. One frame, one execution: a second frame
         // with the same id while this one runs is refused, not run twice.
@@ -1690,15 +1710,27 @@ impl RemoteTaskServer {
             input: request.input,
             max_input_bytes: self.max_input_bytes,
             max_output_bytes: output_cap,
-            resources: ResourceSpec::default(),
+            resources,
             // Always exactly one execution. The caller's integrity policy is
             // *its* verification concern; honouring a peer-named policy here
             // would let one frame request N executions. The policy travelled
-            // only to be verified (INV-INT-1) and audited.
-            integrity: IntegrityPolicy::None,
+            // only to be verified (INV-INT-1) and audited. The one thing taken
+            // from it is that a `Deterministic` run gets the hash seed that
+            // every replica of the task gets.
+            integrity: match envelope.policy() {
+                IntegrityPolicy::Deterministic { .. } => {
+                    IntegrityPolicy::Deterministic { replicas: 1 }
+                }
+                _ => IntegrityPolicy::None,
+            },
             timeout_ms,
             // Retrying is the submitter's decision; one frame is one run.
             retry: entangle_types::task::RetryPolicy::never(),
+            // Compared by the kernel with the artifact that runs.
+            component,
+            affinity: Default::default(),
+            assume_deterministic: false,
+            rerun_failed: false,
         };
 
         // Audit: which policy (and, for SemanticEquivalent, which metric) the
@@ -1718,23 +1750,6 @@ impl RemoteTaskServer {
             metric = metric.as_deref().unwrap_or("-"),
             "scheduler: executing task for remote peer"
         );
-
-        // The component that will answer for the plugin id (after a hot
-        // reload, the version that replaced it), recorded for the caller's
-        // audit when it asked.
-        let component = if report_component {
-            self.kernel
-                .resolve(&task.plugin)
-                .and_then(|id| self.kernel.loaded_source(&id))
-                .and_then(|source| {
-                    let mut digest = [0u8; 32];
-                    hex::decode_to_slice(&source.artifact_digest, &mut digest)
-                        .ok()
-                        .map(|()| digest)
-                })
-        } else {
-            None
-        };
 
         // A `Cancel` control frame from the caller stops the run at its
         // next await point.
@@ -1762,23 +1777,31 @@ impl RemoteTaskServer {
         }
 
         match result {
-            Ok(output) => {
-                let actual = output.len() as u64;
+            Ok(out) => {
+                let actual = out.output.len() as u64;
                 if actual > output_cap {
                     return RemoteTaskResponse::err(
                         RemoteErrorCode::OutputTooLarge,
                         format!("output of {actual} bytes exceeds the {output_cap} byte limit"),
                     );
                 }
-                RemoteTaskResponse::ok(output, observed).with_component(component)
+                RemoteTaskResponse::ok(out.output, observed, out.component)
             }
             Err(RuntimeError::NotLoaded(id)) => RemoteTaskResponse::err(
                 RemoteErrorCode::PluginNotLoaded,
                 format!("plugin {id} is not loaded on this node"),
             ),
+            Err(e @ RuntimeError::ComponentMismatch { .. }) => {
+                RemoteTaskResponse::err(RemoteErrorCode::ComponentMismatch, e.to_string())
+            }
             Err(e) => {
                 tracing::warn!(peer = %from, error = %e, "scheduler: remote task failed");
-                RemoteTaskResponse::err(RemoteErrorCode::Execution, e.peer_text())
+                let code = if e.is_plugin_failure() {
+                    RemoteErrorCode::PluginFailed
+                } else {
+                    RemoteErrorCode::Execution
+                };
+                RemoteTaskResponse::err(code, e.peer_text())
             }
         }
     }
@@ -2103,7 +2126,8 @@ mod tests {
         let (client, target) = canned_client(|_| {
             let h = crate::work_unit::policy_hash(&IntegrityPolicy::None);
             let mut bytes =
-                encode_response(&RemoteTaskResponse::ok(vec![b'A'; 2048], h)).expect("encode");
+                encode_response(&RemoteTaskResponse::ok(vec![b'A'; 2048], h, [0xCD; 32]))
+                    .expect("encode");
             bytes.push(0);
             Ok(bytes)
         });

@@ -24,6 +24,8 @@ use std::path::PathBuf;
 /// `CARGO_MANIFEST_DIR` (`crates/entangle-types`).
 const ERROR_SOURCES: &[&str] = &[
     "src/errors.rs",
+    // Resources and preferred nodes of a task (E0218).
+    "src/resource.rs",
     "../entangle-runtime/src/integrity.rs",
     // Reloads, drains and stopped calls (E0759, E0781-E0791, E0874).
     "../entangle-runtime/src/errors.rs",
@@ -40,6 +42,10 @@ const ERROR_SOURCES: &[&str] = &[
     // Remote one-shot tasks: another wire version (E0330), and a worker that
     // fell silent (E0328, E0329), next to each transport's own codes.
     "../entangle-scheduler/src/wire.rs",
+    // What an executor does not take (E0216, E0217).
+    "../entangle-scheduler/src/admission.rs",
+    // Values of `[compute]` (E0223).
+    "../entangle-bin/src/compute_config.rs",
     // Placement and capability reports (E0404, E0405, E0407, E0408).
     "../entangle-scheduler/src/placement.rs",
     "../entangle-scheduler/src/report.rs",

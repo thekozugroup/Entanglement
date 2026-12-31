@@ -8,7 +8,7 @@ use crate::state::{guest_store, HostState, ResourceLimits};
 use entangle_types::{plugin_id::PluginId, tier::Tier};
 use std::future::Future;
 use std::time::{Duration, Instant};
-use wasmtime::component::Component;
+use wasmtime::component::{types::ComponentItem, Component};
 use wasmtime::{Trap, UpdateDeadline};
 
 /// Extra wall-clock slack, beyond `timeout_ms`, granted to the tokio backstop
@@ -143,6 +143,16 @@ impl Clone for LoadedPlugin {
     }
 }
 
+/// How one one-shot invocation runs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RunOptions {
+    /// Memory, table and instance caps.
+    pub limits: ResourceLimits,
+    /// What `wasi:random/insecure-seed` returns to the plugin: the seed of
+    /// its hash maps. `None`: a random number.
+    pub hash_seed: Option<u128>,
+}
+
 /// The outcome of a single plugin invocation.
 #[derive(Debug, Clone)]
 pub struct PluginRunResult {
@@ -238,7 +248,7 @@ impl LoadedPlugin {
         input: &[u8],
         timeout_ms: u64,
     ) -> Result<PluginRunResult, HostError> {
-        self.run_one_shot_with_limits(engine, input, timeout_ms, ResourceLimits::default())
+        self.run_one_shot_with(engine, input, timeout_ms, RunOptions::default())
             .await
     }
 
@@ -282,13 +292,31 @@ impl LoadedPlugin {
         timeout_ms: u64,
         limits: ResourceLimits,
     ) -> Result<PluginRunResult, HostError> {
+        let options = RunOptions {
+            limits,
+            ..RunOptions::default()
+        };
+        self.run_one_shot_with(engine, input, timeout_ms, options)
+            .await
+    }
+
+    /// As [`LoadedPlugin::run_one_shot_with_limits`], with every option of a
+    /// run.
+    pub async fn run_one_shot_with(
+        &self,
+        engine: &HostEngine,
+        input: &[u8],
+        timeout_ms: u64,
+        options: RunOptions,
+    ) -> Result<PluginRunResult, HostError> {
         let grants = instance_grants(self.caps.as_ref(), &self.plugin_id, timeout_ms).await?;
         let state = HostState::with_capabilities(
             self.plugin_id.clone(),
             self.effective_tier,
-            limits,
+            options.limits,
             &grants,
             self.caps.clone(),
+            options.hash_seed,
         )?;
         let watch = net_watch(self.caps.as_ref(), &self.plugin_id, &grants);
         let mut store = guest_store(engine.engine(), state);
@@ -478,6 +506,21 @@ impl CompiledPlugin {
         }
     }
 
+    /// The functions the component imports: `wasi:clocks/wall-clock#now` for
+    /// one of an interface, without the version of the interface, and the
+    /// bare name for one imported by itself. An interface from which only
+    /// types are imported is not listed. Anything else a component can import
+    /// (a module, an instance inside an interface) is listed like a function,
+    /// so a reader that knows only permitted names does not miss it. Sorted,
+    /// without duplicates.
+    pub fn imported_functions(&self) -> Vec<String> {
+        let component = match self {
+            Self::OneShot(p) => p.pre.instance_pre().component(),
+            Self::Stream(p) => p.component(),
+        };
+        imported_functions(component)
+    }
+
     /// Whether the component exports the hot-reload `migrate` hook.
     pub fn has_migrate_hook(&self) -> bool {
         self.migrate_pre().is_some()
@@ -518,6 +561,31 @@ impl CompiledPlugin {
         )
         .await
     }
+}
+
+/// See [`CompiledPlugin::imported_functions`].
+fn imported_functions(component: &Component) -> Vec<String> {
+    let engine = component.engine();
+    let is_type =
+        |item: &ComponentItem| matches!(item, ComponentItem::Type(_) | ComponentItem::Resource(_));
+    let mut names = Vec::new();
+    for (name, item) in component.component_type().imports(engine) {
+        // Only the interface part has a version: `wasi:clocks/wall-clock@0.2.6`.
+        let base = name.split_once('@').map_or(name, |(base, _)| base);
+        match item {
+            ComponentItem::ComponentInstance(instance) => names.extend(
+                instance
+                    .exports(engine)
+                    .filter(|(_, item)| !is_type(item))
+                    .map(|(function, _)| format!("{base}#{function}")),
+            ),
+            item if is_type(&item) => {}
+            _ => names.push(base.to_owned()),
+        }
+    }
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// `true` when `err`'s chain shows a denial from the store's resource limiter
