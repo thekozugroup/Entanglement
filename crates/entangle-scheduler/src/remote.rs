@@ -894,7 +894,7 @@ impl TaskFrame {
     fn build(&self) -> Vec<u8> {
         let mut frame = self.tokenless.clone();
         if let Some((source, binding)) = &self.tokens {
-            if let Some(token) = present_to(Some(source), &self.peer, *binding) {
+            if let Some(token) = present_to(Some(source), &self.peer, *binding, false) {
                 // `new` left room for any token `present_to` returns, so
                 // this fails only for a token over the cap; the frame then
                 // goes without one, and a peer that requires tokens refuses
@@ -1400,7 +1400,9 @@ impl RemoteTaskServer {
                     from,
                     task.capability.as_deref(),
                     binding,
-                    GatePath::Task,
+                    GatePath::Task {
+                        requests_gpu: false,
+                    },
                     received_frame_len,
                 ) {
                     let code = if refusal.is_missing() {

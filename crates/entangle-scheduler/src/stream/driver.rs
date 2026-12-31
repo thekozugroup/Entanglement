@@ -947,6 +947,7 @@ impl StreamHandle {
             options.capability.as_ref(),
             &executor,
             machine.capability_binding(),
+            false,
         ) {
             machine.attach_capability(token);
         }

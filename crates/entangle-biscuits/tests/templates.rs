@@ -137,7 +137,17 @@ fn a_presented_token_verifies() {
     assert_eq!(v.expires, NOW + REQUEST_TOKEN_TTL_SECS);
     assert_eq!(v.revocation_ids.len(), 2);
     // Streams take the same token shape.
-    verify_request(&presented, &check(&root, b.id(), Operation::Stream)).unwrap();
+    verify_request(
+        &presented,
+        &check(
+            &root,
+            b.id(),
+            Operation::Stream {
+                requests_gpu: false,
+            },
+        ),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -392,15 +402,26 @@ fn the_gpu_job_template_restricts_to_gpu_tasks() {
         verify_gpu_job(&gpu, &root, b.id(), NOW + 600, true),
         Err(TokenError::Expired { .. })
     ));
-    // Presented per request: a GPU task passes, the task path today (no
-    // resource spec on the wire, so never a GPU task) and streams do not.
+    // Presented per request: a request for a GPU passes, any other does not,
+    // and a request for a GPU without the restriction does not either.
     let presented = request(&gpu, &w, NOW + 30, 1, BINDING);
-    verify_request(
-        &presented,
-        &check(&root, b.id(), Operation::Task { requests_gpu: true }),
-    )
-    .unwrap();
-    for op in [TASK, Operation::Stream] {
+    let plain = request(&grant(&w, &b), &w, NOW + 30, 2, BINDING);
+    for op in [
+        Operation::Task { requests_gpu: true },
+        Operation::Stream { requests_gpu: true },
+    ] {
+        verify_request(&presented, &check(&root, b.id(), op)).unwrap();
+        assert!(matches!(
+            verify_request(&plain, &check(&root, b.id(), op)),
+            Err(TokenError::RestrictionNotMet(_))
+        ));
+    }
+    for op in [
+        TASK,
+        Operation::Stream {
+            requests_gpu: false,
+        },
+    ] {
         assert!(matches!(
             verify_request(&presented, &check(&root, b.id(), op)),
             Err(TokenError::RestrictionNotMet(_))

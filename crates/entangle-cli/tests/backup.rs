@@ -504,7 +504,14 @@ fn round_trip_keeps_capability_tokens_and_the_revocation_set() {
         let req =
             present_for_request(token, w.public().as_bytes(), [nonce_binding; 32], now).unwrap();
         verifier
-            .verify(&req, holder, [nonce_binding; 32], Operation::Stream)
+            .verify(
+                &req,
+                holder,
+                [nonce_binding; 32],
+                Operation::Stream {
+                    requests_gpu: false,
+                },
+            )
             .map(|_| ())
     };
     ask(&kept_issued.bytes, kept_id, 1).expect("a live token still verifies after restore");

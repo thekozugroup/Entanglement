@@ -340,7 +340,9 @@ impl StreamServer {
                     peer,
                     open.capability.as_deref(),
                     binding,
-                    GatePath::Stream,
+                    GatePath::Stream {
+                        requests_gpu: false,
+                    },
                     received_open_len,
                 )
                 .map(|admission| (gate, admission))
