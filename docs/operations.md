@@ -1134,7 +1134,7 @@ reported as *reduced* (UDP not isolated) rather than silently accepted.
 | `storage.share.<n>` | `~/.entangle/data/shares/<n>` (ro / rw / rw-scoped per mode) = `$ENTANGLE_SHARE_<N>`; `<n>` must match `[a-z0-9][a-z0-9_-]*`, so a share can never name a path outside `shares/` (`ENTANGLE-E0743`) |
 | `net.lan`, `net.wan` | IP networking as a whole (no per-host allowlist yet — wasm plugins get per-address rules, §18); an operator denial of either refuses both to a native plugin |
 | `compute.gpu` | read, write and ioctl on `/dev/dri`, `/dev/kfd`, `/dev/nvidia*` when present (ordinary scopes never get device ioctls) |
-| `host.docker-socket` | rw `/var/run/docker.sock` (when it exists at the time of the call) + `AF_UNIX` sockets |
+| `host.docker-socket` | rw `/var/run/docker.sock` (when it exists at the time of the call; a link is followed anew for each call) + `AF_UNIX` sockets; tasks of peers are refused (§21a) |
 
 **Where things live.** Verified binaries are staged (never run from the
 package directory) under `~/.entangle/native/entangle-native-<name>-<random>/`
@@ -3071,6 +3071,11 @@ that file.
 | `trusted` | yes | yes |
 | `observer` | yes | no (`not-authorized`; `ENTANGLE-E0108` in the CLI) |
 | `revoked` | no | no |
+
+A plugin that holds `host.docker-socket` never runs for a peer, whatever its
+level: the task is refused with `not-authorized` and a warning in the log. Such
+a plugin controls this host, and only callers on this node may use it. There is
+no setting that changes this.
 
 Pairing and `entangle mesh trust` write `trusted`; `entangle mesh revoke`
 writes `revoked`. No command writes `observer` yet: set `trust = "observer"`
