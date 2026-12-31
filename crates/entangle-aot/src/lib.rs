@@ -1059,8 +1059,8 @@ mod tests {
             };
             let mac = cache.mac(&header.signed_text(), artifact).to_hex();
             let meta = format!("{}mac {mac}\n", header.signed_text());
-            write_private(&cache.cfg.dir, &cache.artifact_path(key), artifact).unwrap();
-            write_private(&cache.cfg.dir, &cache.meta_path(key), meta.as_bytes()).unwrap();
+            write_private(&cache.cfg.dir, &cache.artifact_path(key), artifact, None).unwrap();
+            write_private(&cache.cfg.dir, &cache.meta_path(key), meta.as_bytes(), None).unwrap();
         };
         write(&other_key);
         let (_, lookup) = cache.load_or_compile(&engine, &bytes).unwrap();
