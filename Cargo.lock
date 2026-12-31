@@ -1597,6 +1597,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "camino",
+ "entangle-fsutil",
  "entangle-types",
  "http-body-util",
  "hyper",
@@ -1608,6 +1609,7 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
@@ -1835,6 +1837,7 @@ dependencies = [
  "entangle-core",
  "entangle-manifest",
  "entangle-observability",
+ "entangle-sandbox",
  "entangle-types",
  "entangle-wit",
  "tempfile",
@@ -2078,7 +2081,10 @@ dependencies = [
 name = "entangle-sandbox"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "entangle-types",
  "libc",
+ "rand_core 0.6.4",
  "tempfile",
  "thiserror 2.0.24",
  "tokio",

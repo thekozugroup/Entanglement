@@ -150,11 +150,10 @@ pub fn checksums_path() -> PathBuf {
 
 fn sha256_of(path: &Path) -> Result<Option<String>> {
     use sha2::Digest as _;
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(hex::encode(sha2::Sha256::digest(&bytes)))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-    }
+    // An agent can write its own configuration: only a regular file is read.
+    let contents = entangle_fsutil::read_state_file(path, 64 * 1024 * 1024)
+        .with_context(|| format!("reading {}", path.display()))?;
+    Ok(contents.map(|c| hex::encode(sha2::Sha256::digest(&c.bytes))))
 }
 
 /// The user's own agent config files, from the adapter registry.
@@ -342,9 +341,11 @@ pub fn cleanup_sessions(root: &Path, all: bool) -> Result<Vec<SessionOutcome>> {
         if !is_session_name(&name) || !meta.file_type().is_dir() {
             continue;
         }
-        let owner: Option<SessionOwner> = std::fs::read(path.join(SESSION_OWNER))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
+        // The agent can write to some session directories.
+        let owner: Option<SessionOwner> =
+            entangle_fsutil::read_regular(&path.join(SESSION_OWNER), 64 * 1024)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok());
         let age = meta
             .modified()
             .ok()

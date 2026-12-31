@@ -36,6 +36,8 @@ pub struct Config {
     pub wrappers: WrappersSection,
     /// `[plugins]` — operator state about plugins (see [`PluginsSection`]).
     pub plugins: PluginsSection,
+    /// `[agent]` — sessions of `entangle agent run`; the daemon ignores it.
+    pub agent: AgentSection,
     /// Prometheus `/metrics` endpoint (daemon-only section; off by default).
     pub metrics: MetricsSection,
     /// Tracing export (daemon-only section; off by default).
@@ -294,6 +296,14 @@ pub struct WrappersSection {
 pub struct PluginsSection {
     /// Plugin ids unloaded and disabled by a tier-ceiling lowering.
     pub disabled: Vec<String>,
+}
+
+/// `[agent]` section (CLI-owned; accepted so the daemon still starts).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentSection {
+    /// Hosts that agent sessions may reach. The CLI checks the entries.
+    pub allow_hosts: Vec<String>,
 }
 
 /// `[metrics]` — the Prometheus scrape endpoint (spec §9.6).
@@ -896,10 +906,11 @@ pub struct SecurityConfig {
     /// `max_tier_allowed = 4` refuses every tier-5 plugin, `3` refuses every
     /// native (tier 4–5) plugin (spec §9.4.1).
     pub max_tier_allowed: Tier,
-    /// Run native (tier 4–5) plugins even on a host with **no** OS sandbox
-    /// primitive (no Landlock, bubblewrap, or Seatbelt). Default `false`:
-    /// such a plugin is refused with `ENTANGLE-E0700`. Has no effect on a host
-    /// that has a primitive — the sandbox is then always engaged.
+    /// Run native (tier 4–5) plugins even where the host cannot isolate them
+    /// as they need: **no** OS sandbox primitive (else `ENTANGLE-E0700`), no
+    /// way to take the network away (else `ENTANGLE-E0701`), or none to limit
+    /// it to the granted destinations (else `ENTANGLE-E0672`). Default
+    /// `false`. The layers that the host has are engaged in any case.
     pub allow_unsandboxed_native: bool,
     /// Capabilities the broker never grants to any plugin, whatever its
     /// manifest declares (spec §4.5): exact keys (`net.wan`,
@@ -1500,6 +1511,8 @@ max_tier_allowed = 2
                 .unwrap();
         assert!(cfg.wrappers.install);
         assert_eq!(cfg.plugins.disabled, vec!["ab/x@0.1.0".to_owned()]);
+        let cfg: Config = toml::from_str("[agent]\nallow_hosts = [\"a.org:443\"]\n").unwrap();
+        assert_eq!(cfg.agent.allow_hosts, ["a.org:443"]);
         let cfg: Config = toml::from_str("").unwrap();
         assert!(!cfg.wrappers.install && cfg.plugins.disabled.is_empty());
         assert!(toml::from_str::<Config>("[wrappers]\nbogus = 1\n").is_err());

@@ -379,6 +379,35 @@ fn service_definitions_restart_on_failure_only() {
     assert!(compact.contains("<string>/usr/local/bin/entangled</string><string>run</string>"));
 }
 
+/// Spec §0.2, §3.4: the hardening of the unit leaves native plugins their
+/// sandbox (Landlock, a user and a network namespace) and the GPU devices.
+#[test]
+fn the_systemd_unit_leaves_native_plugins_what_they_need() {
+    let unit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/entangled.service");
+    let unit = std::fs::read_to_string(unit).unwrap();
+    let values = |key: &str| -> Vec<&str> {
+        unit.lines()
+            .filter_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='))
+            .flat_map(str::split_whitespace)
+            .collect()
+    };
+    assert_eq!(values("RestrictNamespaces"), ["user", "net"]);
+    assert_eq!(values("PrivateDevices"), Vec::<&str>::new());
+    let calls = values("SystemCallFilter");
+    for call in [
+        "@system-service",
+        "landlock_create_ruleset",
+        "landlock_add_rule",
+        "landlock_restrict_self",
+    ] {
+        assert!(calls.contains(&call), "{call}: {calls:?}");
+    }
+    let devices = values("DeviceAllow");
+    for group in ["char-drm", "char-nvidia*", "char-kfd"] {
+        assert!(devices.contains(&group), "{group}: {devices:?}");
+    }
+}
+
 /// Spec §2.1 end to end: after the process dies (here SIGKILL, as after a
 /// crash the service manager restarts), the new daemon reloads the plugins
 /// the old one had loaded, through the full verification path.

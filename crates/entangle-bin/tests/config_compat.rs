@@ -55,6 +55,8 @@ mod cli_mirror {
         pub wrappers: WrappersConfig,
         #[serde(default, skip_serializing_if = "PluginsConfig::is_default")]
         pub plugins: PluginsConfig,
+        #[serde(default, skip_serializing_if = "AgentConfig::is_default")]
+        pub agent: AgentConfig,
     }
 
     /// Mirrors `entangle_cli::config::NodeConfig`.
@@ -91,6 +93,19 @@ mod cli_mirror {
     }
 
     impl PluginsConfig {
+        fn is_default(&self) -> bool {
+            *self == Self::default()
+        }
+    }
+
+    /// Mirrors `entangle_cli::config::AgentConfig`.
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AgentConfig {
+        #[serde(default)]
+        pub allow_hosts: Vec<String>,
+    }
+
+    impl AgentConfig {
         fn is_default(&self) -> bool {
             *self == Self::default()
         }
@@ -199,6 +214,18 @@ fn daemon_parses_the_wrapper_and_disabled_plugin_sections_the_cli_writes() {
         daemon.plugins.disabled,
         vec!["ab/agent-host@0.1.0".to_owned()]
     );
+}
+
+#[test]
+fn daemon_parses_the_agent_section_the_cli_writes() {
+    let cli_cfg = cli_mirror::Config {
+        agent: cli_mirror::AgentConfig {
+            allow_hosts: vec!["registry.npmjs.org:443".to_owned()],
+        },
+        ..Default::default()
+    };
+    let daemon = daemon_parses_cli_output(&cli_cfg);
+    assert_eq!(daemon.agent.allow_hosts, ["registry.npmjs.org:443"]);
 }
 
 #[test]
@@ -357,7 +384,8 @@ mod source_of_truth {
                 "mesh: MeshConfig",
                 "security: SecurityConfig",
                 "wrappers: WrappersConfig",
-                "plugins: PluginsConfig"
+                "plugins: PluginsConfig",
+                "agent: AgentConfig"
             ],
             "entangle-cli's top-level Config changed"
         );
@@ -375,6 +403,11 @@ mod source_of_truth {
             struct_fields(&src, "PluginsConfig"),
             vec!["disabled: Vec<String>"],
             "entangle-cli's [plugins] section changed"
+        );
+        assert_eq!(
+            struct_fields(&src, "AgentConfig"),
+            vec!["allow_hosts: Vec<String>"],
+            "entangle-cli's [agent] section changed"
         );
         assert_eq!(
             struct_fields(&src, "MeshConfig"),

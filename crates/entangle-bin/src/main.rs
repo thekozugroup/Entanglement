@@ -208,8 +208,8 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let kernel_cfg = config::kernel_config(&cfg, &config_dir);
     if cfg.security.allow_unsandboxed_native {
         tracing::warn!(
-            "[security] allow_unsandboxed_native = true: native plugins will run WITHOUT an \
-             OS sandbox on hosts that have none"
+            "[security] allow_unsandboxed_native = true: native plugins run with less isolation \
+             than they need, or WITHOUT an OS sandbox, where this host cannot do better"
         );
     }
     let kernel = Arc::new(

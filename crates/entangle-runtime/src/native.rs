@@ -27,7 +27,7 @@
 //! | `storage.share.<n> { mode = "ro" }` | ro `<data>/shares/<n>`; `ENTANGLE_SHARE_<N>` |
 //! | `storage.share.<n> { mode = "rw" }` | rw `<data>/shares/<n>` |
 //! | `storage.share.<n> { mode = "rw-scoped" }` | rw `<data>/shares/<n>/<publisher>/<name>` |
-//! | `net.lan`, `net.wan` | IP networking allowed (no finer host allowlist yet — unlike wasm plugins, whose `net.lan` / `net.wan { hosts }` are enforced per address; see `entangle_host::net`) |
+//! | `net.lan`, `net.wan { hosts }` | the granted destinations through the egress proxy, TCP only (see [`egress_scope`]); no other network |
 //! | `host.docker-socket` | rw `/var/run/docker.sock` (when it exists) + `AF_UNIX` sockets |
 //! | `compute.gpu` | read, write and ioctl on the GPU device nodes present (`/dev/dri`, `/dev/nvidia*`, `/dev/kfd`) |
 //! | `compute.cpu`, `compute.npu`, `mesh.peer`, `agent.invoke`, `custom.*` | none at the OS level |
@@ -47,9 +47,10 @@ use std::time::Duration;
 
 use entangle_broker::GrantedCapability;
 use entangle_host::storage::{create_private_dir, resolve_trusted};
+use entangle_sandbox::egress::{EgressHost, EgressOptions};
 use entangle_sandbox::{
-    InvokeLimits, Plan, Policy, ResourceLimits, SandboxError, SandboxProfile, Supervisor,
-    SupervisorError,
+    EgressScope, InvokeLimits, Network, NetworkIsolation, Plan, Policy, ResourceLimits,
+    SandboxError, SandboxProfile, Supervisor, SupervisorError,
 };
 use entangle_types::capability::{
     is_valid_share_name, CapabilityKind, ShareMode, StorageMode, StorageScope,
@@ -60,7 +61,8 @@ use entangle_types::plugin_id::PluginId;
 #[derive(Clone, Debug)]
 pub struct NativeConfig {
     /// `[security] allow_unsandboxed_native`. Default `false`: a native plugin
-    /// is refused (`ENTANGLE-E0700`) on a host with no sandbox primitive.
+    /// is refused on a host with no sandbox primitive (`ENTANGLE-E0700`) or
+    /// one that cannot limit its network (`ENTANGLE-E0701`, `ENTANGLE-E0672`).
     pub allow_unsandboxed: bool,
     /// Root of plugin storage scopes. `None` refuses any storage capability
     /// for native plugins (`ENTANGLE-E0741`).
@@ -424,7 +426,9 @@ pub fn profile_for(
                 p = p.env(&var, &share);
                 dirs.push(share);
             }
-            CapabilityKind::NetLan | CapabilityKind::NetWan { .. } => p = p.allow_network(true),
+            CapabilityKind::NetLan | CapabilityKind::NetWan { .. } => {
+                p = p.network(Network::Scoped);
+            }
             CapabilityKind::HostDockerSocket => {
                 p = p.read_write(docker_socket()).allow_unix_sockets(true);
             }
@@ -447,6 +451,26 @@ pub fn profile_for(
         None => p = p.env("HOME", "/nonexistent"),
     }
     Ok((p, dirs))
+}
+
+/// The destinations that `net.lan` and `net.wan` grant, as for a wasm plugin
+/// (`entangle_host::net`) with one difference: link-local addresses are not
+/// part of `net.lan` here.
+///
+/// The hosts of a manifest never have an address in a private network: only
+/// `net.lan` allows those.
+pub fn egress_scope(grants: &[GrantedCapability]) -> EgressScope {
+    let mut scope = EgressScope::default();
+    for g in grants {
+        match &g.kind {
+            CapabilityKind::NetLan => scope.lan = true,
+            CapabilityKind::NetWan { hosts } => scope
+                .hosts
+                .extend(hosts.iter().cloned().map(EgressHost::public)),
+            _ => {}
+        }
+    }
+    scope
 }
 
 /// The path granted for `host.docker-socket`.
@@ -488,6 +512,7 @@ pub struct NativePlugin {
     plugin_id: PluginId,
     profile: SandboxProfile,
     plan: Plan,
+    egress: EgressScope,
     max_input_bytes: usize,
     max_output_bytes: usize,
     _staging: StagingDir,
@@ -565,6 +590,14 @@ impl NativePlugin {
             })?;
         }
 
+        if profile.devices.is_empty() && grants.iter().any(|g| g.kind == CapabilityKind::ComputeGpu)
+        {
+            tracing::warn!(
+                plugin = %plugin_id,
+                "compute.gpu is granted, but no GPU device node (/dev/dri, /dev/kfd, /dev/nvidia*) \
+                 is visible to this process: the plugin runs without a GPU"
+            );
+        }
         if plan.is_degraded() {
             tracing::warn!(plugin = %plugin_id, sandbox = %plan.describe(), "native plugin runs with REDUCED isolation");
         } else {
@@ -575,6 +608,7 @@ impl NativePlugin {
             plugin_id: plugin_id.clone(),
             profile,
             plan,
+            egress: egress_scope(grants),
             max_input_bytes: config.max_input_bytes,
             max_output_bytes: config.max_output_bytes,
             _staging: staging,
@@ -607,7 +641,19 @@ impl NativePlugin {
             // CPU seconds track the wall-clock deadline (plus one second of
             // slack); the deadline itself is enforced by the supervisor.
             profile.limits.cpu_time_secs = Some(timeout_ms.div_ceil(1000).saturating_add(1));
-            let cmd = entangle_sandbox::sandboxed_command(&profile, &self.plan)?;
+            // One proxy per invocation; it ends with the plugin.
+            let (_proxy, child) = match self.plan.network {
+                NetworkIsolation::Scoped(enforcement) => enforcement.mode(),
+                _ => None,
+            }
+            .map(|mode| {
+                let options = EgressOptions::new(self.plugin_id.to_string(), self.egress.clone());
+                entangle_sandbox::egress::start(options, mode)
+            })
+            .transpose()
+            .map_err(SandboxError::from)?
+            .unzip();
+            let cmd = entangle_sandbox::sandboxed_command_with(&profile, &self.plan, child)?;
             let limits = InvokeLimits {
                 timeout: Duration::from_millis(timeout_ms.max(1)),
                 max_input_bytes: self.max_input_bytes,
@@ -653,7 +699,7 @@ mod tests {
     fn no_capabilities_means_no_storage_and_no_network() {
         let id = pid();
         let (p, dirs) = profile_for(&inputs(&id, Some(Path::new("/data"))), &[]).unwrap();
-        assert!(!p.allow_network && !p.allow_unix_sockets);
+        assert!(p.network == Network::None && !p.allow_unix_sockets);
         assert!(p.read_write.is_empty());
         assert_eq!(p.read_only, vec![PathBuf::from("/pkg")]);
         assert!(dirs.is_empty());
@@ -728,7 +774,7 @@ mod tests {
             })],
         )
         .unwrap();
-        assert!(p.allow_network);
+        assert_eq!(p.network, Network::Scoped);
         let (p, _) = profile_for(
             &inputs(&id, None),
             &[grant(CapabilityKind::HostDockerSocket)],
@@ -740,7 +786,34 @@ mod tests {
         assert!(p
             .read_write
             .contains(&resolve_trusted(Path::new("/var/run/docker.sock"))));
-        assert!(!p.allow_network);
+        assert_eq!(p.network, Network::None);
+    }
+
+    /// The hosts that the operator granted are the hosts of the proxy.
+    #[test]
+    fn network_grants_become_the_scope_of_the_proxy() {
+        let wan = |hosts: &[&str]| {
+            grant(CapabilityKind::NetWan {
+                hosts: hosts.iter().map(|h| h.parse().unwrap()).collect(),
+            })
+        };
+        let listed = |hosts: &[&str]| -> Vec<EgressHost> {
+            hosts
+                .iter()
+                .map(|h| EgressHost::public(h.parse().unwrap()))
+                .collect()
+        };
+        let lan = grant(CapabilityKind::NetLan);
+        assert_eq!(egress_scope(&[]), EgressScope::default());
+        let scope = egress_scope(std::slice::from_ref(&lan));
+        assert_eq!((scope.lan, scope.hosts), (true, vec![]));
+        let names = ["api.example.com:443", "*.example.org"];
+        let scope = egress_scope(&[wan(&names)]);
+        assert_eq!((scope.lan, scope.hosts), (false, listed(&names)));
+        let scope = egress_scope(&[wan(&names), lan]);
+        assert_eq!((scope.lan, scope.hosts), (true, listed(&names)));
+        // `net.wan` without a host grants nothing.
+        assert_eq!(egress_scope(&[wan(&[])]), EgressScope::default());
     }
 
     #[test]

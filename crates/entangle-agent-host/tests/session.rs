@@ -246,6 +246,9 @@ fn opencode_session_sets_opencode_config_env() {
 struct FailingLaunch;
 
 impl Adapter for FailingLaunch {
+    fn api_hosts(&self) -> &'static [&'static str] {
+        &[]
+    }
     fn name(&self) -> &'static str {
         "failing-launch"
     }

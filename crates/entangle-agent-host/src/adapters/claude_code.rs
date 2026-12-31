@@ -5,6 +5,7 @@ use super::{
     gateway_route_url, parse_server_entry, Adapter, ConfigFormat, LaunchPlan, McpServerSpec,
     SandboxPaths, Snapshot,
 };
+use crate::control_files::ControlFile;
 use crate::discovery::{env_dir, Discovery};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -28,9 +29,15 @@ impl Adapter for ClaudeCodeAdapter {
 
     fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
         match source {
-            Some(s) => discover_file(s, self.snapshot(&s.to_owned())?),
+            Some(s) => discover_file(s),
             None => ClaudeFiles::from_env()?.discover(),
         }
+    }
+
+    fn control_files(&self, _source: Option<&Utf8Path>) -> Vec<ControlFile> {
+        ClaudeFiles::from_env()
+            .map(|f| f.control_files())
+            .unwrap_or_default()
     }
 
     /// `~/.claude/settings.json` (spec §8.3): the user's own config, which a
@@ -55,6 +62,16 @@ impl Adapter for ClaudeCodeAdapter {
             read_write,
             ..SandboxPaths::default()
         }
+    }
+
+    /// From the vendor's list of required hosts. `mcp-proxy.anthropic.com` is
+    /// left out: connectors through it would not go through the gateway.
+    fn api_hosts(&self) -> &'static [&'static str] {
+        &[
+            "api.anthropic.com:443",
+            "claude.ai:443",
+            "platform.claude.com:443",
+        ]
     }
 
     /// Not `~/.claude/settings.json`, which spec §8.3 names: Claude Code

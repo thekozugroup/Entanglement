@@ -467,6 +467,32 @@ fn check_os_sandbox(policy: entangle_runtime::os_sandbox::Policy) -> CheckResult
     }
 }
 
+/// Whether a tier-5 plugin that was granted some network destinations is
+/// limited to them here (spec §4.5).
+fn check_plugin_network(policy: entangle_runtime::os_sandbox::Policy) -> CheckResult {
+    use entangle_runtime::os_sandbox;
+    plugin_network_result(os_sandbox::plan_for(true, policy))
+}
+
+fn plugin_network_result(
+    plan: std::result::Result<entangle_sandbox::Plan, entangle_sandbox::SandboxError>,
+) -> CheckResult {
+    const NAME: &str = "plugin network";
+    match plan {
+        Ok(plan) if plan.is_degraded() => CheckResult::warn(
+            NAME,
+            "native plugins with network access run with reduced isolation",
+            plan.describe(),
+        ),
+        Ok(plan) => CheckResult::ok(NAME, plan.describe()),
+        Err(e) => CheckResult::warn(
+            NAME,
+            "native plugins with net.lan or net.wan will be refused on this host",
+            e.to_string(),
+        ),
+    }
+}
+
 /// Engage the sandbox for real on two trivial children.
 fn check_sandbox_trial(policy: entangle_runtime::os_sandbox::Policy) -> CheckResult {
     use entangle_runtime::os_sandbox::{self, TrialOutcome};
@@ -506,10 +532,13 @@ fn check_sandbox_trial(policy: entangle_runtime::os_sandbox::Policy) -> CheckRes
 
 /// What `entangle agent run` would engage on the agent subprocess here
 /// (spec §8.2). A different profile from the native-plugin one above: an
-/// agent keeps the network, the terminal and the user's environment.
+/// agent keeps the terminal and the user's environment.
 fn check_agent_sandbox() -> CheckResult {
     const NAME: &str = "agent sandbox";
-    agent_sandbox_result(NAME, &super::agent_sandbox::host_plan())
+    agent_sandbox_result(
+        NAME,
+        &super::agent_sandbox::host_plan(entangle_sandbox::AgentAccess::default()),
+    )
 }
 
 fn agent_sandbox_result(name: &'static str, plan: &entangle_sandbox::AgentPlan) -> CheckResult {
@@ -1079,6 +1108,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     let policy = sandbox_policy();
     results.push(check_os_sandbox(policy));
+    results.push(check_plugin_network(policy));
     results.push(check_sandbox_trial(policy));
     results.push(check_agent_sandbox());
     results.push(check_disk_space());
@@ -1126,6 +1156,38 @@ pub async fn run() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_network_of_native_plugins_is_reported() {
+        use entangle_sandbox::{Network, Platform, Policy, SandboxProfile};
+        let host = |net_namespace| entangle_sandbox::HostSupport {
+            platform: Platform::Linux,
+            landlock_abi: Some(7),
+            user_namespaces: net_namespace,
+            net_namespace,
+            seccomp: true,
+            bubblewrap: None,
+            bubblewrap_runs: None,
+            sandbox_exec: None,
+        };
+        let result = |net_namespace, allow_unsandboxed| {
+            let profile = SandboxProfile::new("/p").network(Network::Scoped);
+            let policy = Policy { allow_unsandboxed };
+            plugin_network_result(entangle_sandbox::plan(
+                &profile,
+                &host(net_namespace),
+                policy,
+            ))
+        };
+        assert!(matches!(result(true, false).status, Status::Ok));
+        for (opt_out, text) in [(false, "will be refused"), (true, "reduced isolation")] {
+            let r = result(false, opt_out);
+            assert!(
+                matches!(&r.status, Status::Warn(m) if m.contains(text)),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn only_a_root_daemon_is_a_warning() {

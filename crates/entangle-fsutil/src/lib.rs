@@ -358,8 +358,15 @@ pub struct Contents {
 /// not a missing file: the target can be on a volume that is not mounted. Only
 /// `path` itself is examined, not a link in its parent directories.
 pub fn read_state_file(path: &Path, max_len: u64) -> io::Result<Option<Contents>> {
+    Ok(read_resolved(path, max_len)?.map(|(contents, _)| contents))
+}
+
+/// Like [`read_state_file`], and which file was read: the path without
+/// symbolic links. On Linux it belongs to the open file, so it is right even
+/// if a link was changed in the meantime.
+pub fn read_resolved(path: &Path, max_len: u64) -> io::Result<Option<(Contents, PathBuf)>> {
     match read_limited(path, max_len, 0) {
-        Ok(contents) => Ok(Some(contents)),
+        Ok(read) => Ok(Some(read)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => no_such_file(path).map(|()| None),
         Err(e) => Err(e),
     }
@@ -380,19 +387,31 @@ fn no_such_file(path: &Path) -> io::Result<()> {
     }
 }
 
+fn real_path(file: &File, path: &Path) -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        if let Ok(p) = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())) {
+            return Ok(p);
+        }
+    }
+    let _ = file;
+    std::fs::canonicalize(path)
+}
+
 /// Read a file from a directory that somebody else wrote, such as a plugin
 /// package: at most `max_len` bytes, and only a regular file. A symlink at
 /// `path` itself is refused (its parent directories are not checked), and a
 /// FIFO or device never blocks the caller.
 pub fn read_regular(path: &Path, max_len: u64) -> io::Result<Vec<u8>> {
     match read_limited(path, max_len, libc::O_NOFOLLOW) {
-        Ok(contents) => Ok(contents.bytes),
+        Ok((contents, _)) => Ok(contents.bytes),
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Err(refused(path, "is a symbolic link")),
         Err(e) => Err(e),
     }
 }
 
-fn read_limited(path: &Path, max_len: u64, flags: libc::c_int) -> io::Result<Contents> {
+fn read_limited(path: &Path, max_len: u64, flags: libc::c_int) -> io::Result<(Contents, PathBuf)> {
     // O_NONBLOCK: opening a FIFO without a writer would wait for one. It has
     // no effect on a regular file.
     let mut file = OpenOptions::new()
@@ -420,10 +439,12 @@ fn read_limited(path: &Path, max_len: u64, flags: libc::c_int) -> io::Result<Con
     if bytes.len() as u64 > max_len {
         return Err(too_large());
     }
-    Ok(Contents {
+    let contents = Contents {
         bytes,
         stamp: FileStamp::from_metadata(&meta),
-    })
+    };
+    let real = real_path(&file, path)?;
+    Ok((contents, real))
 }
 
 fn refused(path: &Path, why: &str) -> io::Error {

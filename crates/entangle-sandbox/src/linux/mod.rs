@@ -6,5 +6,6 @@
 pub(crate) mod caps;
 pub(crate) mod keyring;
 pub(crate) mod landlock;
+pub(crate) mod listener;
 pub(crate) mod seccomp;
 pub(crate) mod userns;

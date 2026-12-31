@@ -52,6 +52,9 @@ const ERROR_SOURCES: &[&str] = &[
     // The cosign requirement for plugins (E0230-E0233).
     "../entangle-signing/src/cosign.rs",
     "../entangle-sandbox/src/error.rs",
+    // The network scope of sandboxed processes (E0673-E0677; E0672 is in
+    // error.rs).
+    "../entangle-sandbox/src/egress.rs",
     // The agent-session sandbox (E0681, E0682).
     "../entangle-sandbox/src/agent.rs",
     "../entangle-runtime/src/native.rs",

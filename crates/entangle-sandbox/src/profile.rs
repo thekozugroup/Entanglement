@@ -42,6 +42,19 @@ impl Default for ResourceLimits {
     }
 }
 
+/// Access to IP networks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Network {
+    /// None at all.
+    #[default]
+    None,
+    /// The destinations of an [`crate::egress::EgressScope`], through its
+    /// proxy.
+    Scoped,
+    /// Everything this host reaches, without a proxy.
+    Open,
+}
+
 /// What a sandboxed child may do. Build with [`SandboxProfile::new`] and the
 /// chained setters; everything not granted is denied.
 #[derive(Clone, Debug)]
@@ -64,8 +77,8 @@ pub struct SandboxProfile {
     /// open read-write *and issue ioctls on* — GPU drivers work almost
     /// entirely through ioctls. Ordinary scopes never get device ioctls.
     pub devices: Vec<PathBuf>,
-    /// Whether outbound/inbound IP networking is allowed.
-    pub allow_network: bool,
+    /// IP networking.
+    pub network: Network,
     /// Whether the child may create `AF_UNIX` sockets (e.g. to reach a
     /// granted Docker socket). Off by default: a path-addressed Unix socket is
     /// not covered by filesystem rules, so this is how the daemon's own RPC
@@ -77,6 +90,10 @@ pub struct SandboxProfile {
     pub system_paths: bool,
     /// Resource limits applied before `exec`.
     pub limits: ResourceLimits,
+    /// The paths were resolved: a symbolic link in one of them was put there
+    /// since, and the profile is refused.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) resolved: bool,
 }
 
 impl SandboxProfile {
@@ -91,10 +108,11 @@ impl SandboxProfile {
             read_only: Vec::new(),
             read_write: Vec::new(),
             devices: Vec::new(),
-            allow_network: false,
+            network: Network::None,
             allow_unix_sockets: false,
             system_paths: true,
             limits: ResourceLimits::default(),
+            resolved: false,
         }
     }
 
@@ -140,10 +158,15 @@ impl SandboxProfile {
         self
     }
 
-    /// Allow or deny IP networking.
-    pub fn allow_network(mut self, yes: bool) -> Self {
-        self.allow_network = yes;
+    /// Set the access to IP networks.
+    pub fn network(mut self, network: Network) -> Self {
+        self.network = network;
         self
+    }
+
+    /// Allow all IP networking, or none.
+    pub fn allow_network(self, yes: bool) -> Self {
+        self.network(if yes { Network::Open } else { Network::None })
     }
 
     /// Allow or deny creating `AF_UNIX` sockets.
@@ -258,7 +281,7 @@ mod tests {
     #[test]
     fn new_profile_denies_everything_but_the_program() {
         let p = SandboxProfile::new("/opt/plugin/bin");
-        assert!(!p.allow_network);
+        assert_eq!(p.network, Network::None);
         assert!(!p.allow_unix_sockets);
         assert!(p.read_write.is_empty() && p.read_only.is_empty() && p.read_exec.is_empty());
         assert!(p.env.is_empty());
