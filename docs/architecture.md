@@ -892,7 +892,11 @@ enum IntegrityPolicy {
   /// `[plugin] pure = false` and/or `nondeterministic = ["clock" | "entropy" |
   /// "network" | "gpu-float"]`, and implied by a `net.lan` / `net.wan`
   /// capability; the submitter checks the copy its kernel loaded and each
-  /// executor its own (`ENTANGLE-E0470`).]
+  /// executor its own (`ENTANGLE-E0470`). The functions that the component
+  /// imports are checked against a list of permitted ones
+  /// (`ENTANGLE-E0220`); `--assume-deterministic` overrides this for one
+  /// task. `wasi:cli/environment` is permitted, because the host gives an
+  /// empty environment, and the hash seed is computed from the input.]
   /// [Implementation: `Deterministic { replicas }` — the quorum is not a field;
   /// it is always a strict majority, replicas / 2 + 1, which gives the stated
   /// tolerance and the `{ 3, 2 }` default.] Deterministic { replication: u8, quorum: u8 },
@@ -952,7 +956,7 @@ enum IntegrityPolicy {
 | Workload A (LLM offload to user's own desktop) | `TrustedExecutor { allowlist: <user's own NodeIds> }` | The user trusts their own hardware. Hash-quorum is the wrong tool. |
 | Workload B (image batch) | `Deterministic { replication: 1, quorum: 1 }` for trusted-peer mesh; `Deterministic { 3, 2 }` for federated mesh | Image filters are deterministic; replication is cheap. |
 | Workload C (test parallelization) | `Deterministic { replication: 1, quorum: 1 }` | Tests must be deterministic to be useful; rerun on flake (`retry`). *Implementation note (deviation): the `c` preset only sets the standard retry policy (3 attempts, retrying a crashed or lost worker); a test that fails — a plugin error or a failing output — is never re-run, so "rerun on flake" is not implemented.* |
-| Federated public LLM eval | `SemanticEquivalent { 3, 2, metric: bleu, threshold: 0.85 }` | Distributed eval where workers don't know each other; semantic agreement is the right primitive. |
+| Federated public LLM eval | `SemanticEquivalent { 3, 2, metric: bleu, threshold: 0.85 }` | Distributed eval where workers don't know each other; semantic agreement is the right primitive. *Implementation note: `--workload a-federated`. The code compares distances, so the threshold is 0.15 = 1 − 0.85, and the quorum counts agreeing pairs.* |
 
 - **Layer 2 (deterministic-replay attestation).** Applies to `Deterministic` and `SemanticEquivalent` tasks. The scheduler spot-checks 1% of completed tasks. Attestation failures downrank the offending peer. [Implementation: "completed" means accepted; the re-run happens after the result is returned and never changes it, on the submitter's own kernel when it has the plugin, else on a randomly drawn remote executor that ran none of the task's replicas (an outvoted local replica's output counts as the re-run). One re-run never outweighs the replicas: a mismatch is decisive only from a `Deterministic` re-run on the submitter's own kernel; otherwise an independent tie-breaking re-run decides — it corroborates the mismatch, which downranks every remote replica behind the accepted output (the offending peers), or it reproduces the accepted output, which downranks the remote checker instead; with no tie-breaker nobody is blamed. A confirmation credits the replicas. Tasks whose accepted output the submitter's own kernel already produced are not re-run. The rate is `[scheduler] spot_check_probability`.]
 

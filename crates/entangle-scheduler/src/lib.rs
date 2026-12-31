@@ -55,6 +55,7 @@
 
 mod bytes_codec;
 pub mod capability;
+pub mod determinism;
 pub mod dispatcher;
 pub mod errors;
 pub mod integrity;

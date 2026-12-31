@@ -24,7 +24,17 @@ pub struct VersionResult {
     pub runtime: String,
     /// `entangle-types` crate version string.
     pub types: String,
+    /// What the daemon knows besides the methods and fields of the first
+    /// version ([`FEATURE_DISPATCH_POLICY`]). Empty for a daemon that
+    /// predates the field. A daemon ignores fields it does not know, so a
+    /// client asks here before it sends one that must not be ignored.
+    #[serde(default)]
+    pub features: Vec<String>,
 }
+
+/// The daemon knows the fields for which
+/// [`ComputeDispatchParams::needs_dispatch_policy`] is true.
+pub const FEATURE_DISPATCH_POLICY: &str = "dispatch-policy";
 
 /// Result of the `time` RPC method (used by `entangle doctor` for clock-skew).
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -175,10 +185,11 @@ pub struct MeshStatusResult {
 /// Integrity mode for a compute dispatch request.
 ///
 /// Serialised as a tagged union with `kind` discriminant (kebab-case).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ComputeIntegrity {
     /// No integrity checking; accept the first response.
+    #[default]
     None,
     /// Run N identical replicas; a strict majority must return byte-for-byte
     /// identical output.
@@ -212,7 +223,7 @@ pub enum ComputeIntegrity {
 }
 
 /// Parameters for the `compute/dispatch` RPC method.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ComputeDispatchParams {
     /// Id of the plugin to invoke.
     pub plugin_id: String,
@@ -238,6 +249,19 @@ pub struct ComputeDispatchParams {
     /// default of 3, `1` never retries).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_attempts: Option<u8>,
+    /// Run a `deterministic` task although the component of the plugin
+    /// imports functions whose results can differ (spec §7.5). It does not
+    /// override what the manifest declares.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assume_deterministic: bool,
+}
+
+impl ComputeDispatchParams {
+    /// Whether these parameters use a field that a daemon without
+    /// [`FEATURE_DISPATCH_POLICY`] would ignore.
+    pub fn needs_dispatch_policy(&self) -> bool {
+        self.assume_deterministic
+    }
 }
 
 /// Result of the `compute/dispatch` RPC method.

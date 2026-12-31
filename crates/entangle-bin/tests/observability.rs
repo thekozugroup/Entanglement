@@ -18,7 +18,7 @@ use entangle_mesh_tailscale::{
 };
 use entangle_observability::Registry;
 use entangle_peers::{PeerStore, TrustedPeer};
-use entangle_rpc::methods::{ComputeDispatchParams, ComputeIntegrity, DiagMeshParams};
+use entangle_rpc::methods::{ComputeDispatchParams, DiagMeshParams};
 use entangle_runtime::{Kernel, KernelConfig};
 use entangle_scheduler::{
     Dispatcher, PeerDirectory, RemoteDispatch, RemoteTaskServer, StaticAllowlist, WorkerPool,
@@ -293,13 +293,7 @@ async fn scrape_after_real_activity_has_the_expected_families() {
             plugin_id: plugin.clone(),
             input: b"dispatch".to_vec(),
             timeout_ms: 10_000,
-            cpu_cores: 0.0,
-            memory_bytes: 0,
-            gpu_required: false,
-            gpu_vram_min_bytes: 0,
-            integrity: ComputeIntegrity::None,
-            max_output_bytes: None,
-            max_attempts: None,
+            ..Default::default()
         })
         .await
         .expect("dispatch");

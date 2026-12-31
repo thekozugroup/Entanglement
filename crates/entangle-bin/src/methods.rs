@@ -334,10 +334,12 @@ fn handle_version(id: serde_json::Value) -> String {
         entangled: &'static str,
         runtime: &'static str,
         types: &'static str,
+        features: [&'static str; 1],
     }
     ok_resp(
         id,
         VersionResult {
+            features: [entangle_rpc::methods::FEATURE_DISPATCH_POLICY],
             entangled: env!("CARGO_PKG_VERSION"),
             runtime: env!("CARGO_PKG_VERSION"),
             types: env!("CARGO_PKG_VERSION"),
@@ -854,6 +856,8 @@ async fn handle_compute_dispatch(
     if let Some(n) = p.max_attempts {
         task.retry.max_attempts = n;
     }
+
+    task.assume_deterministic = p.assume_deterministic;
 
     // Use the shared Dispatcher — no ephemeral construction per call.
     let dispatcher = state.dispatcher.clone();

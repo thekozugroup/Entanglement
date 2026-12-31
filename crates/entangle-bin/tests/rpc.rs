@@ -404,10 +404,6 @@ async fn compute_dispatch_semantic_equivalent_via_typed_client() {
         plugin_id: loaded.plugin_id.clone(),
         input: b"world".to_vec(),
         timeout_ms: 30_000,
-        cpu_cores: 0.0,
-        memory_bytes: 0,
-        gpu_required: false,
-        gpu_vram_min_bytes: 0,
         integrity: ComputeIntegrity::SemanticEquivalent {
             replicas: 3,
             quorum: 2,
@@ -415,8 +411,7 @@ async fn compute_dispatch_semantic_equivalent_via_typed_client() {
             metric_dir: Some(dir.to_string_lossy().into_owned()),
             threshold: 0.2,
         },
-        max_output_bytes: None,
-        max_attempts: None,
+        ..Default::default()
     };
 
     let r = client

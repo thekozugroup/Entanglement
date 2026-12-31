@@ -940,7 +940,12 @@ async fn a_replica_backup_replaces_the_slow_replica_on_a_distinct_worker() {
     );
     let result = deadline(
         "dispatch",
-        d.dispatch_one_shot(c.task(b"spin:3000", IntegrityPolicy::Deterministic { replicas: 2 })),
+        d.dispatch_one_shot({
+            let mut task = c.task(b"spin:3000", IntegrityPolicy::Deterministic { replicas: 2 });
+            // One of the fixtures reads a clock.
+            task.assume_deterministic = true;
+            task
+        }),
     )
     .await
     .expect("b and the backup on z agree");

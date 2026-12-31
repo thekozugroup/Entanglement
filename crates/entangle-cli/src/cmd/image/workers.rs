@@ -222,13 +222,10 @@ impl Workers {
             // worker is known. For a tile pinned to another machine that
             // hides the reason, so it asks for a little CPU.
             cpu_cores: if remote { 0.01 } else { 0.0 },
-            memory_bytes: 0,
-            gpu_required: false,
-            gpu_vram_min_bytes: 0,
             integrity,
-            max_output_bytes: None,
             // A pinned tile has nowhere else to go: the caller moves it on.
             max_attempts: pinned.then_some(1),
+            ..Default::default()
         };
         // The daemon enforces the timeout of the task. This one is for a
         // daemon that does not answer; it leaves room for the retries of

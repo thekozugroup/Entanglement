@@ -181,7 +181,8 @@ pub enum DispatchError {
     Integrity(#[from] IntegrityError),
     /// The task was refused at submit time by [`crate::submit`]: a
     /// `Deterministic` task for a plugin that declares non-determinism
-    /// (`ENTANGLE-E0470`), or a workload preset that cannot apply
+    /// (`ENTANGLE-E0470`) or imports it (`E0220`), a bad resource
+    /// specification (`E0218`), or a workload preset that cannot apply
     /// (`E0471`–`E0473`). Nothing was placed or sent.
     #[error("{0}")]
     Submit(#[from] crate::submit::SubmitError),
@@ -584,6 +585,11 @@ impl Dispatcher {
             });
         }
 
+        task.resources
+            .validate()
+            .and_then(|()| task.affinity.validate())
+            .map_err(crate::submit::SubmitError::from)?;
+
         // Submit-time validation (ATC-INT-2 lives here): nothing has been
         // placed or sent yet.
         let envelope = self.verifier.validate_submit(&task.integrity)?;
@@ -591,6 +597,13 @@ impl Dispatcher {
         // this node's kernel loaded it) declares non-determinism. Executors
         // check their own copy as well.
         crate::submit::check_determinism(&self.kernel, &task.plugin, &task.integrity)?;
+        crate::determinism::check_imports(
+            &self.kernel,
+            &task.plugin,
+            &task.integrity,
+            task.component.as_ref(),
+            task.assume_deterministic,
+        )?;
 
         let replicated = matches!(
             task.integrity,

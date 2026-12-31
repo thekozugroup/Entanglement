@@ -14,9 +14,7 @@ use std::time::{Duration, Instant};
 
 use entangle_biscuits::templates::mint_mesh_peer;
 use entangle_peers::{PeerStore, TrustedPeer};
-use entangle_rpc::methods::{
-    ComputeDispatchParams, ComputeIntegrity, DiagMeshParams, DiagMeshResult,
-};
+use entangle_rpc::methods::{ComputeDispatchParams, DiagMeshParams, DiagMeshResult};
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::peer_id::PeerId;
 
@@ -236,11 +234,7 @@ async fn paired_daemons_with_the_default_configuration_share_work() {
             cpu_cores: 1.0,
             // More than is known about a peer without a report.
             memory_bytes: 1 << 20,
-            gpu_required: false,
-            gpu_vram_min_bytes: 0,
-            integrity: ComputeIntegrity::None,
-            max_output_bytes: None,
-            max_attempts: None,
+            ..Default::default()
         })
         .await
         .unwrap_or_else(|e| panic!("dispatch from a: {e}\n{}", b.log()));

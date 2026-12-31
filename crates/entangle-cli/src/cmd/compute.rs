@@ -24,11 +24,14 @@ use anyhow::Context as _;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use clap::{Args, Subcommand};
 use entangle_rpc::{
-    methods::{ComputeDispatchParams, ComputeDispatchResult, ComputeIntegrity, ComputeReplica},
+    methods::{
+        ComputeDispatchParams, ComputeDispatchResult, ComputeIntegrity, ComputeReplica,
+        FEATURE_DISPATCH_POLICY,
+    },
     Client as RpcClient, RpcError,
 };
 use entangle_runtime::Kernel;
-use entangle_scheduler::{DispatchResult, Dispatcher, WorkerPool, Workload};
+use entangle_scheduler::{DispatchResult, Dispatcher, SubmitError, WorkerPool, Workload};
 use entangle_signing::Keyring;
 use entangle_types::{
     peer_id::PeerId,
@@ -106,8 +109,10 @@ pub struct DispatchArgs {
 
     /// Reference-workload preset (spec §7.0): `a` (LLM offload to your own
     /// machine: trusted-executor over the --allow ids, 1 MiB output cap),
-    /// `b` (batch on a trusted mesh: deterministic, 1 replica),
-    /// `b-federated` (deterministic, 3 replicas) or `c` (test runs:
+    /// `a-federated` (LLM work on machines that do not know each other:
+    /// semantic-equivalent with metric-bleu-4, 3 replicas, 2 agreeing pairs,
+    /// distance below 0.15), `b` (batch on a trusted mesh: deterministic, 1
+    /// replica), `b-federated` (deterministic, 3 replicas) or `c` (test runs:
     /// deterministic, 1 replica, 3 attempts). Explicit flags override it.
     #[arg(long)]
     pub workload: Option<String>,
@@ -128,6 +133,13 @@ pub struct DispatchArgs {
     /// any remainder runs locally.
     #[arg(long)]
     pub replicas: Option<u8>,
+
+    /// deterministic: run the task although the plugin's component imports
+    /// functions whose results can differ, such as a clock, because its
+    /// output does not depend on them. What the plugin's manifest declares is
+    /// not overridden.
+    #[arg(long)]
+    pub assume_deterministic: bool,
 
     /// Allow-listed peer hex ids for --integrity trusted-executor.
     /// May be repeated.
@@ -260,6 +272,9 @@ fn resolve_integrity(
 ) -> anyhow::Result<ComputeIntegrity> {
     match (a.integrity.as_deref(), workload) {
         (None, Some(w)) => {
+            if w == Workload::AFederated {
+                return semantic_equivalent(a, Some(w));
+            }
             if !stray_semantic_flags(a).is_empty() {
                 return parse_integrity(a);
             }
@@ -281,7 +296,12 @@ fn resolve_integrity(
                 IntegrityPolicy::Deterministic { replicas } => ComputeIntegrity::Deterministic {
                     replicas: a.replicas.unwrap_or(replicas),
                 },
-                _ => ComputeIntegrity::None,
+                other @ (IntegrityPolicy::None
+                | IntegrityPolicy::SemanticEquivalent { .. }
+                | IntegrityPolicy::Attested { .. }) => anyhow::bail!(
+                    "workload {w} has the policy {}, which this command cannot send",
+                    other.kind()
+                ),
             })
         }
         _ => parse_integrity(a),
@@ -322,6 +342,82 @@ fn gpu_vram_min_bytes(mib: u64) -> anyhow::Result<u64> {
     })
 }
 
+/// The metric of workload a-federated: the plugin id of the package in
+/// `~/.entangle/plugins/metric-bleu-4`.
+fn installed_bleu() -> anyhow::Result<String> {
+    let manifest = config::entangle_dir()
+        .join("plugins/metric-bleu-4")
+        .join("entangle.toml");
+    let text = match std::fs::read_to_string(&manifest) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(SubmitError::PresetNeedsMetric.into())
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", manifest.display())),
+    };
+    let manifest: entangle_manifest::Manifest =
+        toml::from_str(&text).with_context(|| format!("reading {}", manifest.display()))?;
+    Ok(manifest.plugin.id)
+}
+
+/// The `semantic-equivalent` policy from its flags. With the preset
+/// `a-federated` each flag that is not given has the value of the preset.
+fn semantic_equivalent(
+    a: &DispatchArgs,
+    preset: Option<Workload>,
+) -> anyhow::Result<ComputeIntegrity> {
+    let metric = match (&a.metric, preset) {
+        (Some(metric), _) => metric.clone(),
+        (None, Some(_)) => installed_bleu()?,
+        (None, None) => anyhow::bail!(
+            "--integrity semantic-equivalent needs --metric <PLUGIN_ID> \
+             (e.g. <your-fingerprint>/metric-bleu-4@0.1.0)"
+        ),
+    };
+    let id = PluginId::from_str(&metric)
+        .map_err(|e| anyhow::anyhow!("invalid --metric plugin id: {e}"))?;
+    let threshold = a
+        .threshold
+        .or(preset.map(|_| Workload::A_FEDERATED_THRESHOLD))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "--integrity semantic-equivalent needs --threshold <DISTANCE> \
+                 (e.g. 0.15 for metric-bleu-4)"
+            )
+        })?;
+    if !threshold.is_finite() || threshold <= 0.0 {
+        anyhow::bail!("--threshold must be a finite distance > 0, got {threshold}");
+    }
+    let replicas = a
+        .replicas
+        .unwrap_or(preset.map_or(DEFAULT_REPLICAS, |_| Workload::A_FEDERATED_REPLICAS));
+    if replicas < 2 {
+        anyhow::bail!(
+            "--integrity semantic-equivalent needs --replicas 2 or more \
+             (it compares replica pairs)"
+        );
+    }
+    let pairs = usize::from(replicas) * (usize::from(replicas) - 1) / 2;
+    let quorum = a
+        .quorum
+        .or(preset.map(|_| Workload::A_FEDERATED_QUORUM))
+        .unwrap_or_else(|| default_quorum(replicas));
+    if quorum == 0 || usize::from(quorum) > pairs {
+        anyhow::bail!(
+            "--quorum must be between 1 and {pairs} (the replica pair count for \
+             --replicas {}), got {quorum}",
+            replicas
+        );
+    }
+    Ok(ComputeIntegrity::SemanticEquivalent {
+        replicas,
+        quorum,
+        metric,
+        metric_dir: resolve_metric_dir(a.metric_dir.as_deref(), &id.name)?,
+        threshold,
+    })
+}
+
 fn parse_integrity(a: &DispatchArgs) -> anyhow::Result<ComputeIntegrity> {
     let integrity = a.integrity.as_deref().unwrap_or("none");
     let replicas = a.replicas.unwrap_or(DEFAULT_REPLICAS);
@@ -353,47 +449,7 @@ fn parse_integrity(a: &DispatchArgs) -> anyhow::Result<ComputeIntegrity> {
                 allowlist: a.allow.clone(),
             })
         }
-        "semantic-equivalent" => {
-            let metric = a.metric.clone().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "--integrity semantic-equivalent needs --metric <PLUGIN_ID> \
-                     (e.g. <your-fingerprint>/metric-bleu-4@0.1.0)"
-                )
-            })?;
-            let id = PluginId::from_str(&metric)
-                .map_err(|e| anyhow::anyhow!("invalid --metric plugin id: {e}"))?;
-            let threshold = a.threshold.ok_or_else(|| {
-                anyhow::anyhow!(
-                    "--integrity semantic-equivalent needs --threshold <DISTANCE> \
-                     (e.g. 0.15 for metric-bleu-4)"
-                )
-            })?;
-            if !threshold.is_finite() || threshold <= 0.0 {
-                anyhow::bail!("--threshold must be a finite distance > 0, got {threshold}");
-            }
-            if replicas < 2 {
-                anyhow::bail!(
-                    "--integrity semantic-equivalent needs --replicas 2 or more \
-                     (it compares replica pairs)"
-                );
-            }
-            let pairs = usize::from(replicas) * (usize::from(replicas) - 1) / 2;
-            let quorum = a.quorum.unwrap_or_else(|| default_quorum(replicas));
-            if quorum == 0 || usize::from(quorum) > pairs {
-                anyhow::bail!(
-                    "--quorum must be between 1 and {pairs} (the replica pair count for \
-                     --replicas {}), got {quorum}",
-                    replicas
-                );
-            }
-            Ok(ComputeIntegrity::SemanticEquivalent {
-                replicas,
-                quorum,
-                metric,
-                metric_dir: resolve_metric_dir(a.metric_dir.as_deref(), &id.name)?,
-                threshold,
-            })
-        }
+        "semantic-equivalent" => semantic_equivalent(a, None),
         other => Err(anyhow::anyhow!(
             "unknown integrity mode '{other}'; expected one of: none, deterministic, \
              semantic-equivalent, trusted-executor"
@@ -562,6 +618,21 @@ fn write_report(
 // dispatch implementation
 // ---------------------------------------------------------------------------
 
+/// Refuse to send a task with options that the running daemon would ignore. A
+/// daemon that does not run is left to the request itself.
+async fn require_dispatch_policy(client: &RpcClient) -> anyhow::Result<()> {
+    match client.version().await {
+        Ok(v) if v.features.iter().any(|f| f == FEATURE_DISPATCH_POLICY) => Ok(()),
+        Ok(v) => anyhow::bail!(
+            "ENTANGLE-E0224: the running daemon ({}) does not know some of the options of this \
+             command and would run the task without them; restart the daemon with this version",
+            v.entangled
+        ),
+        Err(RpcError::DaemonNotRunning(_)) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
     OutputSink::from_flags(a.output_file.clone(), a.raw).check()?;
     let input_bytes: Vec<u8> = match (a.input.as_deref(), a.input_file.as_deref()) {
@@ -590,8 +661,12 @@ async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
         integrity: integrity_rpc.clone(),
         max_output_bytes,
         max_attempts,
+        assume_deterministic: a.assume_deterministic,
     };
 
+    if params.needs_dispatch_policy() {
+        require_dispatch_policy(&client).await?;
+    }
     match client.compute_dispatch(params).await {
         Ok(r) => print_dispatch_output(&r, &a),
         Err(RpcError::DaemonNotRunning(_)) => {
@@ -723,6 +798,7 @@ async fn dispatch_local(
     task.resources = resources;
     task.integrity = integrity_policy;
     task.timeout_ms = a.timeout_ms;
+    task.assume_deterministic = a.assume_deterministic;
     if let Some(n) = max_output_bytes {
         task.max_output_bytes = n;
     }
@@ -772,6 +848,47 @@ mod tests {
         assert_eq!(gpu_vram_min_bytes(3).unwrap(), 3 * 1024 * 1024);
         let err = gpu_vram_min_bytes(u64::MAX).unwrap_err();
         assert!(err.to_string().contains("ENTANGLE-E0605"), "{err}");
+    }
+
+    #[test]
+    fn every_workload_has_a_policy_of_its_own() {
+        let me = PeerId::from_public_key_bytes(&[5; 32]).to_hex();
+        let metric = "0123456789abcdef0123456789abcdef/metric-x@0.1.0";
+        for w in Workload::ALL {
+            let mut argv = vec!["--workload", w.as_str(), "--allow", &me];
+            if w == Workload::AFederated {
+                argv.extend(["--metric", metric]);
+            }
+            let a = args(&argv);
+            let got = resolve_integrity(&a, parse_workload(&a).unwrap()).unwrap();
+            assert_ne!(got, ComputeIntegrity::None, "{w}");
+        }
+    }
+
+    #[test]
+    fn a_flag_replaces_one_value_of_workload_a_federated() {
+        let id = "0123456789abcdef0123456789abcdef/metric-x@0.1.0";
+        let policy = |extra: &[&str]| {
+            let mut argv = vec!["--workload", "a-federated", "--metric", id];
+            argv.extend_from_slice(extra);
+            let a = args(&argv);
+            resolve_integrity(&a, parse_workload(&a).unwrap())
+        };
+        let expected = |replicas, quorum, threshold| ComputeIntegrity::SemanticEquivalent {
+            replicas,
+            quorum,
+            metric: id.into(),
+            metric_dir: None,
+            threshold,
+        };
+        assert_eq!(policy(&[]).unwrap(), expected(3, 2, 0.15));
+        assert_eq!(
+            policy(&["--threshold", "0.4"]).unwrap(),
+            expected(3, 2, 0.4)
+        );
+        assert_eq!(policy(&["--quorum", "3"]).unwrap(), expected(3, 3, 0.15));
+        assert_eq!(policy(&["--replicas", "4"]).unwrap(), expected(4, 2, 0.15));
+        assert!(policy(&["--replicas", "2"]).is_err(), "one pair, quorum 2");
     }
 
     #[test]

@@ -452,6 +452,9 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
 | `ENTANGLE-E0214` | The artifact that this node has loaded under the plugin's id is not the component that the task names. Nothing ran. Load the same build on both nodes, or do not name a component. |
 | `ENTANGLE-E0218` | A task or a node states its resources wrongly (a number that is negative or not finite, more than 16 custom resources, a name that is not 1 to 64 characters of `a-z 0-9 . _ -`), or a task names more than 64 preferred nodes. |
+| `ENTANGLE-E0220` | A `deterministic` task for a plugin whose component imports functions with results that can differ, such as a clock. Nothing was run. If the output does not depend on them, use `--assume-deterministic` (§11, "Submit-time determinism check"). |
+| `ENTANGLE-E0222` | `--workload a-federated` without a metric. Install `metric-bleu-4`, or name one with `--metric`. |
+| `ENTANGLE-E0224` | The running daemon is older than the command and would ignore one of its options, so the task was not sent. Restart the daemon. |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
 | `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. |
@@ -1184,6 +1187,26 @@ wrong type (`nondeterministic = "entropy"` instead of a list) does not stop
 the plugin from loading, but fails closed: `deterministic` is refused with
 E0470 naming the unreadable declaration.
 
+The functions that the component of the plugin imports count too. A
+`deterministic` task is refused with `ENTANGLE-E0220`, which names them, when
+the component imports a function that is not on a fixed list: the functions of
+`wasi:io`, `wasi:cli` and `wasi:filesystem`, `wasi:random/insecure-seed`,
+`entangle:plugin/logging` and `entangle:plugin/stream`, and `fetch`, `release`
+and `drop` of `entangle:plugin/capability`. So clocks, random numbers, sockets,
+`entangle:plugin/host-info` and every function that is added later refuse the
+policy. The submitter checks its own copy of the plugin, if it has one loaded.
+The presets `b`, `b-federated` and `c` are `deterministic` and refuse such a
+plugin too.
+
+If the output of a plugin does not depend on such a function (it measures its
+own speed, for example), run the task with `--assume-deterministic`. This
+overrides the imports for one task. It does not override what the manifest
+declares.
+
+Not detected: differences that come through files in the plugin's storage or
+their times, and a `capability.fetch` whose answer depends on the grants of the
+node. A native plugin has no imports; only its manifest counts.
+
 The hash maps of a plugin are not a source of differences: in a
 `deterministic` task `wasi:random/insecure-seed` returns a number that is
 computed from the input of the task, so a `HashMap` has the same order in
@@ -1197,6 +1220,7 @@ dispatch` and `compute stream`; any explicit flag overrides the preset:
 | Workload | `compute dispatch` | `compute stream` |
 |---|---|---|
 | `a` — LLM offload to your own machine | `trusted-executor` over the `--allow` ids (`ENTANGLE-E0472` without), `max_output_bytes` 1 MiB | `trusted-executor` over `--allow` (else the `--peer`), `max_total_bytes` 64 MiB, credit window 32, partial output kept |
+| `a-federated` — LLM work on machines that do not know each other | `semantic-equivalent`, 3 replicas, 2 agreeing pairs, distance below 0.15 under `metric-bleu-4` | refused (`E0473`) |
 | `b` — batch on a trusted home mesh | `deterministic`, 1 replica | refused (`E0473`) |
 | `b-federated` — batch on a federated mesh | `deterministic`, 3 replicas (quorum 2) | refused |
 | `c` — test-suite runs | `deterministic`, 1 replica, 3 attempts (see below) | refused |
@@ -1204,6 +1228,16 @@ dispatch` and `compute stream`; any explicit flag overrides the preset:
 `--replicas` alone overrides a preset's replica count (`--workload
 b-federated --replicas 5` runs 5 replicas); it is ignored for workload `a`,
 whose policy is `trusted-executor`.
+
+Workload `a-federated` needs a metric: `--metric`, or the package in
+`~/.entangle/plugins/metric-bleu-4` (`ENTANGLE-E0222` without either). Its
+publisher must be in the keyring. `--threshold`, `--quorum`, `--replicas` and
+`--metric` each replace one value of the preset. The threshold is a
+**distance**: lower is stricter, and two outputs agree when their distance is
+below it. 0.15 stands for the similarity 0.85 of the specification; outputs
+with a BLEU score of exactly 0.85 do not agree. The quorum counts pairs that
+agree, not replicas: if one replica of three differs from the others, one pair
+is left and the task fails.
 
 Workload `c`'s "3 attempts" is the ordinary retry policy (a worker that
 crashes or is lost mid-task, §7.6 above), which is also the default. A
