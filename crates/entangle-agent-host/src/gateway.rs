@@ -82,6 +82,8 @@
 //!   A [`HeadersHelper`](crate::HeadersHelper) in the server's settings is
 //!   run before the handshake, and once more when the server answers 401 or
 //!   403; if it fails, so does the request (`ENTANGLE-E0744` to `E0747`).
+//!   Requests refused at the same time share one run, and the others go on
+//!   meanwhile.
 //! * **Connections**: at most 128 open client connections (further ones
 //!   wait unaccepted); a connection that does not send a complete request
 //!   head within 30 s, or sits idle that long between keep-alive requests,
@@ -542,7 +544,7 @@ impl GatewayHooks for Policy {
 // Downstream stdio servers
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum DsError {
     /// HTTP downstream refused before contact (URL scheme, bad header).
     Unsupported(String),
@@ -1124,6 +1126,13 @@ struct Downstream {
 struct HttpRoute {
     target: Result<Arc<HttpTarget>, String>,
     state: tokio::sync::Mutex<HttpState>,
+    /// Raised, under the lock of `state`, whenever the session or its headers
+    /// were renewed or an attempt to renew them ended. A request notes it to
+    /// find out later whether that happened since.
+    generation: AtomicU64,
+    /// Held while refused headers are renewed. Not the lock of `state`, so
+    /// that other requests go on meanwhile.
+    renewing: tokio::sync::Mutex<()>,
     /// Mirror of `HttpState::session_id` readable without the async lock,
     /// for the reply header.
     public_session: Mutex<Option<String>>,
@@ -1152,12 +1161,46 @@ struct HttpState {
     session_id: Option<String>,
     /// Negotiated `protocolVersion`, sent as `MCP-Protocol-Version`.
     protocol: Option<String>,
+    /// Why the last attempt to open a session or to renew its headers
+    /// failed. It is also the answer to the requests that waited for it.
+    failure: Option<DsError>,
+}
+
+/// The session one request is sent in.
+struct HttpSession {
+    target: Arc<HttpTarget>,
+    id: Option<String>,
+    protocol: Option<String>,
+    /// [`HttpRoute::generation`] when it was read.
+    generation: u64,
 }
 
 impl HttpRoute {
     /// A fresh downstream request id.
     fn next_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// The live session in `st`, which is this route's state.
+    fn session(&self, st: &HttpState) -> Option<HttpSession> {
+        st.init_result.as_ref()?;
+        Some(HttpSession {
+            target: st.target.clone()?,
+            id: st.session_id.clone(),
+            protocol: st.protocol.clone(),
+            generation: self.generation(),
+        })
+    }
+
+    /// Replace `st`, which is this route's state.
+    fn replace(&self, st: &mut HttpState, new: HttpState) {
+        *self.public_session.lock() = new.session_id.clone();
+        *st = new;
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Run `fut` unless the route is (or starts) shutting down; `None` when
@@ -1186,6 +1229,8 @@ impl HttpRoute {
         Some(Self {
             target,
             state: tokio::sync::Mutex::new(HttpState::default()),
+            generation: AtomicU64::new(0),
+            renewing: tokio::sync::Mutex::new(()),
             public_session: Mutex::new(None),
             next_id: AtomicU64::new(1),
             inflight: InflightIds::default(),
@@ -1247,47 +1292,85 @@ impl Downstream {
         ))
     }
 
-    /// The target to repeat a request with after the server refused the
+    /// The session to repeat a request in after the server refused the
     /// headers of `refused` (401 or 403): one with other headers, or `None`
     /// when there are none to be had.
+    ///
+    /// Requests that were refused in the same session share one run of the
+    /// helper and its outcome, also when it failed or printed the same again.
     async fn after_denial(
         &self,
         route: &HttpRoute,
-        refused: &Arc<HttpTarget>,
-    ) -> Result<Option<Arc<HttpTarget>>, DsError> {
-        let Ok(configured) = &route.target else {
+        refused: &HttpSession,
+    ) -> Result<Option<HttpSession>, DsError> {
+        let (Ok(configured), Some(helper)) = (&route.target, &self.settings.headers_helper) else {
             return Ok(None);
         };
-        if self.settings.headers_helper.is_none() {
-            return Ok(None);
-        }
-        // Under the lock, so that requests refused at the same time share
-        // one run of the helper when it helps.
-        let mut st = route.state.lock().await;
-        let Some(current) = st.target.clone() else {
-            return Ok(None);
-        };
-        if Arc::ptr_eq(&current, refused) {
-            let fresh = self.with_fresh_headers(configured).await?;
-            if fresh.same_headers(refused) {
-                return Ok(None);
+        let _renewing = route.renewing.lock().await;
+        if route.generation() == refused.generation {
+            let renewed = self
+                .renew(route, configured, refused, helper.new_session)
+                .await;
+            let mut st = route.state.lock().await;
+            // Otherwise the session was lost meanwhile, and what was opened
+            // since then, if anything, has headers as new as these.
+            if route.generation() == refused.generation {
+                let mut new = std::mem::take(&mut *st);
+                new.failure = None;
+                match renewed {
+                    Ok(Some(renewed)) if renewed.init_result.is_some() => new = renewed,
+                    Ok(Some(renewed)) => new.target = renewed.target,
+                    Ok(None) => {}
+                    Err(e) => new.failure = Some(e),
+                }
+                route.replace(&mut st, new);
             }
-            st.target = Some(fresh);
         }
-        Ok(st.target.clone())
+        let st = route.state.lock().await;
+        if let Some(e) = &st.failure {
+            return Err(e.clone());
+        }
+        Ok(route
+            .session(&st)
+            .filter(|now| !now.target.same_headers(&refused.target)))
+    }
+
+    /// What replaces the headers of `refused`: `None` when the helper prints
+    /// the same again, a state with only a target, or with `new_session` the
+    /// state of a session opened with the new headers.
+    ///
+    /// The refused session is not ended: other requests may still run in it.
+    async fn renew(
+        &self,
+        route: &HttpRoute,
+        configured: &Arc<HttpTarget>,
+        refused: &HttpSession,
+        new_session: bool,
+    ) -> Result<Option<HttpState>, DsError> {
+        let fresh = self.with_fresh_headers(configured).await?;
+        if fresh.same_headers(&refused.target) {
+            return Ok(None);
+        }
+        if new_session {
+            let (state, _) = self.http_handshake(route, &fresh, None).await?;
+            return Ok(state);
+        }
+        Ok(Some(HttpState {
+            target: Some(fresh),
+            ..HttpState::default()
+        }))
     }
 
     /// Handshake with the HTTP server: `initialize` (the client's, or the
-    /// gateway's own), then `notifications/initialized`. On success the state
-    /// holds the session; returns the `initialize` reply when it is the
-    /// client's.
+    /// gateway's own), then `notifications/initialized`. Returns the state
+    /// with the session, `None` when the server refused the client's
+    /// `initialize`, and the `initialize` reply when it is the client's.
     async fn http_handshake(
         &self,
         route: &HttpRoute,
         target: &Arc<HttpTarget>,
-        st: &mut HttpState,
         client_init: Option<&Value>,
-    ) -> Result<Option<Value>, DsError> {
+    ) -> Result<(Option<HttpState>, Option<Value>), DsError> {
         let version = self
             .client_version
             .lock()
@@ -1304,7 +1387,6 @@ impl Downstream {
             })
         });
         init["id"] = json!(route.next_id());
-        let target = self.with_fresh_headers(target).await?;
         let reply = target
             .post(&init, None, None, self.startup_timeout(), self.max_message)
             .await
@@ -1319,7 +1401,7 @@ impl Downstream {
         let Some(result) = resp.get("result").cloned() else {
             // Refused (e.g. unsupported protocol version): no session.
             if client_init.is_some() {
-                return Ok(Some(resp));
+                return Ok((None, Some(resp)));
             }
             let why = resp
                 .pointer("/error/message")
@@ -1342,12 +1424,14 @@ impl Downstream {
             )
             .await
             .map_err(http_err)?;
-        st.target = Some(target);
-        st.init_result = Some(result);
-        st.session_id = reply.session_id.clone();
-        st.protocol = protocol;
-        *route.public_session.lock() = reply.session_id;
-        Ok(client_init.map(|_| resp))
+        let state = HttpState {
+            target: Some(target.clone()),
+            init_result: Some(result),
+            session_id: reply.session_id,
+            protocol,
+            failure: None,
+        };
+        Ok((Some(state), client_init.map(|_| resp)))
     }
 
     async fn http_call(&self, route: &HttpRoute, mut msg: Value) -> Result<Value, DsError> {
@@ -1364,24 +1448,47 @@ impl Downstream {
                 *self.client_version.lock() = Some(v.to_string());
             }
         }
-        let (mut target, session, protocol) = {
+        let before = route.generation();
+        let mut session = {
             let mut st = route.state.lock().await;
             if st.init_result.is_none() {
+                // One failed attempt answers every request that waited for it.
+                if let Some(e) = st.failure.as_ref().filter(|_| route.generation() != before) {
+                    return Err(e.clone());
+                }
                 // First contact (or after a lost session): handshake while
                 // holding the lock so nothing else reaches the server first.
-                let reply = self
-                    .http_handshake(route, target, &mut st, is_init.then_some(&msg))
-                    .await?;
-                if let Some(reply) = reply {
-                    return Ok(reply);
+                let opened = async {
+                    let target = self.with_fresh_headers(target).await?;
+                    self.http_handshake(route, &target, is_init.then_some(&msg))
+                        .await
+                }
+                .await;
+                match opened {
+                    Ok((state, reply)) => {
+                        route.replace(&mut st, state.unwrap_or_default());
+                        if let Some(reply) = reply {
+                            return Ok(reply);
+                        }
+                    }
+                    Err(e) => {
+                        let failure = Some(e.clone());
+                        route.replace(
+                            &mut st,
+                            HttpState {
+                                failure,
+                                ..HttpState::default()
+                            },
+                        );
+                        return Err(e);
+                    }
                 }
             } else if is_init {
                 if let Some(cached) = st.init_result.clone() {
                     return Ok(json!({"jsonrpc": "2.0", "id": msg.get("id"), "result": cached}));
                 }
             }
-            let target = st.target.as_ref().unwrap_or(target).clone();
-            (target, st.session_id.clone(), st.protocol.clone())
+            route.session(&st).ok_or(DsError::Closed)?
         };
         // A gateway-unique id downstream (never the client's, which another
         // client of this session may be using too); the client's id is
@@ -1391,28 +1498,37 @@ impl Downstream {
         let id = route.next_id();
         msg["id"] = json!(id);
         let _entry = HttpInFlight::new(route, id, &client_id);
-        let mut result = target
-            .post(
-                &msg,
-                session.as_deref(),
-                protocol.as_deref(),
-                timeout,
-                self.max_message,
-            )
-            .await;
+        let send = |session: &HttpSession| {
+            let (target, id, protocol) = (
+                session.target.clone(),
+                session.id.clone(),
+                session.protocol.clone(),
+            );
+            let (msg, max) = (&msg, self.max_message);
+            async move {
+                target
+                    .post(msg, id.as_deref(), protocol.as_deref(), timeout, max)
+                    .await
+            }
+        };
+        let mut result = send(&session).await;
         // A refused request had no effect, so it can be sent again, once.
         if matches!(result, Err(HttpError::Denied(_))) {
-            if let Some(fresh) = self.after_denial(route, &target).await? {
-                target = fresh;
-                result = target
-                    .post(
-                        &msg,
-                        session.as_deref(),
-                        protocol.as_deref(),
-                        timeout,
-                        self.max_message,
-                    )
-                    .await;
+            if let Some(renewed) = self.after_denial(route, &session).await? {
+                session = renewed;
+                result = send(&session).await;
+                // The server may accept a session only with the headers that
+                // opened it, so the next request opens another one.
+                let kept = self.settings.headers_helper.as_ref();
+                if matches!(result, Err(HttpError::Denied(_)))
+                    && session.id.is_some()
+                    && kept.is_some_and(|h| !h.new_session)
+                {
+                    let mut st = route.state.lock().await;
+                    if route.generation() == session.generation {
+                        route.replace(&mut st, HttpState::default());
+                    }
+                }
             }
         }
         match result {
@@ -1426,9 +1542,8 @@ impl Downstream {
             Err(HttpError::SessionExpired) => {
                 let mut st = route.state.lock().await;
                 // Only if nobody has re-established a session meanwhile.
-                if st.session_id == session {
-                    *st = HttpState::default();
-                    *route.public_session.lock() = None;
+                if st.session_id == session.id {
+                    route.replace(&mut st, HttpState::default());
                 }
                 Err(http_err(HttpError::SessionExpired))
             }
@@ -1443,11 +1558,12 @@ impl Downstream {
                     "method": "notifications/cancelled",
                     "params": {"requestId": id, "reason": "timed out in the Entanglement gateway"}
                 });
-                let _ = target
+                let _ = session
+                    .target
                     .post(
                         &cancel,
-                        session.as_deref(),
-                        protocol.as_deref(),
+                        session.id.as_deref(),
+                        session.protocol.as_deref(),
                         CANCEL_WRITE_TIMEOUT.min(self.timeout),
                         self.max_message,
                     )
@@ -1460,13 +1576,10 @@ impl Downstream {
 
     async fn http_notify(&self, route: &HttpRoute, msg: &Value) {
         let method = msg.get("method").and_then(Value::as_str);
-        let (target, session, protocol) = {
-            let st = route.state.lock().await;
-            let Some(target) = st.target.clone() else {
-                tracing::debug!(server = %self.name, "notification dropped: downstream not initialized");
-                return;
-            };
-            (target, st.session_id.clone(), st.protocol.clone())
+        let session = route.session(&*route.state.lock().await);
+        let Some(session) = session else {
+            tracing::debug!(server = %self.name, "notification dropped: downstream not initialized");
+            return;
         };
         // The gateway sent its own `notifications/initialized`.
         if method == Some("notifications/initialized") {
@@ -1486,11 +1599,12 @@ impl Downstream {
         } else {
             msg
         };
-        if let Err(e) = target
+        if let Err(e) = session
+            .target
             .post(
                 msg,
-                session.as_deref(),
-                protocol.as_deref(),
+                session.id.as_deref(),
+                session.protocol.as_deref(),
                 self.timeout,
                 self.max_message,
             )
@@ -2952,5 +3066,52 @@ mod tests {
             deny: vec!["*".into()],
         };
         assert!(matches!(deny_all.evaluate("x", "y"), Decision::Deny { .. }));
+    }
+
+    /// Requests that wait while the first session is opened: one failed run
+    /// of the headers helper answers all of them, and the next request runs
+    /// it again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn requests_waiting_for_a_session_share_its_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = crate::HeadersHelper {
+            command: "echo run >> runs; exit 1".into(),
+            direct: false,
+            cwd: Some(dir.path().to_str().unwrap().into()),
+            environment: crate::HelperEnvironment::Inherited,
+            variables: BTreeMap::new(),
+            keep_authorization: false,
+            new_session: true,
+        };
+        let settings = ServerSettings {
+            headers_helper: Some(helper),
+            ..ServerSettings::default()
+        };
+        let spec = McpServerSpec::Http {
+            url: "https://never-contacted.invalid/".into(),
+            headers: BTreeMap::new(),
+        };
+        let gw = Gateway::new(GatewayConfig {
+            bearer_token: generate_bearer_token(),
+            ..GatewayConfig::default()
+        })
+        .with_servers(BTreeMap::from([("s".to_owned(), spec)]))
+        .with_server_settings(BTreeMap::from([("s".to_owned(), settings)]))
+        .start()
+        .await
+        .unwrap();
+        let ds = &gw.shared.servers["s"];
+        let call = || ds.call(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+        let runs = || std::fs::read_to_string(dir.path().join("runs")).unwrap();
+        // All three start to wait before the first one can end.
+        let (a, b, c) = tokio::join!(call(), call(), call());
+        for r in [a, b, c] {
+            assert!(matches!(r, Err(DsError::Helper(_))), "{r:?}");
+        }
+        assert_eq!(runs(), "run\n");
+        assert!(call().await.is_err());
+        assert_eq!(runs(), "run\nrun\n");
+        gw.shutdown().await;
     }
 }

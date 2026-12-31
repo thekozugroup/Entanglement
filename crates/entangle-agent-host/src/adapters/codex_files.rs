@@ -543,6 +543,7 @@ fn headers_helper(entry: &Value, parts: &[(&Layer, &Value)]) -> Option<HeadersHe
         ),
         variables: BTreeMap::new(),
         keep_authorization: true,
+        new_session: false,
     })
 }
 
@@ -793,7 +794,7 @@ required = true
             let h = helper(name);
             assert_eq!((h.command.as_str(), h.direct), (command, direct), "{name}");
             assert_eq!(h.environment, environment, "{name}");
-            assert!(h.keep_authorization && h.cwd.is_none());
+            assert!(h.keep_authorization && !h.new_session && h.cwd.is_none());
         }
         let about = |name: &str| {
             d.notes
