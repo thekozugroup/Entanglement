@@ -1,8 +1,9 @@
 //! Naming a loaded plugin on the command line.
 //!
 //! `<publisher>/<name>@<version>` is the exact form (spec §9.3). The commands
-//! that act on a loaded plugin also take `<publisher>/<name>` and `<name>`
-//! when exactly one loaded plugin matches. All of them go through this module.
+//! that act on a loaded plugin also take it without the publisher, the version
+//! or both, when exactly one loaded plugin matches. All of them go through this
+//! module.
 
 use std::str::FromStr;
 
@@ -15,37 +16,55 @@ use entangle_types::plugin_id::{is_valid_name, PluginId};
 pub(crate) enum PluginRef {
     /// `<publisher>/<name>@<version>`.
     Exact(PluginId),
-    /// The same without the version, and possibly without the publisher.
+    /// The same without the publisher, the version or both.
     Partial {
         publisher: Option<String>,
         name: String,
+        version: Option<String>,
     },
+}
+
+/// Whether `spec` is meant as the exact form, which is not looked up.
+fn is_exact(spec: &str) -> bool {
+    spec.contains('/') && spec.contains('@')
 }
 
 impl FromStr for PluginRef {
     type Err = anyhow::Error;
 
     fn from_str(spec: &str) -> anyhow::Result<Self> {
-        if spec.contains('@') {
+        if is_exact(spec) {
             return PluginId::from_str(spec)
                 .map(Self::Exact)
                 .map_err(|e| anyhow!("invalid plugin id {spec:?}: {e}"));
         }
-        let (publisher, name) = match spec.split_once('/') {
+        let (rest, version) = match spec.split_once('@') {
+            Some((rest, version)) => (rest, Some(version)),
+            None => (spec, None),
+        };
+        let (publisher, name) = match rest.split_once('/') {
             Some((publisher, name)) => (Some(publisher), name),
-            None => (None, spec),
+            None => (None, rest),
         };
         let publisher_ok =
             publisher.is_none_or(|p| p.len() == 32 && p.bytes().all(|b| b.is_ascii_hexdigit()));
         if !publisher_ok || !is_valid_name(name) {
             bail!(
                 "invalid plugin id {spec:?}: expected <publisher>/<name>@<version>, \
-                 <publisher>/<name> or <name>"
+                 <publisher>/<name>, <name>@<version> or <name>"
             );
         }
+        // Parsed under a stand-in publisher, for the check of the version and
+        // the spelling the loaded ids have.
+        let version = version
+            .map(|v| PluginId::from_str(&format!("{:032}/{name}@{v}", 0)))
+            .transpose()
+            .map_err(|e| anyhow!("invalid plugin id {spec:?}: {e}"))?
+            .map(|id| id.version.to_string());
         Ok(Self::Partial {
             publisher: publisher.map(str::to_ascii_lowercase),
             name: name.to_owned(),
+            version,
         })
     }
 }
@@ -63,8 +82,16 @@ impl PluginRef {
     pub(crate) fn matches(&self, id: &PluginId) -> bool {
         match self {
             Self::Exact(exact) => exact == id,
-            Self::Partial { publisher, name } => {
-                *name == id.name && publisher.as_ref().is_none_or(|p| *p == id.publisher)
+            Self::Partial {
+                publisher,
+                name,
+                version,
+            } => {
+                *name == id.name
+                    && publisher.as_ref().is_none_or(|p| *p == id.publisher)
+                    && version
+                        .as_ref()
+                        .is_none_or(|v| *v == id.version.to_string())
             }
         }
     }
@@ -75,7 +102,7 @@ impl PluginRef {
 /// An exact id is returned as typed, loaded or not: whoever runs the command
 /// answers for it (a version replaced by a hot reload still has an answer).
 pub(crate) fn resolve(spec: &str, loaded: &[String]) -> anyhow::Result<String> {
-    if spec.contains('@') {
+    if is_exact(spec) {
         return Ok(spec.to_owned());
     }
     let wanted: PluginRef = spec.parse()?;
@@ -99,10 +126,10 @@ pub(crate) fn resolve(spec: &str, loaded: &[String]) -> anyhow::Result<String> {
 }
 
 /// [`resolve`] against the running daemon's plugins, which are only listed
-/// when `spec` has no version. With no daemon, `spec` comes back unchanged, so
+/// when `spec` is not the exact form. With no daemon, `spec` comes back unchanged, so
 /// that the command reports that (or takes its `--allow-local` path).
 pub(crate) async fn resolve_on_daemon(client: &RpcClient, spec: &str) -> anyhow::Result<String> {
-    if spec.contains('@') {
+    if is_exact(spec) {
         return Ok(spec.to_owned());
     }
     match client.plugins_list().await {
@@ -137,6 +164,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_and_version_find_the_one_match() {
+        let l = loaded();
+        assert_eq!(resolve("hello@2.0.0", &l).unwrap(), l[1]);
+        assert_eq!(resolve("compress@1.0.0", &l).unwrap(), l[2]);
+        let err = resolve("hello@9.9.9", &l).unwrap_err().to_string();
+        assert!(err.contains("ENTANGLE-E0762"), "{err}");
+        let twice = vec![format!("{A}/hello@0.1.0"), format!("{B}/hello@0.1.0")];
+        let err = resolve("hello@0.1.0", &twice).unwrap_err().to_string();
+        assert!(err.contains("ENTANGLE-E0763"), "{err}");
+    }
+
+    #[test]
     fn an_exact_id_is_not_looked_up() {
         let exact = format!("{A}/absent@9.9.9");
         assert_eq!(resolve(&exact, &loaded()).unwrap(), exact);
@@ -157,7 +196,7 @@ mod tests {
 
     #[test]
     fn a_malformed_reference_is_not_reported_as_not_loaded() {
-        for bad in ["", "Hello", "abc/hello", "a/b/c"] {
+        for bad in ["", "Hello", "abc/hello", "a/b/c", "hello@one", "@0.1.0"] {
             let err = resolve(bad, &loaded()).unwrap_err().to_string();
             assert!(err.starts_with("invalid plugin id"), "{bad:?}: {err}");
         }

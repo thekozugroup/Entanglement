@@ -1030,11 +1030,20 @@ async fn unload(plugin_id: String, drain_secs: u64) -> anyhow::Result<()> {
             if allow_local() {
                 unload_local(plugin_id).await
             } else {
-                Err(daemon_not_running_error())
+                Err(no_daemon_error(
+                    "Plugins stay loaded in the daemon, so without one there is nothing to unload.",
+                ))
             }
         }
         Err(e) => Err(e.into()),
     }
+}
+
+/// Like [`daemon_not_running_error`], for the commands that need a loaded
+/// plugin. The kernel of `--allow-local` starts with none, so that flag is not
+/// suggested.
+fn no_daemon_error(what_to_do: &str) -> anyhow::Error {
+    anyhow::anyhow!("daemon not running at ~/.entangle/sock.\n{what_to_do}")
 }
 
 async fn unload_local(plugin_id: String) -> anyhow::Result<()> {
@@ -1058,6 +1067,7 @@ async fn invoke(
     timeout_ms: u64,
     sink: OutputSink,
 ) -> anyhow::Result<()> {
+    sink.check()?;
     let input_bytes: Vec<u8> = match (input.as_deref(), input_file.as_deref()) {
         (Some(s), _) => s.as_bytes().to_vec(),
         (_, Some(path)) => tokio::fs::read(path)
@@ -1077,7 +1087,13 @@ async fn invoke(
             if allow_local() {
                 invoke_local(plugin_id, input_bytes, timeout_ms, sink).await
             } else {
-                Err(daemon_not_running_error())
+                Err(no_daemon_error(
+                    "Plugins stay loaded in the daemon: start it with 'entangled run', load the \
+                     plugin, then invoke it.\n\
+                     To run a signed package once without a daemon:\n  \
+                     entangle --allow-local compute dispatch <plugin> --plugin-dir <DIR> \
+                     --input <INPUT>",
+                ))
             }
         }
         Err(e) => Err(e.into()),
@@ -1124,6 +1140,16 @@ impl OutputSink {
         }
     }
 
+    /// Refuse an output file that cannot be written before the work is done,
+    /// whose result would be lost with it. Nothing is changed.
+    pub(crate) fn check(&self) -> anyhow::Result<()> {
+        match self {
+            Self::File(path) => check_writable(Path::new(path))
+                .with_context(|| format!("cannot write --output-file {path}; nothing was run")),
+            Self::Pretty | Self::RawStdout => Ok(()),
+        }
+    }
+
     /// Deliver `output`, reporting where it went when that is not obvious.
     pub(crate) fn write(&self, output: &[u8]) -> anyhow::Result<()> {
         match self {
@@ -1147,6 +1173,29 @@ impl OutputSink {
                 Ok(())
             }
         }
+    }
+}
+
+fn check_writable(path: &Path) -> std::io::Result<()> {
+    use std::fs::OpenOptions;
+    use std::io::ErrorKind;
+
+    match std::fs::metadata(path) {
+        // Opening a pipe waits for its reader: pipes and devices are left to
+        // the write itself.
+        Ok(m) if !m.is_file() && !m.is_dir() => Ok(()),
+        // Without truncating, so that a failed task leaves the file as it was.
+        // A directory is refused here.
+        Ok(_) => OpenOptions::new().write(true).open(path).map(drop),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            match OpenOptions::new().write(true).create_new(true).open(path) {
+                Ok(_) => std::fs::remove_file(path),
+                // A link to a file that does not exist yet: the write makes it.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+                Err(e) => Err(e),
+            }
+        }
+        Err(e) => Err(e),
     }
 }
 

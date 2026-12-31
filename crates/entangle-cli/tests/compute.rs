@@ -319,6 +319,54 @@ fn dispatch_raw_and_output_file_deliver_the_exact_bytes() {
     }
 }
 
+/// An output file that cannot be written is refused before the task runs, and
+/// a task that fails leaves an existing file as it was.
+#[test]
+fn an_unwritable_output_file_is_refused_before_the_task_runs() {
+    let tmp = TempDir::new().unwrap();
+    let pkg = tmp.path().join("pkg");
+    let id = install_hello(&tmp, &pkg);
+    let dispatch = |input: &str, out: &std::path::Path| {
+        let mut cmd = entangle(&tmp);
+        cmd.args(["--allow-local", "compute", "dispatch", &id])
+            .args(["--input", input, "--plugin-dir"])
+            .arg(&pkg)
+            .arg("--output-file")
+            .arg(out);
+        cmd
+    };
+    let missing = tmp.path().join("absent/out.bin");
+    for target in [missing.as_path(), tmp.path()] {
+        dispatch("world", target)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("nothing was run"))
+            .stderr(predicate::str::contains("Chosen:").not());
+        entangle(&tmp)
+            .args(["plugins", "invoke", &id, "--output-file"])
+            .arg(target)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("nothing was run"));
+    }
+
+    // A writable target is not touched by the check.
+    let out = tmp.path().join("out.bin");
+    dispatch("world", &out)
+        .args(["--max-output-bytes", "1"])
+        .assert()
+        .failure();
+    assert!(!out.exists(), "a failed task created the output file");
+    std::fs::write(&out, "old").unwrap();
+    dispatch("world", &out)
+        .args(["--max-output-bytes", "1"])
+        .assert()
+        .failure();
+    assert_eq!(std::fs::read(&out).unwrap(), b"old");
+    dispatch("world", &out).assert().success();
+    assert_eq!(std::fs::read(&out).unwrap(), b"Hello, world!");
+}
+
 /// Without a package to load the local path says so instead of "not loaded".
 #[test]
 fn allow_local_dispatch_without_a_plugin_package_explains_itself() {
