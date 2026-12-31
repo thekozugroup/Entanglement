@@ -524,6 +524,54 @@ async fn authorization_follows_the_authenticated_identity_not_the_payload() {
     }
 }
 
+/// A peer that may connect but not submit is refused before its request is
+/// read: a server that read it would fail on its frame limit instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_of_an_unauthorized_peer_is_not_read() {
+    let publisher = IdentityKeyPair::generate();
+    let node_a = Node::start(&publisher).await;
+    let node_b = Node::start(&publisher).await;
+    let identity = IdentityKeyPair::generate();
+    let config = MeshIrohConfig {
+        alpn: ALPN_SCHEDULER.to_vec(),
+        max_frame_bytes: 256,
+        ..MeshIrohConfig::loopback()
+    };
+    let small = Arc::new(MeshIroh::start(config, &identity).await.expect("bind"));
+    let registry = Registry::new();
+    let server = RemoteTaskServer::new(
+        Arc::clone(&node_b.kernel),
+        Arc::new(StaticAllowlist::new()),
+        node_b.gate(),
+    )
+    .with_metrics(registry.clone());
+    tokio::spawn(entangle_scheduler::serve_tasks(
+        Arc::clone(&small),
+        Arc::new(server),
+    ));
+
+    let at = IrohPeer::new(small.local_public_key(), small.local_addrs()[0]);
+    let raw = deadline(
+        "large request",
+        node_a.transport.request(&at, &vec![0; 4096]),
+    )
+    .await
+    .expect("answered");
+    let response = decode_response(&raw, u64::MAX).expect("a valid envelope");
+    assert!(
+        matches!(
+            response.outcome,
+            RemoteOutcome::Err {
+                code: RemoteErrorCode::NotAuthorized,
+                ..
+            }
+        ),
+        "{response:?}"
+    );
+    let labels = [("outcome", "not-authorized"), ("transport", "iroh")];
+    assert_eq!(registry.value(names::REMOTE_SERVE, &labels), Some(1.0));
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 3. SIZE LIMITS — enforced on both sides, against a hostile counterparty.
 // ═════════════════════════════════════════════════════════════════════════════

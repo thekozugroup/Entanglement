@@ -524,6 +524,9 @@ pub async fn serve_streams(transport: Arc<MeshIroh>, server: Arc<StreamServer>) 
                 };
                 first = false;
                 match next {
+                    // The peer lost its trust while a stream ran: no new one,
+                    // and the connection ends with those that run.
+                    Ok(Some(_)) if !conn.is_admitted() => {}
                     Ok(Some(io)) => {
                         let server = Arc::clone(&server);
                         running.spawn(async move {

@@ -1279,6 +1279,37 @@ impl RemoteTaskServer {
         })
     }
 
+    /// The answer for a peer that may not submit work, for a transport that
+    /// can ask before it reads a request (up to 16 MiB); `None` when the
+    /// request is to be read and handed to [`RemoteTaskServer::handle_via`],
+    /// which checks the peer again.
+    pub fn refuse_unread(&self, from: PeerId, transport: TransportKind) -> Option<Vec<u8>> {
+        let refusal = self.not_authorized(from, transport)?;
+        if let Some(reg) = &self.metrics {
+            let outcome = RemoteErrorCode::NotAuthorized.as_str();
+            entangle_observability::catalog::remote_serve(reg, outcome, transport.as_str());
+        }
+        Some(encode_response(&refusal).unwrap_or_default())
+    }
+
+    /// The refusal of a peer that is not on the allowlist. `from` is the
+    /// identity the transport authenticated during its handshake (QUIC, or
+    /// the tailnet's signed key exchange).
+    fn not_authorized(&self, from: PeerId, transport: TransportKind) -> Option<RemoteTaskResponse> {
+        if self.allowlist.is_authorized(&from) {
+            return None;
+        }
+        tracing::warn!(
+            peer = %from,
+            transport = transport.as_str(),
+            "scheduler: refused task from a peer that is not in the trusted allowlist"
+        );
+        Some(RemoteTaskResponse::err(
+            RemoteErrorCode::NotAuthorized,
+            "peer is not in this node's trusted peer allowlist",
+        ))
+    }
+
     /// The decision logic behind [`RemoteTaskServer::handle`].
     async fn respond(
         &self,
@@ -1287,20 +1318,10 @@ impl RemoteTaskServer {
         transport: TransportKind,
     ) -> RemoteTaskResponse {
         // ── THE SECURITY GATE ────────────────────────────────────────────
-        // `from` is the identity the transport authenticated during its
-        // handshake (QUIC, or the tailnet's signed key exchange).
-        // Check it before decoding: an unauthorized peer must not even get
+        // Checked before decoding: an unauthorized peer must not even get
         // this node's parser as an attack surface, let alone its kernel.
-        if !self.allowlist.is_authorized(&from) {
-            tracing::warn!(
-                peer = %from,
-                transport = transport.as_str(),
-                "scheduler: refused task from a peer that is not in the trusted allowlist"
-            );
-            return RemoteTaskResponse::err(
-                RemoteErrorCode::NotAuthorized,
-                "peer is not in this node's trusted peer allowlist",
-            );
+        if let Some(refusal) = self.not_authorized(from, transport) {
+            return refusal;
         }
 
         // What the transport received: the size the token's late-arrival
@@ -1638,7 +1659,8 @@ impl RemoteTaskServer {
 ///
 /// While a task runs its submitter is sent a [`running_frame`] every
 /// [`RemoteTaskServer::running_interval`]; a task whose submitter has closed
-/// its connection, or whose connection has timed out, is stopped.
+/// its connection, or whose connection has timed out, is stopped. A request
+/// of a peer that may not submit work is refused without being read.
 ///
 /// Intended to be spawned:
 ///
@@ -1656,11 +1678,14 @@ pub async fn serve_tasks(transport: Arc<MeshIroh>, server: Arc<RemoteTaskServer>
         every: server.running_interval(),
         frame: running_frame(),
     };
-    entangle_mesh_iroh::serve_with_progress(transport, Some(progress), move |peer, bytes| {
+    let gate = Arc::clone(&server);
+    let refuse: entangle_mesh_iroh::Refuse =
+        Arc::new(move |peer| gate.refuse_unread(peer, TransportKind::Iroh));
+    let handler = move |peer, bytes| {
         let server = Arc::clone(&server);
         async move { server.handle_via(peer, bytes, TransportKind::Iroh).await }
-    })
-    .await;
+    };
+    entangle_mesh_iroh::serve_with_progress(transport, Some(progress), Some(refuse), handler).await;
 }
 
 #[cfg(test)]

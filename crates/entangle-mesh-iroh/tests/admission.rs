@@ -4,12 +4,12 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use entangle_mesh_iroh::{
     parse_node_addr, IrohPeer, MeshConn, MeshIroh, MeshIrohConfig, MeshIrohError, MeshTransport,
-    PeerAdmission, RefusalReason, ServerLimits, ALPN_SCHEDULER, ALPN_STREAM,
+    PeerAdmission, RefusalReason, Refuse, ServerLimits, ALPN_SCHEDULER, ALPN_STREAM,
 };
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
@@ -23,30 +23,42 @@ async fn deadline<F: Future>(what: &str, fut: F) -> F::Output {
     }
 }
 
-#[derive(Debug)]
-struct Only(HashSet<PeerId>);
+#[derive(Clone, Debug)]
+struct Only(Arc<Mutex<HashSet<PeerId>>>);
 
 impl PeerAdmission for Only {
     fn may_connect(&self, peer: &PeerId) -> bool {
-        self.0.contains(peer)
+        self.0.lock().unwrap().contains(peer)
     }
 }
 
 /// A server for `allowed` serving both scheduler ALPNs from one socket.
 async fn server(limits: ServerLimits, allowed: &[&MeshIroh]) -> Arc<MeshIroh> {
+    server_with_list(limits, allowed).await.0
+}
+
+async fn server_with_list(limits: ServerLimits, allowed: &[&MeshIroh]) -> (Arc<MeshIroh>, Only) {
     let allowed = allowed.iter().map(|c| c.local_peer_id()).collect();
+    let allowed = Only(Arc::new(Mutex::new(allowed)));
     let config = MeshIrohConfig {
         alpn: ALPN_SCHEDULER.to_vec(),
         extra_alpns: vec![ALPN_STREAM.to_vec()],
         limits,
-        admission: Some(Arc::new(Only(allowed))),
+        admission: Some(Arc::new(allowed.clone())),
         ..MeshIrohConfig::loopback()
     };
-    Arc::new(
-        MeshIroh::start(config, &IdentityKeyPair::generate())
-            .await
-            .expect("bind"),
-    )
+    let server = MeshIroh::start(config, &IdentityKeyPair::generate())
+        .await
+        .expect("bind");
+    (Arc::new(server), allowed)
+}
+
+/// A connection for frames that [`MeshConn`] would not send.
+async fn raw(client: &MeshIroh, server: &MeshIroh) -> iroh::endpoint::Connection {
+    let at = iroh::EndpointAddr::new(server.endpoint().id()).with_ip_addr(server.local_addrs()[0]);
+    deadline("raw connect", client.endpoint().connect(at, ALPN_SCHEDULER))
+        .await
+        .expect("up")
 }
 
 async fn client() -> MeshIroh {
@@ -226,15 +238,7 @@ async fn idle_and_incomplete_connections_are_closed() {
     deadline("the silent connection ends", silent.closed()).await;
 
     // Two of the four header bytes, then nothing.
-    let raw = deadline(
-        "raw connect",
-        peer.endpoint().connect(
-            iroh::EndpointAddr::new(server.endpoint().id()).with_ip_addr(server.local_addrs()[0]),
-            ALPN_SCHEDULER,
-        ),
-    )
-    .await
-    .expect("up");
+    let raw = raw(&peer, &server).await;
     let (mut send, _recv) = raw.open_bi().await.expect("open");
     send.write_all(&[0, 0]).await.expect("write");
     deadline("the half-sent connection ends", raw.closed()).await;
@@ -260,4 +264,104 @@ async fn a_dial_that_must_prove_its_address_succeeds() {
     echo(&server);
     let answer = deadline("request", peer.request(&address(&server), b"hi")).await;
     assert_eq!(answer.expect("validated"), b"hi");
+}
+
+/// Connections without a request in progress, used before or not, and one
+/// with a request that is still arriving end soon after the peer is taken
+/// off the allowlist. Work that was accepted before is still answered.
+#[tokio::test]
+async fn a_peer_that_loses_its_place_loses_its_connections() {
+    let (peer, friend) = (client().await, client().await);
+    let limits = ServerLimits {
+        opening_timeout: Duration::from_secs(3600),
+        admission_recheck: Duration::from_millis(200),
+        ..ServerLimits::default()
+    };
+    let (server, allowed) = server_with_list(limits, &[&peer, &friend]).await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let (on_start, may_finish) = (Arc::clone(&started), Arc::clone(&finish));
+    tokio::spawn(entangle_mesh_iroh::serve(
+        Arc::clone(&server),
+        move |_peer, bytes| {
+            let (started, finish) = (Arc::clone(&on_start), Arc::clone(&may_finish));
+            async move {
+                if bytes == b"slow" {
+                    started.notify_one();
+                    finish.notified().await;
+                }
+                bytes
+            }
+        },
+    ));
+    let at = address(&server);
+
+    let used = hold(&peer, &at).await;
+    let unused = deadline("connect", peer.connect(&at)).await.expect("up");
+    let arriving = raw(&peer, &server).await;
+    let (mut send, _recv) = arriving.open_bi().await.expect("open");
+    send.write_all(&[0, 1, 0, 0, 7]).await.expect("write");
+    let other = hold(&friend, &at).await;
+    let busy = hold(&peer, &at).await;
+    let answer = tokio::spawn({
+        let busy = busy.clone();
+        async move { busy.request(b"slow").await }
+    });
+    deadline("the slow request arrives", started.notified()).await;
+
+    allowed.0.lock().unwrap().remove(&peer.local_peer_id());
+    deadline("the used connection ends", used.closed()).await;
+    deadline("the unused connection ends", unused.closed()).await;
+    deadline("the arriving request ends", arriving.closed()).await;
+    finish.notify_one();
+    let answer = deadline("the accepted request", answer).await.unwrap();
+    assert_eq!(answer.expect("answered"), b"slow");
+    deadline("the busy connection ends", busy.closed()).await;
+    assert_eq!(other.request(b"still here").await.unwrap(), b"still here");
+}
+
+/// The check is also made for each request, not only from time to time.
+#[tokio::test]
+async fn the_next_request_after_losing_the_place_is_not_read() {
+    let peer = client().await;
+    let limits = ServerLimits {
+        admission_recheck: Duration::from_secs(3600),
+        ..ServerLimits::default()
+    };
+    let (server, allowed) = server_with_list(limits, &[&peer]).await;
+    let served = echo(&server);
+    let conn = hold(&peer, &address(&server)).await;
+    allowed.0.lock().unwrap().clear();
+    let answer = deadline("request", conn.request(b"one more")).await;
+    assert_refused(answer, &server, RefusalReason::NotAllowed);
+    assert_eq!(served.load(Ordering::SeqCst), 1);
+}
+
+/// A peer that may connect but not make requests gets its answer although
+/// its request never arrives, or is larger than what the network buffers.
+#[tokio::test]
+async fn a_refused_request_is_answered_unread() {
+    let peer = client().await;
+    let server = server(ServerLimits::default(), &[&peer]).await;
+    let refuse: Refuse = Arc::new(|_peer| Some(b"no".to_vec()));
+    tokio::spawn(entangle_mesh_iroh::serve_with_progress(
+        Arc::clone(&server),
+        None,
+        Some(refuse),
+        |_peer, bytes| async move { bytes },
+    ));
+    let conn = raw(&peer, &server).await;
+    let (mut send, mut recv) = conn.open_bi().await.expect("open");
+    // A frame of 16 MiB is announced and nothing of it is sent.
+    send.write_all(&[1, 0, 0, 0]).await.expect("write");
+    let answer = deadline("the refusal", recv.read_to_end(64)).await;
+    assert_eq!(answer.expect("answered"), b"\0\0\0\x02no");
+
+    let conn = deadline("connect", peer.connect(&address(&server)))
+        .await
+        .expect("up");
+    for _ in 0..2 {
+        let answer = deadline("large request", conn.request(&vec![7; 16 << 20])).await;
+        assert_eq!(answer.expect("answered"), b"no");
+    }
 }

@@ -13,7 +13,10 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
-use crate::admission::{refusal, Admitted, Gate, Slot, CLOSE_BUSY, CLOSE_IDLE};
+use crate::admission::{
+    refusal, Admitted, Gate, PeerAdmission, Slot, CLOSE_BUSY, CLOSE_IDLE, CLOSE_NOT_ALLOWED,
+    CLOSE_NO_LONGER_ALLOWED,
+};
 use crate::error::MeshIrohError;
 use crate::exchange::{self, Activity, ExchangeLimits, Progress, Watched};
 use crate::framing::{read_frame, read_frame_within, write_frame};
@@ -462,6 +465,8 @@ pub struct MeshConn {
     max_frame_bytes: usize,
     request_timeout: Duration,
     limits: crate::ServerLimits,
+    /// Inbound connections of an endpoint with an allowlist: that list.
+    admission: Option<Arc<dyn PeerAdmission>>,
     /// Inbound connections: the place in the endpoint's connection budget,
     /// freed with the last clone.
     _slot: Option<Arc<Slot<PeerId>>>,
@@ -471,6 +476,7 @@ impl MeshConn {
     fn admitted(admitted: Admitted, config: &MeshIrohConfig) -> Self {
         Self {
             _slot: Some(Arc::new(admitted.slot)),
+            admission: config.admission.clone(),
             ..Self::wrap(admitted.conn, config)
         }
     }
@@ -487,8 +493,41 @@ impl MeshConn {
             max_frame_bytes: config.max_frame_bytes,
             request_timeout: config.request_timeout,
             limits: config.limits,
+            admission: None,
             _slot: None,
         }
+    }
+
+    /// Whether the peer may still hold this connection. Always true for an
+    /// outbound connection and on an endpoint without [`PeerAdmission`].
+    pub fn is_admitted(&self) -> bool {
+        self.admission
+            .as_ref()
+            .is_none_or(|a| a.may_connect(&self.remote_peer_id))
+    }
+
+    /// Returns once the peer is not admitted any more. The first check is
+    /// made after one interval, which leaves an answer that was just sent
+    /// time to arrive.
+    async fn admission_lost(&self) {
+        if self.admission.is_none() {
+            return std::future::pending().await;
+        }
+        loop {
+            tokio::time::sleep(self.limits.admission_recheck).await;
+            if !self.is_admitted() {
+                return;
+            }
+        }
+    }
+
+    fn close_not_admitted(&self, code: u32) {
+        debug!(
+            peer = %self.remote_peer_id,
+            "mesh.iroh: peer is not allowed any more, closing the connection"
+        );
+        self.inner
+            .close(code.into(), b"entangle: peer not allowed any more");
     }
 
     /// `error`, or the refusal the peer closed this connection with before
@@ -606,21 +645,31 @@ impl MeshConn {
             .open_bi()
             .await
             .map_err(|e| MeshIrohError::Stream(format!("opening stream: {e}")))?;
-        write_frame(
+        let written = write_frame(
             &mut Watched::new(&mut send, activity),
             payload,
             self.max_frame_bytes,
         )
-        .await?;
-        send.finish()
-            .map_err(|e| MeshIrohError::Stream(format!("finishing request stream: {e}")))?;
-        activity.request_written(payload.len());
+        .await;
         let mut recv = Watched::new(&mut recv, activity);
         let max = limits.max_response_bytes.min(self.max_frame_bytes);
+        let unsent = match written {
+            Ok(()) => {
+                send.finish()
+                    .map_err(|e| MeshIrohError::Stream(format!("finishing request stream: {e}")))?;
+                activity.request_written(payload.len());
+                None
+            }
+            // A server that refuses a request without reading it stops the
+            // stream and says why (see `serve_with_progress`).
+            Err(e @ MeshIrohError::Stream(_)) => Some(e),
+            Err(e) => return Err(e),
+        };
         loop {
-            let frame = read_frame(&mut recv, max).await?;
-            if limits.progress_frame.as_ref() != Some(&frame) {
-                return Ok(frame);
+            match read_frame(&mut recv, max).await {
+                Ok(frame) if limits.progress_frame.as_ref() == Some(&frame) => {}
+                Ok(frame) => return Ok(frame),
+                Err(e) => return Err(unsent.unwrap_or(e)),
             }
         }
     }
@@ -647,18 +696,49 @@ impl MeshConn {
     /// endpoint's [`ServerLimits`](crate::ServerLimits): the `served`-th
     /// request must begin within the opening timeout (the first) or the idle
     /// timeout (any later one), and once begun must arrive at a minimum
-    /// rate. A connection without a request in time is closed and reported
-    /// as `Ok(None)`.
+    /// rate. A connection without a request in time, and one whose peer is
+    /// not admitted any more, is closed and reported as `Ok(None)`.
     pub async fn accept_request_in_time(
         &self,
         served: usize,
     ) -> Result<Option<MeshRequest>, MeshIrohError> {
-        let Some((send, mut recv)) = self.accept_bi_in_time(served == 0).await? else {
-            return Ok(None);
+        match self.accept_request_unless(served, None).await? {
+            Next::Request(request) => Ok(Some(request)),
+            Next::Refused | Next::Closed => Ok(None),
+        }
+    }
+
+    /// [`MeshConn::accept_request_in_time`], but a request that `refuse`
+    /// answers is not read.
+    async fn accept_request_unless(
+        &self,
+        served: usize,
+        refuse: Option<&Refuse>,
+    ) -> Result<Next, MeshIrohError> {
+        let Some((mut send, mut recv)) = self.accept_bi_in_time(served == 0).await? else {
+            return Ok(Next::Closed);
         };
-        let payload =
-            read_frame_within(&mut recv, self.max_frame_bytes, self.limits.opening_timeout).await?;
-        Ok(Some(MeshRequest {
+        if let Some(answer) = refuse.and_then(|refuse| refuse(self.remote_peer_id)) {
+            let respond = async {
+                write_frame(&mut send, &answer, self.max_frame_bytes).await?;
+                send.finish()
+                    .map_err(|e| MeshIrohError::Stream(format!("finishing response stream: {e}")))
+            };
+            timeout(self.limits.opening_timeout, respond)
+                .await
+                .map_err(|_| MeshIrohError::PeerSilent(self.limits.opening_timeout))??;
+            // Dropping `recv` tells the peer to stop sending.
+            return Ok(Next::Refused);
+        }
+        let read = read_frame_within(&mut recv, self.max_frame_bytes, self.limits.opening_timeout);
+        let payload = tokio::select! {
+            payload = read => payload?,
+            () = self.admission_lost() => {
+                self.close_not_admitted(CLOSE_NOT_ALLOWED);
+                return Ok(Next::Closed);
+            }
+        };
+        Ok(Next::Request(MeshRequest {
             payload,
             send,
             peer: self.remote_peer_id,
@@ -667,8 +747,9 @@ impl MeshConn {
     }
 
     /// [`MeshConn::accept_stream`] for a server loop: the stream must be
-    /// opened within the opening timeout (`first`) or the idle timeout, or
-    /// the connection is closed and `Ok(None)` returned.
+    /// opened within the opening timeout (`first`) or the idle timeout, by a
+    /// peer that is still admitted, or the connection is closed and
+    /// `Ok(None)` returned.
     pub async fn accept_stream_in_time(
         &self,
         first: bool,
@@ -687,7 +768,22 @@ impl MeshConn {
         } else {
             self.limits.idle_timeout
         };
-        match timeout(limit, self.inner.accept_bi()).await {
+        let accepted = tokio::select! {
+            accepted = timeout(limit, self.inner.accept_bi()) => accepted,
+            () = self.admission_lost() => {
+                self.close_not_admitted(if first {
+                    CLOSE_NOT_ALLOWED
+                } else {
+                    CLOSE_NO_LONGER_ALLOWED
+                });
+                return Ok(None);
+            }
+        };
+        match accepted {
+            Ok(Ok(_)) if !self.is_admitted() => {
+                self.close_not_admitted(CLOSE_NOT_ALLOWED);
+                Ok(None)
+            }
             Ok(Ok(pair)) => Ok(Some(pair)),
             Ok(Err(e)) if is_clean_close(&e) => Ok(None),
             Ok(Err(e)) => Err(MeshIrohError::Stream(format!("accepting stream: {e}"))),
@@ -756,6 +852,15 @@ fn is_clean_close(err: &iroh::endpoint::ConnectionError) -> bool {
     )
 }
 
+/// What a server loop finds on a connection.
+enum Next {
+    Request(MeshRequest),
+    /// A request was refused without being read; another one may follow.
+    Refused,
+    /// The connection has ended.
+    Closed,
+}
+
 /// An inbound framed request awaiting a response.
 ///
 /// Dropping it without calling [`MeshRequest::respond`] resets the stream, and
@@ -814,8 +919,12 @@ where
     H: Fn(PeerId, Vec<u8>) -> F + Clone + Send + Sync + 'static,
     F: std::future::Future<Output = Vec<u8>> + Send + 'static,
 {
-    serve_with_progress(transport, None, handler).await;
+    serve_with_progress(transport, None, None, handler).await;
 }
+
+/// Decides on a request of a peer before anything of it is read: `Some` is
+/// the answer that refuses it, `None` lets it be read.
+pub type Refuse = Arc<dyn Fn(PeerId) -> Option<Vec<u8>> + Send + Sync>;
 
 /// [`serve`] for handlers whose answer may take long.
 ///
@@ -824,9 +933,14 @@ where
 /// dropped as soon as the requester is seen to be gone: the connection was
 /// closed or has timed out, or the requester gave the exchange up. The
 /// requester must expect the frame ([`ExchangeLimits::progress_frame`]).
+///
+/// With `refuse`, a peer that may connect but not make requests is answered
+/// without its request, which can be large, being read. The handler must
+/// still check each request itself: the peer can lose the right meanwhile.
 pub async fn serve_with_progress<H, F>(
     transport: std::sync::Arc<MeshIroh>,
     progress: Option<Progress>,
+    refuse: Option<Refuse>,
     handler: H,
 ) where
     H: Fn(PeerId, Vec<u8>) -> F + Clone + Send + Sync + 'static,
@@ -843,12 +957,14 @@ pub async fn serve_with_progress<H, F>(
         };
         let handler = handler.clone();
         let progress = progress.clone();
+        let refuse = refuse.clone();
         tokio::spawn(async move {
             let mut served = 0usize;
             loop {
-                match conn.accept_request_in_time(served).await {
-                    Ok(Some(mut req)) => {
-                        served = served.saturating_add(1);
+                let next = conn.accept_request_unless(served, refuse.as_ref()).await;
+                served = served.saturating_add(1);
+                match next {
+                    Ok(Next::Request(mut req)) => {
                         let peer = req.peer_id();
                         let work = handler(peer, req.take_payload());
                         if let Err(e) = exchange::answer(&conn, req, work, progress.as_ref()).await
@@ -857,7 +973,8 @@ pub async fn serve_with_progress<H, F>(
                             return;
                         }
                     }
-                    Ok(None) => return,
+                    Ok(Next::Refused) => {}
+                    Ok(Next::Closed) => return,
                     Err(e) => {
                         warn!(error = %e, "mesh.iroh: inbound request failed");
                         return;
