@@ -6,7 +6,7 @@
 //!
 //! What the agent reaches over the network is in [`super::agent_network`].
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context as _, Result};
 use entangle_agent_host::SandboxPaths;
 use entangle_sandbox::egress::{self, EgressOptions, EgressProxy};
 use entangle_sandbox::{
@@ -288,6 +288,13 @@ pub(crate) fn checked_project_dir(
         );
     }
     Ok(project)
+}
+
+/// The project directory of a session without a sandbox, which may be in any
+/// place.
+pub(crate) fn current_project_dir() -> Result<PathBuf> {
+    let cwd = std::env::current_dir().context("resolving the current directory")?;
+    Ok(project_dir(&cwd, canonical_home().as_deref()))
 }
 
 /// The directories in which a link can be the work of an agent: those that a

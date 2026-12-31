@@ -267,7 +267,8 @@ pub(crate) fn describe(name: &str, server: &FoundServer) -> String {
 struct Names {
     /// The path the agent uses, and the same with the links above the file
     /// resolved, so that two spellings of the home directory are one place.
-    /// Servers are recorded under both.
+    /// Servers are recorded under both. Only the first for a pipe or device, and
+    /// for an open file of this process.
     written: Vec<String>,
     /// The file it leads to: the only name in older records, and it changes
     /// with a link.
@@ -295,6 +296,10 @@ impl Names {
             .zip(named.file_name())
             .map(|(dir, name)| dir.join(name));
         let target = std::fs::canonicalize(&named).unwrap_or_else(|_| named.clone());
+        // `--config <(command)`: in /proc the directory is another one in every
+        // session, so such a record would never be found again.
+        let special = std::fs::metadata(&named).is_ok_and(|m| !m.is_file());
+        let beside = beside.filter(|p| !special && !p.starts_with("/proc"));
         let mut written = vec![label(&named)];
         written.extend(beside.map(|p| label(&p)).filter(|l| *l != written[0]));
         Self {
@@ -1044,6 +1049,33 @@ mod tests {
             })
         };
         assert_ne!(digest(&url("https://a")), digest(&url("https://b")));
+    }
+
+    /// The directory that `/dev/fd` leads to has the id of the process in it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_open_file_or_a_pipe_is_recorded_as_it_was_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(base.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", base.join("link")).unwrap();
+        let written = |path: &str| Names::of(path.into(), None).written;
+        // A regular file, which only its directory tells from others.
+        let file = std::fs::File::create(base.join("real/file")).unwrap();
+        let open = format!("/dev/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&file));
+        assert_eq!(written(&open), [open]);
+        let fifo = base.join("link/fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let fifo = fifo.to_str().unwrap();
+        assert_eq!(written(fifo), [fifo]);
+        // Two spellings of one place are both recorded for an ordinary file.
+        let file = base.join("link/file");
+        let real = base.join("real/file");
+        assert_eq!(
+            written(file.to_str().unwrap()),
+            [file.to_str().unwrap(), real.to_str().unwrap()]
+        );
     }
 
     /// A configuration in an environment variable is the same place in every
