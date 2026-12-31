@@ -74,6 +74,31 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo test --locked --workspace
 
+  cgroup:
+    name: cgroup (delegated systemd unit)
+    # Only a unit with Delegate= has the pids and memory controllers. The job
+    # runs the tests that need a cgroup of their own the way systemd starts
+    # packaging/entangled.service.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
+        with:
+          toolchain: "1.91.1"
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: |
+          cargo test --locked --no-run -p entangle-sandbox
+          cargo test --locked --no-run -p entangle-runtime --test native_limits
+      - name: Run the cgroup tests in a delegated unit
+        run: |
+          sudo systemd-run --wait --pipe --collect --uid="$(id -un)" \
+            --working-directory="$PWD" \
+            -p Delegate="pids memory" -p DelegateSubgroup=tests \
+            -E PATH="$PATH" -E HOME="$HOME" \
+            -E ENTANGLE_REQUIRE_CGROUP_TESTS=1 -E ENTANGLE_REQUIRE_NETNS_TESTS=1 \
+            sh -c 'cargo test --locked -p entangle-sandbox && cargo test --locked -p entangle-runtime --test native_limits'
+
   trust-footprint:
     name: trust-footprint (L1+L2 LOC budget)
     runs-on: ubuntu-24.04

@@ -50,7 +50,8 @@ PrivateTmp=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true
-ProtectControlGroups=true
+# See "Limits of native plugins" below.
+ProtectControlGroups=false
 ProtectClock=true
 ProtectHostname=true
 ProtectProc=invisible
@@ -77,6 +78,21 @@ DevicePolicy=closed
 DeviceAllow=char-drm rw
 DeviceAllow=char-nvidia* rw
 DeviceAllow=char-kfd rw
+
+# ── Limits of native plugins (docs/operations.md §12) ────────────────────────
+# The daemon runs in the subgroup `daemon` and makes a control group beside it
+# for each call of a native plugin. systemd before 254 does not know
+# DelegateSubgroup= and ignores it with a warning; then the limits hold for each
+# process only. The control group files are writable (ProtectControlGroups=false),
+# but only those of this unit belong to the daemon's user.
+Delegate=pids memory
+DelegateSubgroup=daemon
+# When the kernel ends a plugin at its memory limit, the daemon goes on.
+OOMPolicy=continue
+# The limits hold for one call. These hold for the daemon and all calls
+# together; choose values for your machine:
+#MemoryMax=8G
+#TasksMax=4096
 
 # Drop all capabilities — the daemon binds a Unix socket inside its own
 # StateDirectory and needs none.
