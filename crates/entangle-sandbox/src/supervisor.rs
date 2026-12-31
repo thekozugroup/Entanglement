@@ -91,13 +91,14 @@ impl Supervisor {
         self.invoke_in(cmd, input, None).await
     }
 
-    /// [`Supervisor::invoke`] for a command that enters `cgroup` (it was made
-    /// with [`InvocationGroup::entry`]). The group ends with the invocation.
+    /// [`Supervisor::invoke`] for a command that enters `call_group` (it was
+    /// made with [`InvocationGroup::entry`]). The group ends with the
+    /// invocation.
     pub async fn invoke_in(
         &self,
         cmd: std::process::Command,
         input: &[u8],
-        cgroup: Option<InvocationGroup>,
+        call_group: Option<InvocationGroup>,
     ) -> Result<Vec<u8>, SupervisorError> {
         if input.len() > self.limits.max_input_bytes {
             return Err(SupervisorError::InputTooLarge {
@@ -120,7 +121,7 @@ impl Supervisor {
         let pid = child.id();
         // A local that is declared after `child`, so on cancellation the
         // group ends before `child` is dropped.
-        let cgroup = cgroup;
+        let cgroup = call_group;
         // Declared after `child`, so on cancellation it drops first, while
         // the leader is still unreaped and its group id cannot be reused.
         let mut group = GroupKill { pid, armed: true };
