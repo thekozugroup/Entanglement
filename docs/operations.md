@@ -765,11 +765,18 @@ bootstrap function (`crates/entangle-observability/src/lib.rs`,
 
 - **`entangled` (daemon) default:** `info,tokio=warn,wasmtime=warn`
   (via `init_default()`, called from `main.rs`).
-- **`entangle` (CLI) default:** `warn,entangle=info,entangle_scheduler=warn` —
-  quieter by default since it's an interactive, short-lived process (set
-  directly in `entangle-cli/src/main.rs`). `entangle compute stream --json`
-  names the transport in its final status; without `--json`,
-  `RUST_LOG=entangle_scheduler=info` shows it.
+- **`entangle` (CLI) default:**
+  `warn,entangle=info,entangle_scheduler=warn,entangle::audit=off,iroh::net_report=error`
+  — quieter by default since it's an interactive, short-lived process (set
+  directly in `entangle-cli/src/main.rs`; `pair`, `init` and `diag` print no
+  lines of libraries). The audit events of `entangle agent run` are not
+  printed to stderr; they go to the session's audit file, which
+  `entangle logs gateway` reads. `entangle compute stream --json` names the
+  transport in its final status; without `--json`,
+  `RUST_LOG=entangle_scheduler=info` shows it. `RUST_LOG` replaces the whole
+  default, so `RUST_LOG=info` or `RUST_LOG=entangle::audit=info` prints the
+  audit events as well. Of the probes of iroh relay servers only errors are
+  printed.
 - **Override (either binary):** set the standard `RUST_LOG` environment
   variable (e.g. `RUST_LOG=debug`, `RUST_LOG=entangle_broker=trace,info`) —
   it takes precedence over whichever default the binary supplies, the moment
