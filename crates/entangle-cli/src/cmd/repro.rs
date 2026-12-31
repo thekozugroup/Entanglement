@@ -335,6 +335,14 @@ pub fn active_exact_release(dir: &Path) -> Option<String> {
     rustc_release(from).ok().filter(|r| is_exact_toolchain(r))
 }
 
+/// The release that `entangle plugins new` would pin in the current
+/// directory. Downloads nothing: `None` also when that toolchain is missing.
+pub fn installed_exact_release() -> Option<String> {
+    probe_release(&rustc_program(), Path::new("."))
+        .ok()
+        .filter(|r| is_exact_toolchain(r))
+}
+
 /// How [`require_pinned_toolchain`] treats a missing, floating or
 /// mismatched pin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

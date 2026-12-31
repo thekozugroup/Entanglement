@@ -331,28 +331,42 @@ fn check_rust_toolchain() -> CheckResult {
 // Check 8 — wasm32-wasip2
 // ---------------------------------------------------------------------------
 
+/// A plugin project pins an exact release, and for rustup that is another
+/// toolchain than an installed `stable`, with targets of its own.
 fn check_wasm_target() -> CheckResult {
-    let out = std::process::Command::new("rustup")
+    use super::{package::DEFAULT_TARGET, repro, scaffold};
+    const NAME: &str = "wasm32-wasip2";
+    let release = repro::installed_exact_release();
+    let mut rustup = std::process::Command::new("rustup");
+    rustup
         .args(["target", "list", "--installed"])
-        .output();
-    match out {
-        Err(_) => CheckResult::warn(
-            "wasm32-wasip2",
+        .env("RUSTUP_AUTO_INSTALL", "0");
+    if let Some(release) = &release {
+        rustup.args(["--toolchain", release]);
+    }
+    let Ok(out) = rustup.output() else {
+        return CheckResult::warn(
+            NAME,
             "rustup not found",
             "install rustup to build Wasm plugins",
-        ),
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            if stdout.contains("wasm32-wasip2") {
-                CheckResult::ok("wasm32-wasip2", "installed")
-            } else {
-                CheckResult::warn(
-                    "wasm32-wasip2",
-                    "not installed",
-                    "run: rustup target add wasm32-wasip2",
-                )
-            }
-        }
+        );
+    };
+    let of = release.as_ref().map_or_else(
+        || "the active toolchain".to_owned(),
+        |release| format!("Rust {release}"),
+    );
+    let installed = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|line| line.trim() == DEFAULT_TARGET);
+    if installed {
+        CheckResult::ok(NAME, format!("installed for {of}"))
+    } else {
+        let command = scaffold::toolchain_command(release.as_deref(), true).unwrap_or_default();
+        CheckResult::warn(
+            NAME,
+            format!("not installed for {of}"),
+            format!("run: {command}"),
+        )
     }
 }
 
