@@ -64,13 +64,21 @@ The full threat model is in `docs/architecture.md` §11. Operator details are in
   signature by a key in the separate release keyring and a cosign bundle from
   the release workflow of this repository for the expected tag. No release key
   has been generated yet (`docs/governance/key-ceremony.md`).
+- **Revoked publisher keys.** `entangle trust revoke` stops a publisher key on this
+  node: its plugins are unloaded and nothing signed with it is accepted until
+  `entangle trust lift`. Other nodes are not told; `export-revocations` writes a
+  signed file that the operator of a paired node imports and confirms. Whoever
+  holds the identity key of a node can sign revocations that its peers accept as
+  proposals (`docs/operations.md` §13).
 - **Tier ceiling.** `[security] max_tier_allowed` in `config.toml` limits which
   plugins load. `4` refuses every tier-5 plugin.
 - **WebAssembly plugins** run under Wasmtime and get only what the capability
   broker granted.
 - **Native plugins** run as subprocesses in an OS sandbox (Landlock and seccomp
   on Linux, Seatbelt on macOS). `docs/operations.md` §12 lists the layers and
-  where the isolation is reduced. A host with no sandbox primitive refuses
+  where the isolation is reduced. A plugin with a network grant reaches only the
+  destinations it was granted, through a proxy of the daemon. A host with no
+  sandbox primitive, or one that cannot enforce such a grant, refuses
   native plugins unless `[security] allow_unsandboxed_native = true`.
 - **Daemon RPC.** The Unix socket has mode `0600`, the daemon checks the peer's
   user id, and each connection must present a token from a `0600` file that the
@@ -132,8 +140,9 @@ It does **not** defend against:
   plugin is still limited to its grants.
 - A peer overloading this node. The daemon does not rate-limit peers.
 - An agent that you run with `entangle agent run` and do not trust. That sandbox
-  is defence in depth, not a containment boundary: local Unix sockets stay
-  reachable, network egress is not restricted, and macOS has no agent sandbox
+  is defence in depth, not a containment boundary: MCP servers run outside it,
+  allowed hosts can be used to carry data out, hosts without network namespaces
+  enforce less, and the macOS profile can be gone around
   (`docs/agents.md`, "What the sandbox does not contain").
 - Colluding replicas that outvote the submitter's own kernel. They are penalised
   only on sampled tasks (never at spot-check probability 0). The sealed policy
@@ -156,7 +165,6 @@ relay servers whatever these settings are.
   bridge tokens exists (`entangle_biscuits::verify_bridge_cap`), but no daemon
   relays traffic.
 - Remote attestation (`Attested`, TEE).
-- Restricting the network egress of an agent run by `entangle agent run`.
 - A project-run plugin mirror.
 
 ## If the project stops

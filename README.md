@@ -18,7 +18,8 @@ see [Status](#status) before you rely on it.
 - **Tiers and capabilities.** Tier 1 is pure computation, tier 5 is a native program.
   A plugin gets only what its manifest declares, such as storage or network access.
   Loading it grants all of that without a question, unless your configuration denies
-  it, so read the manifest first. Native plugins run in an operating system sandbox.
+  it, so read the manifest first. Native plugins run in an operating system sandbox
+  and reach only the hosts that they were granted.
 - **Revoking access.** `entangle perms revoke` takes a capability away from a loaded
   plugin. For a wasm plugin, network access ends at once, also in a running call, and
   storage from the next call on. A native plugin is refused from its next call on; a
@@ -105,6 +106,7 @@ step.
 | `entangle plugins new\|build\|verify\|publish` | Write, package, check and publish a plugin |
 | `entangle plugins install\|load\|list\|invoke\|unload` | Install and use plugins |
 | `entangle keyring list\|add\|remove` | Publishers whose plugins may load |
+| `entangle trust revoke\|lift` | Stop everything signed with a publisher key on this node; end that |
 | `entangle perms list\|revoke` | What a loaded plugin may do |
 | `entangle security set-max-tier <N>` | Highest tier that may load |
 | `entangle pair`, `entangle peers list\|remove` | Pair devices, end a pairing |
@@ -139,9 +141,11 @@ compared results; sandboxed native plugins on Linux; the MCP gateway for agents.
 
 - Tests with two nodes ran on one Linux machine, not on separate devices. The macOS
   and ARM test jobs have not run on this branch.
-- The agent sandbox does not restrict network access or local Unix sockets, and there
-  is none on macOS. Do not use it as a boundary for an agent that you do not trust.
-- Over `iroh`, addresses are copied by hand; a device cannot be found by its key.
+- The agent sandbox was not tried with a full session of a real agent. MCP servers run
+  outside it. On macOS it is off unless you give `--require-sandbox`, and an agent can
+  go around it. Do not use it as a boundary for an agent that you do not trust.
+- Over `iroh`, addresses are copied by hand; a device cannot be found by its key. Two
+  devices that are both behind a router need a relay, a forwarded UDP port or a tailnet.
 - Placement does not consider how busy a device is, and a plugin must already be
   loaded on the device that is to run it.
 - Windows is not supported except through WSL2, which is not tested.
