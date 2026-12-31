@@ -69,7 +69,9 @@ The full threat model is in `docs/architecture.md` §11. Operator details are in
   `entangle trust lift`. Other nodes are not told; `export-revocations` writes a
   signed file that the operator of a paired node imports and confirms. Whoever
   holds the identity key of a node can sign revocations that its peers accept as
-  proposals (`docs/operations.md` §13).
+  proposals, and whoever can write `~/.entangle/revoked-publishers.toml` can lift
+  one. `entangle keyring remove` only forgets a key; it does not stop loaded
+  plugins (`docs/operations.md` §13).
 - **Tier ceiling.** `[security] max_tier_allowed` in `config.toml` limits which
   plugins load. `4` refuses every tier-5 plugin.
 - **WebAssembly plugins** run under Wasmtime and get only what the capability

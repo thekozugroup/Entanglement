@@ -14,6 +14,7 @@ These matter if you ran an earlier build of this repository.
 Mesh
 - The scheduler wire version is 3. Update all nodes of a mesh together: nodes with different versions refuse each other's tasks (`ENTANGLE-E0330`).
 - Remote work needs a capability token. Run `entangle pair` again with each peer that holds none (`ENTANGLE-E0450`). While you migrate, `[trust] require_capability_tokens = false` accepts requests without a token.
+- `entangle pair` over the network uses protocol version 2. Both devices need the same version (`ENTANGLE-E0707`); earlier pairings stay valid. Without a terminal the command needs `--yes`.
 - Only peers with trust level `trusted` submit and run work. A `peers.toml` that cannot be used denies every peer (`ENTANGLE-E0107`), and the daemon does not start with it. With a `revoked-tokens.toml` that cannot be used the daemon starts, but accepts no capability token (`ENTANGLE-E0463`).
 - `[mesh] transports = ["local"]` now carries work. While at least one peer is trusted, the node listens on a UDP port (`[scheduler] bind`; by default a random port on all IPv4 interfaces). No relay is used, and the router is not asked for a port.
 - The order of `[mesh] transports` is now the order of preference. Check lists that are not in the order local, tailscale, iroh. `preferred` and `[mesh.overrides]` still come first.
@@ -21,7 +22,7 @@ Mesh
 - With `"iroh"` in `[mesh] transports` the daemon also listens on IPv6, and asks the router (UPnP, PCP, NAT-PMP) to forward a public UDP port to its endpoint. Turn these off with `[scheduler] bind = "0.0.0.0:0"` and `port_mapping = false`.
 
 Daemon and configuration
-- An older build refuses a `config.toml` with sections or keys it does not know, such as `[node]`, `[logs]`, `[trust]`, `[agent]`, `[runtime.inference]` or `[telemetry.trace_store]`. Remove them before you go back.
+- An older build refuses a `config.toml` with sections or keys it does not know, such as `[node]`, `[logs]`, `[trust]`, `[agent]`, `[runtime.inference]`, `[telemetry.trace_store]`, or `task_slots` and `cost` in `[scheduler]`. Remove them before you go back.
 - Update `entangle` and `entangled` together. Every RPC connection presents the token from `<socket>.token`, raw socket clients included. `security set-max-tier` and `config reload` do not change the tier ceiling of an older daemon (`ENTANGLE-E0877`).
 - A state file that is a symbolic link to a missing file counts as a file that cannot be read, not as an absent one. With such a `config.toml` the daemon does not start; such a trust file denies what it governs. A `config.toml` must be a regular file of at most 4 MiB.
 - The daemon removes the access of the group and of others from its state directory when it starts, and logs that. If another user needs to read that directory, change this before you update.
@@ -57,13 +58,14 @@ Plugin authors
 Transports and scheduling
 - `mesh.tailscale` transport: authenticated key exchange (X25519, Ed25519), ChaCha20-Poly1305 frames, tailnet-only source filter, connection caps, liveness polling; `acl-mode` `entangle-on-top` or `trust-tailnet` (alias `tailscale-only`). It serves one-shot tasks and streams. It is off by default and runs only with both `[mesh.tailscale] enabled = true` and `"tailscale"` in `[mesh] transports`; `entangle config set mesh.tailscale.enabled true` sets both.
 - A transport is chosen per peer, in the order of `[mesh] transports`, with `[mesh] preferred` and `[mesh.overrides]`. The next one is tried only if a connection fails. Metrics and diag name the transport.
-- Peer addresses may name a host, and may name a relay (`?relay=<url>`); `[scheduler] relay_urls` selects other relays than the public ones. Relays and `relay_urls` have an effect only with `"iroh"` in `[mesh] transports`. Pairing and mDNS do not pass the relay on: copy the address with `?relay=` by hand. A peer is dialled over every address and relay that is known; `[scheduler] bind` takes one IPv4 and one IPv6 address.
-- Hardware detection for scheduler adverts: memory, GPU backend and VRAM, NPU. Only mDNS adverts carry it. A peer known only from the tailnet or from `[scheduler] peers` counts as one core with no memory, GPU or NPU, so a task that states memory or an accelerator is not placed on it.
+- Peer addresses may name a host, and may name a relay (`?relay=<url>`); `[scheduler] relay_urls` selects other relays than the public ones. Relays and `relay_urls` have an effect only with `"iroh"` in `[mesh] transports`. Two devices that both use relays learn each other's relay address when they pair over the network; after `entangle pair --manual`, and for a peer found over mDNS, copy the address with `?relay=` by hand. A peer is dialled over every address and relay that is known; `[scheduler] bind` takes one IPv4 and one IPv6 address.
+- Placement by measured values: every node asks its workers about every 20 s for their cores, memory, GPU, NPU, load, cost and loaded plugins. A one-shot task goes to a node that has the plugin and what the task asks for, a free node before a busy one, and this node is a candidate for its own tasks. `[scheduler] task_slots` and `cost` set what a node tells the others. Until the first report a peer counts with the hardware of its mDNS advert, or else as one core with no memory, GPU or NPU. If no node can run a task, `ENTANGLE-E0404` names what each one lacks.
 - `entangle diag mesh [--probe]`, `entangle mesh routes`.
 
 Integrity
 - `SemanticEquivalent` with signed metric components (`entangle:integrity/metric`), run on the verifier, with an output size limit before the metric loads.
-- Policy hash envelope and `PolicyMutation` rejection; per-peer, per-policy reputation; majority hash quorum for `Deterministic` across distinct workers.
+- Policy hash envelope and `PolicyMutation` rejection; majority hash quorum for `Deterministic` across distinct workers.
+- Reputation of each peer for each policy, kept in `~/.entangle/reputation.toml` over a restart. A peer whose score falls below 0.80 gets no task of that policy for 24 h.
 - Replay spot-checks of accepted results (`[scheduler] spot_check_probability`, default 0.01; `spot_check_max_concurrent`; `ENTANGLE-E0319`). They cover only `deterministic` and `semantic-equivalent` tasks, run after the result was returned, and do not change it.
 - Metric plugins `metric-bleu-4`, `metric-numerical-l2-relative`, `metric-embedding-cosine`, `metric-image-ssim` (PNG, JPEG) and `metric-logprob-kl`.
 - Submit-time determinism check (`ENTANGLE-E0470`); `TrustedExecutor` results record the component digest.
@@ -101,7 +103,7 @@ Operations
 - `entangle security set-max-tier`, `entangle config reload|validate|get|set|unset`, `[node] label`.
 - `entangle wrapper enable|disable|status|repair`.
 - `entangle init` wizard (`--single-node`, `--transport`, `--headless`, Tailscale detection); `entangle keys gen`.
-- Pairing: QR code, SHA-256 fingerprint, clearer expiry and mismatch messages, `entangle diag pair`, `pair --print-code`.
+- Pairing: QR code, SHA-256 fingerprint, clearer expiry and mismatch messages, `entangle diag pair`, `pair --print-code`. `entangle pair` without arguments shows a code. With `mesh.tailscale` enabled on both devices they also find each other on the tailnet.
 - `entangle install`, `entangle uninstall`; `entangle plugins enable|disable`; `entangle peers list|remove`.
 - `entangle backup` and `entangle restore`: passphrase-encrypted archive of identity, publisher and release keyrings, paired peers and token revocations; `config.toml` only with `--include-config`. Publisher keys, plugin data and mirror keys are not in it.
 - `/metrics` endpoint (off by default, loopback by default), `entangle metrics`, OTLP/HTTP JSON trace export (`http://` only).
@@ -139,6 +141,10 @@ Tokens
 ### Changed
 
 - A remote task runs as long as its own deadline, not at most 30 s; a worker runs none for longer than 5 minutes. A worker that is silent for a third of the task's timeout (at least 6 s, at most 20 s) counts as lost (`ENTANGLE-E0328`, `E0329`), and the retry starts at once. A missed deadline (`E0331`) cancels the task.
+- Two devices are paired only if both users say yes. If one says no, stops the command or does not answer within 300 s, neither device stores anything (`ENTANGLE-E0708` to `E0710`). Capability tokens are sent after both answers. The copy-paste channel has a fourth blob, GRANT.
+- `entangle pair` uses only the relays that the daemon may use: none without `"iroh"` in `[mesh] transports` or with `[scheduler] relay = false`.
+- A task whose worker has not loaded the plugin moves to another node, and this uses up none of its attempts.
+- The daemon ends with status 70 when one of its background loops ends, among them discovery, the tailnet, the questions to workers and the metrics endpoint.
 - A transport that does not start is tried again, after 2 s at first and at most every 5 minutes.
 - A node has at most 12 tasks open to one peer over one transport. A further task waits for a place until its own deadline and then fails with `ENTANGLE-E0332`; the peer does not count as unreachable. Control frames have two places of their own.
 - `entangle_plugin_invocations_total` has the outcome `cancelled` for a call that was dropped before the plugin returned.
@@ -150,7 +156,7 @@ Tokens
 - The daemon loads the plugins of its last run again before it accepts connections from peers. If it cannot open its RPC socket, it ends with status 1 and the reason.
 - A node runs at most 16 streams of one peer; the next one is refused as busy. `max_total_bytes` of a stream counts input chunks and output together. When the plugin has finished, the rest of the output is sent for as long as it moves.
 - `entangle compute stream` uses only direct addresses while a daemon with the same identity runs, because a relay serves one connection per node.
-- `entangle mesh peers` and `entangle peers list` show the trust of each peer, and tell a revoked peer from an unpaired one.
+- `entangle mesh peers` and `entangle peers list` show the trust of each peer, and tell a revoked peer from an unpaired one. `entangle diag mesh` shows what placement knows about this node and each peer. `port_mapping` in `entangle mesh status --json` is missing while no endpoint runs.
 - `entangle init` says when the daemon must be restarted, and `entangle doctor` compares the transports of the running daemon with `config.toml`.
 - An `entangle` command whose output is no longer read (`entangle ... | head -1`) ends without a message, with status 141.
 - `security set-max-tier`, `config reload` and `plugins disable` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`). While `set-max-tier` works without a daemon, no daemon starts. `entangle uninstall --purge` refuses while a daemon uses `~/.entangle` (`E0890`).

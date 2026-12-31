@@ -197,8 +197,11 @@ Each item has tests in the workspace. Details are in
 ### Pairing and trust
 
 - Two devices pair with a 6-digit code over the network, or by copy and paste.
-  Each side shows both fingerprints. Each side issues the other a capability
-  token.
+  Each side shows both fingerprints, and both users must agree; if one refuses,
+  neither device stores anything. Each side issues the other a capability token.
+- With `mesh.tailscale` enabled on both, devices also find each other on the tailnet
+  to pair. Tests cover this with a stand-in for Tailscale and, in
+  `scripts/acceptance`, with a private tailnet.
 - A peer is `trusted`, `observer` (may connect, but neither submits nor gets work) or
   `revoked`. No command writes `observer`; it is set in `peers.toml`.
 - Changes of `peers.toml`, `revoked-tokens.toml` and `keyring.toml` take effect
@@ -237,10 +240,12 @@ Each item has tests in the workspace. Details are in
 
 ### Remote work
 
-- `entangle compute dispatch` runs a task on a paired node until the task's own
-  deadline, at most 5 minutes on the worker. It runs the task on this node if no
-  paired node is available and the task states no CPU or memory requirement, or if a
-  paired node is known but no transport runs. Replicas for which there is no paired node run here too.
+- `entangle compute dispatch` runs a task on this node or on a paired one until the
+  task's own deadline, at most 5 minutes on a paired one. The nodes report their
+  hardware, load, cost and loaded plugins about every 20 s. A task goes to a node that
+  has the plugin and what the task asks for, a free node before a busy one, and to this
+  node if nothing else decides. If no node can run it, the error names what each one
+  lacks (`ENTANGLE-E0404`).
 - A worker that sends nothing for a third of the task's timeout (at least 6 s, at
   most 20 s) counts as lost, and the task is retried, at most 3 attempts in all by
   default (`--max-attempts`). A task that a worker answered
@@ -258,9 +263,11 @@ Each item has tests in the workspace. Details are in
   trusted peers and can resume a batch.
 - Integrity policies: `Deterministic` (majority of equal hashes from distinct
   workers), `SemanticEquivalent` (a signed metric plugin compares the outputs) and
-  `TrustedExecutor`. By default 1 % of the results accepted under the first
-  two are selected to be checked again. These checks can lower a peer's reputation;
-  they never change a result that was already returned. There is no check if this
+  `TrustedExecutor`. A peer with several faults gets no task of that policy for 24 h;
+  this reputation is kept over a restart.
+- By default 1 % of the results accepted under the first two policies are selected to
+  be checked again. These checks can lower a peer's reputation; they never change a
+  result that was already returned. There is no check if this
   node's own plugin runtime produced the output or agreed with it, if no other
   executor is available, or if 4 checks run already (the default of
   `spot_check_max_concurrent`).
@@ -303,15 +310,15 @@ Each item has tests in the workspace. Details are in
 | Wasm plugins | Tier 1 to 3 only. The interface functions `init`, `activate`, `idle` and `shutdown` are not implemented. After a hot reload, calls to the old version's id run the new version |
 | Native plugins | A program that ignores the proxy variables has no network, and there is no UDP. The proxy does not look into TLS, and a granted host can be used to carry data out. Address space (2 GiB), CPU time and open files (256) are limited for each process. The number of processes, disk use and the sum over all processes of a plugin are not limited. One-shot calls only |
 | Installing plugins | There is no review of the capabilities when a plugin is loaded for the first time |
-| Faults | A panic in work that a plugin call handed to another thread, or in the host while a metric plugin compares results, stops the daemon instead of failing the call. The `tailscale` accept loops are not supervised |
+| Faults | A panic in work that a plugin call handed to another thread, or in the host while a metric plugin compares results, stops the daemon instead of failing the call. If a background loop of the daemon ends, the daemon ends too, with status 70 |
 | Revocation | It is local: other nodes are not told; revoked publisher keys can be carried over as a signed file. `keyring remove` does not stop loaded plugins, `trust revoke` does. A task that runs when its submitter loses its trust runs to its end. A stream ends within seconds (`ENTANGLE-E0372`, or `ENTANGLE-E0648` over `tailscale`) |
 | Revocation of a capability | For wasm plugins, `capability.fetch` is refused at once and a running call that has network access is stopped within about 50 ms. Storage is withdrawn from the next call on. A native plugin is refused from its next call on; a call that already runs keeps its access. The grant returns when the plugin is loaded again; `deny_capabilities` denies for good |
-| Pairing | Each side is asked to confirm the fingerprints, unless `--yes` is given. A refusal in `entangle pair` is not sent to the other device; a pairing already stored there must be removed by hand with `entangle peers remove`. `entangle pair` over the network and `entangle diag pair` open their own endpoint with the default public relays of n0, the company behind iroh. `[mesh] transports`, `[scheduler] relay` and `relay_urls` do not change that; `entangle pair --manual` uses no network. Tokens from pairing have no expiry date. The tailnet is not searched for devices to pair; its address can be given with `--peer` |
-| `iroh` | A peer is found only by a configured address, not by its node id. The relay address is copied by hand. Relay fallback was tested with a local relay. By default the daemon uses the public relays of n0 while `iroh` is on; `relay_urls` names others and `relay = false` turns relays off. Pairing does not follow these settings, see above |
-| Placement | Load and cost of a peer are not measured. Peers known only from the tailnet or the configuration count as one core without memory or accelerators. The plugin must already be loaded on the worker |
+| Pairing | Over the network both devices need the same version of the pairing protocol. `--yes` accepts the fingerprints without a question. If the device that enters the code cannot store the pairing at the very end, the other one keeps its entry and says so; pair again then. `entangle pair` uses the relays that the daemon may use, and none without `iroh`; `entangle pair --manual` uses no network. Tokens from pairing have no expiry date |
+| `iroh` | A peer is found by a configured address, or by the address with a relay that it sent when the two were paired over the network, not by its node id. If the peer moves to another relay later, pair again or configure its new address. Relay fallback was tested with a local relay. By default the daemon uses the public relays of n0, the company behind iroh, while `iroh` is on; `relay_urls` names others and `relay = false` turns relays off |
+| Placement | Bandwidth is not measured. `task_slots` is advice: a full node still runs what it is given. Until its first report, and for as long as it runs a version without reports, a peer counts with its mDNS advert or as one core without memory or accelerators. The plugin must already be loaded on the node |
 | Version mix | Nodes with different scheduler wire versions refuse each other's tasks (`ENTANGLE-E0330`); update them together. Nodes with and without the present task timeouts work together, but an older worker reports only every 5 s that it is still working, so short timeouts have less margin there |
 | Streams | One node, started from the CLI and not through the daemon, without a retry by the CLI |
-| Integrity | `Attested` and `require_attested_inputs` need TEE hardware; `Attested` returns `ENTANGLE-E0304`. Reputation is kept in memory and not shared. Limits of the checks: `docs/operations.md` §11 |
+| Integrity | `Attested` and `require_attested_inputs` need TEE hardware; `Attested` returns `ENTANGLE-E0304`. Reputation is not shared with other nodes and not part of a backup. Limits of the checks: `docs/operations.md` §11 |
 | Agent sandbox | An additional protection. Do not rely on it alone for an agent that you do not trust. MCP servers run outside it. Without Landlock there is no limit on files, and without network namespaces (Ubuntu 23.10 and later need an AppArmor profile) the limit on hosts is incomplete; the agent then starts with a warning, unless `--require-sandbox` is given. On macOS the agent is confined only with `--require-sandbox`, by a Seatbelt profile that it can go around and that was not tried on a Mac. The lists of API hosts for Codex and OpenCode were not checked against a running session. It was tried with test programs, not with a full interactive session |
 | Agent gateway | It does not cover servers that Codex plugins bring or that `/etc/opencode` configures; the session names them. The MCP servers of Claude Code plugins and claude.ai connectors are turned off during a session. The gateway does not log in with OAuth, so servers that need this may refuse its requests. Aider, Cline and Continue are refused (`ENTANGLE-E0689`) |
 | Image dehazing | The speed-up over several machines was not measured. Camera RAW needs LibRaw and was tested with a stand-in converter |
@@ -350,9 +357,6 @@ Planned. If a part of an item exists already, the item says so.
 
 **Mesh**
 
-- Telling the other device when a pairing is refused. Each side can refuse already,
-  but the other side may have stored the pairing
-- Device search on the tailnet when pairing
 - Expiry and renewal of pairing tokens; measured membership
 - Replacing the identity key of a node while keeping its pairings
 - Dialling a peer by node id through a lookup service that the operator chooses
@@ -364,10 +368,6 @@ Planned. If a part of an item exists already, the item says so.
 
 **Scheduler**
 
-- Placement by measured load, cost and installed plugins, with reputation as part of
-  the score and this node as a candidate. The measured round trip counts already,
-  and replicas and retries skip peers that are excluded because of their reputation
-- Reputation that survives a restart
 - Tasks that name the digest of the component they run; all policy options in the
   CLI and in RPC; a repeated run for flaky tests in workload preset C
 - Streams through the daemon with choice of the worker, retry and a transcript that

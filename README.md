@@ -32,8 +32,8 @@ see [Status](#status) before you rely on it.
   choose otherwise. A daemon without a configuration file uses no transport.
 - **Public relays.** With `iroh` turned on, the daemon uses the public relay servers of
   the company behind iroh by default; you can name your own or turn relays off.
-  `entangle pair` over the network can use these public servers whatever you
-  configured. `entangle pair --manual` uses no network.
+  `entangle pair` uses the same relays as the daemon, and none while `iroh` is off.
+  `entangle pair --manual` uses no network.
 
 ## Install
 
@@ -111,7 +111,7 @@ step.
 | `entangle perms list\|revoke` | What a loaded plugin may do |
 | `entangle security set-max-tier <N>` | Highest tier that may load |
 | `entangle pair`, `entangle peers list\|remove` | Pair devices, end a pairing |
-| `entangle compute dispatch\|stream` | Run a task or a streaming plugin on a paired device; `dispatch` can run the task on this device if no paired one is available |
+| `entangle compute dispatch\|stream` | Run a task or a streaming plugin on a paired device; `dispatch` can run the task on this device too, if it has the plugin |
 | `entangle image dehaze` | Process photos on this machine and on paired ones |
 | `entangle agent run <agent>` | Run claude-code, codex or opencode with its MCP tools behind a gateway |
 | `entangle backup`, `entangle restore` | Encrypted copy of the identity, the keyrings and the pairings; not of publisher keys or plugins |
@@ -145,10 +145,11 @@ compared results; sandboxed native plugins on Linux; the MCP gateway for agents.
 - The agent sandbox was not tried with a full session of a real agent. MCP servers run
   outside it. On macOS it is off unless you give `--require-sandbox`, and an agent can
   go around it. Do not use it as a boundary for an agent that you do not trust.
-- Over `iroh`, addresses are copied by hand; a device cannot be found by its key. Two
-  devices that are both behind a router need a relay, a forwarded UDP port or a tailnet.
-- Placement does not consider how busy a device is, and a plugin must already be
-  loaded on the device that is to run it.
+- Over `iroh`, a device cannot be found by its key. Two devices that both use relays
+  learn each other's address when they pair; otherwise you copy it by hand. Two devices
+  that are both behind a router need a relay, a forwarded UDP port or a tailnet.
+- A task runs only on a device that has loaded the plugin; nothing sends plugins to other
+  devices. The speed of the network does not count when a device is chosen.
 - Windows is not supported except through WSL2, which is not tested.
 
 **Not built yet**, among others: `entangle upgrade`, a review of the capabilities when a
