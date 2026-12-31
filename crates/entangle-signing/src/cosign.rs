@@ -16,7 +16,9 @@
 //!
 //! # How it is checked
 //! `cosign verify-blob` runs over private copies of the bytes, as
-//! `entangle release verify` runs it for a release. Rekor and the
+//! `entangle release verify` runs it for a release. The copies are in
+//! `~/.entangle/tmp` ([`copies_dir`]), not in the temporary directory of the
+//! system, and are compared with the bytes when the program has ended. Rekor and the
 //! certificate chain are cosign's business; this module never asks it to
 //! skip a check. The certificate's identity and OIDC issuer must match the
 //! operator's two patterns. cosign searches a pattern anywhere in the text,
@@ -34,7 +36,7 @@
 //! bundle, and settings that name no identity or issuer.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{Read as _, Seek as _, Write as _};
+use std::io::{Read as _, Seek as _};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -335,16 +337,59 @@ fn check_way(file: &Path) -> Result<(), (String, PathBuf)> {
     Ok(())
 }
 
-/// Run `cosign verify-blob` for the file `blob` and the bytes of its
-/// `bundle`, which must carry a certificate (see the module docs). A plain
+/// Where the copies of what cosign checks are made: `~/.entangle/tmp`.
+///
+/// The program must read the bytes that this process checked, so nobody else
+/// may change the copies. An agent under `entangle agent run` runs as the same
+/// user. Its sandbox lets it write to the temporary directories of the system,
+/// but not here.
+pub fn copies_dir() -> std::io::Result<PathBuf> {
+    Ok(entangle_fsutil::state_dir()?.join("tmp"))
+}
+
+/// Name prefix of a directory with copies.
+const COPIES_PREFIX: &str = "cosign-";
+
+/// Age from which a directory with copies belongs to a process that was
+/// killed: no check runs that long.
+const COPIES_STALE: Duration = Duration::from_secs(3600);
+
+/// A new directory in `parent`, with mode 0700 and removed when dropped.
+/// Removes what killed processes left there.
+fn private_dir(parent: &Path) -> std::io::Result<tempfile::TempDir> {
+    entangle_fsutil::create_private_dir(parent)?;
+    for old in std::fs::read_dir(parent)?.flatten() {
+        let stale = || {
+            old.metadata()?
+                .modified()?
+                .elapsed()
+                .map_err(std::io::Error::other)
+        };
+        if old.file_name().to_string_lossy().starts_with(COPIES_PREFIX)
+            && stale().is_ok_and(|age| age > COPIES_STALE)
+        {
+            let _ = std::fs::remove_dir_all(old.path());
+        }
+    }
+    tempfile::Builder::new()
+        .prefix(COPIES_PREFIX)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+}
+
+/// Run `cosign verify-blob` for the bytes of `blob` and of its `bundle`, which
+/// are copied to a private directory in `copies_in` (see [`copies_dir`]). The
+/// bundle must carry a certificate (see the module docs). A plain
 /// name in `program` is looked up with [`locate`].
 ///
 /// Only a zero exit status is an acceptance. The identity expression is
 /// passed as it is: anchor it. Blocks until the program ends, its time is up
 /// or `stop` is set.
+#[allow(clippy::too_many_arguments)]
 pub fn verify_blob(
     program: &Path,
-    blob: &Path,
+    copies_in: &Path,
+    blob: &[u8],
     bundle: &[u8],
     identity_regexp: &str,
     issuer: Issuer<'_>,
@@ -352,10 +397,16 @@ pub fn verify_blob(
     stop: &StopFlag,
 ) -> Result<(), BlobFailure> {
     let checked = with_certificate(bundle).map_err(BlobFailure::Rejected)?;
-    let mut bundle = tempfile::NamedTempFile::new().map_err(BlobFailure::NotRunnable)?;
-    bundle
-        .write_all(&checked)
-        .map_err(BlobFailure::NotRunnable)?;
+    let failed = |e: std::io::Error| {
+        let text = format!("private copies in {}: {e}", copies_in.display());
+        BlobFailure::NotRunnable(std::io::Error::other(text))
+    };
+    let private = private_dir(copies_in).map_err(failed)?;
+    let copies = [("bundle", &checked[..]), ("blob", blob)]
+        .map(|(name, bytes)| (private.path().join(name), bytes));
+    for (path, bytes) in &copies {
+        std::fs::write(path, bytes).map_err(failed)?;
+    }
     let (issuer_flag, issuer) = match issuer {
         Issuer::Exact(i) => ("--certificate-oidc-issuer", i),
         Issuer::Regexp(i) => ("--certificate-oidc-issuer-regexp", i),
@@ -367,12 +418,12 @@ pub fn verify_blob(
     let mut child = Command::new(program)
         .arg("verify-blob")
         .arg("--bundle")
-        .arg(bundle.path())
+        .arg(&copies[0].0)
         .arg("--certificate-identity-regexp")
         .arg(identity_regexp)
         .arg(issuer_flag)
         .arg(issuer)
-        .arg(blob)
+        .arg(&copies[1].0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr.try_clone().map_err(BlobFailure::NotRunnable)?)
@@ -397,6 +448,12 @@ pub fn verify_blob(
         }
     };
     if status.success() {
+        for (path, bytes) in &copies {
+            if std::fs::read(path).map_err(failed)? != *bytes {
+                let why = "the copy that cosign checked was changed while it ran";
+                return Err(BlobFailure::Rejected(why.into()));
+            }
+        }
         return Ok(());
     }
     let mut text = Vec::new();
@@ -422,6 +479,8 @@ pub struct CosignPolicy {
     pub issuer: String,
     /// How long the program may run.
     pub timeout: Duration,
+    /// The directory for private copies; `None`: [`copies_dir`].
+    pub copies_in: Option<PathBuf>,
     /// Shared by all clones of this policy. A daemon sets it when it stops,
     /// so that it does not wait for the program.
     pub stop: StopFlag,
@@ -436,6 +495,7 @@ impl CosignPolicy {
             identity: identity.into(),
             issuer: issuer.into(),
             timeout: COSIGN_TIMEOUT,
+            copies_in: None,
             stop: StopFlag::default(),
         }
     }
@@ -486,15 +546,14 @@ impl CosignPolicy {
             program: self.program.clone(),
             reason,
         };
-        // A private copy (mode 0600): the program must see the bytes that the
-        // publisher signature was checked on, whatever happens to the
-        // package's files meanwhile.
-        let blob = tempfile::NamedTempFile::new()
-            .and_then(|mut f| f.write_all(signature_file).map(|()| f))
-            .map_err(|e| unusable(format!("temporary copy: {e}")))?;
+        let copies_in = match &self.copies_in {
+            Some(dir) => dir.clone(),
+            None => copies_dir().map_err(|e| unusable(format!("private copies: {e}")))?,
+        };
         verify_blob(
             &self.program,
-            blob.path(),
+            &copies_in,
+            signature_file,
             bundle,
             &anchored(&self.identity),
             Issuer::Regexp(&anchored(&self.issuer)),
@@ -535,9 +594,17 @@ pub fn bundle_path(signature_file: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// One directory for the process: never the real home directory.
+    fn copies_for_tests() -> PathBuf {
+        static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
+        dir.path().join("tmp")
+    }
+
     fn policy(program: &Path) -> CosignPolicy {
         CosignPolicy {
             program: program.to_path_buf(),
+            copies_in: Some(copies_for_tests()),
             ..CosignPolicy::new("https://ci.example/alice/.*", "https://issuer.example")
         }
     }
@@ -833,6 +900,80 @@ printf '%s\n' "$issuer" | grep -Eq -- "$(printf %s "$7" | sed 's/(?:/(/')" || { 
                 .unwrap_err();
             assert!(e.to_string().contains("did not finish"), "{e}");
             assert!(start.elapsed() < Duration::from_secs(20));
+        }
+
+        /// A cosign that accepts everything after running `script`.
+        fn accepting(dir: &Path, script: &str) -> PathBuf {
+            let bin = dir.join("cosign");
+            // Written by another process, so that no file open for writing is
+            // passed on to a program started meanwhile (ETXTBSY).
+            let made = Command::new("sh")
+                .args([
+                    "-c",
+                    "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                    "sh",
+                ])
+                .arg(format!("#!/bin/sh\n{script}\n"))
+                .arg(&bin)
+                .status();
+            assert!(made.unwrap().success());
+            bin
+        }
+
+        #[test]
+        fn the_copies_are_private_and_removed_on_every_path() {
+            let d = tempfile::tempdir().unwrap();
+            let copies = d.path().join("state/tmp");
+            let seen = d.path().join("seen");
+            let mut p = policy(&accepting(
+                d.path(),
+                &format!(
+                    "stat -c %a \"$(dirname \"$8\")\" > '{0}'; echo \"$8\" >> '{0}'",
+                    seen.display()
+                ),
+            ));
+            p.copies_in = Some(copies.clone());
+            let old = copies.join("cosign-left-by-a-killed-process");
+            std::fs::create_dir_all(&old).unwrap();
+            let long_ago = std::time::SystemTime::now() - 2 * COPIES_STALE;
+            std::fs::File::open(&old)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+            p.verify(b"sig", Some(&bundle_with("s"))).unwrap();
+            let seen = std::fs::read_to_string(&seen).unwrap();
+            let (mode, blob) = seen.trim().split_once('\n').unwrap();
+            assert_eq!(mode, "700");
+            assert!(Path::new(blob).starts_with(&copies), "{blob}");
+
+            let mode_of = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o777;
+            let empty = || std::fs::read_dir(&copies).unwrap().next().is_none();
+            assert!(empty(), "{old:?} or the copies of the check are left");
+            p.program = accepting(d.path(), "exit 1");
+            assert!(p.verify(b"sig", Some(&bundle_with("s"))).is_err());
+            p.program = d.path().join("no-such-program");
+            assert!(p.verify(b"sig", Some(&bundle_with("s"))).is_err());
+            assert!(empty());
+
+            // Created with the parents, for the owner only.
+            let fresh = d.path().join("fresh/tmp");
+            p.copies_in = Some(fresh.clone());
+            assert!(p.verify(b"sig", Some(&bundle_with("s"))).is_err());
+            assert_eq!(
+                (mode_of(&fresh), mode_of(fresh.parent().unwrap())),
+                (0o700, 0o700)
+            );
+        }
+
+        #[test]
+        fn a_copy_that_changes_while_cosign_runs_is_a_refusal() {
+            for argument in ["$3", "$8"] {
+                let d = tempfile::tempdir().unwrap();
+                let p = policy(&accepting(d.path(), &format!("echo x >> \"{argument}\"")));
+                let e = p.verify(b"sig", Some(&bundle_with("s"))).unwrap_err();
+                assert!(matches!(e, CosignError::Rejected { .. }), "{e}");
+                assert!(e.to_string().contains("was changed"), "{e}");
+            }
         }
 
         #[test]
