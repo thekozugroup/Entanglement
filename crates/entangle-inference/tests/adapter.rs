@@ -1,7 +1,7 @@
 //! The adapter against a small fake inference server on a loopback port.
 
 use entangle_inference::{
-    Call, Completion, InferenceAdapter, InferenceConfig, InferenceError, MAX_EVENT_BYTES,
+    Call, Completion, Finish, InferenceAdapter, InferenceConfig, InferenceError, MAX_EVENT_BYTES,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -149,7 +149,14 @@ async fn text_is_delivered_in_order_and_split_to_the_chunk_size() {
     )
     .await;
     assert_eq!(pieces, ["Hell", "o", ", w", "örl", "d"]);
-    assert_eq!(result.unwrap(), Completion { output_bytes: 13 });
+    assert_eq!(
+        result.unwrap(),
+        Completion {
+            output_bytes: 13,
+            finish: Finish::Other
+        },
+        "`[DONE]` without a reason"
+    );
 
     let (head, body) = served.await.unwrap();
     assert!(
@@ -161,17 +168,77 @@ async fn text_is_delivered_in_order_and_split_to_the_chunk_size() {
     assert_eq!(body["stream"], true);
 }
 
+const CHUNKED_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+     Transfer-Encoding: chunked\r\n\r\n";
+
+/// `body` as one chunk, without the empty chunk that ends a response.
+fn chunk(body: &str) -> String {
+    format!("{:x}\r\n{body}\r\n", body.len())
+}
+
+fn finish_event(reason: &str) -> String {
+    let event = serde_json::json!({
+        "choices": [{"index": 0, "delta": {}, "finish_reason": reason}],
+    });
+    format!("data: {event}\n\n")
+}
+
+/// The connection may close after the last token, without `[DONE]` and
+/// without the end of a chunked body, but not before.
 #[tokio::test]
 async fn a_stream_must_be_complete() {
-    let end = r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#;
-    let complete = format!("{STREAM_HEAD}{}data: {end}\n\n", token("a"));
-    assert_eq!(
-        result_for(complete, |_| {}).await.unwrap(),
-        Completion { output_bytes: 1 }
-    );
-    let cut_off = format!("{STREAM_HEAD}{}", token("a"));
-    let err = result_for(cut_off, |_| {}).await.unwrap_err();
-    assert!(matches!(err, InferenceError::BadResponse { .. }), "{err}");
+    let complete = token("a") + &finish_event("stop");
+    for response in [
+        format!("{STREAM_HEAD}{complete}"),
+        format!("{CHUNKED_HEAD}{}0\r\n\r\n", chunk(&complete)),
+        format!("{CHUNKED_HEAD}{}", chunk(&complete)),
+    ] {
+        assert_eq!(
+            result_for(response.clone(), |_| {}).await.unwrap(),
+            Completion {
+                output_bytes: 1,
+                finish: Finish::Stop
+            },
+            "{response}"
+        );
+    }
+    // An empty reason does not end the generation.
+    let cut_off = token("a") + &finish_event("");
+    for response in [
+        format!("{STREAM_HEAD}{cut_off}"),
+        format!("{CHUNKED_HEAD}{}0\r\n\r\n", chunk(&cut_off)),
+        format!("{CHUNKED_HEAD}{}", chunk(&cut_off)),
+    ] {
+        let err = result_for(response.clone(), |_| {}).await.unwrap_err();
+        assert!(
+            matches!(err, InferenceError::BadResponse { .. }),
+            "{response}: {err}"
+        );
+    }
+}
+
+/// Text that is cut off at the token limit can be told from a whole answer.
+#[tokio::test]
+async fn the_reason_for_the_end_is_reported() {
+    for (reason, finish) in [
+        ("stop", Finish::Stop),
+        ("length", Finish::Length),
+        ("content_filter", Finish::Other),
+    ] {
+        // The event with the token counts comes after the reason.
+        let response = format!(
+            "{STREAM_HEAD}{}{}data: {{\"choices\":[]}}\n\ndata: [DONE]\n\n",
+            token("a"),
+            finish_event(reason)
+        );
+        assert_eq!(
+            result_for(response, |_| {}).await.unwrap(),
+            Completion {
+                output_bytes: 1,
+                finish
+            }
+        );
+    }
 }
 
 /// Every refusal of a response, and that its message does not quote it.
@@ -314,7 +381,8 @@ async fn a_server_that_is_not_running_is_reported() {
 /// a caller that does not take the output.
 #[tokio::test]
 async fn the_time_limit_covers_the_server_and_the_caller() {
-    let short = Duration::from_millis(200);
+    // The fake server has to get the whole request within this time.
+    let short = Duration::from_secs(1);
 
     let server = FakeServer::start().await;
     let adapter = InferenceAdapter::new(server.config()).unwrap();
@@ -329,7 +397,7 @@ async fn the_time_limit_covers_the_server_and_the_caller() {
         ..call(input)
     };
     let err = collect(&adapter, limited).await.1.unwrap_err();
-    assert!(matches!(err, InferenceError::Timeout { ms: 200 }), "{err}");
+    assert!(matches!(err, InferenceError::Timeout { ms: 1000 }), "{err}");
     assert!(started.elapsed() >= short);
     let read = tokio::time::timeout(LONG, silent).await.unwrap().unwrap();
     assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
@@ -418,51 +486,4 @@ async fn a_closed_output_stops_the_request() {
         .await
         .unwrap()
         .unwrap());
-}
-
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// With every level switched on, the log has the sizes but not the text.
-#[tokio::test]
-async fn prompt_and_output_are_not_logged() {
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing_subscriber::filter::LevelFilter::TRACE)
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-
-    let server = FakeServer::start().await;
-    let adapter = InferenceAdapter::new(server.config()).unwrap();
-    server.answer(format!(
-        "{STREAM_HEAD}{}data: OUTPUT-SECRET\n\n",
-        token("OUTPUT-SECRET")
-    ));
-    let request = call(br#"{"prompt":"PROMPT-SECRET"}"#);
-    tracing::info!(?request, "debug output of the call");
-    collect(&adapter, request).await.1.unwrap_err();
-
-    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-    assert!(
-        text.contains("inference request ended")
-            && text.contains("model=small")
-            && text.contains("input_bytes=26")
-            && text.contains("output_bytes=13")
-            && text.contains("ENTANGLE-E0590"),
-        "{text}"
-    );
-    assert!(!text.contains("SECRET"), "{text}");
 }

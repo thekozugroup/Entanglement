@@ -38,7 +38,7 @@ mod error;
 mod request;
 mod sse;
 
-pub use adapter::{Call, Completion, InferenceAdapter};
+pub use adapter::{Call, Completion, Finish, InferenceAdapter};
 pub use config::{
     InferenceConfig, DEFAULT_ENDPOINT, MAX_CONCURRENT_RANGE, MAX_MODELS, MAX_MODEL_NAME_BYTES,
     MAX_REQUEST_BYTES_RANGE, MAX_RESPONSE_BYTES_RANGE, MAX_TOKENS_RANGE, TIMEOUT_SECS_RANGE,

@@ -41,7 +41,8 @@ pub struct InferenceConfig {
     /// An event is a few hundred bytes for each token.
     pub max_response_bytes: usize,
     /// Most tokens a request may ask for; also what a request that does not
-    /// say gets.
+    /// say gets. Some servers refuse a request if the prompt and this number
+    /// together exceed the context of the model.
     pub max_tokens: u32,
     /// Longest time one request may take, including the time the caller needs
     /// to accept the output.

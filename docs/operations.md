@@ -3785,8 +3785,15 @@ settings apply when the daemon restarts.
 | `max_concurrent` | `2` | 1–64 | Requests at once. A further one is refused, not queued. |
 | `max_request_bytes` | 1 MiB | 1 KiB–16 MiB | Size of one request. |
 | `max_response_bytes` | 16 MiB | 1 KiB–256 MiB | Bytes read from the server for one request. A server sends a few hundred bytes for each token. |
-| `max_tokens` | `4096` | 1–1000000 | Most tokens one request may ask for, and what a request that does not say gets. The server has to honour it. |
+| `max_tokens` | `4096` | 1–1000000 | Most tokens one request may ask for, and what a request that does not say gets. The server has to honour it. See below for models with a small context. |
 | `timeout_secs` | `600` | 1–3600 | Longest time for one request, including the time the receiver needs to take the output. |
+
+**Token limit and context.** The adapter always sends `max_tokens`. Some
+servers, vLLM among them, refuse a request if the tokens of the prompt and
+`max_tokens` together exceed the context of the model; the request then fails
+with `ENTANGLE-E0589` and status 400. Set `max_tokens` well below the context
+of the smallest model you offer, so that a request that does not name a number
+leaves room for its prompt.
 
 A request is a JSON object with either `prompt` (a string) or `messages` (a
 list of objects with `role`, one of `system`, `user` and `assistant`, and
@@ -3798,6 +3805,12 @@ outside the request. The adapter sends it to `POST /v1/chat/completions` with
 Each request uses its own connection, which is closed when the request is
 stopped. Most servers stop generating then; one that does not stays busy until
 it is done.
+
+An answer that reaches the token limit is cut off. It still counts as a result
+and is marked: the log line has `finish="length"`. Reasoning text counts towards
+the limit, so the answer of a reasoning model can be cut off before its first
+character. `finish="stop"` is a whole answer, and `finish="other"` means that the
+server gave another reason or none.
 
 The daemon logs the model, sizes, duration and result of a request (log target
 `entangle::inference`), never the prompt or the generated text. For the same

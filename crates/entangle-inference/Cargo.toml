@@ -26,5 +26,5 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
-# Captures the log output in `tests/adapter.rs`.
+# Captures the log output in `tests/logging.rs`.
 tracing-subscriber = { workspace = true }
