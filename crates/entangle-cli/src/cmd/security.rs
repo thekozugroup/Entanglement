@@ -21,10 +21,11 @@
 //! so the record exists even when the daemon is down or restarts).
 
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context as _, Result};
 use clap::{Args, Subcommand};
+use entangle_bin::ownership::{DaemonLock, OwnershipError};
 use entangle_bin::{ceiling, plugin_state};
 use entangle_rpc::{
     methods::{AffectedPlugin, MaxTierApplied, MaxTierPlan, PluginDrain, MAX_DRAIN_MS},
@@ -245,11 +246,9 @@ fn check_range(n: u8, what: &str) -> Result<Tier> {
 /// values, the multi-node rule. No file: the daemon starts on its defaults.
 fn checked_config() -> Result<entangle_bin::config::Config> {
     let path = config::config_path();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
+    let text = entangle_bin::config::read_config_text(&path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .unwrap_or_default();
     crate::cmd::configset::validate_as_daemon(&text, &config::entangle_dir().join("peers.toml"))
         .with_context(|| format!("checking {}", path.display()))
 }
@@ -258,12 +257,65 @@ fn rpc_client() -> RpcClient {
     RpcClient::new(RpcClient::default_socket())
 }
 
-/// True when the RPC error means no daemon is running, so nothing is loaded
-/// and only the files matter. Only a missing socket qualifies: a connect
-/// timeout means the socket exists and a daemon may be running (busy) with
-/// plugins loaded, so it is an error ("did not answer; nothing changed").
+/// True when the RPC error means that no daemon serves the default socket.
+/// Only a missing socket qualifies: a connect timeout means the socket exists
+/// and a daemon may be running (busy) with plugins loaded, so it is an error
+/// ("did not answer; nothing changed"). A daemon can still use the state
+/// directory: one that is starting, or that serves another `--socket`. Its lock
+/// tells ([`find_daemon`]).
 fn daemon_down(e: &RpcError) -> bool {
     matches!(e, RpcError::DaemonNotRunning(_))
+}
+
+/// How long to wait for a daemon that holds the lock of the state directory but
+/// has no socket yet, or for another command that holds it for a moment.
+const START_WAIT: Duration = Duration::from_secs(5);
+
+enum Daemon {
+    /// It answered.
+    Running(MaxTierPlan),
+    /// None uses the state directory, and none can start while the lock is
+    /// held.
+    Stopped(DaemonLock),
+}
+
+/// The plan of the running daemon, or the proof that none runs. Fails if a
+/// daemon runs that cannot be asked: it has read config.toml already, so a
+/// change of the file alone would not hold.
+async fn find_daemon(client: &RpcClient, new: Tier) -> Result<Daemon> {
+    let socket = RpcClient::default_socket();
+    let deadline = Instant::now() + START_WAIT;
+    loop {
+        match client.security_plan_max_tier(new as u8).await {
+            Ok(plan) => return Ok(Daemon::Running(plan)),
+            Err(e) if daemon_down(&e) => {}
+            Err(e) => {
+                return Err(e).context(
+                    "asking the daemon which plugins the new ceiling affects (nothing was changed)",
+                )
+            }
+        }
+        match DaemonLock::for_socket(&socket).await {
+            Ok(lock) => return Ok(Daemon::Stopped(lock)),
+            Err(OwnershipError::InUse { .. }) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(e) => match e.holder() {
+                Some(holder) => bail!(
+                    "ENTANGLE-E0879: {} is used by {holder}, but there is no daemon to talk to \
+                     at {}. Nothing was changed. If the daemon is starting, run this again when \
+                     it is ready. If it was started with another --socket, stop it, run this \
+                     again and start it.",
+                    config::entangle_dir().display(),
+                    socket.display()
+                ),
+                None => {
+                    return Err(e)
+                        .context("finding out whether a daemon is running (nothing was changed)")
+                }
+            },
+        }
+    }
 }
 
 fn audit_path() -> std::path::PathBuf {
@@ -474,18 +526,15 @@ async fn lower_or_raise(new: Tier, mode: Mode, flags: Flags) -> Result<i32> {
     let client = rpc_client();
     // Where the daemon stands now. For Reload the file already says `new`, so
     // "current" can only come from the daemon.
-    match client.security_plan_max_tier(new as u8).await {
-        Ok(plan) => with_daemon(&client, plan, new, mode, flags).await,
-        Err(e) if daemon_down(&e) => {
+    match find_daemon(&client, new).await? {
+        Daemon::Running(plan) => with_daemon(&client, plan, new, mode, flags).await,
+        Daemon::Stopped(lock) => {
             eprintln!(
                 "note: daemon not running at {}; no plugins are loaded.",
                 RpcClient::default_socket().display()
             );
-            without_daemon(&client, new, mode, flags).await
+            without_daemon(&client, lock, new, mode, flags).await
         }
-        Err(e) => Err(e).context(
-            "asking the daemon which plugins the new ceiling affects (nothing was changed)",
-        ),
     }
 }
 
@@ -697,8 +746,15 @@ fn recorded_above(new: Tier, disabled: &[String]) -> Result<Affected> {
 }
 
 /// No daemon runs: config.toml holds the ceiling that applies at its next
-/// start, so a change of it is audited like a runtime change.
-async fn without_daemon(client: &RpcClient, new: Tier, mode: Mode, flags: Flags) -> Result<i32> {
+/// start, so a change of it is audited like a runtime change. `lock` keeps a
+/// daemon from reading the old ceiling meanwhile.
+async fn without_daemon(
+    client: &RpcClient,
+    mut lock: DaemonLock,
+    new: Tier,
+    mode: Mode,
+    flags: Flags,
+) -> Result<i32> {
     let path = config::config_path();
     let disabled = ConfigDoc::load(&path)?.get_str_array("plugins", "disabled");
     let old = config::load(&path)
@@ -734,11 +790,15 @@ async fn without_daemon(client: &RpcClient, new: Tier, mode: Mode, flags: Flags)
     // Raising disables nothing. A recorded plugin that is above the raised
     // ceiling too was already kept out by the old one.
     if n > 0 && new <= old {
+        // The prompt may wait a long time, and the daemon may start then.
+        drop(lock);
         let (decision, _) = decide(old, new, &affected, flags)?;
-        // The prompt may have waited a long time.
-        if client.version().await.is_ok() {
-            bail!("the daemon was started meanwhile; nothing was changed, run this again");
-        }
+        lock = match find_daemon(client, new).await? {
+            Daemon::Stopped(lock) => lock,
+            Daemon::Running(_) => {
+                bail!("the daemon was started meanwhile; nothing was changed, run this again")
+            }
+        };
         if decision == Decision::Cancel {
             audit_cancelled(old, new, &affected)?;
             println!(
@@ -751,6 +811,8 @@ async fn without_daemon(client: &RpcClient, new: Tier, mode: Mode, flags: Flags)
     }
     ceiling::save_stopped(&path, new, &disable, ceiling::LOCK_WAIT)
         .with_context(|| format!("{} was not changed", path.display()))?;
+    // A daemon that starts from here on reads the new ceiling.
+    drop(lock);
     println!(
         "max_tier_allowed = {} written to {}; it applies when the daemon starts.",
         new as u8,
@@ -772,6 +834,17 @@ async fn without_daemon(client: &RpcClient, new: Tier, mode: Mode, flags: Flags)
     Ok(0)
 }
 
+/// Which daemon uses the state directory although it does not serve the default
+/// socket. Changes nothing: where no daemon has ever run, there is no lock file.
+async fn silent_daemon() -> Option<String> {
+    let socket = RpcClient::default_socket();
+    if !entangle_fsutil::lock_path(&socket).exists() {
+        return None;
+    }
+    let holder = DaemonLock::for_socket(&socket).await.err()?.holder()?;
+    Some(format!("not asked: {holder}"))
+}
+
 async fn validate() -> Result<i32> {
     // First the whole file, not just the tier ceiling.
     let cfg = checked_config()?;
@@ -786,7 +859,13 @@ async fn validate() -> Result<i32> {
         ),
         Err(e) if daemon_down(&e) => (
             recorded_above(new, &cfg.plugins.disabled)?,
-            format!("daemon not running; checked {}", plugin_state::STATE_FILE),
+            format!(
+                "{}; checked {}",
+                silent_daemon()
+                    .await
+                    .unwrap_or_else(|| "daemon not running".to_owned()),
+                plugin_state::STATE_FILE
+            ),
         ),
         Err(e) => return Err(e).context("asking the daemon which plugins the ceiling affects"),
     };

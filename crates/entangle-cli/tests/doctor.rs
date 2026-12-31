@@ -350,7 +350,18 @@ fn doctor_reports_the_user_of_the_daemon() {
 
     let socket = dir.path().join(".entangle/sock");
     fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    // Left by a killed daemon: nothing runs as its owner any more.
     drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    let shown = line(&doctor_cmd(dir.path()).output().unwrap().stdout);
+    assert!(shown.contains("[skip]"), "{shown}");
+    fs::remove_file(&socket).unwrap();
+
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    // Ends each connection at once: the version is not known, the user is.
+    std::thread::spawn({
+        let listener = listener.try_clone().unwrap();
+        move || listener.incoming().for_each(drop)
+    });
     let shown = line(&doctor_cmd(dir.path()).output().unwrap().stdout);
     match fs::metadata(&socket).unwrap().uid() {
         0 => assert!(
@@ -362,6 +373,23 @@ fn doctor_reports_the_user_of_the_daemon() {
             "{shown}"
         ),
     }
+}
+
+/// A link whose target is missing is not "no file": the daemon does not start.
+#[cfg(unix)]
+#[test]
+fn doctor_fails_on_a_config_link_that_leads_nowhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".entangle");
+    fs::create_dir_all(&state).unwrap();
+    std::os::unix::fs::symlink("gone.toml", state.join("config.toml")).unwrap();
+    let out = doctor_cmd(dir.path()).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        text.lines()
+            .any(|l| l.contains("[fail]") && l.contains("config") && l.contains("symbolic link")),
+        "{text}"
+    );
 }
 
 /// A keyring that exists but cannot be used is a failure with the reason, not

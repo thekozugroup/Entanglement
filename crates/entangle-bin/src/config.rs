@@ -1107,14 +1107,29 @@ pub fn kernel_config(cfg: &Config, config_dir: &std::path::Path) -> entangle_run
     }
 }
 
+/// The largest `config.toml` that is read.
+const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The text of the `config.toml` at `path`, `None` if there is none. Everything
+/// that reads the file goes by this rule: a file that cannot be read, also a
+/// symlink whose target is missing, is an error. Going on with the defaults
+/// would drop the operator's restrictions.
+pub fn read_config_text(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    let Some(contents) = entangle_fsutil::read_state_file(path, MAX_CONFIG_BYTES)? else {
+        return Ok(None);
+    };
+    String::from_utf8(contents.bytes)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Load configuration from a TOML file, or return defaults if the file does
-/// not exist. Returns an error only on parse failures.
+/// not exist. Returns an error if it cannot be read ([`read_config_text`]) or
+/// parsed.
 pub fn load_config(path: &std::path::Path) -> anyhow::Result<Config> {
-    if !path.exists() {
-        tracing::debug!(path = %path.display(), "config file absent — using defaults");
+    let Some(raw) = read_config_text(path)? else {
         return Ok(Config::default());
-    }
-    let raw = std::fs::read_to_string(path)?;
+    };
     let cfg: Config = toml::from_str(&raw)?;
     Ok(cfg)
 }
@@ -1569,6 +1584,24 @@ max_tier_allowed = 2
         let off: Config =
             toml::from_str("[telemetry.otlp]\nenabled = false\nendpoint = \"nonsense\"\n").unwrap();
         assert!(off.telemetry.otel_config().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_link_to_a_missing_file_does_not_yield_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(dir.path().join("gone"), &path).unwrap();
+        load_config(&path).unwrap_err();
+        crate::configedit::ConfigDoc::load(&path).err().unwrap();
+        std::fs::write(
+            dir.path().join("gone"),
+            "[security]\nmax_tier_allowed = 3\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_config(&path).unwrap().security.max_tier_allowed as u8,
+            3
+        );
     }
 
     #[test]
