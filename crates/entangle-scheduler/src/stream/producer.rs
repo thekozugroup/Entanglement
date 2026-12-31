@@ -89,7 +89,11 @@ impl StreamExecutor for KernelExecutor {
             .invoke_stream_pinned(&plugin, &input, port, timeout_ms, Some(component))
             .await
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| {
+                // The submitter gets the short text, this node's log the whole.
+                tracing::warn!(%plugin, error = %e, "scheduler: stream failed");
+                e.peer_text()
+            })
     }
 }
 
@@ -136,5 +140,22 @@ mod tests {
             ended = stream => panic!("ended without a chunk: {ended:?}"),
             chunk = driver.chunks.recv() => assert_eq!(chunk.expect("a chunk").bytes, b"a\n"),
         }
+    }
+
+    /// The submitter gets the same text as for a task without a stream.
+    #[tokio::test]
+    async fn an_error_of_this_node_is_not_described_to_the_submitter() {
+        let publisher = Publisher::new();
+        // It has no directory for the storage that the plugin may use.
+        let kernel = publisher.kernel();
+        let extra = "tier = 2\n[capabilities]\n\"storage.local\" = {}";
+        let id = publisher.load(&kernel, LINES, extra).await;
+        let (port, _driver) = entangle_host::stream_port(4);
+        let executor = KernelExecutor(kernel);
+        let stream = executor.run(id, Vec::new(), port, 20_000, digest(LINES));
+        let why = stream.await.expect_err("nowhere to store");
+        let text =
+            "the plugin could not be started; the log of the node that ran it has the details";
+        assert_eq!(why, format!("ENTANGLE-E0508: {text}"));
     }
 }

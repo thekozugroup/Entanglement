@@ -1661,7 +1661,9 @@ impl RemoteTaskServer {
 
         let resources = request.resources.to_spec();
         if let Err(refusal) = self.offer.check_resources(&resources) {
-            tracing::info!(peer = %from, plugin = %plugin, %refusal, "scheduler: refused task");
+            if let Some(refusals) = self.refusals.due(from, "resources") {
+                tracing::info!(peer = %from, plugin = %plugin, %refusal, refusals, "scheduler: refused task");
+            }
             return RemoteTaskResponse::err(refusal.code(), refusal.to_string());
         }
 

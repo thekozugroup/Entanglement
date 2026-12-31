@@ -349,7 +349,8 @@ pub(crate) fn score(w: &WorkerInfo, spec: &ResourceSpec) -> f32 {
     } else {
         1.0 - (w.rtt_ms.saturating_sub(5) as f32) / 195.0
     };
-    let bw = if spec.network_bandwidth_bps == 0 {
+    // 0 means not measured, which counts for no node and against none.
+    let bw = if spec.network_bandwidth_bps == 0 || w.network_bandwidth_bps == 0 {
         1.0
     } else {
         (w.network_bandwidth_bps as f32 / spec.network_bandwidth_bps as f32).min(1.0)

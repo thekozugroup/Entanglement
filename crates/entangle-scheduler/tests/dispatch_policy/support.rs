@@ -54,12 +54,17 @@ impl Publisher {
     }
 
     /// Load `wasm` into `kernel` as [`Publisher::id`], with `extra` lines in
-    /// the `[plugin]` table.
+    /// the `[plugin]` table and after it. Its tier is 1, unless they name one.
     pub async fn load(&self, kernel: &Kernel, wasm: &[u8], extra: &str) -> PluginId {
         let id = self.id();
         let dir = tempfile::tempdir().expect("tempdir");
+        let tier = if extra.contains("tier = ") {
+            ""
+        } else {
+            "tier = 1\n"
+        };
         let manifest = format!(
-            "[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n{extra}\n"
+            "[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\nruntime = \"wasm\"\n{tier}{extra}\n"
         );
         let signature = sign_artifact(wasm, manifest.as_bytes(), &self.key);
         for (name, bytes) in [
