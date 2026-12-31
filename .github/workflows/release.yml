@@ -41,8 +41,9 @@ defaults:
 jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   # Job 0: governance gate (ATC-BUS-2, spec 12.1): a release may only be cut
-  # when the newest note in docs/governance/rotations.md is at most 35 days old.
-  # It also decides which commit and version the other jobs build.
+  # when the newest note in docs/governance/rotations.md is at most 35 days old
+  # and lists two holders for every role. It also decides which commit and
+  # version the other jobs build.
   # ─────────────────────────────────────────────────────────────────────────────
   rotation_note_fresh:
     name: rotation_note_fresh
@@ -74,15 +75,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
 
-      # A trial build only reports a stale note.
-      - name: Newest rotation note must be within 35 days
+      # Spec 12.1. A trial build only reports the problem.
+      - name: Newest rotation note must be within 35 days and list two holders per role
         continue-on-error: ${{ github.event_name != 'push' }}
         run: cargo xtask rotation-note-check
 
-      # Spec 12.1 also forbids a release while a role has fewer than two active
-      # holders. The project has one maintainer, so that rule would stop every
-      # release; whether it does is the owner's decision. Until then the
-      # shortfall is shown on the run and does not stop it.
+      # The step above counts the holders that the note lists, so there is no
+      # release with one maintainer. Whether a role needs two active holders
+      # (merges in the last 60 days) as well is the owner's decision. Until then
+      # that shortfall is only shown on the run.
       - name: Report roles with fewer than two active holders
         run: |
           cargo xtask bus-factor \
