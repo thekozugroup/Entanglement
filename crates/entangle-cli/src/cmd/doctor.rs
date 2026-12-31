@@ -814,9 +814,8 @@ fn tailscale_settings(raw: Option<&str>) -> TailscaleSettings {
 async fn check_tailscale() -> CheckResult {
     use entangle_mesh_tailscale::{MeshTailscaleConfig, StatusSource as _, TailnetState};
     let path = config::config_path();
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(raw) => Some(raw),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+    let raw = match entangle_bin::config::read_config_text(&path) {
+        Ok(raw) => raw,
         Err(e) => {
             return CheckResult::skip("tailscale", format!("cannot read {}: {e}", path.display()))
         }
