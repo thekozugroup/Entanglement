@@ -66,7 +66,8 @@ jobs:
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       # `shell: bash` sets pipefail, so a failed test still fails the step.
-      - run: cargo test --locked --workspace 2>&1 | tee test.log
+      # --no-fail-fast: the acceptance job needs the result of every test.
+      - run: cargo test --locked --workspace --no-fail-fast 2>&1 | tee test.log
         shell: bash
       # Read by the acceptance job.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

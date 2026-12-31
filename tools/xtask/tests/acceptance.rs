@@ -171,6 +171,9 @@ fn ci_records_the_propositions_of_every_test_platform() {
     assert_eq!(runners, RUNNERS);
     let (run, step_) = step(test, "cargo test");
     assert!(run.contains("| tee test.log"), "{run}");
+    // Without the flag cargo stops at the first test program that fails, and
+    // the propositions of the programs after it count as not run.
+    assert!(run.contains("--no-fail-fast"), "{run}");
     // Without pipefail the step would pass when a test fails.
     assert_eq!(step_["shell"].as_str(), Some("bash"), "{run}");
 
