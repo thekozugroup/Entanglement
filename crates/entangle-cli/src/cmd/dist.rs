@@ -1130,7 +1130,7 @@ mod tests {
         // A `[limits]` table that no node would load.
         for (table, ok) in [("max-processes = 4", true), ("max-processes = 0", false)] {
             let table = format!("\n[limits]\n{table}\n");
-            let r = check_policy_with(package_with(&k, 5, "native", ELF, &table), 5, &[]);
+            let r = check_policy_with(package_with(&k, 5, "native", ELF, &table), 5, &[], None);
             assert_eq!(r.is_ok(), ok, "{table}");
             if let Err(e) = r {
                 assert!(format!("{e:#}").contains("ENTANGLE-E0967"), "{e:#}");
