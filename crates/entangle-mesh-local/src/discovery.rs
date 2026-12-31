@@ -1576,7 +1576,7 @@ mod tests {
     #[test]
     fn only_the_sightings_asked_for_are_returned() {
         let mut table = Sightings::default();
-        let first = parse_service(&peer_record(&[], "10.0.0.5")).unwrap();
+        let first = parse(&peer_record(&[], "10.0.0.5")).unwrap();
         for n in 1..=9 {
             let peer_id = PeerId::from_public_key_bytes(&[n; 32]);
             let seen = PeerSeen {
