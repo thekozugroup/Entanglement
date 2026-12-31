@@ -29,14 +29,18 @@ Status: no release has been made yet, and no release key exists
       exactly this commit.
 - [ ] `ci.yml`, `reproducibility.yml` and `advisories.yml` are green for it.
 - [ ] The [reproducibility checklist](./reproducibility-checklist.md) is done.
-- [ ] The newest note in `docs/governance/rotations.md` is at most 35 days old.
+- [ ] The newest note in `docs/governance/rotations.md` is at most 35 days old
+      and lists two holders of every role (`cargo xtask rotation-note-check`
+      passes). While a role has one declared holder in
+      `docs/maintainers/roles.toml`, no note passes and no release can be made.
 - [ ] `docs/governance/key-ceremony.md` on `main` holds the completed record of
       the production ceremony. Step 3 takes the release public key from it.
 
 To try the build without a tag, start `release.yml` by hand with an empty `tag`
 field. It builds, packages and starts all four archives under a version such as
 `v0.1.0-dev.0123456789ab`, signs nothing and creates no release. With a tag in
-the field it does the same for the source of that tag.
+the field it does the same for the source of that tag. A trial run goes on when
+the rotation-note check fails, so read the result of that step.
 
 ## 1. Push the tag
 
@@ -47,8 +51,10 @@ git push origin v0.1.0
 
 The run
 
-- refuses a stale rotation note, and shows a warning (it does not stop) when a
-  role has fewer than two active holders,
+- stops if the newest rotation note is older than 35 days or lists fewer than two
+  holders for a role,
+- shows a warning (it does not stop) when a role has fewer than two active
+  holders (`cargo xtask bus-factor`),
 - builds every target twice, on two machines of the platform itself, and stops
   if the two archives differ,
 - stops if a Linux program needs a glibc above 2.35, or a library other than
@@ -109,7 +115,7 @@ gh workflow run publish-release.yml --repo thekozugroup/Entanglement --ref main 
 
 | Job | Stops when |
 |---|---|
-| `gate` | the run is not on `main`; the tag run, or the newest run of `ci.yml`, `reproducibility.yml` or `advisories.yml` on `main` for the tagged commit, did not pass; there is no completed ceremony record; the rotation note is stale |
+| `gate` | the run is not on `main`; the tag run, or the newest run of `ci.yml`, `reproducibility.yml` or `advisories.yml` on `main` for the tagged commit, did not pass; there is no completed ceremony record; the rotation note is stale or lists fewer than two holders for a role |
 | `fetch` | the tag was moved after `gate`; there is no draft, or it does not hold exactly the 20 files |
 | `verify` | a checksum file, a release-key signature or a cosign bundle does not match, or the bundle was made for another commit |
 | `run-archives` | an archive does not run on Ubuntu 22.04 (x86_64, arm64) or macOS 15 (arm64, x86_64) |

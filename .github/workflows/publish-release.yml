@@ -34,7 +34,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   # Job 0: The tag run, CI, the reproducibility check and the advisory check
   # passed on the tagged commit; the key ceremony is recorded; the rotation note
-  # is recent.
+  # is recent and lists two holders per role.
   # ─────────────────────────────────────────────────────────────────────────────
   gate:
     name: Check the tagged commit
@@ -64,7 +64,7 @@ jobs:
         with:
           toolchain: "1.91.1"
 
-      - name: Newest rotation note must be within 35 days
+      - name: Newest rotation note must be within 35 days and list two holders per role
         run: cargo xtask rotation-note-check
 
   # ─────────────────────────────────────────────────────────────────────────────

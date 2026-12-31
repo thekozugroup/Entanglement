@@ -2,7 +2,7 @@
 
 ## Responsibilities
 
-You own the kernel: `entangle-runtime`, `entangle-host`, `entangle-broker`, `entangle-types`, and the crates under them (`core`, `ipc`, `rpc`, `wit`, `sdk`, `aot`, `fsutil`, `observability`). `.github/CODEOWNERS` is the list. Every change to the plugin lifecycle, capability enforcement, manifest schema, or wasm host integration ends up on your desk.
+You own the kernel: `entangle-runtime`, `entangle-host`, `entangle-broker`, `entangle-types`, and the crates under them (`core`, `ipc`, `rpc`, `wit`, `sdk`, `aot`, `fsutil`, `inference`, `observability`). `.github/CODEOWNERS` is the list. Every change to the plugin lifecycle, capability enforcement, manifest schema, or wasm host integration ends up on your desk.
 
 You also own the §16 ATC suite for these crates. If a spec change adds an acceptance criterion, you own the test that proves it.
 

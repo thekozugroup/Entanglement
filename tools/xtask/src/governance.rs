@@ -35,6 +35,7 @@
 //!   the handle, or the name / e-mail is listed under `[identity.<handle>]`.
 //!
 //! Every role must have at least [`MIN_ACTIVE_HOLDERS`] active holders.
+//! A shallow clone is refused, here and by `commit-share`.
 //!
 //! # Rotation note (spec 12.1)
 //! `docs/governance/rotations.md` holds notes under `## YYYY-MM-DD ...`
@@ -382,9 +383,36 @@ pub fn evaluate_bus_factor(
     BusFactorReport { roles }
 }
 
+/// Refuse a shallow clone: git presents the oldest commit it has as one that
+/// adds every file, under its author's name, and hides the commits before it.
+fn require_full_history(repo: &Path) -> Result<()> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "--is-shallow-repository"])
+        .output()
+        .context("running git — is it on PATH?")?;
+    if !out.status.success() {
+        bail!(
+            "git rev-parse failed in {}: {}",
+            repo.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    if String::from_utf8_lossy(&out.stdout).trim() != "false" {
+        bail!(
+            "{} is a shallow clone, so its history does not show who changed what; \
+             run `git fetch --unshallow` there first",
+            repo.display()
+        );
+    }
+    Ok(())
+}
+
 /// The commits `git log <select> HEAD` yields that are dated inside the
 /// trailing window, with the files each one changes.
 fn git_log(repo: &Path, select: &[&str], now_unix: i64, window_days: u32) -> Result<Vec<Commit>> {
+    require_full_history(repo)?;
     let since = now_unix - i64::from(window_days) * 86_400;
     let out = Command::new("git")
         .arg("-C")
