@@ -10,6 +10,8 @@ const PROGRESSIVE: &[u8] = include_bytes!("../../testdata/progressive.jpg");
 const COARSE: &[u8] = include_bytes!("../../testdata/coarse.jpg");
 const GRAY_JPEG: &[u8] = include_bytes!("../../testdata/gray.jpg");
 const CMYK: &[u8] = include_bytes!("../../testdata/cmyk.jpg");
+const PATTERN_PNG: &[u8] = include_bytes!("../../testdata/pattern.png");
+const NOISY_PNG: &[u8] = include_bytes!("../../testdata/noisy.png");
 
 fn png_of(
     width: u32,
@@ -94,6 +96,42 @@ fn alpha_is_a_fourth_channel() {
     assert_distance(&opaque, &veiled, 0.235_706_862_311_964, 1e-10);
     // An opaque alpha channel is the same image as no alpha channel.
     assert_eq!(distance(&opaque, &rgb(pattern)), 0.0);
+}
+
+#[test]
+fn gray_with_alpha_is_compared_as_its_rgba_form() {
+    let gray_alpha =
+        |f: fn(u32, u32, u32) -> u32| png_of(37, 29, ColorType::GrayscaleAlpha, BitDepth::Eight, f);
+    let rgba = |f: fn(u32, u32, u32) -> u32| png_of(37, 29, ColorType::Rgba, BitDepth::Eight, f);
+    let a = gray_alpha(|x, y, c| if c == 1 { 255 } else { pattern(x, y, 0) });
+    let b = gray_alpha(|x, y, c| {
+        if c == 1 {
+            pattern(x, y, 3)
+        } else {
+            noisy(x, y, 0)
+        }
+    });
+    assert_distance(&a, &b, 0.248_109_426_245_831, 1e-10);
+    let a_rgba = rgba(|x, y, c| if c == 3 { 255 } else { pattern(x, y, 0) });
+    let b_rgba = rgba(|x, y, c| {
+        if c == 3 {
+            pattern(x, y, 3)
+        } else {
+            noisy(x, y, 0)
+        }
+    });
+    assert_distance(&a_rgba, &b_rgba, 0.248_109_426_245_831, 1e-10);
+    assert_eq!(distance(&a, &a_rgba), 0.0);
+    assert_eq!(distance(&b, &b_rgba), 0.0);
+}
+
+/// `testdata/pattern.png` and `noisy.png` are what the host-path test of the
+/// committed component compares (`entangle-scheduler`).
+#[test]
+fn the_committed_png_pair_has_the_reference_distance() {
+    assert_distance(PATTERN_PNG, NOISY_PNG, 0.007_338_569_695_373, 1e-10);
+    assert_eq!(distance(PATTERN_PNG, &rgb(pattern)), 0.0);
+    assert_eq!(distance(NOISY_PNG, &rgb(noisy)), 0.0);
 }
 
 #[test]

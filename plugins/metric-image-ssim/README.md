@@ -33,14 +33,18 @@ mean. This matches `skimage.metrics.structural_similarity` with
 `gaussian_weights=True, sigma=1.5, use_sample_covariance=False,
 data_range=255`.
 
-The channels are red, green and blue (one channel if both images are gray;
-a gray image against a color one is read as equal red, green and blue). Alpha
-is one more channel when either image has a pixel that is not opaque. Color is
-not premultiplied, so color under transparent pixels counts.
+The channels are red, green and blue; a gray image is read as equal red, green
+and blue. Alpha is one more channel when either image has a pixel that is not
+opaque. Color is not premultiplied, so color under transparent pixels counts.
 
 ```text
 d(a, b) = 1 - mean over channels of SSIM,  in [0, 2]
 ```
+
+This also holds when both images are gray: gray is computed once and counted as
+three channels, so with alpha the mean is `(3 * gray + alpha) / 4`, not the mean
+of the two stored channels. A gray image therefore has the same distances as its
+RGB or RGBA form.
 
 `d` is `0` for equal samples and `+inf` (never agrees) when an output is
 refused, the dimensions differ, or a side is under 11 pixels and the images
@@ -62,6 +66,6 @@ incomparable.
 ## Tests
 
 `cargo test` runs the decoders and the math natively. The expected values come
-from `testdata/reference.py` (scikit-image), which also writes the JPEG test
-files. JPEG decoders round differently, so those values are compared with a
+from `testdata/reference.py` (scikit-image), which also writes the PNG and JPEG
+test files. JPEG decoders round differently, so those values are compared with a
 tolerance.
