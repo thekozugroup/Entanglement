@@ -3053,6 +3053,9 @@ cosign_issuer = 'https://token\.actions\.githubusercontent\.com'
   again after 30 s, then at growing intervals of at most 10 minutes, until
   they are loaded or refused for another reason. A daemon that stops ends a
   running check.
+- `[plugins] disabled` is read again when a check has ended. A plugin that was
+  disabled in the meantime is not loaded (`E0759`), whether the operator or a
+  later try of the daemon asked for it.
 - `plugins install <NAME>` and `quickstart` build on this machine, without a
   cosign signature. They are refused (`E0231`) before anything is built or
   written, so an installed plugin stays as it is. Build the plugin with

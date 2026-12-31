@@ -494,12 +494,10 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         }
     });
     if kernel.cosign_policy().is_some() {
-        let (kernel, registry) = (kernel.clone(), registry.clone());
+        let state = state.clone();
         tokio::spawn(async move {
             entangle_bin::plugin_state::retry_unchecked(
-                &kernel,
-                &plugin_state,
-                Some(&registry),
+                &state,
                 entangle_bin::plugin_state::RETRY_FIRST,
             )
             .await;
