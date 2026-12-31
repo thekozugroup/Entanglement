@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-Covers the work since commit `43cdef5`, up to commit `6080554` (694 non-merge commits). No release has been published.
+Covers the work since commit `43cdef5`, up to commit `834c4467` (895 non-merge commits). No release has been published.
 
 ### Changes that need action
 
@@ -60,7 +60,7 @@ Transports and scheduling
 - A transport is chosen per peer, in the order of `[mesh] transports`, with `[mesh] preferred` and `[mesh.overrides]`. The next one is tried only if a connection fails. Metrics and diag name the transport.
 - Peer addresses may name a host, and may name a relay (`?relay=<url>`); `[scheduler] relay_urls` selects other relays than the public ones. Relays and `relay_urls` have an effect only with `"iroh"` in `[mesh] transports`. Two devices that both use relays learn each other's relay address when they pair over the network; after `entangle pair --manual`, and for a peer found over mDNS, copy the address with `?relay=` by hand. A peer is dialled over every address and relay that is known; `[scheduler] bind` takes one IPv4 and one IPv6 address.
 - Placement by measured values: every node asks its workers about every 20 s for their cores, memory, GPU, NPU, load, cost and loaded plugins. A one-shot task goes to a node that has the plugin and what the task asks for, a free node before a busy one, and this node is a candidate for its own tasks. `[scheduler] task_slots` and `cost` set what a node tells the others. Until the first report a peer counts with the hardware of its mDNS advert, or else as one core with no memory, GPU or NPU. If no node can run a task, `ENTANGLE-E0404` names what each one lacks.
-- `entangle diag mesh [--probe]`, `entangle mesh routes`.
+- `entangle diag mesh [--probe]` and `entangle mesh routes`: for each peer whether it is reachable, which paths are only configured or did not answer, and when it last answered (kept in `last-seen.toml`).
 
 Integrity
 - `SemanticEquivalent` with signed metric components (`entangle:integrity/metric`), run on the verifier, with an output size limit before the metric loads.

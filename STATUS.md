@@ -1,6 +1,6 @@
 # Status
 
-Snapshot of the code on `claude/pensive-darwin-8e8jd5` at commit `6080554`.
+Snapshot of the code on `claude/pensive-darwin-8e8jd5` at commit `834c4467`.
 `main` is still at `43cdef5`, the commit this work started from. Nothing is
 tagged or released.
 
@@ -8,35 +8,34 @@ tagged or released.
 
 | Commit | Check | Result |
 |---|---|---|
-| `6080554` | formatting (`cargo fmt --check`) | clean |
-| `6080554` | clippy, warnings are errors | clean |
-| `62ab650` | complete test suite (`cargo nextest`) | 2,825 passed, 2 failed, 8 skipped. Both failures were errors in test code |
-| `6080554` | tests of what changed after `62ab650`, with the two corrected tests | 562 passed, 0 failed |
-| `e730112` | the 5 skipped tests that need multicast, in a private network namespace | 5 passed |
-| `62ab650` | doc tests | 5 passed, 0 failed, 4 ignored |
-| `6080554` | rustdoc, warnings are errors | clean |
+| `834c4467` | formatting (`cargo fmt --check`) | clean |
+| `834c4467` | clippy, warnings are errors | clean |
+| `834c4467` | complete test suite (`cargo nextest`) | 3,419 passed, 0 failed, 8 skipped |
+| `834c4467` | 7 of the 8 skipped tests: they need multicast, and ran in a private network namespace | 7 passed |
+| `834c4467` | doc tests | 5 passed, 0 failed, 4 ignored |
+| `834c4467` | rustdoc, warnings are errors | clean |
 | `43cdef5` | complete test suite, for comparison | 624 passed, 0 failed, 28 ignored |
 
 What these numbers do not cover:
 
-- The code changed after `6080554`. The complete check of the newer code is running,
+- The code changed after `834c4467`. The complete check of the newer code is running,
   and this table is updated when it has ended.
 - All results come from Linux. Continuous integration on macOS and on ARM has
   not run on this branch.
-- Independent reviewers have read all work merged up to `e730112`, and their
-  findings are corrected. A second check of the last corrections is still running.
+- Independent reviewers have read all work merged up to `834c4467`. Most of their
+  findings are corrected; work on the last ones is not finished.
 - No test ran on several physical machines. Tests with two nodes run two daemons
   or two endpoints on one machine. The scripts in `scripts/acceptance`
   ([`docs/testing.md`](docs/testing.md)) use separate networks, a private tailnet and
   a real Docker daemon on one machine; they pass there.
-- 8 tests are ignored on `6080554`. Five need a network with multicast (mDNS
-  discovery and pairing); no CI job runs them yet. Three are empty and test
-  nothing: `pair_round_trip_happy_path` and `pair_wrong_code_aborts`, whose
-  subjects other tests cover with two processes, and
+- 8 tests are ignored on `834c4467`. Seven need a network with multicast (mDNS
+  discovery and pairing); no CI job runs them yet. One is empty and tests nothing:
   `mesh_peers_merges_sighted_and_trusted`.
+- The machines that ran these tests cannot put memory and process limits on a
+  control group. The tests of these limits pass there without testing them.
 
 The trust footprint (`cargo xtask loc-budget`, CI job `trust-footprint`) is
-19,601 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust
+24,435 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust
 1.91.1.
 
 ## Acceptance matrix (architecture.md §16)
