@@ -188,7 +188,7 @@ service_name = "entangled"
 | `[metrics]` | `enabled`, `listen`, `allow_non_loopback` | bool, `ip:port`, bool | `false`, `127.0.0.1:9464`, `false` | Prometheus scrape endpoint (§14). A non-loopback `listen` is refused (`ENTANGLE-E0656`) unless `allow_non_loopback = true`. |
 | `[telemetry.otlp]` | `enabled`, `endpoint`, `service_name`, `include_plugin_output` | bool, URL, string, bool | `false`, `http://localhost:4318`, `entangled`, `false` | OTLP/HTTP trace export (§14). `endpoint` must be `http://`; `4318` is OTLP/HTTP (`4317` is gRPC, which is not spoken). `include_plugin_output` also sends what plugins print (§14b). |
 | `[security]` | `max_tier_allowed` | integer 1–5 | `5` | Ceiling on the plugin tier the daemon will load (`Tier::Native` = 5 down to `Tier::Pure` = 1). A load above the ceiling is refused with `ENTANGLE-E0043` before anything is verified, granted or written. **`4` disables tier-5 native plugins globally; `3` disables every native plugin.** Out-of-range values (`0` or `>5`) fail to parse. |
-| `[security]` | `allow_unsandboxed_native` | bool | `false` | Run native (tier 4–5) plugins on a host that has **no** OS sandbox primitive. Off: such plugins are refused with `ENTANGLE-E0700`. No effect on hosts that have one — the sandbox is then always engaged. See §12. |
+| `[security]` | `allow_unsandboxed_native` | bool | `false` | Run native (tier 4–5) plugins where the host cannot isolate them as they need. Off: a plugin is refused on a host with **no** OS sandbox primitive (`ENTANGLE-E0700`), on one that cannot take the network away (`ENTANGLE-E0701`), and, if it has `net.lan` or `net.wan`, on one that cannot limit it to the granted destinations (`ENTANGLE-E0672`). The layers that the host has are engaged in any case. See §12. |
 | `[security]` | `deny_capabilities` | array of strings | `[]` | Capabilities the broker never grants to any plugin, whatever its manifest declares (spec §4.5): exact keys (`"net.wan"`, `"storage.share.photos"`, `"custom.telemetry"`), family prefixes (`"net.*"`, `"storage.*"`, `"storage.share.*"`, `"compute.*"`, `"custom.*"`) or `"*"`. A plugin that declares a denied capability **still loads, without it**; see §18. An invalid pattern (e.g. `"net.wann"`) is a startup error, `ENTANGLE-E0126`. Omitted from the file the CLI writes when empty. |
 | `[wrappers]` | `install` | bool | `false` | Opt-in record for the shell shim. `entangle wrapper enable` sets `true`, `disable` sets `false`; setting `false` by hand silences an installed shim at once (it checks this key whenever an agent host is launched outside a session). The daemon ignores it. See §15. |
 | `[plugins]` | `disabled` | array of strings | `[]` | Plugin ids the kernel refuses to load (`ENTANGLE-E0759`): written by a tier-ceiling lowering (§16) and by `entangle plugins disable <id>`; `entangle plugins enable <id>` removes an id. Honoured by the daemon (re-read before every `plugins load`, no restart needed) and by the CLI's `--allow-local` kernel. |
@@ -302,7 +302,10 @@ then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 13. `disk-space` — warns below 1 GiB free on the filesystem hosting `~/.entangle` (or `/tmp` if that dir doesn't exist yet).
 14. `clock-skew` — compares the daemon's clock to the local clock via a `time` RPC; `warn` above 2s drift, **`fail`** above 30s (biscuit-auth tokens have only ±60s allowance, so severe drift breaks cross-node auth and pairing TOFU).
 
-Further lines follow these: `agent sandbox` (after `sandbox trial`) reports
+Further lines follow these: `plugin network` (after `OS sandbox`) reports
+whether a native plugin with `net.lan` or `net.wan` is limited to the
+destinations it was granted, and **warns** when it would be refused or could
+reach more (§12). `agent sandbox` (after `sandbox trial`) reports
 what `entangle agent run` would engage on an agent subprocess on this host —
 the Landlock filesystem allowlist, the seccomp socket filter and
 `no_new_privs` — and always states that network egress is not restricted. It
@@ -1119,9 +1122,9 @@ the profile; everything else is denied.
 
 | Layer (Linux) | What it does |
 |---|---|
-| Landlock (ABI ≥ 1) | Filesystem allowlist: the staged binary (read+exec), system libraries and loader cache (read+exec), the package directory (read), the plugin's storage scopes (read+write, never exec), `/dev/null`. Scopes are resolved without following symbolic links (the daemon resolves its own data and package directories first), so a plugin that can write into a share cannot redirect another plugin's grant with a planted link. ABI ≥ 4: TCP bind/connect denied unless networking is granted. ABI ≥ 6: signals and abstract Unix sockets scoped to the sandbox (the plugin cannot signal the daemon). Below ABI 6 the plan is reported as *reduced*: the plugin runs under the daemon's uid with no PID namespace and can signal it. |
-| user + network namespace | When unprivileged user namespaces work: the plugin sees only a downed loopback. |
-| seccomp-bpf | `socket()` and `socketpair()` refused for every address family not granted (`AF_UNIX` only with `host.docker-socket` — this is what keeps the daemon's RPC socket out of reach); creating or joining namespaces refused (`clone3` reports `ENOSYS`, libc falls back to `clone`); `prlimit`/`setpriority`/`sched_set*`/`ioprio_set` refused on any process but the plugin itself (it shares the daemon's uid); `keyctl`/`add_key`/`request_key` refused; `setsid`/`setpgid` refused (descendants stay in the group that is killed); `io_uring_setup`, x32 and foreign-arch syscalls refused. |
+| Landlock (ABI ≥ 1) | Filesystem allowlist: the staged binary (read+exec), system libraries and loader cache (read+exec), the package directory (read), the plugin's storage scopes (read+write, never exec), `/dev/null`. Scopes are resolved without following symbolic links (the daemon resolves its own data and package directories first), so a plugin that can write into a share cannot redirect another plugin's grant with a planted link. ABI ≥ 4: TCP bind denied, and TCP connect except to the port of the egress proxy. ABI ≥ 6: signals and abstract Unix sockets scoped to the sandbox (the plugin cannot signal the daemon). Below ABI 6 the plan is reported as *reduced*: the plugin runs under the daemon's uid with no PID namespace and can signal it. |
+| user + network namespace | When unprivileged user namespaces work: the plugin sees only a loopback interface of its own. It is down without a network grant; with one, the egress proxy listens on it. |
+| seccomp-bpf | `socket()` and `socketpair()` refused for every address family not granted (with a network grant only TCP sockets; `AF_UNIX` only with `host.docker-socket` — this is what keeps the daemon's RPC socket out of reach); creating or joining namespaces refused (`clone3` reports `ENOSYS`, libc falls back to `clone`); `prlimit`/`setpriority`/`sched_set*`/`ioprio_set` refused on any process but the plugin itself (it shares the daemon's uid); `keyctl`/`add_key`/`request_key` refused; `setsid`/`setpgid` refused (descendants stay in the group that is killed); `io_uring_setup`, x32 and foreign-arch syscalls refused. |
 | process | no capabilities (ambient, bounding, effective, permitted and inheritable sets emptied — a daemon run as root does not hand root to its plugins), a fresh, empty session keyring (the daemon's or login session's keys are not reachable; with seccomp the key syscalls are refused outright), `no_new_privs`, `RLIMIT_CORE=0`, address-space / CPU-time / fd rlimits, inherited fds closed at exec, empty environment, own process group (killed on timeout or when the invocation is dropped), killed if the spawning daemon/CLI dies (`PR_SET_PDEATHSIG`). |
 
 Fallbacks: **bubblewrap** when Landlock is absent; **Seatbelt** (`sandbox-exec
@@ -1138,9 +1141,66 @@ reported as *reduced* (UDP not isolated) rather than silently accepted.
 | `storage.local { scope = "plugin" }` | `~/.entangle/data/plugins/<publisher>/<name>` = `$ENTANGLE_DATA_DIR` = `$HOME` = cwd; rw, or ro with `mode = "ro"` |
 | `storage.local { scope = "shared" }` | `~/.entangle/data/shared` = `$ENTANGLE_SHARED_DIR`; rw, or ro with `mode = "ro"` |
 | `storage.share.<n>` | `~/.entangle/data/shares/<n>` (ro / rw / rw-scoped per mode) = `$ENTANGLE_SHARE_<N>`; `<n>` must match `[a-z0-9][a-z0-9_-]*`, so a share can never name a path outside `shares/` (`ENTANGLE-E0743`) |
-| `net.lan`, `net.wan` | IP networking as a whole (no per-host allowlist yet — wasm plugins get per-address rules, §18); an operator denial of either refuses both to a native plugin |
+| `net.lan`, `net.wan` | TCP to the granted destinations through the egress proxy (below), nothing else; an operator denial of either refuses both to a native plugin |
 | `compute.gpu` | read, write and ioctl on `/dev/dri`, `/dev/kfd`, `/dev/nvidia*` when present (ordinary scopes never get device ioctls) |
 | `host.docker-socket` | rw `/var/run/docker.sock` (when it exists at the time of the call) + `AF_UNIX` sockets |
+
+**Network grants.** A plugin with `net.lan` or `net.wan` runs in a network
+namespace of its own. The daemon runs a small proxy for each call and passes
+its address in `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (and their lower-case
+forms; `http://127.0.0.1:15128` inside the namespace). The proxy speaks HTTP
+(`CONNECT` and requests with an absolute `http://` URI) and SOCKS5 (`CONNECT`).
+It checks each destination before it resolves a name:
+
+* `net.wan { hosts }` allows the listed names and addresses with their ports.
+  Names are resolved by the daemon; a name that leads to a private address is
+  refused unless `net.lan` is granted too. The addresses of a name stay the same
+  during a call.
+* `net.lan` allows addresses in private networks (RFC 1918, unique-local IPv6),
+  no names.
+* Loopback, link-local, cloud metadata and reserved addresses and the
+  addresses of the host itself are always refused. This differs from wasm
+  plugins, for which link-local addresses belong to `net.lan` (§18).
+
+A refused destination is answered with `ENTANGLE-E0676` (HTTP status 403,
+SOCKS5 reply 2) and logged under the target `entangle::egress`: once per
+destination and call, at most 10, then one line with the total. An allowed
+destination that is not reached gives `ENTANGLE-E0677` (502, reply 4). Names with
+`_` are not accepted. A call has at most 32 connections, all native plugins of a
+daemon together 256.
+
+*Changed behaviour:* a program that ignores the proxy variables has no network,
+and there is no UDP, so a plugin cannot send DNS queries itself.
+
+*What it does not do:* the proxy does not look into TLS. A server behind a
+shared address can be asked for another name than the one that was checked,
+and a granted host can be used to carry data out.
+
+This needs Landlock, seccomp and unprivileged user namespaces together. Where
+one is missing the plugin is refused with `ENTANGLE-E0672`. Ubuntu 23.10 and later
+restrict user namespaces with AppArmor. Allow them for the daemon alone with a
+profile that contains `userns,` for its binary, for example in
+`/etc/apparmor.d/entangled` (not tested here):
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+profile entangled /usr/local/bin/entangled flags=(unconfined) {
+  userns,
+}
+```
+
+`sysctl kernel.apparmor_restrict_unprivileged_userns=0` allows them for every
+program. With `[security] allow_unsandboxed_native = true` the plugin loads
+all the same, with the layers there are; the log and `entangle doctor` name what
+is not enforced. With Landlock ABI ≥ 4 and seccomp these are: the rules name
+ports, not hosts, so a server anywhere that listens on the port number of the
+proxy is reachable directly, and `listen()` without `bind()` still opens a
+random port on all interfaces.
+
+On macOS the Seatbelt profile allows connections to the proxy on the host's
+loopback address only. There the proxy URL contains a password, because every
+local user can connect to that address.
 
 **Where things live.** Verified binaries are staged (never run from the
 package directory) under `~/.entangle/native/entangle-native-<name>-<random>/`
@@ -1151,7 +1211,7 @@ copies a running daemon still uses are kept. Plugin stderr is logged under the
 `entangle::native` tracing target, bounded per invocation.
 
 **No primitive at all.** Native plugins are refused with `ENTANGLE-E0700`
-unless the operator sets `allow_unsandboxed_native = true`, in which case
+unless the operator sets `allow_unsandboxed_native = true`; in that case
 they run with only the process layer (and seccomp/namespaces if available) —
 `entangle doctor` then warns on every run.
 
@@ -1159,7 +1219,8 @@ they run with only the process layer (and seccomp/namespaces if available) —
 architecture, the primitives the host offers, and the layers a tier-5 plugin
 would get with and without network access. It reports what probing found and
 runs nothing under the sandbox. `entangle doctor` shows the plan without
-network access (check 11) and runs a real trial under it (check 12).
+network access (check 11), the one with it (`plugin network`), and runs a real
+trial under the first (check 12).
 
 Known limits: on a host without seccomp, descendants that call `setsid()`
 escape the timeout kill (they stay sandboxed); no cgroup accounting; Landlock (through ABI 7) does not cover
@@ -2391,11 +2452,10 @@ Each is granted unless the operator's policy refuses it:
   network, `capability.fetch` answers `not-granted` with `ENTANGLE-E0124`.
   This follows §4.5, where the deny decision is made per capability request,
   and lets an operator run a plugin with less than it asked for; plugins are
-  expected to degrade gracefully. A native plugin's OS sandbox can only allow
-  or forbid IP networking as a whole, so for a native plugin denying either
-  `net.lan` or `net.wan` denies both — `deny_capabilities = ["net.wan"]`
-  leaves a native plugin no network at all rather than a `net.lan` grant that
-  would reach the WAN too.
+  expected to degrade gracefully. For a native plugin denying either
+  `net.lan` or `net.wan` denies both, because on a host with
+  `allow_unsandboxed_native` either one can be the whole network —
+  `deny_capabilities = ["net.wan"]` leaves a native plugin no network at all.
 
 These load-time grants are what both runtimes build the sandbox from: the
 OS-sandbox profile for native plugins (§12), the WASI context for wasm

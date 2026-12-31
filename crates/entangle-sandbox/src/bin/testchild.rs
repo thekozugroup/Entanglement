@@ -9,6 +9,14 @@
 //! | `write:<path>=<data>`| create/truncate + write; ok("written") or err(errno)   |
 //! | `connect:<addr>`     | TCP connect; ok("connected") or err(errno)             |
 //! | `udp:<addr>`         | UDP socket + send_to; ok("sent") or err(errno)         |
+//! | `proxy:<host:port>`  | `CONNECT` through `$HTTPS_PROXY` to an echo server; ok("echoed") or err(status and body) |
+//! | `bind:<addr>`        | TCP listen; ok("listening") or err(errno)              |
+//! | `local-server`       | listen on 127.0.0.1 and connect to it; ok("served")    |
+//! | `mptcp`              | `socket(AF_INET, SOCK_STREAM, IPPROTO_MPTCP)`          |
+//! | `fds`                | ok(numbers of the open descriptors above stderr)       |
+//! | `pty`                | open a pseudo terminal pair; ok("pty") or err(errno)   |
+//! | `socketpair:<n>`     | `socketpair(AF_UNIX, n)`; ok("pair") or err(errno)     |
+//! | `abstract:<name>`    | connect to an abstract Unix socket                     |
 //! | `unix:<path>`        | Unix-socket connect; ok("connected") or err(errno)     |
 //! | `unix-dgram:<path>`  | `socketpair(AF_UNIX, SOCK_DGRAM)` + `sendto(path)`     |
 //! | `unshare`            | `unshare(CLONE_NEWUSER\|CLONE_NEWNET)`; ok or err(errno) |
@@ -73,6 +81,37 @@ fn handle(req: &str) -> Result<Vec<u8>, String> {
                 Err("unsupported".into())
             }
         }
+        "proxy" => through_proxy(arg),
+        "bind" => std::net::TcpListener::bind(arg)
+            .map(|_| b"listening".to_vec())
+            .map_err(|e| errno_msg(&e)),
+        "local-server" => {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| errno_msg(&e))?;
+            let addr = listener.local_addr().map_err(|e| errno_msg(&e))?;
+            let _client = std::net::TcpStream::connect(addr).map_err(|e| errno_msg(&e))?;
+            listener.accept().map_err(|e| errno_msg(&e))?;
+            Ok(b"served".to_vec())
+        }
+        "mptcp" => open_socket(libc::AF_INET, libc::SOCK_STREAM, 262),
+        "fds" => {
+            let open: Vec<String> = (3..1024)
+                // SAFETY: fcntl on any integer; EBADF for a closed one.
+                .filter(|fd| unsafe { libc::fcntl(*fd, libc::F_GETFD) } >= 0)
+                .map(|fd| fd.to_string())
+                .collect();
+            Ok(open.join(",").into_bytes())
+        }
+        "pty" => pty(),
+        "socketpair" => {
+            let ty: libc::c_int = arg.parse().map_err(|e| format!("bad type: {e}"))?;
+            let mut fds = [0 as libc::c_int; 2];
+            // SAFETY: `fds` is a valid out-array of two descriptors.
+            if unsafe { libc::socketpair(libc::AF_UNIX, ty, 0, fds.as_mut_ptr()) } != 0 {
+                return Err(errno_msg(&io::Error::last_os_error()));
+            }
+            Ok(b"pair".to_vec())
+        }
+        "abstract" => abstract_connect(arg),
         "unix-dgram" => unix_dgram(arg),
         "unshare" => {
             #[cfg(target_os = "linux")]
@@ -189,6 +228,119 @@ fn handle(req: &str) -> Result<Vec<u8>, String> {
             .map_err(|_| "unset".to_owned()),
         other => Err(format!("unknown command {other:?}")),
     }
+}
+
+/// Ask the proxy named in the environment for a tunnel to `target`, an echo
+/// server, and use it. The error is the status code and the body.
+fn through_proxy(target: &str) -> Result<Vec<u8>, String> {
+    let url = std::env::var("HTTPS_PROXY").map_err(|_| "HTTPS_PROXY is not set".to_owned())?;
+    let rest = url.strip_prefix("http://").ok_or("not an http proxy")?;
+    let (login, address) = match rest.rsplit_once('@') {
+        Some((login, address)) => (Some(login), address),
+        None => (None, rest),
+    };
+    let mut s = std::net::TcpStream::connect(address).map_err(|e| errno_msg(&e))?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(20)));
+    let mut request = format!("CONNECT {target} HTTP/1.1\r\n");
+    if let Some(login) = login {
+        request.push_str(&format!(
+            "Proxy-Authorization: Basic {}\r\n",
+            base64(login.as_bytes())
+        ));
+    }
+    request.push_str("\r\n");
+    s.write_all(request.as_bytes()).map_err(|e| errno_msg(&e))?;
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if s.read(&mut byte).map_err(|e| errno_msg(&e))? == 0 {
+            return Err("the proxy closed the connection".into());
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let status = head.split(' ').nth(1).unwrap_or_default().to_owned();
+    if status != "200" {
+        let mut body = String::new();
+        let _ = s.read_to_string(&mut body);
+        return Err(format!("status={status} {}", body.trim_end()));
+    }
+    s.write_all(b"ping").map_err(|e| errno_msg(&e))?;
+    let mut echo = [0u8; 4];
+    s.read_exact(&mut echo).map_err(|e| errno_msg(&e))?;
+    if &echo != b"ping" {
+        return Err("wrong echo".into());
+    }
+    Ok(b"echoed".to_vec())
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .chain([0u8; 2].iter())
+            .take(3)
+            .fold(0u32, |n, b| n << 8 | u32::from(*b));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(DIGITS[(n >> (18 - 6 * i)) as usize & 63]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn open_socket(
+    family: libc::c_int,
+    ty: libc::c_int,
+    protocol: libc::c_int,
+) -> Result<Vec<u8>, String> {
+    // SAFETY: integer-only libc call.
+    let fd = unsafe { libc::socket(family, ty, protocol) };
+    if fd < 0 {
+        return Err(errno_msg(&io::Error::last_os_error()));
+    }
+    // SAFETY: closing the descriptor just created.
+    unsafe { libc::close(fd) };
+    Ok(b"socket".to_vec())
+}
+
+/// Open a pseudo terminal the way a shell or a test runner does.
+fn pty() -> Result<Vec<u8>, String> {
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: valid out-pointers; name, attributes and size are optional.
+    let r = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if r != 0 {
+        return Err(errno_msg(&io::Error::last_os_error()));
+    }
+    Ok(b"pty".to_vec())
+}
+
+#[cfg(target_os = "linux")]
+fn abstract_connect(name: &str) -> Result<Vec<u8>, String> {
+    use std::os::linux::net::SocketAddrExt as _;
+    let addr =
+        std::os::unix::net::SocketAddr::from_abstract_name(name).map_err(|e| errno_msg(&e))?;
+    std::os::unix::net::UnixStream::connect_addr(&addr)
+        .map(|_| b"connected".to_vec())
+        .map_err(|e| errno_msg(&e))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn abstract_connect(_name: &str) -> Result<Vec<u8>, String> {
+    Err("unsupported".into())
 }
 
 /// `socketpair(AF_UNIX, SOCK_DGRAM)`, then send "escaped" from one end to the

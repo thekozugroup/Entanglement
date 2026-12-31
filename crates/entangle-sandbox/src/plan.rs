@@ -7,17 +7,21 @@
 
 use std::path::PathBuf;
 
+use crate::egress::EgressEnforcement;
 use crate::error::SandboxError;
 use crate::probe::{HostSupport, Platform};
-use crate::profile::SandboxProfile;
+use crate::profile::{Network, SandboxProfile};
 
 /// Operator policy for native plugins.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
     /// `[security] allow_unsandboxed_native`: when `true`, a native plugin may
-    /// run *without* an OS sandbox on a host that has none. Default `false`:
-    /// such a plugin is refused with `ENTANGLE-E0700`. It has no effect on a
-    /// host that does have a primitive — the sandbox is then always engaged.
+    /// run with less isolation than it needs, where the host cannot do
+    /// better: *without* an OS sandbox on a host that has none (else
+    /// `ENTANGLE-E0700`), with the network where nothing can take it away
+    /// (else `ENTANGLE-E0701`), and with more of the network than it was
+    /// granted where nothing limits it (else `ENTANGLE-E0672`). Default
+    /// `false`. Whatever layers the host has are engaged in any case.
     pub allow_unsandboxed: bool,
 }
 
@@ -48,8 +52,10 @@ pub enum Mechanism {
 /// How completely the child is cut off from the network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkIsolation {
-    /// The profile grants networking.
+    /// The profile grants all networking.
     Granted,
+    /// The profile grants some destinations, through the egress proxy.
+    Scoped(EgressEnforcement),
     /// No IP networking at all (network namespace and/or seccomp socket
     /// filter, or the Seatbelt / bubblewrap equivalent).
     Denied,
@@ -89,10 +95,11 @@ impl Plan {
     /// every other process of that user.
     pub fn is_degraded(&self) -> bool {
         matches!(self.mechanism, Mechanism::Unsandboxed)
-            || matches!(
-                self.network,
-                NetworkIsolation::TcpOnly | NetworkIsolation::NotIsolated
-            )
+            || match self.network {
+                NetworkIsolation::TcpOnly | NetworkIsolation::NotIsolated => true,
+                NetworkIsolation::Scoped(e) => !e.is_enforced(),
+                NetworkIsolation::Granted | NetworkIsolation::Denied => false,
+            }
             || self.signals_unscoped()
             || self.unfiltered()
     }
@@ -133,11 +140,23 @@ impl Plan {
         }
         let net = match self.network {
             NetworkIsolation::Granted => "network granted",
+            NetworkIsolation::Scoped(e) if e.is_enforced() => {
+                "network limited to the granted destinations"
+            }
+            NetworkIsolation::Scoped(_) => {
+                "network NOT limited to the granted destinations (operator opt-out)"
+            }
             NetworkIsolation::Denied => "network denied",
             NetworkIsolation::TcpOnly => "network: TCP denied, UDP NOT isolated (reduced)",
             NetworkIsolation::NotIsolated => "network NOT isolated (operator opt-out)",
         };
         let mut out = format!("{}; {net}", layers.join(" + "));
+        if let NetworkIsolation::Scoped(e) = self.network {
+            for gap in e.gaps() {
+                out.push_str("; ");
+                out.push_str(gap);
+            }
+        }
         if self.unfiltered() {
             out.push_str(
                 "; NO seccomp: Unix sockets (the daemon's RPC socket included) and \
@@ -168,6 +187,12 @@ impl Plan {
 ///    `ENTANGLE-E0700` (no primitive) or `ENTANGLE-E0701` (a primitive, but no
 ///    way to take the network away).
 ///
+/// A profile with [`Network::Scoped`] needs Landlock, a network namespace of
+/// its own and seccomp together: without Landlock a program can act through
+/// files, without seccomp through Unix sockets. If one is missing it is
+/// refused with `ENTANGLE-E0672`, or with [`Policy::allow_unsandboxed`]
+/// started with the layers there are.
+///
 /// macOS: Seatbelt when `sandbox-exec` exists, else as step 3.
 pub fn plan(
     profile: &SandboxProfile,
@@ -184,7 +209,10 @@ pub fn plan(
                 landlock_net: false,
                 landlock_scopes: false,
                 no_new_privs: false,
-                network: granted_or(profile, NetworkIsolation::Denied),
+                network: match profile.network {
+                    Network::Scoped => NetworkIsolation::Scoped(EgressEnforcement::Seatbelt),
+                    _ => granted_or(profile, NetworkIsolation::Denied),
+                },
             }),
             None if policy.allow_unsandboxed => Ok(Plan {
                 mechanism: Mechanism::Unsandboxed,
@@ -205,12 +233,69 @@ pub fn plan(
     }
 }
 
+/// The isolation where no layer limits a scoped network.
 fn granted_or(profile: &SandboxProfile, otherwise: NetworkIsolation) -> NetworkIsolation {
-    if profile.allow_network {
-        NetworkIsolation::Granted
-    } else {
-        otherwise
+    match profile.network {
+        Network::None => otherwise,
+        Network::Scoped => NetworkIsolation::Scoped(EgressEnforcement::Advisory),
+        Network::Open => NetworkIsolation::Granted,
     }
+}
+
+/// See [`plan`] about [`Network::Scoped`].
+fn plan_scoped(host: &HostSupport, policy: Policy) -> Result<Plan, SandboxError> {
+    let abi = host.landlock_abi.filter(|a| *a >= 1);
+    let mut missing = Vec::new();
+    if abi.is_none() {
+        missing.push("Landlock");
+    }
+    if !host.net_namespace {
+        missing.push(if host.user_namespaces {
+            "a usable loopback interface in a network namespace"
+        } else {
+            "unprivileged user namespaces"
+        });
+    }
+    if !host.seccomp {
+        missing.push("seccomp filters");
+    }
+    if !missing.is_empty() && !policy.allow_unsandboxed {
+        return Err(SandboxError::NetworkScopeUnavailable {
+            missing: missing.join(", "),
+        });
+    }
+    if let (None, Some(path)) = (abi, &host.bubblewrap) {
+        // It confines files, but its network is all or nothing.
+        return Ok(Plan {
+            mechanism: Mechanism::Bubblewrap { path: path.clone() },
+            net_namespace: false,
+            seccomp: false,
+            landlock_net: false,
+            landlock_scopes: false,
+            no_new_privs: false,
+            network: NetworkIsolation::Scoped(EgressEnforcement::Advisory),
+        });
+    }
+    let has_tcp_rules = abi.is_some_and(|a| a >= 4);
+    let egress = if host.net_namespace {
+        EgressEnforcement::Namespace
+    } else if has_tcp_rules && host.seccomp {
+        EgressEnforcement::LandlockPort
+    } else {
+        EgressEnforcement::Advisory
+    };
+    Ok(Plan {
+        mechanism: match abi {
+            Some(abi) => Mechanism::Landlock { abi },
+            None => Mechanism::Unsandboxed,
+        },
+        net_namespace: host.net_namespace,
+        seccomp: host.seccomp,
+        landlock_net: has_tcp_rules && egress != EgressEnforcement::Advisory,
+        landlock_scopes: abi.is_some_and(|a| a >= 6),
+        no_new_privs: true,
+        network: NetworkIsolation::Scoped(egress),
+    })
 }
 
 fn plan_linux(
@@ -218,13 +303,16 @@ fn plan_linux(
     host: &HostSupport,
     policy: Policy,
 ) -> Result<Plan, SandboxError> {
+    if profile.network == Network::Scoped {
+        return plan_scoped(host, policy);
+    }
     let mut network_blocker: Option<String> = None;
     // Landlock that works but cannot take the network away.
     let mut landlock_without_network: Option<u32> = None;
 
     if let Some(abi) = host.landlock_abi.filter(|a| *a >= 1) {
         let landlock_scopes = abi >= 6;
-        if profile.allow_network {
+        if profile.network == Network::Open {
             return Ok(Plan {
                 mechanism: Mechanism::Landlock { abi },
                 net_namespace: false,
@@ -294,12 +382,12 @@ fn plan_linux(
             });
         }
         // No filesystem confinement, but keep whatever network layers exist.
-        let (net_namespace, seccomp) = if profile.allow_network {
+        let (net_namespace, seccomp) = if profile.network == Network::Open {
             (false, host.seccomp)
         } else {
             (host.user_namespaces, host.seccomp)
         };
-        let network = if profile.allow_network {
+        let network = if profile.network == Network::Open {
             NetworkIsolation::Granted
         } else if net_namespace || seccomp {
             NetworkIsolation::Denied
@@ -334,6 +422,7 @@ mod tests {
             platform: Platform::Linux,
             landlock_abi: abi,
             user_namespaces: userns,
+            net_namespace: userns,
             seccomp,
             bubblewrap: bwrap.then(|| PathBuf::from("/usr/bin/bwrap")),
             sandbox_exec: None,
@@ -489,6 +578,99 @@ mod tests {
         assert!(p.describe().contains("NOT isolated"));
     }
 
+    /// Granted destinations need the namespace, Landlock and seccomp; if one
+    /// is missing the plugin is refused, or runs with what there is.
+    #[test]
+    fn a_scoped_network_is_enforced_or_refused() {
+        use EgressEnforcement::*;
+        let scoped = no_net().network(Network::Scoped);
+        let full = linux(Some(7), true, true, true);
+        for policy in [STRICT, OPT_OUT] {
+            let p = plan(&scoped, &full, policy).unwrap();
+            assert_eq!(p.mechanism, Mechanism::Landlock { abi: 7 });
+            assert!(p.net_namespace && p.seccomp && p.landlock_net && p.no_new_privs);
+            assert_eq!(p.network, NetworkIsolation::Scoped(Namespace));
+            assert!(!p.is_degraded(), "{}", p.describe());
+        }
+
+        let no_loopback = HostSupport {
+            net_namespace: false,
+            ..linux(Some(7), true, true, false)
+        };
+        // (host, what the refusal names, egress with the opt-out, a text
+        // that the opt-out's plan contains)
+        let cases = [
+            (
+                linux(Some(4), false, true, true),
+                "unprivileged user namespaces",
+                LandlockPort,
+                "name ports, not hosts",
+            ),
+            (
+                no_loopback,
+                "loopback",
+                LandlockPort,
+                "random port of all interfaces",
+            ),
+            (
+                linux(Some(3), false, true, false),
+                "user namespaces",
+                Advisory,
+                "ignores the proxy variables",
+            ),
+            (
+                linux(Some(7), true, false, false),
+                "seccomp",
+                Namespace,
+                "Unix sockets",
+            ),
+            (
+                linux(Some(7), false, false, false),
+                "seccomp",
+                Advisory,
+                "ignores the proxy variables",
+            ),
+            (
+                linux(None, true, true, false),
+                "Landlock",
+                Namespace,
+                "NO filesystem sandbox",
+            ),
+            (
+                linux(None, true, true, true),
+                "Landlock",
+                Advisory,
+                "bubblewrap",
+            ),
+        ];
+        for (host, missing, egress, text) in cases {
+            let err = plan(&scoped, &host, STRICT).unwrap_err().to_string();
+            assert!(err.starts_with("ENTANGLE-E0672"), "{err}");
+            assert!(err.contains(missing), "{err}");
+            assert!(err.contains("allow_unsandboxed_native"), "{err}");
+            let p = plan(&scoped, &host, OPT_OUT).unwrap();
+            assert_eq!(p.network, NetworkIsolation::Scoped(egress), "{host:?}");
+            assert_eq!(p.net_namespace, egress == Namespace);
+            assert!(p.is_degraded(), "{}", p.describe());
+            assert!(p.describe().contains(text), "{}", p.describe());
+        }
+
+        let mac = HostSupport {
+            platform: Platform::MacOs,
+            sandbox_exec: Some(PathBuf::from("/usr/bin/sandbox-exec")),
+            ..linux(None, false, false, false)
+        };
+        let p = plan(&scoped, &mac, STRICT).unwrap();
+        assert_eq!(p.network, NetworkIsolation::Scoped(Seatbelt));
+        assert!(!p.is_degraded());
+        let bare = HostSupport {
+            sandbox_exec: None,
+            ..mac
+        };
+        let p = plan(&scoped, &bare, OPT_OUT).unwrap();
+        assert_eq!(p.network, NetworkIsolation::Scoped(Advisory));
+    }
+
     /// The opt-out never weakens a host that has a primitive.
     #[test]
     fn opt_out_does_not_downgrade_an_available_sandbox() {
@@ -521,6 +703,7 @@ mod tests {
             platform: Platform::MacOs,
             landlock_abi: None,
             user_namespaces: false,
+            net_namespace: false,
             seccomp: false,
             bubblewrap: None,
             sandbox_exec: Some(PathBuf::from("/usr/bin/sandbox-exec")),
@@ -545,6 +728,7 @@ mod tests {
             platform: Platform::Unsupported { reason: "windows" },
             landlock_abi: None,
             user_namespaces: false,
+            net_namespace: false,
             seccomp: false,
             bubblewrap: None,
             sandbox_exec: None,

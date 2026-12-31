@@ -247,6 +247,9 @@ pub struct EgressChild {
     pub(crate) gateway_port: Option<u16>,
     /// The password of the proxy, in `HostLoopback` mode.
     password: Option<String>,
+    /// What the child opens in its namespace, in `Namespace` mode.
+    #[cfg(target_os = "linux")]
+    pub(crate) listeners: Option<crate::linux::listener::Listeners>,
 }
 
 /// The user name in the proxy URL of the `HostLoopback` mode.

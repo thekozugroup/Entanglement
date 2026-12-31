@@ -748,6 +748,42 @@ async fn dropping_the_proxy_closes_its_connections() {
     assert!(TcpStream::connect(("127.0.0.1", proxy_port)).await.is_err());
 }
 
+/// Nothing may keep waiting for a child that never opens its listener.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_proxy_ends_with_a_child_that_does_not_start() {
+    let options = options(granted(&["x.org"]), &Names::default());
+    let (proxy, child) = start(options, EgressMode::Namespace).unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!proxy.is_finished(), "waits for the child");
+    drop(child);
+    for _ in 0..1000 {
+        if proxy.is_finished() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the proxy still waits for a child that is gone");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn in_a_namespace_the_gateway_keeps_its_port() {
+    for (gateway, proxy) in [(None, 15128), (Some(40000), 15128), (Some(15128), 15129)] {
+        let options = EgressOptions {
+            gateway_port: gateway,
+            ..options(EgressScope::default(), &Names::default())
+        };
+        let (_proxy, child) = start(options, EgressMode::Namespace).unwrap();
+        let url = format!("http://127.0.0.1:{proxy}");
+        let env: HashMap<_, _> = child.env().into_iter().collect();
+        for name in ["HTTP_PROXY", "https_proxy", "ALL_PROXY"] {
+            assert_eq!(env[name], url, "{name}");
+        }
+        assert_eq!(env["NO_PROXY"], "localhost,127.0.0.1,::1");
+    }
+}
+
 // ── the user's own proxy ─────────────────────────────────────────────────────
 
 fn upstream(vars: &[(&str, String)]) -> Result<Option<UpstreamProxy>, EgressError> {

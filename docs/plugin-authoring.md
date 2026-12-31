@@ -634,10 +634,16 @@ to (`docs/operations.md` §12): with no capabilities, only its own binary and
 the system libraries, no network, no Unix sockets, an empty environment apart
 from `ENTANGLE_PLUGIN_ID`. `storage.local { scope = "plugin" }` adds a private
 directory at `$ENTANGLE_DATA_DIR` — the same host directory a wasm plugin sees
-as `/data`, read-write or read-only per `mode`. For native plugins `net.lan`
-and `net.wan` currently grant IP networking as a whole; the per-address rules
-above apply to wasm plugins. For the same reason an operator who denies either
-one (`[security] deny_capabilities`) denies a native plugin both.
+as `/data`, read-write or read-only per `mode`. With `net.lan` or `net.wan` a
+native plugin reaches the granted destinations through a proxy that the host
+starts for each call. `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (and their
+lower-case forms) name it; it accepts HTTP `CONNECT`, plain HTTP requests with
+an absolute URI, and SOCKS5 `CONNECT` on the same port. Most HTTP clients use
+these variables by themselves. A program that ignores them has no network, and
+there is no UDP and no DNS: the proxy resolves names. A destination that was not
+granted gets status 403 with `ENTANGLE-E0676`, or SOCKS5 reply 2. An operator
+who denies `net.lan` or `net.wan` (`[security] deny_capabilities`) denies a
+native plugin both.
 
 Native plugins are refused on hosts with no sandbox primitive, and operators
 can disable them entirely with `[security] max_tier_allowed = 3` (or tier 5

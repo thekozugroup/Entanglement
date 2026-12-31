@@ -20,12 +20,15 @@
 //!                             -> ERRNO(EPERM)   (not on the daemon)
 //!   nr == setpriority|ioprio_set unless (PROCESS, 0) -> ERRNO(EPERM)
 //!   nr == socket|socketpair:
-//!     domain in allowed set   -> ALLOW
+//!     domain in allowed set   -> ALLOW, with the egress proxy only for TCP
+//!                                and for netlink with NETLINK_ROUTE
 //!     otherwise               -> ERRNO(EACCES)
 //!   otherwise                 -> ALLOW
 //! ```
 
 use std::io;
+
+use crate::profile::Network;
 
 pub(crate) mod agent;
 
@@ -168,11 +171,13 @@ const OFF_NR: u32 = 0;
 const OFF_ARCH: u32 = 4;
 const OFF_ARG0_LO: u32 = 16;
 const OFF_ARG1_LO: u32 = 24;
+const OFF_ARG2_LO: u32 = 32;
 
 const LD_W_ABS: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
 const JEQ_K: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
 const JGE_K: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
 const JSET_K: u16 = (libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K) as u16;
+const AND_K: u16 = (libc::BPF_ALU | libc::BPF_AND | libc::BPF_K) as u16;
 const RET_K: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
 
 pub(crate) const RET_ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
@@ -181,29 +186,56 @@ pub(crate) const RET_EPERM: u32 = libc::SECCOMP_RET_ERRNO | (libc::EPERM as u32)
 pub(crate) const RET_EACCES: u32 = libc::SECCOMP_RET_ERRNO | (libc::EACCES as u32);
 pub(crate) const RET_ENOSYS: u32 = libc::SECCOMP_RET_ERRNO | (libc::ENOSYS as u32);
 
-/// Which address families `socket()` may create.
+/// Which sockets `socket()` may create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SocketPolicy {
-    /// `AF_INET`, `AF_INET6` and `AF_NETLINK` (getaddrinfo needs the latter).
-    pub(crate) inet: bool,
+    /// IP networking, with `AF_NETLINK` (getaddrinfo needs it).
+    pub(crate) network: Network,
     /// `AF_UNIX`.
     pub(crate) unix: bool,
 }
 
 impl SocketPolicy {
-    fn families(self) -> Vec<u32> {
-        let mut f = Vec::new();
+    fn rules(self) -> Vec<(libc::c_int, Sockets)> {
+        let mut rules = Vec::new();
         if self.unix {
-            f.push(libc::AF_UNIX as u32);
+            rules.push((libc::AF_UNIX, Sockets::Any));
         }
-        if self.inet {
-            f.push(libc::AF_INET as u32);
-            f.push(libc::AF_INET6 as u32);
-            f.push(libc::AF_NETLINK as u32);
+        match self.network {
+            Network::None => {}
+            Network::Scoped => rules.extend([
+                (libc::AF_INET, Sockets::Tcp),
+                (libc::AF_INET6, Sockets::Tcp),
+                (libc::AF_NETLINK, Sockets::Protocol(libc::NETLINK_ROUTE)),
+            ]),
+            Network::Open => rules.extend([
+                (libc::AF_INET, Sockets::Any),
+                (libc::AF_INET6, Sockets::Any),
+                (libc::AF_NETLINK, Sockets::Any),
+            ]),
         }
-        f
+        rules
     }
 }
+
+/// The sockets of one address family that may be created.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sockets {
+    Any,
+    /// `SOCK_STREAM` with protocol 0 or `IPPROTO_TCP`. Multipath TCP and SCTP
+    /// are stream sockets too, and Landlock's TCP rules do not cover them.
+    Tcp,
+    /// Only these types.
+    Types(&'static [libc::c_int]),
+    /// Any but these types.
+    NotTypes(&'static [libc::c_int]),
+    /// Only this protocol.
+    Protocol(libc::c_int),
+}
+
+/// `SOCK_TYPE_MASK`: the low bits of `socket()`'s type argument (the rest
+/// are `SOCK_NONBLOCK` / `SOCK_CLOEXEC`).
+const SOCK_TYPE_MASK: u32 = 0xf;
 
 /// An assembled filter program.
 pub(crate) struct Filter {
@@ -223,13 +255,13 @@ fn jump(code: u16, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
     libc::sock_filter { code, jt, jf, k }
 }
 
-/// `if nr == syscall { <block> }`: the block runs (and must end in a
-/// return) when the syscall matches; otherwise it is skipped with the
-/// syscall number still in the accumulator.
-fn guarded(p: &mut Vec<libc::sock_filter>, syscall: u32, block: &[libc::sock_filter]) {
+/// `if value == accumulator { <block> }`, normally with the syscall number in
+/// the accumulator: the block runs (and must end in a return) when they are
+/// equal; otherwise it is skipped with the accumulator unchanged.
+fn guarded(p: &mut Vec<libc::sock_filter>, value: u32, block: &[libc::sock_filter]) {
     let skip = u8::try_from(block.len()).unwrap_or(u8::MAX);
     debug_assert!(block.len() <= usize::from(u8::MAX), "BPF block too long");
-    p.push(jump(JEQ_K, syscall, 0, skip));
+    p.push(jump(JEQ_K, value, 0, skip));
     p.extend_from_slice(block);
 }
 
@@ -238,18 +270,60 @@ fn deny(p: &mut Vec<libc::sock_filter>, syscall: u32, ret: u32) {
     guarded(p, syscall, &[stmt(RET_K, ret)]);
 }
 
-/// Block: allow when the low word of `args[0]` is one of `families`, else
-/// `EACCES`.
-fn family_block(families: &[u32]) -> Vec<libc::sock_filter> {
+/// `return matched` when the accumulator is one of `values`, else `return
+/// otherwise`.
+fn one_of(values: &[libc::c_int], matched: u32, otherwise: u32) -> Vec<libc::sock_filter> {
+    let mut b = Vec::new();
+    for (i, value) in values.iter().enumerate() {
+        // Over the remaining comparisons and the first return.
+        let to_matched = u8::try_from(values.len() - i).unwrap_or(u8::MAX);
+        b.push(jump(JEQ_K, *value as u32, to_matched, 0));
+    }
+    b.push(stmt(RET_K, otherwise));
+    b.push(stmt(RET_K, matched));
+    b
+}
+
+impl Sockets {
+    /// The decision for a call whose family is known; ends in returns.
+    fn block(self) -> Vec<libc::sock_filter> {
+        let load_type = [stmt(LD_W_ABS, OFF_ARG1_LO), stmt(AND_K, SOCK_TYPE_MASK)];
+        let load_protocol = stmt(LD_W_ABS, OFF_ARG2_LO);
+        let mut b = Vec::new();
+        match self {
+            Self::Any => b.push(stmt(RET_K, RET_ALLOW)),
+            Self::Types(types) => {
+                b.extend(load_type);
+                b.extend(one_of(types, RET_ALLOW, RET_EACCES));
+            }
+            Self::NotTypes(types) => {
+                b.extend(load_type);
+                b.extend(one_of(types, RET_EACCES, RET_ALLOW));
+            }
+            Self::Protocol(protocol) => {
+                b.push(load_protocol);
+                b.extend(one_of(&[protocol], RET_ALLOW, RET_EACCES));
+            }
+            Self::Tcp => {
+                b.extend(load_type);
+                b.push(jump(JEQ_K, libc::SOCK_STREAM as u32, 1, 0));
+                b.push(stmt(RET_K, RET_EACCES));
+                b.push(load_protocol);
+                b.extend(one_of(&[0, libc::IPPROTO_TCP], RET_ALLOW, RET_EACCES));
+            }
+        }
+        b
+    }
+}
+
+/// Block for `socket` and `socketpair`: decide by the family in the low word
+/// of `args[0]`; `EACCES` for a family without a rule.
+fn socket_block(rules: &[(libc::c_int, Sockets)]) -> Vec<libc::sock_filter> {
     let mut b = vec![stmt(LD_W_ABS, OFF_ARG0_LO)];
-    let k = families.len();
-    for (i, fam) in families.iter().enumerate() {
-        // Jump over the remaining comparisons and the deny to the final ALLOW.
-        let to_allow = u8::try_from(k - i).unwrap_or(u8::MAX);
-        b.push(jump(JEQ_K, *fam, to_allow, 0));
+    for (family, sockets) in rules {
+        guarded(&mut b, *family as u32, &sockets.block());
     }
     b.push(stmt(RET_K, RET_EACCES));
-    b.push(stmt(RET_K, RET_ALLOW));
     b
 }
 
@@ -356,9 +430,9 @@ pub(crate) fn assemble(arch: Arch, policy: SocketPolicy) -> Vec<libc::sock_filte
     guarded(&mut p, nr.ioprio_set, &which_who_block(IOPRIO_WHO_PROCESS));
     // `socketpair` creates sockets just like `socket`: an `AF_UNIX`
     // `SOCK_DGRAM` pair can `sendto` any path-named socket.
-    let families = family_block(&policy.families());
-    guarded(&mut p, nr.socket, &families);
-    guarded(&mut p, nr.socketpair, &families);
+    let sockets = socket_block(&policy.rules());
+    guarded(&mut p, nr.socket, &sockets);
+    guarded(&mut p, nr.socketpair, &sockets);
     p.push(stmt(RET_K, RET_ALLOW));
     p
 }
@@ -429,7 +503,7 @@ pub(crate) fn supported() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const X86: Arch = X86_64;
@@ -442,6 +516,10 @@ mod tests {
     }
 
     fn run2(prog: &[libc::sock_filter], arch: u32, nr: u32, arg0: u32, arg1: u32) -> u32 {
+        run3(prog, arch, nr, [arg0, arg1, 0])
+    }
+
+    pub(super) fn run3(prog: &[libc::sock_filter], arch: u32, nr: u32, args: [u32; 3]) -> u32 {
         let mut a = 0u32;
         let mut pc = 0usize;
         loop {
@@ -451,10 +529,15 @@ mod tests {
                     a = match ins.k {
                         OFF_NR => nr,
                         OFF_ARCH => arch,
-                        OFF_ARG0_LO => arg0,
-                        OFF_ARG1_LO => arg1,
+                        OFF_ARG0_LO => args[0],
+                        OFF_ARG1_LO => args[1],
+                        OFF_ARG2_LO => args[2],
                         other => panic!("unexpected load offset {other}"),
                     };
+                    pc += 1;
+                }
+                AND_K => {
+                    a &= ins.k;
                     pc += 1;
                 }
                 JEQ_K | JGE_K | JSET_K => {
@@ -482,7 +565,7 @@ mod tests {
             let p = assemble(
                 arch,
                 SocketPolicy {
-                    inet: false,
+                    network: Network::None,
                     unix: false,
                 },
             );
@@ -500,7 +583,7 @@ mod tests {
         let p = assemble(
             X86,
             SocketPolicy {
-                inet: true,
+                network: Network::Open,
                 unix: false,
             },
         );
@@ -512,12 +595,56 @@ mod tests {
         let p = assemble(
             X86,
             SocketPolicy {
-                inet: false,
+                network: Network::None,
                 unix: true,
             },
         );
         assert_eq!(run(&p, X86.audit_arch, 41, AF_UNIX), RET_ALLOW);
         assert_eq!(run(&p, X86.audit_arch, 41, AF_INET), RET_EACCES);
+    }
+
+    /// With the egress proxy a plugin needs TCP to it and nothing else.
+    #[test]
+    fn a_scoped_network_is_tcp_only() {
+        const MPTCP: i32 = 262;
+        for arch in [X86, ARM, RISCV64] {
+            let p = assemble(
+                arch,
+                SocketPolicy {
+                    network: Network::Scoped,
+                    unix: false,
+                },
+            );
+            let socket = |family: i32, ty: i32, protocol: i32| {
+                let args = [family as u32, ty as u32, protocol as u32];
+                run3(&p, arch.audit_arch, arch.nr.socket, args)
+            };
+            for family in [libc::AF_INET, libc::AF_INET6] {
+                for protocol in [0, libc::IPPROTO_TCP] {
+                    for flags in [0, libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK] {
+                        assert_eq!(
+                            socket(family, libc::SOCK_STREAM | flags, protocol),
+                            RET_ALLOW
+                        );
+                    }
+                }
+                for protocol in [MPTCP, libc::IPPROTO_SCTP, libc::IPPROTO_UDP] {
+                    assert_eq!(socket(family, libc::SOCK_STREAM, protocol), RET_EACCES);
+                }
+                for ty in [libc::SOCK_DGRAM, libc::SOCK_RAW, libc::SOCK_SEQPACKET, 10] {
+                    assert_eq!(socket(family, ty, 0), RET_EACCES, "type {ty}");
+                }
+            }
+            assert_eq!(
+                socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE),
+                RET_ALLOW
+            );
+            assert_eq!(
+                socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_SOCK_DIAG),
+                RET_EACCES
+            );
+            assert_eq!(socket(libc::AF_UNIX, libc::SOCK_STREAM, 0), RET_EACCES);
+        }
     }
 
     /// `socketpair` creates sockets too: a `SOCK_DGRAM` pair can `sendto`
@@ -529,7 +656,7 @@ mod tests {
             let p = assemble(
                 arch,
                 SocketPolicy {
-                    inet: false,
+                    network: Network::None,
                     unix: false,
                 },
             );
@@ -540,7 +667,7 @@ mod tests {
             let p = assemble(
                 arch,
                 SocketPolicy {
-                    inet: false,
+                    network: Network::None,
                     unix: true,
                 },
             );
@@ -571,11 +698,11 @@ mod tests {
         for arch in [X86, ARM, RISCV64] {
             for pol in [
                 SocketPolicy {
-                    inet: false,
+                    network: Network::None,
                     unix: false,
                 },
                 SocketPolicy {
-                    inet: true,
+                    network: Network::Open,
                     unix: true,
                 },
             ] {
@@ -623,7 +750,7 @@ mod tests {
             let p = assemble(
                 arch,
                 SocketPolicy {
-                    inet: true,
+                    network: Network::Open,
                     unix: true,
                 },
             );
@@ -668,7 +795,7 @@ mod tests {
             let p = assemble(
                 arch,
                 SocketPolicy {
-                    inet: true,
+                    network: Network::Open,
                     unix: true,
                 },
             );
@@ -686,7 +813,7 @@ mod tests {
             let p = assemble(
                 arch,
                 SocketPolicy {
-                    inet: true,
+                    network: Network::Open,
                     unix: true,
                 },
             );
@@ -698,7 +825,7 @@ mod tests {
     #[test]
     fn io_uring_foreign_arch_and_x32_are_closed() {
         let pol = SocketPolicy {
-            inet: true,
+            network: Network::Open,
             unix: true,
         };
         let p = assemble(X86, pol);
@@ -751,7 +878,7 @@ mod tests {
     #[test]
     fn native_filter_exists_on_supported_arches() {
         let f = Filter::for_native(SocketPolicy {
-            inet: false,
+            network: Network::None,
             unix: false,
         });
         assert_eq!(f.is_some(), NATIVE.is_some());

@@ -12,14 +12,16 @@ use std::path::{Path, PathBuf};
 
 use crate::error::SandboxError;
 use crate::profile::{
-    SandboxProfile, LINUX_NETWORK_READ_ONLY, LINUX_SYSTEM_READ_EXEC, LINUX_SYSTEM_READ_ONLY,
-    LINUX_SYSTEM_READ_WRITE,
+    Network, SandboxProfile, LINUX_NETWORK_READ_ONLY, LINUX_SYSTEM_READ_EXEC,
+    LINUX_SYSTEM_READ_ONLY, LINUX_SYSTEM_READ_WRITE,
 };
 
 // ── UAPI ─────────────────────────────────────────────────────────────────────
 
 const CREATE_RULESET_VERSION: libc::c_uint = 1 << 0;
 const RULE_PATH_BENEATH: libc::c_int = 1;
+/// ABI 4.
+const RULE_NET_PORT: libc::c_int = 2;
 
 /// `LANDLOCK_ACCESS_FS_*` (ABI 1 unless noted).
 pub(crate) mod fs {
@@ -70,6 +72,13 @@ struct RulesetAttr {
 struct PathBeneathAttr {
     allowed_access: u64,
     parent_fd: i32,
+}
+
+#[repr(C)]
+struct NetPortAttr {
+    allowed_access: u64,
+    /// In host byte order.
+    port: u64,
 }
 
 // ── probe ────────────────────────────────────────────────────────────────────
@@ -227,7 +236,7 @@ pub(crate) fn rules_for(profile: &SandboxProfile) -> Vec<Rule> {
         rules.extend(sys(LINUX_SYSTEM_READ_EXEC, Access::Rx));
         rules.extend(sys(LINUX_SYSTEM_READ_ONLY, Access::Ro));
         rules.extend(sys(LINUX_SYSTEM_READ_WRITE, Access::Rw));
-        if profile.allow_network {
+        if profile.network != Network::None {
             rules.extend(sys(LINUX_NETWORK_READ_ONLY, Access::Ro));
         }
     }
@@ -302,16 +311,20 @@ pub(crate) fn check_no_symlinks(path: &Path) -> io::Result<()> {
 /// Create and populate a ruleset for `profile`. The returned descriptor is
 /// close-on-exec (Landlock always sets `O_CLOEXEC`) and is consumed by
 /// [`restrict_self`] in the forked child.
+///
+/// With `tcp_ports` (ABI ≥ 4) TCP `bind` is refused, and so is TCP `connect`
+/// except to these port numbers, at any address.
 pub(crate) fn build_ruleset(
     profile: &SandboxProfile,
     abi: u32,
-    handle_tcp: bool,
+    tcp_ports: Option<&[u16]>,
     scopes: bool,
 ) -> Result<OwnedFd, SandboxError> {
     let handled = fs_handled(abi);
+    let tcp_ports = tcp_ports.filter(|_| abi >= 4);
     let attr = RulesetAttr {
         handled_access_fs: handled,
-        handled_access_net: if handle_tcp && abi >= 4 {
+        handled_access_net: if tcp_ports.is_some() {
             NET_BIND_TCP | NET_CONNECT_TCP
         } else {
             0
@@ -356,7 +369,32 @@ pub(crate) fn build_ruleset(
             }
         }
     }
+    for port in tcp_ports.unwrap_or_default() {
+        add_connect_rule(&ruleset, *port).map_err(SandboxError::Ruleset)?;
+    }
     Ok(ruleset)
+}
+
+fn add_connect_rule(ruleset: &OwnedFd, port: u16) -> io::Result<()> {
+    let attr = NetPortAttr {
+        allowed_access: NET_CONNECT_TCP,
+        port: u64::from(port),
+    };
+    // SAFETY: `ruleset` is an open descriptor; `attr` is a live
+    // `landlock_net_port_attr`.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_add_rule,
+            ruleset.as_raw_fd(),
+            RULE_NET_PORT,
+            &attr as *const NetPortAttr,
+            0u32,
+        )
+    };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn add_path_rule(ruleset: &OwnedFd, r: &Rule, handled: u64) -> io::Result<()> {
@@ -521,7 +559,7 @@ mod tests {
             return; // no Landlock on this kernel: nothing to build
         };
         let p = SandboxProfile::new("/bin/sh").read_write("/definitely/not/here/entangle");
-        let err = build_ruleset(&p, abi, true, true).unwrap_err();
+        let err = build_ruleset(&p, abi, Some(&[]), true).unwrap_err();
         assert!(err.to_string().contains("ENTANGLE-E0703"), "{err}");
     }
 }

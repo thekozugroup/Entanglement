@@ -60,6 +60,23 @@ pub enum SandboxError {
         reason: String,
     },
 
+    /// ENTANGLE-E0672: the plugin was granted some destinations, and this host
+    /// has no way to refuse the others.
+    #[error(
+        "ENTANGLE-E0672: refusing to start a native plugin with network access: this host cannot \
+         limit it to the destinations it was granted (missing: {missing}). Fix the host (see \
+         `entangle doctor` and docs/operations.md, section 12), or set `[security] \
+         allow_unsandboxed_native = true` to run it without that limit"
+    )]
+    NetworkScopeUnavailable {
+        /// The layers that are needed and missing.
+        missing: String,
+    },
+
+    /// The egress proxy does not fit the plan (`ENTANGLE-E0673`).
+    #[error(transparent)]
+    Egress(#[from] crate::egress::EgressError),
+
     /// ENTANGLE-E0706: building the seccomp filter failed.
     #[error("ENTANGLE-E0706: seccomp filter: {0}")]
     Seccomp(String),

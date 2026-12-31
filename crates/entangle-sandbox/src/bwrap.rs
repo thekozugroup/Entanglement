@@ -14,7 +14,8 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use crate::profile::{
-    SandboxProfile, LINUX_NETWORK_READ_ONLY, LINUX_SYSTEM_READ_EXEC, LINUX_SYSTEM_READ_ONLY,
+    Network, SandboxProfile, LINUX_NETWORK_READ_ONLY, LINUX_SYSTEM_READ_EXEC,
+    LINUX_SYSTEM_READ_ONLY,
 };
 
 /// Build the arguments that follow `bwrap` for `profile`.
@@ -27,7 +28,7 @@ pub fn bwrap_args(profile: &SandboxProfile, exists: &dyn Fn(&Path) -> bool) -> V
     let mut a: Vec<OsString> = Vec::new();
     let mut push = |items: &[&str]| a.extend(items.iter().map(OsString::from));
     push(&["--die-with-parent", "--new-session", "--unshare-all"]);
-    if profile.allow_network {
+    if profile.network != Network::None {
         push(&["--share-net"]);
     }
     push(&[
@@ -53,7 +54,7 @@ pub fn bwrap_args(profile: &SandboxProfile, exists: &dyn Fn(&Path) -> bool) -> V
             .iter()
             .chain(LINUX_SYSTEM_READ_ONLY.iter())
             .chain(
-                if profile.allow_network {
+                if profile.network != Network::None {
                     LINUX_NETWORK_READ_ONLY
                 } else {
                     &[]

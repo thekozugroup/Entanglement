@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use entangle_sandbox::{
-    plan, probe, sandboxed_command, InvokeLimits, Mechanism, NetworkIsolation, Plan, Policy,
-    SandboxError, SandboxProfile, Supervisor, SupervisorError,
+    plan, probe, sandboxed_command, InvokeLimits, Mechanism, Network, NetworkIsolation, Plan,
+    Policy, SandboxError, SandboxProfile, Supervisor, SupervisorError,
 };
 
 fn testchild() -> PathBuf {
@@ -421,7 +421,7 @@ async fn child_holds_no_capabilities() {
         if root || plan.net_namespace {
             assert!(out.contains(" bnd=0 "), "{}: {out}", plan.describe());
         }
-        if p.allow_network {
+        if p.network == Network::Open {
             let errno = denied_errno(call(&p, "raw").await);
             assert_eq!(errno, libc::EPERM, "{}", plan.describe());
         }
@@ -709,6 +709,7 @@ async fn each_network_layer_alone_denies_tcp() {
         }
         let host = entangle_sandbox::HostSupport {
             user_namespaces: userns,
+            net_namespace: userns,
             seccomp,
             bubblewrap: None,
             ..real.clone()

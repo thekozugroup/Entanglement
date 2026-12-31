@@ -396,7 +396,7 @@ pub const KEYS: &[KeySpec] = &[
         "allow_unsandboxed_native",
         Kind::Bool,
         R,
-        "run native plugins on a host without an OS sandbox",
+        "run native plugins on a host that cannot isolate them fully, or not at all",
     ),
     plain(
         "security.deny_capabilities",

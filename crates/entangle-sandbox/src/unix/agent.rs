@@ -164,16 +164,22 @@ pub(crate) fn confine(
             Some(
                 // TCP is not handled (the agent keeps the network); scopes
                 // apply from ABI 6.
-                landlock::build_ruleset(&lp, *abi, false, plan.scopes)
+                landlock::build_ruleset(&lp, *abi, None, plan.scopes)
                     .map_err(|e| AgentSandboxError::Setup(e.to_string()))?,
             )
         }
         AgentFilesystem::NotConfined { .. } => None,
     };
     let seccomp = if plan.seccomp {
-        Some(seccomp::agent::filter().ok_or_else(|| {
-            AgentSandboxError::Setup("no syscall table for this architecture".into())
-        })?)
+        Some(
+            seccomp::agent::filter(seccomp::agent::AgentSockets {
+                unix: true,
+                tcp_only: false,
+            })
+            .ok_or_else(|| {
+                AgentSandboxError::Setup("no syscall table for this architecture".into())
+            })?,
+        )
     } else {
         None
     };
@@ -195,6 +201,7 @@ pub(crate) fn confine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile::Network;
 
     #[test]
     fn the_allowlist_makes_the_project_and_temp_dirs_writable_and_nothing_in_home() {
@@ -224,7 +231,11 @@ mod tests {
                 assert!(!lp.read_write.contains(&home) && !lp.read_exec.contains(&home));
             }
         }
-        assert!(lp.allow_network, "name resolution files must be readable");
+        assert_eq!(
+            lp.network,
+            Network::Open,
+            "name resolution files must be readable"
+        );
     }
 
     #[test]

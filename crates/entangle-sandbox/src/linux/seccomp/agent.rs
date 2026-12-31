@@ -15,35 +15,32 @@
 //!     request is TIOCSTI | TIOCLINUX  -> ERRNO(EPERM)   (terminal input injection)
 //!     otherwise                       -> ALLOW
 //!   nr == socket|socketpair:
-//!     AF_UNIX                         -> ALLOW
+//!     AF_UNIX:
+//!       Unix sockets were allowed     -> ALLOW
+//!       socketpair of type SOCK_STREAM | SOCK_SEQPACKET -> ALLOW
+//!       otherwise                     -> ERRNO(EACCES)
 //!     AF_NETLINK:
 //!       protocol == NETLINK_ROUTE     -> ALLOW          (getaddrinfo, `ip`)
 //!       otherwise                     -> ERRNO(EACCES)
 //!     AF_INET | AF_INET6:
 //!       type is SOCK_RAW | SOCK_PACKET -> ERRNO(EACCES)
+//!       only Landlock limits connections, and the socket is not TCP
+//!                                      -> ERRNO(EACCES)
 //!       otherwise                      -> ALLOW
 //!     any other family                -> ERRNO(EACCES)
 //!   otherwise                 -> ALLOW
 //! ```
 
 use super::{
-    deny, flags_block, guarded, jump, stmt, Arch, Filter, CSIGNAL, JEQ_K, LD_W_ABS,
-    NAMESPACE_FLAGS, NATIVE, OFF_ARCH, OFF_ARG0_LO, OFF_ARG1_LO, OFF_NR, RET_ALLOW, RET_EACCES,
-    RET_ENOSYS, RET_EPERM, RET_K, RET_KILL_PROCESS, X32_SYSCALL_BIT,
+    deny, flags_block, guarded, jump, socket_block, stmt, Arch, Filter, Sockets, CSIGNAL, JEQ_K,
+    LD_W_ABS, NAMESPACE_FLAGS, NATIVE, OFF_ARCH, OFF_ARG1_LO, OFF_NR, RET_ALLOW, RET_ENOSYS,
+    RET_EPERM, RET_K, RET_KILL_PROCESS, X32_SYSCALL_BIT,
 };
 
-const AND_K: u16 = (libc::BPF_ALU | libc::BPF_AND | libc::BPF_K) as u16;
 const JGE_K: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
 
-/// `SOCK_TYPE_MASK`: the low bits of `socket()`'s type argument (the rest
-/// are `SOCK_NONBLOCK` / `SOCK_CLOEXEC`).
-const SOCK_TYPE_MASK: u32 = 0xf;
 /// `SOCK_PACKET` (obsolete packet interface on `AF_INET`).
-const SOCK_PACKET: u32 = 10;
-
-/// Offset of the low word of `args[2]` in `struct seccomp_data`
-/// (little-endian; the parent module's offsets assume the same).
-const OFF_ARG2_LO: u32 = 32;
+const SOCK_PACKET: libc::c_int = 10;
 
 /// `TIOCSTI`: push a byte into the terminal's input queue.
 const TIOCSTI: u32 = 0x5412;
@@ -73,29 +70,45 @@ fn ioctl_block() -> [libc::sock_filter; 5] {
     ]
 }
 
-/// Block for `socket`/`socketpair`: see the module docs.
-fn socket_block() -> [libc::sock_filter; 15] {
-    [
-        /*  0 */ stmt(LD_W_ABS, OFF_ARG0_LO),
-        /*  1 */ jump(JEQ_K, libc::AF_UNIX as u32, 11, 0),
-        /*  2 */ jump(JEQ_K, libc::AF_NETLINK as u32, 3, 0),
-        /*  3 */ jump(JEQ_K, libc::AF_INET as u32, 5, 0),
-        /*  4 */ jump(JEQ_K, libc::AF_INET6 as u32, 4, 0),
-        /*  5 */ stmt(RET_K, RET_EACCES),
-        /*  6 */ stmt(LD_W_ABS, OFF_ARG2_LO),
-        /*  7 */ jump(JEQ_K, libc::NETLINK_ROUTE as u32, 5, 0),
-        /*  8 */ stmt(RET_K, RET_EACCES),
-        /*  9 */ stmt(LD_W_ABS, OFF_ARG1_LO),
-        /* 10 */ stmt(AND_K, SOCK_TYPE_MASK),
-        /* 11 */ jump(JEQ_K, libc::SOCK_RAW as u32, 2, 0),
-        /* 12 */ jump(JEQ_K, SOCK_PACKET, 1, 0),
-        /* 13 */ stmt(RET_K, RET_ALLOW),
-        /* 14 */ stmt(RET_K, RET_EACCES),
-    ]
+/// Which sockets the agent may create, besides `NETLINK_ROUTE`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AgentSockets {
+    /// `AF_UNIX`. Otherwise only connected pairs, which runtimes use for the
+    /// pipes to their children: such a pair cannot be pointed at another
+    /// socket, but a `SOCK_DGRAM` pair can send to any of them.
+    pub(crate) unix: bool,
+    /// Landlock's TCP rules are all that limits connections, so every IP
+    /// socket has to be a TCP socket.
+    pub(crate) tcp_only: bool,
+}
+
+impl AgentSockets {
+    /// The rules for `socket` and for `socketpair`.
+    fn rules(self) -> [Vec<(libc::c_int, Sockets)>; 2] {
+        let ip = if self.tcp_only {
+            Sockets::Tcp
+        } else {
+            Sockets::NotTypes(&[libc::SOCK_RAW, SOCK_PACKET])
+        };
+        let common = vec![
+            (libc::AF_INET, ip),
+            (libc::AF_INET6, ip),
+            (libc::AF_NETLINK, Sockets::Protocol(libc::NETLINK_ROUTE)),
+        ];
+        let (mut socket, mut pair) = (common.clone(), common);
+        if self.unix {
+            socket.push((libc::AF_UNIX, Sockets::Any));
+            pair.push((libc::AF_UNIX, Sockets::Any));
+        } else {
+            let connected = Sockets::Types(&[libc::SOCK_STREAM, libc::SOCK_SEQPACKET]);
+            pair.push((libc::AF_UNIX, connected));
+        }
+        [socket, pair]
+    }
 }
 
 /// Assemble the agent program for `arch`.
-pub(crate) fn assemble(arch: Arch) -> Vec<libc::sock_filter> {
+pub(crate) fn assemble(arch: Arch, sockets: AgentSockets) -> Vec<libc::sock_filter> {
     let nr = arch.nr;
     let mut p = vec![
         stmt(LD_W_ABS, OFF_ARCH),
@@ -113,80 +126,35 @@ pub(crate) fn assemble(arch: Arch) -> Vec<libc::sock_filter> {
     guarded(&mut p, nr.unshare, &flags_block(NAMESPACE_FLAGS));
     guarded(&mut p, nr.clone, &flags_block(NAMESPACE_FLAGS & !CSIGNAL));
     guarded(&mut p, ioctl_nr(arch), &ioctl_block());
-    let sockets = socket_block();
-    guarded(&mut p, nr.socket, &sockets);
-    guarded(&mut p, nr.socketpair, &sockets);
+    let [socket, pair] = sockets.rules();
+    guarded(&mut p, nr.socket, &socket_block(&socket));
+    guarded(&mut p, nr.socketpair, &socket_block(&pair));
     p.push(stmt(RET_K, RET_ALLOW));
     p
 }
 
 /// The agent filter for the running architecture, or `None` if this crate
 /// has no syscall table for it.
-pub(crate) fn filter() -> Option<Filter> {
+pub(crate) fn filter(sockets: AgentSockets) -> Option<Filter> {
     NATIVE.map(|arch| Filter {
-        prog: assemble(arch),
+        prog: assemble(arch, sockets),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{AARCH64, X86_64};
+    use super::super::tests::run3;
+    use super::super::{AARCH64, RET_EACCES, X86_64};
     use super::*;
 
-    /// A classic-BPF interpreter for the instructions the assembler emits.
     fn run(prog: &[libc::sock_filter], arch: u32, nr: u32, arg0: u32, arg1: u32) -> u32 {
-        run3(prog, arch, nr, arg0, arg1, 0)
-    }
-
-    fn run3(
-        prog: &[libc::sock_filter],
-        arch: u32,
-        nr: u32,
-        arg0: u32,
-        arg1: u32,
-        arg2: u32,
-    ) -> u32 {
-        const JSET_K: u16 = (libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K) as u16;
-        let mut a = 0u32;
-        let mut pc = 0usize;
-        loop {
-            let ins = prog[pc];
-            match ins.code {
-                LD_W_ABS => {
-                    a = match ins.k {
-                        OFF_NR => nr,
-                        OFF_ARCH => arch,
-                        OFF_ARG0_LO => arg0,
-                        OFF_ARG1_LO => arg1,
-                        32 => arg2,
-                        other => panic!("unexpected load offset {other}"),
-                    };
-                    pc += 1;
-                }
-                AND_K => {
-                    a &= ins.k;
-                    pc += 1;
-                }
-                c if c == JEQ_K || c == JGE_K || c == JSET_K => {
-                    let taken = if c == JEQ_K {
-                        a == ins.k
-                    } else if c == JGE_K {
-                        a >= ins.k
-                    } else {
-                        a & ins.k != 0
-                    };
-                    pc += 1 + usize::from(if taken { ins.jt } else { ins.jf });
-                }
-                RET_K => return ins.k,
-                other => panic!("unexpected opcode {other:#x}"),
-            }
-        }
+        run3(prog, arch, nr, [arg0, arg1, 0])
     }
 
     #[test]
     fn socket_families_and_types() {
         for arch in [X86_64, AARCH64] {
-            let p = assemble(arch);
+            let p = assemble(arch, AgentSockets::default());
             let sock =
                 |fam: i32, ty: i32| run(&p, arch.audit_arch, arch.nr.socket, fam as u32, ty as u32);
             let pair = |fam: i32, ty: i32| {
@@ -199,7 +167,6 @@ mod tests {
                 )
             };
             // What an agent needs.
-            assert_eq!(sock(libc::AF_UNIX, libc::SOCK_STREAM), RET_ALLOW);
             assert_eq!(
                 pair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC),
                 RET_ALLOW
@@ -223,7 +190,7 @@ mod tests {
                 sock(libc::AF_INET6, libc::SOCK_RAW | libc::SOCK_CLOEXEC),
                 RET_EACCES
             );
-            assert_eq!(sock(libc::AF_INET, SOCK_PACKET as i32), RET_EACCES);
+            assert_eq!(sock(libc::AF_INET, SOCK_PACKET), RET_EACCES);
             assert_eq!(sock(libc::AF_PACKET, libc::SOCK_RAW), RET_EACCES);
             assert_eq!(sock(libc::AF_PACKET, libc::SOCK_DGRAM), RET_EACCES);
             // Families an agent does not need.
@@ -240,10 +207,68 @@ mod tests {
         }
     }
 
+    /// Unix sockets lead to D-Bus, Docker, the ssh-agent and other programs
+    /// outside the sandbox. Runtimes need connected pairs for their children.
+    #[test]
+    fn unix_sockets_are_pairs_unless_allowed() {
+        const UNIX: u32 = libc::AF_UNIX as u32;
+        let types = [
+            (libc::SOCK_STREAM, true),
+            (libc::SOCK_SEQPACKET, true),
+            (libc::SOCK_DGRAM, false),
+            // The kernel makes a datagram socket of it.
+            (libc::SOCK_RAW, false),
+        ];
+        for arch in [X86_64, AARCH64] {
+            for unix in [false, true] {
+                let p = assemble(
+                    arch,
+                    AgentSockets {
+                        unix,
+                        tcp_only: false,
+                    },
+                );
+                let call = |nr, ty: i32| {
+                    let ty = (ty | libc::SOCK_CLOEXEC) as u32;
+                    run(&p, arch.audit_arch, nr, UNIX, ty) == RET_ALLOW
+                };
+                for (ty, connected) in types {
+                    assert_eq!(call(arch.nr.socket, ty), unix, "socket {ty}");
+                    assert_eq!(call(arch.nr.socketpair, ty), unix || connected, "pair {ty}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn with_landlock_rules_every_ip_socket_is_tcp() {
+        const MPTCP: u32 = 262;
+        for arch in [X86_64, AARCH64] {
+            let p = assemble(
+                arch,
+                AgentSockets {
+                    unix: false,
+                    tcp_only: true,
+                },
+            );
+            let socket = |family: i32, ty: i32, protocol: u32| {
+                let args = [family as u32, ty as u32, protocol];
+                run3(&p, arch.audit_arch, arch.nr.socket, args)
+            };
+            for family in [libc::AF_INET, libc::AF_INET6] {
+                assert_eq!(socket(family, libc::SOCK_STREAM, 0), RET_ALLOW);
+                assert_eq!(socket(family, libc::SOCK_STREAM, 6), RET_ALLOW);
+                assert_eq!(socket(family, libc::SOCK_STREAM, MPTCP), RET_EACCES);
+                assert_eq!(socket(family, libc::SOCK_DGRAM, 0), RET_EACCES);
+                assert_eq!(socket(family, libc::SOCK_RAW, 1), RET_EACCES);
+            }
+        }
+    }
+
     #[test]
     fn namespaces_io_uring_and_foreign_architectures_are_refused() {
         let a = X86_64;
-        let p = assemble(a);
+        let p = assemble(a, AgentSockets::default());
         let call = |nr: u32, arg0: u32| run(&p, a.audit_arch, nr, arg0, 0);
         assert_eq!(call(a.nr.io_uring_setup, 0), RET_EPERM);
         assert_eq!(call(a.nr.clone3, 0), RET_ENOSYS);
@@ -267,7 +292,7 @@ mod tests {
     fn terminal_injection_ioctls_are_refused() {
         // ioctl is 16 on x86_64, 29 in the generic table (aarch64, riscv64).
         for (arch, ioctl) in [(X86_64, 16u32), (AARCH64, 29u32)] {
-            let p = assemble(arch);
+            let p = assemble(arch, AgentSockets::default());
             let io = |req: u32| run(&p, arch.audit_arch, ioctl, 0, req);
             assert_eq!(io(libc::TIOCSTI as u32), RET_EPERM);
             assert_eq!(io(0x541C), RET_EPERM); // TIOCLINUX
@@ -288,15 +313,17 @@ mod tests {
     #[test]
     fn only_netlink_route_is_allowed() {
         for arch in [X86_64, AARCH64] {
-            let p = assemble(arch);
+            let p = assemble(arch, AgentSockets::default());
             let nl = |proto: i32| {
                 run3(
                     &p,
                     arch.audit_arch,
                     arch.nr.socket,
-                    libc::AF_NETLINK as u32,
-                    (libc::SOCK_RAW | libc::SOCK_CLOEXEC) as u32,
-                    proto as u32,
+                    [
+                        libc::AF_NETLINK as u32,
+                        (libc::SOCK_RAW | libc::SOCK_CLOEXEC) as u32,
+                        proto as u32,
+                    ],
                 )
             };
             assert_eq!(nl(libc::NETLINK_ROUTE), RET_ALLOW);
@@ -316,7 +343,7 @@ mod tests {
     #[test]
     fn process_groups_sessions_and_everything_else_are_allowed() {
         let a = X86_64;
-        let p = assemble(a);
+        let p = assemble(a, AgentSockets::default());
         for nr in [
             a.nr.setsid,
             a.nr.setpgid,

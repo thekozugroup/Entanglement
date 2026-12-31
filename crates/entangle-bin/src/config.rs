@@ -896,10 +896,11 @@ pub struct SecurityConfig {
     /// `max_tier_allowed = 4` refuses every tier-5 plugin, `3` refuses every
     /// native (tier 4–5) plugin (spec §9.4.1).
     pub max_tier_allowed: Tier,
-    /// Run native (tier 4–5) plugins even on a host with **no** OS sandbox
-    /// primitive (no Landlock, bubblewrap, or Seatbelt). Default `false`:
-    /// such a plugin is refused with `ENTANGLE-E0700`. Has no effect on a host
-    /// that has a primitive — the sandbox is then always engaged.
+    /// Run native (tier 4–5) plugins even where the host cannot isolate them
+    /// as they need: **no** OS sandbox primitive (else `ENTANGLE-E0700`), no
+    /// way to take the network away (else `ENTANGLE-E0701`), or none to limit
+    /// it to the granted destinations (else `ENTANGLE-E0672`). Default
+    /// `false`. The layers that the host has are engaged in any case.
     pub allow_unsandboxed_native: bool,
     /// Capabilities the broker never grants to any plugin, whatever its
     /// manifest declares (spec §4.5): exact keys (`net.wan`,

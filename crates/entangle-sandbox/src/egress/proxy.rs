@@ -31,6 +31,10 @@ const MAX_PINS: usize = 256;
 const MAX_ADDRESSES: usize = 8;
 /// Buffer per direction of a connection.
 const BUFFER: usize = 16 * 1024;
+/// The port of the proxy in a network namespace, below the range from which
+/// the kernel takes ports for outgoing connections.
+#[cfg(target_os = "linux")]
+const NAMESPACE_PORT: u16 = 15128;
 /// Pause after `accept` failed, for example because descriptors ran out.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
@@ -98,6 +102,11 @@ impl EgressProxy {
     pub fn refusals(&self) -> Refusals {
         lock(&self.shared.refusals).clone()
     }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn is_finished(&self) -> bool {
+        self.task.is_finished()
+    }
 }
 
 impl std::fmt::Debug for EgressProxy {
@@ -146,6 +155,39 @@ pub(super) fn start(
         })
     };
     match mode {
+        #[cfg(target_os = "linux")]
+        EgressMode::Namespace => {
+            let (parent, child) =
+                crate::linux::listener::channel().map_err(setup("cannot make a socket pair"))?;
+            // The type is only used to wait for the message.
+            let parent = tokio::net::UnixStream::from_std(parent.into())
+                .map_err(setup("cannot wait for the child"))?;
+            // The gateway keeps its port, which is in the configuration the
+            // agent reads.
+            let proxy_port = if gateway_port == Some(NAMESPACE_PORT) {
+                NAMESPACE_PORT + 1
+            } else {
+                NAMESPACE_PORT
+            };
+            let ports: Vec<u16> = std::iter::once(proxy_port).chain(gateway_port).collect();
+            let shared = shared(None);
+            let task = runtime.spawn(accept_in_namespace(
+                Arc::clone(&shared),
+                parent,
+                gateway_port,
+            ));
+            Ok((
+                EgressProxy { task, shared },
+                EgressChild {
+                    mode,
+                    proxy_port,
+                    gateway_port,
+                    password: None,
+                    listeners: Some(crate::linux::listener::Listeners::new(child, &ports)),
+                },
+            ))
+        }
+        #[cfg(not(target_os = "linux"))]
         EgressMode::Namespace => Err(EgressError::Setup(
             "network namespaces are not supported on this platform".into(),
         )),
@@ -170,6 +212,8 @@ pub(super) fn start(
                     proxy_port,
                     gateway_port,
                     password: Some(password),
+                    #[cfg(target_os = "linux")]
+                    listeners: None,
                 },
             ))
         }
@@ -183,6 +227,45 @@ fn random_password() -> Result<String, EgressError> {
         .try_fill_bytes(&mut bytes)
         .map_err(|e| EgressError::Setup(format!("no random numbers: {e}")))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Wait until the child sent the listeners of its namespace, then accept
+/// connections on them. Ends when the child or its command is gone before
+/// that.
+#[cfg(target_os = "linux")]
+async fn accept_in_namespace(
+    shared: Arc<Shared>,
+    channel: tokio::net::UnixStream,
+    gateway_port: Option<u16>,
+) {
+    let expected = 1 + usize::from(gateway_port.is_some());
+    let received = channel
+        .async_io(tokio::io::Interest::READABLE, || {
+            crate::linux::listener::receive(&channel, expected)
+        })
+        .await;
+    drop(channel);
+    let listeners = received.and_then(|fds| {
+        fds.into_iter()
+            .flatten()
+            .map(|fd| {
+                let listener = std::net::TcpListener::from(fd);
+                listener.set_nonblocking(true)?;
+                TcpListener::from_std(listener)
+            })
+            .collect::<std::io::Result<Vec<_>>>()
+    });
+    let mut listeners = match listeners {
+        Ok(listeners) => listeners.into_iter(),
+        Err(e) => {
+            // Without a listener the child has no network.
+            tracing::warn!(label = %shared.options.label, error = %e, "ENTANGLE-E0673: no listener for the egress proxy");
+            return;
+        }
+    };
+    if let Some(proxy) = listeners.next() {
+        accept(shared, proxy, listeners.next().zip(gateway_port)).await;
+    }
 }
 
 /// Accept connections until the task is aborted. Aborting it drops the set

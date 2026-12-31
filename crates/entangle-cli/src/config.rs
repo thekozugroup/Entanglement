@@ -132,8 +132,9 @@ pub struct SecurityConfig {
     /// native plugins globally; `3` disables every native plugin.
     #[serde(default = "default_max_tier")]
     pub max_tier_allowed: u8,
-    /// Run native plugins without an OS sandbox on a host that has none.
-    /// Default `false` (refused with ENTANGLE-E0700).
+    /// Run native plugins with the isolation the host has where that is less
+    /// than they need, down to none. Default `false` (refused with
+    /// ENTANGLE-E0700, ENTANGLE-E0701 or ENTANGLE-E0672).
     #[serde(default)]
     pub allow_unsandboxed_native: bool,
     /// Capabilities never granted to any plugin (spec §4.5), e.g.

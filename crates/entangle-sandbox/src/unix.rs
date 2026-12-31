@@ -1,7 +1,7 @@
 //! Turning a [`Plan`] into a `std::process::Command` whose child engages the
 //! sandbox between `fork` and `exec`.
 //!
-//! Everything allocating happens in [`sandboxed_command`] (the parent). The
+//! Everything allocating happens in [`sandboxed_command_with`] (the parent). The
 //! `pre_exec` hook runs [`ChildSetup::run`], which only issues raw syscalls on
 //! data prepared here — see the crate docs for why.
 
@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use crate::egress::{EgressChild, EgressError};
 use crate::error::SandboxError;
-use crate::plan::{Mechanism, Plan};
-use crate::profile::{ResourceLimits, SandboxProfile};
+use crate::plan::{Mechanism, NetworkIsolation, Plan};
+use crate::profile::{Network, ResourceLimits, SandboxProfile};
 
 #[cfg(target_os = "linux")]
 pub(crate) mod agent;
@@ -33,6 +34,9 @@ struct ChildSetup {
     parent: libc::pid_t,
     #[cfg(target_os = "linux")]
     userns: Option<crate::linux::userns::IdMaps>,
+    /// The listeners of the egress proxy, to open inside the namespace.
+    #[cfg(target_os = "linux")]
+    listeners: Option<crate::linux::listener::Listeners>,
     #[cfg(target_os = "linux")]
     landlock: Option<std::os::fd::OwnedFd>,
     #[cfg(target_os = "linux")]
@@ -155,6 +159,12 @@ impl ChildSetup {
             if let Some(maps) = &self.userns {
                 // SAFETY: we are the single-threaded forked child.
                 unsafe { crate::linux::userns::enter(maps)? };
+                if let Some(listeners) = &self.listeners {
+                    // SAFETY: forked child, inside the namespace it just
+                    // entered, before it gives up the capabilities it has
+                    // there.
+                    unsafe { listeners.open()? };
+                }
             }
             if self.drop_caps {
                 // SAFETY: forked child, before exec; after the namespace
@@ -232,8 +242,46 @@ fn canonical(p: &Path) -> PathBuf {
 /// Errors are raised here for anything that can be checked in the parent
 /// (invalid profile, ruleset construction, a required path missing);
 /// failures inside the child surface as the spawn error.
+///
+/// A profile with [`Network::Scoped`] needs [`sandboxed_command_with`].
 pub fn sandboxed_command(profile: &SandboxProfile, plan: &Plan) -> Result<Command, SandboxError> {
+    sandboxed_command_with(profile, plan, None)
+}
+
+/// Refuse (`ENTANGLE-E0673`) a child whose network is scoped and that has no
+/// proxy, or the wrong kind of proxy: a mistake must not open the network.
+pub(crate) fn check_egress(
+    scoped: bool,
+    expected: Option<crate::egress::EgressMode>,
+    egress: Option<&EgressChild>,
+) -> Result<(), EgressError> {
+    let mode = egress.map(EgressChild::mode);
+    if mode == expected && scoped == expected.is_some() {
+        return Ok(());
+    }
+    Err(EgressError::Setup(format!(
+        "the plan needs a proxy in mode {expected:?} and got {mode:?}"
+    )))
+}
+
+/// [`sandboxed_command`] for a child with a scoped network: `egress` is the
+/// child's part of a running [`crate::egress::EgressProxy`]. The command owns
+/// it, and the child gets the proxy variables in place of any that the
+/// profile sets.
+pub fn sandboxed_command_with(
+    profile: &SandboxProfile,
+    plan: &Plan,
+    egress: Option<EgressChild>,
+) -> Result<Command, SandboxError> {
     profile.validate()?;
+    check_egress(
+        profile.network == Network::Scoped,
+        match plan.network {
+            NetworkIsolation::Scoped(enforcement) => enforcement.mode(),
+            _ => None,
+        },
+        egress.as_ref(),
+    )?;
 
     let mut cmd = match &plan.mechanism {
         Mechanism::Landlock { .. } | Mechanism::Unsandboxed => {
@@ -277,7 +325,8 @@ pub fn sandboxed_command(profile: &SandboxProfile, plan: &Plan) -> Result<Comman
                     *p = canonical(p);
                 }
             }
-            let sbpl = crate::seatbelt::seatbelt_profile(&resolved)?;
+            let port = egress.as_ref().map(|e| e.proxy_port);
+            let sbpl = crate::seatbelt::seatbelt_profile(&resolved, port)?;
             let mut c = Command::new(path);
             c.arg("-p")
                 .arg(sbpl)
@@ -289,9 +338,12 @@ pub fn sandboxed_command(profile: &SandboxProfile, plan: &Plan) -> Result<Comman
     };
     cmd.env_clear();
     cmd.envs(profile.env.iter().map(|(k, v)| (k, v)));
+    if let Some(egress) = &egress {
+        cmd.envs(egress.env());
+    }
     cmd.process_group(0);
 
-    let setup = build_setup(profile, plan)?;
+    let setup = build_setup(profile, plan, egress)?;
     let setup = Arc::new(setup);
     // SAFETY: `ChildSetup::run` is async-signal-safe (raw syscalls on data
     // prepared above; no allocation, no locks), which is the contract
@@ -303,14 +355,19 @@ pub fn sandboxed_command(profile: &SandboxProfile, plan: &Plan) -> Result<Comman
 }
 
 #[cfg(target_os = "linux")]
-fn build_setup(profile: &SandboxProfile, plan: &Plan) -> Result<ChildSetup, SandboxError> {
+fn build_setup(
+    profile: &SandboxProfile,
+    plan: &Plan,
+    egress: Option<EgressChild>,
+) -> Result<ChildSetup, SandboxError> {
     use crate::linux::{landlock, seccomp, userns};
 
+    let proxy_port: Vec<u16> = egress.iter().map(|e| e.proxy_port).collect();
     let landlock = match &plan.mechanism {
         Mechanism::Landlock { abi } => Some(landlock::build_ruleset(
             profile,
             *abi,
-            plan.landlock_net,
+            plan.landlock_net.then_some(proxy_port.as_slice()),
             plan.landlock_scopes,
         )?),
         _ => None,
@@ -318,7 +375,7 @@ fn build_setup(profile: &SandboxProfile, plan: &Plan) -> Result<ChildSetup, Sand
     let seccomp = if plan.seccomp {
         Some(
             seccomp::Filter::for_native(seccomp::SocketPolicy {
-                inet: profile.allow_network,
+                network: profile.network,
                 unix: profile.allow_unix_sockets,
             })
             .ok_or_else(|| {
@@ -338,13 +395,18 @@ fn build_setup(profile: &SandboxProfile, plan: &Plan) -> Result<ChildSetup, Sand
         // SAFETY: getpid cannot fail.
         parent: unsafe { libc::getpid() },
         userns: plan.net_namespace.then(userns::IdMaps::identity),
+        listeners: egress.and_then(|e| e.listeners),
         landlock,
         seccomp,
     })
 }
 
 #[cfg(not(target_os = "linux"))]
-fn build_setup(profile: &SandboxProfile, _plan: &Plan) -> Result<ChildSetup, SandboxError> {
+fn build_setup(
+    profile: &SandboxProfile,
+    _plan: &Plan,
+    _egress: Option<EgressChild>,
+) -> Result<ChildSetup, SandboxError> {
     Ok(ChildSetup {
         limits: profile.limits.clone(),
     })

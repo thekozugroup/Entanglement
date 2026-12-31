@@ -36,6 +36,9 @@ pub struct HostSupport {
     /// Whether an unprivileged process can create a user + network namespace
     /// *and* map its own uid/gid in it (Linux).
     pub user_namespaces: bool,
+    /// Whether the loopback interface of such a network namespace can be used,
+    /// which the egress proxy needs (Linux).
+    pub net_namespace: bool,
     /// Whether seccomp-bpf filters can be installed and this crate knows the
     /// syscall numbers for the running architecture (Linux).
     pub seccomp: bool,
@@ -71,8 +74,10 @@ impl HostSupport {
                 } else {
                     "no seccomp".to_owned()
                 });
-                parts.push(if self.user_namespaces {
+                parts.push(if self.net_namespace {
                     "user+net namespaces".to_owned()
+                } else if self.user_namespaces {
+                    "user+net namespaces without a usable loopback interface".to_owned()
                 } else {
                     "no unprivileged user namespaces".to_owned()
                 });
@@ -100,10 +105,12 @@ pub fn probe() -> &'static HostSupport {
 pub fn probe_uncached() -> HostSupport {
     #[cfg(target_os = "linux")]
     {
+        let namespaces = crate::linux::userns::probe();
         HostSupport {
             platform: Platform::Linux,
             landlock_abi: crate::linux::landlock::abi_version(),
-            user_namespaces: crate::linux::userns::probe(),
+            user_namespaces: namespaces.namespaces,
+            net_namespace: namespaces.loopback,
             seccomp: crate::linux::seccomp::supported(),
             bubblewrap: BWRAP_PATHS
                 .iter()
@@ -124,6 +131,7 @@ pub fn probe_uncached() -> HostSupport {
             platform: Platform::MacOs,
             landlock_abi: None,
             user_namespaces: false,
+            net_namespace: false,
             seccomp: false,
             bubblewrap: None,
             sandbox_exec,
@@ -141,6 +149,7 @@ pub fn probe_uncached() -> HostSupport {
             },
             landlock_abi: None,
             user_namespaces: false,
+            net_namespace: false,
             seccomp: false,
             bubblewrap: None,
             sandbox_exec: None,
@@ -213,6 +222,7 @@ mod tests {
             platform: Platform::Linux,
             landlock_abi: Some(4),
             user_namespaces: false,
+            net_namespace: false,
             seccomp: true,
             bubblewrap: Some(PathBuf::from("/usr/bin/bwrap")),
             sandbox_exec: None,
