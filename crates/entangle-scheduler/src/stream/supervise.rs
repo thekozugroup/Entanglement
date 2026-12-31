@@ -147,7 +147,7 @@ enum Attempt {
     /// Opening the stream on [`SupervisedStream::executor`].
     Opening(BoxFuture<Result<StreamHandle, StreamError>>),
     /// Streaming.
-    Running(StreamHandle),
+    Running(Box<StreamHandle>),
     /// No attempt runs, and none will.
     Over,
 }
@@ -354,7 +354,7 @@ impl SupervisedStream {
                 }
                 Attempt::Opening(open) => match open.as_mut().await {
                     Ok(handle) => {
-                        self.attempt = Attempt::Running(handle);
+                        self.attempt = Attempt::Running(Box::new(handle));
                         if self.delivered > 0 {
                             // The new attempt repeats what was delivered.
                             self.epoch += 1;
