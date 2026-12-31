@@ -763,6 +763,18 @@ impl SubmitterMachine {
         }
     }
 
+    /// Close the stream because the executor is no longer trusted: queue
+    /// `Cancel`, which tells it nothing about the reason. Chunks verified so
+    /// far are still handed out.
+    pub fn end_trust(&mut self, error: StreamError) {
+        if !self.is_terminal() {
+            self.outbox.push_back(Frame::Cancel {
+                reason: Reason::Cancelled,
+            });
+            self.close(error);
+        }
+    }
+
     /// Close the stream because of `error`, telling the executor why.
     pub fn fail(&mut self, error: StreamError) -> StreamError {
         if !self.is_terminal() {

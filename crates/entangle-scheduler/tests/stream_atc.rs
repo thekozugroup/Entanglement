@@ -1991,3 +1991,183 @@ async fn a_gate_for_another_identity_refuses_every_stream() {
     let (reason, _) = refused_open(srv, events, &submitter, &executor, open).await;
     assert_eq!(reason, Reason::CapabilityRejected);
 }
+
+// ════════════════════════════════════════════════════════════════════════════
+// Trust that ends while a stream runs
+// ════════════════════════════════════════════════════════════════════════════
+
+/// Trusts everybody until it is switched off: an allowlist, and a revocation
+/// list that then either revokes everything or cannot be read.
+#[derive(Clone, Debug, Default)]
+struct Live {
+    off: Arc<std::sync::atomic::AtomicBool>,
+    unreadable: bool,
+}
+
+impl Live {
+    fn switch_off(&self) {
+        self.off.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn is_off(&self) -> bool {
+        self.off.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl entangle_scheduler::PeerAllowlist for Live {
+    fn is_authorized(&self, _: &PeerId) -> bool {
+        !self.is_off()
+    }
+}
+
+impl entangle_biscuits::templates::RevocationList for Live {
+    fn any_revoked(&self, _: &[Vec<u8>]) -> Result<bool, String> {
+        match (self.is_off(), self.unreadable) {
+            (true, true) => Err("the file cannot be parsed".into()),
+            (off, _) => Ok(off),
+        }
+    }
+}
+
+/// Run a stream on `srv`, switch `live` off after the first chunk, and check
+/// that both ends see trust end. Returns the detail the executor recorded.
+async fn trust_ends_at_the_executor(
+    plugins: &Plugins,
+    srv: StreamServer,
+    submitter: &IdentityKeyPair,
+    executor: &IdentityKeyPair,
+    live: &Live,
+) -> String {
+    let mut task =
+        StreamingTask::with_defaults(plugins.stream_lines.clone(), lines(500, 8).into_bytes());
+    // The guest waits for credit after four chunks, so the stream runs until
+    // something ends it.
+    task.channel.credit_window = 4;
+    task.channel.heartbeat_ms = 1_000;
+    let (sub_io, exec_io) = duplex(submitter, executor);
+    let server = srv.clone();
+    let served = tokio::spawn(async move { server.handle(exec_io).await });
+    let mut handle = StreamHandle::start(sub_io, &task, paired(executor, submitter)).unwrap();
+    assert!(matches!(
+        deadline("first chunk", handle.next()).await,
+        ChunkPoll::Chunk(_)
+    ));
+    assert_eq!(srv.in_flight_len(), 1);
+    live.switch_off();
+    // Nothing more is taken before the executor has closed the stream.
+    let report = deadline("executor", served).await.unwrap().unwrap();
+    assert!(report.chunks_sent <= 4, "{}", report.chunks_sent);
+    let closed = loop {
+        match deadline("the close", handle.next()).await {
+            ChunkPoll::Chunk(_) => {}
+            other => break other,
+        }
+    };
+    match closed {
+        ChunkPoll::Closed(StreamError::PeerAborted {
+            by: Side::Executor,
+            reason: Reason::NotAuthorized,
+            message,
+        }) => assert_eq!(message, "no longer authorized", "no detail for the peer"),
+        other => panic!("expected NotAuthorized, got {other:?}"),
+    }
+    deadline("a free slot", async {
+        while srv.in_flight_len() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    match report.outcome {
+        Err(StreamError::TrustEnded { peer, detail }) => {
+            assert_eq!(peer, peer_of(submitter));
+            detail
+        }
+        other => panic!("expected TrustEnded, got {other:?}"),
+    }
+}
+
+/// Removing a peer from the allowlist ends the streams it is running here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_removed_from_the_allowlist_loses_its_running_stream() {
+    let plugins = plugins().await;
+    let submitter = IdentityKeyPair::generate();
+    let executor = IdentityKeyPair::generate();
+    let live = Live::default();
+    let srv = StreamServer::new(
+        Arc::clone(&plugins.kernel),
+        Arc::new(live.clone()),
+        executor.clone(),
+    );
+    let detail = trust_ends_at_the_executor(&plugins, srv, &submitter, &executor, &live).await;
+    assert!(detail.contains("allowlist"), "{detail}");
+}
+
+/// So does revoking the token a stream was admitted with, and a revocation
+/// list that cannot be read any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revoked_token_ends_the_running_stream() {
+    let plugins = plugins().await;
+    let submitter = IdentityKeyPair::generate();
+    let executor = IdentityKeyPair::generate();
+    for (unreadable, code) in [(false, "ENTANGLE-E0460"), (true, "ENTANGLE-E0463")] {
+        let live = Live {
+            unreadable,
+            ..Live::default()
+        };
+        let gate = CapabilityGate::for_identity(&executor)
+            .unwrap()
+            .with_revocations(Arc::new(live.clone()));
+        let (srv, _events) = server(&plugins, &executor, &[peer_of(&submitter)]);
+        let srv = srv.with_capability_gate(Arc::new(gate));
+        let detail = trust_ends_at_the_executor(&plugins, srv, &submitter, &executor, &live).await;
+        assert!(detail.contains(code), "{detail}");
+    }
+}
+
+/// A submitter that no longer trusts the executor cancels the stream. The
+/// chunks it had verified by then are still handed out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_submitter_stops_a_stream_to_an_untrusted_executor_and_keeps_its_chunks() {
+    let plugins = plugins().await;
+    let submitter = IdentityKeyPair::generate();
+    let executor = IdentityKeyPair::generate();
+    let (srv, _events) = server(&plugins, &executor, &[peer_of(&submitter)]);
+    let mut task =
+        StreamingTask::with_defaults(plugins.stream_lines.clone(), lines(500, 8).into_bytes());
+    task.channel.credit_window = 4;
+    task.channel.heartbeat_ms = 1_000;
+    let (sub_io, exec_io) = duplex(&submitter, &executor);
+    let served = tokio::spawn(async move { srv.handle(exec_io).await });
+    let live = Live::default();
+    let options = StreamOptions {
+        trust: Some(Arc::new(live.clone())),
+        ..paired(&executor, &submitter)
+    };
+    let mut handle = StreamHandle::start(sub_io, &task, options).unwrap();
+    assert!(matches!(
+        deadline("first chunk", handle.next()).await,
+        ChunkPoll::Chunk(_)
+    ));
+    live.switch_off();
+    let report = deadline("executor", served).await.unwrap().unwrap();
+    assert_eq!(
+        report.outcome,
+        Err(StreamError::Cancelled {
+            by: Side::Submitter
+        }),
+        "the executor is not told why"
+    );
+    let mut kept = 0;
+    let closed = loop {
+        match deadline("the rest", handle.next()).await {
+            ChunkPoll::Chunk(_) => kept += 1,
+            other => break other,
+        }
+    };
+    assert_eq!(kept, 3, "the rest of the credit window had arrived");
+    assert!(
+        matches!(&closed, ChunkPoll::Closed(StreamError::TrustEnded { peer, .. })
+            if *peer == peer_of(&executor)),
+        "{closed:?}"
+    );
+}

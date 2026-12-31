@@ -322,9 +322,15 @@ impl ExecutorMachine {
     /// the submitter why. Returns `error` for convenience. No-op (returning
     /// the error) once terminal.
     pub fn fail(&mut self, error: StreamError) -> StreamError {
+        let message = error.to_string();
+        self.fail_with_message(error, &message)
+    }
+
+    /// [`ExecutorMachine::fail`] with another text for the submitter, for an
+    /// error whose own text is not for it.
+    pub fn fail_with_message(&mut self, error: StreamError, message: &str) -> StreamError {
         if !self.is_terminal() {
-            self.outbox
-                .push_back(Frame::error(error.reason(), error.to_string()));
+            self.outbox.push_back(Frame::error(error.reason(), message));
             self.close(error.clone());
         }
         error

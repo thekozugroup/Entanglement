@@ -14,7 +14,7 @@
 //! | E0300–E0301 | Task execution                 |
 //! | E0302–E0305 | Integrity policy (see `entangle-runtime`) |
 //! | E0306–E0349 | Integrity verification: metrics, policy envelope, quorum, Layer-2 spot-check attestation failure (`entangle_runtime::IntegrityError`; E0306–E0319 in use) |
-//! | E0350–E0399 | Streaming tasks: submit-time validation, credit, heartbeat, chunk signing, size caps (`entangle_scheduler::stream::StreamError`; E0350–E0371 in use) |
+//! | E0350–E0399 | Streaming tasks: submit-time validation, credit, heartbeat, chunk signing, size caps (`entangle_scheduler::stream::StreamError`; E0350–E0372 in use) |
 //! | E0400–E0429 | Broker / biscuits cross-node verification (`entangle-broker`, `entangle_biscuits::BiscuitError`; E0420–E0425 bridge tokens in `entangle_biscuits::bridge`; E0411 build and E0412 expiry are shared with `entangle_biscuits::templates::TokenError`, where they mean the same thing) |
 //! | E0430–E0435 | Scheduler transport selection: no route, every candidate unreachable, failure after send, frame cap, transport-name and per-peer override config (`entangle_scheduler::transport::RouteError`; E0430–E0435 in use) |
 //! | E0436–E0449 | Keyring files (`entangle_signing::KeyringError`, E0436–E0439) and the files of a package directory (`entangle_signing::PackageFileError`, E0440–E0441) |

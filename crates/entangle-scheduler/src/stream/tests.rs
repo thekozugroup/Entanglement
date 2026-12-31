@@ -2271,3 +2271,254 @@ async fn a_dropped_next_keeps_its_chunk_when_the_stream_ends() {
     }
     assert!(matches!(handle.next().await, ChunkPoll::Ended(_)));
 }
+
+// ── trust while a stream runs ───────────────────────────────────────────────
+
+/// An allowlist that admits everybody until it is switched off.
+#[derive(Debug, Default)]
+struct Switch(std::sync::atomic::AtomicBool);
+
+impl Switch {
+    fn off(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl crate::PeerAllowlist for Switch {
+    fn is_authorized(&self, _: &PeerId) -> bool {
+        !self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Options that check `switch` every `interval`.
+fn trusting(switch: &std::sync::Arc<Switch>, interval: Duration) -> ExecutorOptions {
+    let peer = PeerId::from_public_key_bytes(&[9; 32]);
+    let allowlist: std::sync::Arc<dyn crate::PeerAllowlist> = switch.clone();
+    ExecutorOptions {
+        trust: Some(StreamTrust::new(peer, allowlist).with_interval(interval)),
+        ..ExecutorOptions::default()
+    }
+}
+
+fn assert_trust_ended(outcome: &Result<(), StreamError>) {
+    assert!(
+        matches!(outcome, Err(StreamError::TrustEnded { .. })),
+        "{outcome:?}"
+    );
+}
+
+/// Output that was signed but not yet sent when trust ended stays here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_chunks_do_not_leave_after_trust_ended() {
+    use entangle_host::{stream_port, OUTPUT_HANDLE};
+
+    let switch = std::sync::Arc::new(Switch::default());
+    let (mut sub_io, exec_io) = raw_link(entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER);
+    let (send, recv, _) = slow_link(exec_io, Duration::from_millis(300)).into_parts();
+    let (mut port, driver_port) = stream_port(1);
+    let plugin = async move {
+        for i in 0..30u8 {
+            port.yield_chunk(OUTPUT_HANDLE, vec![i]).await?;
+        }
+        Ok(())
+    };
+    let executor = tokio::spawn(driver::drive_executor_with(
+        executor_with(raw_limits()),
+        send,
+        recv,
+        driver_port,
+        plugin,
+        trusting(&switch, Duration::from_millis(20)),
+    ));
+    read_until(&mut sub_io, |f| matches!(f, Frame::Chunk(_)).then_some(())).await;
+    switch.off();
+    let mut later = 0;
+    let (reason, message) = read_until(&mut sub_io, |f| match f {
+        Frame::Chunk(_) => {
+            later += 1;
+            None
+        }
+        Frame::Error { reason, message } => Some((reason, message)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(reason, Reason::NotAuthorized);
+    assert_eq!(message, "no longer authorized");
+    // The queue holds eight chunks; at 300 ms a frame the check comes long
+    // before the second of them.
+    assert!(later <= 3, "{later} chunks were sent after trust ended");
+    drop(sub_io);
+    assert_trust_ended(&executor.await.unwrap().outcome);
+}
+
+/// The plugin is done and its output is still on the way: the rest, and the
+/// signed end, are not sent to a peer that has lost its trust.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trust_that_ends_during_the_flush_stops_it() {
+    use entangle_host::{stream_port, OUTPUT_HANDLE};
+
+    let switch = std::sync::Arc::new(Switch::default());
+    let (mut sub_io, exec_io) = raw_link(entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER);
+    let (send, recv, _) = slow_link(exec_io, Duration::from_millis(400)).into_parts();
+    let (mut port, driver_port) = stream_port(1);
+    let (events, mut closed) = tokio::sync::mpsc::unbounded_channel();
+    let plugin = async move {
+        for i in 0..5u8 {
+            port.yield_chunk(OUTPUT_HANDLE, vec![i]).await?;
+        }
+        Ok(())
+    };
+    let executor = tokio::spawn(driver::drive_executor_with(
+        executor_with(raw_limits()),
+        send,
+        recv,
+        driver_port,
+        plugin,
+        ExecutorOptions {
+            events: Some(events),
+            ..trusting(&switch, Duration::from_millis(20))
+        },
+    ));
+    // The machine is done; at 400 ms a frame nearly everything still waits.
+    let event = tokio::time::timeout(Duration::from_secs(20), closed.recv())
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            event,
+            Some(StreamEvent::Closed {
+                reason: Reason::EndOfStream,
+                ..
+            })
+        ),
+        "{event:?}"
+    );
+    switch.off();
+    let report = tokio::time::timeout(Duration::from_secs(20), executor)
+        .await
+        .expect("the flush stops")
+        .unwrap();
+    assert_trust_ended(&report.outcome);
+    while let Ok(Some(bytes)) = sub_io.recv().await {
+        let frame = decode_frame(&bytes, Side::Executor).unwrap();
+        assert!(!matches!(frame, Frame::End(_)), "the end was sent");
+    }
+}
+
+/// The check has its own clock: neither a long heartbeat nor a submitter that
+/// keeps the reader busy puts it off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_heartbeat_does_not_delay_the_trust_check() {
+    let switch = std::sync::Arc::new(Switch::default());
+    let (sub_io, exec_io) = raw_link(entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER);
+    let (send, recv, _) = crate::transport::StreamIo::from(exec_io).into_parts();
+    let (mut sub_send, mut sub_recv) = sub_io.split();
+    let (_guest_port, driver_port) = entangle_host::stream_port(1);
+    let executor = tokio::spawn(driver::drive_executor_with(
+        executor_with(raw_limits()),
+        send,
+        recv,
+        driver_port,
+        std::future::pending(),
+        trusting(&switch, Duration::from_millis(50)),
+    ));
+    let flood = tokio::spawn(async move {
+        let nothing = encode_frame(&Frame::Credit { n: 0 }).unwrap();
+        while sub_send.send(&nothing).await.is_ok() {}
+    });
+    let reads = tokio::spawn(async move { while let Ok(Some(_)) = sub_recv.recv().await {} });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!executor.is_finished());
+    switch.off();
+    // The heartbeat is 60 s, and so is the stream's timeout.
+    let report = tokio::time::timeout(Duration::from_secs(20), executor)
+        .await
+        .expect("the check runs while frames arrive")
+        .unwrap();
+    assert_trust_ended(&report.outcome);
+    flood.abort();
+    reads.abort();
+}
+
+/// A read side that fails once `go` is given, as a transport does that no
+/// longer admits the peer.
+struct FailsWhenTold(Option<tokio::sync::oneshot::Receiver<()>>);
+
+#[async_trait::async_trait]
+impl crate::transport::FrameRecv for FailsWhenTold {
+    async fn recv_capped(
+        &mut self,
+        _: usize,
+    ) -> Result<Option<Vec<u8>>, crate::transport::FrameError> {
+        if let Some(go) = self.0.take() {
+            let _ = go.await;
+        }
+        Err(crate::transport::FrameError::Io("not allowed".into()))
+    }
+    async fn recv_capped_by(
+        &mut self,
+        cap: usize,
+        _: usize,
+        _: &mut (dyn for<'p> FnMut(&'p [u8]) -> usize + Send),
+    ) -> Result<Option<Vec<u8>>, crate::transport::FrameError> {
+        self.recv_capped(cap).await
+    }
+}
+
+/// A transport that refuses the frames of a peer without trust is not a lost
+/// connection, which would permit a restart. Both ends look first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_that_fails_after_trust_ended_reports_trust() {
+    for trusted in [false, true] {
+        // The executor.
+        let switch = std::sync::Arc::new(Switch::default());
+        let (_sub_io, exec_io) = raw_link(entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER);
+        let (send, _, _) = crate::transport::StreamIo::from(exec_io).into_parts();
+        let (go, wait_for_go) = tokio::sync::oneshot::channel();
+        let (_guest_port, driver_port) = entangle_host::stream_port(1);
+        let executor = tokio::spawn(driver::drive_executor_with(
+            executor_with(raw_limits()),
+            send,
+            Box::new(FailsWhenTold(Some(wait_for_go))),
+            driver_port,
+            std::future::pending(),
+            trusting(&switch, 60 * SEC),
+        ));
+        if !trusted {
+            switch.off();
+        }
+        go.send(()).unwrap();
+        let outcome = executor.await.unwrap().outcome;
+        if trusted {
+            assert_eq!(outcome, Err(StreamError::Transport("not allowed".into())));
+        } else {
+            assert_trust_ended(&outcome);
+        }
+
+        // The submitter.
+        let switch = std::sync::Arc::new(Switch::default());
+        let (sub_io, _exec_io) = raw_link(entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER);
+        let (send, _, _) = crate::transport::StreamIo::from(sub_io).into_parts();
+        let (go, wait_for_go) = tokio::sync::oneshot::channel();
+        let io = crate::transport::StreamIo::new(
+            send,
+            Box::new(FailsWhenTold(Some(wait_for_go))),
+            *exec_key().public().as_bytes(),
+            crate::transport::TransportKind::Local,
+        );
+        let options = StreamOptions {
+            trust: Some(switch.clone()),
+            ..StreamOptions::default()
+        };
+        let mut handle = StreamHandle::start(io, &task_with(channel()), options).unwrap();
+        if !trusted {
+            switch.off();
+        }
+        go.send(()).unwrap();
+        match handle.next().await {
+            ChunkPoll::Closed(StreamError::Transport(_)) if trusted => {}
+            ChunkPoll::Closed(StreamError::TrustEnded { .. }) if !trusted => {}
+            other => panic!("trusted: {trusted}, got {other:?}"),
+        }
+    }
+}

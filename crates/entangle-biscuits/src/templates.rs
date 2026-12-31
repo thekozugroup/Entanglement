@@ -1197,6 +1197,23 @@ impl RequestVerifier {
         )
     }
 
+    /// Refuse if any of `ids` (the revocation ids of a token) is revoked, or
+    /// if the revocation set cannot be consulted. Without a revocation set
+    /// nothing is revoked.
+    ///
+    /// Every `verify*` method includes this check. Call it alone to ask again
+    /// about a token that was verified earlier.
+    pub fn check_revocations(&self, ids: &[Vec<u8>]) -> Result<(), TokenError> {
+        let Some(revocations) = &self.revocations else {
+            return Ok(());
+        };
+        match revocations.any_revoked(ids) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(TokenError::Revoked),
+            Err(e) => Err(TokenError::RevocationsUnavailable(e)),
+        }
+    }
+
     /// [`Self::verify_received`] at an explicit `now` (Unix seconds).
     pub fn verify_received_at(
         &self,
@@ -1218,13 +1235,7 @@ impl RequestVerifier {
                 received_frame_len,
             },
         )?;
-        if let Some(revocations) = &self.revocations {
-            match revocations.any_revoked(&verified.revocation_ids) {
-                Ok(false) => {}
-                Ok(true) => return Err(TokenError::Revoked),
-                Err(e) => return Err(TokenError::RevocationsUnavailable(e)),
-            }
-        }
+        self.check_revocations(&verified.revocation_ids)?;
         self.replay
             .lock()
             .unwrap_or_else(|e| e.into_inner())

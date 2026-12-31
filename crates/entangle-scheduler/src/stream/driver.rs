@@ -42,6 +42,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -62,7 +63,9 @@ use super::frame::{
 use super::heartbeat::MISSED_PONGS_LIMIT;
 use super::partial::{finalize, StreamContext, StreamOutcome, StreamResult};
 use super::submitter::{ChunkPoll, InputSend, SubmitterMachine, SubmitterOptions, VerifiedChunk};
+use super::trust::{StreamTrust, TrustTimer};
 use super::StreamEvent;
+use crate::remote::PeerAllowlist;
 use crate::reputation::{ReputationReason, ReputationStore};
 use crate::transport::{FrameError, FrameRecv, FrameSend, StreamIo};
 
@@ -172,10 +175,20 @@ pub(super) struct Writing {
     pub(super) progress: watch::Receiver<WriteProgress>,
     /// Frames handed to the data queue.
     pub(super) handed: u64,
+    /// Set: the writer drops the chunks that are still in its queue.
+    pub(super) withhold: Arc<AtomicBool>,
     pub(super) task: JoinHandle<()>,
 }
 
 impl Writing {
+    /// Send nothing of the output any more: trust in the peer ended. The
+    /// frame that is being written, and what the transport has already taken,
+    /// can still arrive there.
+    fn withhold_chunks(&self, out: &mut Outbound) {
+        *out = Outbound::default();
+        self.withhold.store(true, Ordering::Release);
+    }
+
     /// `true` while data frames of this end wait to be written and the
     /// writer has completed one within the last three heartbeats.
     ///
@@ -196,6 +209,8 @@ fn spawn_writer(mut send: Box<dyn FrameSend>) -> Writing {
     let (urgent, mut urgent_rx) = mpsc::channel::<Vec<u8>>(URGENT_QUEUE);
     let (data, mut data_rx) = mpsc::channel::<Vec<u8>>(WRITE_QUEUE);
     let (report, progress) = watch::channel(WriteProgress::default());
+    let withhold = Arc::new(AtomicBool::new(false));
+    let withheld = Arc::clone(&withhold);
     let task = tokio::spawn(async move {
         loop {
             let (frame, is_data) = tokio::select! {
@@ -204,9 +219,16 @@ fn spawn_writer(mut send: Box<dyn FrameSend>) -> Writing {
                 Some(frame) = data_rx.recv() => (frame, true),
                 else => break,
             };
-            if let Err(e) = send.send(&frame).await {
-                tracing::debug!(target: super::STREAM_TRACE_TARGET, error = %e, "stream writer stopped");
-                return;
+            let skip = is_data
+                && withheld.load(Ordering::Acquire)
+                && frame
+                    .get(..FRAME_KIND_PREFIX)
+                    .is_some_and(is_data_frame_prefix);
+            if !skip {
+                if let Err(e) = send.send(&frame).await {
+                    tracing::debug!(target: super::STREAM_TRACE_TARGET, error = %e, "stream writer stopped");
+                    return;
+                }
             }
             report.send_modify(|p| {
                 p.frames += 1;
@@ -223,6 +245,7 @@ fn spawn_writer(mut send: Box<dyn FrameSend>) -> Writing {
         data,
         progress,
         handed: 0,
+        withhold,
         task,
     }
 }
@@ -318,16 +341,50 @@ where
 
 /// [`drive_executor`] over an already-split stream.
 pub async fn drive_executor_halves<P>(
-    mut m: ExecutorMachine,
+    m: ExecutorMachine,
     send: Box<dyn FrameSend>,
     recv: Box<dyn FrameRecv>,
-    mut port: StreamPortDriver,
+    port: StreamPortDriver,
     plugin: P,
     events: Option<mpsc::UnboundedSender<StreamEvent>>,
 ) -> ExecutorReport
 where
     P: Future<Output = Result<(), String>> + Send + 'static,
 {
+    let options = ExecutorOptions {
+        events,
+        ..ExecutorOptions::default()
+    };
+    drive_executor_with(m, send, recv, port, plugin, options).await
+}
+
+/// Options for an executor stream beyond the machine's own.
+#[derive(Clone, Debug, Default)]
+pub struct ExecutorOptions {
+    /// Receives every [`StreamEvent`] as it happens.
+    pub events: Option<mpsc::UnboundedSender<StreamEvent>>,
+    /// What the submitter has to go on satisfying while the stream runs.
+    /// `None`: nothing is checked after the stream has started.
+    pub trust: Option<StreamTrust>,
+}
+
+/// What a peer is told when trust in it ends.
+const TRUST_ENDED_MESSAGE: &str = "no longer authorized";
+
+/// [`drive_executor_halves`] with [`ExecutorOptions`].
+pub async fn drive_executor_with<P>(
+    mut m: ExecutorMachine,
+    send: Box<dyn FrameSend>,
+    recv: Box<dyn FrameRecv>,
+    mut port: StreamPortDriver,
+    plugin: P,
+    options: ExecutorOptions,
+) -> ExecutorReport
+where
+    P: Future<Output = Result<(), String>> + Send + 'static,
+{
+    let ExecutorOptions { events, trust } = options;
+    let mut trust = TrustTimer::new(trust, m.limits().heartbeat, Instant::now());
     let mut plugin = Box::pin(spawn_plugin(plugin));
     let (rx, caps, reader) = spawn_reader(recv, m.data_frame_cap());
     let mut reading = Reading {
@@ -352,6 +409,10 @@ where
         // heartbeat by flooding (say) zero-credit frames.
         if m.poll_timeout().is_some_and(|at| at <= now) {
             m.on_timeout(now);
+        }
+        if let Some(ended) = trust.due(now).filter(|_| !m.is_terminal()) {
+            wq.withhold_chunks(&mut out);
+            m.fail_with_message(ended, TRUST_ENDED_MESSAGE);
         }
         // A chunk the plugin is blocked on: send it if there is credit now.
         if let Some(chunk) = pending.take() {
@@ -404,7 +465,10 @@ where
             m.on_transport_lost("the submitter stopped reading the stream".into());
             continue;
         }
-        let deadline = m.poll_timeout();
+        let deadline = [m.poll_timeout(), trust.deadline()]
+            .into_iter()
+            .flatten()
+            .min();
         let take_chunk = chunks_open && pending.is_none() && out.data.is_empty();
         // The plugin's input channel holds one item: when the guest takes
         // it, the next buffered chunk (or the input's end) must follow at
@@ -434,7 +498,15 @@ where
                     m.fail(oversized_control_frame(Side::Submitter, declared));
                 }
                 Some(ReadItem::Eof) => m.on_transport_lost("the submitter closed its side of the stream".into()),
-                Some(ReadItem::Failed(e)) => m.on_transport_lost(e),
+                // A transport may refuse the frames of a peer that has just
+                // lost its trust. That is not a broken connection.
+                Some(ReadItem::Failed(e)) => match trust.check() {
+                    Some(ended) => {
+                        wq.withhold_chunks(&mut out);
+                        m.fail_with_message(ended, TRUST_ENDED_MESSAGE);
+                    }
+                    None => m.on_transport_lost(e),
+                },
                 None => m.on_transport_lost("stream reader stopped".into()),
             },
             permit = wq.urgent.reserve(), if !out.urgent.is_empty() => match permit {
@@ -508,17 +580,25 @@ where
             data_frame_cap: data_frame_cap(limits.max_chunk_bytes),
             max_data_frames: limits.input_window,
         },
+        trust,
     ));
     // A guest that is still running gets a moment to see that its port is
-    // closed. It is stopped before a long flush ends.
-    let closed = tokio::time::timeout(LINGER, &mut close).await.is_ok();
+    // closed. It is stopped before a long flush ends, and at once when the
+    // submitter is no longer trusted.
+    let grace = match m.error() {
+        Some(StreamError::TrustEnded { .. }) => Duration::ZERO,
+        _ => LINGER,
+    };
+    let closed = tokio::time::timeout(grace, &mut close).await;
     drop(plugin);
-    if !closed {
-        close.await;
-    }
-    let outcome = match m.error() {
-        None => Ok(()),
-        Some(e) => Err(e.clone()),
+    let closed = match closed {
+        Ok(closed) => closed,
+        Err(_) => close.await,
+    };
+    let outcome = match (closed, m.error()) {
+        (Err(ended), _) => Err(ended),
+        (Ok(()), Some(e)) => Err(e.clone()),
+        (Ok(()), None) => Ok(()),
     };
     if let Err(e) = &outcome {
         tracing::info!(
@@ -547,10 +627,10 @@ fn move_frames_executor(m: &mut ExecutorMachine, out: &mut Outbound) {
     }
 }
 
-/// Aborts the plugin task when the driver lets go of it.
-struct AbortOnDrop(JoinHandle<Result<(), String>>);
+/// Aborts a task when its owner lets go of it.
+pub(super) struct AbortOnDrop<T>(pub(super) JoinHandle<T>);
 
-impl Drop for AbortOnDrop {
+impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -688,6 +768,10 @@ pub struct StreamOptions {
     /// Counts stalls by what was done about them
     /// (`entangle_scheduler_streams_stalled_total{outcome}`).
     pub metrics: Option<entangle_observability::Registry>,
+    /// The executor has to stay on this allowlist while the stream runs
+    /// ([`StreamError::TrustEnded`]). `None`: nothing is checked after the
+    /// stream has started.
+    pub trust: Option<Arc<dyn PeerAllowlist>>,
 }
 
 /// What a submitter stream did, for the partial-result policy and audit.
@@ -1111,6 +1195,14 @@ async fn drive_submitter(
     // that only pings would hold the stream until its deadline.
     let mut writer_lost: Option<Instant> = None;
     let writer_patience = patience(m.heartbeat_interval());
+    let mut trust = TrustTimer::new(
+        options
+            .trust
+            .clone()
+            .map(|allowlist| StreamTrust::new(executor, allowlist)),
+        m.heartbeat_interval(),
+        Instant::now(),
+    );
 
     loop {
         // Timers first (see the executor loop): a flooding executor cannot
@@ -1118,6 +1210,10 @@ async fn drive_submitter(
         let now = Instant::now();
         if m.poll_timeout().is_some_and(|at| at <= now) {
             m.on_timeout(now);
+        }
+        if let Some(ended) = trust.due(now).filter(|_| !m.is_terminal()) {
+            wq.withhold_chunks(&mut out);
+            m.end_trust(ended);
         }
         if writer_lost.is_some_and(|give_up| give_up <= now) {
             m.on_transport_lost("stream writer stopped".into());
@@ -1184,7 +1280,10 @@ async fn drive_submitter(
             m.on_transport_lost("the executor stopped reading the stream".into());
             continue;
         }
-        let deadline = [m.poll_timeout(), writer_lost].into_iter().flatten().min();
+        let deadline = [m.poll_timeout(), writer_lost, trust.deadline()]
+            .into_iter()
+            .flatten()
+            .min();
 
         tokio::select! {
             biased;
@@ -1212,7 +1311,13 @@ async fn drive_submitter(
                     m.fail(oversized_control_frame(Side::Executor, declared));
                 }
                 Some(ReadItem::Eof) => m.on_transport_lost("the executor closed its side of the stream".into()),
-                Some(ReadItem::Failed(e)) => m.on_transport_lost(e),
+                Some(ReadItem::Failed(e)) => match trust.check() {
+                    Some(ended) => {
+                        wq.withhold_chunks(&mut out);
+                        m.end_trust(ended);
+                    }
+                    None => m.on_transport_lost(e),
+                },
                 None => m.on_transport_lost("stream reader stopped".into()),
             },
             permit = wq.urgent.reserve(), if !out.urgent.is_empty() => match permit {
@@ -1292,7 +1397,8 @@ async fn drive_submitter(
         }
     };
     let limits = m.receive_limits();
-    close_stream(
+    // Bounded by `LINGER`, so this end does not check trust again.
+    let _ = close_stream(
         out,
         wq,
         reading,
@@ -1302,6 +1408,7 @@ async fn drive_submitter(
             data_frame_cap: data_frame_cap(limits.max_chunk_bytes),
             max_data_frames: limits.credit_window,
         },
+        trust,
     )
     .await;
 
@@ -1456,6 +1563,7 @@ mod tests {
                 data: data_tx,
                 progress,
                 handed,
+                withhold: Arc::default(),
                 task: tokio::spawn(async {}),
             };
             let out = Outbound {

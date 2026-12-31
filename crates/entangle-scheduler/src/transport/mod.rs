@@ -1092,6 +1092,9 @@ impl TransportRouter {
         if options.capability.is_none() {
             options.capability = self.capability_tokens.clone();
         }
+        if options.trust.is_none() {
+            options.trust = self.allowlist.clone();
+        }
         validate_submit(task)?;
         check_executor_allowed(&task.integrity, &peer)?;
         let (candidates, skipped) = self.candidates(&peer, None);

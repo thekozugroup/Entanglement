@@ -28,6 +28,9 @@
 //!    [`StreamCeilings`]; the `Accepted` frame tells the submitter what
 //!    applies.
 //!
+//! The first and the third check are repeated while the stream runs
+//! ([`StreamTrust`]).
+//!
 //! One `Open` is exactly one plugin execution: the policy is verified and
 //! logged, never applied as replication.
 
@@ -45,16 +48,19 @@ use entangle_types::task::{StreamingTask, TaskId};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
-use super::driver::{drive_executor_halves, ExecutorReport, StreamHandle, StreamOptions};
+use super::driver::{
+    drive_executor_with, ExecutorOptions, ExecutorReport, StreamHandle, StreamOptions,
+};
 use super::error::{Reason, Side, StreamError};
 use super::executor::{ExecutorConfig, ExecutorMachine};
 use super::frame::{decode_frame, encode_frame, Frame, OPEN_FRAME_OVERHEAD};
 use super::signing::{request_digest, ChunkSigner};
+use super::trust::StreamTrust;
 use super::validate::{
     check_executor_allowed, check_stream_integrity, validate_submit, StreamCeilings,
 };
 use super::{StreamEvent, STREAM_TRACE_TARGET};
-use crate::capability::{stream_binding, CapabilityGate, GatePath};
+use crate::capability::{stream_binding, Admission, CapabilityGate, GatePath};
 use crate::remote::PeerAllowlist;
 use crate::transport::{FrameError, FrameSend, StreamIo};
 use crate::work_unit::PolicyEnvelope;
@@ -292,6 +298,7 @@ impl StreamServer {
                     GatePath::Stream,
                     received_open_len,
                 )
+                .map(|admission| (gate, admission))
                 .map_err(|refusal| {
                     let reason = if refusal.is_missing() {
                         Reason::CapabilityRequired
@@ -305,15 +312,23 @@ impl StreamServer {
                 "this node has no capability verifier for its identity".to_owned(),
             )),
         };
-        if let Err((reason, message)) = admitted {
-            drop(open.input);
-            tracing::warn!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), %reason, "refused a stream: {message}");
-            refuse(&mut send, reason, &message).await;
-            return Err(StreamError::PeerAborted {
-                by: Side::Executor,
-                reason,
-                message,
-            });
+        let (gate, admission) = match admitted {
+            Ok(admitted) => admitted,
+            Err((reason, message)) => {
+                drop(open.input);
+                tracing::warn!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), %reason, "refused a stream: {message}");
+                refuse(&mut send, reason, &message).await;
+                return Err(StreamError::PeerAborted {
+                    by: Side::Executor,
+                    reason,
+                    message,
+                });
+            }
+        };
+        // Both checks go on while the stream runs.
+        let mut trust = StreamTrust::new(peer, Arc::clone(&self.allowlist));
+        if let Admission::Verified(verified) = admission {
+            trust = trust.with_token(Arc::clone(gate), verified.revocation_ids);
         }
 
         // INV-INT-1: verify the policy envelope before any work happens.
@@ -456,8 +471,12 @@ impl StreamServer {
             });
             etx
         });
+        let options = ExecutorOptions {
+            events,
+            trust: Some(trust),
+        };
         let report =
-            drive_executor_halves(machine, send, recv, driver_port, plugin_run, events).await;
+            drive_executor_with(machine, send, recv, driver_port, plugin_run, options).await;
         drop(in_flight);
         Ok(report)
     }

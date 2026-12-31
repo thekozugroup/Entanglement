@@ -17,17 +17,21 @@
 //! because an input chunk that nobody reads would make a transport reset the
 //! stream, and the last output with it. Reading stops after one credit window
 //! of data frames, which a peer that keeps to its credit cannot exceed.
+//!
+//! A long flush goes on checking that the peer is trusted, and stops at once
+//! when it is not.
 
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
 use super::driver::{
-    sleep_until, Outbound, ReadItem, Reading, Writing, LINGER, MAX_PENDING_FRAMES,
+    sleep_until, AbortOnDrop, Outbound, ReadItem, Reading, Writing, LINGER, MAX_PENDING_FRAMES,
 };
-use super::error::Side;
+use super::error::{Side, StreamError};
 use super::frame::{decode_frame, is_data_frame_prefix, Frame, FRAME_KIND_PREFIX};
 use super::heartbeat::MISSED_PONGS_LIMIT;
+use super::trust::TrustTimer;
 
 /// How long a peer may take for one step of a stream that ends: three
 /// heartbeats, as for a running stream, but never less than [`LINGER`].
@@ -68,32 +72,60 @@ pub(super) struct Closing {
 /// write that may never complete, which would keep its queued frames and the
 /// stream alive after this function returns. Dropping the stream's send half
 /// unfinished resets a QUIC stream, so the transport lets go of it too.
+///
+/// `Err` when trust in the peer ended before a flush was over. The rest of
+/// the output is then not sent.
 pub(super) async fn close_stream(
     out: Outbound,
     writing: Writing,
     reading: Reading,
     closing: Closing,
-) {
+    mut trust: TrustTimer,
+) -> Result<(), StreamError> {
     let mut inbound = Inbound {
         reading,
         closing,
         open: true,
         data_frames: 0,
     };
-    let (patience, deadline) = match closing.mode {
+    let result = match closing.mode {
         CloseMode::Flush { patience, deadline } => {
-            (patience, deadline.max(Instant::now() + LINGER))
+            let deadline = deadline.max(Instant::now() + LINGER);
+            let work = async {
+                // A peer that did not take the output has already had all the
+                // time there is.
+                if flush(out, writing, &mut inbound, patience, deadline).await {
+                    drain(&mut inbound, patience, deadline).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                ended = trust_ends(&mut trust) => Err(ended),
+                () = work => Ok(()),
+            }
         }
-        CloseMode::Linger => (LINGER, Instant::now() + LINGER),
+        CloseMode::Linger => {
+            let until = || Instant::now() + LINGER;
+            flush(out, writing, &mut inbound, LINGER, until()).await;
+            drain(&mut inbound, LINGER, until()).await;
+            Ok(())
+        }
     };
-    let written = flush(out, writing, &mut inbound, patience, deadline).await;
-    match closing.mode {
-        CloseMode::Flush { .. } if written => drain(&mut inbound, patience, deadline).await,
-        // The peer has already had all the time there is.
-        CloseMode::Flush { .. } => {}
-        CloseMode::Linger => drain(&mut inbound, LINGER, Instant::now() + LINGER).await,
-    }
     inbound.reading.task.abort();
+    result
+}
+
+/// Resolves when a trust check fails.
+async fn trust_ends(trust: &mut TrustTimer) -> StreamError {
+    loop {
+        if let Some(ended) = trust.due(Instant::now()) {
+            return ended;
+        }
+        match trust.deadline() {
+            Some(at) => sleep_until(Some(at)).await,
+            None => std::future::pending().await,
+        }
+    }
 }
 
 /// The frames of the other end, read and discarded.
@@ -161,8 +193,11 @@ async fn flush(
         data,
         mut progress,
         mut handed,
-        task: mut writer,
+        task: writer,
+        ..
     } = writing;
+    // Aborts the writer also when this future is dropped.
+    let mut writer = AbortOnDrop(writer);
     let (mut urgent, mut data) = (Some(urgent), Some(data));
     let mut writer_gone = false;
     let mut reports = true;
@@ -179,12 +214,11 @@ async fn flush(
             out = Outbound::default();
         }
         if Instant::now() >= give_up.min(deadline) || out.len() > MAX_PENDING_FRAMES {
-            writer.abort();
             return false;
         }
         tokio::select! {
             biased;
-            _ = &mut writer => return true,
+            _ = &mut writer.0 => return true,
             changed = progress.changed(), if reports => match changed {
                 Ok(()) => give_up = Instant::now() + patience,
                 Err(_) => reports = false,
