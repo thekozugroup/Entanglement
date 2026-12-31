@@ -197,7 +197,7 @@ shown to the operator.
 |---|---|
 | `storage.local` | `scope` = `"plugin"` (default; `"$plugin_data"` is an alias) or `"shared"`; `mode` = `"rw"` (default) or `"ro"` |
 | `storage.share.<name>` | `mode` = `"ro"` (default), `"rw"` or `"rw-scoped"` |
-| `net.wan` | `hosts` = non-empty list of `"host[:port]"`: a DNS name, an IPv4 address, or a bracketed IPv6 address (`"[2001:db8::1]:443"`). No port = every port of that host. `"*"` and `"*.domain"` are wildcards (tier 4). Omitting `hosts` means any host (tier 4). |
+| `net.wan` | `hosts` = list of 1 to 512 `"host[:port]"`: a DNS name, an IPv4 address, or a bracketed IPv6 address (`"[2001:db8::1]:443"`). No port = every port of that host. `"*"` and `"*.domain"` are wildcards (tier 4). Omitting `hosts` means any host (tier 4). |
 | everything else | none |
 
 ```toml

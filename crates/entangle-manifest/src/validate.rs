@@ -229,6 +229,11 @@ pub fn validate(m: Manifest) -> Result<ValidatedManifest, ValidationError> {
 /// to the operator (spec §11 #9).
 const RATIONALE: &str = "rationale";
 
+/// Most entries in the `hosts` list of `net.wan`. The host looks up every
+/// name of the list at each invocation, and two lists are compared entry by
+/// entry.
+pub const MAX_WAN_HOSTS: usize = 512;
+
 /// Parse a single `[capabilities]` entry from its string key and raw TOML args.
 ///
 /// Mapping table per spec §4.4:
@@ -241,7 +246,7 @@ const RATIONALE: &str = "rationale";
 /// | `storage.local` | [`CapabilityKind::StorageLocal`] | `scope` = `plugin` (alias `$plugin_data`, default) \| `shared`; `mode` = `ro` \| `rw` (default) |
 /// | `storage.share.<name>` | [`CapabilityKind::StorageShare`] (`<name>` per [`is_valid_share_name`]) | `mode` = `ro` (default) \| `rw` \| `rw-scoped` |
 /// | `net.lan` | [`CapabilityKind::NetLan`] | — |
-/// | `net.wan` | [`CapabilityKind::NetWan`] | `hosts` = non-empty list of `host[:port]` ([`NetHost`]); omitted = `["*"]` (tier 4) |
+/// | `net.wan` | [`CapabilityKind::NetWan`] | `hosts` = list of 1 to [`MAX_WAN_HOSTS`] `host[:port]` ([`NetHost`]); omitted = `["*"]` (tier 4) |
 /// | `mesh.peer` | [`CapabilityKind::MeshPeer`] | — |
 /// | `agent.invoke` | [`CapabilityKind::AgentInvoke`] | — |
 /// | `host.docker-socket` | [`CapabilityKind::HostDockerSocket`] | — |
@@ -359,13 +364,20 @@ pub fn parse_capability(key: &str, args: &toml::Value) -> Result<CapabilityKind,
                             "`hosts` is empty; list at least one `host[:port]`".to_owned()
                         ));
                     }
+                    if entries.len() > MAX_WAN_HOSTS {
+                        return Err(bad(format!(
+                            "`hosts` has {} entries; at most {MAX_WAN_HOSTS} are allowed",
+                            entries.len()
+                        )));
+                    }
                     let mut hosts: Vec<NetHost> = Vec::with_capacity(entries.len());
+                    let mut seen = std::collections::HashSet::with_capacity(entries.len());
                     for e in entries {
                         let s = e.as_str().ok_or_else(|| {
                             bad("`hosts` entries must be strings `host[:port]`".to_owned())
                         })?;
                         let h: NetHost = s.parse().map_err(|e| bad(format!("{e}")))?;
-                        if !hosts.contains(&h) {
+                        if seen.insert(h.clone()) {
                             hosts.push(h);
                         }
                     }
@@ -719,6 +731,25 @@ mod tests {
         };
         let rendered: Vec<String> = hosts.iter().map(ToString::to_string).collect();
         assert_eq!(rendered, ["api.example.com:443", "203.0.113.9"]);
+    }
+
+    /// The entries as written count, so that the work stays bounded for any
+    /// manifest.
+    #[test]
+    fn net_wan_limits_the_number_of_hosts() {
+        let list = |n: usize| {
+            let names = (0..n).map(|i| toml::Value::String(format!("h{i}.example.com")));
+            table(&[("hosts", toml::Value::Array(names.collect()))])
+        };
+        let cap = parse_capability("net.wan", &list(MAX_WAN_HOSTS)).expect("at the limit");
+        assert!(matches!(cap, CapabilityKind::NetWan { hosts } if hosts.len() == MAX_WAN_HOSTS));
+
+        let same = table(&[("hosts", hosts(&["a.example.com"; MAX_WAN_HOSTS + 1]))]);
+        for args in [list(MAX_WAN_HOSTS + 1), same] {
+            let err = parse_capability("net.wan", &args).expect_err("over the limit");
+            let text = err.to_string();
+            assert!(text.contains("513 entries; at most 512"), "{text}");
+        }
     }
 
     #[test]
