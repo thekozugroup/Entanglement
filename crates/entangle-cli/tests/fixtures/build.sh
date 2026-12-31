@@ -7,9 +7,12 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN="$HERE/../../../../plugins/image-dehaze"
+. "$HERE/../../../../scripts/fixture-env.sh"
 cd "$PLUGIN"
-cargo build --locked --release --target wasm32-wasip2
-cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/entangle_image_dehaze.wasm" \
-  "$HERE/image-dehaze.wasm"
+rustup target add wasm32-wasip2 --toolchain 1.91.1 >/dev/null 2>&1 || true
+# Passed to cargo, so that the file copied below is the one cargo just wrote.
+TARGET="${CARGO_TARGET_DIR:-target}"
+rustup run 1.91.1 cargo build --locked --release --target wasm32-wasip2 --target-dir "$TARGET"
+cp "$TARGET/wasm32-wasip2/release/entangle_image_dehaze.wasm" "$HERE/image-dehaze.wasm"
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 sha Cargo.lock Cargo.toml rust-toolchain.toml src/* > "$HERE/image-dehaze.sha256"
