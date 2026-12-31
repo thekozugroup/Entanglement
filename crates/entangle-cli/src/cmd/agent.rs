@@ -1,7 +1,9 @@
 //! `entangle agent {run,list}` — launch an AI coding agent behind the MCP
 //! gateway (spec §8.3).
 
-use crate::cmd::{agent_config_file, agent_consent, agent_network, agent_sandbox, agent_state};
+use crate::cmd::{
+    agent_config_file, agent_consent, agent_limits, agent_network, agent_sandbox, agent_state,
+};
 use anyhow::{anyhow, bail, Context, Result};
 use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
@@ -158,6 +160,23 @@ struct RunArgs {
     /// Limit the agent's open file descriptors (RLIMIT_NOFILE).
     #[arg(long, value_name = "N")]
     sandbox_max_open_files: Option<u64>,
+    /// Limit the CPU time of the session, in seconds. Without --sandbox-cgroup
+    /// it counts for each process, and a child starts again at zero. Default:
+    /// `[agent] max_cpu_time_secs`, else no limit.
+    #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=31_536_000))]
+    sandbox_max_cpu_secs: Option<u64>,
+    /// Limit the processes and threads of the session. Needs --sandbox-cgroup,
+    /// or a network namespace in a session that root did not start. Default:
+    /// `[agent] max_processes`, else no limit.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..=65_536))]
+    sandbox_max_processes: Option<u64>,
+    /// Put the agent and everything it starts into a control group, so that
+    /// the limits hold for all of it together and nothing outlives the
+    /// session. Needs a systemd unit with `Delegate=` and
+    /// `DelegateSubgroup=` (docs/agents.md, "Limits of a session"). Also
+    /// `[agent] cgroup`.
+    #[arg(long)]
+    sandbox_cgroup: bool,
     /// Also write the arguments and results of tool calls to the session's
     /// audit file (each cut at 64 KiB). They can hold file contents and
     /// secrets. Off by default: the audit file then names the server, the
@@ -170,6 +189,14 @@ struct RunArgs {
 }
 
 impl RunArgs {
+    fn limits(&self) -> agent_limits::SessionLimits {
+        agent_limits::SessionLimits {
+            cpu_secs: self.sandbox_max_cpu_secs,
+            processes: self.sandbox_max_processes,
+            cgroup: self.sandbox_cgroup,
+        }
+    }
+
     fn sandbox_options(&self) -> crate::cmd::agent_sandbox::SandboxOptions {
         crate::cmd::agent_sandbox::SandboxOptions {
             disabled: self.no_sandbox,
@@ -178,6 +205,7 @@ impl RunArgs {
             write: self.sandbox_write.clone(),
             max_memory_mb: self.sandbox_max_memory_mb,
             max_open_files: self.sandbox_max_open_files,
+            limits: self.limits(),
             access: entangle_sandbox::AgentAccess {
                 open_network: self.net == agent_network::Net::Open,
                 unix_sockets: self.allow_unix_sockets,
@@ -360,7 +388,7 @@ fn forward_signal(child: &tokio::process::Child, stop: Stop) {
 #[cfg(not(unix))]
 fn forward_signal(_child: &tokio::process::Child, _stop: Stop) {}
 
-async fn run_agent(args: RunArgs) -> Result<i32> {
+async fn run_agent(mut args: RunArgs) -> Result<i32> {
     if let Some(d) = entangle_agent_host::find_deferred(&args.agent) {
         bail!(
             "ENTANGLE-E0689: agent '{}' is not supported yet: {}. Supported agents: {}",
@@ -386,6 +414,19 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
             &crate::config::entangle_dir(),
         )?)
     };
+    if args.no_sandbox {
+        if !args.limits().is_empty() {
+            eprintln!(
+                "warning: --sandbox-max-cpu-secs, --sandbox-max-processes and --sandbox-cgroup \
+                 have no effect with --no-sandbox"
+            );
+        }
+    } else {
+        let limits = args.limits().or_configured()?;
+        args.sandbox_max_cpu_secs = limits.cpu_secs;
+        args.sandbox_max_processes = limits.processes;
+        args.sandbox_cgroup = limits.cgroup;
+    }
     let egress = if args.no_sandbox || args.net == agent_network::Net::Open {
         if !args.allow_host.is_empty() {
             eprintln!("warning: --allow-host has no effect: the agent reaches every host");
@@ -735,7 +776,7 @@ async fn launch(
     }
     let hosts = egress.as_ref().map(|e| agent_network::describe(&e.scope));
     // Lives until the agent has ended.
-    let (engaged, proxy) =
+    let (engaged, proxy, group) =
         agent_sandbox::engage(cmd.as_std_mut(), profile.as_ref(), &opts, egress)?;
     agent_sandbox::report(&engaged);
     if let Some(hosts) = hosts {
@@ -756,8 +797,17 @@ async fn launch(
         tokio::select! {
             status = child.wait() => {
                 let code = exit_code(status.context("waiting for agent")?);
-                agent_sandbox::exit_hint(&engaged, code);
+                if !agent_limits::killed_at_cpu_limit(group.as_ref(), code) {
+                    agent_sandbox::exit_hint(&engaged, code);
+                }
                 break code;
+            }
+            () = agent_limits::cpu_used_up(group.as_ref()) => {
+                if let Some(group) = &group {
+                    group.kill();
+                }
+                let _ = child.kill().await;
+                break agent_limits::ENDED;
             }
             stop = next_signal(stop) => {
                 if stop == Stop::Interrupt {
@@ -775,6 +825,8 @@ async fn launch(
             }
         }
     };
+    // Before the session directory is removed: nothing may still use it.
+    agent_limits::close(group).await;
     if let Some(text) = proxy.and_then(|p| agent_network::summary(&p.refusals())) {
         eprintln!("{text}");
     }

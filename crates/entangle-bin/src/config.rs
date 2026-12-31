@@ -9,6 +9,7 @@
 //! Every section uses `deny_unknown_fields`, so a stale or typo'd key is a
 //! loud startup error instead of a silently ignored setting.
 
+use crate::native_limits::NativeSection;
 use entangle_types::tier::Tier;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -38,6 +39,9 @@ pub struct Config {
     pub plugins: PluginsSection,
     /// `[agent]` — sessions of `entangle agent run`; the daemon ignores it.
     pub agent: AgentSection,
+    /// `[native]` — limits of native plugins (shared with the CLI schema).
+    #[serde(skip_serializing_if = "NativeSection::is_default")]
+    pub native: NativeSection,
     /// Prometheus `/metrics` endpoint (daemon-only section; off by default).
     pub metrics: MetricsSection,
     /// Tracing export (daemon-only section; off by default).
@@ -144,8 +148,8 @@ impl Config {
     /// The checks the daemon makes on a parsed file before it starts
     /// anything (beyond those `toml::from_str` already makes): the OTLP
     /// exporter settings, the log buffer settings, the metrics listen address
-    /// (when enabled), the inference server (when enabled), the transport
-    /// routing policy, and the `mesh.tailscale` settings.
+    /// (when enabled), the limits of native plugins, the inference server
+    /// (when enabled), the transport routing policy, and the `mesh.tailscale` settings.
     ///
     /// `entangle config set` runs this on the edited file before writing it,
     /// so it never writes a file the daemon would refuse at startup.
@@ -161,6 +165,7 @@ impl Config {
         if self.metrics.enabled {
             crate::metrics_server::resolve_listen(&self.metrics).context("[metrics] is invalid")?;
         }
+        self.native.check()?;
         self.runtime
             .inference
             .adapter()
@@ -304,6 +309,14 @@ pub struct PluginsSection {
 pub struct AgentSection {
     /// Hosts that agent sessions may reach. The CLI checks the entries.
     pub allow_hosts: Vec<String>,
+    /// CPU time of a session in seconds. The CLI checks the range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cpu_time_secs: Option<i64>,
+    /// Processes and threads of a session. The CLI checks the range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_processes: Option<i64>,
+    /// Whether every session gets a control group.
+    pub cgroup: bool,
 }
 
 /// `[metrics]` — the Prometheus scrape endpoint (spec §9.6).
@@ -1116,6 +1129,13 @@ impl RuntimeConfig {
 /// Native plugins store their scopes under `<config_dir>/data` and are staged
 /// for execution under `<config_dir>/native` (both created on demand, 0700).
 pub fn kernel_config(cfg: &Config, config_dir: &std::path::Path) -> entangle_runtime::KernelConfig {
+    let mut native = entangle_runtime::NativeConfig {
+        allow_unsandboxed: cfg.security.allow_unsandboxed_native,
+        data_dir: Some(config_dir.join("data")),
+        staging_dir: Some(config_dir.join("native")),
+        ..entangle_runtime::NativeConfig::default()
+    };
+    cfg.native.apply(&mut native);
     entangle_runtime::KernelConfig {
         max_tier_allowed: cfg.security.max_tier_allowed,
         multi_node: cfg.mesh.multi_node,
@@ -1124,12 +1144,7 @@ pub fn kernel_config(cfg: &Config, config_dir: &std::path::Path) -> entangle_run
         disabled_plugins: cfg.plugins.disabled.clone(),
         cosign: cfg.trust.cosign_policy(),
         aot_cache: cfg.runtime.aot_cache_config(config_dir),
-        native: entangle_runtime::NativeConfig {
-            allow_unsandboxed: cfg.security.allow_unsandboxed_native,
-            data_dir: Some(config_dir.join("data")),
-            staging_dir: Some(config_dir.join("native")),
-            ..entangle_runtime::NativeConfig::default()
-        },
+        native,
     }
 }
 

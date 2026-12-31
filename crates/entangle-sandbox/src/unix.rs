@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use crate::cgroup::GroupEntry;
 use crate::egress::{EgressChild, EgressError};
 use crate::error::SandboxError;
 use crate::plan::{Mechanism, NetworkIsolation, Plan};
@@ -21,7 +22,11 @@ pub(crate) mod agent;
 
 /// Pre-built state the forked child consumes.
 struct ChildSetup {
+    /// The group of this invocation.
+    group: Option<GroupEntry>,
     limits: ResourceLimits,
+    /// See [`Plan::nproc`].
+    nproc: bool,
     #[cfg(target_os = "linux")]
     no_new_privs: bool,
     /// Drop every capability (not for bubblewrap, which may be setuid root
@@ -52,9 +57,9 @@ type Resource = libc::__rlimit_resource_t;
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 type Resource = libc::c_int;
 
-/// `setrlimit(resource, min(soft, hard'), hard')` where `hard'` never exceeds
-/// the current hard limit (raising it needs privilege). Async-signal-safe.
-fn set_rlimit(resource: Resource, soft: u64, hard: u64) -> io::Result<()> {
+/// Set the soft and the hard limit to `value`, or to the current hard limit
+/// if that is lower (raising it needs privilege). Async-signal-safe.
+fn set_rlimit(resource: Resource, value: u64) -> io::Result<()> {
     let mut cur = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -63,11 +68,10 @@ fn set_rlimit(resource: Resource, soft: u64, hard: u64) -> io::Result<()> {
     if unsafe { libc::getrlimit(resource, &mut cur) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let hard = (hard as libc::rlim_t).min(cur.rlim_max);
-    let soft = (soft as libc::rlim_t).min(hard);
+    let value = (value as libc::rlim_t).min(cur.rlim_max);
     let new = libc::rlimit {
-        rlim_cur: soft,
-        rlim_max: hard,
+        rlim_cur: value,
+        rlim_max: value,
     };
     // SAFETY: `new` is a valid in-pointer for the duration of the call.
     if unsafe { libc::setrlimit(resource, &new) } != 0 {
@@ -76,16 +80,38 @@ fn set_rlimit(resource: Resource, soft: u64, hard: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Limit the numbers of new descriptors, if there is a limit.
+/// Set every limit of `limits` with the soft limit equal to the hard one, so
+/// that the child cannot raise it. Async-signal-safe.
 ///
-/// Call it after the last step that opens one. Until `exec` the child holds
-/// every descriptor of its parent, which can be more than the limit allows, and
-/// a new one would then get no number. Async-signal-safe.
-fn limit_open_files(limits: &ResourceLimits) -> io::Result<()> {
-    match limits.open_files {
-        Some(n) => set_rlimit(libc::RLIMIT_NOFILE, n, n),
-        None => Ok(()),
+/// `nproc` says whether `RLIMIT_NPROC` counts the processes of this child
+/// alone. The kernel takes the limit of a namespace's creator for the count
+/// outside of it, so this must run after the child entered its namespace.
+///
+/// It must also run after the last step that opens a descriptor. Until `exec`
+/// the child holds every descriptor of its parent, which can be more than the
+/// limit allows, and a new one would then get no number.
+fn apply_limits(limits: &ResourceLimits, nproc: bool) -> io::Result<()> {
+    set_rlimit(libc::RLIMIT_CORE, 0)?;
+    // Address-space limits are Linux-only: macOS accepts RLIMIT_AS
+    // inconsistently and does not enforce it.
+    if cfg!(target_os = "linux") {
+        if let Some(bytes) = limits.address_space_bytes {
+            set_rlimit(libc::RLIMIT_AS, bytes)?;
+        }
     }
+    if let Some(secs) = limits.cpu_time_secs {
+        set_rlimit(libc::RLIMIT_CPU, secs)?;
+    }
+    if let Some(n) = limits.open_files {
+        set_rlimit(libc::RLIMIT_NOFILE, n)?;
+    }
+    if let Some(bytes) = limits.max_file_bytes {
+        set_rlimit(libc::RLIMIT_FSIZE, bytes)?;
+    }
+    if let (true, Some(n)) = (nproc, limits.max_processes) {
+        set_rlimit(libc::RLIMIT_NPROC, n)?;
+    }
+    Ok(())
 }
 
 /// Highest descriptor the fallback loop will mark close-on-exec.
@@ -143,19 +169,18 @@ impl ChildSetup {
     /// locks. The first failure aborts the spawn (std reports it as the
     /// spawn error), so no child ever execs half-sandboxed.
     fn run(&self) -> io::Result<()> {
-        set_rlimit(libc::RLIMIT_CORE, 0, 0)?;
-        // Address-space limits are Linux-only: macOS accepts RLIMIT_AS
-        // inconsistently and does not enforce it.
+        // First, so that everything the child does counts.
+        if let Some(group) = &self.group {
+            group.join()?;
+        }
+        // When the machine or the unit of the daemon runs out of memory, the
+        // kernel should end a plugin and not the daemon. Not a limit, so the
+        // plugin starts without it too.
         #[cfg(target_os = "linux")]
-        if let Some(bytes) = self.limits.address_space_bytes {
-            set_rlimit(libc::RLIMIT_AS, bytes, bytes)?;
-        }
-        if let Some(secs) = self.limits.cpu_time_secs {
-            set_rlimit(libc::RLIMIT_CPU, secs, secs.saturating_add(1))?;
-        }
+        let _ = crate::linux::userns::write_proc(c"/proc/self/oom_score_adj", b"1000");
         cloexec_inherited_fds()?;
         #[cfg(not(target_os = "linux"))]
-        limit_open_files(&self.limits)?;
+        apply_limits(&self.limits, self.nproc)?;
 
         #[cfg(target_os = "linux")]
         {
@@ -180,7 +205,7 @@ impl ChildSetup {
                     unsafe { listeners.open()? };
                 }
             }
-            limit_open_files(&self.limits)?;
+            apply_limits(&self.limits, self.nproc)?;
             if self.drop_caps {
                 // SAFETY: forked child, before exec; after the namespace
                 // entry, whose map writes need no capability.
@@ -273,17 +298,19 @@ fn canonical(p: &Path) -> PathBuf {
 ///
 /// A profile with [`Network::Scoped`] needs [`sandboxed_command_with`].
 pub fn sandboxed_command(profile: &SandboxProfile, plan: &Plan) -> Result<Command, SandboxError> {
-    sandboxed_command_with(profile, plan, None)
+    sandboxed_command_with(profile, plan, None, None)
 }
 
 /// [`sandboxed_command`] for a child with a scoped network: `egress` is the
 /// child's part of a running [`crate::egress::EgressProxy`]. The command owns
 /// it, and the child gets the proxy variables in place of any that the
-/// profile sets.
+/// profile sets. With `group` the child enters that group before it does
+/// anything else, and is not started if it cannot.
 pub fn sandboxed_command_with(
     profile: &SandboxProfile,
     plan: &Plan,
     egress: Option<EgressChild>,
+    group: Option<GroupEntry>,
 ) -> Result<Command, SandboxError> {
     profile.validate()?;
     let mode = match plan.network {
@@ -377,11 +404,15 @@ pub fn sandboxed_command_with(
 
     #[cfg(target_os = "linux")]
     let setup = ChildSetup {
+        group,
         bwrap_filter,
         ..build_setup(profile, plan, egress)?
     };
     #[cfg(not(target_os = "linux"))]
-    let setup = build_setup(profile, plan, egress)?;
+    let setup = ChildSetup {
+        group,
+        ..build_setup(profile, plan, egress)?
+    };
     let setup = Arc::new(setup);
     // SAFETY: `ChildSetup::run` is async-signal-safe (raw syscalls on data
     // prepared above; no allocation, no locks), which is the contract
@@ -434,7 +465,9 @@ fn build_setup(
         _ => native_filter(profile, plan)?,
     };
     Ok(ChildSetup {
+        group: None,
         limits: profile.limits.clone(),
+        nproc: plan.nproc,
         no_new_privs: plan.no_new_privs,
         drop_caps: matches!(
             plan.mechanism,
@@ -453,10 +486,12 @@ fn build_setup(
 #[cfg(not(target_os = "linux"))]
 fn build_setup(
     profile: &SandboxProfile,
-    _plan: &Plan,
+    plan: &Plan,
     _egress: Option<EgressChild>,
 ) -> Result<ChildSetup, SandboxError> {
     Ok(ChildSetup {
+        group: None,
         limits: profile.limits.clone(),
+        nproc: plan.nproc,
     })
 }

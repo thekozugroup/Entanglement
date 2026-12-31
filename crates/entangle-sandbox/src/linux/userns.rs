@@ -29,7 +29,7 @@ const UID_MAP: &CStr = c"/proc/self/uid_map";
 const GID_MAP: &CStr = c"/proc/self/gid_map";
 
 /// Write `data` to a `/proc/self` control file. Async-signal-safe.
-fn write_proc(path: &CStr, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write_proc(path: &CStr, data: &[u8]) -> io::Result<()> {
     // SAFETY: `path` is a NUL-terminated constant.
     let fd = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) };
     if fd < 0 {

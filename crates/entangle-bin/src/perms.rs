@@ -7,8 +7,8 @@
 //! reason), `revoked` (`entangle perms revoke`, until the plugin is
 //! reloaded) or `not-granted`. Nothing here grants or audits anything.
 
-use entangle_broker::{CapabilityStatus, GrantState};
-use entangle_rpc::methods::{CapabilityGrantInfo, PermsListResult, PluginPerms};
+use entangle_broker::{CapabilityStatus, GrantRef, GrantState};
+use entangle_rpc::methods::{CapabilityGrantInfo, GrantDetail, PermsListResult, PluginPerms};
 use entangle_runtime::Kernel;
 use entangle_types::plugin_id::PluginId;
 
@@ -40,17 +40,27 @@ fn parse_id(s: &str) -> Result<PluginId, PermsError> {
 
 /// The wire form of one capability's state.
 pub fn grant_info(status: &CapabilityStatus) -> CapabilityGrantInfo {
-    let (state, grant_ids, reason) = match &status.state {
-        GrantState::Granted { grant_ids } => ("granted", grant_ids.clone(), None),
-        GrantState::Denied { reason } => ("denied", Vec::new(), Some(reason.clone())),
-        GrantState::Revoked => ("revoked", Vec::new(), None),
-        GrantState::NotGranted => ("not-granted", Vec::new(), None),
+    let params = status.capability.params();
+    let (state, held, reason): (_, &[GrantRef], _) = match &status.state {
+        GrantState::Granted { grants } => ("granted", grants, None),
+        GrantState::Denied { reason } => ("denied", &[], Some(reason.clone())),
+        GrantState::Revoked => ("revoked", &[], None),
+        GrantState::NotGranted => ("not-granted", &[], None),
     };
+    let grants = held
+        .iter()
+        .map(|g| GrantDetail {
+            grant_id: g.id,
+            method: g.method.as_str().to_owned(),
+            scope: (g.scope != params).then(|| g.scope.clone()),
+        })
+        .collect();
     CapabilityGrantInfo {
         capability: status.capability.key().into_owned(),
-        params: status.capability.params(),
+        params,
         state: state.to_owned(),
-        grant_ids,
+        grant_ids: held.iter().map(|g| g.id).collect(),
+        grants,
         reason,
     }
 }

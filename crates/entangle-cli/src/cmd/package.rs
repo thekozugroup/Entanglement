@@ -156,8 +156,8 @@ pub fn plugin_name_from_id(id: &str) -> &str {
 /// * `fingerprint_hex` — 32 lowercase hex chars from [`IdentityKeyPair::fingerprint_hex`].
 ///
 /// The returned manifest is guaranteed to have passed
-/// [`entangle_manifest::validate`] and [`entangle_manifest::lifecycle::parse`],
-/// so tier/capability violations (`ENTANGLE-E0042`), malformed ids
+/// [`entangle_manifest::validate`], [`entangle_manifest::lifecycle::parse`]
+/// and [`entangle_manifest::limits::parse`], so tier/capability violations (`ENTANGLE-E0042`), malformed ids
 /// (`ENTANGLE-E0201`) and an invalid `[lifecycle]` table (`ENTANGLE-E0780`)
 /// surface at build time rather than at load time on someone else's machine.
 pub fn render_dist_manifest(source: &str, fingerprint_hex: &str) -> Result<RenderedManifest> {
@@ -259,6 +259,9 @@ pub fn render_manifest_for(
     entangle_manifest::lifecycle::parse(&rendered, validated.runtime)
         .map_err(|e| anyhow::anyhow!("{e}"))
         .context("the rendered entangle.toml has an invalid [lifecycle] table")?;
+    entangle_manifest::limits::parse(&rendered, validated.runtime)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+        .context("the rendered entangle.toml has an invalid [limits] table")?;
 
     // Belt and braces: the kernel parses the id back out of the manifest, so a
     // regression here is a load-time ENTANGLE-E0201 for every consumer.
@@ -491,8 +494,10 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
         .with_context(|| format!("loading {}", kr_path.display()))?;
     if !opts.rebuild {
         let files = repro::load_package(&opts.package)?;
+        let manifest = files.manifest.clone();
         let verified = entangle_oci::verify_files(files, &keyring)
             .map_err(|e| anyhow::anyhow!("FAIL: {e}"))?;
+        check_signed_manifest(&manifest)?;
         println!(
             "PASS: {} is signed by its publisher, whose key is in the keyring (no rebuild \
              requested)",
@@ -509,6 +514,7 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
     }
     match repro::verify_rebuild(&opts.package, &source, Some(&keyring), &opts.target)? {
         repro::RebuildVerdict::Pass(notes) => {
+            check_signed_manifest(&repro::load_package(&opts.package)?.manifest)?;
             for n in &notes {
                 println!("[entangle] {n}");
             }
@@ -523,6 +529,19 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
             bail!("ENTANGLE-E0832: rebuild verification failed: {first}")
         }
     }
+}
+
+/// Refuse a signed manifest that no node would load.
+fn check_signed_manifest(manifest: &[u8]) -> Result<()> {
+    let check = || -> Result<()> {
+        let text = std::str::from_utf8(manifest).context("it is not UTF-8")?;
+        let parsed: entangle_manifest::Manifest = toml::from_str(text)?;
+        let runtime = entangle_manifest::validate::validate(parsed)?.runtime;
+        entangle_manifest::lifecycle::parse(text, runtime)?;
+        entangle_manifest::limits::parse(text, runtime)?;
+        Ok(())
+    };
+    check().context("FAIL: the package's entangle.toml is not a valid plugin manifest")
 }
 
 /// Build + sign the plugin project described by `opts`.
@@ -1219,6 +1238,36 @@ target = "wasm32-wasip2"
             source(1, "", "PUBLISHER_PLACEHOLDER/my-plugin@0.1.0")
         );
         render_dist_manifest(&ok, FP).expect("matching signer must be accepted");
+    }
+
+    /// An invalid `[limits]` table is refused where the package is built, and
+    /// by `plugins verify` for one that was built elsewhere.
+    #[test]
+    fn invalid_limits_fail_at_build_and_at_verify() {
+        let native = |id: &str, table: &str| {
+            format!(
+                "[plugin]\nid = \"{id}/n@0.1.0\"\nversion = \"0.1.0\"\ntier = 5\n\
+                 runtime = \"native\"\n\n{table}"
+            )
+        };
+        let good = "[limits]\nmemory-mb = 64\nmax-processes = 4\n";
+        render_dist_manifest(&native("PUBLISHER_PLACEHOLDER", good), FP).unwrap();
+        check_signed_manifest(native(FP, good).as_bytes()).unwrap();
+        for bad in [
+            "[limits]\nmemory-mb = 0\n",
+            "[limits]\nmemory_mb = 64\n",
+            "[limits]\nmax-processes = \"4\"\n",
+        ] {
+            let built = render_dist_manifest(&native("PUBLISHER_PLACEHOLDER", bad), FP);
+            let verified = check_signed_manifest(native(FP, bad).as_bytes());
+            for err in [built.map(|_| ()).unwrap_err(), verified.unwrap_err()] {
+                let err = format!("{err:#}");
+                assert!(err.contains("ENTANGLE-E0967"), "{bad}: {err}");
+            }
+        }
+        let lazy = native(FP, "[lifecycle]\nactivation = \"lazy\"\n");
+        let err = check_signed_manifest(lazy.as_bytes()).unwrap_err();
+        assert!(format!("{err:#}").contains("ENTANGLE-E0780"), "{err:#}");
     }
 
     /// An invalid `[lifecycle]` table fails the build (`ENTANGLE-E0780`)

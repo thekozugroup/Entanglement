@@ -17,11 +17,13 @@
 
 pub mod determinism;
 pub mod lifecycle;
+pub mod limits;
 pub mod loader;
 pub mod schema;
 pub mod validate;
 
 pub use lifecycle::{Activation, Lifecycle};
+pub use limits::PluginLimits;
 pub use loader::load_manifest;
 pub use schema::{BuildSection, Manifest, PluginSection, Runtime, SignatureSection};
 pub use validate::{ValidatedManifest, ValidationError};

@@ -27,7 +27,8 @@ pub enum LoadError {
 }
 
 /// Read, parse, and validate the `entangle.toml` at `path`, including its
-/// `[lifecycle]` table (see [`crate::lifecycle`]).
+/// `[lifecycle]` and `[limits]` tables (see [`crate::lifecycle`] and
+/// [`crate::limits`]).
 ///
 /// This is the primary entry point for consuming a manifest file. The file must
 /// be a regular file, not a symbolic link, of at most [`MAX_MANIFEST_BYTES`].
@@ -42,9 +43,11 @@ pub fn load_manifest(path: &Path) -> Result<ValidatedManifest, LoadError> {
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let raw: Manifest = toml::from_str(text)?;
     let validated = validate(raw)?;
-    // `[lifecycle]` is not part of the raw `Manifest`; validate it from the
-    // same text, exactly as the kernel does at load (`ENTANGLE-E0780`).
+    // `[lifecycle]` and `[limits]` are not part of the raw `Manifest`;
+    // validate them from the same text, exactly as the kernel does at load
+    // (`ENTANGLE-E0780`, `ENTANGLE-E0967`).
     crate::lifecycle::parse(text, validated.runtime)?;
+    crate::limits::parse(text, validated.runtime)?;
     Ok(validated)
 }
 
@@ -106,10 +109,11 @@ target = "wasm32-wasip2"
         }
     }
 
-    /// `[lifecycle]` is validated too: a manifest the kernel would refuse
-    /// (`ENTANGLE-E0780`) does not load here either.
+    /// `[lifecycle]` and `[limits]` are validated too: a manifest the kernel
+    /// would refuse (`ENTANGLE-E0780`, `ENTANGLE-E0967`) does not load here
+    /// either.
     #[test]
-    fn load_manifest_refuses_an_invalid_lifecycle() {
+    fn load_manifest_refuses_an_invalid_lifecycle_or_limit() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("entangle.toml");
         let head = "[plugin]\nid = \"aabbccddeeff00112233445566778899/n@0.1.0\"\n\
@@ -121,6 +125,9 @@ target = "wasm32-wasip2"
         .unwrap();
         let err = load_manifest(&path).expect_err("native + lazy");
         assert!(err.to_string().contains("ENTANGLE-E0780"), "{err}");
+        std::fs::write(&path, format!("{head}\n[limits]\nmax-processes = 0\n")).unwrap();
+        let err = load_manifest(&path).expect_err("no processes at all");
+        assert!(err.to_string().contains("ENTANGLE-E0967"), "{err}");
         std::fs::write(&path, head).unwrap();
         load_manifest(&path).expect("no [lifecycle]: the default");
     }

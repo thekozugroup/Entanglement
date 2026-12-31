@@ -170,6 +170,27 @@ const fn plain(
     }
 }
 
+/// A limit of `[native]`, which the CLI's own kernel reads too.
+const fn native_limit(
+    key: &'static str,
+    name: &'static str,
+    (min, max): (u64, u64),
+    help: &'static str,
+) -> KeySpec {
+    let kind = Kind::Int {
+        min: min as i64,
+        max: max as i64,
+    };
+    plain(
+        key,
+        &["native"],
+        name,
+        kind,
+        Applies::CliNowDaemonRestart,
+        help,
+    )
+}
+
 const R: Applies = Applies::Restart;
 const INFERENCE: &[&str] = &["runtime", "inference"];
 
@@ -566,6 +587,54 @@ pub const KEYS: &[KeySpec] = &[
         Kind::StrList,
         Applies::NextAgentRun,
         "hosts (host[:port]) that agent sessions may reach, e.g. registry.npmjs.org:443",
+    ),
+    plain(
+        "agent.max_cpu_time_secs",
+        &["agent"],
+        "max_cpu_time_secs",
+        Kind::Int {
+            min: *super::agent_limits::CPU_SECS.start(),
+            max: *super::agent_limits::CPU_SECS.end(),
+        },
+        Applies::NextAgentRun,
+        "CPU time of an agent session in seconds (--sandbox-max-cpu-secs; unset: no limit)",
+    ),
+    plain(
+        "agent.max_processes",
+        &["agent"],
+        "max_processes",
+        Kind::Int {
+            min: *super::agent_limits::PROCESSES.start(),
+            max: *super::agent_limits::PROCESSES.end(),
+        },
+        Applies::NextAgentRun,
+        "processes and threads of an agent session (--sandbox-max-processes; unset: no limit)",
+    ),
+    plain(
+        "agent.cgroup",
+        &["agent"],
+        "cgroup",
+        Kind::Bool,
+        Applies::NextAgentRun,
+        "limit the agent and all it starts together, in a control group (--sandbox-cgroup)",
+    ),
+    native_limit(
+        "native.memory_mb",
+        "memory_mb",
+        entangle_bin::native_limits::MEMORY_MB,
+        "memory of a native plugin, in MiB (default 2048)",
+    ),
+    native_limit(
+        "native.max_processes",
+        "max_processes",
+        entangle_bin::native_limits::MAX_PROCESSES,
+        "processes and threads of a call of a native plugin (default 512)",
+    ),
+    native_limit(
+        "native.max_file_mb",
+        "max_file_mb",
+        entangle_bin::native_limits::MAX_FILE_MB,
+        "size of each file that a native plugin writes, in MiB (default 4096)",
     ),
     plain(
         "metrics.enabled",
@@ -1344,6 +1413,7 @@ mod tests {
                 ("runtime.inference.max_request_bytes", _) => "1024",
                 ("runtime.inference.max_response_bytes", _) => "1024",
                 (_, Kind::Bool) => "true",
+                (_, Kind::Int { min: 16, .. }) => "16",
                 (_, Kind::Int { min, .. }) if min > 0 => "1",
                 (_, Kind::Int { .. }) => "7",
                 (_, Kind::Float) => "0.5",

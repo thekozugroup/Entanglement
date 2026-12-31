@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use entangle_bin::native_limits::NativeSection;
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -30,6 +31,9 @@ pub struct Config {
     /// `[agent]` — sessions of `entangle agent run`.
     #[serde(default, skip_serializing_if = "AgentConfig::is_default")]
     pub agent: AgentConfig,
+    /// `[native]` — limits of native plugins, the same type as the daemon's.
+    #[serde(default, skip_serializing_if = "NativeSection::is_default")]
+    pub native: NativeSection,
 }
 
 /// `[node]` section.
@@ -125,6 +129,16 @@ pub struct AgentConfig {
     /// gateway and the API hosts of the agent.
     #[serde(default)]
     pub allow_hosts: Vec<String>,
+    /// CPU time of a session in seconds, for `--sandbox-max-cpu-secs`. The
+    /// range is checked when a session starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cpu_time_secs: Option<i64>,
+    /// Processes and threads of a session, for `--sandbox-max-processes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_processes: Option<i64>,
+    /// Give every session a control group, as `--sandbox-cgroup` does.
+    #[serde(default)]
+    pub cgroup: bool,
 }
 
 impl AgentConfig {
@@ -264,9 +278,10 @@ pub fn cosign_policy() -> anyhow::Result<Option<entangle_signing::CosignPolicy>>
 ///
 /// Honours the same `[security]` keys as the daemon — the tier ceiling
 /// (`max_tier_allowed = 4` disables tier-5 plugins) and the native-plugin
-/// sandbox opt-out, and the `deny_capabilities` list — and its `[trust]`
-/// cosign requirement, so a local load is
-/// never more permissive than the daemon would be. Native plugin storage lives in `~/.entangle/data`, staged
+/// sandbox opt-out, and the `deny_capabilities` list — its `[native]` limits
+/// and its `[trust]` cosign requirement, so a local load is
+/// never more permissive than the daemon would be. It does not look for a
+/// control group. Native plugin storage lives in `~/.entangle/data`, staged
 /// binaries in `~/.entangle/native`.
 pub fn kernel_config() -> anyhow::Result<entangle_runtime::KernelConfig> {
     let cfg = load(&config_path())?;
@@ -290,19 +305,46 @@ pub fn kernel_config() -> anyhow::Result<entangle_runtime::KernelConfig> {
         cosign: cosign_policy()?,
         aot_cache: runtime_aot_cache(&config_path())
             .then(|| entangle_runtime::AotCacheConfig::new(dir.join("aot"))),
-        native: entangle_runtime::NativeConfig {
-            allow_unsandboxed: cfg.security.allow_unsandboxed_native,
-            data_dir: Some(dir.join("data")),
-            staging_dir: Some(dir.join("native")),
-            ..entangle_runtime::NativeConfig::default()
-        },
+        native: native_config(&cfg, &dir)?,
         ..entangle_runtime::KernelConfig::default()
     })
+}
+
+fn native_config(cfg: &Config, dir: &Path) -> anyhow::Result<entangle_runtime::NativeConfig> {
+    cfg.native.check()?;
+    let mut native = entangle_runtime::NativeConfig {
+        allow_unsandboxed: cfg.security.allow_unsandboxed_native,
+        data_dir: Some(dir.join("data")),
+        staging_dir: Some(dir.join("native")),
+        ..entangle_runtime::NativeConfig::default()
+    };
+    cfg.native.apply(&mut native);
+    Ok(native)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_local_kernel_has_the_limits_of_the_daemon() {
+        let parse = |text: &str| -> Config { toml::from_str(text).unwrap() };
+        let cfg = parse("[native]\nmemory_mb = 100\nmax_processes = 7\nmax_file_mb = 3\n");
+        let native = native_config(&cfg, Path::new("/x")).unwrap();
+        assert_eq!(native.memory_limit_bytes, Some(100 << 20));
+        assert_eq!(native.max_processes, Some(7));
+        assert_eq!(native.max_file_bytes, Some(3 << 20));
+        assert!(matches!(native.groups, entangle_sandbox::CgroupState::Off));
+        let err = native_config(&parse("[native]\nmax_processes = 0\n"), Path::new("/x"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ENTANGLE-E0990"), "{err}");
+        // A command that rewrites the file keeps the section.
+        assert!(toml::to_string_pretty(&cfg).unwrap().contains("[native]"));
+        assert!(!toml::to_string_pretty(&Config::default())
+            .unwrap()
+            .contains("[native]"));
+    }
 
     #[test]
     fn the_local_kernel_reads_only_runtime_aot_cache() {

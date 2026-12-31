@@ -6,13 +6,16 @@
 //!
 //! What the agent reaches over the network is in [`super::agent_network`].
 
+use super::agent_limits::SessionLimits;
 use anyhow::{bail, Result};
 use entangle_agent_host::SandboxPaths;
 use entangle_sandbox::egress::{self, EgressOptions, EgressProxy};
 use entangle_sandbox::{
     agent::{install_roots, link_in, program_link},
-    agent_plan, confine_agent_command, seatbelt_agent_plan, AgentAccess, AgentPlan, AgentProfile,
-    HostSupport,
+    agent_plan,
+    cgroup::overlaps_mount,
+    confine_agent_command, seatbelt_agent_plan, AgentAccess, AgentPlan, AgentProfile, HostSupport,
+    InvocationGroup,
 };
 use std::path::{Path, PathBuf};
 
@@ -41,6 +44,9 @@ pub(crate) struct SandboxOptions {
     pub max_memory_mb: Option<u64>,
     /// `--sandbox-max-open-files`.
     pub max_open_files: Option<u64>,
+    /// `--sandbox-max-cpu-secs`, `--sandbox-max-processes` and
+    /// `--sandbox-cgroup`, with the keys of config.toml.
+    pub limits: SessionLimits,
     /// `--net open` and `--allow-unix-sockets`.
     pub access: AgentAccess,
 }
@@ -372,6 +378,12 @@ pub(crate) fn build_profile(
                  it explicitly",
                 dir.display()
             ));
+        } else if reaches_cgroups(&dir) {
+            warnings.push(format!(
+                "sandbox: not granting read access to {} ({why}): it reaches the cgroup file \
+                 system, where the agent could lift its limits",
+                dir.display()
+            ));
         } else {
             p.read_only.push(dir);
         }
@@ -427,6 +439,11 @@ pub(crate) fn build_profile(
                      or contains your home directory, the filesystem root or a place where \
                      credentials are kept; use --sandbox-write to grant it explicitly"
                 ));
+            } else if reaches_cgroups(path.as_std_path()) {
+                warnings.push(format!(
+                    "sandbox: not granting access to {path} (the agent's state directory): it \
+                     reaches the cgroup file system, where the agent could lift its limits"
+                ));
             } else {
                 list.push(path.clone().into_std_path_buf());
             }
@@ -455,6 +472,13 @@ pub(crate) fn build_profile(
                     path.display()
                 )
             })?;
+            if overlaps_mount(&abs) {
+                bail!(
+                    "ENTANGLE-E0682: agent sandbox path {}: {flag}: it is, contains or lies in \
+                     the cgroup file system, where the agent could lift its limits",
+                    path.display()
+                );
+            }
             if is_sensitive(&abs, home.as_deref()) {
                 warnings.push(format!(
                     "warning: {flag} {}: this is or contains your home directory, the \
@@ -485,7 +509,14 @@ pub(crate) fn build_profile(
     if let Some(n) = opts.max_open_files {
         p.limits.open_files = Some(n);
     }
+    p.limits.cpu_time_secs = opts.limits.cpu_secs;
+    p.limits.max_processes = opts.limits.processes;
     Ok((p, warnings))
+}
+
+/// Whether `path` leads to a control group file system.
+fn reaches_cgroups(path: &Path) -> bool {
+    std::fs::canonicalize(path).is_ok_and(|p| overlaps_mount(&p))
 }
 
 /// The outcome of [`engage`], for the session-start report.
@@ -512,16 +543,19 @@ pub(crate) enum Engaged {
 /// - Otherwise whatever the host offers is engaged; the caller prints the
 ///   report, which names every missing layer.
 ///
+/// The limits of the session are announced here, and one that cannot be
+/// enforced is a warning, or refused like a missing layer.
+///
 /// `egress` is `None` for an open network. The returned proxy has to live
-/// until the agent has ended.
+/// until the agent has ended, and so has the control group.
 pub(crate) fn engage(
     cmd: &mut std::process::Command,
     profile: Option<&AgentProfile>,
     opts: &SandboxOptions,
     egress: Option<EgressOptions>,
-) -> Result<(Engaged, Option<EgressProxy>)> {
+) -> Result<(Engaged, Option<EgressProxy>, Option<InvocationGroup>)> {
     let Some(profile) = profile.filter(|_| !opts.disabled) else {
-        return Ok((Engaged::Disabled, None));
+        return Ok((Engaged::Disabled, None, None));
     };
     let mut plan = host_plan(opts.access);
     if opts.required {
@@ -536,13 +570,16 @@ pub(crate) fn engage(
             plan.describe()
         );
     }
+    let memory = profile.limits.address_space_bytes;
+    let group = opts.limits.engage(&plan, memory, opts.required)?;
+    let entry = group.as_ref().map(|g| g.entry()).transpose()?;
     let (proxy, child) = match (egress, plan.egress.mode()) {
         (Some(options), Some(mode)) => Some(egress::start(options, mode)?),
         _ => None,
     }
     .unzip();
     // Refuses a plan that needs a proxy and has none.
-    confine_agent_command(cmd, profile, &plan, child)?;
+    confine_agent_command(cmd, profile, &plan, child, entry)?;
     let engaged = Engaged::Plan {
         writable: if plan.filesystem_confined() {
             profile.writable_roots()
@@ -551,7 +588,7 @@ pub(crate) fn engage(
         },
         plan,
     };
-    Ok((engaged, proxy))
+    Ok((engaged, proxy, group))
 }
 
 /// After a sandboxed agent exited with a non-zero status: one hint that a
@@ -1021,7 +1058,7 @@ mod tests {
                 unix_sockets: false,
             });
             let mut cmd = std::process::Command::new("/bin/sh");
-            confine_agent_command(&mut cmd, &p, &plan, None).unwrap();
+            confine_agent_command(&mut cmd, &p, &plan, None, None).unwrap();
         }
     }
 

@@ -44,7 +44,7 @@ What the unit sets up:
 - **`Restart=on-failure`, `RestartSec=5`, `TimeoutStopSec=15`.**
 - **Hardening:** `NoNewPrivileges=true`, `ProtectSystem=strict`,
   `ProtectHome=true`, `PrivateTmp=true`,
-  `ProtectKernelTunables/Modules/Logs=true`, `ProtectControlGroups=true`,
+  `ProtectKernelTunables/Modules/Logs=true`,
   `ProtectClock=true`, `ProtectHostname=true`, `ProtectProc=invisible`,
   `RestrictSUIDSGID=true`, `RestrictRealtime=true`,
   `LockPersonality=true`, `SystemCallFilter=@system-service`,
@@ -53,6 +53,14 @@ What the unit sets up:
   gets a user and a network namespace, and the three `landlock_*` system calls,
   which `@system-service` does not contain. Without them the daemon refuses
   native plugins with network access, or all of them.
+- **Limits of native plugins (§12):** `Delegate=pids memory` and
+  `DelegateSubgroup=daemon` give the daemon a control group below the unit, in
+  which each call of a native plugin gets one of its own.
+  `ProtectControlGroups=false` keeps that writable; the kernel's file permissions
+  keep the daemon out of every other group. `OOMPolicy=continue`: with `stop`
+  systemd would stop the daemon when the kernel ends one plugin at its memory
+  limit. `MemoryMax=` and `TasksMax=` limit all calls together. This unit was
+  checked with `systemd-analyze verify`; it has not been run under systemd yet.
 - **GPUs:** `DevicePolicy=closed` with `DeviceAllow` for `char-drm`, `char-nvidia*`
   and `char-kfd`. For plugins with `compute.gpu` also set
   `SupplementaryGroups=video render`, or whatever groups own `/dev/dri` and
@@ -165,8 +173,16 @@ install = false            # written by `entangle wrapper enable|disable` (§15)
 [plugins]
 disabled = []              # written by a `max_tier_allowed` lowering (§16)
 
+[native]                   # limits of native plugins, see §12
+memory_mb = 2048           # default: 2048
+max_processes = 512        # default: 512
+max_file_mb = 4096         # default: 4096
+
 [agent]
 allow_hosts = []           # e.g. ["registry.npmjs.org:443"]; see agents.md
+# max_cpu_time_secs = 36000  # default: no limit; see agents.md
+# max_processes = 2000       # default: no limit
+cgroup = false             # default: false
 
 [scheduler]                # daemon-only; see §11, §20
 spot_check_probability = 0.01     # default 0.01 (spec §7.5: 1 %); 0 disables
@@ -206,8 +222,10 @@ service_name = "entangled"
 | `[security]` | `max_tier_allowed` | integer 1–5 | `5` | Ceiling on the plugin tier the daemon will load (`Tier::Native` = 5 down to `Tier::Pure` = 1). A load above the ceiling is refused with `ENTANGLE-E0043` before anything is verified, granted or written. **`4` disables tier-5 native plugins globally; `3` disables every native plugin.** Out-of-range values (`0` or `>5`) fail to parse. |
 | `[security]` | `allow_unsandboxed_native` | bool | `false` | Run native (tier 4–5) plugins where the host cannot isolate them as they need. Off: a plugin is refused on a host with **no** OS sandbox primitive (`ENTANGLE-E0700`), on one that cannot take the network away (`ENTANGLE-E0701`), and, if it has `net.lan` or `net.wan`, on one that cannot limit it to the granted destinations (`ENTANGLE-E0672`). The layers that the host has are engaged in any case. See §12. |
 | `[security]` | `deny_capabilities` | array of strings | `[]` | Capabilities the broker never grants to any plugin, whatever its manifest declares (spec §4.5): exact keys (`"net.wan"`, `"storage.share.photos"`, `"custom.telemetry"`), family prefixes (`"net.*"`, `"storage.*"`, `"storage.share.*"`, `"compute.*"`, `"custom.*"`) or `"*"`. A plugin that declares a denied capability **still loads, without it**; see §18. An invalid pattern (e.g. `"net.wann"`) is a startup error, `ENTANGLE-E0126`. Omitted from the file the CLI writes when empty. |
+| `[native]` | `memory_mb`, `max_processes`, `max_file_mb` | integer 16–1048576, 1–65536, 1–1048576 | `2048`, `512`, `4096` | Limits of each call of a native plugin: memory in MiB, processes and threads, size of each file it writes in MiB (§12, "Resource limits"). A manifest can only lower them. No value switches a limit off; one out of range is refused at the start (`ENTANGLE-E0990`). Read by the daemon when it starts and by the CLI's `--allow-local` kernel. A daemon older than this section refuses the file: remove the section before a downgrade. |
 | `[wrappers]` | `install` | bool | `false` | Opt-in record for the shell shim. `entangle wrapper enable` sets `true`, `disable` sets `false`; setting `false` by hand silences an installed shim at once (it checks this key whenever an agent host is launched outside a session). The daemon ignores it. See §15. |
 | `[agent]` | `allow_hosts` | array of `host[:port]` | `[]` | Hosts that every session of `entangle agent run` may reach besides the gateway and the API hosts of the agent; see [agents.md](agents.md#the-network-of-a-session). Read by the CLI when a session starts; the daemon ignores it. Omitted from the file the CLI writes when empty. A daemon older than this key refuses a file with an `[agent]` section: remove the section before a downgrade. |
+| `[agent]` | `max_cpu_time_secs`, `max_processes`, `cgroup` | integer 1–31536000, integer 1–65536, bool | unset, unset, `false` | Limits of every session of `entangle agent run`, for the options `--sandbox-max-cpu-secs`, `--sandbox-max-processes` and `--sandbox-cgroup`, which win over the keys; see [agents.md](agents.md#limits-of-a-session). A value out of range stops the session (`ENTANGLE-E0990`); the daemon ignores the keys. A daemon older than them refuses the file: remove them before a downgrade. |
 | `[plugins]` | `disabled` | array of strings | `[]` | Plugin ids the kernel refuses to load (`ENTANGLE-E0759`): written by a tier-ceiling lowering (§16) and by `entangle plugins disable <id>`; `entangle plugins enable <id>` removes an id. Honoured by the daemon (re-read before every `plugins load`, no restart needed) and by the CLI's `--allow-local` kernel. |
 | `[trust]` | `require_cosign`, `cosign_identity`, `cosign_issuer`, `cosign_program` | bool, regular expression, regular expression, name or absolute path | `false`, unset, unset, `cosign` | Refuse plugins without a cosign signature by that identity and issuer; see "Requiring cosign signatures on plugins" in §21 |
 
@@ -461,6 +479,7 @@ canonical range table, maintained in
 | E0920–E0939 | Operator log and trace stores (`entangle_observability::QueryError`, `entangle logs`, `entangle trace task`; see §14d, §14e): unknown log source (E0920), a plugin name matching several plugins (E0921), an invalid log query parameter (E0922), no spans recorded for a task or trace id (E0923), an id that is neither a task UUID nor a trace id (E0924) |
 | `ENTANGLE-E0925`–`E0927` | Maintenance (§34): the log file is the daemon's output but not opened for appending, so it is not rotated (E0925); an installed package was not precompiled, with the reason (E0926); the keyring cannot be read, so nothing is precompiled (E0927). |
 | E0940–E0949 | Plugin distribution, CLI side (`entangle-cli` `cmd::dist`, `cmd::pack`, `cmd::mirror`, `cmd::repro`) — see §13, §19: a pack holding packages from publishers not in the keyring (E0940); `entangle pack` cannot resolve or write what was asked (E0941); a floating WIT import in a plugin project (E0942); a missing, inexact, ambiguous or overridden toolchain pin, or a compiler wrapper (E0943); a damaged mirror setting (E0944); a package that is not what was asked for (E0945); a refused downgrade (E0946); an OCI publisher pin mismatch or a damaged pin file (E0947); a `--trust-pack-keys` list that is not the pack's unknown keys (E0948); an `--out` that exists and is not a package directory (E0949) |
+| E0967–E0969, E0990–E0994 | Limits of plugins and agent sessions — see §12 and [agents.md](agents.md) |
 | E0970–E0989 | Package builds (`entangle-cli` `cmd::repro`, `cmd::build_env`, `cmd::crate_ids`) — see §19: cargo configuration outside the project that changes the build (E0970); a source date epoch that is not usable (E0971); the crate-identity step around rustc failed (E0972); a directory whose `Cargo.toml` is not a package (E0973); `verify --clone` has no recorded commit to clone (E0974) |
 | E9999 | Internal / unexpected |
 
@@ -565,6 +584,12 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0948` | `plugins install <pack> --trust-pack-keys`: the fingerprints given are not exactly the pack's keys that your keyring lacks. Nothing was installed (§13). |
 | `ENTANGLE-E0949` | `plugins install --out <DIR>`: `DIR` exists and is not a plugin package directory (nor empty); installing would replace it. Nothing was written (§13). |
 | `ENTANGLE-E0947` | `plugins install oci://…`: the repository is pinned to another publisher (`~/.entangle/oci-publishers.toml`); `--publisher <FP>` re-pins it. Also: that file is unreadable or malformed (§13). |
+| `ENTANGLE-E0967` | The `[limits]` table of a plugin's manifest has an unknown key, a value of the wrong type or out of range, or belongs to a wasm plugin. Refused by `plugins build` and `verify`, at install and at load; see [plugin-authoring.md](plugin-authoring.md#native-tier-45-plugins). |
+| `ENTANGLE-E0968` | All processes of one call of a native plugin together used up its CPU time, and were killed. The limit is the deadline of the call plus one second, or less if the manifest says so (§12). |
+| `ENTANGLE-E0969` | The control group of one call of a native plugin could not be made or limited, so the call was not started; or its CPU time could not be read any more, so it was killed. The message names the step. A fault of this node, not of the plugin (§12). |
+| `ENTANGLE-E0990` | A limit in `[native]` or `[agent]` of `config.toml` is out of range. The message names the key and the range. With one in `[native]` the daemon does not start and a local kernel is not made (§12); one in `[agent]` stops `entangle agent run`. |
+| `ENTANGLE-E0991` | All processes of one call of a native plugin together reached the memory limit (`[native] memory_mb`, or less if the manifest says so), and the kernel killed them (§12). Only with a control group that limits memory; otherwise the plugin itself sees a failed allocation. |
+| `ENTANGLE-E0993` | An agent session was ended because the agent and everything it started used up their CPU time (exit status 137); see [agents.md](agents.md#limits-of-a-session). |
 | `ENTANGLE-E0970` | `plugins build`: a cargo configuration file above the project's workspace root, or in `$CARGO_HOME`, has a setting that would change the package and that the build cannot override (`[profile.release]`, `[patch]`, `paths`, the wasm target's `linker`, `build.target` for a native plugin). The message lists file and setting. Move it into the project or remove it (§19). A warning for `plugins install NAME`, `quickstart` and `verify --rebuild`. |
 | `ENTANGLE-E0971` | `plugins build`: `SOURCE_DATE_EPOCH` or `--source-date-epoch` is not a number of seconds since 1970 (or is after the year 9999). Nothing was built (§19). |
 | `ENTANGLE-E0972` | A package build could not run rustc with its own crate identities: the compiler could not be started, cargo passed its arguments in a file, or the identity scheme is unknown (§19). |
@@ -1162,7 +1187,7 @@ the profile; everything else is denied.
 | Landlock (ABI ≥ 1) | Filesystem allowlist: the staged binary (read+exec), system libraries and loader cache (read+exec), the package directory (read), the plugin's storage scopes (read+write, never exec), `/dev/null`. Scopes are resolved without following symbolic links (the daemon resolves its own data and package directories first), so a plugin that can write into a share cannot redirect another plugin's grant with a planted link. ABI ≥ 4: TCP bind denied, and TCP connect except to the port of the egress proxy. ABI ≥ 6: signals and abstract Unix sockets scoped to the sandbox (the plugin cannot signal the daemon). Below ABI 6 the plan is reported as *reduced*: the plugin runs under the daemon's uid with no PID namespace and can signal it. |
 | user + network namespace | When unprivileged user namespaces work: the plugin sees only a loopback interface of its own. It is down without a network grant; with one, the egress proxy listens on it. |
 | seccomp-bpf | `socket()` and `socketpair()` refused for every address family not granted (with a network grant only TCP sockets; `AF_UNIX` only with `host.docker-socket` — this is what keeps the daemon's RPC socket out of reach); creating or joining namespaces refused (`clone3` reports `ENOSYS`, libc falls back to `clone`); `prlimit`/`setpriority`/`sched_set*`/`ioprio_set` refused on any process but the plugin itself (it shares the daemon's uid); `keyctl`/`add_key`/`request_key` refused; `setsid`/`setpgid` refused (descendants stay in the group that is killed); `io_uring_setup`, x32 and foreign-arch syscalls refused. |
-| process | no capabilities (ambient, bounding, effective, permitted and inheritable sets emptied — a daemon run as root does not hand root to its plugins), a fresh, empty session keyring (the daemon's or login session's keys are not reachable; with seccomp the key syscalls are refused outright), `no_new_privs`, `RLIMIT_CORE=0`, address-space / CPU-time / fd rlimits, inherited fds closed at exec, empty environment, own process group (killed on timeout or when the invocation is dropped), killed if the spawning daemon/CLI dies (`PR_SET_PDEATHSIG`). |
+| process | no capabilities (ambient, bounding, effective, permitted and inheritable sets emptied — a daemon run as root does not hand root to its plugins), a fresh, empty session keyring (the daemon's or login session's keys are not reachable; with seccomp the key syscalls are refused outright), `no_new_privs`, `RLIMIT_CORE=0`, limits on address space (2 GiB), CPU time (the deadline of the call plus one second) and open files (256) of each process and on the size of each file it writes (4 GiB), at most 512 processes and threads where the kernel can count them for each namespace (Linux 5.14 or later, and not for a daemon that runs as root), inherited fds closed at exec, empty environment, own process group (killed on timeout or when the invocation is dropped), killed if the spawning daemon/CLI dies (`PR_SET_PDEATHSIG`). |
 
 Fallbacks: **bubblewrap** when Landlock is absent, and for a plugin without
 network grant when Landlock is below ABI 3 (kernel older than 6.2), which does not
@@ -1248,6 +1273,71 @@ where there is no network namespace. A connection there counts towards the limit
 above once it has given the password. At most 128 connections of a daemon wait
 without it; a new one closes the oldest.
 
+**Resource limits.** Each call of a native plugin has these limits. The first
+three come from `[native]` in `config.toml` (§2).
+
+| Limit | Default | Without a control group | With a control group |
+|---|---|---|---|
+| memory | 2048 MiB | address space of each process | the same, and memory of all processes together, without swap |
+| processes and threads | 512 | only where the kernel counts them for each user namespace: Linux 5.14 or later, and a daemon that does not run as root | all of them, also for root |
+| size of a file | 4096 MiB | each file | each file |
+| CPU time | deadline of the call plus 1 s | each process; a child starts at zero | the same, and all processes together |
+| end of the call | | the process group is killed | every process is killed, whatever it did to leave the process group |
+
+The manifest of a plugin can lower the first four limits with a `[limits]` table, for
+that plugin only ([plugin-authoring.md](plugin-authoring.md#native-tier-45-plugins));
+it cannot raise them.
+
+When a native plugin is loaded for the first time the daemon logs one line that begins
+with `limits of native plugins:`. It says which of these hold here and why not
+more, and is a warning unless a control group limits processes and memory. A
+plugin whose processes are not limited at all has `number of processes NOT
+limited` in its own line.
+
+A control group is used where systemd gives the daemon one: the unit needs
+`Delegate=pids memory` and `DelegateSubgroup=` (systemd 254 or later), as in
+`packaging/entangled.service`. An older systemd ignores `DelegateSubgroup=` with a
+warning, and then the first column holds. A unit file that is already installed is
+not changed by an upgrade of the programs. The daemon looks for the group once,
+when it starts, tries one, and removes those that a killed daemon left behind.
+If a group cannot be made later, that call is refused (`ENTANGLE-E0969`); it does
+not run with fewer limits. The CLI's `--allow-local` kernel uses no control group.
+
+A plugin at its limits sees: a failed allocation, or the end by the kernel
+(`ENTANGLE-E0991`); no more threads or processes (`EAGAIN`); the end by
+`SIGXFSZ` when a file grows too large (`ENTANGLE-E0725` with that signal); the end
+when the CPU time is used up (`ENTANGLE-E0968`, or without a control group
+`ENTANGLE-E0725` with `SIGKILL`).
+
+What these limits do not do:
+
+* The size limit holds for each file. A plugin can fill the disk with many
+  files. Put the data directory on a file system of its own, or use quotas.
+* The limits hold for one call. Nothing limits how many calls run at the same
+  time, so callers together can ask for much more than one call may use.
+  `TasksMax=` and `MemoryMax=` in the unit bound the sum. When the unit reaches
+  `TasksMax=`, the daemon cannot start threads either.
+* CPU time is a total, not a share: a plugin can use every core until it is
+  used up. The daemon looks at it four times a second, so the processes together
+  can exceed it by a quarter of a second on each core.
+* A process that somebody else starts on request, such as a container that the
+  Docker daemon starts for a plugin with `host.docker-socket`, is not in the
+  group.
+* With `allow_unsandboxed_native` on a host without a file system sandbox, a
+  plugin runs as the user that owns the group and can lift its limits. The log
+  line of the plugin says so.
+* On macOS only the CPU time and the file size are limited, for each process and file.
+* The kernel keeps the record of a removed group until its last memory is
+  reclaimed (`nr_dying_descendants` in `cgroup.stat` of the unit).
+
+A plugin is not loaded when one of its directories is, contains or lies in a
+cgroup file system, or when the list of mounts cannot be read (`ENTANGLE-E0704`).
+The control group of the daemon belongs to the user that the plugins run as.
+Before each call the daemon sets the permissions of this directory and of its
+`cgroup.procs` back to those of its start, with a warning in the log if they had
+changed. When memory runs out on the machine, the
+kernel ends a plugin before the daemon (`oom_score_adj` 1000).
+
 **Where things live.** Verified binaries are staged (never run from the
 package directory) under `~/.entangle/native/entangle-native-<name>-<random>/`
 (`0700`, binary `0500`), removed on unload. The process using a copy holds a
@@ -1269,7 +1359,7 @@ network access (check 11), the one with it (`plugin network`), and runs a real
 trial under the first (check 12).
 
 Known limits: on a host without seccomp, descendants that call `setsid()`
-escape the timeout kill (they stay sandboxed); no cgroup accounting; Landlock (through ABI 7) does not cover
+escape the timeout kill (they stay sandboxed); Landlock (through ABI 7) does not cover
 path-based Unix sockets, which is why the seccomp `AF_UNIX` rule matters — on a
 host without seccomp that protection is absent, and the plan is reported as *reduced*.
 
@@ -2608,7 +2698,7 @@ audited and counted the same way.
 $ entangle perms list
 aabbccddeeff00112233445566778899/fetcher@0.3.1 (tier 3)
   net.wan [hosts=api.example.com:443]              denied: operator policy (deny_capabilities = "net.wan")
-  storage.local [scope=plugin mode=rw]             granted (grant 7)
+  storage.local [scope=plugin mode=rw]             granted (grant 7 by load)
 
 $ entangle perms revoke aabbccddeeff00112233445566778899/fetcher@0.3.1 storage.local
 storage.local revoked from aabbccddeeff00112233445566778899/fetcher@0.3.1; withdrew grant(s) 7
@@ -2621,7 +2711,21 @@ for good, add it to [security] deny_capabilities.
 per plugin, its effective tier and every declared capability with its
 parameters, `state` (`granted` with the outstanding `grant_ids` — the load-time
 grant plus any handle a running invocation holds; `denied` with the `reason`;
-`revoked`; `not-granted`). Both commands need the daemon.
+`revoked`; `not-granted`). `grants` lists the same grants with the `method` by
+which each was given and its `scope`:
+
+| Method | The grant was given |
+|---|---|
+| `load` | when the plugin was loaded, because its manifest declares the capability |
+| `fetch` | to the running plugin, which asked for it with `capability.fetch` |
+| `capability-token` | for a capability token that the caller presented |
+| `host` | by the program that embeds the broker |
+
+The scope is the capability's parameters (`scope=plugin mode=rw`,
+`hosts=api.example.com:443`) and empty for a capability without parameters.
+The text output shows it only where it differs from the declared parameters.
+Both commands need the daemon. With a daemon that does not report the method,
+`grants` is empty and the text shows the ids only.
 
 A revocation takes effect at once for `capability.fetch` (`revoked`,
 `ENTANGLE-E0125`) and for a wasm plugin's network access: new sockets and
@@ -2643,7 +2747,7 @@ capability away from every plugin, use `deny_capabilities` instead.
 
 Every grant, denial, release and revocation is recorded in the broker's
 audit log with the plugin, the capability and its parameters, the reason and
-the time.
+the time. The record of a grant has the fields `method` and `scope` of its own.
 
 ---
 

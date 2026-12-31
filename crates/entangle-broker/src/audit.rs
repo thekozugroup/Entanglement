@@ -16,6 +16,37 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
+/// How a capability grant was given (spec §4.6: the "grant-method" of the
+/// audit record).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GrantMethod {
+    /// Resolved from the manifest when the plugin was loaded
+    /// ([`Broker::grant_declared`](crate::Broker::grant_declared)).
+    Load,
+    /// Requested by the running plugin with `capability.fetch`
+    /// ([`Broker::grant_by_key`](crate::Broker::grant_by_key)).
+    Fetch,
+    /// Given for a capability token that a caller presented
+    /// ([`Broker::grant_with_biscuit`](crate::Broker::grant_with_biscuit)).
+    CapabilityToken,
+    /// Given by the program that embeds the broker
+    /// ([`Broker::grant`](crate::Broker::grant)).
+    Host,
+}
+
+impl GrantMethod {
+    /// The name used in the audit log and by `entangle perms list`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            GrantMethod::Load => "load",
+            GrantMethod::Fetch => "fetch",
+            GrantMethod::CapabilityToken => "capability-token",
+            GrantMethod::Host => "host",
+        }
+    }
+}
+
 /// A single auditable decision made by the broker.
 #[derive(Clone, Debug)]
 pub enum AuditEvent {
@@ -49,6 +80,11 @@ pub enum AuditEvent {
         /// busy daemon grants over and over — can carry their `&'static str`
         /// name without a per-event allocation.
         capability: Cow<'static, str>,
+        /// How the grant was given.
+        method: GrantMethod,
+        /// What the grant covers: the capability's parameters
+        /// (`CapabilityKind::params`), empty when it takes none.
+        scope: String,
         /// Monotonic grant identifier.
         grant_id: u64,
         /// Wall-clock time of the grant.
@@ -263,7 +299,18 @@ impl AuditLog {
             Some(code) => {
                 tracing::info!(target: "entangle::audit", code, event = ?e, "broker audit")
             }
-            None => tracing::info!(target: "entangle::audit", event = ?e, "broker audit"),
+            // Method and scope are fields of their own, so that a log can be
+            // searched for them without parsing the Debug text of the event.
+            None => match &e {
+                AuditEvent::CapabilityGranted { method, scope, .. } => tracing::info!(
+                    target: "entangle::audit",
+                    method = method.as_str(),
+                    scope = scope.as_str(),
+                    event = ?e,
+                    "broker audit"
+                ),
+                _ => tracing::info!(target: "entangle::audit", event = ?e, "broker audit"),
+            },
         }
         let mut events = self.events.lock();
         while events.len() >= self.max_events {
@@ -336,6 +383,8 @@ mod tests {
                 AuditEvent::CapabilityGranted {
                     plugin: plugin("c"),
                     capability: "compute.cpu".into(),
+                    method: GrantMethod::Load,
+                    scope: String::new(),
                     grant_id: 1,
                     at: now,
                 },
@@ -397,6 +446,8 @@ mod tests {
         log.record(AuditEvent::CapabilityGranted {
             plugin: plugin("x"),
             capability: "compute.cpu".into(),
+            method: GrantMethod::Load,
+            scope: String::new(),
             grant_id: 1,
             at: t,
         });

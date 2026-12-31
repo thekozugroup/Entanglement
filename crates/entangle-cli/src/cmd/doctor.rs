@@ -1165,6 +1165,7 @@ mod tests {
             landlock_abi: Some(7),
             user_namespaces: net_namespace,
             net_namespace,
+            nproc_per_namespace: net_namespace,
             seccomp: true,
             bubblewrap: None,
             bubblewrap_runs: None,

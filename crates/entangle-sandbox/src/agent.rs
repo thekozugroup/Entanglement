@@ -11,7 +11,9 @@
 //! same primitives:
 //!
 //! - **Landlock filesystem allowlist.** Readable and executable: the system
-//!   trees (`/usr`, `/bin`, `/lib*`, `/etc`, `/opt`, …), `/proc` and `/sys`,
+//!   trees (`/usr`, `/bin`, `/lib*`, `/etc`, `/opt`, …), `/proc`, `/sys`
+//!   without the control groups (which no path may reach, see
+//!   [`crate::cgroup::overlaps_mount`]),
 //!   the directories on `PATH`, the agent's install tree, and whatever the
 //!   caller lists in [`AgentProfile::read_only`]. Writable as well: the
 //!   project directory, the temporary directories, and whatever the caller
@@ -41,8 +43,9 @@
 //!   `io_uring_setup` is refused (io_uring creates sockets without the
 //!   `socket` syscall), as is creating or joining namespaces (a user namespace
 //!   would hand the agent capabilities of its own).
-//! - **rlimits**: core dumps off; address-space, CPU-time and open-file
-//!   limits when the caller sets them.
+//! - **rlimits**: core dumps off; address-space, CPU-time, open-file,
+//!   process and file-size limits when the caller sets them. With a group of
+//!   [`crate::cgroup`] the limits hold for the whole session.
 //!
 //! The user can open the network ([`AgentAccess::open_network`]) and Unix
 //! sockets ([`AgentAccess::unix_sockets`]) again.
@@ -57,6 +60,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::cgroup::GroupEntry;
 use crate::egress::{EgressChild, EgressEnforcement, EgressError};
 use crate::plan::landlock_gaps;
 use crate::probe::{HostSupport, Platform};
@@ -107,7 +111,18 @@ pub const AGENT_SYSTEM_READ_EXEC: &[&str] = &[
     "/run/current-system",
     "/home/linuxbrew/.linuxbrew",
     "/proc",
-    "/sys",
+    // `/sys` without `/sys/fs`, where the control groups are: whoever can
+    // write there can lift the limits of a session.
+    "/sys/block",
+    "/sys/bus",
+    "/sys/class",
+    "/sys/dev",
+    "/sys/devices",
+    "/sys/firmware",
+    "/sys/hypervisor",
+    "/sys/kernel",
+    "/sys/module",
+    "/sys/power",
     // Targets of the `/etc/resolv.conf` symbolic link on common distributions.
     "/run/systemd/resolve",
     "/run/resolvconf",
@@ -167,16 +182,16 @@ impl AgentProfile {
     /// A profile for `program` working in `project_dir`, with no extra
     /// paths and no resource limits beyond disabled core dumps.
     pub fn new(program: impl Into<PathBuf>, project_dir: impl Into<PathBuf>) -> Self {
-        // The three coarse limits are off for agents (V8 reserves a large
-        // address space, sessions run for hours, and language servers hold
-        // many descriptors). The struct update keeps the default of any
-        // limit added to `ResourceLimits` later; today it sets nothing.
-        #[allow(clippy::needless_update)]
+        // Every limit is off for agents: V8 reserves a large address space,
+        // sessions run for hours, language servers hold many descriptors, and
+        // builds start many processes and write large files. All fields are
+        // named, so that a limit added later needs a decision here.
         let limits = ResourceLimits {
             address_space_bytes: None,
             cpu_time_secs: None,
             open_files: None,
-            ..ResourceLimits::default()
+            max_processes: None,
+            max_file_bytes: None,
         };
         Self {
             program: program.into(),
@@ -273,6 +288,9 @@ pub struct AgentPlan {
     pub no_new_privs: bool,
     /// Landlock scopes signals and abstract Unix sockets (ABI ≥ 6).
     pub scopes: bool,
+    /// `RLIMIT_NPROC` limits the processes and threads of the session (see
+    /// [`Plan::nproc`](crate::Plan::nproc)).
+    pub nproc: bool,
 }
 
 impl AgentPlan {
@@ -436,6 +454,7 @@ pub const MIN_FULL_LANDLOCK_ABI: u32 = 3;
 /// see [`seatbelt_agent_plan`] for macOS.
 pub fn agent_plan(host: &HostSupport, access: AgentAccess) -> AgentPlan {
     let unix_sockets = access.unix_sockets;
+    let nproc = !access.open_network && host.net_namespace && host.nproc_per_namespace;
     let egress = match host.landlock_abi {
         _ if access.open_network => EgressEnforcement::Open,
         _ if host.net_namespace => EgressEnforcement::Namespace,
@@ -452,6 +471,7 @@ pub fn agent_plan(host: &HostSupport, access: AgentAccess) -> AgentPlan {
                 seccomp: host.seccomp,
                 no_new_privs: true,
                 scopes: abi >= 6,
+                nproc,
             },
             None => AgentPlan {
                 filesystem: AgentFilesystem::NotConfined {
@@ -464,6 +484,7 @@ pub fn agent_plan(host: &HostSupport, access: AgentAccess) -> AgentPlan {
                 seccomp: host.seccomp,
                 no_new_privs: true,
                 scopes: false,
+                nproc,
             },
         },
         Platform::MacOs => unconfined(
@@ -491,6 +512,7 @@ pub fn seatbelt_agent_plan(host: &HostSupport, access: AgentAccess) -> Option<Ag
         seccomp: false,
         no_new_privs: false,
         scopes: false,
+        nproc: false,
     })
 }
 
@@ -504,12 +526,14 @@ fn unconfined(reason: &str, egress: EgressEnforcement) -> AgentPlan {
         seccomp: false,
         no_new_privs: false,
         scopes: false,
+        nproc: false,
     }
 }
 
 /// The temporary directories that exist here: [`AGENT_TEMP_DIRS`] plus an
 /// absolute `$TMPDIR`. A `$TMPDIR` that leads through a link in another of
-/// them or in one of `roots` is left out (see [`link_in`]).
+/// them or in one of `roots` is left out (see [`link_in`]), and so is one that
+/// reaches a control group file system.
 fn temp_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
     temp_dirs_with(roots, std::env::var_os("TMPDIR").map(PathBuf::from))
 }
@@ -518,7 +542,8 @@ fn temp_dirs_with(roots: &[PathBuf], tmpdir: Option<PathBuf>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = AGENT_TEMP_DIRS.iter().map(PathBuf::from).collect();
     if let Some(t) = tmpdir.filter(|t| t.is_absolute()) {
         let roots = [out.as_slice(), roots].concat();
-        if link_in(&t, &roots).is_none() {
+        let real = std::fs::canonicalize(&t).unwrap_or_else(|_| t.clone());
+        if link_in(&t, &roots).is_none() && !crate::cgroup::overlaps_mount(&real) {
             out.push(t);
         }
     }
@@ -679,6 +704,9 @@ pub fn install_roots(program: &Path) -> Vec<PathBuf> {
 /// network. The proxy variables are set on the command, in place of the
 /// user's.
 ///
+/// With `group` the agent enters that group before it does anything else, and
+/// is not started if it cannot. Linux only.
+///
 /// Unlike [`crate::sandboxed_command`] the rest of the command's environment,
 /// its working directory, stdio and process group are left exactly as the
 /// caller set them: the agent stays the terminal's foreground job with the
@@ -696,6 +724,7 @@ pub fn confine_agent_command(
     profile: &AgentProfile,
     plan: &AgentPlan,
     egress: Option<EgressChild>,
+    group: Option<GroupEntry>,
 ) -> Result<(), AgentSandboxError> {
     crate::egress::check(plan.egress.mode(), egress.as_ref())?;
     if let Some(egress) = &egress {
@@ -724,7 +753,7 @@ pub fn confine_agent_command(
         return Ok(());
     }
     #[cfg(target_os = "linux")]
-    crate::unix::agent::confine(cmd, profile, plan, egress)?;
+    crate::unix::agent::confine(cmd, profile, plan, egress, group)?;
     Ok(())
 }
 
@@ -744,6 +773,7 @@ mod tests {
             landlock_abi: landlock,
             user_namespaces: true,
             net_namespace: true,
+            nproc_per_namespace: true,
             seccomp,
             bubblewrap: None,
             bubblewrap_runs: None,
@@ -766,6 +796,29 @@ mod tests {
             "{d}"
         );
         assert!(!d.contains("Unix sockets"), "{d}");
+    }
+
+    #[test]
+    fn the_process_limit_needs_the_namespace() {
+        let host = linux(Some(7), true);
+        assert!(agent_plan(&host, DEFAULT).nproc);
+        let open = AgentAccess {
+            open_network: true,
+            ..DEFAULT
+        };
+        assert!(!agent_plan(&host, open).nproc);
+        for host in [
+            HostSupport {
+                nproc_per_namespace: false,
+                ..host.clone()
+            },
+            HostSupport {
+                net_namespace: false,
+                ..host
+            },
+        ] {
+            assert!(!agent_plan(&host, DEFAULT).nproc);
+        }
     }
 
     #[test]
@@ -918,6 +971,7 @@ mod tests {
             landlock_abi: None,
             user_namespaces: false,
             net_namespace: false,
+            nproc_per_namespace: false,
             seccomp: false,
             bubblewrap: None,
             bubblewrap_runs: None,
@@ -948,9 +1002,23 @@ mod tests {
     #[test]
     fn profile_defaults_set_no_coarse_limits() {
         let p = AgentProfile::new("/usr/bin/agent", "/work/project");
-        assert_eq!(p.limits.address_space_bytes, None);
-        assert_eq!(p.limits.cpu_time_secs, None);
-        assert_eq!(p.limits.open_files, None);
+        let ResourceLimits {
+            address_space_bytes,
+            cpu_time_secs,
+            open_files,
+            max_processes,
+            max_file_bytes,
+        } = p.limits;
+        assert_eq!(
+            [
+                address_space_bytes,
+                cpu_time_secs,
+                open_files,
+                max_processes,
+                max_file_bytes
+            ],
+            [None; 5]
+        );
         assert_eq!(p.writable_roots()[0], PathBuf::from("/work/project"));
     }
 
@@ -994,6 +1062,12 @@ mod tests {
         let tmp = |t: &Path| temp_dirs_with(&writable, Some(t.to_path_buf()));
         assert!(tmp(&work.join("sub")).contains(&work.join("sub")));
         assert!(!tmp(&work.join("planted")).contains(&work.join("planted")));
+        // Nor if the control groups are below it.
+        let root = Path::new("/");
+        assert_eq!(
+            tmp(root).contains(&root.to_path_buf()),
+            !crate::cgroup::overlaps_mount(root)
+        );
     }
 
     #[cfg(unix)]

@@ -34,7 +34,7 @@ impl Kernel {
             return Ok(Precompiled::Skipped("there is no AOT cache"));
         };
         let pkg = PluginPackage::from_directory(dir)?;
-        let (manifest, _) = parse_manifest(&pkg.manifest_bytes)?;
+        let (manifest, ..) = parse_manifest(&pkg.manifest_bytes)?;
         let id = manifest.plugin_id.clone();
         if self.plugins.read().contains_key(&id) {
             return Ok(Precompiled::Skipped("it is loaded"));
