@@ -515,9 +515,12 @@ mod version_tests {
 #[cfg(test)]
 mod discovery_tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use entangle_mesh_tailscale::{AddressPolicy, TailnetState};
+    #[cfg(target_os = "linux")]
     use entangle_scheduler::WorkerPool;
 
+    #[cfg(target_os = "linux")]
     async fn eventually(mut f: impl FnMut() -> bool) -> bool {
         for _ in 0..60 {
             if f() {
@@ -528,6 +531,7 @@ mod discovery_tests {
         false
     }
 
+    #[cfg(target_os = "linux")]
     fn snapshot(state: TailnetState, n: u64) -> LivenessSnapshot {
         LivenessSnapshot {
             state: Some(state),
