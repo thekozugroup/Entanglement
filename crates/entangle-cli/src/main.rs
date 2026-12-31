@@ -201,6 +201,11 @@ are stored. Fails if the daemon is not running.")]
 }
 
 fn main() -> std::process::ExitCode {
+    // Not a subcommand: it is for `entangle agent run` only.
+    #[cfg(target_os = "linux")]
+    if let Some(code) = cmd::agent_limits::guard::run_if_asked() {
+        return code;
+    }
     output::exit_quietly_when_closed(start)
 }
 

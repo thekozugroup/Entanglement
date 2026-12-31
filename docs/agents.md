@@ -567,13 +567,10 @@ group:
 * every process ends with the session, also one that the agent left running in
   the background.
 
-The `entangle` process counts the CPU time and ends the group; the kernel enforces
-the other two limits by itself. A thread of its own does this, and it never waits
-for the terminal. When the output of the terminal is suspended (Ctrl-S), the
-messages of `entangle` wait, but the limit still holds and the group still ends
-with the agent. In such a session `entangle` ignores the signal `SIGTTOU`, so
-`stty tostop` does not stop it when it writes from the background. MCP servers
-inherit this; the agent does not.
+A separate process of `entangle` counts the CPU time and ends the group; the kernel
+enforces the other two limits by itself. That process does not depend on the
+terminal: suspended output, a stopped `entangle` (Ctrl-Z) or a closed terminal does
+not stop the count. The group also ends if `entangle` itself is ended or killed.
 
 On a kernel with Landlock below ABI 6 (before Linux
 6.12) nothing keeps the agent from stopping or ending that process. The CPU time then

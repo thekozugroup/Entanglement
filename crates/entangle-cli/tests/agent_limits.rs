@@ -12,7 +12,7 @@ mod cgroup;
 mod fake_exe;
 #[path = "support/terminal.rs"]
 mod terminal;
-use cgroup::{eventually, Delegated};
+use cgroup::{eventually, processes, Delegated};
 use fake_exe::write_executable;
 use terminal::Terminal;
 
@@ -453,6 +453,147 @@ exec perl -MPOSIX -e 'setpgid(0, 0) or die; $SIG{TTOU} = "IGNORE";
     let mask = ignored.trim().strip_prefix("SigIgn:").unwrap().trim();
     let sigttou = 1 << (22 - 1);
     assert_eq!(u64::from_str_radix(mask, 16).unwrap() & sigttou, 0);
+}
+
+/// Runs a command as an interactive shell does: in a process group of its own
+/// in the foreground. It waits for the end of the command, not for a stop.
+const JOB: [&str; 4] = [
+    "perl",
+    "-MPOSIX",
+    "-e",
+    r#"my @signals = qw(INT QUIT TSTP TTIN TTOU);
+$SIG{$_} = "IGNORE" for @signals;
+my $pid = fork // die;
+if (!$pid) {
+  setpgid(0, 0) or die; tcsetpgrp(0, $$) or die;
+  $SIG{$_} = "DEFAULT" for @signals;
+  exec @ARGV or die;
+}
+waitpid $pid, 0;
+exit($? & 127 ? 128 + ($? & 127) : $? >> 8);"#,
+];
+/// The program that started the agent.
+const PARENT: &str = "echo $PPID > parent.new; mv parent.new parent\n";
+
+impl Session {
+    fn start_job(
+        &self,
+        terminal: &Terminal,
+        unit: &Delegated,
+        options: &[&str],
+    ) -> std::process::Child {
+        let options = [&["--sandbox-cgroup"], options].concat();
+        self.start_on(terminal, unit, &JOB, &options)
+    }
+
+    fn signal_parent(&self, signal: &str) {
+        let pid = fs::read_to_string(self.file("parent")).unwrap();
+        let sent = std::process::Command::new("kill")
+            .args([signal, pid.trim()])
+            .status();
+        assert!(sent.unwrap().success());
+    }
+
+    fn parent_is_stopped(&self) -> bool {
+        let pid = fs::read_to_string(self.file("parent")).unwrap();
+        let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        stat.is_ok_and(|stat| stat.contains(") T "))
+    }
+}
+
+/// No process, no group, and no guard.
+fn nothing_is_left(session: &Session, unit: &Delegated) {
+    eventually("the background process is gone", || {
+        !runs(&session.file("background"))
+    });
+    eventually("the group is gone", || unit.groups() == ["cli"]);
+    eventually("every other process is gone", || {
+        processes(&unit.dir.join("cli")).is_empty()
+    });
+}
+
+/// The session was stopped when its CPU time was used up: it has ended before
+/// it goes on, and says why afterwards.
+fn ended_while_stopped(
+    session: &Session,
+    unit: &Delegated,
+    terminal: &Terminal,
+    child: &mut std::process::Child,
+) {
+    eventually("the background process is gone", || {
+        !runs(&session.file("background"))
+    });
+    assert!(session.parent_is_stopped(), "{}", terminal.text());
+    session.signal_parent("-CONT");
+    assert_eq!(code(child), Some(137), "{}", terminal.text());
+    eventually("the reason", || terminal.text().contains("ENTANGLE-E0993"));
+    nothing_is_left(session, unit);
+}
+
+const ONE_SECOND: [&str; 2] = ["--sandbox-max-cpu-secs", "1"];
+
+/// A process that reads the terminal from the background stops its process
+/// group, in which this program is.
+#[test]
+fn the_count_goes_on_after_a_read_in_the_background() {
+    let Some(unit) = Delegated::new() else { return };
+    let read = r#"(sleep 0.3; cat < /dev/tty) &
+exec perl -MPOSIX -e 'setpgid(0, 0) or die; $SIG{TTOU} = "IGNORE";
+  tcsetpgrp(0, $$) or die; $SIG{TTOU} = "DEFAULT"; exec @ARGV' sh ./rest
+"#;
+    let session = Session::new(&format!("{PARENT}{read}"));
+    // Nothing is counted before the stop.
+    let rest = format!("{BACKGROUND}while ! [ -e stopped ]; do sleep 0.05; done\n{SPIN}");
+    fs::write(session.file("rest"), rest).unwrap();
+    let terminal = Terminal::open();
+    let mut child = session.start_job(&terminal, &unit, &ONE_SECOND);
+    eventually("the agent runs", || session.file("background").exists());
+    eventually("the program is stopped", || session.parent_is_stopped());
+    fs::write(session.file("stopped"), "").unwrap();
+    ended_while_stopped(&session, &unit, &terminal, &mut child);
+}
+
+/// Ctrl-Z, which a process of the session ignores.
+#[test]
+fn the_count_goes_on_after_ctrl_z() {
+    let Some(unit) = Delegated::new() else { return };
+    let wait = "while ! [ -e stopped ]; do sleep 0.05; done\n";
+    let session = Session::new(&format!(
+        "trap '' TSTP\n{PARENT}{BACKGROUND}echo > ready\n{wait}{SPIN}"
+    ));
+    let terminal = Terminal::open();
+    let mut child = session.start_job(&terminal, &unit, &ONE_SECOND);
+    eventually("the agent runs", || session.file("ready").exists());
+    terminal.press("\x1a");
+    eventually("the program is stopped", || session.parent_is_stopped());
+    fs::write(session.file("stopped"), "").unwrap();
+    ended_while_stopped(&session, &unit, &terminal, &mut child);
+}
+
+/// The quit character ends this program without a cleanup.
+#[test]
+fn nothing_is_left_after_the_quit_character() {
+    let Some(unit) = Delegated::new() else { return };
+    let session = Session::new(&format!("{BACKGROUND}echo > ready\nsleep 300\n"));
+    let terminal = Terminal::open();
+    let mut child = session.start_job(&terminal, &unit, &[]);
+    eventually("the agent runs", || session.file("ready").exists());
+    assert!(runs(&session.file("background")));
+    terminal.press("\x1c");
+    assert_eq!(code(&mut child), Some(128 + 3), "{}", terminal.text());
+    nothing_is_left(&session, &unit);
+}
+
+#[test]
+fn nothing_is_left_after_sigkill() {
+    let Some(unit) = Delegated::new() else { return };
+    let session = Session::new(&format!("{PARENT}{BACKGROUND}echo > ready\nsleep 300\n"));
+    let terminal = Terminal::open();
+    let mut child = session.start_job(&terminal, &unit, &[]);
+    eventually("the agent runs", || session.file("ready").exists());
+    session.signal_parent("-KILL");
+    assert_eq!(code(&mut child), Some(128 + 9), "{}", terminal.text());
+    nothing_is_left(&session, &unit);
 }
 
 /// Without a group the kernel ends the process at its limit, and the note names
