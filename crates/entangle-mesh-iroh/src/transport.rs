@@ -19,7 +19,7 @@ use tracing::{debug, info, warn};
 use crate::admission::{refusal, Admitted, Gate, Slot, CLOSE_BUSY, CLOSE_IDLE};
 use crate::error::MeshIrohError;
 use crate::exchange::{self, Activity, ExchangeLimits, Progress, Watched};
-use crate::framing::{read_frame, read_frame_within, write_frame};
+use crate::framing::{read_frame, read_frame_within, write_frame, MIN_BODY_RATE};
 use crate::peer::IrohPeer;
 use crate::stream::FramedStream;
 use crate::{MeshIrohConfig, MeshTransport};
@@ -805,6 +805,7 @@ impl MeshConn {
             send,
             peer: self.remote_peer_id,
             max_frame_bytes: self.max_frame_bytes,
+            stall_limit: self.request_timeout,
         }))
     }
 
@@ -828,6 +829,7 @@ impl MeshConn {
             send,
             peer: self.remote_peer_id,
             max_frame_bytes: self.max_frame_bytes,
+            stall_limit: self.request_timeout,
         }))
     }
 
@@ -942,6 +944,7 @@ pub struct MeshRequest {
     send: SendStream,
     peer: PeerId,
     max_frame_bytes: usize,
+    stall_limit: Duration,
 }
 
 impl MeshRequest {
@@ -965,9 +968,23 @@ impl MeshRequest {
         write_frame(&mut self.send, frame, self.max_frame_bytes).await
     }
 
-    /// Send the framed response and finish the stream.
+    /// Send the framed response and finish the stream. Fails once the
+    /// requester has taken no byte of it for the config's `request_timeout`,
+    /// or has taken it slower than 64 KiB per second after that time.
+    ///
+    /// Bytes in this side's send buffer count as taken; they are dropped
+    /// with the connection.
     pub async fn respond(mut self, payload: &[u8]) -> Result<(), MeshIrohError> {
-        write_frame(&mut self.send, payload, self.max_frame_bytes).await?;
+        let stalled = self.stall_limit;
+        let total = stalled + Duration::from_secs((payload.len() / MIN_BODY_RATE) as u64);
+        let activity = Activity::new(Some(stalled));
+        let mut stream = Watched::new(&mut self.send, &activity);
+        tokio::select! {
+            biased;
+            sent = write_frame(&mut stream, payload, self.max_frame_bytes) => sent?,
+            _ = activity.silent() => return Err(MeshIrohError::RequestTimeout(stalled)),
+            () = tokio::time::sleep(total) => return Err(MeshIrohError::RequestTimeout(total)),
+        }
         self.send
             .finish()
             .map_err(|e| MeshIrohError::Stream(format!("finishing response stream: {e}")))?;
