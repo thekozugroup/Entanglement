@@ -481,8 +481,9 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0758` | Daemon refused `security/apply-max-tier`: a plugin above the new ceiling was not on the list the operator confirmed (loaded while the prompt waited); nothing changed, re-run to see the current list (§16). |
 | `ENTANGLE-E0759` | A plugin id listed in `[plugins] disabled` was refused at load; run `entangle plugins enable <id>` (§16). |
 | `ENTANGLE-E0760` | `entangle plugins enable` refused: the plugin's tier is above the current `max_tier_allowed`; raise the ceiling first (§16). |
-| `ENTANGLE-E0762` | A plugin was named without a version and no loaded plugin has that name (`plugins invoke`/`unload`, `compute dispatch`, `perms list`/`revoke`). `entangle plugins list` shows the loaded ones. |
-| `ENTANGLE-E0763` | A plugin was named without a version and several loaded plugins have that name (they are from different publishers); the message lists them. |
+| `ENTANGLE-E0762` | A plugin was named without its publisher or version and no loaded plugin matches (`plugins invoke`/`unload`, `compute dispatch`, `perms list`/`revoke`). `entangle plugins list` shows the loaded ones. |
+| `ENTANGLE-E0763` | A plugin was named without its publisher or version and several loaded plugins match (they are from different publishers); the message lists them. |
+| `ENTANGLE-E0764` | `entangle quickstart`: the chosen plugin has no `run` export (a metric component, a streaming plugin or a migration hook). Nothing was built; the message names the command for that kind of plugin. |
 | `ENTANGLE-E0868` | `entangled run`: another process owns the socket or the state directory; the message names the socket, the process and the remedy. Nothing was changed (§3). |
 | `ENTANGLE-E0869` | `entangled run`: `<socket>.lock` could not be created or locked (permissions, or a filesystem without `flock`) (§3). |
 | `ENTANGLE-E0870` | `entangled run`: the socket path exists and is not a socket. It is never replaced; move it away or use `--socket` (§3). |
@@ -496,7 +497,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0878` | The daemon is stopped and `plugins.state.toml` cannot be read, so the affected plugins are unknown; nothing was changed (§16). |
 | `ENTANGLE-E0880` | `entangle config set/get/unset`: unknown key (the message lists the keys of that section), or a key managed by another command (`wrappers.install`, `plugins.disabled`) (§26). |
 | `ENTANGLE-E0881` | `entangle config set`: the value does not have the key's type (out of range, not a transport, not an address, ...); nothing was written (§26). |
-| `ENTANGLE-E0882` | The daemon would refuse the `config.toml` (its parser, the start-up checks of `[logs]`, `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`). `entangle config set/unset` writes nothing (§26), `config validate` fails, and `entangle doctor` fails its `config` check (§4). |
+| `ENTANGLE-E0882` | The daemon would refuse the `config.toml` (its parser, the start-up checks of `[logs]`, `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing and `[mesh.tailscale]`, an enabled `[runtime.inference]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`). `entangle config set/unset` writes nothing (§26), `config validate` fails, and `entangle doctor` fails its `config` check (§4). |
 | `ENTANGLE-E0883` | `entangle init` / `install`: input ended before a question was answered; use `--headless` and flags (§27). |
 | `ENTANGLE-E0884` | `entangle init`: a bad flag (unknown `--transport`, invalid `--label`), or the active Tailscale profile is not the one confirmed with `--tailscale-profile` / at the prompt (exit 64) (§27). |
 | `ENTANGLE-E0885` | `entangle keys gen`: the label is not a safe file name, or a key with that label exists (never overwritten) (§31). |
@@ -1025,7 +1026,10 @@ counted in `entangle_scheduler_retries_total` /
 In text mode `compute dispatch` prints its report lines and `Output:` on
 stdout, the output in base64 when it is not text. To get the exact bytes use
 `--raw` (the bytes alone on stdout) or `--output-file <PATH>`; both move the
-report lines to stderr and cannot be combined with `--json`.
+report lines to stderr and cannot be combined with `--json`. `compute dispatch`
+and `plugins invoke` refuse an `--output-file` that cannot be written before the
+task runs. A disk that fills up, or a directory removed while the task runs,
+still loses the output.
 
 ### Submit-time determinism check
 
@@ -3294,7 +3298,8 @@ Metrics: `entangle_aot_cache_hits_total`, `..._misses_total`,
 
 The exact form is `<publisher>/<name>@<version>`. `plugins invoke`, `plugins
 unload`, `compute dispatch`, `perms list` and `perms revoke` also take
-`<publisher>/<name>` or `<name>` when exactly one loaded plugin matches; with
+`<publisher>/<name>`, `<name>@<version>` or `<name>` when exactly one loaded
+plugin matches; with
 none they fail with `ENTANGLE-E0762`, with several (one name from several
 publishers) with `ENTANGLE-E0763` and the list. The match is made against the
 daemon's loaded plugins. `compute stream` needs the exact form.

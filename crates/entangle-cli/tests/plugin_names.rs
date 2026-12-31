@@ -132,6 +132,23 @@ async fn loaded_plugins_can_be_named_without_the_version() {
     assert!(out.contains("Hello, world!"), "{out}");
     let out = ok(&home, &["perms", "list", "solo"]).await;
     assert!(out.contains(&solo), "{out}");
+    // With the version and without the publisher.
+    let out = ok(
+        &home,
+        &["plugins", "invoke", "solo@0.1.0", "--input", "world"],
+    )
+    .await;
+    assert_eq!(out, "Hello, world!\n");
+    let out = ok(
+        &home,
+        &["compute", "dispatch", "solo@0.1.0", "--input", "world"],
+    )
+    .await;
+    assert!(out.contains("Hello, world!"), "{out}");
+    let out = ok(&home, &["perms", "list", "solo@0.1.0"]).await;
+    assert!(out.contains(&solo), "{out}");
+    let err = refused(&home, &["plugins", "invoke", "solo@0.2.0"]).await;
+    assert!(err.contains("ENTANGLE-E0762"), "{err}");
     // Revoking an undeclared capability is refused by the daemon, which names
     // the plugin it was asked about.
     let err = refused(&home, &["perms", "revoke", "solo", "net.wan"]).await;
@@ -143,6 +160,7 @@ async fn loaded_plugins_can_be_named_without_the_version() {
         &["plugins", "unload", "hello"],
         &["compute", "dispatch", "hello"],
         &["perms", "list", "hello"],
+        &["plugins", "unload", "hello@0.1.0"],
     ] {
         let err = refused(&home, args).await;
         assert!(err.contains("ENTANGLE-E0763"), "{args:?}: {err}");
@@ -172,8 +190,19 @@ async fn without_a_daemon_a_name_still_reports_the_daemon_or_the_local_kernel() 
     keyring.save(&home.join(".entangle/keyring.toml")).unwrap();
     let pkg = pkg.to_str().unwrap();
 
+    // `--allow-local` cannot help with a plugin that has to be loaded already,
+    // so it is not suggested on its own; what works instead is.
     let err = refused(&home, &["plugins", "invoke", "hello"]).await;
     assert!(err.contains("daemon not running"), "{err}");
+    assert!(!err.contains("pass --allow-local"), "{err}");
+    assert!(
+        err.contains("compute dispatch <plugin> --plugin-dir"),
+        "{err}"
+    );
+    let id = format!("{}/hello@0.1.0", "0".repeat(32));
+    let err = refused(&home, &["plugins", "unload", &id]).await;
+    assert!(err.contains("daemon not running"), "{err}");
+    assert!(!err.contains("--allow-local"), "{err}");
     // A fresh local kernel has nothing loaded.
     let err = refused(&home, &["--allow-local", "plugins", "invoke", "hello"]).await;
     assert!(err.contains("ENTANGLE-E0762"), "{err}");

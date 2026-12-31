@@ -557,32 +557,35 @@ entangle completions fish > ~/.config/fish/completions/entangle.fish
 
 ### Your first plugin
 
-The plugin subcommands available in this revision are `new`, `build`, `list`,
-`load`, `unload`, and `invoke`:
+`entangle plugins --help` lists the plugin subcommands. Loaded plugins live in
+the daemon:
 
 ```bash
 rustup target add wasm32-wasip2                 # once
-cargo xtask hello-world build                   # prints your publisher fingerprint
-entangle keyring add <fingerprint> --name self
-entangle plugins load examples/hello-world/dist/ --allow-local
-entangle plugins invoke <fingerprint>/hello-world@0.1.0 --input world
+cargo xtask hello-world build                   # prints the `keyring add` line for your key
+entangle keyring add <PUBLIC_KEY_HEX> --name self
+entangled run                                   # in a second terminal
+entangle plugins load examples/hello-world/dist/
+entangle plugins invoke hello-world --input world
+```
+
+`<PUBLIC_KEY_HEX>` is the 64-digit public key, not the 32-digit fingerprint
+that is the first part of the plugin id. Without a daemon, this runs the
+package once:
+
+```bash
+entangle --allow-local compute dispatch hello-world \
+  --plugin-dir examples/hello-world/dist --input world
 ```
 
 `entangle plugins new <name>` scaffolds a fresh plugin project that builds and
 loads as-is, and `entangle plugins build <dir>` builds and signs any plugin
-directory — not just the bundled examples.
+directory, not just the bundled examples.
 
-> **Landing separately, not verified here.** A `entangle quickstart` command, an
-> `entangle plugins install <NAME>` / `entangle plugins available` pair, and a
-> plugin catalog resolved from `--catalog`, `$ENTANGLE_CATALOG`, `./plugins`, or
-> `~/.entangle/catalog` — plus a top-level `plugins/` directory of ready-made
-> plugins (json-query, csv-stats, markdown-html, image-resize, qr-encode,
-> compress) — are being added in parallel with this document. They did **not**
-> exist in the revision this page was written and tested against, so none of
-> those commands were run. Treat the intended flow as
-> `entangle quickstart` → `entangle plugins available` →
-> `entangle plugins install <NAME>`, and check `entangle plugins --help` for
-> what your build actually has.
+`entangle quickstart` does identity, trust, build, load and invocation for a
+starter plugin in one command. `entangle plugins available` lists the plugin
+catalog and `entangle plugins install <NAME>` installs from it. The catalog is
+`--catalog`, `$ENTANGLE_CATALOG`, `./plugins` or `~/.entangle/catalog`.
 
 ---
 
@@ -766,8 +769,9 @@ scripts warn about this. Find it with `command -v entangle` and remove it, or
 reorder `PATH`.
 
 **`error: daemon not running at ~/.entangle/sock`** — start it with
-`entangled run`, or pass `--allow-local` to run a throwaway in-process kernel
-(no persistent state; testing only).
+`entangled run`. `--allow-local` runs a throwaway in-process kernel instead (no
+persistent state; testing only). It starts with no plugin loaded, so it does not
+serve `plugins invoke` or `plugins unload`.
 
 **Daemon fails to start under systemd or Docker** — almost always `$HOME`. The
 daemon resolves `~/.entangle` from `$HOME`; the unit sets

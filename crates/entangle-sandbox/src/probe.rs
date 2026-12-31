@@ -76,9 +76,10 @@ impl HostSupport {
                 } else {
                     "no unprivileged user namespaces".to_owned()
                 });
-                if let Some(b) = &self.bubblewrap {
-                    parts.push(format!("bubblewrap at {}", b.display()));
-                }
+                parts.push(match &self.bubblewrap {
+                    Some(b) => format!("bubblewrap at {}", b.display()),
+                    None => no_bubblewrap(),
+                });
                 parts.join(", ")
             }
             Platform::MacOs => match &self.sandbox_exec {
@@ -158,6 +159,15 @@ pub const BWRAP_PATHS: [&str; 4] = [
     // NixOS
     "/run/current-system/sw/bin/bwrap",
 ];
+
+/// What to say when [`BWRAP_PATHS`] hold no `bwrap`: one installed elsewhere
+/// is not used, which `which bwrap` does not show.
+pub(crate) fn no_bubblewrap() -> String {
+    format!(
+        "no bubblewrap at {} (PATH is not searched)",
+        BWRAP_PATHS.join(", ")
+    )
+}
 
 /// Look `name` up on `PATH` without spawning anything.
 pub fn find_in_path(name: &str) -> Option<PathBuf> {
