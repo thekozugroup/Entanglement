@@ -158,11 +158,12 @@ impl Default for SubmitterOptions {
     }
 }
 
-#[derive(Debug)]
-struct Effective {
-    max_chunk_bytes: u64,
+/// The limits this end enforces.
+#[derive(Copy, Clone, Debug)]
+pub(super) struct Effective {
+    pub(super) max_chunk_bytes: u64,
     max_total_bytes: u64,
-    credit_window: u32,
+    pub(super) credit_window: u32,
     input_window: u32,
 }
 
@@ -184,6 +185,8 @@ pub struct SubmitterMachine {
     deadline: Instant,
     timeout_ms: u64,
     heartbeat: Option<Heartbeat>,
+    /// This end can send no more pings ([`SubmitterMachine::stop_heartbeat`]).
+    heartbeat_stopped: bool,
     // output (executor -> submitter)
     received: u64,
     received_bytes: u64,
@@ -276,6 +279,7 @@ impl SubmitterMachine {
             deadline: now + Duration::from_millis(task.timeout_ms) + options.deadline_slack,
             timeout_ms: task.timeout_ms,
             heartbeat: None,
+            heartbeat_stopped: false,
             received: 0,
             received_bytes: 0,
             granted: 0,
@@ -554,6 +558,7 @@ impl SubmitterMachine {
             (SubmitterState::Active, Frame::Chunk(c)) => {
                 self.on_chunk(c)?;
                 self.last_progress = now;
+                self.on_progress();
                 if self.stalled == Some(StallKind::Producer) {
                     self.stalled = None;
                 }
@@ -819,6 +824,33 @@ impl SubmitterMachine {
         }
     }
 
+    /// The executor showed that it is alive, in a way that counts like a
+    /// `Pong` ([`Heartbeat::on_progress`]). Called for every verified chunk;
+    /// the driver calls it for a `Ping` that arrives while this end's data
+    /// frames are still being written.
+    pub fn on_progress(&mut self) {
+        if let Some(hb) = self.heartbeat.as_mut() {
+            hb.on_progress();
+        }
+    }
+
+    /// Stop pinging the executor, and stop counting missed pongs: this end's
+    /// write side is gone, so no ping can leave.
+    pub fn stop_heartbeat(&mut self) {
+        self.heartbeat = None;
+        self.heartbeat_stopped = true;
+    }
+
+    /// The interval at which this end pings the executor.
+    pub fn heartbeat_interval(&self) -> Duration {
+        Duration::from_millis(u64::from(self.declared.heartbeat_ms))
+    }
+
+    /// The limits this end enforces on what it receives.
+    pub(super) const fn receive_limits(&self) -> Effective {
+        self.eff
+    }
+
     /// Next frame to send.
     pub fn poll_transmit(&mut self) -> Option<Frame> {
         self.outbox.pop_front()
@@ -884,14 +916,13 @@ impl SubmitterMachine {
                 .min(a.channel.credit_exhaustion_timeout_ms),
         );
         self.last_progress = now;
-        let mut hb = Heartbeat::new(
-            Duration::from_millis(u64::from(self.declared.heartbeat_ms)),
-            now,
-        );
+        let mut hb = Heartbeat::new(self.heartbeat_interval(), now);
         if let Some(Beat::Ping { seq, ts_ms }) = hb.on_tick(now) {
             self.outbox.push_back(Frame::Ping { seq, ts_ms });
         }
-        self.heartbeat = Some(hb);
+        if !self.heartbeat_stopped {
+            self.heartbeat = Some(hb);
+        }
         Ok(())
     }
 

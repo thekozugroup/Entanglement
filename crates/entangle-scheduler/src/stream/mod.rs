@@ -35,6 +35,7 @@
 //! executor's [`StreamCeilings`] (timeouts, sizes, windows; one `Open` is
 //! one plugin execution — no replication, no amplification).
 
+mod closing;
 pub mod driver;
 pub mod error;
 pub mod executor;

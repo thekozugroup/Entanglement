@@ -2302,9 +2302,17 @@ interrupted stream either way. Ctrl-C cancels the stream on the executor.
 | `E0353` | `total-bytes-exceeded` | The stream reached `max_total_bytes`. The executor stops itself; a submitter facing one that does not tears the stream down. |
 | `E0354` | `chunk-size-exceeded` | One chunk over `max_chunk_bytes`. |
 | `E0371` | `total-bytes-exceeded` | More chunks than `max_total_bytes` allows: every chunk counts as at least 128 bytes (with a floor of 1024 chunks), however small it is. |
-| `E0356` | `peer-lost` | Three heartbeats in a row went unanswered (15 s at the 5 s default). |
+| `E0356` | `peer-lost` | For three heartbeats in a row (15 s at the 5 s default) nothing showed that the other end is alive: no answer to a heartbeat, no chunk, no input and no credit. |
 | `E0357` | `submitter-unresponsive` | The executor had no credit for twice the credit-exhaustion timeout. |
 | `E0361` | (the peer's reason) | The other end closed the stream and said why. |
+
+When the plugin has finished, the executor sends the rest of the output for as
+long as it moves: it gives up when no frame was written for three heartbeats
+(at least 2 s), and at the stream's wall-clock timeout at the latest. The slot
+of the stream stays taken until then. On a slow link one complete frame has to
+arrive within three heartbeats, so use smaller chunks or a longer heartbeat
+there: a chunk of 1 MiB at the 5 s default needs about 70 KB/s. Input that the
+submitter still sends when the output ends is read and discarded.
 
 A consumer that stops reading stalls the executor: after the
 credit-exhaustion timeout (30 min by default) the executor logs a

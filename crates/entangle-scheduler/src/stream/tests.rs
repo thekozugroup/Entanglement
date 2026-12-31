@@ -1538,14 +1538,25 @@ impl crate::transport::FrameSend for BreaksAfterOpen {
     }
 }
 
+/// What the reader sees after the last frame that was on its way.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    /// The end of the stream.
+    Ends,
+    /// Nothing, for ever.
+    Silent,
+    /// A `Ping` every 100 ms, for ever.
+    Pings,
+}
+
 /// The read side of the same stream: `Accepted`, and once `go` is given,
-/// the frames that were already on their way. Then the end of the stream,
-/// or silence.
+/// the frames that were already on their way, one after every `every`.
 struct ArrivesLate {
     frames: std::collections::VecDeque<Vec<u8>>,
     go: Option<tokio::sync::oneshot::Receiver<()>>,
     accepted: bool,
-    then_silent: bool,
+    every: Duration,
+    then: Then,
 }
 
 #[async_trait::async_trait]
@@ -1558,10 +1569,17 @@ impl crate::transport::FrameRecv for ArrivesLate {
             if let Some(go) = self.go.take() {
                 let _ = go.await;
             }
+            tokio::time::sleep(self.every).await;
         }
-        match self.frames.pop_front() {
-            None if self.then_silent => std::future::pending().await,
-            next => Ok(next),
+        match (self.frames.pop_front(), self.then) {
+            (None, Then::Silent) => std::future::pending().await,
+            (None, Then::Pings) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(Some(
+                    encode_frame(&Frame::Ping { seq: 0, ts_ms: 0 }).unwrap(),
+                ))
+            }
+            (next, _) => Ok(next),
         }
     }
     async fn recv_capped_by(
@@ -1574,10 +1592,20 @@ impl crate::transport::FrameRecv for ArrivesLate {
     }
 }
 
-/// Collect a stream whose write side breaks after `Open`, while two chunks
-/// (and, if `end`, the signed `End`) are still to be read.
-async fn collect_after_the_writer_broke(end: bool, then_silent: bool) -> StreamResult {
-    let mut task = task_with(channel());
+/// Collect a stream with a 500 ms heartbeat whose write side breaks after
+/// `Open`, while `chunks` (and, if `end`, the signed `End`) are still to be
+/// read.
+async fn collect_after_the_writer_broke(
+    chunks: &[&[u8]],
+    every: Duration,
+    end: bool,
+    then: Then,
+) -> StreamResult {
+    let mut task = task_with(ChannelSpec {
+        heartbeat_ms: 500,
+        credit_window: 16,
+        ..channel()
+    });
     task.partial_result = PartialResultPolicy::Keep;
     let key = exec_key();
     // The task id fixes the `Open` frame, so its digest can be computed
@@ -1592,7 +1620,8 @@ async fn collect_after_the_writer_broke(end: bool, then_silent: bool) -> StreamR
         timeout_ms: open.timeout_ms,
     })];
     let mut transcript = transcript_start(&open.task_id, &open.policy_hash, &digest);
-    for (seq, bytes) in [b"one".to_vec(), b"two".to_vec()].into_iter().enumerate() {
+    for (seq, bytes) in chunks.iter().enumerate() {
+        let bytes = bytes.to_vec();
         let hash = *blake3::hash(&bytes).as_bytes();
         transcript = transcript_next(&transcript, seq as u64, &hash);
         frames.push(Frame::Chunk(ChunkFrame {
@@ -1602,11 +1631,13 @@ async fn collect_after_the_writer_broke(end: bool, then_silent: bool) -> StreamR
         }));
     }
     if end {
+        let count = chunks.len() as u64;
+        let bytes = chunks.iter().map(|c| c.len() as u64).sum();
         frames.push(Frame::End(EndFrame {
-            chunks: 2,
-            bytes: 6,
+            chunks: count,
+            bytes,
             transcript,
-            signature: signer.sign_end(2, 6, &transcript),
+            signature: signer.sign_end(count, bytes, &transcript),
         }));
     }
     let (gone, writer_gone) = tokio::sync::oneshot::channel();
@@ -1620,7 +1651,8 @@ async fn collect_after_the_writer_broke(end: bool, then_silent: bool) -> StreamR
             frames: frames.iter().map(|f| encode_frame(f).unwrap()).collect(),
             go: Some(wait_for_go),
             accepted: false,
-            then_silent,
+            every,
+            then,
         }),
         *key.public().as_bytes(),
         crate::transport::TransportKind::Local,
@@ -1642,7 +1674,8 @@ async fn collect_after_the_writer_broke(end: bool, then_silent: bool) -> StreamR
 /// it: the write side breaks first, but the stream is complete.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finished_stream_is_complete_although_the_writer_broke_first() {
-    let r = collect_after_the_writer_broke(true, false).await;
+    let r =
+        collect_after_the_writer_broke(&[b"one", b"two"], Duration::ZERO, true, Then::Ends).await;
     assert!(r.is_complete(), "{:?}", r.outcome);
     assert_eq!(r.bytes(), b"onetwo");
 }
@@ -1651,7 +1684,8 @@ async fn a_finished_stream_is_complete_although_the_writer_broke_first() {
 /// the stream fails as lost.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chunks_sent_before_a_crash_are_delivered_although_the_writer_broke_first() {
-    let r = collect_after_the_writer_broke(false, false).await;
+    let r =
+        collect_after_the_writer_broke(&[b"one", b"two"], Duration::ZERO, false, Then::Ends).await;
     assert_eq!(r.received_chunks, 2);
     assert_eq!(r.bytes(), b"onetwo");
     assert!(
@@ -1665,11 +1699,13 @@ async fn chunks_sent_before_a_crash_are_delivered_although_the_writer_broke_firs
 }
 
 /// An executor that no longer reads and no longer sends does not hold the
-/// stream open until its deadline (ten minutes here; the heartbeat is 5 s).
+/// stream open until its deadline (ten minutes here). The bound is three
+/// heartbeats, and at least one linger.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_broken_writer_and_a_silent_reader_end_the_stream_soon() {
     let started = Instant::now();
-    let r = collect_after_the_writer_broke(false, true).await;
+    let r = collect_after_the_writer_broke(&[b"one", b"two"], Duration::ZERO, false, Then::Silent)
+        .await;
     assert_eq!(r.received_chunks, 2);
     assert_eq!(
         r.outcome,
@@ -1677,6 +1713,458 @@ async fn a_broken_writer_and_a_silent_reader_end_the_stream_soon() {
     );
     // Giving up on the reader, then flushing and draining: one linger each.
     assert!(started.elapsed() < 4 * driver::LINGER);
+}
+
+/// Chunks that still arrive are read for as long as they arrive, however long
+/// ago the write side broke.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_broken_writer_does_not_cut_a_slow_reader() {
+    let chunks: Vec<&[u8]> = vec![b"abc"; 6];
+    let r =
+        collect_after_the_writer_broke(&chunks, Duration::from_millis(500), true, Then::Ends).await;
+    assert!(r.is_complete(), "{:?}", r.outcome);
+    assert_eq!(r.received_chunks, 6);
+}
+
+/// Only chunks prove that waiting is worth it: an executor that sends nothing
+/// but pings does not hold a submitter that can no longer write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pings_do_not_hold_a_submitter_with_a_broken_writer() {
+    let r = collect_after_the_writer_broke(&[b"one"], Duration::ZERO, false, Then::Pings).await;
+    assert_eq!(r.received_chunks, 1);
+    assert_eq!(
+        r.outcome,
+        StreamOutcome::Interrupted(StreamError::Transport("stream writer stopped".into()))
+    );
+}
+
+// ── the closing phase ───────────────────────────────────────────────────────
+
+/// A link that needs `per_frame` for every frame.
+struct SlowSend {
+    inner: Box<dyn crate::transport::FrameSend>,
+    per_frame: Duration,
+}
+
+#[async_trait::async_trait]
+impl crate::transport::FrameSend for SlowSend {
+    async fn send(&mut self, payload: &[u8]) -> Result<(), crate::transport::FrameError> {
+        tokio::time::sleep(self.per_frame).await;
+        self.inner.send(payload).await
+    }
+    async fn finish(&mut self) -> Result<(), crate::transport::FrameError> {
+        self.inner.finish().await
+    }
+}
+
+/// `io` with a slow sending side.
+fn slow_link(
+    io: entangle_mesh_iroh::FramedStream,
+    per_frame: Duration,
+) -> crate::transport::StreamIo {
+    let key = io.remote_public_key();
+    let (inner, recv, _) = crate::transport::StreamIo::from(io).into_parts();
+    crate::transport::StreamIo::new(
+        Box::new(SlowSend { inner, per_frame }),
+        recv,
+        key,
+        crate::transport::TransportKind::Local,
+    )
+}
+
+/// The two ends of an in-memory link, submitter first.
+fn raw_link(
+    buffer: usize,
+) -> (
+    entangle_mesh_iroh::FramedStream,
+    entangle_mesh_iroh::FramedStream,
+) {
+    entangle_mesh_iroh::duplex_pair(
+        *IdentityKeyPair::from_seed(&[9; 32]).public().as_bytes(),
+        *exec_key().public().as_bytes(),
+        entangle_mesh_iroh::MAX_FRAME_BYTES,
+        buffer,
+    )
+}
+
+/// Limits for an executor whose submitter is scripted by the test.
+fn raw_limits() -> StreamLimits {
+    StreamLimits {
+        max_chunk_bytes: 64 * 1024,
+        max_total_bytes: 1 << 20,
+        credit_window: 32,
+        input_window: 4,
+        heartbeat: 60 * SEC,
+        credit_timeout: 60 * SEC,
+        timeout: 60 * SEC,
+    }
+}
+
+/// Read executor frames until `wanted` returns something.
+async fn read_until<T>(
+    io: &mut entangle_mesh_iroh::FramedStream,
+    mut wanted: impl FnMut(Frame) -> Option<T>,
+) -> T {
+    loop {
+        let bytes = tokio::time::timeout(Duration::from_secs(20), io.recv())
+            .await
+            .expect("a frame in time")
+            .expect("the stream is readable")
+            .expect("the stream is open");
+        if let Some(found) = wanted(decode_frame(&bytes, Side::Executor).unwrap()) {
+            return found;
+        }
+    }
+}
+
+/// A plugin that is done long before a slow link has carried its output: the
+/// submitter still gets every chunk and the signed end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_link_gets_every_chunk_and_the_end() {
+    use entangle_host::{stream_port, OUTPUT_HANDLE};
+
+    let task = task_with(ChannelSpec {
+        credit_window: 16,
+        heartbeat_ms: 1_000,
+        ..channel()
+    });
+    let (mut handle, machine, exec_io) = driven_pair(
+        &task,
+        StreamCeilings::default(),
+        entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER,
+    )
+    .await;
+    let (mut port, driver_port) = stream_port(1);
+    let plugin = async move {
+        for i in 0..12u8 {
+            port.yield_chunk(OUTPUT_HANDLE, vec![i]).await?;
+        }
+        Ok(())
+    };
+    let executor = tokio::spawn(driver::drive_executor(
+        machine,
+        slow_link(exec_io, Duration::from_millis(300)),
+        driver_port,
+        plugin,
+        None,
+    ));
+    handle.finish_input().await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(40), handle.collect())
+        .await
+        .expect("the stream ends");
+    assert!(result.is_complete(), "{:?}", result.outcome);
+    assert_eq!(result.bytes(), (0..12).collect::<Vec<u8>>());
+    assert_eq!(executor.await.unwrap().outcome, Ok(()));
+}
+
+/// A submitter that stops reading when the output ends holds the executor
+/// for three heartbeats, not until the stream's deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stuck_reader_after_the_end_is_let_go() {
+    use entangle_mesh_iroh::{FramedStream, MAX_FRAME_BYTES};
+
+    let (writer_alive, writer_dropped) = tokio::sync::oneshot::channel::<()>();
+    let io = FramedStream::from_parts(
+        StuckWriter(writer_alive),
+        SilentReader,
+        *IdentityKeyPair::from_seed(&[9; 32]).public().as_bytes(),
+        MAX_FRAME_BYTES,
+    );
+    let (_guest_port, driver_port) = entangle_host::stream_port(1);
+    let started = Instant::now();
+    let report = tokio::time::timeout(
+        Duration::from_secs(30),
+        driver::drive_executor(
+            executor_with(StreamLimits {
+                heartbeat: SEC,
+                ..raw_limits()
+            }),
+            io,
+            driver_port,
+            std::future::ready(Ok(())),
+            None,
+        ),
+    )
+    .await
+    .expect("the executor gives up");
+    assert_eq!(report.outcome, Ok(()), "the plugin itself finished");
+    assert!(started.elapsed() >= 3 * SEC, "it waited three heartbeats");
+    tokio::time::timeout(Duration::from_secs(2), writer_dropped)
+        .await
+        .expect("the writer let go of the stream")
+        .unwrap_err();
+}
+
+/// The submitter may still be sending input when the output ends. That input
+/// is read and discarded, so the submitter sees the end, not a reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_larger_than_a_control_frame_is_drained() {
+    let (mut sub_io, exec_io) = raw_link(1024);
+    let (_guest_port, driver_port) = entangle_host::stream_port(1);
+    let executor = tokio::spawn(driver::drive_executor(
+        executor_with(raw_limits()),
+        exec_io,
+        driver_port,
+        std::future::ready(Ok(())),
+        None,
+    ));
+    read_until(&mut sub_io, |f| matches!(f, Frame::End(_)).then_some(())).await;
+    // One credit window of input that was on its way.
+    for seq in 0..4 {
+        let input = Frame::Input(InputFrame {
+            seq,
+            bytes: vec![7; 64 * 1024],
+        });
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            sub_io.send(&encode_frame(&input).unwrap()),
+        )
+        .await
+        .expect("the executor still reads")
+        .expect("the stream was not reset");
+    }
+    sub_io.finish().await.unwrap();
+    assert!(sub_io.recv().await.unwrap().is_none(), "a clean end");
+    let report = tokio::time::timeout(Duration::from_secs(20), executor)
+        .await
+        .expect("the executor finishes when the submitter does")
+        .unwrap();
+    assert_eq!(report.outcome, Ok(()));
+}
+
+/// More input than the submitter has credit for ends the draining: it cannot
+/// hold the slot of a finished stream by sending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_without_credit_ends_the_drain() {
+    let (mut sub_io, exec_io) = raw_link(1024);
+    let (_guest_port, driver_port) = entangle_host::stream_port(1);
+    let executor = tokio::spawn(driver::drive_executor(
+        executor_with(raw_limits()),
+        exec_io,
+        driver_port,
+        std::future::ready(Ok(())),
+        None,
+    ));
+    read_until(&mut sub_io, |f| matches!(f, Frame::End(_)).then_some(())).await;
+    let mut sent = 0;
+    loop {
+        let input = Frame::Input(InputFrame {
+            seq: sent,
+            bytes: vec![7; 4 * 1024],
+        });
+        let input = encode_frame(&input).unwrap();
+        let send = sub_io.send(&input);
+        match tokio::time::timeout(Duration::from_secs(20), send).await {
+            Ok(Ok(())) => sent += 1,
+            Ok(Err(_)) => break,
+            Err(_) => panic!("the executor neither reads nor closes"),
+        }
+        assert!(sent <= 6, "{sent} chunks were read with a window of 4");
+    }
+    executor.await.unwrap();
+}
+
+/// The submitter's heartbeat runs until the last chunk has arrived, so its
+/// pings are answered until then, also once every frame is in the writer's
+/// queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pings_are_answered_while_the_rest_is_flushed() {
+    use entangle_host::{stream_port, OUTPUT_HANDLE};
+
+    let (mut sub_io, exec_io) = raw_link(entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER);
+    let (mut port, driver_port) = stream_port(1);
+    let plugin = async move {
+        for i in 0..5u8 {
+            port.yield_chunk(OUTPUT_HANDLE, vec![i]).await?;
+        }
+        Ok(())
+    };
+    let executor = tokio::spawn(driver::drive_executor(
+        executor_with(raw_limits()),
+        slow_link(exec_io, Duration::from_millis(250)),
+        driver_port,
+        plugin,
+        None,
+    ));
+    read_until(&mut sub_io, |f| {
+        matches!(f, Frame::Chunk(ChunkFrame { seq: 0, .. })).then_some(())
+    })
+    .await;
+    sub_io
+        .send(&encode_frame(&Frame::Ping { seq: 77, ts_ms: 1 }).unwrap())
+        .await
+        .unwrap();
+    let pong_first = read_until(&mut sub_io, |f| match f {
+        Frame::Pong { seq: 77, .. } => Some(true),
+        Frame::End(_) => Some(false),
+        _ => None,
+    })
+    .await;
+    assert!(pong_first, "the end arrived before the pong");
+    read_until(&mut sub_io, |f| matches!(f, Frame::End(_)).then_some(())).await;
+    drop(sub_io);
+    assert_eq!(executor.await.unwrap().outcome, Ok(()));
+}
+
+/// A guest whose output is refused does not get to compute for as long as a
+/// slow submitter needs to read the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guest_over_the_byte_cap_stops_before_the_flush_ends() {
+    use entangle_host::{stream_port, OUTPUT_HANDLE};
+
+    let (mut sub_io, exec_io) = raw_link(entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER);
+    let (mut port, driver_port) = stream_port(1);
+    let (running, stopped) = tokio::sync::oneshot::channel::<()>();
+    let plugin = async move {
+        let _running = running;
+        for _ in 0..8 {
+            port.yield_chunk(OUTPUT_HANDLE, vec![1; 128]).await?;
+        }
+        assert!(port.yield_chunk(OUTPUT_HANDLE, vec![1]).await.is_err());
+        // It ignores the refusal.
+        std::future::pending().await
+    };
+    let executor = tokio::spawn(driver::drive_executor(
+        executor_with(StreamLimits {
+            max_total_bytes: 1024,
+            ..raw_limits()
+        }),
+        slow_link(exec_io, Duration::from_millis(500)),
+        driver_port,
+        plugin,
+        None,
+    ));
+    tokio::time::timeout(Duration::from_secs(20), stopped)
+        .await
+        .expect("the guest is stopped")
+        .unwrap_err();
+    assert!(!executor.is_finished(), "the flush still runs");
+    let reason = read_until(&mut sub_io, |f| match f {
+        Frame::Error { reason, .. } => Some(reason),
+        _ => None,
+    })
+    .await;
+    assert_eq!(reason, Reason::TotalBytesExceeded);
+    drop(sub_io);
+    let report = executor.await.unwrap();
+    assert!(
+        matches!(report.outcome, Err(StreamError::StreamBytesExceeded { .. })),
+        "{:?}",
+        report.outcome
+    );
+}
+
+// ── signs of life besides pongs ─────────────────────────────────────────────
+
+/// Chunks at the submitter, and input and credit at the executor, prove that
+/// the other end is alive although its pongs do not arrive.
+#[test]
+fn chunks_and_credit_count_as_signs_of_life() {
+    let is_pong = |f: &Frame| matches!(f, Frame::Pong { .. });
+    let tick = |p: &mut Pair| {
+        p.now += Duration::from_secs(5);
+        p.exec.on_timeout(p.now);
+        p.sub.on_timeout(p.now);
+    };
+    // Every 5 s one chunk is sent and consumed, so credit flows back too.
+    let mut p = pair();
+    for i in 0..20u8 {
+        p.send(&[i]);
+        p.pump_filtered(is_pong, is_pong);
+        assert!(matches!(p.consume(), ChunkPoll::Chunk(_)));
+        p.pump_filtered(is_pong, is_pong);
+        tick(&mut p);
+        p.pump_filtered(is_pong, is_pong);
+    }
+    assert_eq!(p.sub.state(), SubmitterState::Active);
+    assert_eq!(p.exec.state(), ExecutorState::Active);
+
+    // Input alone keeps the executor's side.
+    let mut p = pair();
+    for i in 0..10u8 {
+        assert!(matches!(
+            p.sub.send_input(vec![i]).unwrap(),
+            InputSend::Sent { .. }
+        ));
+        p.pump_filtered(|_| false, is_pong);
+        assert!(matches!(p.exec.next_input(), InputPoll::Chunk(_)));
+        tick(&mut p);
+        p.pump_filtered(|_| false, is_pong);
+    }
+    assert_eq!(p.exec.state(), ExecutorState::Active);
+
+    // Nothing but pings (and grants of nothing): lost after three misses.
+    let mut p = pair();
+    p.pump_filtered(is_pong, is_pong);
+    for _ in 0..4 {
+        let _ = p.exec.on_frame(Frame::Credit { n: 0 }, p.now);
+        tick(&mut p);
+        p.pump_filtered(is_pong, is_pong);
+    }
+    assert_eq!(p.exec.state(), ExecutorState::Closed(Reason::PeerLost));
+}
+
+/// Run an executor with 500 ms heartbeats against a submitter that pings it
+/// all the time but never answers a ping. `chunks` are written over a link
+/// that needs 100 ms for each, so the plugin runs for longer than three
+/// heartbeats.
+async fn ping_without_pong(chunks: u8) -> Result<(), StreamError> {
+    use entangle_host::{stream_port, OUTPUT_HANDLE};
+
+    let (sub_io, exec_io) = raw_link(entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER);
+    let (mut sub_send, mut sub_recv) = sub_io.split();
+    let (mut port, driver_port) = stream_port(1);
+    let plugin = async move {
+        for i in 0..chunks {
+            port.yield_chunk(OUTPUT_HANDLE, vec![i]).await?;
+        }
+        if chunks == 0 {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    };
+    let executor = tokio::spawn(driver::drive_executor(
+        executor_with(StreamLimits {
+            heartbeat: Duration::from_millis(500),
+            ..raw_limits()
+        }),
+        slow_link(exec_io, Duration::from_millis(100)),
+        driver_port,
+        plugin,
+        None,
+    ));
+    let pings = tokio::spawn(async move {
+        let ping = encode_frame(&Frame::Ping { seq: 1, ts_ms: 1 }).unwrap();
+        while sub_send.send(&ping).await.is_ok() {
+            // Slower than the link: an answer goes out before every chunk
+            // that waits.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+    let reads = tokio::spawn(async move { while let Ok(Some(_)) = sub_recv.recv().await {} });
+    let _ = tokio::time::timeout(Duration::from_secs(30), reads).await;
+    pings.abort();
+    tokio::time::timeout(Duration::from_secs(30), executor)
+        .await
+        .expect("the executor ends")
+        .unwrap()
+        .outcome
+}
+
+/// While this end's chunks wait for a slow link, its own pings wait too. The
+/// pings of the other end then show that it is alive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pings_behind_a_moving_backlog_keep_the_stream() {
+    assert_eq!(ping_without_pong(30).await, Ok(()));
+}
+
+/// Without such a backlog pings alone are not enough.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pings_alone_do_not_keep_the_stream() {
+    assert_eq!(
+        ping_without_pong(0).await,
+        Err(StreamError::PeerLost { missed: 3 })
+    );
 }
 
 /// A `next` that is dropped while it waits (a timeout, a `select!`) does not

@@ -1,0 +1,230 @@
+//! The closing phase of a stream: what a driver does once its machine is
+//! terminal.
+//!
+//! Two modes ([`CloseMode`]):
+//!
+//! * **Flush**: this end has output that the other end still wants: the last
+//!   chunks and the signed `End`, or the `Error` that explains why the output
+//!   stops. Frames go out for as long as they move: each one has to be
+//!   written within the patience of the stream (three heartbeats, at least
+//!   [`LINGER`]), and all of them before the stream's wall-clock deadline.
+//!   `Ping`s are answered until the last data frame is written, so a slow
+//!   link does not look like a lost peer to the other end.
+//! * **Linger**: everything else. [`LINGER`] to write what is queued and
+//!   [`LINGER`] to let the other end finish.
+//!
+//! In both modes what the other end still sends is read and discarded,
+//! because an input chunk that nobody reads would make a transport reset the
+//! stream, and the last output with it. Reading stops after one credit window
+//! of data frames, which a peer that keeps to its credit cannot exceed.
+
+use std::time::{Duration, Instant};
+
+use tokio::sync::mpsc;
+
+use super::driver::{
+    sleep_until, Outbound, ReadItem, Reading, Writing, LINGER, MAX_PENDING_FRAMES,
+};
+use super::error::Side;
+use super::frame::{decode_frame, is_data_frame_prefix, Frame, FRAME_KIND_PREFIX};
+use super::heartbeat::MISSED_PONGS_LIMIT;
+
+/// How long a peer may take for one step of a stream that ends: three
+/// heartbeats, as for a running stream, but never less than [`LINGER`].
+pub(super) fn patience(heartbeat: Duration) -> Duration {
+    (heartbeat * MISSED_PONGS_LIMIT).max(LINGER)
+}
+
+/// How much time a closing stream gets. See the module docs.
+#[derive(Copy, Clone, Debug)]
+pub(super) enum CloseMode {
+    /// Until nothing moves for `patience`, and at most until `deadline`.
+    Flush {
+        /// The longest wait for one frame to move.
+        patience: Duration,
+        /// The end of the whole phase (never less than [`LINGER`] away).
+        deadline: Instant,
+    },
+    /// [`LINGER`] for each direction.
+    Linger,
+}
+
+/// What the closing phase needs to know about the stream.
+#[derive(Copy, Clone, Debug)]
+pub(super) struct Closing {
+    pub(super) mode: CloseMode,
+    /// Which end the discarded frames come from.
+    pub(super) reads_from: Side,
+    /// The largest data frame that is read (and discarded).
+    pub(super) data_frame_cap: usize,
+    /// The data frames the other end can still have credit for.
+    pub(super) max_data_frames: u32,
+}
+
+/// Send what is left in `out`, close the writer, and let the peer finish its
+/// side.
+///
+/// A writer that is not done in time is aborted rather than left parked on a
+/// write that may never complete, which would keep its queued frames and the
+/// stream alive after this function returns. Dropping the stream's send half
+/// unfinished resets a QUIC stream, so the transport lets go of it too.
+pub(super) async fn close_stream(
+    out: Outbound,
+    writing: Writing,
+    reading: Reading,
+    closing: Closing,
+) {
+    let mut inbound = Inbound {
+        reading,
+        closing,
+        open: true,
+        data_frames: 0,
+    };
+    let (patience, deadline) = match closing.mode {
+        CloseMode::Flush { patience, deadline } => {
+            (patience, deadline.max(Instant::now() + LINGER))
+        }
+        CloseMode::Linger => (LINGER, Instant::now() + LINGER),
+    };
+    let written = flush(out, writing, &mut inbound, patience, deadline).await;
+    match closing.mode {
+        CloseMode::Flush { .. } if written => drain(&mut inbound, patience, deadline).await,
+        // The peer has already had all the time there is.
+        CloseMode::Flush { .. } => {}
+        CloseMode::Linger => drain(&mut inbound, LINGER, Instant::now() + LINGER).await,
+    }
+    inbound.reading.task.abort();
+}
+
+/// The frames of the other end, read and discarded.
+struct Inbound {
+    reading: Reading,
+    closing: Closing,
+    /// Something may still arrive.
+    open: bool,
+    data_frames: u32,
+}
+
+impl Inbound {
+    /// Read one frame. Returns the answer it needs, if it is a `Ping`.
+    /// Never resolves once nothing more can arrive. Cancel safe.
+    async fn next(&mut self) -> Option<Frame> {
+        if !self.open {
+            std::future::pending::<()>().await;
+        }
+        let Some(ReadItem::Frame(bytes)) = self.reading.rx.recv().await else {
+            self.open = false;
+            return None;
+        };
+        let data = bytes
+            .get(..FRAME_KIND_PREFIX)
+            .is_some_and(is_data_frame_prefix);
+        if data {
+            self.data_frames = self.data_frames.saturating_add(1);
+            if self.data_frames > self.closing.max_data_frames {
+                self.open = false;
+                return None;
+            }
+        }
+        let _ = self.reading.caps.try_send(self.closing.data_frame_cap);
+        if data {
+            return None;
+        }
+        match decode_frame(&bytes, self.closing.reads_from) {
+            Ok(Frame::Ping { seq, ts_ms }) => Some(Frame::Pong { seq, ts_ms }),
+            _ => None,
+        }
+    }
+}
+
+/// A slot in the queue behind `tx`; `None` when the writer is gone. Never
+/// resolves for a queue that was closed.
+async fn slot(tx: Option<&mpsc::Sender<Vec<u8>>>) -> Option<mpsc::Permit<'_, Vec<u8>>> {
+    match tx {
+        Some(tx) => tx.reserve().await.ok(),
+        None => std::future::pending().await,
+    }
+}
+
+/// Write everything in `out` and finish the send half, or abort the writer
+/// when no frame moved for `patience`, at `deadline`, or when the peer makes
+/// this end queue more answers than it reads. `false` when it was aborted.
+async fn flush(
+    mut out: Outbound,
+    writing: Writing,
+    inbound: &mut Inbound,
+    patience: Duration,
+    deadline: Instant,
+) -> bool {
+    let Writing {
+        urgent,
+        data,
+        mut progress,
+        mut handed,
+        task: mut writer,
+    } = writing;
+    let (mut urgent, mut data) = (Some(urgent), Some(data));
+    let mut writer_gone = false;
+    let mut reports = true;
+    let mut give_up = Instant::now() + patience;
+    loop {
+        if writer_gone || (out.data.is_empty() && data.is_some()) {
+            data = None;
+        }
+        // The urgent queue closes last: `Ping`s are answered while the
+        // writer still works through its data queue. An answer after the
+        // last data frame helps nobody.
+        if writer_gone || (data.is_none() && progress.borrow().data >= handed) {
+            urgent = None;
+            out = Outbound::default();
+        }
+        if Instant::now() >= give_up.min(deadline) || out.len() > MAX_PENDING_FRAMES {
+            writer.abort();
+            return false;
+        }
+        tokio::select! {
+            biased;
+            _ = &mut writer => return true,
+            changed = progress.changed(), if reports => match changed {
+                Ok(()) => give_up = Instant::now() + patience,
+                Err(_) => reports = false,
+            },
+            permit = slot(urgent.as_ref()), if !out.urgent.is_empty() => match permit {
+                Some(permit) => {
+                    if let Some(frame) = out.urgent.pop_front() {
+                        permit.send(frame);
+                    }
+                }
+                None => writer_gone = true,
+            },
+            permit = slot(data.as_ref()), if !out.data.is_empty() => match permit {
+                Some(permit) => {
+                    if let Some(frame) = out.data.pop_front() {
+                        permit.send(frame);
+                        handed += 1;
+                    }
+                }
+                None => writer_gone = true,
+            },
+            answer = inbound.next() => {
+                if let Some(pong) = answer.filter(|_| urgent.is_some()) {
+                    let _ = out.push(pong);
+                }
+            }
+            () = sleep_until(Some(give_up.min(deadline))) => {}
+        }
+    }
+}
+
+/// Discard what still arrives, until the peer finishes its side, is silent
+/// for `silence`, sends more than its credit allows, or `deadline` passes.
+async fn drain(inbound: &mut Inbound, silence: Duration, deadline: Instant) {
+    let mut give_up = Instant::now() + silence;
+    while inbound.open && Instant::now() < give_up.min(deadline) {
+        tokio::select! {
+            biased;
+            _ = inbound.next() => give_up = Instant::now() + silence,
+            () = sleep_until(Some(give_up.min(deadline))) => {}
+        }
+    }
+}

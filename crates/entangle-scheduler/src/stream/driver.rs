@@ -26,12 +26,19 @@
 //! plugin from the submitter's consumption and from the network alike.
 //!
 //! When a stream ends, each side flushes, finishes its send half, and waits
-//! briefly ([`LINGER`]) for the other side to finish too, so a final `End`,
-//! `Error` or `Cancel` is delivered rather than cut off.
+//! for the other side to finish too, so a final `End`, `Error` or `Cancel` is
+//! delivered rather than cut off. An executor whose plugin is done keeps
+//! sending for as long as frames move (`closing.rs`); every other close takes
+//! a few seconds at most ([`LINGER`]).
+//!
+//! On a slow link this end's own `Ping` waits behind its data, and so does
+//! the answer to it. What a peer cannot send unless it is alive therefore
+//! counts like a `Pong`: a chunk, an input chunk, a grant of credit, and a
+//! `Ping` that arrives while this end's data frames are still being written.
 //!
 //! On the submitter, a write that fails does not end the stream by itself:
-//! frames the executor sent before it went away are read first, for at most
-//! [`LINGER`].
+//! frames the executor sent before it went away are read first, for as long
+//! as chunks keep arriving within three heartbeats of each other.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -42,15 +49,17 @@ use entangle_host::{PluginChunk, StreamInput, StreamPortDriver};
 use entangle_mesh_iroh::MeshConn;
 use entangle_types::peer_id::PeerId;
 use entangle_types::task::{PartialResultPolicy, StreamingTask, TaskId};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use super::closing::{close_stream, patience, CloseMode, Closing};
 use super::error::{Reason, Side, StreamError};
 use super::executor::{ExecutorMachine, InputPoll, SendOutcome};
 use super::frame::{
-    decode_frame, encode_frame_owned, is_data_frame_prefix, Frame, CONTROL_FRAME_MAX,
-    FRAME_KIND_PREFIX,
+    decode_frame, encode_frame_owned, is_data_frame_prefix, Frame, CHUNK_FRAME_OVERHEAD,
+    CONTROL_FRAME_MAX, FRAME_KIND_PREFIX,
 };
+use super::heartbeat::MISSED_PONGS_LIMIT;
 use super::partial::{finalize, StreamContext, StreamOutcome, StreamResult};
 use super::submitter::{ChunkPoll, InputSend, SubmitterMachine, SubmitterOptions, VerifiedChunk};
 use super::StreamEvent;
@@ -66,9 +75,10 @@ const URGENT_QUEUE: usize = 32;
 
 /// Frames waiting for the writer queue beyond which the peer is treated as
 /// gone (it has stopped reading while still sending, e.g. a ping flood).
-const MAX_PENDING_FRAMES: usize = 1024;
+pub(super) const MAX_PENDING_FRAMES: usize = 1024;
 
-/// How long a finished side waits for the other to finish before closing.
+/// How long a side that has nothing more to deliver waits for its last frames
+/// to be written, and then for the other side to finish, before closing.
 pub const LINGER: Duration = Duration::from_secs(2);
 
 /// A wake-up far enough away to mean "no timer".
@@ -76,7 +86,7 @@ const IDLE: Duration = Duration::from_secs(3600);
 
 // ── reader / writer ─────────────────────────────────────────────────────────
 
-enum ReadItem {
+pub(super) enum ReadItem {
     Frame(Vec<u8>),
     Eof,
     /// A data frame (or one refused from its header alone) over its cap.
@@ -143,51 +153,97 @@ fn spawn_reader(
     (rx, cap_tx, task)
 }
 
-/// The writer's two queues: urgent frames go out before any queued data
-/// frame; within each queue, order is kept.
-struct WriteQueues {
-    urgent: mpsc::Sender<Vec<u8>>,
-    data: mpsc::Sender<Vec<u8>>,
+/// What the writer task has written so far.
+#[derive(Copy, Clone, Debug, Default)]
+pub(super) struct WriteProgress {
+    /// Frames of both queues.
+    pub(super) frames: u64,
+    /// Frames of the data queue.
+    pub(super) data: u64,
+    /// When the last frame of the data queue was written.
+    pub(super) last_data: Option<Instant>,
 }
 
-fn spawn_writer(mut send: Box<dyn FrameSend>) -> (WriteQueues, JoinHandle<()>) {
+/// The writer task and its two queues: urgent frames go out before any
+/// queued data frame; within each queue, order is kept.
+pub(super) struct Writing {
+    pub(super) urgent: mpsc::Sender<Vec<u8>>,
+    pub(super) data: mpsc::Sender<Vec<u8>>,
+    pub(super) progress: watch::Receiver<WriteProgress>,
+    /// Frames handed to the data queue.
+    pub(super) handed: u64,
+    pub(super) task: JoinHandle<()>,
+}
+
+impl Writing {
+    /// `true` while data frames of this end wait to be written and the
+    /// writer has completed one within the last three heartbeats.
+    ///
+    /// Both are needed. Without the first, a peer that lost this end's pongs
+    /// could keep a stream open with pings alone. Without the second, a
+    /// transport that takes no more data would look alive.
+    fn backlog_moves(&self, out: &Outbound, heartbeat: Duration, now: Instant) -> bool {
+        let progress = *self.progress.borrow();
+        let waiting = !out.data.is_empty() || progress.data < self.handed;
+        waiting
+            && progress.last_data.is_some_and(|at| {
+                now.saturating_duration_since(at) <= heartbeat * MISSED_PONGS_LIMIT
+            })
+    }
+}
+
+fn spawn_writer(mut send: Box<dyn FrameSend>) -> Writing {
     let (urgent, mut urgent_rx) = mpsc::channel::<Vec<u8>>(URGENT_QUEUE);
     let (data, mut data_rx) = mpsc::channel::<Vec<u8>>(WRITE_QUEUE);
+    let (report, progress) = watch::channel(WriteProgress::default());
     let task = tokio::spawn(async move {
         loop {
-            let frame = tokio::select! {
+            let (frame, is_data) = tokio::select! {
                 biased;
-                Some(frame) = urgent_rx.recv() => frame,
-                Some(frame) = data_rx.recv() => frame,
+                Some(frame) = urgent_rx.recv() => (frame, false),
+                Some(frame) = data_rx.recv() => (frame, true),
                 else => break,
             };
             if let Err(e) = send.send(&frame).await {
                 tracing::debug!(target: super::STREAM_TRACE_TARGET, error = %e, "stream writer stopped");
                 return;
             }
+            report.send_modify(|p| {
+                p.frames += 1;
+                if is_data {
+                    p.data += 1;
+                    p.last_data = Some(Instant::now());
+                }
+            });
         }
         let _ = send.finish().await;
     });
-    (WriteQueues { urgent, data }, task)
+    Writing {
+        urgent,
+        data,
+        progress,
+        handed: 0,
+        task,
+    }
 }
 
 /// The reader task and its two channels.
-struct Reading {
-    rx: mpsc::Receiver<ReadItem>,
-    caps: mpsc::Sender<usize>,
-    task: JoinHandle<()>,
+pub(super) struct Reading {
+    pub(super) rx: mpsc::Receiver<ReadItem>,
+    pub(super) caps: mpsc::Sender<usize>,
+    pub(super) task: JoinHandle<()>,
 }
 
 /// Encoded frames waiting for room in the writer's queues.
 #[derive(Default)]
-struct Outbound {
-    urgent: VecDeque<Vec<u8>>,
-    data: VecDeque<Vec<u8>>,
+pub(super) struct Outbound {
+    pub(super) urgent: VecDeque<Vec<u8>>,
+    pub(super) data: VecDeque<Vec<u8>>,
 }
 
 impl Outbound {
     /// Encode `frame` onto the queue its kind belongs to.
-    fn push(&mut self, frame: Frame) -> Result<(), StreamError> {
+    pub(super) fn push(&mut self, frame: Frame) -> Result<(), StreamError> {
         let urgent = frame.is_urgent();
         let bytes = encode_frame_owned(frame)?;
         if urgent {
@@ -198,59 +254,15 @@ impl Outbound {
         Ok(())
     }
 
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.urgent.len() + self.data.len()
     }
 }
 
 /// Wait until `deadline` (or effectively forever without one).
-async fn sleep_until(deadline: Option<Instant>) {
+pub(super) async fn sleep_until(deadline: Option<Instant>) {
     let at = deadline.unwrap_or_else(|| Instant::now() + IDLE);
     tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
-}
-
-/// Flush `out` into the writer, close the writer, and wait for the peer to
-/// finish its side (bounded by [`LINGER`]).
-///
-/// A peer that has not taken the final frames within [`LINGER`] has stopped
-/// reading: the writer is then aborted rather than left parked on a write
-/// that may never complete, which would keep its queued frames and the
-/// stream alive after this function returns. Dropping the stream's send
-/// half unfinished resets a QUIC stream, so the transport lets go of it too.
-async fn linger(mut out: Outbound, wq: WriteQueues, writer: JoinHandle<()>, reading: Reading) {
-    let Reading {
-        mut rx,
-        caps,
-        task: reader,
-    } = reading;
-    let abort_writer = writer.abort_handle();
-    let flush = async {
-        let WriteQueues { urgent, data } = wq;
-        for (queue, tx) in [(&mut out.urgent, urgent), (&mut out.data, data)] {
-            while let Some(frame) = queue.pop_front() {
-                if tx.send(frame).await.is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = writer.await;
-    };
-    if tokio::time::timeout(LINGER, flush).await.is_err() {
-        abort_writer.abort();
-    }
-    let drain = async {
-        // Whatever still arrives is discarded; only control-sized frames are
-        // read, so a closing peer cannot make this end allocate.
-        let _ = caps.try_send(CONTROL_FRAME_MAX);
-        while let Some(item) = rx.recv().await {
-            if !matches!(item, ReadItem::Frame(_)) {
-                break;
-            }
-            let _ = caps.try_send(CONTROL_FRAME_MAX);
-        }
-    };
-    let _ = tokio::time::timeout(LINGER, drain).await;
-    reader.abort();
 }
 
 // ── executor ────────────────────────────────────────────────────────────────
@@ -316,17 +328,16 @@ pub async fn drive_executor_halves<P>(
 where
     P: Future<Output = Result<(), String>> + Send + 'static,
 {
-    let plugin = spawn_plugin(plugin);
+    let mut plugin = Box::pin(spawn_plugin(plugin));
     let (rx, caps, reader) = spawn_reader(recv, m.data_frame_cap());
     let mut reading = Reading {
         rx,
         caps,
         task: reader,
     };
-    let (wq, writer) = spawn_writer(send);
+    let mut wq = spawn_writer(send);
     let mut out = Outbound::default();
     let mut seen = Vec::new();
-    let mut plugin = std::pin::pin!(plugin);
     let mut plugin_done = false;
     let mut plugin_result: Option<Result<(), String>> = None;
     let mut chunks_open = true;
@@ -405,7 +416,15 @@ where
             item = reading.rx.recv() => match item {
                 Some(ReadItem::Frame(bytes)) => {
                     match decode_frame(&bytes, Side::Submitter) {
-                        Ok(frame) => { let _ = m.on_frame(frame, Instant::now()); }
+                        Ok(frame) => {
+                            let now = Instant::now();
+                            if matches!(frame, Frame::Ping { .. })
+                                && wq.backlog_moves(&out, m.limits().heartbeat, now)
+                            {
+                                m.on_progress();
+                            }
+                            let _ = m.on_frame(frame, now);
+                        }
                         Err(e) => { m.fail(e); }
                     }
                     let _ = reading.caps.try_send(m.data_frame_cap());
@@ -430,6 +449,7 @@ where
                 Ok(permit) => {
                     if let Some(frame) = out.data.pop_front() {
                         permit.send(frame);
+                        wq.handed += 1;
                     }
                 }
                 Err(_) => m.on_transport_lost("stream writer stopped".into()),
@@ -462,7 +482,40 @@ where
 
     // Close the plugin's input so a guest still reading sees the end.
     drop(port);
-    linger(out, wq, writer, reading).await;
+    let limits = *m.limits();
+    let mode = match m.error() {
+        // The submitter is there and wants the rest of the output, and the
+        // reason why it stops.
+        None
+        | Some(
+            StreamError::Plugin(_)
+            | StreamError::StreamBytesExceeded { .. }
+            | StreamError::ChunkSizeExceeded { .. }
+            | StreamError::TooManyChunks { .. },
+        ) => CloseMode::Flush {
+            patience: patience(limits.heartbeat),
+            deadline: m.deadline(),
+        },
+        Some(_) => CloseMode::Linger,
+    };
+    let mut close = Box::pin(close_stream(
+        out,
+        wq,
+        reading,
+        Closing {
+            mode,
+            reads_from: Side::Submitter,
+            data_frame_cap: data_frame_cap(limits.max_chunk_bytes),
+            max_data_frames: limits.input_window,
+        },
+    ));
+    // A guest that is still running gets a moment to see that its port is
+    // closed. It is stopped before a long flush ends.
+    let closed = tokio::time::timeout(LINGER, &mut close).await.is_ok();
+    drop(plugin);
+    if !closed {
+        close.await;
+    }
     let outcome = match m.error() {
         None => Ok(()),
         Some(e) => Err(e.clone()),
@@ -517,6 +570,13 @@ where
             Err(e) => Err(format!("the plugin task panicked: {e}")),
         }
     }
+}
+
+/// The largest data frame a stream with this chunk limit carries.
+fn data_frame_cap(max_chunk_bytes: u64) -> usize {
+    usize::try_from(max_chunk_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(CHUNK_FRAME_OVERHEAD)
 }
 
 /// `by` sent a non-data frame over the control-frame bound.
@@ -1035,7 +1095,7 @@ async fn drive_submitter(
         caps,
         task: reader,
     };
-    let (wq, writer) = spawn_writer(send);
+    let mut wq = spawn_writer(send);
     let mut out = Outbound::default();
     let mut pending_next: Option<oneshot::Sender<ChunkPoll>> = None;
     let mut pending_input: Option<(Vec<u8>, Reply)> = None;
@@ -1045,9 +1105,12 @@ async fn drive_submitter(
     // Set once the writer has stopped: when to give up on the reader too.
     // An executor that sends its last frames and goes away breaks the write
     // side first, while those frames still wait to be read, so the stream
-    // ends when the reader does, not when the writer does. The credit window
-    // bounds what can still arrive: no further credit can be sent.
+    // ends when the reader does, not when the writer does. Every chunk moves
+    // the time on, and the credit window bounds how many can still arrive: no
+    // further credit can be sent. Other frames do not move it, or an executor
+    // that only pings would hold the stream until its deadline.
     let mut writer_lost: Option<Instant> = None;
+    let writer_patience = patience(m.heartbeat_interval());
 
     loop {
         // Timers first (see the executor loop): a flooding executor cannot
@@ -1128,7 +1191,18 @@ async fn drive_submitter(
             item = reading.rx.recv() => match item {
                 Some(ReadItem::Frame(bytes)) => {
                     match decode_frame(&bytes, Side::Executor) {
-                        Ok(frame) => { let _ = m.on_frame(frame, Instant::now()); }
+                        Ok(frame) => {
+                            let now = Instant::now();
+                            let is_chunk = matches!(frame, Frame::Chunk(_));
+                            if matches!(frame, Frame::Ping { .. })
+                                && wq.backlog_moves(&out, m.heartbeat_interval(), now)
+                            {
+                                m.on_progress();
+                            }
+                            if m.on_frame(frame, now).is_ok() && is_chunk && writer_lost.is_some() {
+                                writer_lost = Some(now + writer_patience);
+                            }
+                        }
                         Err(e) => { m.fail(e); }
                     }
                     let _ = reading.caps.try_send(m.data_frame_cap());
@@ -1147,15 +1221,22 @@ async fn drive_submitter(
                         permit.send(frame);
                     }
                 }
-                Err(_) => writer_lost = Some(Instant::now() + LINGER),
+                Err(_) => {
+                    writer_lost = Some(Instant::now() + writer_patience);
+                    m.stop_heartbeat();
+                }
             },
             permit = wq.data.reserve(), if !out.data.is_empty() => match permit {
                 Ok(permit) => {
                     if let Some(frame) = out.data.pop_front() {
                         permit.send(frame);
+                        wq.handed += 1;
                     }
                 }
-                Err(_) => writer_lost = Some(Instant::now() + LINGER),
+                Err(_) => {
+                    writer_lost = Some(Instant::now() + writer_patience);
+                    m.stop_heartbeat();
+                }
             },
             () = sleep_until(deadline) => m.on_timeout(Instant::now()),
             cmd = cmds.recv(), if cmds_open => match cmd {
@@ -1210,7 +1291,19 @@ async fn drive_submitter(
             other => break other,
         }
     };
-    linger(out, wq, writer, reading).await;
+    let limits = m.receive_limits();
+    close_stream(
+        out,
+        wq,
+        reading,
+        Closing {
+            mode: CloseMode::Linger,
+            reads_from: Side::Executor,
+            data_frame_cap: data_frame_cap(limits.max_chunk_bytes),
+            max_data_frames: limits.credit_window,
+        },
+    )
+    .await;
 
     let outcome = match &terminal {
         ChunkPoll::Ended(end) => StreamOutcome::Complete(end.clone()),
@@ -1341,5 +1434,44 @@ mod tests {
             );
         }
         assert!(matches!(handle.next().await, ChunkPoll::Closed(_)));
+    }
+
+    /// A `Ping` counts as a sign of life only while this end's own data is
+    /// what keeps its pings and their answers from moving.
+    #[tokio::test]
+    async fn a_ping_counts_only_behind_a_moving_backlog() {
+        let heartbeat = Duration::from_secs(1);
+        let now = Instant::now() + Duration::from_secs(60);
+        let ago = |secs| Some(now - Duration::from_secs(secs));
+        let moves = |handed, data, last_data, waiting: Option<Vec<u8>>| {
+            let (urgent, _) = mpsc::channel(1);
+            let (data_tx, _) = mpsc::channel(1);
+            let (_report, progress) = watch::channel(WriteProgress {
+                frames: data,
+                data,
+                last_data,
+            });
+            let writing = Writing {
+                urgent,
+                data: data_tx,
+                progress,
+                handed,
+                task: tokio::spawn(async {}),
+            };
+            let out = Outbound {
+                data: waiting.into_iter().collect(),
+                ..Outbound::default()
+            };
+            writing.backlog_moves(&out, heartbeat, now)
+        };
+        // Frames wait in the writer's queue, or in front of it, and the last
+        // one was written a moment ago.
+        assert!(moves(5, 3, ago(1), None));
+        assert!(moves(3, 3, ago(3), Some(vec![0])));
+        // Everything is written: nothing holds this end's pings back.
+        assert!(!moves(3, 3, ago(0), None));
+        // The transport takes nothing any more, or never did.
+        assert!(!moves(5, 3, ago(4), None));
+        assert!(!moves(5, 0, None, None));
     }
 }

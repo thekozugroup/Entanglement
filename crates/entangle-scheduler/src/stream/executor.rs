@@ -226,6 +226,11 @@ impl ExecutorMachine {
         &self.limits
     }
 
+    /// The stream's wall-clock deadline.
+    pub const fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
     /// The task id.
     pub const fn task_id(&self) -> TaskId {
         self.task_id
@@ -335,8 +340,20 @@ impl ExecutorMachine {
             return Ok(());
         }
         match frame {
-            Frame::Credit { n } => self.on_credit(n, now),
-            Frame::Input(input) => self.on_input(input),
+            // Both show that the submitter is alive: it consumed output, or
+            // produced input.
+            Frame::Credit { n } => {
+                self.on_credit(n, now)?;
+                if n > 0 {
+                    self.on_progress();
+                }
+                Ok(())
+            }
+            Frame::Input(input) => {
+                self.on_input(input)?;
+                self.on_progress();
+                Ok(())
+            }
             Frame::InputEnd { chunks, bytes } => {
                 if self.input.ended {
                     return Err(self.violation("a second InputEnd"));
@@ -540,6 +557,14 @@ impl ExecutorMachine {
             }
             None => {}
         }
+    }
+
+    /// The submitter showed that it is alive, in a way that counts like a
+    /// `Pong` ([`Heartbeat::on_progress`]). Called for accepted input and
+    /// credit; the driver calls it for a `Ping` that arrives while this end's
+    /// data frames are still being written.
+    pub fn on_progress(&mut self) {
+        self.heartbeat.on_progress();
     }
 
     /// Next frame to send.
