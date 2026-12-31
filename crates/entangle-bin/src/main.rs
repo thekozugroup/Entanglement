@@ -8,7 +8,11 @@ use clap::{Parser, Subcommand};
 use entangle_bin::status::{version_line, STATUS_TIMEOUT};
 use entangle_bin::worker_feed::{self, LanSource, WorkerFeed};
 use entangle_bin::{
-    config, maintenance::MaintenanceLoop, ownership::DaemonLock, remote, server, state::DaemonState,
+    config,
+    maintenance::MaintenanceLoop,
+    ownership::{restrict_state_dir, DaemonLock},
+    remote, server,
+    state::DaemonState,
 };
 use entangle_broker::BrokerPolicy;
 use entangle_mesh_iroh::MeshTransport;
@@ -91,10 +95,17 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // outlast every task of this process, and the kernel releases them when
     // the process ends.
     let socket_lock: &DaemonLock = Box::leak(Box::new(DaemonLock::for_socket(&socket_path).await?));
-    if let Ok(default_socket) = config::default_socket_path() {
-        Box::leak(Box::new(
+    let home_lock: Option<&DaemonLock> = match config::default_socket_path() {
+        Ok(default_socket) => Box::leak(Box::new(
             DaemonLock::for_home(&default_socket, socket_lock).await?,
-        ));
+        ))
+        .as_ref(),
+        Err(_) => None,
+    };
+    for lock in [Some(socket_lock), home_lock].into_iter().flatten() {
+        // Only the message of a second daemon needs it, so a failure is no
+        // reason to stop.
+        let _ = lock.announce(&socket_path);
     }
 
     // ── 1. Config, then tracing ──────────────────────────────────────────────
@@ -142,6 +153,14 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         pid = std::process::id(),
         "entangled starting",
     );
+    if !config_path.exists() {
+        tracing::info!(path = %config_path.display(), "no config file; using the defaults");
+    }
+    if let Some(note) = restrict_state_dir(&config_dir)
+        .with_context(|| format!("checking the mode of {}", config_dir.display()))?
+    {
+        tracing::warn!("{note}");
+    }
 
     if cfg
         .runtime
@@ -591,11 +610,10 @@ fn detect_hardware() -> HardwareAdvert {
 
 /// Load the identity keypair from `path`, or generate and persist a new one.
 ///
-/// The file is created with `O_CREAT | O_EXCL` and mode `0600` in a single
-/// `open(2)` call, so the private key is never world-readable — not even for
-/// the instant between `write` and a follow-up `chmod` — and a concurrent
-/// daemon racing us fails loudly instead of clobbering the key. All I/O
-/// errors propagate; nothing about key persistence is best-effort.
+/// A new key file has mode `0600` and its whole content from the moment it
+/// exists, and never replaces another one (see
+/// [`entangle_fsutil::create_private_file`]). All I/O errors propagate; nothing
+/// about key persistence is best-effort.
 fn ensure_identity(path: &Path) -> anyhow::Result<IdentityKeyPair> {
     if path.exists() {
         let pem = std::fs::read_to_string(path).context("read identity.key")?;
@@ -604,27 +622,8 @@ fn ensure_identity(path: &Path) -> anyhow::Result<IdentityKeyPair> {
     }
 
     let kp = IdentityKeyPair::generate();
-    let pem = kp.to_pem();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating directory {}", parent.display()))?;
-    }
-
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts
-        .open(path)
-        .with_context(|| format!("creating {} (mode 0600, exclusive)", path.display()))?;
-
-    use std::io::Write as _;
-    file.write_all(pem.as_bytes())
-        .context("write identity.key")?;
-    file.sync_all().context("sync identity.key")?;
+    entangle_fsutil::create_private_file(path, kp.to_pem().as_bytes())
+        .with_context(|| format!("creating {}", path.display()))?;
     Ok(kp)
 }
 

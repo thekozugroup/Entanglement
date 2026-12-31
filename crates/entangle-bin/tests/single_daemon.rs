@@ -182,11 +182,10 @@ fn a_daemon_on_another_socket_owns_its_state_directory() {
     let lock = entangle_fsutil::FileLock::try_acquire(&default_socket).unwrap();
     assert!(lock.is_none(), "the state directory is not locked");
     let out = entangled(home.path(), None).output().unwrap();
+    assert_refused(&out, &first, &default_socket);
     let text = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert!(text.contains("ENTANGLE-E0868"), "{text}");
     assert!(
-        text.contains(&format!("{}.lock", default_socket.display())),
+        text.contains(&format!("with the socket {}", socket.display())),
         "{text}"
     );
 
@@ -255,4 +254,43 @@ fn a_daemon_that_runs_as_root_warns() {
     daemon.terminate();
     let warned = daemon.log().contains("entangled runs as root");
     assert_eq!(warned, root, "{}", daemon.log());
+}
+
+/// The defaults allow more than an operator's file may, so they apply only
+/// when there is no file.
+#[test]
+fn a_config_link_that_leads_nowhere_stops_the_start() {
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join(".entangle");
+    std::fs::create_dir(&state).unwrap();
+    let target = home.path().join("dotfiles.toml");
+    std::os::unix::fs::symlink(&target, state.join("config.toml")).unwrap();
+    let out = entangled(home.path(), None).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("config.toml"), "{text}");
+
+    const NOTE: &str = "no config file; using the defaults";
+    std::fs::write(&target, "[security]\nmax_tier_allowed = 3\n").unwrap();
+    let mut daemon = Daemon::at_home(home.path());
+    daemon.terminate();
+    assert!(!daemon.log().contains(NOTE), "{}", daemon.log());
+    std::fs::remove_file(state.join("config.toml")).unwrap();
+    let mut daemon = Daemon::at_home(home.path());
+    daemon.terminate();
+    assert!(daemon.log().contains(NOTE), "{}", daemon.log());
+}
+
+#[test]
+fn a_state_directory_open_to_others_is_closed_at_start() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join(".entangle");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let mut daemon = Daemon::at_home(home.path());
+    let mode = std::fs::metadata(&state).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    daemon.terminate();
+    assert!(daemon.log().contains("had mode 0775"), "{}", daemon.log());
 }

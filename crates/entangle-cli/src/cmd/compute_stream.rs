@@ -232,11 +232,9 @@ fn node_identity() -> anyhow::Result<Option<IdentityKeyPair>> {
 /// CLI's own schema does not fully model.
 fn raw_config() -> anyhow::Result<toml::Value> {
     let path = config::config_path();
-    if !path.exists() {
-        return Ok(toml::Value::Table(Default::default()));
-    }
-    let text = std::fs::read_to_string(&path)?;
-    toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    let text = entangle_bin::config::read_config_text(&path)
+        .with_context(|| format!("reading {}", path.display()))?;
+    toml::from_str(&text.unwrap_or_default()).with_context(|| format!("parsing {}", path.display()))
 }
 
 /// How long a `local` lookup listens for the peer's mDNS sighting.

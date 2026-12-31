@@ -80,6 +80,37 @@ fn the_temp_copy_is_private_from_the_start() {
     assert_ne!(tmp, temp_path(&d.path().join("x")));
 }
 
+/// A key file must never be left empty or short: it would be taken for the key
+/// at every later start.
+#[test]
+fn a_new_private_file_is_complete_and_never_replaces_another() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("new-dir/key");
+    create_private_file(&path, b"one").unwrap();
+    assert_eq!(
+        (mode_of(&path), mode_of(path.parent().unwrap())),
+        (0o600, 0o700)
+    );
+    let link = d.path().join("new-dir/link");
+    symlink("missing", &link).unwrap();
+    for existing in [&path, &link] {
+        let err = create_private_file(existing, b"two").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"one");
+    assert_eq!(file_names(path.parent().unwrap()), ["key", "link"]);
+
+    // The content is written before the name exists.
+    let other = d.path().join("other");
+    place(&other, b"three", None, |tmp, target| {
+        assert_eq!(std::fs::read(tmp).unwrap(), b"three");
+        assert!(!target.exists());
+        Err(io::ErrorKind::StorageFull.into())
+    })
+    .unwrap_err();
+    assert_eq!(file_names(d.path()), ["new-dir"]);
+}
+
 #[test]
 fn a_failed_replacement_keeps_the_target_and_leaves_no_temp_file() {
     let d = tempfile::tempdir().unwrap();
@@ -101,6 +132,7 @@ fn a_lock_excludes_every_other_holder_until_it_is_dropped() {
     let held = FileLock::acquire(&state).unwrap();
     assert!(FileLock::try_acquire(&state).unwrap().is_none());
     assert_eq!(mode_of(&lock_path(&state)), 0o600);
+    assert_eq!(mode_of(state.parent().unwrap()), 0o700);
     assert!(
         !state.exists(),
         "taking the lock must not create the state file"
@@ -112,6 +144,18 @@ fn a_lock_excludes_every_other_holder_until_it_is_dropped() {
 
     drop(held);
     assert!(FileLock::try_acquire(&state).unwrap().is_some());
+}
+
+#[test]
+fn the_holder_of_a_lock_can_leave_a_note() {
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    assert!(read_lock_note(&state, 10).unwrap().is_empty(), "no file");
+    let held = FileLock::acquire(&state).unwrap();
+    for note in [&b"a longer"[..], b"note", b""] {
+        held.write_note(note).unwrap();
+        assert_eq!(read_lock_note(&state, 10).unwrap(), note);
+    }
 }
 
 /// Without the lock, two writers read the same old value and one change is
@@ -275,4 +319,21 @@ fn directories_devices_and_fifos_are_refused_without_blocking() {
             assert!(err.to_string().contains("not a regular file"), "{err}");
         }
     }
+}
+
+/// Defaults must not take the place of a file that the user has and that is
+/// out of reach for the moment.
+#[test]
+fn a_link_that_leads_nowhere_is_not_an_absent_file() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("state.toml");
+    assert!(read_state_file(&path, 10).unwrap().is_none());
+    for target in ["missing", "state.toml"] {
+        symlink(target, &path).unwrap();
+        read_state_file(&path, 10).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::write(d.path().join("real"), "x").unwrap();
+    symlink("real", &path).unwrap();
+    assert_eq!(read_state_file(&path, 10).unwrap().unwrap().bytes, b"x");
 }

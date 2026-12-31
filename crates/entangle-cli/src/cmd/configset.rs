@@ -1194,13 +1194,11 @@ pub fn unset(key: &str) -> Result<i32> {
 /// `entangle config get [<key>]`.
 pub fn get(key: Option<&str>, json: bool) -> Result<i32> {
     let path = config::config_path();
-    let file: toml::Table = match std::fs::read_to_string(&path) {
-        Ok(t) => t.parse().map_err(|e| {
-            anyhow::anyhow!("ENTANGLE-E0754: {} is not valid TOML: {e}", path.display())
-        })?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
+    let text = entangle_bin::config::read_config_text(&path)
+        .with_context(|| format!("reading {}", path.display()))?;
+    let file: toml::Table = text.unwrap_or_default().parse().map_err(|e| {
+        anyhow::anyhow!("ENTANGLE-E0754: {} is not valid TOML: {e}", path.display())
+    })?;
     if let Some(key) = key {
         let r = resolve(key)?;
         let shown = current(&file, &r)?;

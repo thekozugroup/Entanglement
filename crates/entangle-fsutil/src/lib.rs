@@ -5,6 +5,7 @@
 //! | Need | Function |
 //! |---|---|
 //! | Replace a file so a crash leaves the old or the new content | [`atomic_write`], [`write_private_atomically`] |
+//! | Create a private file that must not exist yet, complete or not at all | [`create_private_file`] |
 //! | Change a file without losing another process's change | [`FileLock`] around read, change and write |
 //! | Notice that another process replaced a file | [`FileStamp`] |
 //! | Read a file whose size and type are not trusted | [`read_regular`], [`read_state_file`] |
@@ -17,7 +18,9 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, FileExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -55,15 +58,53 @@ pub fn atomic_write(path: &Path, bytes: &[u8], default_mode: u32) -> io::Result<
 }
 
 /// Atomically replace `path` with `bytes`, the result always mode 0600
-/// whatever the old file's mode was. For private state files. Parent
-/// directories are created; a symlink at `path` is replaced, not followed.
+/// whatever the old file's mode was. For private state files. Missing parent
+/// directories are created with mode 0700; a symlink at `path` is replaced, not
+/// followed.
 pub fn write_private_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    create_private_dir(parent_dir(path))?;
     replace(path, bytes, None)
 }
 
+/// Create `path` with `bytes` and mode 0600, or fail with
+/// [`io::ErrorKind::AlreadyExists`] if anything is there, also a dangling
+/// symlink. The file appears with its whole content: a crash or a full disk
+/// leaves no empty or short file behind. Missing parent directories are created
+/// with mode 0700. Needs a filesystem with hard links.
+pub fn create_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    create_private_dir(parent_dir(path))?;
+    place(path, bytes, None, |tmp, target| {
+        std::fs::hard_link(tmp, target)?;
+        // The content is in place; a second name of it is only litter.
+        let _ = std::fs::remove_file(tmp);
+        Ok(())
+    })
+}
+
+/// Create `dir` and its missing parents with mode 0700. A directory that
+/// exists keeps its mode.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
 fn replace(target: &Path, bytes: &[u8], mode: Option<std::fs::Permissions>) -> io::Result<()> {
+    std::fs::create_dir_all(parent_dir(target))?;
+    place(target, bytes, mode, |tmp, target| {
+        std::fs::rename(tmp, target)
+    })
+}
+
+/// Write a sibling temp file and let `put` give it its final name.
+fn place(
+    target: &Path,
+    bytes: &[u8],
+    mode: Option<std::fs::Permissions>,
+    put: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let parent = parent_dir(target);
-    std::fs::create_dir_all(parent)?;
     let tmp = temp_path(target);
     let result = (|| {
         let mut f = create_private(&tmp)?;
@@ -73,11 +114,11 @@ fn replace(target: &Path, bytes: &[u8], mode: Option<std::fs::Permissions>) -> i
         }
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, target)
+        put(&tmp, target)
     })();
     match result {
         Ok(()) => {
-            // Makes the rename itself durable. Best effort: the content is
+            // Makes the new name itself durable. Best effort: the content is
             // already in place, and some filesystems refuse to sync a directory.
             if let Ok(dir) = File::open(parent) {
                 let _ = dir.sync_all();
@@ -129,13 +170,18 @@ fn parent_dir(path: &Path) -> &Path {
 
 /// An exclusive advisory lock that belongs to a state file.
 ///
-/// The lock is on the sibling file `<path>.lock` (created 0600), so the state
+/// The lock is on the sibling file `<path>.lock` (created 0600, a missing
+/// directory 0700), so the state
 /// file itself can be replaced by rename while the lock is held. It is
 /// released when the value is dropped or the process ends, so a crash leaves
 /// no stale lock; the lock file stays. Child processes do not inherit it.
+///
+/// The holder can leave a note in the lock file ([`FileLock::write_note`]) for
+/// whoever finds the lock held ([`read_lock_note`]). The note stays when the
+/// lock is released.
 #[derive(Debug)]
 pub struct FileLock {
-    _file: File,
+    file: File,
 }
 
 impl FileLock {
@@ -143,7 +189,7 @@ impl FileLock {
     pub fn acquire(path: &Path) -> io::Result<Self> {
         let file = open_lock_file(path)?;
         file.lock()?;
-        Ok(Self { _file: file })
+        Ok(Self { file })
     }
 
     /// Take the lock of `path`, or return `None` at once if another holder
@@ -151,11 +197,27 @@ impl FileLock {
     pub fn try_acquire(path: &Path) -> io::Result<Option<Self>> {
         let file = open_lock_file(path)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
+            Ok(()) => Ok(Some(Self { file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(e)) => Err(e),
         }
     }
+
+    /// Replace the content of the lock file with `note`.
+    pub fn write_note(&self, note: &[u8]) -> io::Result<()> {
+        if self.file.metadata()?.len() > 0 {
+            self.file.set_len(0)?;
+        }
+        self.file.write_all_at(note, 0)
+    }
+}
+
+/// The note in the lock file of `path`, at most `max_len` bytes; empty if
+/// there is none or no lock file.
+pub fn read_lock_note(path: &Path, max_len: u64) -> io::Result<Vec<u8>> {
+    Ok(read_state_file(&lock_path(path), max_len)?
+        .map(|contents| contents.bytes)
+        .unwrap_or_default())
 }
 
 /// The lock file that belongs to `path`: `<path>.lock`.
@@ -166,7 +228,7 @@ pub fn lock_path(path: &Path) -> PathBuf {
 }
 
 fn open_lock_file(path: &Path) -> io::Result<File> {
-    std::fs::create_dir_all(parent_dir(path))?;
+    create_private_dir(parent_dir(path))?;
     OpenOptions::new()
         .read(true)
         .write(true)
@@ -249,11 +311,19 @@ pub struct Contents {
 ///
 /// A symlink is followed (users link their configuration), but the target
 /// must be a regular file: a directory, device, socket or FIFO is refused and
-/// never blocks the caller.
+/// never blocks the caller. A symlink whose target is missing is an error and
+/// not an absent file: the user has a file and it cannot be read now, for
+/// example because its volume is not mounted.
 pub fn read_state_file(path: &Path, max_len: u64) -> io::Result<Option<Contents>> {
     match read_limited(path, max_len, 0) {
         Ok(contents) => Ok(Some(contents)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(refused(
+                path,
+                "is a symbolic link to a file that does not exist",
+            )),
+            _ => Ok(None),
+        },
         Err(e) => Err(e),
     }
 }

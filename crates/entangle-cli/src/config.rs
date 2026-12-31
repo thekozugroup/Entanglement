@@ -197,10 +197,9 @@ pub fn release_keyring_path() -> PathBuf {
 
 /// Load config from `path`. Returns `Ok(Default::default())` if file is absent.
 pub fn load(path: &Path) -> anyhow::Result<Config> {
-    if !path.exists() {
+    let Some(raw) = entangle_bin::config::read_config_text(path)? else {
         return Ok(Config::default());
-    }
-    let raw = std::fs::read_to_string(path)?;
+    };
     let cfg: Config = toml::from_str(&raw)?;
     Ok(cfg)
 }
@@ -222,10 +221,10 @@ pub fn max_tier_allowed() -> anyhow::Result<entangle_types::tier::Tier> {
 pub fn cosign_policy() -> anyhow::Result<Option<entangle_signing::CosignPolicy>> {
     use anyhow::Context as _;
     let path = config_path();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    let Some(text) = entangle_bin::config::read_config_text(&path)
+        .with_context(|| format!("reading {}", path.display()))?
+    else {
+        return Ok(None);
     };
     Ok(entangle_bin::config::TrustSection::from_config_text(&text)
         .with_context(|| format!("[trust] in {}", path.display()))?

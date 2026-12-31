@@ -850,6 +850,64 @@ async fn config_reload_refuses_a_file_the_daemon_would_not_start_with() {
     }
 }
 
+/// A daemon that serves another `--socket`, or that is still starting, has read
+/// the old ceiling: changing the file alone would report a ceiling that does
+/// not hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_daemon_without_the_default_socket_is_not_taken_for_a_stopped_one() {
+    let f = Fixture::new("", false).await;
+    f.state.persist_plugins();
+    let elsewhere = f.home.join("run/sock");
+    let lock = DaemonLock::for_socket(&f.home.join(".entangle/sock"))
+        .await
+        .unwrap();
+    lock.announce(&elsewhere).unwrap();
+    let before = f.config();
+    for args in [
+        &["security", "set-max-tier", "3", "--force-unload"][..],
+        &["config", "reload", "--force-unload"],
+    ] {
+        let (code, out, err) = run(&f, args).await;
+        assert_eq!(code, Some(1), "{args:?}: {out}{err}");
+        assert!(
+            err.contains("ENTANGLE-E0879") && err.contains(&elsewhere.display().to_string()),
+            "{args:?}: {err}"
+        );
+        assert!(!format!("{out}{err}").contains("not running"), "{out}{err}");
+    }
+    let (code, out, err) = run(&f, &["config", "validate"]).await;
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains(&elsewhere.display().to_string()) && !out.contains("not running"),
+        "{out}"
+    );
+    assert_eq!(f.config(), before);
+    assert!(f.audit_file("ENTANGLE-I0215").is_empty());
+}
+
+/// Right after `systemctl restart` the daemon has no socket yet. The command
+/// waits for it and changes the ceiling there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lowering_waits_for_a_daemon_that_is_starting() {
+    let f = Fixture::new("", false).await;
+    let lock = DaemonLock::for_socket(&f.home.join(".entangle/sock"))
+        .await
+        .unwrap();
+    let mut command = f.cmd(&["security", "set-max-tier", "3", "--force-unload"]);
+    let command = tokio::task::spawn_blocking(move || command.output().unwrap());
+    // Enough for the command to look for the daemon once. If it takes longer
+    // it finds a running one, and the test proves less.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let bound = server::bind(&lock).unwrap();
+    tokio::spawn(server::serve_listener(bound, f.state.clone()));
+    let out = command.await.unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(!err.contains("not running"), "{err}");
+    assert_eq!(f.state.kernel.max_tier_allowed() as u8, 3);
+    assert_eq!(f.loaded(), vec![f.id("tiny")]);
+}
+
 // ---------------------------------------------------------------------------
 // With the daemon stopped, the plugins it recorded are the affected ones
 // ---------------------------------------------------------------------------

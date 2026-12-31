@@ -143,9 +143,9 @@ fn check_identity_perms() -> CheckResult {
 /// loads it. The multi-node start-up rule is left to the peers check.
 fn check_config() -> CheckResult {
     let path = config::config_path();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    let text = match entangle_bin::config::read_config_text(&path) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
             return CheckResult::warn(
                 "config",
                 "not present (using defaults)",
@@ -360,13 +360,22 @@ fn check_wasm_target() -> CheckResult {
 // Checks 9 & 10 — daemon-reachable + daemon-version-match
 // ---------------------------------------------------------------------------
 
-async fn check_daemon() -> (CheckResult, CheckResult) {
+/// The two rows, and whether somebody listens on the socket.
+async fn check_daemon() -> (CheckResult, CheckResult, bool) {
     let socket = entangle_rpc::Client::default_socket();
     let client = entangle_rpc::Client::new(&socket);
     let cli_version = env!("CARGO_PKG_VERSION");
 
     let version_result = client.version().await;
-    match version_result {
+    // Any other failure (permission denied, no answer) needs a listener.
+    let listens = !matches!(
+        &version_result,
+        Err(entangle_rpc::RpcError::DaemonNotRunning(_))
+    ) && !matches!(
+        &version_result,
+        Err(entangle_rpc::RpcError::Io(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused
+    );
+    let (reachable, vm) = match version_result {
         Err(ref e) if !socket.exists() => {
             let _ = e; // suppress unused-var warning
             let reachable = CheckResult::warn(
@@ -396,13 +405,18 @@ async fn check_daemon() -> (CheckResult, CheckResult) {
             };
             (reachable, vm)
         }
-    }
+    };
+    (reachable, vm, listens)
 }
 
 /// The user that the daemon runs as: the owner of the socket, which the daemon
-/// creates. This also works when the socket refuses this user.
-fn check_daemon_user() -> CheckResult {
+/// creates. This also works when the socket refuses this user. A socket that
+/// nobody listens on tells only about a daemon that has ended.
+fn check_daemon_user(listens: bool) -> CheckResult {
     use std::os::unix::fs::MetadataExt as _;
+    if !listens {
+        return CheckResult::skip("daemon-user", "no daemon listens on the socket");
+    }
     let socket = entangle_rpc::Client::default_socket();
     daemon_user(std::fs::symlink_metadata(socket).ok().map(|m| m.uid()))
 }
@@ -1057,11 +1071,11 @@ pub async fn run() -> anyhow::Result<()> {
         check_wasm_target(),
     ];
 
-    let (daemon_reach, daemon_ver) = check_daemon().await;
+    let (daemon_reach, daemon_ver, listens) = check_daemon().await;
     let daemon_reachable = matches!(daemon_reach.status, Status::Ok);
     results.push(daemon_reach);
     results.push(daemon_ver);
-    results.push(check_daemon_user());
+    results.push(check_daemon_user(listens));
 
     let policy = sandbox_policy();
     results.push(check_os_sandbox(policy));

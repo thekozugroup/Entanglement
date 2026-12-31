@@ -71,11 +71,9 @@ impl ConfigDoc {
     /// Load `path` to look at it or to try an edit in memory; an absent file is
     /// an empty document. To change the file use [`ConfigDoc::update`].
     pub fn load(path: &Path) -> Result<Self> {
-        match std::fs::read_to_string(path) {
-            Ok(t) => Self::parse(&t).with_context(|| format!("reading {}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::parse(""),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-        }
+        let reading = || format!("reading {}", path.display());
+        let text = crate::config::read_config_text(path).with_context(reading)?;
+        Self::parse(&text.unwrap_or_default()).with_context(reading)
     }
 
     /// The document text, byte-identical outside the edited keys.

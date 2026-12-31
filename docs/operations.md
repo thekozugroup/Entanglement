@@ -241,14 +241,14 @@ world-writable path like `/tmp`).
 
 | Path | Contents | Required mode | Enforced by |
 |---|---|---|---|
-| `~/.entangle/` | Everything below | `0700` | Created at `0700` by `entangle init` and by the daemon's socket-bootstrap code; `entangle doctor`'s `dir-perms` check warns if group/other bits are set. |
-| `~/.entangle/identity.key` | PEM-encoded Ed25519 keypair — the node's cryptographic identity. `peer_id` is derived from its public key. | `0600` | Created with `create_new` + mode `0o600` applied **atomically at creation** (no write-then-chmod window where it's briefly world-readable). `entangle doctor`'s `identity-perms` check warns otherwise. |
-| `~/.entangle/config.toml` | Daemon/CLI config (§2). | no enforced mode | Absence is fine (defaults apply); a file the daemon would refuse fails `entangle doctor`'s `config` check and, in the daemon, fails startup outright. |
+| `~/.entangle/` | Everything below | `0700` | Created at `0700` by `entangle init`, by the daemon and by a command that is the first to write a file there. At each start the daemon removes group/other bits from an existing directory and logs a warning; if it may not (the directory belongs to another user), it logs that and goes on. `entangle doctor`'s `dir-perms` check warns if group/other bits are set. |
+| `~/.entangle/identity.key` | PEM-encoded Ed25519 keypair — the node's cryptographic identity. `peer_id` is derived from its public key. | `0600` | Written to a private temp file that then gets its name (hard link): the file has mode `0600` and its whole content from the moment it exists, and it never replaces another key. `entangle doctor`'s `identity-perms` check warns otherwise. |
+| `~/.entangle/config.toml` | Daemon/CLI config (§2). | no enforced mode | Absence is fine (defaults apply, and the daemon logs it). A file that cannot be read is not absent: a symlink whose target is missing, or something else than a regular file, stops the daemon and the commands that need the settings. A file the daemon would refuse fails `entangle doctor`'s `config` check and, in the daemon, fails startup outright. |
 | `~/.entangle/keyring.toml` | Trusted publisher public keys (for verifying signed plugin artifacts). | `0600` | Every change takes the lock `keyring.toml.lock`, then replaces the file atomically (temp file + rename) with mode `0600`, also when the old file had a looser mode. Do not edit the file while an `entangle` command changes it: an editor does not take the lock. |
 | `~/.entangle/peers.toml` | Persistent trusted-peer allowlist (pairing results). | `0600` | Written atomically via a mode-`0600` sibling temp file + rename. A running daemon follows the file. A missing file means no peers; a file that cannot be read or parsed denies every peer (`ENTANGLE-E0107`, §21a). |
 | `~/.entangle/sock` | The daemon's Unix-domain RPC socket. | `0600` | The server **forces** mode `0600` after bind and **refuses to serve** if any group/other bit remains; every accepted connection is additionally checked against the socket owner's uid via `SO_PEERCRED` (defense-in-depth beyond the mode bit), and its first line must present the token from `~/.entangle/sock.token` (below) or it gets a `-32001` error and is closed before any method runs. |
 | `~/.entangle/sock.token` | Connection token of the RPC socket (`<socket>.token` for a `--socket` elsewhere): 64 hex characters, new at each daemon start. `entangle` and `entangle_rpc::Client` read it and send `{"jsonrpc":"2.0","method":"auth","params":{"token":"…"}}` as the first line of each connection; a raw client (`nc -U`) must do the same. It keeps processes that can connect but cannot read `~/.entangle` — an agent confined by `entangle agent run`'s sandbox — out of the daemon. | `0600` | Written atomically (temp file + rename) before the socket is bound, and only by the daemon that holds `sock.lock`. |
-| `~/.entangle/sock.lock` | Empty file that a running daemon holds locked (`flock`) from before it reads any state until its process ends: one daemon per socket and per state directory (below). It stays after the daemon has stopped; that is not a sign of a running daemon. | `0600` | Created by `entangled run`. |
+| `~/.entangle/sock.lock` | File that a running daemon holds locked (`flock`) from before it reads any state until its process ends: one daemon per socket and per state directory (below). The daemon writes its process id and its socket path into it, for the message of a second daemon. It stays after the daemon has stopped; neither the file nor its content is a sign of a running daemon. | `0600` | Created by `entangled run`. |
 | `~/.entangle/aot/` | AOT compilation cache: `cache.key` (32-byte per-node MAC key), `<key>.cwasm` (compiled component) + `<key>.meta` (sidecar with its keyed MAC). See §24. | `0700` directory, `0600` files | Created that way by the daemon; a directory or key file with group/other bits or another owner disables the cache (`ENTANGLE-E0786`); an entry file with them is refused and deleted. |
 | `~/.entangle/plugins.state.toml` | Plugins loaded at shutdown, reloaded at the next start (§23). | `0600` | Written atomically (temp file + rename) with mode `0600` on every load, unload and reload. |
 | `~/.entangle/publishers/` | Publisher keypairs from `entangle keys gen` (`<label>.key` PEM, `<label>.pub` hex), §31. | `0700` dir, `0600` keys | Created with the mode applied at creation; an existing key is never overwritten. |
@@ -262,12 +262,20 @@ it uses the identity, plugins and trust files there whatever its socket is. If
 another process holds a lock, or something accepts connections on the socket
 (a daemon of an earlier version, which takes no lock), the new daemon exits
 with status 1 and `ENTANGLE-E0868`. The message names the socket, the process
-id of the running daemon and the way to stop it. The running daemon keeps its
-socket and token. A socket that a killed daemon left behind refuses
+id of the running daemon, its socket if that is another one, and the way to
+stop it. The process id is missing if the daemon runs in another container, is of
+an earlier version, or if an `entangle` command holds the lock for a moment. The
+running daemon keeps its socket and token. A socket that a killed daemon left behind refuses
 connections and is replaced; a path that is not a socket is never replaced
 (`ENTANGLE-E0870`). When a daemon exits, also with a core fault (§22), it
 removes the socket and the token only if they are still the files it created.
 To run two daemons on one machine, give each its own `HOME`.
+
+The RPC socket serves at most 128 clients at once; further ones wait. A
+connection counts only after it has presented the token. It has 10 seconds for
+that, its first line must be the token, and of more than 128 connections without
+the token the oldest is closed. So a process that can connect but cannot read the
+token does not keep `entangle` commands out.
 
 The lock needs a filesystem with `flock`. It does not protect a state
 directory that two machines share over a network filesystem that has only
@@ -314,7 +322,8 @@ does not restrict at the running ABI, and that local Unix sockets stay
 reachable: the agent sandbox is defence in depth, not a containment boundary. See [agents.md](agents.md#the-os-sandbox).
 `daemon-user` (after `daemon-version-match`) shows the user that owns the
 daemon's socket and **warns** if it is root: the daemon does not drop
-privileges, so run it as a user of its own. The daemon logs the same warning
+privileges, so run it as a user of its own. It is skipped when nothing listens
+on the socket. The daemon logs the same warning
 at start. The systemd unit and the container image set a user.
 `tailscale` and `wrapper` are described in §10 and §15. `shell history` is
 informational (always `[ok]` or `[skip]`): it reports how many of the last
@@ -493,6 +502,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0876` | The daemon refused to change the tier ceiling: a hot reload or another change of the ceiling did not finish within 10 s; nothing was changed, retry (§16). |
 | `ENTANGLE-E0877` | `entangle security set-max-tier` / `config reload` refused: the running daemon does not save the ceiling itself (it is older than the CLI). Restart the daemon and run the command again; nothing was changed (§16). |
 | `ENTANGLE-E0878` | The daemon is stopped and `plugins.state.toml` cannot be read, so the affected plugins are unknown; nothing was changed (§16). |
+| `ENTANGLE-E0879` | `entangle security set-max-tier` / `config reload` refused: a daemon uses this state directory but does not serve `~/.entangle/sock` (it is starting, or was started with another `--socket`), so it would keep the old ceiling; nothing was changed (§16). |
 | `ENTANGLE-E0880` | `entangle config set/get/unset`: unknown key (the message lists the keys of that section), or a key managed by another command (`wrappers.install`, `plugins.disabled`) (§26). |
 | `ENTANGLE-E0881` | `entangle config set`: the value does not have the key's type (out of range, not a transport, not an address, ...); nothing was written (§26). |
 | `ENTANGLE-E0882` | The daemon would refuse the `config.toml` (its parser, the start-up checks of `[logs]`, `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`). `entangle config set/unset` writes nothing (§26), `config validate` fails, and `entangle doctor` fails its `config` check (§4). |
@@ -681,7 +691,7 @@ Docker, `docker logs -f entangled` shows the same JSON stream; pass
 | Daemon exits immediately with `ENTANGLE-E0050` in the log | `multi_node = true` in `config.toml` but `peers.toml` is absent or holds no trusted peer | Run `entangle pair` to add at least one trusted peer, then restart. See §5. |
 | Daemon fails to start with a TOML parse error mentioning an unknown field | A typo'd config key, or a key left over from an old schema (e.g. `[runtime] multi_node` or `[runtime] max_tier`, which moved to `[mesh]`/`[security]`) | Fix or remove the offending key — `deny_unknown_fields` means every section rejects keys it doesn't recognize. Cross-check against the schema table in §2. |
 | Daemon fails to start: "cannot resolve a private socket path" / "cannot resolve the config directory" | `$HOME` is unset (common in minimal container/service environments) and no absolute `$XDG_RUNTIME_DIR` is set either | Set `HOME` explicitly (systemd: `Environment=HOME=...`; Docker: `ENV HOME=...`, already done in the shipped image). The code deliberately refuses to fall back to a world-writable path like `/tmp`. |
-| Daemon exits immediately with `ENTANGLE-E0868` | A daemon already runs on this socket or state directory, often one that a service manager started | Use the running daemon (`entangled status`), or stop it (`systemctl stop entangled`, `brew services stop entangle`, or `kill <pid>` with the process id from the message) and start again. See §3. |
+| Daemon exits immediately with `ENTANGLE-E0868` | A daemon already runs on this socket or state directory, often one that a service manager started | Use the running daemon (`entangled status`), or stop it (`systemctl stop entangled`, `brew services stop entangle`, or `kill <pid>` with the process id from the message, if it shows one) and start again. See §3. |
 | Daemon logs "socket … is group/world accessible; refusing to serve" | Something (or someone) loosened the permissions on an existing socket path before bind, or a very permissive umask affected the parent dir | Remove the stale socket / fix the parent directory to `0700`, then restart. The server will not serve on a socket it can't restrict to `0600`. |
 | `entangle`/`entangled` fail identity checks with "PEM parse failed" / corrupt key | `identity.key` truncated, corrupted, or edited by hand | Restore from backup (§7, `entangle restore`); if none exists, `entangle init` can generate a fresh identity — but every existing pairing must be redone via `entangle pair`. |
 | `entangle doctor`'s `identity-perms` or `dir-perms` check warns | File/dir permissions loosened outside the tool (e.g. by a backup/restore process, or an `umask` override) | `chmod 600 ~/.entangle/identity.key` / `chmod 700 ~/.entangle` as suggested in the check's own output. |
@@ -2147,6 +2157,15 @@ Decision [u/c]:
   `config reload` list them and exit 1. Entries that failed at the last start or
   are disabled do not count. If the state file cannot be read, the commands stop
   with `ENTANGLE-E0878`.
+- **A daemon that does not serve `~/.entangle/sock`** is not a stopped one. While
+  another process holds `sock.lock` (§3), `set-max-tier` and `config reload` wait up
+  to 5 seconds for the socket: a daemon that is starting is then asked as usual.
+  After that they stop with `ENTANGLE-E0879` and change nothing. The usual cause is
+  a daemon started with another `--socket`, which these commands cannot reach:
+  stop it, run the command, start it again. `config validate` names such a daemon
+  and checks `plugins.state.toml`. While `set-max-tier` writes the file for a stopped
+  daemon it holds the lock itself, so a daemon that starts in this moment exits with
+  `ENTANGLE-E0868`; its service manager starts it again.
 
 **Drain time.** A lowering and `plugins unload` give running calls and streams
 a drain time to finish, 10 seconds by default (`--drain-timeout <SECS>` on
