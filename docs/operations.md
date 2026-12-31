@@ -1217,6 +1217,10 @@ back up:
   `timeout_ms` plus 10 s for the network) are final. A worker that does not
   have the plugin loaded any more is not a failure of the task either: it moves
   on to another node ("Which node runs a task" above).
+  When a call fails on the worker, the submitter gets the code, the limit that
+  was reached or what the plugin itself answered. What else the worker's error
+  says, such as paths, the plugin's stderr or the state of its sandbox, is in
+  the log of the worker only (`scheduler: remote task failed`).
 * **How long a task may run** — as long as its `timeout_ms` says, on every
   transport; a worker runs no remote task for longer than 5 minutes. The
   transports' own request timeout (30 s) is for control traffic and does not

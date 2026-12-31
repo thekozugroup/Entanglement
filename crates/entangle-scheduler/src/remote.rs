@@ -1759,7 +1759,7 @@ impl RemoteTaskServer {
             ),
             Err(e) => {
                 tracing::warn!(peer = %from, error = %e, "scheduler: remote task failed");
-                RemoteTaskResponse::err(RemoteErrorCode::Execution, e.to_string())
+                RemoteTaskResponse::err(RemoteErrorCode::Execution, e.peer_text())
             }
         }
     }

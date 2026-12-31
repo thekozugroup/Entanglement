@@ -55,7 +55,7 @@ pub const EVENT_ATTRIBUTES: &[&str] = &[
 pub const PLUGIN_TEXT_ATTRIBUTES: &[&str] = &["error", "stream"];
 
 /// The first `ENTANGLE-Xnnnn` code in `message`.
-fn error_code(message: &str) -> Option<&str> {
+pub fn error_code(message: &str) -> Option<&str> {
     const PREFIX: &str = "ENTANGLE-";
     message.match_indices(PREFIX).find_map(|(at, _)| {
         let code = message.get(at..at + PREFIX.len() + 5)?;
