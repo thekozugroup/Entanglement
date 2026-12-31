@@ -360,14 +360,20 @@ fn check_wasm_target() -> CheckResult {
 // Checks 9 & 10 — daemon-reachable + daemon-version-match
 // ---------------------------------------------------------------------------
 
-/// The two rows, and whether somebody listens on the socket.
-async fn check_daemon() -> (CheckResult, CheckResult, bool) {
+/// The two rows, and whether somebody listens on the socket (`None`: not known).
+async fn check_daemon() -> (CheckResult, CheckResult, Option<bool>) {
     let socket = entangle_rpc::Client::default_socket();
     let client = entangle_rpc::Client::new(&socket);
     let cli_version = env!("CARGO_PKG_VERSION");
 
     let version_result = client.version().await;
-    // Any other failure (permission denied, no answer) needs a listener.
+    // The kernel can check the permission before it looks for a listener, so a
+    // refusal for want of permission does not tell whether there is one.
+    let denied = matches!(
+        &version_result,
+        Err(entangle_rpc::RpcError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied
+    );
+    // Any other failure (no answer) needs a listener.
     let listens = !matches!(
         &version_result,
         Err(entangle_rpc::RpcError::DaemonNotRunning(_))
@@ -406,24 +412,36 @@ async fn check_daemon() -> (CheckResult, CheckResult, bool) {
             (reachable, vm)
         }
     };
-    (reachable, vm, listens)
+    (reachable, vm, (!denied).then_some(listens))
 }
 
 /// The user that the daemon runs as: the owner of the socket, which the daemon
-/// creates. This also works when the socket refuses this user. A socket that
-/// nobody listens on tells only about a daemon that has ended.
-fn check_daemon_user(listens: bool) -> CheckResult {
+/// creates. A socket that nobody listens on tells only about a daemon that has
+/// ended.
+fn check_daemon_user(listens: Option<bool>) -> CheckResult {
     use std::os::unix::fs::MetadataExt as _;
-    if !listens {
+    if listens == Some(false) {
         return CheckResult::skip("daemon-user", "no daemon listens on the socket");
     }
     let socket = entangle_rpc::Client::default_socket();
-    daemon_user(std::fs::symlink_metadata(socket).ok().map(|m| m.uid()))
+    let owner = std::fs::symlink_metadata(socket).ok().map(|m| m.uid());
+    daemon_user(owner, listens.is_some())
 }
 
-fn daemon_user(socket_owner: Option<u32>) -> CheckResult {
+fn daemon_user(socket_owner: Option<u32>, running: bool) -> CheckResult {
     match socket_owner {
         None => CheckResult::skip("daemon-user", "no daemon socket"),
+        Some(uid) if !running => {
+            let owner = match uid {
+                0 => "root".to_owned(),
+                uid => format!("uid {uid}"),
+            };
+            CheckResult::warn(
+                "daemon-user",
+                format!("the socket belongs to {owner}; not known whether a daemon runs"),
+                format!("run `entangle doctor` as {owner} to find out"),
+            )
+        }
         Some(0) => CheckResult::warn(
             "daemon-user",
             "the daemon runs as root and does not drop privileges",
@@ -1129,8 +1147,8 @@ mod tests {
 
     #[test]
     fn only_a_root_daemon_is_a_warning() {
-        assert!(matches!(daemon_user(Some(0)).status, Status::Warn(_)));
-        assert!(matches!(daemon_user(Some(1000)).status, Status::Ok));
-        assert!(matches!(daemon_user(None).status, Status::Skip(_)));
+        assert!(matches!(daemon_user(Some(0), true).status, Status::Warn(_)));
+        assert!(matches!(daemon_user(Some(1000), true).status, Status::Ok));
+        assert!(matches!(daemon_user(None, true).status, Status::Skip(_)));
     }
 }
