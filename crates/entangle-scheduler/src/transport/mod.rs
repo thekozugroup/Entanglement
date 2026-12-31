@@ -37,7 +37,7 @@
 //!   been;
 //! * a candidate whose peer gets **another address** while it is dialled (a
 //!   daemon that restarted on another port, a new DHCP lease) is dialled at
-//!   that address at once ([`follow`]);
+//!   that address at once, at most three times for one attempt;
 //! * a candidate that failed to connect (or ran out its connect deadline)
 //!   moves behind the peer's other candidates for a while
 //!   ([`TransportRouter::with_connect_backoff`]), so a dead route is not

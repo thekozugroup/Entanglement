@@ -233,9 +233,10 @@ pub enum Issuer<'a> {
 /// lookup is stricter than the one of a shell: directories in `PATH` that
 /// are not absolute are left out, because they depend on the working
 /// directory, and a file that every user of the machine could replace is
-/// refused: see [`check_way`]. An owner other than the caller is accepted:
-/// package managers install programs under their own user. A group that can
-/// write is accepted for the same reason.
+/// refused: by writing to it, to a directory that holds it or a link on the
+/// way to it, or to a directory above. An owner other than the caller is
+/// accepted: package managers install programs under their own user. A group
+/// that can write is accepted for the same reason.
 pub fn locate(program: &Path) -> std::io::Result<PathBuf> {
     locate_in(program, &std::env::var_os("PATH").unwrap_or_default())
 }
