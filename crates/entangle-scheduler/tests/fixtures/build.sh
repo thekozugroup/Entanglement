@@ -12,8 +12,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$HERE/../../../.."
 rustup target add wasm32-wasip2 >/dev/null 2>&1 || true
 for name in metric-bleu-4 metric-numerical-l2-relative metric-embedding-cosine metric-image-ssim metric-logprob-kl stream-lines; do
-  (cd "$ROOT/plugins/$name" && cargo build --release --target wasm32-wasip2)
   crate="entangle_${name//-/_}"
-  cp "$ROOT/plugins/$name/target/wasm32-wasip2/release/$crate.wasm" "$HERE/$name.wasm"
+  (cd "$ROOT/plugins/$name" &&
+    cargo build --locked --release --target wasm32-wasip2 &&
+    cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/$crate.wasm" "$HERE/$name.wasm")
   ls -la "$HERE/$name.wasm"
 done
