@@ -317,10 +317,15 @@ fn plan_linux(
         });
     }
 
+    let no_bwrap = crate::probe::no_bubblewrap();
     match network_blocker {
-        Some(reason) => Err(SandboxError::NetworkIsolationUnavailable { reason }),
+        Some(reason) => Err(SandboxError::NetworkIsolationUnavailable {
+            reason: format!("{reason}; {no_bwrap}"),
+        }),
         None => Err(SandboxError::Unavailable {
-            reason: "neither Landlock (kernel ≥ 5.13, enabled) nor bubblewrap is available".into(),
+            reason: format!(
+                "neither Landlock (kernel ≥ 5.13, enabled) nor bubblewrap is available; {no_bwrap}"
+            ),
         }),
     }
 }
@@ -445,6 +450,23 @@ mod tests {
         // A plugin that *is* granted the network is fine on the same host.
         let p = plan(&net(), &linux(Some(3), false, false, false), STRICT).unwrap();
         assert_eq!(p.network, NetworkIsolation::Granted);
+    }
+
+    /// A `bwrap` installed somewhere else is not used, so both refusals say
+    /// where it is looked for.
+    #[test]
+    fn a_refusal_names_the_places_searched_for_bwrap() {
+        for host in [
+            linux(None, true, true, false),
+            linux(Some(3), false, false, false),
+        ] {
+            let err = plan(&no_net(), &host, STRICT).unwrap_err().to_string();
+            for path in crate::probe::BWRAP_PATHS {
+                assert!(err.contains(path), "{err}");
+            }
+            assert!(err.contains("PATH is not searched"), "{err}");
+            assert!(host.describe().contains("PATH is not searched"));
+        }
     }
 
     #[test]
