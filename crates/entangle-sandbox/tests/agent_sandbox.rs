@@ -51,7 +51,7 @@ async fn call_with(
         .map(|mode| egress::start(options, mode).expect("proxy"))
         .unzip();
     let mut cmd = std::process::Command::new(&profile.program);
-    confine_agent_command(&mut cmd, profile, plan, child).expect("confine");
+    confine_agent_command(&mut cmd, profile, plan, child, None).expect("confine");
     Supervisor::new("agent-testchild", InvokeLimits::default())
         .invoke(cmd, req.as_bytes())
         .await
@@ -166,6 +166,55 @@ async fn temp_directories_are_writable() {
     call(&profile, &plan, &format!("write:{}=1", f.display()))
         .await
         .expect("/tmp is writable for an agent");
+}
+
+/// The control groups are not on the allowlist, for reading either, and no
+/// grant can add them. The rest of `/sys` can be read.
+#[tokio::test(flavor = "multi_thread")]
+async fn control_groups_are_out_of_reach() {
+    use entangle_sandbox::cgroup::overlaps_mount;
+    for path in entangle_sandbox::agent::AGENT_SYSTEM_READ_EXEC {
+        assert!(!overlaps_mount(std::path::Path::new(path)), "{path}");
+    }
+    let Some(plan) = host_plan() else { return };
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let Some(at) = mounts
+        .lines()
+        .find(|l| l.contains(" - cgroup"))
+        .and_then(|l| l.split(' ').nth(4))
+    else {
+        eprintln!("skipping: no cgroup file system is mounted");
+        return;
+    };
+    let project = dir();
+    let profile = || AgentProfile::new(testchild(), project.path());
+    let file = format!("{at}/cgroup.procs");
+    assert!(std::fs::read(&file).is_ok(), "{file} can be read outside");
+    let e = errno(call(&profile(), &plan, &format!("read:{file}")).await);
+    assert_eq!(e, libc_eacces());
+
+    let link = dir();
+    let link = link.path().join("link");
+    std::os::unix::fs::symlink(at, &link).unwrap();
+    for path in [
+        std::path::Path::new(at),
+        std::path::Path::new("/sys"),
+        std::path::Path::new("/"),
+        &link,
+    ] {
+        for profile in [profile().read_only(path), profile().read_write(path)] {
+            let mut cmd = std::process::Command::new(testchild());
+            let open = AgentPlan {
+                egress: EgressEnforcement::Open,
+                ..plan.clone()
+            };
+            let err = confine_agent_command(&mut cmd, &profile, &open, None, None)
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with("ENTANGLE-E0682"), "{path:?}: {err}");
+            assert!(err.contains("cgroup file system"), "{path:?}: {err}");
+        }
+    }
 }
 
 /// The plan in a network namespace. With `ENTANGLE_REQUIRE_NETNS_TESTS=1`
@@ -358,7 +407,7 @@ async fn a_proxy_that_does_not_fit_the_plan_is_refused() {
         (EgressEnforcement::Open, start(EgressMode::Namespace)),
     ] {
         let mut cmd = std::process::Command::new(testchild());
-        let err = confine_agent_command(&mut cmd, &profile, &plan(enforcement), child)
+        let err = confine_agent_command(&mut cmd, &profile, &plan(enforcement), child, None)
             .expect_err("must be refused")
             .to_string();
         assert!(err.starts_with("ENTANGLE-E0673"), "{enforcement:?}: {err}");
@@ -538,7 +587,7 @@ fn a_missing_project_directory_fails_before_spawn() {
     };
     let profile = AgentProfile::new(testchild(), Path::new("/no/such/project/dir"));
     let mut cmd = std::process::Command::new(testchild());
-    let err = confine_agent_command(&mut cmd, &profile, &plan, None).unwrap_err();
+    let err = confine_agent_command(&mut cmd, &profile, &plan, None, None).unwrap_err();
     assert!(err.to_string().starts_with("ENTANGLE-E0682"), "{err}");
 }
 

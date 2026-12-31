@@ -14,6 +14,7 @@ use std::sync::Arc;
 use super::{apply_limits, cloexec_inherited_fds};
 use crate::agent::paths::granted;
 use crate::agent::{AgentFilesystem, AgentPlan, AgentProfile, AgentSandboxError};
+use crate::cgroup::GroupEntry;
 use crate::egress::{EgressChild, EgressEnforcement};
 use crate::linux::listener::Listeners;
 use crate::linux::{caps, landlock, seccomp, userns};
@@ -21,6 +22,8 @@ use crate::profile::ResourceLimits;
 
 /// Pre-built state the forked child consumes.
 struct AgentChildSetup {
+    /// The group of the session.
+    group: Option<GroupEntry>,
     limits: ResourceLimits,
     /// See [`AgentPlan::nproc`].
     nproc: bool,
@@ -39,6 +42,10 @@ impl AgentChildSetup {
     /// only raw syscalls on fields built by the parent; no allocation, no
     /// locks. The first failure aborts the spawn.
     fn run(&self) -> io::Result<()> {
+        // First, so that everything the child does counts.
+        if let Some(group) = &self.group {
+            group.join()?;
+        }
         cloexec_inherited_fds()?;
         if let Some(maps) = &self.userns {
             // SAFETY: we are the single-threaded forked child.
@@ -86,6 +93,7 @@ pub(crate) fn confine(
     profile: &AgentProfile,
     plan: &AgentPlan,
     egress: Option<EgressChild>,
+    group: Option<GroupEntry>,
 ) -> Result<(), AgentSandboxError> {
     if !plan.engages_anything() {
         return Ok(());
@@ -125,6 +133,7 @@ pub(crate) fn confine(
         None
     };
     let setup = Arc::new(AgentChildSetup {
+        group,
         limits: profile.limits.clone(),
         nproc: plan.nproc,
         no_new_privs: plan.no_new_privs,

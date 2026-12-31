@@ -198,7 +198,7 @@ impl Supervisor {
                 // the kernel killed.
                 let limit = match &e {
                     SupervisorError::Protocol(_) | SupervisorError::Io(_) => {
-                        limit_reached(cgroup.as_ref())
+                        memory_reached(cgroup.as_ref())
                     }
                     _ => None,
                 };
@@ -222,9 +222,9 @@ impl Supervisor {
                 }
             }
             Ok(Exchange::NoResponse) => {
-                let status = self.reap(&mut child, pid, cgroup.as_ref(), deadline).await;
+                let (status, killed) = self.reap(&mut child, pid, cgroup.as_ref(), deadline).await;
                 group.armed = false;
-                let limit = limit_reached(cgroup.as_ref());
+                let limit = limit_reached(cgroup.as_ref(), killed);
                 if let Some(task) = stderr_task {
                     let _ = tokio::time::timeout(Duration::from_millis(500), task).await;
                 }
@@ -253,14 +253,14 @@ impl Supervisor {
 
     /// Wait (bounded) for the child to exit, then kill its process group and
     /// `cgroup` so no descendant outlives the invocation. Returns the rendered
-    /// status.
+    /// status, and whether somebody else ended the child with `SIGKILL`.
     async fn reap(
         &self,
         child: &mut Child,
         pid: Option<u32>,
         cgroup: Option<&InvocationGroup>,
         deadline: tokio::time::Instant,
-    ) -> String {
+    ) -> (String, bool) {
         let grace_end = (tokio::time::Instant::now() + self.limits.exit_grace).min(deadline);
         match tokio::time::timeout_at(grace_end, child.wait()).await {
             Ok(Ok(status)) => {
@@ -268,11 +268,18 @@ impl Supervisor {
                 // (The group id cannot be reused until every member is gone,
                 // and the window is two consecutive syscalls.)
                 end(pid, cgroup);
-                status.to_string()
+                #[cfg(unix)]
+                let killed = {
+                    use std::os::unix::process::ExitStatusExt as _;
+                    status.signal() == Some(libc::SIGKILL)
+                };
+                #[cfg(not(unix))]
+                let killed = false;
+                (status.to_string(), killed)
             }
             Ok(Err(e)) => {
                 end(pid, cgroup);
-                format!("wait failed: {e}")
+                (format!("wait failed: {e}"), false)
             }
             Err(_) => {
                 tracing::warn!(
@@ -281,10 +288,11 @@ impl Supervisor {
                     "plugin did not exit after answering; killing its process group"
                 );
                 end(pid, cgroup);
-                match child.wait().await {
+                let status = match child.wait().await {
                     Ok(s) => format!("{s} (killed after grace period)"),
                     Err(e) => format!("wait failed: {e}"),
-                }
+                };
+                (status, false)
             }
         }
     }
@@ -420,18 +428,24 @@ fn cpu_time(cgroup: Option<&InvocationGroup>) -> SupervisorError {
     }
 }
 
+/// The memory limit of the group, if the kernel ended a process at it. Read
+/// before the group is removed.
+fn memory_reached(cgroup: Option<&InvocationGroup>) -> Option<SupervisorError> {
+    let g = cgroup.filter(|g| g.oom_kills() > 0)?;
+    Some(SupervisorError::Memory {
+        limit_bytes: g.limits().memory_bytes.unwrap_or(0),
+    })
+}
+
 /// The limit that ended a plugin which gave no answer, as far as its group can
-/// tell. Read before the group is removed.
-fn limit_reached(cgroup: Option<&InvocationGroup>) -> Option<SupervisorError> {
-    let g = cgroup?;
-    if g.oom_kills() > 0 {
-        return Some(SupervisorError::Memory {
-            limit_bytes: g.limits().memory_bytes.unwrap_or(0),
-        });
-    }
-    // The kernel's own limit for one process is the same number of seconds,
-    // so it can end a plugin before `cpu_exceeded` looks again.
-    g.cpu_used_up().then(|| cpu_time(Some(g)))
+/// tell. `killed`: the kernel, or somebody else, ended it with `SIGKILL`.
+fn limit_reached(cgroup: Option<&InvocationGroup>, killed: bool) -> Option<SupervisorError> {
+    memory_reached(cgroup).or_else(|| {
+        // The kernel's own limit for one process is the same number of
+        // seconds, so it can end a plugin before `cpu_exceeded` looks again.
+        let g = cgroup.filter(|g| killed && g.cpu_used_up())?;
+        Some(cpu_time(Some(g)))
+    })
 }
 
 /// `SIGKILL` the process group led by `pid` (no-op without a pid).

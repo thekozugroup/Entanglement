@@ -180,6 +180,9 @@ max_file_mb = 4096         # default: 4096
 
 [agent]
 allow_hosts = []           # e.g. ["registry.npmjs.org:443"]; see agents.md
+# max_cpu_time_secs = 36000  # default: no limit; see agents.md
+# max_processes = 2000       # default: no limit
+cgroup = false             # default: false
 
 [scheduler]                # daemon-only; see §11, §20
 spot_check_probability = 0.01     # default 0.01 (spec §7.5: 1 %); 0 disables
@@ -220,6 +223,7 @@ service_name = "entangled"
 | `[native]` | `memory_mb`, `max_processes`, `max_file_mb` | integer 16–1048576, 1–65536, 1–1048576 | `2048`, `512`, `4096` | Limits of each call of a native plugin: memory in MiB, processes and threads, size of each file it writes in MiB (§12, "Resource limits"). A manifest can only lower them. No value switches a limit off; one out of range is refused at the start (`ENTANGLE-E0990`). Read by the daemon when it starts and by the CLI's `--allow-local` kernel. A daemon older than this section refuses the file: remove the section before a downgrade. |
 | `[wrappers]` | `install` | bool | `false` | Opt-in record for the shell shim. `entangle wrapper enable` sets `true`, `disable` sets `false`; setting `false` by hand silences an installed shim at once (it checks this key whenever an agent host is launched outside a session). The daemon ignores it. See §15. |
 | `[agent]` | `allow_hosts` | array of `host[:port]` | `[]` | Hosts that every session of `entangle agent run` may reach besides the gateway and the API hosts of the agent; see [agents.md](agents.md#the-network-of-a-session). Read by the CLI when a session starts; the daemon ignores it. Omitted from the file the CLI writes when empty. A daemon older than this key refuses a file with an `[agent]` section: remove the section before a downgrade. |
+| `[agent]` | `max_cpu_time_secs`, `max_processes`, `cgroup` | integer 1–31536000, integer 1–65536, bool | unset, unset, `false` | Limits of every session of `entangle agent run`, for the options `--sandbox-max-cpu-secs`, `--sandbox-max-processes` and `--sandbox-cgroup`, which win over the keys; see [agents.md](agents.md#limits-of-a-session). A value out of range stops the session (`ENTANGLE-E0990`); the daemon ignores the keys. A daemon older than them refuses the file: remove them before a downgrade. |
 | `[plugins]` | `disabled` | array of strings | `[]` | Plugin ids the kernel refuses to load (`ENTANGLE-E0759`): written by a tier-ceiling lowering (§16) and by `entangle plugins disable <id>`; `entangle plugins enable <id>` removes an id. Honoured by the daemon (re-read before every `plugins load`, no restart needed) and by the CLI's `--allow-local` kernel. |
 | `[trust]` | `require_cosign`, `cosign_identity`, `cosign_issuer`, `cosign_program` | bool, regular expression, regular expression, name or absolute path | `false`, unset, unset, `cosign` | Refuse plugins without a cosign signature by that identity and issuer; see "Requiring cosign signatures on plugins" in §21 |
 
@@ -563,8 +567,9 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0967` | The `[limits]` table of a plugin's manifest has an unknown key, a value of the wrong type or out of range, or belongs to a wasm plugin. Refused by `plugins build` and `verify`, at install and at load; see [plugin-authoring.md](plugin-authoring.md#native-tier-45-plugins). |
 | `ENTANGLE-E0968` | All processes of one call of a native plugin together used up its CPU time, and were killed. The limit is the deadline of the call plus one second, or less if the manifest says so (§12). |
 | `ENTANGLE-E0969` | The control group of one call of a native plugin could not be made or limited, so the call was not started; or its CPU time could not be read any more, so it was killed. The message names the step. A fault of this node, not of the plugin (§12). |
-| `ENTANGLE-E0990` | A limit in `[native]` of `config.toml` is out of range. The message names the key and the range; the daemon does not start, and a local kernel is not made (§12). |
+| `ENTANGLE-E0990` | A limit in `[native]` or `[agent]` of `config.toml` is out of range. The message names the key and the range. With one in `[native]` the daemon does not start and a local kernel is not made (§12); one in `[agent]` stops `entangle agent run`. |
 | `ENTANGLE-E0991` | All processes of one call of a native plugin together reached the memory limit (`[native] memory_mb`, or less if the manifest says so), and the kernel killed them (§12). Only with a control group that limits memory; otherwise the plugin itself sees a failed allocation. |
+| `ENTANGLE-E0993` | An agent session was ended because the agent and everything it started used up their CPU time (exit status 137); see [agents.md](agents.md#limits-of-a-session). |
 | `ENTANGLE-E0970` | `plugins build`: a cargo configuration file above the project's workspace root, or in `$CARGO_HOME`, has a setting that would change the package and that the build cannot override (`[profile.release]`, `[patch]`, `paths`, the wasm target's `linker`, `build.target` for a native plugin). The message lists file and setting. Move it into the project or remove it (§19). A warning for `plugins install NAME`, `quickstart` and `verify --rebuild`. |
 | `ENTANGLE-E0971` | `plugins build`: `SOURCE_DATE_EPOCH` or `--source-date-epoch` is not a number of seconds since 1970 (or is after the year 9999). Nothing was built (§19). |
 | `ENTANGLE-E0972` | A package build could not run rustc with its own crate identities: the compiler could not be started, cargo passed its arguments in a file, or the identity scheme is unknown (§19). |

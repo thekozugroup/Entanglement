@@ -129,6 +129,16 @@ pub struct AgentConfig {
     /// gateway and the API hosts of the agent.
     #[serde(default)]
     pub allow_hosts: Vec<String>,
+    /// CPU time of a session in seconds, for `--sandbox-max-cpu-secs`. The
+    /// range is checked when a session starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cpu_time_secs: Option<i64>,
+    /// Processes and threads of a session, for `--sandbox-max-processes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_processes: Option<i64>,
+    /// Give every session a control group, as `--sandbox-cgroup` does.
+    #[serde(default)]
+    pub cgroup: bool,
 }
 
 impl AgentConfig {

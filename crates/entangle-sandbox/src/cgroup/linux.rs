@@ -18,9 +18,6 @@ use crate::linux::fork::in_child;
 /// Between two looks at the processor time of a running invocation. The
 /// processes can go over the limit by this time on every core.
 const CPU_INTERVAL: Duration = Duration::from_millis(250);
-/// The kernel ends a process at its own limit a little before the count of
-/// the group shows the full time.
-const CPU_TOLERANCE_USEC: u64 = 50_000;
 /// A group stays busy for a moment after its processes were killed.
 const REMOVE_INTERVAL: Duration = Duration::from_millis(5);
 const REMOVE_PATIENCE: Duration = Duration::from_millis(500);
@@ -192,8 +189,7 @@ fn is_cgroup2(dir: &Path) -> bool {
     let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: a NUL-terminated path and a valid out-pointer.
     let r = unsafe { libc::statfs(path.as_ptr(), &mut fs) };
-    // The type of `f_type` differs between C libraries.
-    r == 0 && fs.f_type as i64 == libc::CGROUP2_SUPER_MAGIC as i64
+    r == 0 && fs.f_type == libc::CGROUP2_SUPER_MAGIC
 }
 
 /// See [`super::discover`].
@@ -548,14 +544,20 @@ impl InvocationGroup {
         }
     }
 
-    /// Whether the processor time is used up. For an invocation that ended:
-    /// one process can reach the limit of `RLIMIT_CPU`, which is the same
-    /// number, before [`cpu_exceeded`](Self::cpu_exceeded) looks again.
+    /// Whether a process that was killed with `SIGKILL` was, by this count,
+    /// killed at its processor time: one process can reach the limit of
+    /// `RLIMIT_CPU`, which is the same number, before
+    /// [`cpu_exceeded`](Self::cpu_exceeded) looks again.
+    ///
+    /// The kernel counts for `RLIMIT_CPU` in whole clock ticks and for the
+    /// group in microseconds. On a busy machine the two differ, so this
+    /// accepts a little less than the limit.
     pub fn cpu_used_up(&self) -> bool {
         self.cpu_limit_usec().is_some_and(|limit| {
+            let tolerance = 250_000 + limit / 50;
             self.files()
                 .cpu_usec()
-                .is_ok_and(|used| used + CPU_TOLERANCE_USEC >= limit)
+                .is_ok_and(|used| used.saturating_add(tolerance) >= limit)
         })
     }
 

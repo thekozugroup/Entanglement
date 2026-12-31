@@ -309,6 +309,14 @@ pub struct PluginsSection {
 pub struct AgentSection {
     /// Hosts that agent sessions may reach. The CLI checks the entries.
     pub allow_hosts: Vec<String>,
+    /// CPU time of a session in seconds. The CLI checks the range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cpu_time_secs: Option<i64>,
+    /// Processes and threads of a session. The CLI checks the range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_processes: Option<i64>,
+    /// Whether every session gets a control group.
+    pub cgroup: bool,
 }
 
 /// `[metrics]` — the Prometheus scrape endpoint (spec §9.6).

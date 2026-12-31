@@ -569,6 +569,36 @@ pub const KEYS: &[KeySpec] = &[
         Applies::NextAgentRun,
         "hosts (host[:port]) that agent sessions may reach, e.g. registry.npmjs.org:443",
     ),
+    plain(
+        "agent.max_cpu_time_secs",
+        &["agent"],
+        "max_cpu_time_secs",
+        Kind::Int {
+            min: *super::agent_limits::CPU_SECS.start(),
+            max: *super::agent_limits::CPU_SECS.end(),
+        },
+        Applies::NextAgentRun,
+        "CPU time of an agent session in seconds (--sandbox-max-cpu-secs; unset: no limit)",
+    ),
+    plain(
+        "agent.max_processes",
+        &["agent"],
+        "max_processes",
+        Kind::Int {
+            min: *super::agent_limits::PROCESSES.start(),
+            max: *super::agent_limits::PROCESSES.end(),
+        },
+        Applies::NextAgentRun,
+        "processes and threads of an agent session (--sandbox-max-processes; unset: no limit)",
+    ),
+    plain(
+        "agent.cgroup",
+        &["agent"],
+        "cgroup",
+        Kind::Bool,
+        Applies::NextAgentRun,
+        "limit the agent and all it starts together, in a control group (--sandbox-cgroup)",
+    ),
     native_limit(
         "native.memory_mb",
         "memory_mb",

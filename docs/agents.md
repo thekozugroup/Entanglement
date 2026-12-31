@@ -334,7 +334,7 @@ What is enforced:
 
   It can read and execute, but not write: the system directories (`/usr`,
   `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/nix`, `/snap`, `/proc`,
-  `/sys`), every directory on your `PATH`, the directories the agent is
+  `/sys` without `/sys/fs`), every directory on your `PATH`, the directories the agent is
   installed in (the directory of its executable; for an npm-installed agent
   its package directory and the `bin` next to it; for a `<root>/bin/`
   executable also `<root>/lib` and `<root>/libexec`), `~/.gitconfig` and
@@ -385,7 +385,15 @@ What is enforced:
   session.
 * **Resource limits.** Core dumps are disabled. `--sandbox-max-memory-mb`
   (address space; off by default because JavaScript runtimes reserve very
-  large virtual regions) and `--sandbox-max-open-files` are optional.
+  large virtual regions), `--sandbox-max-open-files`, `--sandbox-max-cpu-secs`
+  and `--sandbox-max-processes` are optional. See [Limits of a
+  session](#limits-of-a-session).
+* **No control groups.** `/sys/fs`, with the control groups in it, cannot be
+  read, and a path that is, contains or lies in a cgroup file system (`/`, `/sys`)
+  is refused by `--sandbox-read` and `--sandbox-write` (`ENTANGLE-E0682`): the agent
+  could lift its limits there. A `PATH` entry of that kind is skipped with a
+  warning. A program that looks there for its share of the machine (Go, Node.js
+  and Rust do) sees the whole machine instead.
 
 ### What the sandbox does not contain
 
@@ -450,7 +458,59 @@ Flags:
 | `--net open` | The agent has the network of this machine, without a proxy. |
 | `--allow-unix-sockets` | The agent can connect to Unix sockets that have a path. |
 | `--sandbox-read <path>` / `--sandbox-write <path>` | Extend the allowlist (repeatable). |
-| `--sandbox-max-memory-mb <n>` / `--sandbox-max-open-files <n>` | Optional rlimits. |
+| `--sandbox-max-memory-mb <n>` / `--sandbox-max-open-files <n>` | Optional rlimits, for each process. |
+| `--sandbox-max-cpu-secs <n>` / `--sandbox-max-processes <n>` / `--sandbox-cgroup` | See [Limits of a session](#limits-of-a-session). |
+
+### Limits of a session
+
+All of these are off by default. An option wins over its key in your own
+`~/.entangle/config.toml`; a file that cannot be read stops the session.
+
+| Option | Key in `[agent]` | Limit |
+|---|---|---|
+| `--sandbox-max-cpu-secs <n>` | `max_cpu_time_secs` | CPU time in seconds, 1 to 31536000 |
+| `--sandbox-max-processes <n>` | `max_processes` | processes and threads, 1 to 65536 |
+| `--sandbox-max-memory-mb <n>` | | memory in MiB |
+| `--sandbox-cgroup` | `cgroup = true` | none of its own; the three above hold for the whole session |
+
+Without `--sandbox-cgroup` CPU time and memory are limited for each process: a
+child starts again at zero, so an agent that starts many short commands can go
+on for ever. The number of processes is limited only in a session with a network
+namespace (not with `--net open`), started by a user other than root, on Linux
+5.14 or later.
+
+With `--sandbox-cgroup` the agent and everything it starts are in one control
+group:
+
+* their CPU time is added up. When it is used up the session ends with
+  `ENTANGLE-E0993` and exit status 137;
+* their memory is added up. At the limit the kernel ends one of the processes, not
+  the session; the end of the session says how many it ended;
+* every process ends with the session, also one that the agent left running in
+  the background.
+
+MCP servers are started by the gateway, outside the group, and are not counted.
+Neither is a process that somebody else starts for the agent, which needs
+`--allow-unix-sockets`: the Docker daemon, or `systemd-run --user`.
+
+The control group has to come from systemd (254 or later), in a unit that
+delegates one and runs the command in a group below it. For example (not tried
+with a real agent yet):
+
+```bash
+systemd-run --user --pty --same-dir \
+  -p Delegate="pids memory" -p DelegateSubgroup=cli \
+  -E PATH="$PATH" -E TERM="$TERM" \
+  entangle agent run claude-code --sandbox-cgroup --sandbox-max-cpu-secs 36000
+```
+
+The unit does not get the variables of your shell: name each one that the agent
+needs with `-E`, such as its API key. `systemd-run --scope` does not work, because a
+scope has no `DelegateSubgroup=`.
+
+What cannot be enforced is named in a warning when the session starts, and
+`--require-sandbox` refuses to start (`ENTANGLE-E0680`). With `--no-sandbox` none of
+these options has an effect. They are for Linux only.
 
 <a id="macos"></a>**macOS.** With `--require-sandbox` the agent runs under
 `sandbox-exec`. The profile denies writing outside the writable directories,
@@ -808,14 +868,16 @@ downstream URL or header was refused (it used to mean "HTTP unsupported").
 
 Sandbox, built-in server and adapters: E0680 `--require-sandbox` on a host
 that cannot engage every layer, E0681 the sandbox could not be prepared,
-E0682 an unusable sandbox path, E0683 a sandboxed session whose project
+E0682 an unusable sandbox path (also one that reaches the control groups), E0683 a sandboxed session whose project
 directory would expose the home directory, credentials or Entanglement's
 state, E0684 a new or changed user-level MCP
 server without consent, E0685 the daemon cannot be reached for
 `--entangle-tools`, E0686 a plugin tool that does not exist (or bad tool
 arguments), E0687 the name `entangle` is already taken by a configured
 server, E0688 a plugin invocation failed, E0689 an agent whose adapter is
-deferred, E0691 the audit file of the session cannot be created.
+deferred, E0691 the audit file of the session cannot be created. Limits: E0990 a
+value in `[agent]` that is out of range, E0993 the CPU time of the session is used
+up.
 
 Running the agent directly (without `entangle agent run`) bypasses all of this
 by design.

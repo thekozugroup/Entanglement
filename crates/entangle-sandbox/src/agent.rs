@@ -11,7 +11,9 @@
 //! same primitives:
 //!
 //! - **Landlock filesystem allowlist.** Readable and executable: the system
-//!   trees (`/usr`, `/bin`, `/lib*`, `/etc`, `/opt`, …), `/proc` and `/sys`,
+//!   trees (`/usr`, `/bin`, `/lib*`, `/etc`, `/opt`, …), `/proc`, `/sys`
+//!   without the control groups (which no path may reach, see
+//!   [`crate::cgroup::overlaps_mount`]),
 //!   the directories on `PATH`, the agent's install tree, and whatever the
 //!   caller lists in [`AgentProfile::read_only`]. Writable as well: the
 //!   project directory, the temporary directories, and whatever the caller
@@ -42,7 +44,8 @@
 //!   `socket` syscall), as is creating or joining namespaces (a user namespace
 //!   would hand the agent capabilities of its own).
 //! - **rlimits**: core dumps off; address-space, CPU-time, open-file,
-//!   process and file-size limits when the caller sets them.
+//!   process and file-size limits when the caller sets them. With a group of
+//!   [`crate::cgroup`] the limits hold for the whole session.
 //!
 //! The user can open the network ([`AgentAccess::open_network`]) and Unix
 //! sockets ([`AgentAccess::unix_sockets`]) again.
@@ -57,6 +60,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::cgroup::GroupEntry;
 use crate::egress::{EgressChild, EgressEnforcement, EgressError};
 use crate::plan::landlock_gaps;
 use crate::probe::{HostSupport, Platform};
@@ -107,7 +111,18 @@ pub const AGENT_SYSTEM_READ_EXEC: &[&str] = &[
     "/run/current-system",
     "/home/linuxbrew/.linuxbrew",
     "/proc",
-    "/sys",
+    // `/sys` without `/sys/fs`, where the control groups are: whoever can
+    // write there can lift the limits of a session.
+    "/sys/block",
+    "/sys/bus",
+    "/sys/class",
+    "/sys/dev",
+    "/sys/devices",
+    "/sys/firmware",
+    "/sys/hypervisor",
+    "/sys/kernel",
+    "/sys/module",
+    "/sys/power",
     // Targets of the `/etc/resolv.conf` symbolic link on common distributions.
     "/run/systemd/resolve",
     "/run/resolvconf",
@@ -487,7 +502,8 @@ fn unconfined(reason: &str, egress: EgressEnforcement) -> AgentPlan {
 
 /// The temporary directories that exist here: [`AGENT_TEMP_DIRS`] plus an
 /// absolute `$TMPDIR`. A `$TMPDIR` that leads through a link in another of
-/// them or in the project directory is left out (see [`link_in`]).
+/// them or in the project directory is left out (see [`link_in`]), and so is one
+/// that reaches a control group file system.
 pub fn temp_dirs(project: &Path) -> Vec<PathBuf> {
     temp_dirs_with(project, std::env::var_os("TMPDIR").map(PathBuf::from))
 }
@@ -497,7 +513,8 @@ fn temp_dirs_with(project: &Path, tmpdir: Option<PathBuf>) -> Vec<PathBuf> {
     if let Some(t) = tmpdir.filter(|t| t.is_absolute()) {
         let mut roots = out.clone();
         roots.push(project.to_path_buf());
-        if link_in(&t, &roots).is_none() {
+        let real = std::fs::canonicalize(&t).unwrap_or_else(|_| t.clone());
+        if link_in(&t, &roots).is_none() && !crate::cgroup::overlaps_mount(&real) {
             out.push(t);
         }
     }
@@ -641,6 +658,9 @@ pub fn install_roots(program: &Path) -> Vec<PathBuf> {
 /// network. The proxy variables are set on the command, in place of the
 /// user's.
 ///
+/// With `group` the agent enters that group before it does anything else, and
+/// is not started if it cannot. Linux only.
+///
 /// Unlike [`crate::sandboxed_command`] the rest of the command's environment,
 /// its working directory, stdio and process group are left exactly as the
 /// caller set them: the agent stays the terminal's foreground job with the
@@ -658,6 +678,7 @@ pub fn confine_agent_command(
     profile: &AgentProfile,
     plan: &AgentPlan,
     egress: Option<EgressChild>,
+    group: Option<GroupEntry>,
 ) -> Result<(), AgentSandboxError> {
     crate::egress::check(plan.egress.mode(), egress.as_ref())?;
     if let Some(egress) = &egress {
@@ -686,7 +707,7 @@ pub fn confine_agent_command(
         return Ok(());
     }
     #[cfg(target_os = "linux")]
-    crate::unix::agent::confine(cmd, profile, plan, egress)?;
+    crate::unix::agent::confine(cmd, profile, plan, egress, group)?;
     Ok(())
 }
 
@@ -991,6 +1012,12 @@ mod tests {
         let tmp = |t: &Path| temp_dirs_with(&work, Some(t.to_path_buf()));
         assert!(tmp(&work.join("sub")).contains(&work.join("sub")));
         assert!(!tmp(&work.join("planted")).contains(&work.join("planted")));
+        // Nor if the control groups are below it.
+        let root = Path::new("/");
+        assert_eq!(
+            tmp(root).contains(&root.to_path_buf()),
+            !crate::cgroup::overlaps_mount(root)
+        );
     }
 
     #[test]

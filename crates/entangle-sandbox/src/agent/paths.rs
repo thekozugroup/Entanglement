@@ -25,6 +25,20 @@ fn required(p: &Path, what: &str) -> Result<PathBuf, AgentSandboxError> {
     })
 }
 
+/// `path`, unless it reaches a control group file system: there the agent could
+/// lift the limits of its session, or leave its group.
+fn outside_cgroups(named: &Path, real: PathBuf) -> Result<PathBuf, AgentSandboxError> {
+    if crate::cgroup::overlaps_mount(&real) {
+        return Err(AgentSandboxError::Path {
+            path: named.to_path_buf(),
+            reason: "it is, contains or lies in the cgroup file system, where the agent could \
+                     lift its limits"
+                .into(),
+        });
+    }
+    Ok(real)
+}
+
 /// The allowlist for `profile`, expressed as a [`SandboxProfile`] so that
 /// the Landlock ruleset builder of the native path is reused unchanged. Every
 /// path is canonical and exists (the builder treats profile paths as
@@ -32,6 +46,7 @@ fn required(p: &Path, what: &str) -> Result<PathBuf, AgentSandboxError> {
 pub(crate) fn granted(profile: &AgentProfile) -> Result<SandboxProfile, AgentSandboxError> {
     let program = required(&profile.program, "agent executable")?;
     let project = required(&profile.project_dir, "project directory")?;
+    let project = outside_cgroups(&profile.project_dir, project)?;
     let mut p = SandboxProfile::new(program).network(Network::Open);
     p.resolved = true;
     let mut rx: Vec<PathBuf> = Vec::new();
@@ -70,7 +85,8 @@ pub(crate) fn granted(profile: &AgentProfile) -> Result<SandboxProfile, AgentSan
             // Resolved once: between a check and a second look at the path, a
             // program of an earlier session could change it.
             match resolve_outside(path, &roots) {
-                Ok(real) => list.extend(real.exists().then_some(real)),
+                Ok(real) if real.exists() => list.push(outside_cgroups(path, real)?),
+                Ok(_) => {}
                 Err(link) => {
                     return refuse(format!(
                         "{} is a symbolic link in a directory that agents can write; name the \

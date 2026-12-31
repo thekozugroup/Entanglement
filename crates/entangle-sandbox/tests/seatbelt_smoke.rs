@@ -162,7 +162,7 @@ async fn an_agent_is_confined_to_its_project_and_the_proxy() {
     let run = |req: String| {
         let (proxy, child) = egress::start(options.clone(), EgressMode::HostLoopback).unwrap();
         let mut cmd = std::process::Command::new(testchild());
-        confine_agent_command(&mut cmd, &profile, &pl, Some(child)).unwrap();
+        confine_agent_command(&mut cmd, &profile, &pl, Some(child), None).unwrap();
         async move {
             let r = Supervisor::new("agent", InvokeLimits::default())
                 .invoke(cmd, req.as_bytes())
