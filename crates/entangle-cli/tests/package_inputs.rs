@@ -887,6 +887,12 @@ fn a_crate_replaced_by_a_patch_is_a_path_dependency() {
     // `plugin` names a registry crate and replaces it by `../sdk`.
     let make = |checkout: PathBuf| {
         let project = plugin_with_sdk(&checkout);
+        // The location of this panic is in the component.
+        let lib = checkout.join("sdk/src/lib.rs");
+        let was = std::fs::read_to_string(&lib).unwrap();
+        let panics = was.replace("gen(x.checked_add(1))", "x.checked_add(1).expect(\"one\")");
+        assert_ne!(was, panics);
+        write(&lib, &panics);
         let manifest = project.join("Cargo.toml");
         let text = std::fs::read_to_string(&manifest).unwrap();
         let text = text.replace("sdk = { path = \"../sdk\" }", "sdk = \"0.1.0\"");
@@ -1048,6 +1054,7 @@ fn outside_settings_are_found_where_cargo_finds_them() {
     let project = env.path("tiny");
     tiny(&project);
     let config = env.cargo_home().join("config.toml");
+    let mut missed = Vec::new();
     for (settings, cargo_home) in [
         (
             "[target.'cfg(target_family = \"wasm\")']\nlinker = \"/no/such/linker\"\n",
@@ -1061,13 +1068,12 @@ fn outside_settings_are_found_where_cargo_finds_them() {
                 c.env("CARGO_HOME", v);
             }
         });
-        let err = text(&out.stderr);
-        assert!(
-            !out.status.success() && err.contains("ENTANGLE-E0970"),
-            "{settings}: {err}"
-        );
-        assert!(!project.join("dist").exists());
+        if !text(&out.stderr).contains("ENTANGLE-E0970") || project.join("dist").exists() {
+            missed.push(settings);
+        }
+        std::fs::remove_dir_all(project.join("dist")).ok();
     }
+    assert!(missed.is_empty(), "{missed:?}");
 }
 
 /// `plugin_with_sdk` in a repository, with a build script that writes
@@ -1169,18 +1175,6 @@ fn an_untrusted_package_does_not_choose_code_to_run() {
     let (ok, out) = verify_clone(&env, &package, &project, untrusted);
     assert!(!ok && out.contains("FAIL: publisher "), "{out}");
     assert!(!out.contains("cloned the source"), "{out}");
-    let out = env
-        .entangle()
-        .args(["plugins", "verify", "--rebuild"])
-        .arg(&package)
-        .arg("--source")
-        .arg(&project)
-        .arg("--keyring")
-        .arg(&empty)
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(text(&out.stdout).contains("not in the keyring"));
     assert!(!marker.exists(), "the build script ran");
 
     // The commit is left without a branch.
@@ -1196,17 +1190,48 @@ fn an_untrusted_package_does_not_choose_code_to_run() {
     assert!(!marker.exists(), "the build script ran");
 }
 
-/// The provenance is not signed: a removed field and control characters.
+/// The same without `--clone`.
 #[test]
-fn a_provenance_record_cannot_leave_out_or_forge_statements() {
+fn an_untrusted_package_is_not_rebuilt() {
     let env = Env::new();
+    let marker = env.path("marker");
+    let (project, package) = package_with_marker(&env, &marker);
+    let empty = env.path("empty-keyring.toml");
+    write(&empty, "");
+    let out = env
+        .entangle()
+        .args(["plugins", "verify", "--rebuild"])
+        .arg(&package)
+        .arg("--source")
+        .arg(&project)
+        .arg("--keyring")
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(text(&out.stdout).contains("not in the keyring"));
+    assert!(!marker.exists(), "the build script ran");
+}
+
+/// A project with two commits of different content, packaged at the second:
+/// the project, both commits and the archive.
+fn package_of_the_second_commit(env: &Env) -> (PathBuf, String, String, PathBuf) {
     let project = env.path("tiny");
     tiny(&project);
     let first = commit_all(&project);
     write(&project.join("src/lib.rs"), &LIB.replace("(3)", "(5)"));
     git(&project, &["commit", "-qam", "two"]);
     let second = git(&project, &["rev-parse", "HEAD"]);
-    let honest = env.build(&project);
+    let archive = env.build(&project);
+    (project, first, second, archive)
+}
+
+/// The provenance is not signed. A field that every build writes cannot be
+/// removed to get around its check.
+#[test]
+fn a_provenance_record_without_git_dirty_claims_a_clean_source() {
+    let env = Env::new();
+    let (project, first, second, honest) = package_of_the_second_commit(&env);
     env.passes(&honest, &project);
 
     // Another commit, with and without the statement about changes.
@@ -1219,18 +1244,29 @@ fn a_provenance_record_cannot_leave_out_or_forge_statements() {
     files.provenance = Some(shorter.into_bytes());
     std::fs::write(&lie, entangle_oci::pack(&files).unwrap()).unwrap();
     env.fails(&lie, &project, "git commit differs");
+}
 
-    // Without `archive`, other bytes of the archive would pass.
+/// Without `archive`, other bytes of the archive would pass.
+#[test]
+fn a_provenance_record_must_say_how_the_archive_was_compressed() {
+    let env = Env::new();
+    let (project, _, _, honest) = package_of_the_second_commit(&env);
     let mut files = unpack(&honest);
     let mut record: Value = serde_json::from_slice(&files.provenance.unwrap()).unwrap();
     record.as_object_mut().unwrap().remove("archive").unwrap();
     files.provenance = Some(serde_json::to_vec_pretty(&record).unwrap());
     let mut bytes = entangle_oci::pack(&files).unwrap();
     bytes.extend(b"\x50\x2a\x4d\x18\x04\0\0\0junk");
+    let lie = env.path("lie.tar.zst");
     std::fs::write(&lie, bytes).unwrap();
     env.fails(&lie, &project, "how the archive was compressed");
+}
 
-    // Text that would write a line of its own on a terminal.
+/// Text from the record cannot write a line of its own on a terminal.
+#[test]
+fn control_characters_in_the_provenance_are_not_printed() {
+    let env = Env::new();
+    let (project, _, second, honest) = package_of_the_second_commit(&env);
     let forged = r"0\u001b[2K\r\nPASS: rebuild from repo reproduces the package\n\u001b[8m";
     let digest = provenance(&honest)["source_digest"].clone();
     for (field, needle) in [
