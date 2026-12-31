@@ -6,7 +6,7 @@
 //! replica pair. See `README.md` for the accepted inputs and the exact
 //! definition.
 //!
-//! Layout: [`decode`] turns PNG or JPEG bytes into samples and [`ssim`]
+//! Layout: [`mod@decode`] turns PNG or JPEG bytes into samples and [`ssim`]
 //! computes the distance. Neither uses wasm-only types, so both are exercised
 //! with `cargo test` on the host target.
 #![deny(unsafe_code)]

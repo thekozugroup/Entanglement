@@ -142,6 +142,14 @@ jobs:
           crates/entangle-scheduler/tests/fixtures/build.sh
           git diff --exit-code --stat -- crates/entangle-scheduler/tests/fixtures \
             || { echo "committed metric fixtures differ from a rebuild: run tests/fixtures/build.sh and commit"; exit 1; }
+      # The docs job runs `cargo doc --workspace`, which does not reach these crates.
+      - name: API docs of the metric plugins
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          for d in metric-bleu-4 metric-numerical-l2-relative metric-embedding-cosine metric-image-ssim metric-logprob-kl; do
+            (cd plugins/$d && cargo doc --locked --no-deps)
+          done
       - name: Rebuild caps-probe and compare with the committed blob
         run: |
           crates/entangle-host/fixtures-src/caps-probe/build.sh
