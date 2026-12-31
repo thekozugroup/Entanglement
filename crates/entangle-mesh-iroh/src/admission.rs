@@ -31,7 +31,7 @@ use iroh::endpoint::{Connection, ConnectionError, Incoming, IncomingAddr};
 use tokio::time::timeout;
 use tracing::debug;
 
-use crate::MeshIrohConfig;
+use crate::{MeshIrohConfig, MeshIrohError};
 
 /// QUIC close code: the endpoint does not serve the negotiated ALPN.
 pub(crate) const CLOSE_BAD_ALPN: u32 = 1;
@@ -113,7 +113,7 @@ impl std::fmt::Display for RefusalReason {
 
 /// The refusal `error` stands for, if it is one of this protocol's close
 /// codes for connections that were never read from.
-pub(crate) fn refusal(error: &ConnectionError) -> Option<RefusalReason> {
+fn refusal(error: &ConnectionError) -> Option<RefusalReason> {
     let ConnectionError::ApplicationClosed(close) = error else {
         return None;
     };
@@ -121,6 +121,19 @@ pub(crate) fn refusal(error: &ConnectionError) -> Option<RefusalReason> {
         CLOSE_BUSY => Some(RefusalReason::Busy),
         CLOSE_NOT_ALLOWED => Some(RefusalReason::NotAllowed),
         _ => None,
+    }
+}
+
+/// `error`, or the refusal with which `peer` closed `connection` before it read
+/// anything.
+pub(crate) fn or_refusal(
+    connection: &Connection,
+    peer: PeerId,
+    error: MeshIrohError,
+) -> MeshIrohError {
+    match connection.close_reason().as_ref().and_then(refusal) {
+        Some(reason) => MeshIrohError::Refused { peer, reason },
+        None => error,
     }
 }
 

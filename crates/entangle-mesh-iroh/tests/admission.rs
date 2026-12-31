@@ -132,6 +132,27 @@ async fn a_peer_off_the_allowlist_is_closed_before_anything_is_read() {
     assert_eq!(answer.expect("allowed"), b"hello");
 }
 
+/// The refusal comes while the stream is already in use, so it arrives as an
+/// error of the stream.
+#[tokio::test]
+async fn a_stream_to_a_peer_that_refuses_this_node_says_so() {
+    let (friend, stranger) = (client().await, client().await);
+    let server = server(ServerLimits::default(), &[&friend]).await;
+    echo(&server);
+
+    let conn = stranger
+        .connect_alpn(&address(&server), ALPN_STREAM)
+        .await
+        .expect("the handshake succeeds");
+    let answer = deadline("stranger", async {
+        let mut stream = conn.open_stream().await?;
+        stream.send(b"let me in").await?;
+        stream.recv().await.map(Option::unwrap_or_default)
+    })
+    .await;
+    assert_refused(answer, &server, RefusalReason::NotAllowed);
+}
+
 #[tokio::test]
 async fn strangers_cannot_use_up_the_places_of_allowed_peers() {
     let (friend, stranger) = (client().await, client().await);

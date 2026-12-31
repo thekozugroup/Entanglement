@@ -33,9 +33,10 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use entangle_types::peer_id::PeerId;
-use iroh::endpoint::{RecvStream, SendStream, VarInt};
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
+use crate::admission::or_refusal;
 use crate::error::MeshIrohError;
 use crate::framing::{read_frame_or_eof, read_frame_or_eof_classified, write_frame};
 
@@ -83,6 +84,21 @@ impl AsyncWrite for Writer {
     }
 }
 
+/// The connection a stream was opened on, to name the reason when the peer
+/// refused the connection. The accepting side has none.
+#[derive(Clone)]
+struct Opened {
+    connection: Connection,
+    peer: PeerId,
+}
+
+fn explain(opened: Option<&Opened>, error: MeshIrohError) -> MeshIrohError {
+    match opened {
+        Some(o) => or_refusal(&o.connection, o.peer, error),
+        None => error,
+    }
+}
+
 /// The sending half of a [`FramedStream`].
 ///
 /// Dropping it before [`FramedSend::finish`] has succeeded **resets** a QUIC
@@ -94,6 +110,7 @@ pub struct FramedSend {
     inner: Writer,
     max_frame_bytes: usize,
     finished: bool,
+    opened: Option<Opened>,
 }
 
 impl Drop for FramedSend {
@@ -119,11 +136,15 @@ impl FramedSend {
     /// A payload over the stream's cap is refused with
     /// [`MeshIrohError::FrameTooLarge`] before any byte is written.
     pub async fn send(&mut self, payload: &[u8]) -> Result<(), MeshIrohError> {
-        write_frame(&mut self.inner, payload, self.max_frame_bytes).await?;
-        self.inner
-            .flush()
-            .await
-            .map_err(|e| MeshIrohError::Stream(format!("flushing frame: {e}")))
+        let sent = match write_frame(&mut self.inner, payload, self.max_frame_bytes).await {
+            Ok(()) => self
+                .inner
+                .flush()
+                .await
+                .map_err(|e| MeshIrohError::Stream(format!("flushing frame: {e}"))),
+            Err(e) => Err(e),
+        };
+        sent.map_err(|e| explain(self.opened.as_ref(), e))
     }
 
     /// Finish the send side: the peer's next receive after the frames already
@@ -132,7 +153,8 @@ impl FramedSend {
         self.inner
             .shutdown()
             .await
-            .map_err(|e| MeshIrohError::Stream(format!("finishing stream: {e}")))?;
+            .map_err(|e| MeshIrohError::Stream(format!("finishing stream: {e}")))
+            .map_err(|e| explain(self.opened.as_ref(), e))?;
         self.finished = true;
         Ok(())
     }
@@ -147,6 +169,7 @@ impl FramedSend {
 pub struct FramedRecv {
     inner: BoxedRead,
     max_frame_bytes: usize,
+    opened: Option<Opened>,
 }
 
 impl fmt::Debug for FramedRecv {
@@ -164,7 +187,7 @@ impl FramedRecv {
     /// frames. A frame whose declared length exceeds the cap is refused with
     /// [`MeshIrohError::FrameTooLarge`] before its body is read.
     pub async fn recv(&mut self) -> Result<Option<Vec<u8>>, MeshIrohError> {
-        read_frame_or_eof(&mut self.inner, self.max_frame_bytes).await
+        self.recv_capped(self.max_frame_bytes).await
     }
 
     /// Read the next frame under `cap`, clamped to the stream's own cap.
@@ -173,7 +196,9 @@ impl FramedRecv {
     /// knows (for example the bytes left in a stream's total budget), so an
     /// oversized frame is refused from its header alone.
     pub async fn recv_capped(&mut self, cap: usize) -> Result<Option<Vec<u8>>, MeshIrohError> {
-        read_frame_or_eof(&mut self.inner, cap.min(self.max_frame_bytes)).await
+        read_frame_or_eof(&mut self.inner, cap.min(self.max_frame_bytes))
+            .await
+            .map_err(|e| explain(self.opened.as_ref(), e))
     }
 
     /// Read the next frame under a cap chosen by what the frame is: the
@@ -200,6 +225,7 @@ impl FramedRecv {
             cap_for,
         )
         .await
+        .map_err(|e| explain(self.opened.as_ref(), e))
     }
 
     /// The stream's own per-frame cap.
@@ -261,6 +287,18 @@ impl FramedStream {
         )
     }
 
+    /// This side opened the stream on `connection`: a failure that comes from
+    /// the peer's refusal of the connection is reported as that refusal.
+    pub(crate) fn opened_on(mut self, connection: &Connection) -> Self {
+        let opened = Opened {
+            connection: connection.clone(),
+            peer: self.remote_peer_id,
+        };
+        self.send.opened = Some(opened.clone());
+        self.recv.opened = Some(opened);
+        self
+    }
+
     fn assemble(
         writer: Writer,
         reader: BoxedRead,
@@ -273,10 +311,12 @@ impl FramedStream {
                 inner: writer,
                 max_frame_bytes,
                 finished: false,
+                opened: None,
             },
             recv: FramedRecv {
                 inner: reader,
                 max_frame_bytes,
+                opened: None,
             },
             remote_peer_id: PeerId::from_public_key_bytes(&remote_public_key),
             remote_public_key,

@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
-use crate::admission::{refusal, Admitted, Gate, Slot, CLOSE_BUSY, CLOSE_IDLE};
+use crate::admission::{or_refusal, Admitted, Gate, Slot, CLOSE_BUSY, CLOSE_IDLE};
 use crate::error::MeshIrohError;
 use crate::exchange::{self, Activity, ExchangeLimits, Progress, Watched};
 use crate::framing::{read_frame, read_frame_within, write_frame};
@@ -494,13 +494,7 @@ impl MeshConn {
     /// `error`, or the refusal the peer closed this connection with before
     /// it read anything.
     fn or_refusal(&self, error: MeshIrohError) -> MeshIrohError {
-        match self.inner.close_reason().as_ref().and_then(refusal) {
-            Some(reason) => MeshIrohError::Refused {
-                peer: self.remote_peer_id,
-                reason,
-            },
-            None => error,
-        }
+        or_refusal(&self.inner, self.remote_peer_id, error)
     }
 
     /// The ALPN this connection negotiated.
@@ -514,17 +508,14 @@ impl MeshConn {
     /// Frames are capped at the transport's per-frame cap; see
     /// [`FramedStream`].
     pub async fn open_stream(&self) -> Result<FramedStream, MeshIrohError> {
-        let (send, recv) = self
-            .inner
-            .open_bi()
-            .await
-            .map_err(|e| MeshIrohError::Stream(format!("opening stream: {e}")))?;
-        Ok(FramedStream::from_quic(
-            send,
-            recv,
-            self.remote_public_key,
-            self.max_frame_bytes,
-        ))
+        let (send, recv) =
+            self.inner.open_bi().await.map_err(|e| {
+                self.or_refusal(MeshIrohError::Stream(format!("opening stream: {e}")))
+            })?;
+        Ok(
+            FramedStream::from_quic(send, recv, self.remote_public_key, self.max_frame_bytes)
+                .opened_on(&self.inner),
+        )
     }
 
     /// Wait for the peer to open a framed stream on this connection.
