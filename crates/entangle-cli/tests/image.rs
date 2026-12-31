@@ -370,21 +370,28 @@ async fn a_job_without_a_usable_machine_fails_and_writes_nothing() {
     assert!(text(&out).contains("ENTANGLE-E0567"), "{}", text(&out));
 }
 
-/// `--json | head`: no message when the reader of the output is gone.
+/// `--json | head`: no message when the reader of the output is gone. A row
+/// that is longer than the output buffer fails in another place than a short
+/// one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_closed_output_ends_the_job_quietly() {
     let mesh = Mesh::start().await;
     write_png(&mesh.path("photo.png"), &hazy_scene());
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
-    let mut command = entangle(mesh.tmp.path());
-    command
-        .args(["image", "dehaze", "--json", "photo.png", "-o", "clear.png"])
-        .stdout(writer);
-    let run = tokio::task::spawn_blocking(move || command.output().unwrap());
-    let out = run.await.unwrap();
-    assert_eq!(out.status.code(), Some(141), "{}", text(&out));
-    assert_eq!(out.stderr, b"", "{}", text(&out));
+    let long = format!("{}broken.png", format!("{}/", "d".repeat(200)).repeat(6));
+    std::fs::create_dir_all(mesh.path(&long).parent().unwrap()).unwrap();
+    std::fs::write(mesh.path(&long), "not a PNG").unwrap();
+    for (photo, output) in [("photo.png", "clear.png"), (&long, "none.png")] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = entangle(mesh.tmp.path());
+        command
+            .args(["image", "dehaze", "--json", photo, "-o", output])
+            .stdout(writer);
+        let run = tokio::task::spawn_blocking(move || command.output().unwrap());
+        let out = run.await.unwrap();
+        assert_eq!(out.status.code(), Some(141), "{output}: {}", text(&out));
+        assert_eq!(out.stderr, b"", "{output}: {}", text(&out));
+    }
     assert!(mesh.path("clear.png").exists());
 }
 
