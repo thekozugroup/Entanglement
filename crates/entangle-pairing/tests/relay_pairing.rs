@@ -60,7 +60,7 @@ fn the_endpoint_config_has_the_given_relays_and_no_others() {
 }
 
 /// An address of the other device cannot bring in a relay that this node may
-/// not use.
+/// not use: without a list of its own that is every relay but the public ones.
 #[test]
 fn a_relay_in_an_address_is_used_only_if_allowed() {
     let a: RelayUrl = "https://a.example".parse().unwrap();
@@ -71,12 +71,20 @@ fn a_relay_in_an_address_is_used_only_if_allowed() {
         (PairingRelays::None, false),
         (PairingRelays::Only(vec![b]), false),
         (PairingRelays::Only(vec![a.clone()]), true),
-        (PairingRelays::Public, true),
+        (PairingRelays::Public, false),
     ] {
         let mut peer = peer.clone();
         let taken = relays.restrict(&mut peer);
         assert_eq!(peer.relay.is_some(), kept, "{relays}");
         assert_eq!(taken.is_some(), !kept, "{relays}");
+    }
+    for relay in entangle_mesh_iroh::public_relays() {
+        assert!(PairingRelays::Public.allows(&relay), "{relay}");
+        assert!(!PairingRelays::None.allows(&relay), "{relay}");
+        assert!(!PairingRelays::Only(vec![a.clone()]).allows(&relay));
+    }
+    for url in ["http://a.example", "http://127.0.0.1:8080"] {
+        assert!(!PairingRelays::Public.allows(&url.parse().unwrap()));
     }
 }
 

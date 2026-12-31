@@ -251,6 +251,25 @@ mod tests {
 
     const WINDOW: Duration = Duration::from_secs(5);
 
+    /// What a node of the tailnet that is not paired can hold here.
+    #[test]
+    fn the_beacon_is_bounded() {
+        let policy = AddressPolicy::TailnetOnly;
+        let config = config(loopback(0), policy);
+        assert_eq!(config.address_policy, policy);
+        assert!(config.max_connections <= 16);
+        assert!(config.max_connections_per_peer <= 2);
+        assert!(config.max_frame_bytes <= 1024);
+        for limit in [
+            config.connect_timeout,
+            config.handshake_timeout,
+            config.request_timeout,
+        ] {
+            assert!(limit <= Duration::from_secs(3), "{limit:?}");
+        }
+        assert!(config.idle_timeout <= Duration::from_secs(10));
+    }
+
     fn loopback(port: u16) -> SocketAddr {
         (Ipv4Addr::LOCALHOST, port).into()
     }

@@ -8,9 +8,12 @@ use std::time::Duration;
 
 use entangle_mesh_iroh::{MeshIrohError, MeshTransport as _, RefusalReason};
 use entangle_pairing::mesh::{
-    dial_and_pair, loopback_pairing_config, IrohPeer, PairingListener, PairingMeshError,
+    dial_and_pair, loopback_pairing_config, pairing_transport_config, IrohPeer, PairingListener,
+    PairingMeshError, PairingRelays,
 };
-use entangle_pairing::net::{PairingNetError, PairingWire, RejectReason, PAIRING_PROTOCOL_VERSION};
+use entangle_pairing::net::{
+    PairingNetError, PairingWire, RejectReason, MAX_PAIRING_FRAME_BYTES, PAIRING_PROTOCOL_VERSION,
+};
 use entangle_signing::IdentityKeyPair;
 use tokio::net::UdpSocket;
 
@@ -103,15 +106,31 @@ async fn a_connection_that_never_sends_a_request_is_closed() {
     host.shutdown().await;
 }
 
-/// The defaults are what the module docs say.
+/// The endpoints of `entangle pair` have the limits that the module docs
+/// state, with every kind of relays, and the tests here use the same ones.
 #[test]
 fn the_defaults_are_bounded() {
-    let config = loopback_pairing_config();
-    assert!(config.limits.max_connections <= 8);
-    assert!(config.limits.max_connections_per_peer <= 2);
-    assert!(config.limits.opening_timeout <= Duration::from_secs(10));
-    assert!(config.limits.idle_timeout <= Duration::from_secs(30));
-    assert!(config.receive_window.is_some_and(|w| w <= 64 * 1024));
+    let own = vec!["https://a.example".parse().unwrap()];
+    let real = [
+        PairingRelays::None,
+        PairingRelays::Public,
+        PairingRelays::Only(own),
+    ]
+    .map(|relays| pairing_transport_config("0.0.0.0:0".parse().unwrap(), &relays));
+    let mut configs = real.to_vec();
+    configs.push(loopback_pairing_config());
+    for config in configs {
+        let limits = &config.limits;
+        assert!(limits.max_connections <= 8, "{config:?}");
+        assert!(limits.max_connections_per_peer <= 2, "{config:?}");
+        assert!(limits.max_handshakes <= 4, "{config:?}");
+        assert!(limits.max_handshakes_per_source <= 2, "{config:?}");
+        assert!(limits.handshake_timeout <= Duration::from_secs(5));
+        assert!(limits.opening_timeout <= Duration::from_secs(10));
+        assert!(limits.idle_timeout <= Duration::from_secs(30));
+        assert!(config.receive_window.is_some_and(|w| w <= 64 * 1024));
+        assert_eq!(config.max_frame_bytes, MAX_PAIRING_FRAME_BYTES);
+    }
 }
 
 #[tokio::test]

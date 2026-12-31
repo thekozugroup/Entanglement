@@ -96,7 +96,10 @@ pub use crate::admission::{
 };
 pub use crate::error::{MeshIrohError, REFUSED_CODE};
 pub use crate::exchange::{ExchangeLimits, Progress};
-pub use crate::peer::{format_node_addr, parse_node_addr, parse_relay_url, HostAddr, IrohPeer};
+pub use crate::peer::{
+    format_node_addr, parse_node_addr, parse_relay_url, public_relays, relay_allowed, HostAddr,
+    IrohPeer,
+};
 pub use crate::stream::{
     duplex_pair, FramedRecv, FramedSend, FramedStream, DEFAULT_DUPLEX_BUFFER, STREAM_ABANDONED,
 };

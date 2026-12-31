@@ -398,10 +398,8 @@ impl Routing {
     /// The address `peer` sent while pairing, if its relay may be used: for a
     /// peer without an entry in `[scheduler] peers`, as for the daemon.
     fn paired_address(&self, peer: &TrustedPeer) -> Option<IrohPeer> {
-        let given = parse_node_addr(peer.address.as_deref()?).ok()?;
-        let relay = given.relay.as_ref()?;
-        let allowed = self.relay_urls.is_empty() || self.relay_urls.contains(relay);
-        (self.relay && allowed && given.peer_id == peer.peer_id).then_some(given)
+        let sent = peer.address.as_deref().filter(|_| self.relay)?;
+        IrohPeer::sent_by(peer.peer_id, sent, &self.relay_urls)
     }
 
     /// Whether `iroh` may carry a stream to `peer`, whose long address is
@@ -1138,9 +1136,15 @@ mod tests {
         );
         peer.address = Some(sent.clone());
         let used = |scheduler: &str| routing(scheduler).paired_address(&peer);
-        assert_eq!(used("").map(|p| p.to_node_addr()), Some(sent));
-        assert!(used("relay_urls = [\"https://a.example\"]").is_some());
+        let kept = used("relay_urls = [\"https://a.example\"]").map(|p| p.to_node_addr());
+        assert_eq!(kept.as_deref(), Some(sent.as_str()));
+        assert!(used("").is_none(), "not a public relay");
         assert!(used("relay_urls = [\"https://b.example\"]").is_none());
+        assert!(used("relay = false").is_none());
+        let public = entangle_mesh_iroh::public_relays()[0].to_string();
+        peer.address = Some(sent.replace("https://a.example/", &public));
+        let used = |scheduler: &str| routing(scheduler).paired_address(&peer);
+        assert!(used("").is_some());
         assert!(used("relay = false").is_none());
     }
 

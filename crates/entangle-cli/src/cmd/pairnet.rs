@@ -8,11 +8,12 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use entangle_bin::config::Config;
+use entangle_mesh_iroh::MeshIroh;
 use entangle_mesh_tailscale::{
     check_versions, is_tailnet_ip, AddressPolicy, CliStatusSource, TailnetState, TailscaleStatus,
 };
 use entangle_pairing::mesh::{
-    parse_node_addr, IrohPeer, PairingCandidate, PairingRelays, RelayKey,
+    addresses_with_relay, parse_node_addr, IrohPeer, PairingCandidate, PairingRelays, RelayKey,
 };
 use entangle_pairing::tailnet::{discover_tailnet_hosts, TailnetBeacon, PAIRING_TAILNET_PORT};
 use entangle_signing::IdentityKeyPair;
@@ -23,6 +24,10 @@ const DAEMON_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long `tailscale` may take. A CLI that hangs must not hold up the code.
 const CLI_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Whom pairing talks to on the tailnet port, when it searches and when it
+/// answers.
+const POLICY: AddressPolicy = AddressPolicy::TailnetOnly;
 
 /// What to do where UDP is blocked and the tailnet transport is off (spec
 /// §6.1). Nothing here knows whether UDP is blocked, so it is an "if".
@@ -175,6 +180,19 @@ impl PairNetwork {
         })
     }
 
+    /// [`PairNetwork::daemon_address`] for the pairing endpoint `endpoint`,
+    /// which may take until `relay_by` to connect to its relay.
+    pub async fn address_for_later(
+        &self,
+        endpoint: &MeshIroh,
+        relay_by: tokio::time::Instant,
+    ) -> Option<String> {
+        if self.relay_key == RelayKey::Temporary {
+            return self.daemon_address(&[]);
+        }
+        self.daemon_address(&addresses_with_relay(endpoint, relay_by).await)
+    }
+
     /// Where the daemon of this device can be reached over a relay, to be sent
     /// to the other device: what a running daemon said, or else `pairing`, the
     /// addresses of the pairing endpoint, names the relay, and `[scheduler]
@@ -295,8 +313,7 @@ impl Tailnet {
         window: Duration,
     ) -> Result<Vec<PairingCandidate>, String> {
         let status = self.status().await?;
-        let policy = AddressPolicy::TailnetOnly;
-        discover_tailnet_hosts(local, &status, PAIRING_TAILNET_PORT, policy, window)
+        discover_tailnet_hosts(local, &status, PAIRING_TAILNET_PORT, POLICY, window)
             .await
             .map_err(|e| e.to_string())
     }
@@ -320,8 +337,7 @@ impl Tailnet {
         let beacon = match beacon_ip(self.bind_ip, quic) {
             Ok(ip) => {
                 let bind = SocketAddr::new(ip, PAIRING_TAILNET_PORT);
-                let policy = AddressPolicy::TailnetOnly;
-                TailnetBeacon::start(identity, name, quic.port(), bind, policy)
+                TailnetBeacon::start(identity, name, quic.port(), bind, POLICY)
                     .await
                     .map_err(|e| e.to_string())
             }
@@ -458,7 +474,9 @@ mod tests {
         assert_eq!(*key.public().as_bytes(), own);
         assert_eq!(relays, PairingRelays::Public);
 
-        assert!(n.accept_address(relayed).is_some());
+        let public = entangle_mesh_iroh::public_relays()[0].to_string();
+        let given = relayed.replace("https://a.example/", &public);
+        assert!(n.accept_address(given).is_some());
 
         let silent = network("[mesh]\ntransports = [\"iroh\"]\n").beside_daemon(vec![direct]);
         // Never the address of the endpoint with the temporary key.
@@ -487,11 +505,18 @@ mod tests {
 
         // What is received is kept only if this node may use the relay.
         let kept = |toml: &str| network(toml).accept_address(shown[0].clone());
-        assert!(kept(iroh).is_some());
+        assert!(kept(iroh).is_none(), "not one of the public relays");
         assert!(kept(&format!("{iroh}relay_urls = [\"https://a.example\"]")).is_some());
         assert!(kept(&format!("{iroh}relay_urls = [\"https://b.example\"]")).is_none());
         assert!(kept(&format!("{iroh}relay = false")).is_none());
         assert!(kept("").is_none());
+    }
+
+    /// A host of the LAN is neither answered nor asked over the port for the
+    /// tailnet.
+    #[test]
+    fn only_tailnet_addresses_are_answered_and_asked() {
+        assert_eq!(POLICY, AddressPolicy::TailnetOnly);
     }
 
     #[test]

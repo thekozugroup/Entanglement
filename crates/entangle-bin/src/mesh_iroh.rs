@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use entangle_mesh_iroh::{
-    parse_node_addr, IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, PeerAdmission, RelayUrl,
-    ALPN_SCHEDULER, ALPN_STREAM,
+    IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, PeerAdmission, RelayUrl, ALPN_SCHEDULER,
+    ALPN_STREAM,
 };
 use entangle_mesh_local::Discovery;
 use entangle_peers::{PeerStore, TrustedPeer};
@@ -212,18 +212,16 @@ struct PairedAddress {
 
 impl PairedAddresses {
     /// Make `book` follow `peers`. `allowed` are the relays of `[scheduler]
-    /// relay_urls`; empty allows every relay.
+    /// relay_urls`; empty stands for the public relays
+    /// ([`IrohPeer::sent_by`]).
     fn update(&mut self, book: &PeerDirectory, peers: &[TrustedPeer], allowed: &[RelayUrl]) {
         let now: HashMap<PeerId, (&String, IrohPeer)> = peers
             .iter()
             .filter(|p| p.trust.may_connect())
             .filter_map(|p| {
                 let sent = p.address.as_ref()?;
-                let given = parse_node_addr(sent).ok()?;
-                let relay = given.relay.as_ref()?;
-                let usable =
-                    given.peer_id == p.peer_id && (allowed.is_empty() || allowed.contains(relay));
-                usable.then_some((p.peer_id, (sent, given)))
+                let given = IrohPeer::sent_by(p.peer_id, sent, allowed)?;
+                Some((p.peer_id, (sent, given)))
             })
             .collect();
         self.0.retain(|id, old| {
@@ -383,6 +381,7 @@ pub async fn announce_endpoint(discovery: Arc<Discovery>, endpoint: Slot<Arc<Mes
 #[cfg(test)]
 mod tests {
     use super::*;
+    use entangle_mesh_iroh::{parse_node_addr, parse_relay_url, public_relays};
 
     /// The relay a peer named while pairing is used, also beside an entry of
     /// `[scheduler] peers`, follows a new pairing, and goes with the peer.
@@ -411,19 +410,20 @@ mod tests {
         let configured = configured.unwrap();
         book.insert(configured.clone());
         let mut paired = PairedAddresses::default();
-        paired.update(&book, &[one.clone(), two.clone(), peer(3, None)], &[]);
+        let both = [A, B].map(|url| parse_relay_url(url).unwrap());
+        paired.update(&book, &[one.clone(), two.clone(), peer(3, None)], &both);
         assert_eq!(relay_of(&book, &one).as_deref(), Some(A));
         assert_eq!(relay_of(&book, &two).as_deref(), Some(A));
         assert_eq!(book.lookup(&two.peer_id).unwrap().addr, configured.addr);
         assert_eq!(book.len(), 2);
 
         // Paired again, now with another relay.
-        paired.update(&book, &[peer(1, Some(B)), peer(2, Some(B))], &[]);
+        paired.update(&book, &[peer(1, Some(B)), peer(2, Some(B))], &both);
         assert_eq!(relay_of(&book, &one).as_deref(), Some(B));
         assert_eq!(relay_of(&book, &two).as_deref(), Some(B));
 
         // `relay_urls` names the only relays that may be used.
-        let only_a = [entangle_mesh_iroh::parse_relay_url(A).unwrap()];
+        let only_a = [parse_relay_url(A).unwrap()];
         paired.update(&book, &[peer(1, Some(B)), two.clone()], &only_a);
         assert_eq!(relay_of(&book, &one), None);
         assert_eq!(relay_of(&book, &two).as_deref(), Some(A));
@@ -431,15 +431,25 @@ mod tests {
         // Revoked or removed: only the configured entry is left.
         let mut revoked = one.clone();
         revoked.trust = entangle_peers::TrustLevel::Revoked;
-        paired.update(&book, &[revoked], &[]);
+        paired.update(&book, &[revoked], &both);
         assert!(book.lookup(&one.peer_id).is_none());
         assert_eq!(book.lookup(&two.peer_id), Some(configured));
 
         // An address of another key is not used.
         let mut wrong = peer(4, None);
         wrong.address = one.address.clone();
-        paired.update(&book, &[wrong], &[]);
+        paired.update(&book, &[wrong], &both);
         assert_eq!(book.len(), 1);
+
+        // Without `relay_urls` only the public relays are used.
+        let public = public_relays()[0].to_string();
+        paired.update(&book, &[peer(1, Some(&public)), peer(5, Some(A))], &[]);
+        assert_eq!(relay_of(&book, &one), Some(public));
+        assert_eq!(book.len(), 2);
+        for relay in ["http://127.0.0.1:8080/", "http://a.example/"] {
+            paired.update(&book, &[peer(1, Some(relay))], &[]);
+            assert_eq!(relay_of(&book, &one), None, "{relay}");
+        }
     }
 
     /// Relays and port mapping belong to the `iroh` transport, and each has

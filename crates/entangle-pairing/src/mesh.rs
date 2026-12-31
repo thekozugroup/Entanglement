@@ -7,7 +7,7 @@
 //! can drive the whole flow through `entangle-pairing` alone.
 //!
 //! ```text
-//!   device A: entangle pair --responder      device B: entangle pair
+//!   device A: entangle pair                  device B: entangle pair <code>
 //!   ├─ PairingListener::start                ├─ discover_pairing_hosts()  (mDNS)
 //!   │   ├─ MeshIroh on ALPN_CONTROL          ├─ user picks a device
 //!   │   └─ mDNS beacon (key + port)          ├─ user types the code
@@ -42,7 +42,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use entangle_mesh_iroh::{
-    MeshConn, MeshIroh, MeshIrohConfig, MeshIrohError, MeshTransport, ServerLimits,
+    relay_allowed, MeshConn, MeshIroh, MeshIrohConfig, MeshIrohError, MeshTransport, ServerLimits,
 };
 use entangle_mesh_local::{
     Discovery, DiscoveryConfig, DiscoveryError, LocalPeer, PeerSeen, PAIRING_SERVICE_TYPE,
@@ -73,9 +73,9 @@ pub const DEFAULT_PAIRING_BIND: &str = "0.0.0.0:0";
 
 /// How long to wait for a dial to complete before giving up.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the listener waits for its connection to a relay before it shows
-/// its addresses. Without one by then the addresses are shown without a relay.
-const RELAY_WAIT: Duration = Duration::from_secs(5);
+/// How long an endpoint may take to connect to a relay before its addresses
+/// are shown or sent without one.
+pub const RELAY_WAIT: Duration = Duration::from_secs(5);
 /// How long one request/response round-trip may take.
 const ROUND_TRIP_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the listener spends delivering one response before it gives up on
@@ -169,12 +169,18 @@ impl PairingRelays {
         *self != Self::None
     }
 
-    /// Whether `url`, named by the other device, may be used.
+    /// Whether `url`, named by the other device, may be used
+    /// ([`relay_allowed`]).
     pub fn allows(&self, url: &RelayUrl) -> bool {
+        self.is_on() && relay_allowed(self.urls(), url)
+    }
+
+    /// The relays that were named. None stands for the public ones if relays
+    /// are on.
+    fn urls(&self) -> &[RelayUrl] {
         match self {
-            Self::None => false,
-            Self::Public => true,
-            Self::Only(urls) => urls.contains(url),
+            Self::Only(urls) => urls,
+            Self::None | Self::Public => &[],
         }
     }
 
@@ -218,10 +224,7 @@ pub fn pairing_transport_config(bind: SocketAddr, relays: &PairingRelays) -> Mes
     MeshIrohConfig {
         bind,
         allow_derp_relay: relays.is_on(),
-        relay_urls: match relays {
-            PairingRelays::Only(urls) => urls.clone(),
-            PairingRelays::None | PairingRelays::Public => Vec::new(),
-        },
+        relay_urls: relays.urls().to_vec(),
         alpn: ALPN_CONTROL.to_vec(),
         connect_timeout: DIAL_TIMEOUT,
         request_timeout: ROUND_TRIP_TIMEOUT,
@@ -232,20 +235,13 @@ pub fn pairing_transport_config(bind: SocketAddr, relays: &PairingRelays) -> Mes
     }
 }
 
-/// The same config with relays disabled and bound to `127.0.0.1:0`.
+/// The same config without relays, bound to `127.0.0.1:0`.
 ///
 /// For single-machine harnesses and the in-process tests: no DNS, no relay
 /// fleet, no traffic that leaves the box.
 pub fn loopback_pairing_config() -> MeshIrohConfig {
-    MeshIrohConfig {
-        alpn: ALPN_CONTROL.to_vec(),
-        connect_timeout: DIAL_TIMEOUT,
-        request_timeout: ROUND_TRIP_TIMEOUT,
-        max_frame_bytes: MAX_PAIRING_FRAME_BYTES,
-        receive_window: Some(RECEIVE_WINDOW),
-        limits: LIMITS,
-        ..MeshIrohConfig::loopback()
-    }
+    let bind = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+    pairing_transport_config(bind, &PairingRelays::None)
 }
 
 /// Bind a short-lived QUIC endpoint for pairing whose key is that of
@@ -264,6 +260,15 @@ pub async fn start_pairing_transport_with(
     config: MeshIrohConfig,
 ) -> Result<Arc<MeshIroh>, MeshIrohError> {
     Ok(Arc::new(MeshIroh::start(config, identity).await?))
+}
+
+/// The addresses of `transport`, with the relay it is connected to. If it
+/// uses relays this waits for one, at most until `by`.
+pub async fn addresses_with_relay(transport: &MeshIroh, by: TokioInstant) -> Vec<String> {
+    if transport.config().allow_derp_relay {
+        let _ = tokio::time::timeout_at(by, transport.endpoint().online()).await;
+    }
+    transport.node_addrs_with_relay()
 }
 
 // ── Listener (the device that shows the code) ────────────────────────────────
@@ -435,6 +440,11 @@ impl PairingListener {
         let transport = self.relay_transport.as_ref()?;
         transport.relay_url()?;
         transport.node_addrs_with_relay().into_iter().next()
+    }
+
+    /// The endpoint with the node key.
+    pub fn transport(&self) -> &MeshIroh {
+        &self.transport
     }
 
     /// The socket the endpoint with the node key is bound to.
