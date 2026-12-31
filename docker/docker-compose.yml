@@ -10,7 +10,10 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: entangledev/entangle:dev
+    # A name on "localhost" is never looked up in a public registry, and `build`
+    # never pulls: a failed or missing build cannot start somebody else's image.
+    image: localhost/entangle:dev
+    pull_policy: build
     container_name: entangled
     restart: unless-stopped
 
