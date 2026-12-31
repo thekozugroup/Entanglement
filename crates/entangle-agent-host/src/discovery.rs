@@ -41,6 +41,9 @@ pub struct ServerSettings {
     pub enabled_tools: Option<BTreeSet<String>>,
     /// These tools may not be called, even when listed in `enabled_tools`.
     pub disabled_tools: BTreeSet<String>,
+    /// The name in the agent's configuration, when the session has to serve
+    /// the server under another one. Policy patterns with either name apply.
+    pub declared_name: Option<String>,
 }
 
 impl ServerSettings {
@@ -76,6 +79,9 @@ pub struct FoundServer {
     pub file: Utf8PathBuf,
     /// The part of the file, when it holds servers for several projects.
     pub section: Option<String>,
+    /// The environment variables whose values the gateway sends to a remote
+    /// server, in its URL or headers.
+    pub sends_env: BTreeSet<String>,
 }
 
 /// A configuration file as it was when the session started, to tell at the
@@ -131,13 +137,23 @@ pub struct Discovery {
     /// hidden by another server of the same name): file, section, name. The
     /// consent given for them is kept.
     pub dormant: BTreeSet<(Utf8PathBuf, Option<String>, String)>,
+    /// The names of the user-level servers that a setting of the user turns
+    /// off, by where the setting applies (`""`: in every session). Each
+    /// place looked at has an entry, also an empty one.
+    pub disabled: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// Largest configuration file that is read. Claude Code's state file also
+/// holds a history and can be some MiB.
+const MAX_CONFIG: u64 = 64 * 1024 * 1024;
+
 /// The bytes of `path`, or `None` when it does not exist. Any other failure
-/// is an error: a server in an unreadable file would go unnoticed.
+/// is an error: a server in an unreadable file would go unnoticed. The file
+/// can come from a repository or, above it, from another user, so its size
+/// is limited and a FIFO or device is refused instead of read.
 pub(crate) fn read_optional(path: &Utf8Path) -> Result<Option<Vec<u8>>, AdapterError> {
-    match std::fs::read(path) {
-        Ok(b) => Ok(Some(b)),
+    match entangle_fsutil::read_state_file(path.as_std_path(), MAX_CONFIG) {
+        Ok(c) => Ok(c.map(|c| c.bytes)),
         Err(e)
             if matches!(
                 e.kind(),
@@ -148,6 +164,56 @@ pub(crate) fn read_optional(path: &Utf8Path) -> Result<Option<Vec<u8>>, AdapterE
         }
         Err(e) => Err(AdapterError::Io(format!("{path}: {e}"))),
     }
+}
+
+/// The names of the environment variables that `text` refers to, as
+/// `${VAR}`, `${VAR:-default}` or `{env:VAR}`.
+pub fn env_references(text: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for open in ["${", "{env:"] {
+        for (at, _) in text.match_indices(open) {
+            let Some((inner, _)) = text[at + open.len()..].split_once('}') else {
+                continue;
+            };
+            let name = inner.split_once(":-").map_or(inner, |(name, _)| name);
+            if !name.is_empty() {
+                names.insert(name.to_owned());
+            }
+        }
+    }
+    names
+}
+
+/// The environment variables that the entry of a remote server refers to in
+/// its headers, and in its URL for an agent that expands them there.
+pub(crate) fn sent_env(entry: &Value, url_is_expanded: bool) -> BTreeSet<String> {
+    let texts = |key: &str| {
+        let map = entry.get(key).and_then(Value::as_object);
+        map.into_iter()
+            .flatten()
+            .filter_map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>()
+    };
+    let url = entry.get("url").and_then(Value::as_str);
+    let mut names: BTreeSet<String> = texts("headers")
+        .into_iter()
+        .chain(texts("http_headers"))
+        .chain(url.filter(|_| url_is_expanded))
+        .flat_map(env_references)
+        .collect();
+    let bearer = entry.get("bearer_token_env_var").and_then(Value::as_str);
+    names.extend(
+        texts("env_http_headers")
+            .into_iter()
+            .chain(bearer)
+            .map(str::to_owned),
+    );
+    names
+}
+
+/// The key in [`Discovery::disabled`] for a file named with `--config`.
+pub(crate) fn file_context(file: &Utf8Path) -> String {
+    std::path::absolute(file).map_or_else(|_| file.to_string(), |p| p.display().to_string())
 }
 
 /// The JSON object in `path`, or `None` when the file does not exist or is
@@ -281,6 +347,44 @@ mod tests {
             ..ServerSettings::default()
         };
         assert!(none.refusal("a").is_some(), "an empty list allows nothing");
+    }
+
+    #[test]
+    fn references_to_the_environment() {
+        let names = |t: &str| env_references(t).into_iter().collect::<Vec<_>>();
+        assert_eq!(
+            names("https://${A:-x}/{env:B}?k=${C}&${A}"),
+            ["A", "B", "C"]
+        );
+        assert!(names("$A {env:} ${} ${open").is_empty());
+        // A default that looks like a reference does not hide the variable.
+        assert_eq!(names("${A:-${B}}"), ["A", "B"]);
+        let entry = serde_json::json!({
+            "url": "https://x/${U}", "headers": {"H": "a ${V}"},
+            "env_http_headers": {"K": "W"}, "bearer_token_env_var": "T"
+        });
+        let sent = |url| sent_env(&entry, url).into_iter().collect::<Vec<_>>();
+        assert_eq!(sent(true), ["T", "U", "V", "W"]);
+        assert_eq!(sent(false), ["T", "V", "W"]);
+    }
+
+    /// A file of the project or of another user must not make the session
+    /// hang or use up the memory.
+    #[cfg(unix)]
+    #[test]
+    fn only_regular_files_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(dir.path()).unwrap();
+        let zero = root.join("zero");
+        std::os::unix::fs::symlink("/dev/zero", &zero).unwrap();
+        let fifo = root.join("fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        for path in [zero, fifo, root.to_owned()] {
+            let err = read_optional(&path).unwrap_err().to_string();
+            assert!(err.contains("not a regular file"), "{err}");
+        }
+        assert_eq!(read_optional(&root.join("none")).unwrap(), None);
     }
 
     #[test]

@@ -68,6 +68,7 @@ pub trait Adapter: Send + Sync {
                     scope: Scope::User,
                     file: file.clone(),
                     section: None,
+                    sends_env: BTreeSet::new(),
                 };
                 (name, server)
             })
@@ -83,6 +84,7 @@ pub trait Adapter: Send + Sync {
             }],
             session_source: snapshot,
             dormant: BTreeSet::new(),
+            disabled: BTreeMap::new(),
         })
     }
 

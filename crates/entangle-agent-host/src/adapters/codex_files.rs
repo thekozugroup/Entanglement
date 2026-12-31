@@ -16,8 +16,8 @@
 
 use super::{parse_server_entry, ConfigFormat, McpServerSpec, Snapshot};
 use crate::discovery::{
-    current_dir, duration, env_dir, home, read_optional, repository_dirs, strings, Discovery,
-    FoundServer, Original, Scope, ServerSettings,
+    current_dir, duration, env_dir, file_context, home, read_optional, repository_dirs, sent_env,
+    strings, Discovery, FoundServer, Original, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -191,6 +191,7 @@ impl CodexFiles {
 
         let mut servers = BTreeMap::new();
         let mut dormant = BTreeSet::new();
+        let mut disabled = BTreeSet::new();
         let mut routed = toml::Table::new();
         for (name, parts) in &merged {
             let mut entry = json!({});
@@ -206,7 +207,13 @@ impl CodexFiles {
                 .find(|(l, e)| connection(e) && (!by_project || l.scope == Scope::Project))
                 .or(parts.last())
                 .map_or(&user, |(l, _)| l);
-            let user_part = parts.iter().find(|(l, _)| l.scope == Scope::User);
+            // The same among the user's own files.
+            let own = || parts.iter().rev().filter(|(l, _)| l.scope == Scope::User);
+            let user_part = own().find(|(_, e)| connection(e)).or(own().next());
+            let enabled = own().find_map(|(_, e)| e.get("enabled"));
+            if enabled == Some(&Value::Bool(false)) {
+                disabled.insert(name.clone());
+            }
             let keep_consent = |dormant: &mut BTreeSet<_>| {
                 if let Some((l, _)) = user_part {
                     dormant.insert((l.file.clone(), None, name.clone()));
@@ -258,11 +265,20 @@ impl CodexFiles {
                 shown.clone(),
                 toml::Value::try_from(&entry).map_err(|e| AdapterError::Parse(e.to_string()))?,
             );
+            let declared_name = (shown != *name).then(|| name.clone());
             servers.insert(
                 shown,
                 FoundServer {
                     run: spec.clone(),
-                    settings: settings(&entry, &spec),
+                    settings: ServerSettings {
+                        declared_name,
+                        ..settings(&entry, &spec)
+                    },
+                    sends_env: match spec {
+                        // Codex does not expand references in a URL.
+                        McpServerSpec::Http { .. } => sent_env(&entry, false),
+                        _ => BTreeSet::new(),
+                    },
                     declared: spec,
                     scope: if by_project {
                         Scope::Project
@@ -308,6 +324,14 @@ impl CodexFiles {
             },
             originals,
             dormant,
+            disabled: BTreeMap::from([(
+                if self.explicit {
+                    file_context(&self.user)
+                } else {
+                    String::new()
+                },
+                disabled,
+            )]),
         })
     }
 
@@ -512,6 +536,7 @@ fn settings(entry: &Value, spec: &McpServerSpec) -> ServerSettings {
             .or_else(|| duration(entry.get("startup_timeout_ms"), Duration::from_millis(1))),
         enabled_tools: strings(entry.get("enabled_tools")),
         disabled_tools: strings(entry.get("disabled_tools")).unwrap_or_default(),
+        declared_name: None,
     }
 }
 
@@ -618,6 +643,8 @@ required = true
         assert_eq!(s.startup_timeout, Some(Duration::from_secs(200)));
         assert!(s.refusal("read").is_none());
         assert!(s.refusal("list").is_some() && s.refusal("write").is_some());
+        let off = BTreeMap::from([(String::new(), BTreeSet::from(["off".to_owned()]))]);
+        assert_eq!(d.disabled, off);
 
         let (config, overrides) = f.session();
         assert!(overrides.is_empty(), "nothing to override");
@@ -704,6 +731,11 @@ required = true
             assert_eq!(o[name]["enabled"].as_bool(), Some(false), "{name}");
             assert!(o[name].get(key).is_some(), "{name}");
         }
+        // A policy pattern with the name in the file still applies.
+        let declared = |n: &str| d.servers[n].settings.declared_name.as_deref();
+        assert_eq!((declared("p-project"), declared("h")), (Some("p"), None));
+        // `stopped` was turned off by the project, not by the user.
+        assert!(d.disabled[""].is_empty(), "{:?}", d.disabled);
         // Consent for the user's own entries is kept.
         assert_eq!(d.dormant.len(), 3, "{:?}", d.dormant);
     }
@@ -744,6 +776,14 @@ required = true
         assert_eq!(names(&d), ["s-routed"]);
         assert_eq!(d.servers["s-routed"].scope, Scope::User);
         assert_eq!(d.servers["s-routed"].file, f.root.join("system.toml"));
+        // Defined by the user as well, and disabled: consent was given for
+        // the file that says what the server is.
+        let own = "[mcp_servers.s]\ncommand = \"mine\"\nenabled = ";
+        f.write("codex/config.toml", &format!("{own}true\n"));
+        assert_eq!(f.discover().servers["s-routed"].file, f.files.user);
+        f.write("codex/config.toml", &format!("{own}false\n"));
+        let kept = BTreeSet::from([(f.files.user.clone(), None, "s".to_owned())]);
+        assert_eq!(f.discover().dormant, kept);
     }
 
     /// A home directory that is a repository: Codex would read the user's
