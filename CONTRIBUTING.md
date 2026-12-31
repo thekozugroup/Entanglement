@@ -73,15 +73,18 @@ We follow the [Contributor Covenant 2.1](CODE_OF_CONDUCT.md). Reports to `conduc
 ## Supply-chain audits
 
 ```bash
-cargo install cargo-vet cargo-deny cargo-audit
+cargo install cargo-deny cargo-audit
+cargo install cargo-vet --version 0.10.5 --locked
 cargo deny check          # bans / licenses / advisories / sources
 cargo audit               # RustSec database
-cargo vet                 # supply-chain audit set; populate with `cargo vet certify <crate>`
+cargo vet --locked        # every dependency is audited or exempted
 ```
 
-The `supply-chain/` directory holds the workspace's vet config and audit set.
-Phase 1 ships the seed (`config.toml` + an empty `audits.toml`); maintainers
-certify crates as they review them.
+After a change of `Cargo.lock`, run `cargo vet regenerate exemptions` and commit
+the result. The direct dependencies of the trust layer are pinned with `=` in the
+root `Cargo.toml`. [`supply-chain/README.md`](supply-chain/README.md) has the
+steps for changing such a version and the policy, and says what an exemption
+means.
 
 ## Iteration sprint
 

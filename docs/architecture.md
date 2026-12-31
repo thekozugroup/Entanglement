@@ -1887,6 +1887,10 @@ LOC count of first-party crates is half the story. The actual security-review su
 
 - **vendored**: source is committed to the monorepo as a git subtree (currently only `wasmtime`); patches are applied on our schedule. **Honest framing:** the *first-party* L1+L2 LOC budget (<25k) is small. The *real* trust footprint, including transitive deps, is dominated by Wasmtime (~hundreds of kLOC of Cranelift + WASI implementations). We don't pretend otherwise. The discipline is: minimize first-party trust, vendor and pin the largest transitive trust dep, and track upstream security disclosures for every dep in this table. The full audit list lives in `docs/supply-chain/` and is reviewed yearly. ---
 
+*Implementation note: the direct third-party dependencies of the trust layer (the crates of `docs/trust-footprint.toml` and the first-party crates that they depend on), and `iroh` and `mdns-sd`, are pinned with `=x.y.z` in the root `Cargo.toml`; `tools/xtask/tests/supply_chain.rs` checks this. `entangle-types` states ranges, and so does `entangle-sdk`, because plugin projects build both with lockfiles of their own. Dependencies that only crates outside the trust layer use have ranges. `Cargo.lock` fixes every other version, and the build and test commands of CI use `--locked`. wasmtime is not vendored. The tables above name some crates that are not used; `Cargo.toml` is the list.*
+
+*Implementation note (cargo-vet): the audit store is `supply-chain/` in the root of the repository, not `docs/supply-chain/`. CI checks that every dependency in `Cargo.lock` has an imported audit or an exemption. The project has no audit of its own yet, and many crates, including crates that the tables above mark with ✓, are exemptions, which means that they are not reviewed to the level that the policy asks for. The ✓ marks state the aim; `supply-chain/config.toml` states the facts.*
+
 ## 11. Threat Model
 
 | # | Threat | Mitigation |
@@ -2432,6 +2436,8 @@ ATC-BUS-2 (rotation note freshness)
 | Reproducible release | 2 | §12 / §12.1 |
 | Bus-factor | 2 | §12.1 |
 | **Total** | **35** | — |
+
+*Implementation note: `crates/entangle-atc-matrix` shows that each ID has a test. The CI job `acceptance-matrix` shows the results: `cargo xtask acceptance` reads the output of `cargo test` on the four platforms of the `test` job, writes a table of ID and platform to the summary of the run, and fails when an ID did not pass where it is tested. `docs/acceptance.toml` lists the IDs that are tested on one operating system only (ATC-MAX-1 to ATC-MAX-3: Linux), so for those the statement above holds for that system alone. The three-host build of ATC-PKG-2 (`reproducibility.yml`) and the real cosign check of ATC-REL-1 (`release.yml`) are not part of the table.*
 
 Each acceptance test is a falsifiable proposition. The spec asserts: **Phase 1 is "done" iff all 35 propositions pass on CI.** No proposition relaxes; if a proposition cannot be implemented as written, the spec is wrong and the next revision documents the change.
 

@@ -23,6 +23,9 @@
 //!
 //! Run with: `cargo test -p entangle-atc-matrix -- --nocapture` to print the
 //! matrix.
+//!
+//! The matrix shows that tests exist, not that they pass. `cargo xtask
+//! acceptance` reads the test output of the CI platforms for that.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -33,6 +36,11 @@ const SPEC_REL: &str = "docs/architecture.md";
 /// Directories (relative to the workspace root) that are scanned for tests
 /// (`tools/` holds the xtask governance tests, ATC-BUS-1/2).
 const SCAN_DIRS: &[&str] = &["crates", "plugins", "tools"];
+
+/// The IDs of §16, shared with `cargo xtask acceptance`.
+#[path = "../../../tools/xtask/src/spec_ids.rs"]
+mod spec_ids;
+use spec_ids::spec_ids;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -57,37 +65,6 @@ fn workspace_root() -> std::path::PathBuf {
         .and_then(Path::parent)
         .expect("workspace root is two levels above the crate")
         .to_path_buf()
-}
-
-/// Collect the IDs defined in §16, mapped to the spec line where each is
-/// first defined. Only the §16 block (from the first `### 16.` heading up to
-/// `### Acceptance summary`) is scanned, so forward references elsewhere in
-/// the spec do not create phantom requirements.
-fn spec_ids(spec: &str) -> BTreeMap<String, usize> {
-    let id_re = regex::Regex::new(r"\bATC-([A-Z]+(?:-[A-Z]+)?)-(\d+)\b").unwrap();
-    let mut in_block = false;
-    let mut out = BTreeMap::new();
-    for (i, line) in spec.lines().enumerate() {
-        if line.starts_with("### 16.") {
-            in_block = true;
-        } else if line.starts_with("### Acceptance summary") {
-            break;
-        }
-        if !in_block {
-            continue;
-        }
-        // Definition sites are lines that begin with the ID (inside the
-        // fenced blocks), not prose mentions.
-        let trimmed = line.trim_start();
-        if !trimmed.starts_with("ATC-") {
-            continue;
-        }
-        if let Some(cap) = id_re.captures(trimmed) {
-            let id = format!("ATC-{}-{}", &cap[1], &cap[2]);
-            out.entry(id).or_insert(i + 1);
-        }
-    }
-    out
 }
 
 /// Classify the body of the function starting at `lines[start]`.

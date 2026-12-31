@@ -12,13 +12,17 @@ rust-version.workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+# Plugin projects build this crate, through entangle-sdk, in workspaces with
+# lockfiles of their own. So the requirements here are ranges and do not come
+# from the pins of the root Cargo.toml. In this workspace the pins still apply:
+# other crates of the trust layer require the same dependencies.
 [dependencies]
-serde = { workspace = true, features = ["derive"] }
-thiserror = { workspace = true }
-blake3 = { workspace = true }
-hex = { workspace = true }
-semver = { workspace = true, features = ["serde"] }
-uuid = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+blake3 = "1"
+hex = "0.4"
+semver = { version = "1", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }

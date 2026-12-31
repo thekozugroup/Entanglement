@@ -54,7 +54,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 # version in step with `[workspace.package] version` in the root Cargo.toml.
 entangle-types = { path = "../entangle-types", version = "0.1.0" }
 wit-bindgen = { version = "0.57", default-features = false, features = ["macros"] }
-serde = { workspace = true, features = ["derive"] }
+# A range, not the pin of the root Cargo.toml: see entangle-types.
+serde = { version = "1", features = ["derive"] }
 
 [lib]
 crate-type = ["rlib"]
