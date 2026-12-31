@@ -107,6 +107,29 @@ fn round_trip_restores_identity_peers_and_keyring_bit_for_bit() {
     assert_eq!(kp.fingerprint_hex(), peer_id);
 }
 
+/// An archive of an earlier release restores
+/// (`tests/fixtures/biscuit6-dalek2/README.md`).
+#[test]
+fn an_older_archive_restores() {
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/biscuit6-dalek2");
+    let work = TempDir::new().unwrap();
+    let pass = passfile(work.path(), "correct horse battery");
+    let new = TempDir::new().unwrap();
+    restore(new.path(), &fixtures.join("node.backup"), &pass, &[]).success();
+
+    let dir = new.path().join(".entangle");
+    let identity = std::fs::read_to_string(dir.join("identity.key")).unwrap();
+    assert_eq!(identity, IdentityKeyPair::from_seed(&[0x11; 32]).to_pem());
+    for f in ["peers.toml", "keyring.toml", "revoked-tokens.toml"] {
+        assert_eq!(
+            std::fs::read(dir.join(f)).unwrap(),
+            std::fs::read(fixtures.join("state").join(f)).unwrap(),
+            "{f}"
+        );
+    }
+}
+
 #[test]
 fn config_is_excluded_unless_asked_for() {
     let old = TempDir::new().unwrap();

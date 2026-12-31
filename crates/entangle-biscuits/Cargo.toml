@@ -28,3 +28,4 @@ zeroize          = { workspace = true }
 [dev-dependencies]
 # NOTE: biscuit-quote is not needed since we use the string-based API
 proptest = { workspace = true }
+serde_json = { workspace = true }

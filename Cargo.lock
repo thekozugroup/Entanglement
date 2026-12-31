@@ -1720,6 +1720,7 @@ dependencies = [
  "proptest",
  "rand_core 0.6.4",
  "serde",
+ "serde_json",
  "thiserror 2.0.24",
  "zeroize",
 ]
@@ -2016,7 +2017,9 @@ dependencies = [
 name = "entangle-peers"
 version = "0.1.0"
 dependencies = [
+ "entangle-biscuits",
  "entangle-fsutil",
+ "entangle-signing",
  "entangle-types",
  "hex",
  "parking_lot",
@@ -2135,6 +2138,7 @@ dependencies = [
  "rand_core 0.6.4",
  "regex",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.24",
  "toml 0.8.23",
