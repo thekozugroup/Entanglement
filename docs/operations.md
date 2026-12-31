@@ -1211,8 +1211,8 @@ the profile; everything else is denied.
 | process | no capabilities (ambient, bounding, effective, permitted and inheritable sets emptied — a daemon run as root does not hand root to its plugins), a fresh, empty session keyring (the daemon's or login session's keys are not reachable; with seccomp the key syscalls are refused outright), `no_new_privs`, `RLIMIT_CORE=0`, address-space / CPU-time / fd rlimits, inherited fds closed at exec, empty environment, own process group (killed on timeout or when the invocation is dropped), killed if the spawning daemon/CLI dies (`PR_SET_PDEATHSIG`). |
 
 Fallbacks: **bubblewrap** when Landlock is absent, and for a plugin without
-network grant when Landlock is below ABI 3 (kernel older than 6.2), which does not
-restrict truncation. In that second case the daemon first runs `true` under `bwrap`
+network grant and without `host.docker-socket` when Landlock is below ABI 3 (kernel
+older than 6.2), which does not restrict truncation. In that second case the daemon first runs `true` under `bwrap`
 with the same options: a host can allow user and network namespaces and refuse the
 others that `bwrap` needs, as `packaging/entangled.service` does. `bwrap` installs the
 same seccomp filter. Without a `bwrap` that works such a host uses Landlock, and the

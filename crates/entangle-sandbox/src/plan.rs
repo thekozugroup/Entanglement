@@ -379,11 +379,13 @@ fn plan_linux(
         }
         let net_namespace = host.user_namespaces;
         let seccomp = host.seccomp;
-        if let Some(path) = host
-            .bubblewrap
-            .as_ref()
-            .filter(|_| abi < 3 && host.bubblewrap_runs == Some(true))
-        {
+        // Not for a program that may use Unix sockets, such as the Docker
+        // plugin: bubblewrap hides the socket's directory and the directories
+        // it mounts, and the daemon behind such a socket can change files
+        // without the program's own system calls.
+        let prefer_bubblewrap =
+            abi < 3 && !profile.allow_unix_sockets && host.bubblewrap_runs == Some(true);
+        if let Some(path) = host.bubblewrap.as_ref().filter(|_| prefer_bubblewrap) {
             return Ok(bubblewrap(path, host, NetworkIsolation::Denied));
         }
         let landlock_net = abi >= 4;
@@ -633,6 +635,8 @@ mod tests {
             // Its network is all or nothing.
             assert!(!uses_bwrap(&net(), &host));
             assert!(!uses_bwrap(&no_net().network(Network::Scoped), &host));
+            // It hides what a program with a Unix socket needs.
+            assert!(!uses_bwrap(&no_net().allow_unix_sockets(true), &host));
             // Where it does not run, Landlock still works: without user
             // namespaces, and where only user and network namespaces are
             // allowed, as in packaging/entangled.service.
