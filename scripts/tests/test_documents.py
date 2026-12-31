@@ -14,10 +14,10 @@ from shell_fixture import tool_directory, write_executable
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Logs its name and arguments. FIXTURE_FAIL names the one stub that fails.
+# Logs its name and arguments. Calls that match the pattern FIXTURE_FAIL fail.
 STUB = r"""#!/bin/sh
 printf '%s\n' "${0##*/} $*" >> "$FIXTURE_LOG"
-[ "${0##*/}" != "${FIXTURE_FAIL:-}" ]
+case "${0##*/} $*" in ${FIXTURE_FAIL:-}) exit 1 ;; esac
 """
 
 GIT = r"""#!/bin/sh
@@ -69,9 +69,11 @@ class Documents(unittest.TestCase):
         self.assertTrue((self.work / ".local/bin").is_dir())
         for suffix in (".sha256", ".b3", ".sigstore", ".ed25519"):
             self.assertTrue(any(call.endswith(f".tar.gz{suffix}") for call in calls), suffix)
-        for failing in ("verify-release.sh", "tar"):
+        # Without the .ed25519 file verify-release.sh can succeed, so the failed
+        # download itself has to stop the block.
+        for last, failing in enumerate(calls):
             with self.subTest(failing=failing):
-                self.assertIn(failing, self.run_block(block, FIXTURE_FAIL=failing)[-1])
+                self.assertEqual(self.run_block(block, FIXTURE_FAIL=failing), calls[: last + 1])
 
     def test_nothing_is_signed_without_the_commit_of_the_tag(self):
         self.stub("cosign", "entangle", "shred")
@@ -89,7 +91,7 @@ class Documents(unittest.TestCase):
         self.assertTrue(any(call.startswith("entangle release sign") for call in calls))
         self.clean()
         calls = self.run_block(
-            block, FIXTURE_COMMIT=f"{commit}\trefs/tags/v0.1.0^{{}}\n", FIXTURE_FAIL="cosign"
+            block, FIXTURE_COMMIT=f"{commit}\trefs/tags/v0.1.0^{{}}\n", FIXTURE_FAIL="cosign *"
         )
         self.assertEqual(len(calls), 1)
 

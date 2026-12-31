@@ -450,14 +450,13 @@ TARGET=x86_64-unknown-linux-gnu
 BASE="https://github.com/thekozugroup/Entanglement/releases/download/${TAG}"
 TARBALL="entanglement-${TAG}-${TARGET}.tar.gz"
 
-curl -fsSLO "${BASE}/${TARBALL}"
-curl -fsSLO "${BASE}/${TARBALL}.sha256"
-curl -fsSLO "${BASE}/${TARBALL}.b3"
-curl -fsSLO "${BASE}/${TARBALL}.sigstore"
-curl -fsSLO "${BASE}/${TARBALL}.ed25519"
-
 # From a repository checkout. Each step runs only if the one before succeeded.
-./scripts/verify-release.sh "${TARBALL}" &&
+curl -fsSLO "${BASE}/${TARBALL}" &&
+  curl -fsSLO "${BASE}/${TARBALL}.sha256" &&
+  curl -fsSLO "${BASE}/${TARBALL}.b3" &&
+  curl -fsSLO "${BASE}/${TARBALL}.sigstore" &&
+  curl -fsSLO "${BASE}/${TARBALL}.ed25519" &&
+  ./scripts/verify-release.sh "${TARBALL}" &&
   tar -xzf "${TARBALL}" &&
   mkdir -p ~/.local/bin &&
   install -m0755 "entanglement-${TAG}-${TARGET}/entangle"  ~/.local/bin/ &&
