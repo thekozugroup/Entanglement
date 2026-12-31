@@ -788,10 +788,12 @@ dialling.
 
 Discovery probes the nodes that `tailscale status` lists as online every 60 s,
 and earlier when that list changes: a node that comes online is found within a
-few seconds, or within about 15 s if a round has only just begun. A node that
-was already online when `entangled` was started on it is found by the next
-60 s round. The output of the `tailscale` command is limited to 32 MiB and
-10 s; beyond either, the poll fails with `ENTANGLE-E0649`.
+few seconds, or within about 15 s if a round has only just begun. When the list
+has changed, or a peer that answered before does not, and some node does not
+answer, up to six more rounds follow at intervals of 10 s. A node on which
+`entangled` starts later than that is found by the next 60 s round. The output
+of the `tailscale` command is limited to 32 MiB and 10 s; beyond either, the
+poll fails with `ENTANGLE-E0649`.
 
 The trusted peers that a discovery round finds are also workers a task can be
 placed on, until they leave the tailnet or the tailnet stops being `active`

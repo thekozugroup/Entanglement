@@ -116,15 +116,24 @@ pub const DISCOVERY_INTERVAL: Duration = Duration::from_secs(60);
 /// not have the whole tailnet probed at every poll.
 const CHANGE_GAP: Duration = Duration::from_secs(10);
 
+/// How many rounds follow each other at the distance of [`CHANGE_GAP`] when an
+/// online node came or a peer went missing, while some node does not answer.
+/// The tailnet reports a node as online before packets reach it, and does not
+/// report at all that `entangled` starts on it, so one round is not enough. They
+/// span about one regular interval.
+const EARLY_ROUNDS: u32 = 6;
+
 /// The discovery task: a round every `every`, on each liveness change, and
 /// when the set of online tailnet nodes changes (at the earliest
-/// 10 s after the last round began), while the tailnet is active.
+/// 10 s after the last round began), while the tailnet is active. A round that
+/// finds a change and leaves a node unanswered is repeated soon
+/// ([`EARLY_ROUNDS`]).
 /// Whenever it is not active the candidate set is cleared, so no peer stays
 /// reachable via a tailnet that is down (spec §6.1.1 degradation); the next
 /// active round re-enumerates. Returns when the liveness poller goes away.
 ///
-/// A node that is online but does not run Entanglement yet is found by the
-/// next periodic round: its start is not visible in the tailnet's status.
+/// A node on which Entanglement starts later is found by the next periodic
+/// round: its start is not visible in the tailnet's status.
 pub async fn run_discovery(
     t: MeshTailscale,
     state: watch::Receiver<LivenessSnapshot>,
@@ -169,7 +178,11 @@ async fn run_discovery_with_gap(
     gap: Duration,
     workers: Option<Arc<WorkerFeed>>,
 ) {
+    let mut nodes = BTreeSet::new();
+    let mut peers = BTreeSet::new();
+    let mut early = 0;
     loop {
+        let mut wait = every;
         let mut probed = BTreeSet::new();
         let mut not_before = tokio::time::Instant::now();
         let active = state.borrow().is_active();
@@ -180,11 +193,23 @@ async fn run_discovery_with_gap(
                 not_before += gap;
                 let found = t.discover(&st).await;
                 tracing::debug!(candidates = found.len(), "mesh.tailscale discovery round");
+                let answered: BTreeSet<_> = found.iter().map(|p| p.peer_id).collect();
+                if probed != nodes || !peers.is_subset(&answered) {
+                    early = EARLY_ROUNDS;
+                }
+                if early > 0 && found.len() < probed.len() {
+                    early -= 1;
+                    wait = gap.min(every);
+                }
+                nodes.clone_from(&probed);
+                peers = answered;
                 if let Some(w) = &workers {
                     w.set_tailnet(found);
                 }
             }
         } else {
+            nodes.clear();
+            peers.clear();
             let dropped = t.clear_candidates();
             if let Some(w) = &workers {
                 w.set_tailnet(Vec::new());
@@ -201,7 +226,7 @@ async fn run_discovery_with_gap(
             tokio::time::sleep_until(not_before).await;
         };
         tokio::select! {
-            _ = tokio::time::sleep(every) => {}
+            _ = tokio::time::sleep(wait) => {}
             r = state.changed() => if r.is_err() { return },
             () = changed, if active => {}
         }
@@ -652,6 +677,53 @@ mod discovery_tests {
             eventually(|| a.candidates().is_empty()).await,
             "B went offline"
         );
+        task.abort();
+    }
+
+    /// A node whose daemon does not answer the first round is asked again soon,
+    /// not at the next periodic round (here an hour away).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_node_that_does_not_answer_yet_is_asked_again() {
+        let lo = |last: u8| std::net::IpAddr::from([127, 0, 0, last]);
+        let cfg = |ip, port| MeshTailscaleConfig {
+            acl_mode: AclMode::TrustTailnet,
+            bind_ip: ip,
+            port,
+            address_policy: AddressPolicy::Any,
+            ..MeshTailscaleConfig::default()
+        };
+        // Something else holds B's port and hangs up on the first probe.
+        let other = tokio::net::TcpListener::bind((lo(1), 0)).await.unwrap();
+        let port = other.local_addr().unwrap().port();
+        let a = MeshTailscale::start(&IdentityKeyPair::generate(), cfg(lo(3), port))
+            .await
+            .unwrap();
+        let json = r#"{"BackendState":"Running","Self":{"Online":true},
+          "Peer":{"b":{"Online":true,"DNSName":"b.t.ts.net.","TailscaleIPs":["127.0.0.1"]}}}"#;
+        let st = Arc::new(TailscaleStatus::parse(json).unwrap());
+        let (_state_tx, state_rx) = watch::channel(snapshot(TailnetState::Active, 1));
+        let (_status_tx, status_rx) = watch::channel(Some(st));
+        let task = tokio::spawn(run_discovery_with_gap(
+            a.clone(),
+            state_rx,
+            status_rx,
+            Duration::from_secs(3600),
+            Duration::from_secs(2),
+            None,
+        ));
+        drop(other.accept().await.unwrap());
+        drop(other);
+        let _b = MeshTailscale::start(&IdentityKeyPair::generate(), cfg(lo(1), port))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while a.candidates().is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("B is found although the first round had no answer");
         task.abort();
     }
 
