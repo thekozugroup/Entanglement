@@ -156,6 +156,8 @@ fn values_out_of_range_and_a_broken_file_stop_the_start() {
         ("[agent]\nmax_processes = 0\n", "ENTANGLE-E0990"),
         ("[agent\n", "config.toml"),
         ("[agent]\nmax_cpu_time_secs = \"5\"\n", "config.toml"),
+        ("[agent]\nmax_cpu_secs = 5\n", "max_cpu_secs"),
+        ("[agents]\nmax_processes = 5\n", "agents"),
     ] {
         for net in ["allowlist", "open"] {
             let out = Session::new("true").config(config).run(&["--net", net]);
@@ -177,14 +179,22 @@ fn a_limit_that_cannot_be_enforced_is_named_or_refused() {
     let session = Session::new("true");
     // This test does not run in a unit with a subgroup.
     let unit = entangle_sandbox::cgroup::discover().parent().is_some();
+    // The agent must not reach the process that ends the group.
+    let scoped = host.landlock_abi.is_some_and(|abi| abi >= 6);
     let processes = ["--sandbox-max-processes", "50"];
-    for (options, holds, text) in [
-        (&["--sandbox-cgroup"][..], unit, "no control group"),
-        (&processes[..], host.nproc_per_namespace, "has no effect"),
+    let limited = host.nproc_per_namespace;
+    for (options, there, holds, text) in [
+        (
+            &["--sandbox-cgroup"][..],
+            unit,
+            unit && scoped,
+            "no control group",
+        ),
+        (&processes[..], limited, limited, "has no effect"),
     ] {
         let out = session.run(options);
         assert_eq!(out.code, Some(0), "{out:?}");
-        assert_eq!(out.stderr.contains(text), !holds, "{out:?}");
+        assert_eq!(out.stderr.contains(text), !there, "{out:?}");
         if !full {
             continue;
         }
@@ -291,6 +301,60 @@ fn a_group_limits_and_ends_the_whole_session() {
     let background = session.project.path().join("background");
     eventually("the background process is gone", || !runs(&background));
     assert_eq!(unit.groups(), ["cli"]);
+}
+
+/// Without a group the kernel ends the process at its limit, and the note names
+/// that limit as a possible cause.
+#[test]
+fn the_end_at_the_limit_of_one_process_is_explained() {
+    let options = ["--sandbox-max-cpu-secs", "1"];
+    let note = "If it had used 1 s of CPU time";
+    let out = Session::new("while :; do :; done").run(&options);
+    assert_eq!(out.code, Some(137), "{out:?}");
+    assert!(out.stderr.contains(note), "{out:?}");
+    assert!(!out.stderr.contains("--sandbox-write"), "{out:?}");
+
+    // `--no-sandbox` sets no limit.
+    let out = Session::new("exit 137").run(&[&options[..], &["--no-sandbox"]].concat());
+    assert_eq!(out.code, Some(137), "{out:?}");
+    assert!(!out.stderr.contains(note), "{out:?}");
+}
+
+/// A limit that only this program enforces is not said to hold where the agent
+/// can send signals to it.
+#[test]
+fn a_limit_that_the_agent_can_switch_off_is_named_or_refused() {
+    let Some(unit) = Delegated::new() else { return };
+    let host = entangle_sandbox::probe();
+    let full = entangle_sandbox::agent_plan(host, Default::default()).enforces_every_layer();
+    if !full {
+        eprintln!("skipping: this host has not every layer of the agent sandbox");
+        return;
+    }
+    let options = ["--sandbox-cgroup", "--sandbox-max-cpu-secs", "100"];
+    let strict = [&options[..], &["--require-sandbox"]].concat();
+    let warning = "does not keep the agent from stopping or ending the process";
+    let whole = "for the agent and everything it starts";
+    let session = Session::new("true");
+    let older = [("ENTANGLE_AGENT_SANDBOX_PROBE", "no-scopes")];
+    let out = session.run_in_with(&unit, &options, &older);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stderr.contains(warning), "{out:?}");
+    assert!(!out.stderr.contains(whole), "{out:?}");
+    fs::remove_file(session.project.path().join("started")).unwrap();
+    let out = session.run_in_with(&unit, &strict, &older);
+    assert!(
+        !out.started && out.stderr.contains("ENTANGLE-E0680") && out.stderr.contains(warning),
+        "{out:?}"
+    );
+    if host.landlock_abi.is_some_and(|abi| abi >= 6) {
+        let out = session.run_in(&unit, &strict);
+        assert_eq!(out.code, Some(0), "{out:?}");
+        assert!(!out.stderr.contains(warning), "{out:?}");
+        assert!(out.stderr.contains(whole), "{out:?}");
+    } else {
+        eprintln!("skipping the second part: Landlock ABI below 6");
+    }
 }
 
 /// Without a file sandbox the agent can write to the files of its group.

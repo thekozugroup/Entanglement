@@ -483,3 +483,28 @@ fn validate_names_an_invalid_scheduler_address() {
             .stderr(predicate::str::contains(reason));
     }
 }
+
+/// `config validate` checks the values that `agent run` checks. `config reload`
+/// does not: the daemon ignores them.
+#[test]
+fn validate_names_limits_that_agent_run_refuses() {
+    let home = TempDir::new().unwrap();
+    write_cfg(&home, "[agent]\nmax_processes = 0\n");
+    let config = |command: &str| {
+        let out = entangle(&home).args(["config", command]).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), err)
+    };
+    let (ok, err) = config("validate");
+    assert!(!ok, "{err}");
+    for text in ["ENTANGLE-E0990", "max_processes = 0", "entangle agent run"] {
+        assert!(err.contains(text), "{err}");
+    }
+    assert!(!err.contains("ENTANGLE-E0882"), "{err}");
+    let (_, err) = config("reload");
+    assert!(!err.contains("ENTANGLE-E0990"), "{err}");
+
+    write_cfg(&home, "[agent]\nmax_processes = 5\n");
+    let (ok, err) = config("validate");
+    assert!(ok, "{err}");
+}

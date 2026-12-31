@@ -835,15 +835,19 @@ async fn launch(
         tokio::select! {
             status = child.wait() => {
                 let code = exit_code(status.context("waiting for agent")?);
-                if !agent_limits::killed_at_cpu_limit(group.as_ref(), code) {
+                let grouped = group.is_some();
+                if agent_limits::killed_at_cpu_limit(group.as_ref(), code) {
+                    // It said so.
+                } else if let Some(note) =
+                    agent_limits::own_limit_note(&opts.limits, grouped, &engaged, code)
+                {
+                    eprintln!("{note}");
+                } else {
                     agent_sandbox::exit_hint(&engaged, code);
                 }
                 break code;
             }
             () = agent_limits::cpu_used_up(group.as_ref()) => {
-                if let Some(group) = &group {
-                    group.kill();
-                }
                 let _ = child.kill().await;
                 break agent_limits::ENDED;
             }

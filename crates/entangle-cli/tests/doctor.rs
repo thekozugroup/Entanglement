@@ -516,6 +516,24 @@ fn doctor_config_row_fails_on_anything_the_daemon_refuses() {
     }
 }
 
+/// Limits of agent sessions that the daemon ignores and `agent run` refuses.
+#[test]
+fn doctor_names_limits_that_agent_run_refuses() {
+    let (stdout, ok) = doctor_with_config("[agent]\nmax_cpu_time_secs = 0\n");
+    assert!(!ok, "{stdout}");
+    let row = stdout
+        .lines()
+        .find(|l| l.split_whitespace().nth(1) == Some("config"))
+        .unwrap_or_else(|| panic!("no config row in:\n{stdout}"));
+    assert!(row.contains("[fail]"), "{stdout}");
+    assert!(
+        stdout.contains("`entangle agent run` would refuse this file"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("ENTANGLE-E0990"), "{stdout}");
+    assert!(!stdout.contains("ENTANGLE-E0882"), "{stdout}");
+}
+
 /// `multi_node` without a peer is the peers row's finding, not the config's.
 #[test]
 fn doctor_config_row_accepts_daemon_only_sections() {

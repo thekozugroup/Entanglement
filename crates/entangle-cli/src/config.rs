@@ -121,8 +121,10 @@ impl PluginsConfig {
     }
 }
 
-/// `[agent]` section.
+/// `[agent]` section. A key that is not known is refused, because a limit with a
+/// misspelled name would be missing without a word.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentConfig {
     /// Hosts (`host[:port]`) that every agent session may reach besides the
     /// gateway and the API hosts of the agent.
