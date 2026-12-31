@@ -10,7 +10,7 @@
 use crate::{
     adapters::{find_adapter, Adapter, LaunchPlan, McpServerSpec},
     control_files::{printable, Compare, Original},
-    discovery::{Discovery, FoundServer, Scope, ServerSettings},
+    discovery::{Discovery, FoundServer, NamedFile, Scope, ServerSettings},
     errors::{AdapterError, SessionError},
 };
 use camino::{Utf8Path, Utf8PathBuf};
@@ -44,7 +44,8 @@ impl AgentSession {
     /// Read `agent_name`'s configuration and extract its MCP servers.
     ///
     /// `source` names one config file to use instead of every file the agent
-    /// reads by default.
+    /// reads by default. It must be a regular file, if it exists; for a pipe
+    /// see [`with_source`](Self::with_source).
     pub fn prepare(agent_name: &str, source: Option<&Utf8Path>) -> Result<Self, SessionError> {
         let adapter = find_adapter(agent_name)
             .ok_or_else(|| SessionError::UnknownAgent(agent_name.into()))?;
@@ -57,16 +58,28 @@ impl AgentSession {
         adapter: Box<dyn Adapter>,
         source: Option<&Utf8Path>,
     ) -> Result<Self, SessionError> {
+        let special = false;
+        Self::with_source(adapter, source.map(|path| NamedFile { path, special }))
+    }
+
+    /// Like [`with_adapter`](Self::with_adapter), with a `source` that may be
+    /// a pipe or a device if [`NamedFile::special`] says so.
+    pub fn with_source(
+        adapter: Box<dyn Adapter>,
+        source: Option<NamedFile<'_>>,
+    ) -> Result<Self, SessionError> {
         let source_path = match source {
-            Some(p) => p.to_path_buf(),
+            Some(s) => s.path.to_path_buf(),
             None => adapter.config_path()?,
         };
         let mut found = adapter.discover(source)?;
         // `--config <(command)`: a pipe is empty once it was read, so there
         // is nothing to compare at the end.
-        let pipe = source.filter(|p| std::fs::metadata(p).is_ok_and(|m| !m.is_file()));
+        let pipe = source
+            .filter(|s| s.special && found.copied.is_none())
+            .map(|s| s.path);
         found.originals.retain(|o| Some(o.path.as_path()) != pipe);
-        for file in adapter.control_files(source) {
+        for file in adapter.control_files(source.map(|s| s.path)) {
             if Some(file.path.as_path()) == pipe
                 || found.originals.iter().any(|o| o.path == file.path)
             {

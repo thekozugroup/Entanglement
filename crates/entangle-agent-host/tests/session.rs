@@ -3,7 +3,8 @@
 use camino::{Utf8Path, Utf8PathBuf};
 use entangle_agent_host::{
     adapters::{claude_code::ClaudeCodeAdapter, codex::CodexAdapter, opencode::OpenCodeAdapter},
-    Adapter, AdapterError, AgentSession, LaunchPlan, McpServerSpec, SessionError, Snapshot,
+    Adapter, AdapterError, AgentSession, LaunchPlan, McpServerSpec, NamedFile, SessionError,
+    Snapshot,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -657,13 +658,17 @@ fn a_config_from_a_pipe_is_read_once() {
     ];
     for (adapter, name, text) in agents {
         let fifo = dir.path().join(name);
+        let path = &utf8(&fifo);
         let made = std::process::Command::new("mkfifo").arg(&fifo).status();
         assert!(made.unwrap().success());
-        let writer = {
-            let fifo = fifo.clone();
-            std::thread::spawn(move || fs::write(fifo, text).unwrap())
-        };
-        let mut s = AgentSession::with_adapter(adapter, Some(&utf8(&fifo))).unwrap();
+        // Nobody writes to it yet: not even the opening may wait.
+        let err = AgentSession::prepare(adapter.name(), Some(path)).err();
+        let err = err.unwrap().to_string();
+        assert!(err.contains("is not a regular file"), "{name}: {err}");
+        let writer = std::thread::spawn(move || fs::write(fifo, text).unwrap());
+        let special = true;
+        let source = Some(NamedFile { path, special });
+        let mut s = AgentSession::with_source(adapter, source).unwrap();
         writer.join().unwrap();
         assert!(s.servers().contains_key("x"), "{name}");
         s.activate(&utf8(&dir.path().join("sess")), BASE, "T")

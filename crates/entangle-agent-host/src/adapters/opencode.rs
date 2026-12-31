@@ -36,7 +36,7 @@ use super::{
 use crate::control_files::{Compare, ControlFile, Original};
 use crate::discovery::{
     duration, env_dir, file_context, home, read_copied, read_named, read_optional, sent_env,
-    Discovery, FoundServer, Scope, ServerSettings,
+    Discovery, FoundServer, NamedFile, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -428,11 +428,12 @@ impl Adapter for OpenCodeAdapter {
         files
     }
 
-    fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
-        let Some(source) = source else {
+    fn discover(&self, source: Option<NamedFile<'_>>) -> Result<Discovery, AdapterError> {
+        let Some(named) = source else {
             return self.discover_merged();
         };
-        let (original_bytes, copied) = read_named(source)?;
+        let (original_bytes, copied) = read_named(named)?;
+        let source = named.path;
         let snapshot = Snapshot {
             original_bytes,
             format: format_of(source),
@@ -519,7 +520,7 @@ impl Adapter for OpenCodeAdapter {
     }
 
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError> {
-        let (original_bytes, _) = read_named(path)?;
+        let original_bytes = read_optional(path)?.unwrap_or_default();
         Ok(Snapshot {
             original_bytes,
             format: format_of(path),
@@ -1037,7 +1038,12 @@ mod tests {
             }}),
         );
         let adapter = OpenCodeAdapter::with_dirs(root.join("g"), root.join("p"));
-        let d = adapter.discover(Some(&file)).unwrap();
+        let d = adapter
+            .discover(Some(NamedFile {
+                path: &file,
+                special: false,
+            }))
+            .unwrap();
         let McpServerSpec::Stdio { args, env, .. } = &d.servers["l"].run else {
             panic!()
         };

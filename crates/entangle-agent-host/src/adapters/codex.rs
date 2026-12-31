@@ -6,7 +6,7 @@ use super::{
     SandboxPaths, Snapshot,
 };
 use crate::control_files::ControlFile;
-use crate::discovery::{read_copied, read_named, Discovery};
+use crate::discovery::{read_copied, read_named, read_optional, Discovery, NamedFile};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::BTreeMap;
@@ -27,10 +27,10 @@ impl Adapter for CodexAdapter {
         Ok(codex_home()?.join("config.toml"))
     }
 
-    fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
-        let files = CodexFiles::from_env(source)?;
+    fn discover(&self, source: Option<NamedFile<'_>>) -> Result<Discovery, AdapterError> {
+        let files = CodexFiles::from_env(source.map(|s| s.path))?;
         let (original_bytes, copied) = match source {
-            Some(_) => read_named(&files.user)?,
+            Some(s) => read_named(s)?,
             // Not named by the user: only a regular file is read.
             None => read_copied(&files.user)?
                 .map_or_else(Default::default, |(bytes, file)| (bytes, Some(file))),
@@ -78,7 +78,7 @@ impl Adapter for CodexAdapter {
     }
 
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError> {
-        let (original_bytes, _) = read_named(path)?;
+        let original_bytes = read_optional(path)?.unwrap_or_default();
         Ok(Snapshot {
             original_bytes,
             format: ConfigFormat::Toml,

@@ -22,7 +22,7 @@ use super::{gateway_route_url, parse_server_entry, ConfigFormat, McpServerSpec, 
 use crate::control_files::{Compare, ControlFile, Original};
 use crate::discovery::{
     current_dir, duration, env_dir, home, read_json, read_named, read_optional, repository_dirs,
-    sent_env, Discovery, FoundServer, Scope, ServerSettings,
+    sent_env, Discovery, FoundServer, NamedFile, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
 use crate::headers_helper::{is_credential_name, HeadersHelper, HelperEnvironment};
@@ -366,8 +366,9 @@ fn plugin_files(dir: &Utf8Path) -> Vec<ControlFile> {
 }
 
 /// The servers of one file the user named with `--config`.
-pub(crate) fn discover_file(file: &Utf8Path) -> Result<Discovery, AdapterError> {
-    let (original_bytes, copied) = read_named(file)?;
+pub(crate) fn discover_file(named: NamedFile<'_>) -> Result<Discovery, AdapterError> {
+    let (original_bytes, copied) = read_named(named)?;
+    let file = named.path;
     let snapshot = Snapshot {
         original_bytes,
         format: ConfigFormat::Json,
@@ -1125,7 +1126,11 @@ mod tests {
             "mine.json",
             json!({"mcpServers": {"c": server(json!("x"))}}),
         );
-        let d = discover_file(&file).unwrap();
+        let d = discover_file(NamedFile {
+            path: &file,
+            special: false,
+        })
+        .unwrap();
         let h = d.servers["c"].settings.headers_helper.clone().unwrap();
         assert_eq!((h.cwd, h.environment), (None, HelperEnvironment::Inherited));
     }

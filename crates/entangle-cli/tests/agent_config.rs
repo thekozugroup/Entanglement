@@ -546,6 +546,21 @@ fn a_pipe_that_an_agent_can_make_is_refused_as_the_config() {
     }
 }
 
+/// An open file is accepted wherever agents can write, so the list of those
+/// directories does not matter for it. For another special file it does.
+#[test]
+fn an_open_file_as_the_config_does_not_need_the_list_of_directories() {
+    let f = Fixture::new();
+    f.write("home/.entangle/agent-host/writable-dirs.json", "{bad");
+    let run = |config: &str, success| {
+        let mut cmd = f.run("claude-code", &["--config", config]);
+        stderr(cmd.write_stdin(r#"{"mcpServers": {}}"#), success)
+    };
+    run("/dev/fd/0", true);
+    let err = run("/dev/null", false);
+    assert!(err.contains("writable-dirs.json"), "{err}");
+}
+
 /// `--config <(command)` names an open file, `/dev/fd/N`. It is one place in the
 /// record, whatever the process is.
 #[cfg(target_os = "linux")]

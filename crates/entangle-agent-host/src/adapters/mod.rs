@@ -3,7 +3,7 @@
 //! Strata-managed entry without disturbing the user's existing config.
 
 use crate::control_files::{ControlFile, Original};
-use crate::discovery::{Discovery, FoundServer, Scope, ServerSettings};
+use crate::discovery::{Discovery, FoundServer, NamedFile, Scope, ServerSettings};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::Value;
@@ -23,7 +23,7 @@ pub trait Adapter: Send + Sync {
     /// Canonical path to the agent's MCP config file.
     fn config_path(&self) -> Result<Utf8PathBuf, AdapterError>;
 
-    /// Snapshot the existing config to memory.
+    /// Snapshot the existing config, a regular file, to memory.
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError>;
 
     /// Splice in a new MCP server entry pointing at the gateway URL.
@@ -51,10 +51,10 @@ pub trait Adapter: Send + Sync {
     /// Every MCP server the agent would load, from every file it reads, and
     /// what the session does with each (see [`crate::discovery`]). `source`
     /// is a config file the user named: then only its servers are served.
-    /// Default: the servers of the one file.
-    fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
+    /// Default: the servers of the one file, which must be a regular one.
+    fn discover(&self, source: Option<NamedFile<'_>>) -> Result<Discovery, AdapterError> {
         let file = match source {
-            Some(s) => s.to_owned(),
+            Some(s) => s.path.to_owned(),
             None => self.config_path()?,
         };
         let snapshot = self.snapshot(&file)?;
