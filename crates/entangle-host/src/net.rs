@@ -4,17 +4,18 @@
 //! which sees every address a guest binds, connects or sends to:
 //!
 //! - **`net.lan`** — destinations whose address is on the LAN:
-//!   RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), IPv4 link-local
-//!   (`169.254/16`), IPv6 unique-local (`fc00::/7`), IPv6 link-local
-//!   (`fe80::/10`) and the deprecated site-local `fec0::/10`. **Loopback is
+//!   RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), IPv6 unique-local
+//!   (`fc00::/7`), IPv6 link-local (`fe80::/10`) and the deprecated
+//!   site-local `fec0::/10`. **Loopback is
 //!   not LAN**: a plugin never reaches the daemon's own services
 //!   (`127.0.0.0/8`, `::1`) through a network grant — **nor the host's own
 //!   addresses** ([`is_own_address`]: any address assigned to one of its
 //!   interfaces, so a service bound to every interface is not reachable
-//!   through the host's LAN address either), **nor cloud instance-metadata
-//!   endpoints** (`169.254.169.254` and the other [`METADATA_V4`] /
-//!   [`METADATA_V6`] addresses, which hand out the machine's cloud
-//!   credentials).
+//!   through the host's LAN address either), **nor the ranges in which
+//!   clouds serve instance metadata**, which hands out the machine's cloud
+//!   credentials: all of IPv4 link-local (`169.254/16`) and the IPv6 ranges
+//!   that [`entangle_types::net`] names. Tailscale's `fd7a:115c:a1e0::/48` is
+//!   refused like its IPv4 range, which is part of CGNAT.
 //! - **`net.wan`** — destinations in the grant's allowlist only. Hostnames
 //!   are resolved by the host when the instance is created (see
 //!   [`crate::capability`]) and the instance may connect to exactly those
@@ -26,8 +27,9 @@
 //! - Everything else is refused: unspecified, multicast, broadcast,
 //!   CGNAT (`100.64/10`), documentation and other special-purpose ranges.
 //!   IPv4-mapped (`::ffff:a.b.c.d`) and NAT64 (`64:ff9b::/96`) IPv6
-//!   addresses are judged by the IPv4 address they carry, so they cannot
-//!   smuggle a loopback or LAN destination past the rules.
+//!   addresses are judged by the IPv4 address they carry. Other forms that
+//!   carry one (6to4, Teredo, NAT64 for local use) are refused. A NAT64
+//!   prefix from an operator's own global range cannot be recognised.
 //!
 //! Plugins are clients: a TCP `bind` (listening) is always refused; a UDP
 //! socket may bind only an ephemeral port on the unspecified address, which
@@ -37,7 +39,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use wasmtime_wasi::sockets::SocketAddrUse;
 
-pub use entangle_types::net::{canonical, classify, AddrClass, METADATA_V4, METADATA_V6};
+pub use entangle_types::net::{canonical, classify, AddrClass};
 
 /// The function the rules use to classify an address. Production always
 /// uses [`classify`]; see

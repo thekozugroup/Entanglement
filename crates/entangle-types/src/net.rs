@@ -5,11 +5,20 @@
 //! no I/O. Whether an address belongs to this host itself needs a socket and
 //! is not decided here: see `entangle_host::net::is_own_address`.
 //!
-//! Loopback is not LAN, and neither are the cloud instance-metadata
-//! endpoints ([`METADATA_V4`], [`METADATA_V6`]), which hand out the machine's
-//! cloud credentials. IPv4-mapped (`::ffff:a.b.c.d`) and NAT64
-//! (`64:ff9b::/96`) IPv6 addresses are judged by the IPv4 address they carry
-//! ([`canonical`]), so they cannot hide a loopback or LAN destination.
+//! Loopback is not LAN, and neither are the ranges in which cloud providers
+//! serve instance metadata, which hands out the machine's cloud credentials.
+//! A list of these addresses is never complete, so whole ranges are left out:
+//! all of IPv4 link-local (`169.254.0.0/16`), and the unique-local prefixes
+//! that AWS, Google, Scaleway, Oracle and Linode use. OpenStack's IPv6
+//! link-local address and Azure's host agent are left out one by one. A
+//! provider that uses another private address is not recognised.
+//!
+//! IPv4-mapped (`::ffff:a.b.c.d`) and NAT64 (`64:ff9b::/96`) IPv6 addresses
+//! are judged by the IPv4 address they carry ([`canonical`]). The other forms
+//! that carry one (6to4, Teredo, IPv4-translated, and the NAT64 prefix for
+//! local use `64:ff9b:1::/48`) are never reachable. A NAT64 prefix that a
+//! network operator took from its own global range looks like any public
+//! address and cannot be recognised.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -18,12 +27,14 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 pub enum AddrClass {
     /// `127.0.0.0/8`, `::1`. Never reachable through a network grant.
     Loopback,
-    /// RFC 1918, link-local, unique-local: reachable with `net.lan`.
+    /// RFC 1918, IPv6 link-local and unique-local, without the ranges of
+    /// cloud metadata services and of Tailscale: reachable with `net.lan`.
     Lan,
     /// Globally routable unicast: reachable with `net.wan` when allowlisted.
     Wan,
-    /// Unspecified, multicast, broadcast, CGNAT, documentation and other
-    /// special-purpose ranges: never reachable.
+    /// Everything else: unspecified, multicast, broadcast, IPv4 link-local,
+    /// CGNAT, documentation and other special-purpose ranges. Never
+    /// reachable.
     Other,
 }
 
@@ -64,56 +75,29 @@ fn in_v4(ip: Ipv4Addr, net: [u8; 4], prefix: u32) -> bool {
     (u32::from(ip) & mask) == (u32::from(Ipv4Addr::from(net)) & mask)
 }
 
-/// Cloud instance-metadata and provider-service endpoints in IPv4
-/// link-local space: never reachable ([`AddrClass::Other`]), although the
-/// rest of `169.254/16` is LAN.
-///
-/// Assumption (from published provider documentation as known when this
-/// was written, not looked up at build time): `169.254.169.254` is the
-/// instance-metadata service on AWS, GCP, Azure, Oracle Cloud, DigitalOcean,
-/// OpenStack and others; AWS also serves its DNS resolver (`.253`) and time
-/// sync (`.123`) there, ECS task credentials at `169.254.170.2` and EKS Pod
-/// Identity credentials at `169.254.170.23`.
-pub const METADATA_V4: [Ipv4Addr; 5] = [
-    Ipv4Addr::new(169, 254, 169, 254),
-    Ipv4Addr::new(169, 254, 169, 253),
-    Ipv4Addr::new(169, 254, 169, 123),
-    Ipv4Addr::new(169, 254, 170, 2),
-    Ipv4Addr::new(169, 254, 170, 23),
-];
-
-/// The IPv6 forms of [`METADATA_V4`] (AWS Nitro instances serve the same
-/// services at `fd00:ec2::254`, `::253`, `::123` and `::23`), inside the
-/// unique-local range that is otherwise LAN. Same assumption as
-/// [`METADATA_V4`].
-pub const METADATA_V6: [Ipv6Addr; 4] = [
-    Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254),
-    Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x253),
-    Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x123),
-    Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x23),
-];
-
 fn classify_v4(ip: Ipv4Addr) -> AddrClass {
     if ip.is_loopback() {
         return AddrClass::Loopback;
-    }
-    if METADATA_V4.contains(&ip) {
-        return AddrClass::Other;
     }
     const LAN: &[([u8; 4], u32)] = &[
         ([10, 0, 0, 0], 8),
         ([172, 16, 0, 0], 12),
         ([192, 168, 0, 0], 16),
-        ([169, 254, 0, 0], 16),
     ];
     if LAN.iter().any(|(n, p)| in_v4(ip, *n, *p)) {
         return AddrClass::Lan;
     }
     const SPECIAL: &[([u8; 4], u32)] = &[
-        ([0, 0, 0, 0], 8),       // "this network", unspecified
-        ([100, 64, 0, 0], 10),   // CGNAT shared address space
+        ([0, 0, 0, 0], 8),     // "this network", unspecified
+        ([100, 64, 0, 0], 10), // CGNAT shared address space, Tailscale
+        // Host agent of Azure, reachable only from inside a machine there.
+        ([168, 63, 129, 16], 32),
+        // Link-local. Clouds serve metadata and credentials at many of
+        // these addresses (169.254.169.254, 169.254.170.2, ...).
+        ([169, 254, 0, 0], 16),
         ([192, 0, 0, 0], 24),    // IETF protocol assignments
         ([192, 0, 2, 0], 24),    // TEST-NET-1
+        ([192, 88, 99, 0], 24),  // 6to4 relays (deprecated)
         ([198, 18, 0, 0], 15),   // benchmarking
         ([198, 51, 100, 0], 24), // TEST-NET-2
         ([203, 0, 113, 0], 24),  // TEST-NET-3
@@ -139,27 +123,55 @@ fn classify_v6(ip: Ipv6Addr) -> AddrClass {
     if ip.is_loopback() {
         return AddrClass::Loopback;
     }
-    if ip.is_unspecified() || METADATA_V6.contains(&ip) {
-        return AddrClass::Other;
+    const fn net(a: u16, b: u16, c: u16) -> Ipv6Addr {
+        Ipv6Addr::new(a, b, c, 0, 0, 0, 0, 0)
     }
+    let within = |nets: &[(Ipv6Addr, u32)]| nets.iter().any(|(n, p)| in_v6(ip, *n, *p));
+
+    const LINK_LOCAL: (Ipv6Addr, u32) = (net(0xfe80, 0, 0), 10);
     const LAN: &[(Ipv6Addr, u32)] = &[
-        (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7), // unique local
-        (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10), // link-local
-        (Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10), // site-local (deprecated)
+        (net(0xfc00, 0, 0), 7), // unique local
+        LINK_LOCAL,
+        (net(0xfec0, 0, 0), 10), // site-local (deprecated)
     ];
-    if LAN.iter().any(|(n, p)| in_v6(ip, *n, *p)) {
-        return AddrClass::Lan;
+    // Inside the unique-local range, but not somebody's LAN.
+    const NOT_LAN: &[(Ipv6Addr, u32)] = &[
+        // Tailscale: node addresses, its DNS resolver and its device
+        // management. The IPv4 side is 100.64.0.0/10.
+        (net(0xfd7a, 0x115c, 0xa1e0), 48),
+        // Metadata services of clouds.
+        (net(0xfd00, 0xec2, 0), 32), // AWS: fd00:ec2::254 and others
+        (net(0xfd20, 0xce, 0), 32),  // Google: fd20:ce::254
+        (net(0xfd00, 0x42, 0), 32),  // Scaleway: fd00:42::42
+        (net(0xfd00, 0xc1, 0), 32),  // Oracle: fd00:c1::a9fe:a9fe
+        (net(0xfd00, 0xa9fe, 0xa9fe), 48), // Linode: fd00:a9fe:a9fe::1
+    ];
+    if within(LAN) {
+        // OpenStack serves metadata at fe80::a9fe:a9fe, which is
+        // 169.254.169.254 in the last 32 bits.
+        let metadata = within(&[LINK_LOCAL]) && ip.segments()[6..] == [0xa9fe, 0xa9fe];
+        return if metadata || within(NOT_LAN) {
+            AddrClass::Other
+        } else {
+            AddrClass::Lan
+        };
     }
+
+    // The only range from which global unicast addresses are assigned.
+    const GLOBAL: &[(Ipv6Addr, u32)] = &[(net(0x2000, 0, 0), 3)];
     const SPECIAL: &[(Ipv6Addr, u32)] = &[
-        (Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0), 96), // IPv4-compatible (deprecated)
-        (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64), // discard-only
-        (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32), // documentation
-        (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8), // multicast
+        // IETF protocol assignments: Teredo, benchmarking, ORCHID. The few
+        // global ranges inside are refused too.
+        (net(0x2001, 0, 0), 23),
+        (net(0x2001, 0xdb8, 0), 32), // documentation
+        (net(0x2002, 0, 0), 16),     // 6to4
+        (net(0x3fff, 0, 0), 20),     // documentation
     ];
-    if SPECIAL.iter().any(|(n, p)| in_v6(ip, *n, *p)) {
-        return AddrClass::Other;
+    if within(GLOBAL) && !within(SPECIAL) {
+        AddrClass::Wan
+    } else {
+        AddrClass::Other
     }
-    AddrClass::Wan
 }
 
 #[cfg(test)]
@@ -183,9 +195,7 @@ mod tests {
             ("172.16.0.1", AddrClass::Lan),
             ("172.31.255.254", AddrClass::Lan),
             ("192.168.1.10", AddrClass::Lan),
-            ("169.254.10.10", AddrClass::Lan),
             ("169.254.169.254", AddrClass::Other),
-            ("169.254.170.2", AddrClass::Other),
             ("fd00:ec2::254", AddrClass::Other),
             ("::ffff:169.254.169.254", AddrClass::Other),
             ("fd12:3456::1", AddrClass::Lan),
@@ -217,6 +227,187 @@ mod tests {
         }
     }
 
+    /// Both address spaces, divided at every point where a range starts or
+    /// ends: each row goes to the start of the next one. The first and the
+    /// last address of every row are checked, so a range that is removed,
+    /// moved, narrowed or widened is noticed.
+    #[test]
+    fn every_range_starts_and_ends_where_it_should() {
+        use AddrClass::{Lan, Loopback, Other, Wan};
+        let v4: &[(&str, AddrClass)] = &[
+            ("0.0.0.0", Other),
+            ("1.0.0.0", Wan),
+            ("10.0.0.0", Lan),
+            ("11.0.0.0", Wan),
+            ("100.64.0.0", Other),
+            ("100.128.0.0", Wan),
+            ("127.0.0.0", Loopback),
+            ("128.0.0.0", Wan),
+            ("168.63.129.16", Other),
+            ("168.63.129.17", Wan),
+            ("169.254.0.0", Other),
+            ("169.255.0.0", Wan),
+            ("172.16.0.0", Lan),
+            ("172.32.0.0", Wan),
+            ("192.0.0.0", Other),
+            ("192.0.1.0", Wan),
+            ("192.0.2.0", Other),
+            ("192.0.3.0", Wan),
+            ("192.88.99.0", Other),
+            ("192.88.100.0", Wan),
+            ("192.168.0.0", Lan),
+            ("192.169.0.0", Wan),
+            ("198.18.0.0", Other),
+            ("198.20.0.0", Wan),
+            ("198.51.100.0", Other),
+            ("198.51.101.0", Wan),
+            ("203.0.113.0", Other),
+            ("203.0.114.0", Wan),
+            ("224.0.0.0", Other),
+            ("240.0.0.0", Other),
+        ];
+        let v6: &[(&str, AddrClass)] = &[
+            ("::", Other),
+            ("::1", Loopback),
+            ("::2", Other),
+            // IPv4-mapped: 0.0.0.0 to 255.255.255.255.
+            ("::ffff:0:0", Other),
+            ("::1:0:0:0", Other),
+            // IPv4-translated.
+            ("::ffff:0:0:0", Other),
+            ("::ffff:1:0:0", Other),
+            // NAT64, again 0.0.0.0 to 255.255.255.255, and for local use.
+            ("64:ff9b::", Other),
+            ("64:ff9b::1:0:0", Other),
+            ("64:ff9b:1::", Other),
+            ("64:ff9b:2::", Other),
+            ("100::", Other),
+            ("100:0:0:1::", Other),
+            ("100:0:0:2::", Other),
+            ("2000::", Wan),
+            ("2001::", Other),
+            ("2001:200::", Wan),
+            ("2001:db8::", Other),
+            ("2001:db9::", Wan),
+            ("2002::", Other),
+            ("2003::", Wan),
+            ("3fff::", Other),
+            ("3fff:1000::", Wan),
+            ("4000::", Other),
+            ("5f00::", Other),
+            ("5f01::", Other),
+            ("fc00::", Lan),
+            ("fd00:42::", Other),
+            ("fd00:43::", Lan),
+            ("fd00:c1::", Other),
+            ("fd00:c2::", Lan),
+            ("fd00:ec2::", Other),
+            ("fd00:ec3::", Lan),
+            ("fd00:a9fe:a9fe::", Other),
+            ("fd00:a9fe:a9ff::", Lan),
+            ("fd20:ce::", Other),
+            ("fd20:cf::", Lan),
+            ("fd7a:115c:a1e0::", Other),
+            ("fd7a:115c:a1e1::", Lan),
+            ("fe00::", Other),
+            ("fe80::", Lan),
+            ("fec0::", Lan),
+            ("ff00::", Other),
+        ];
+        let number = |a: &str| match ip(a) {
+            IpAddr::V4(a) => u128::from(u32::from(a)),
+            IpAddr::V6(a) => u128::from(a),
+        };
+        let v4_address = |n| IpAddr::from(Ipv4Addr::from(u32::try_from(n).unwrap()));
+        let v6_address = |n| IpAddr::from(Ipv6Addr::from(n));
+        let check = |rows: &[(&str, AddrClass)], max: u128, address: &dyn Fn(u128) -> IpAddr| {
+            assert_eq!(number(rows[0].0), 0);
+            for (i, (first, want)) in rows.iter().enumerate() {
+                let last = rows.get(i + 1).map_or(max, |next| number(next.0) - 1);
+                assert!(number(first) <= last, "{first} is not in order");
+                assert_eq!(classify(ip(first)), *want, "{first}");
+                assert_eq!(classify(address(last)), *want, "{}", address(last));
+            }
+        };
+        check(v4, u32::MAX.into(), &v4_address);
+        check(v6, u128::MAX, &v6_address);
+    }
+
+    /// An IPv6 address that carries the IPv4 address of a loopback, LAN or
+    /// metadata destination is never public.
+    #[test]
+    fn a_carried_ipv4_address_is_judged_or_refused() {
+        for v4 in [
+            Ipv4Addr::new(127, 0, 0, 1),
+            Ipv4Addr::new(10, 0, 0, 5),
+            Ipv4Addr::new(192, 168, 1, 10),
+            Ipv4Addr::new(169, 254, 169, 254),
+            Ipv4Addr::new(168, 63, 129, 16),
+            Ipv4Addr::new(100, 100, 100, 100),
+            Ipv4Addr::new(8, 8, 8, 8),
+        ] {
+            let [a, b, c, d] = v4.octets();
+            let (hi, lo) = (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]));
+            for judged in [
+                Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, hi, lo),
+                Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, hi, lo),
+            ] {
+                assert_eq!(classify(judged.into()), classify(v4.into()), "{judged}");
+            }
+            for refused in [
+                Ipv6Addr::new(0, 0, 0, 0, 0, 0, hi, lo),
+                Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, hi, lo),
+                Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, hi, lo),
+                Ipv6Addr::new(0x2002, hi, lo, 0, 0, 0, 0, 1),
+                // Teredo: the server, and the client with inverted bits.
+                Ipv6Addr::new(0x2001, 0, hi, lo, 0x8000, 0x63bf, 0x3fff, 0xfdd2),
+                Ipv6Addr::new(0x2001, 0, 0x4136, 0xe378, 0x8000, 0x63bf, !hi, !lo),
+            ] {
+                assert_eq!(classify(refused.into()), AddrClass::Other, "{refused}");
+            }
+        }
+    }
+
+    /// The documented endpoints one by one, so that a mistyped range is
+    /// noticed.
+    #[test]
+    fn metadata_services_and_the_tailnet_are_never_reachable() {
+        for addr in [
+            // AWS: metadata, DNS, time, ECS and EKS credentials.
+            "169.254.169.254",
+            "169.254.169.253",
+            "169.254.169.123",
+            "169.254.170.2",
+            "169.254.170.23",
+            "fd00:ec2::254",
+            "fd00:ec2::253",
+            "fd00:ec2::123",
+            "fd00:ec2::23",
+            // Google, OpenStack, Scaleway, Oracle, Linode.
+            "fd20:ce::254",
+            "fe80::a9fe:a9fe",
+            "169.254.42.42",
+            "fd00:42::42",
+            "fd00:c1::a9fe:a9fe",
+            "fd00:a9fe:a9fe::1",
+            // Tencent, Alibaba, Azure.
+            "169.254.0.23",
+            "100.100.100.200",
+            "168.63.129.16",
+            // Tailscale: a node, the local service on both families.
+            "100.64.0.1",
+            "100.100.100.100",
+            "fd7a:115c:a1e0::53",
+            "fd7a:115c:a1e0:ab12:4843:cd96:6258:b240",
+        ] {
+            assert_eq!(classify(ip(addr)), AddrClass::Other, "{addr}");
+        }
+        // The neighbours of the one address that is no range.
+        for addr in ["fe80::a9fe:a9fd", "fe80::a9fe:a9ff", "fe80::a9fd:a9fe"] {
+            assert_eq!(classify(ip(addr)), AddrClass::Lan, "{addr}");
+        }
+    }
+
     #[test]
     fn canonical_table() {
         for (addr, want) in [
@@ -233,18 +424,6 @@ mod tests {
             ("64:ff9b::1:a00:1", "64:ff9b::1:a00:1"),
         ] {
             assert_eq!(canonical(ip(addr)), ip(want), "{addr}");
-        }
-    }
-
-    #[test]
-    fn metadata_addresses_are_never_lan_or_wan() {
-        for v4 in METADATA_V4 {
-            assert_eq!(classify(IpAddr::V4(v4)), AddrClass::Other, "{v4}");
-            let mapped = IpAddr::V6(v4.to_ipv6_mapped());
-            assert_eq!(classify(mapped), AddrClass::Other, "{mapped}");
-        }
-        for v6 in METADATA_V6 {
-            assert_eq!(classify(IpAddr::V6(v6)), AddrClass::Other, "{v6}");
         }
     }
 }

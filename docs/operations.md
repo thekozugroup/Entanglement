@@ -2406,7 +2406,7 @@ audited and counted the same way.
 | `storage.local { scope = "plugin" }` | `/data` → `~/.entangle/data/plugins/<publisher>/<name>/`, read-write or read-only per `mode` |
 | `storage.local { scope = "shared" }` | `/shared` → `~/.entangle/data/shared/` |
 | `storage.share.<n>` | `/shares/<n>` → `~/.entangle/data/shares/<n>/` (`rw-scoped`: its `<publisher>/<name>/` subdirectory) |
-| `net.lan` | TCP/UDP to RFC 1918, link-local and unique-local IPv6 addresses (not the host's own, not cloud metadata endpoints); no name lookups |
+| `net.lan` | TCP/UDP to RFC 1918, IPv6 link-local and unique-local addresses (not the host's own, not IPv4 link-local, not the ranges of cloud metadata services and Tailscale, see below); no name lookups |
 | `net.wan { hosts }` | TCP/UDP to exactly the listed host:port pairs; lookups of the listed names only, answered from the pin |
 | anything else (`compute.*`, `custom.*`, …) | nothing in WASI; `capability.fetch` returns a handle |
 | no grant at all | no preopened directory, no TCP, no UDP, no DNS |
@@ -2428,14 +2428,24 @@ audited and counted the same way.
   neither loopback (`127.0.0.0/8`, `::1`) nor any address assigned to one of
   its interfaces (checked per connection by asking the kernel which source
   address it would use), so a plugin cannot reach the daemon or other local
-  services even when they listen on every interface. Cloud instance-metadata
-  endpoints — `169.254.169.254` (AWS, GCP, Azure, …), AWS's `169.254.169.253`,
-  `169.254.169.123`, `169.254.170.2`, `169.254.170.23` and their
-  `fd00:ec2::…` IPv6 forms — are excluded from `net.lan` although the rest of
-  link-local space is LAN. Neither are CGNAT, multicast, broadcast,
-  documentation or other special-purpose ranges. IPv4-mapped and NAT64 IPv6 forms are judged by the IPv4 address
-  they carry. Plugins never listen, and a plugin's UDP socket receives
-  only datagrams from addresses its grants let it send to (anything else
+  services even when they listen on every interface. The ranges in which
+  clouds serve instance metadata are reachable through no grant either: all
+  of IPv4 link-local (`169.254.0.0/16`), Azure's host agent
+  (`168.63.129.16`), `fd00:ec2::/32` (AWS), `fd20:ce::/32` (Google),
+  `fd00:42::/32` (Scaleway), `fd00:c1::/32` (Oracle),
+  `fd00:a9fe:a9fe::/48` (Linode), and link-local IPv6 addresses that end in
+  `a9fe:a9fe` (OpenStack). A plugin with `net.lan` therefore does not reach
+  devices that have only an IPv4 link-local address. This list cannot be
+  complete: check the documentation of your provider before you grant
+  `net.lan` on a cloud machine. Tailscale's ranges (`100.64.0.0/10`,
+  `fd7a:115c:a1e0::/48`) are not reachable, and neither are the rest of
+  CGNAT, multicast, broadcast, documentation or other special-purpose ranges.
+  IPv4-mapped and NAT64 (`64:ff9b::/96`) IPv6 forms are judged by the IPv4
+  address they carry; 6to4, Teredo and NAT64 for local use
+  (`64:ff9b:1::/48`) are not reachable. The daemon cannot recognise a NAT64
+  prefix from your own global range: configure such a gateway to refuse
+  private IPv4 addresses. Plugins never listen, and a plugin's UDP socket
+  receives only datagrams from addresses its grants let it send to (anything else
   writing to its port is dropped). `net.wan` host names are resolved by the
   daemon when an invocation starts — each distinct name once, all at the
   same time, bounded at 5 s and at half the invocation's timeout (a name
