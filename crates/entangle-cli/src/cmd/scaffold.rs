@@ -332,7 +332,7 @@ target = "wasm32-wasip2"
 /// known. A release has to be installed under its number: `plugins build` uses
 /// the one in `rust-toolchain.toml`, and an installed `stable` is not that one
 /// for rustup, even if it is the same release.
-fn toolchain_command(release: Option<&str>, wasm: bool) -> Option<String> {
+pub(crate) fn toolchain_command(release: Option<&str>, wasm: bool) -> Option<String> {
     let target = crate::cmd::package::DEFAULT_TARGET;
     match (release, wasm) {
         (Some(release), true) => Some(format!(

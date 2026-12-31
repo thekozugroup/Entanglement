@@ -3,7 +3,13 @@
 //! These tests set `$HOME` to a temporary directory so the doctor checks
 //! run against an isolated environment — no real `~/.entangle/` is touched.
 
+#[cfg(unix)]
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+
 use assert_cmd::Command;
+#[cfg(unix)]
+use fake_exe::write_executable;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -475,6 +481,49 @@ fn doctor_config_row_accepts_daemon_only_sections() {
         .find(|l| l.split_whitespace().nth(1) == Some("config"))
         .unwrap_or_else(|| panic!("no config row in:\n{stdout}"));
     assert!(row.contains("[ok]"), "{row}");
+}
+
+/// A plugin project pins a release, and rustup keeps the targets of each
+/// toolchain apart: the target of `stable` does not help the release.
+#[cfg(unix)]
+#[test]
+fn doctor_checks_the_wasm_target_of_the_release_that_a_plugin_would_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    write_executable(
+        bin.join("rustc"),
+        "#!/bin/sh\n[ \"$1\" = -vV ] && echo 'release: 1.91.1' || echo 'rustc 1.91.1'\n",
+    );
+    let row = |target_of: &str| {
+        write_executable(
+            bin.join("rustup"),
+            format!(
+                "#!/bin/sh\n[ \"$RUSTUP_AUTO_INSTALL\" = 0 ] || exit 1\n\
+                 case \"$*\" in \"target list --installed{target_of}\") echo wasm32-wasip2 ;; \
+                 *) echo x86_64-unknown-linux-gnu ;; esac\n"
+            ),
+        );
+        let out = doctor_cmd(dir.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env_remove("RUSTC")
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let at = text
+            .lines()
+            .position(|l| l.split_whitespace().nth(1) == Some("wasm32-wasip2"))
+            .unwrap_or_else(|| panic!("no wasm32-wasip2 row in:\n{text}"));
+        text.lines().skip(at).take(2).collect::<Vec<_>>().join("\n")
+    };
+    let only_stable = row("");
+    assert!(only_stable.contains("[warn]"), "{only_stable}");
+    assert!(
+        only_stable.contains("rustup toolchain install 1.91.1 --target wasm32-wasip2"),
+        "{only_stable}"
+    );
+    let release = row(" --toolchain 1.91.1");
+    assert!(release.contains("[ok]"), "{release}");
 }
 
 // ---------------------------------------------------------------------------

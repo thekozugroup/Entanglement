@@ -177,6 +177,23 @@ async fn loaded_plugins_can_be_named_without_the_version() {
 
     let err = refused(&home, &["plugins", "invoke", without_version(&first)]).await;
     assert!(err.contains("ENTANGLE-E0762"), "{err}");
+
+    // `| head`: no message when the reader of the output is gone.
+    for args in [
+        &["plugins", "invoke", "solo"][..],
+        &["plugins", "invoke", "solo", "--raw"],
+        &["compute", "dispatch", "solo", "--raw"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_entangle"));
+        cmd.args(args).env("HOME", &home).stdout(writer);
+        let run = tokio::task::spawn_blocking(move || cmd.output().unwrap());
+        let out = run.await.unwrap();
+        let notes = String::from_utf8_lossy(&out.stderr);
+        assert!(!notes.contains("error"), "{args:?}: {notes}");
+        assert_eq!(out.status.code(), Some(141), "{args:?}: {notes}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

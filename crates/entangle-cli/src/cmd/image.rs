@@ -260,9 +260,9 @@ async fn dehaze(args: DehazeArgs) -> anyhow::Result<()> {
 
 fn print_json(value: &impl Serialize) -> anyhow::Result<()> {
     let mut out = std::io::stdout().lock();
-    serde_json::to_writer(&mut out, value)?;
-    writeln!(out)?;
-    Ok(())
+    // The conversion gives back the error of the write itself.
+    let written = serde_json::to_writer(&mut out, value).map_err(std::io::Error::from);
+    crate::output::written(written.and_then(|()| writeln!(out)))
 }
 
 fn report(

@@ -36,6 +36,20 @@ fn is_failed_print(panic: &(dyn Any + Send)) -> bool {
     })
 }
 
+/// The result of writing the output directly, not with `println!`. A closed
+/// pipe stays without context, so that [`is_closed`] recognises it.
+pub(crate) fn written(result: std::io::Result<()>) -> anyhow::Result<()> {
+    result.map_err(|e| {
+        let closed = e.kind() == std::io::ErrorKind::BrokenPipe;
+        let error = anyhow::Error::new(e);
+        if closed {
+            error
+        } else {
+            error.context("writing to stdout")
+        }
+    })
+}
+
 /// Whether `error` comes from writing the output directly, not with
 /// `println!`: a closed pipe, without the context that other operations add.
 pub(crate) fn is_closed(error: &anyhow::Error) -> bool {

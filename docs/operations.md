@@ -90,6 +90,8 @@ JSON log lines to `~/Library/Logs/entangled.log`, which the daemon rotates
 
 ```bash
 sudo install -m0755 entangled /usr/local/bin/entangled
+sudo install -m0755 entangle  /usr/local/bin/entangle
+entangle init                              # before the first start, as in §1a
 mkdir -p ~/Library/LaunchAgents ~/Library/Logs
 sed "s#__HOME__#$HOME#g" packaging/io.github.thekozugroup.entangled.plist \
   > ~/Library/LaunchAgents/io.github.thekozugroup.entangled.plist
@@ -330,7 +332,7 @@ then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 5. `peers` — the number of trusted, observer and revoked peers in `peers.toml`; **warns** if `multi_node = true` but the file is absent or holds no trusted peer (daemon will refuse to start — see §5); **fails** if the file cannot be read or parsed, because every peer is refused then (§21a). `revoked-tokens` — the same check of `revoked-tokens.toml`, without which every remote request is refused.
 6. `dir-perms` — `~/.entangle/` is `0700` (unix only).
 7. `rust-toolchain` — reports the compiler version used to build the binary.
-8. `wasm32-wasip2` — whether the Wasm target is installed (needed to build plugins, not to run the daemon).
+8. `wasm32-wasip2` — whether the Wasm target is installed for the Rust release that `plugins new` would pin in the current directory (needed to build plugins, not to run the daemon). For rustup a release is another toolchain than an installed `stable`, with targets of its own.
 9. `daemon-reachable` — connects to the RPC socket and calls `version`. **Only warns** (exit code stays 0) if the daemon is unreachable — it does not fail the overall check.
 10. `daemon-version-match` — compares the daemon's reported version to the CLI's own; skipped if the daemon isn't reachable.
 11. `OS sandbox` — the layers a tier-5 plugin without network access would run under on this host (e.g. `Landlock ABI 7 + seccomp + user/net namespace + Landlock TCP rules; network denied`), or why native plugins would be refused. Warns on reduced isolation. See §12.
@@ -3643,6 +3645,12 @@ one — and when full it refuses new
 requests (`ENTANGLE-E0459`, retry shortly) rather than accepting them
 unchecked. A refusal is logged with the frame's size and the grace it
 earned.
+
+The column `ISSUED` of `entangle peers list` shows whether the token that this
+node issued to a peer is valid (`yes`) or `revoked`; `no` means that it issued
+none. It shows `unknown` (`"issued_token_revoked": null` with `--json`) and a
+warning when `revoked-tokens.toml` cannot be read; every remote request is
+refused then (§21a).
 
 **Upgrading.** A peer paired before this release has no token, and a
 worker that requires tokens refuses its requests with `ENTANGLE-E0450`.

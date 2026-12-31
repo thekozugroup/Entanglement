@@ -55,8 +55,15 @@ pub async fn run(args: PeersArgs) -> anyhow::Result<()> {
 
 fn list(json: bool) -> anyhow::Result<()> {
     let mut peers = open_peer_store()?.list();
-    let revocations = open_revocations()?;
-    // `None`: the list of revoked tokens cannot be read.
+    // A damaged list of revoked tokens does not hide the peers.
+    let revocations = RevocationStore::at(config::entangle_dir().join(REVOCATIONS_FILE));
+    if let Err(e) = revocations.len() {
+        eprintln!(
+            "warning: {} cannot be read, so it is not known which issued tokens are revoked: {e}",
+            config::entangle_dir().join(REVOCATIONS_FILE).display()
+        );
+    }
+    // `None`: not known.
     let is_revoked = |p: &TrustedPeer| revocations.any_revoked(&p.issued_revocation_ids()).ok();
     peers.sort_by(|a, b| {
         a.display_name
