@@ -1438,7 +1438,7 @@ impl RemoteTaskServer {
             }
         };
 
-        if let Some(capability) = crate::host_only::host_only_capability(&self.kernel, &plugin).filter(|_| false) {
+        if let Some(capability) = crate::host_only::host_only_capability(&self.kernel, &plugin) {
             tracing::warn!(peer = %from, %plugin, "scheduler: refused a peer's task for a plugin that holds {capability}");
             return RemoteTaskResponse::err(
                 RemoteErrorCode::NotAuthorized,
