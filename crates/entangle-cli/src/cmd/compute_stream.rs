@@ -125,7 +125,7 @@ pub struct StreamArgs {
     #[arg(long, value_name = "BLAKE3", value_parser = parse_component)]
     pub component: Option<[u8; 32]>,
 
-    /// Integrity policy: none | trusted-executor[=<peer-id>,...]. Streams
+    /// Integrity policy: `none` or `trusted-executor[=<peer-id>,...]`. Streams
     /// cannot be replicated, so deterministic and semantic-equivalent are
     /// refused. Default: the --workload preset's, else none. trusted-executor
     /// without a node uses compute.peers.trusted of the config.

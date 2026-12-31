@@ -99,8 +99,8 @@ pub struct DispatchArgs {
     #[arg(long, value_name = "PEER_ID", value_delimiter = ',')]
     pub prefer: Vec<String>,
 
-    /// Integrity policy: none | deterministic | semantic-equivalent |
-    /// trusted-executor[=<peer-id>,...]. Default: the --workload preset's,
+    /// Integrity policy: `none`, `deterministic`, `semantic-equivalent` or
+    /// `trusted-executor[=<peer-id>,...]`. Default: the --workload preset's,
     /// else none. A trusted-executor task that names no node uses
     /// compute.peers.trusted of the config.
     #[arg(long)]
