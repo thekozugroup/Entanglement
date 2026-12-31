@@ -365,3 +365,42 @@ async fn sequential_connections_recycle_permits() {
         // Dropping the stream closes the connection and frees the permit.
     }
 }
+
+/// Connections without the token, however many, do not take the places of
+/// clients that have it.
+#[tokio::test(flavor = "multi_thread")]
+async fn connections_without_the_token_do_not_keep_a_client_out() {
+    use std::time::Duration;
+    let sock = tmp_sock("strangers");
+    let mut waiting = vec![start_and_connect(&sock, make_state()).await];
+    for _ in 0..server::MAX_CONCURRENT_CLIENTS + server::MAX_UNAUTHENTICATED_CLIENTS + 10 {
+        waiting.push(UnixStream::connect(&sock).await.unwrap());
+    }
+    // Shorter than the time the server gives a stranger, so only a place of
+    // its own can let the client in.
+    let answer = tokio::time::timeout(server::AUTH_TIMEOUT / 2, async {
+        let mut stream = BufReader::new(connect_with_retry(&sock).await);
+        round_trip(
+            &mut stream,
+            r#"{"jsonrpc":"2.0","id":7,"method":"version"}"#,
+        )
+        .await
+    });
+    let v = answer.await.expect("the client was kept out");
+    assert_eq!(v["id"], 7, "{v}");
+
+    // The first connection had shown the token and is not one of those that
+    // were closed.
+    let mut first = BufReader::new(waiting.remove(0));
+    let v = round_trip(&mut first, r#"{"jsonrpc":"2.0","id":8,"method":"version"}"#).await;
+    assert_eq!(v["id"], 8, "{v}");
+    // The number of the others is limited: the oldest one was closed.
+    let mut rest = Vec::new();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::io::AsyncReadExt::read_to_end(&mut waiting[0], &mut rest),
+    )
+    .await
+    .expect("the oldest connection is still open")
+    .unwrap();
+}

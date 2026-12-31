@@ -362,7 +362,8 @@ Stated plainly:
   `entangle` server read it, the sandboxed agent cannot (`~/.entangle` is
   never on its allowlist; tested by
   `sandboxed_agent_cannot_read_the_daemon_token`), so its connections are
-  refused (`-32001 unauthorized`). This holds only while the token stays out
+  refused (`-32001 unauthorized`), and they do not use up the places of
+  connections that have the token. This holds only while the token stays out
   of the allowlist: a daemon started with `--socket` in a directory the agent
   can read (the project, `/tmp`) or a `--sandbox-read ~/.entangle` gives the
   token away, and an agent that escapes through one of the sockets above
