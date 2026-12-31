@@ -336,7 +336,7 @@ impl Session {
             .unwrap()
     }
 
-    /// An MCP server, so that a call of `CALL_A_TOOL` writes a line to the log.
+    /// An MCP server, so that `CALL_A_TOOL` writes a line to the log.
     fn with_server(self) -> Self {
         let servers = r#"{"mcpServers":{"s":{"command":"cat"}}}"#;
         fs::write(self.project.path().join("mcp.json"), servers).unwrap();
@@ -362,13 +362,20 @@ const BACKGROUND: &str = "setsid sleep 300 &\necho $! > background\n";
 /// Suspend the output of the terminal, as Ctrl-S does.
 const SUSPEND: &str =
     "perl -MPOSIX -e 'tcflow(1, TCOOFF) or exit 1' || exit 99\necho > suspended\n";
-/// Ask the gateway for a tool, which starts the server. `$1` and `$2` are the
-/// arguments of the agent, `--mcp-config <file>`.
+/// Ask the gateway for the tools, which starts the server, and give it time to
+/// do so. `$1` and `$2` are the arguments of the agent, `--mcp-config <file>`.
 const CALL_A_TOOL: &str = r#"
 url=$(sed -n 's/.*"url": *"\([^"]*\)".*/\1/p' "$2" | head -n 1)
-curl -s -m 3 -H "Authorization: Bearer $ENTANGLE_SESSION_TOKEN" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "$url"
-echo $? > called
+perl -MIO::Socket::INET -e '
+  my ($at, $path) = $ARGV[0] =~ m{^http://([^/]+)(/.*)$} or exit 3;
+  my $gateway = IO::Socket::INET->new(PeerAddr => $at) or exit 4;
+  my $body = q({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+  print $gateway "POST $path HTTP/1.1\r\nHost: $at\r\n",
+    "Authorization: Bearer $ENV{ENTANGLE_SESSION_TOKEN}\r\n",
+    "Content-Type: application/json\r\n",
+    "Content-Length: ", length $body, "\r\n\r\n$body";
+  sleep 3' "$url" || exit 98
+echo > called
 "#;
 const LOG_LINE: &str = "starting downstream MCP server";
 /// Use CPU time, each process less than its own limit, and never end.
