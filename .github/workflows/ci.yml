@@ -90,6 +90,8 @@ jobs:
       - run: |
           cargo test --locked --no-run -p entangle-sandbox
           cargo test --locked --no-run -p entangle-runtime --test native_limits
+          cargo test --locked --no-run -p entangle-bin --test control_groups
+          cargo test --locked --no-run -p entangle-cli --test agent_limits
       - name: Run the cgroup tests in a delegated unit
         run: |
           sudo systemd-run --wait --pipe --collect --uid="$(id -un)" \
@@ -97,7 +99,7 @@ jobs:
             -p Delegate="pids memory" -p DelegateSubgroup=tests \
             -E PATH="$PATH" -E HOME="$HOME" \
             -E ENTANGLE_REQUIRE_CGROUP_TESTS=1 -E ENTANGLE_REQUIRE_NETNS_TESTS=1 \
-            sh -c 'cargo test --locked -p entangle-sandbox && cargo test --locked -p entangle-runtime --test native_limits'
+            sh -c 'cargo test --locked -p entangle-sandbox && cargo test --locked -p entangle-runtime --test native_limits && cargo test --locked -p entangle-bin --test control_groups && cargo test --locked -p entangle-cli --test agent_limits'
 
   trust-footprint:
     name: trust-footprint (L1+L2 LOC budget)
