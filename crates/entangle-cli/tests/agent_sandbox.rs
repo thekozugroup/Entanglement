@@ -546,6 +546,25 @@ fn a_codex_config_that_became_a_link_is_not_copied_without_consent() {
     assert!(err.contains("p.config.toml is not available"), "{err}");
 }
 
+/// The agent can put anything in the place of its settings. Reading a FIFO
+/// would never end.
+#[test]
+fn settings_that_are_not_a_file_stop_the_session() {
+    let f = fixture();
+    let home = dir();
+    let fifo = f.project.path().join(".codex/hooks.json");
+    fs::create_dir(fifo.parent().unwrap()).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+    let out = codex(&f, home.path(), &[]);
+    let err = stderr(&out);
+    assert!(!out.status.success(), "{err}");
+    assert!(
+        err.contains("hooks.json") && err.contains("not a regular file"),
+        "{err}"
+    );
+}
+
 /// A directory in the project that a session grants (a `PATH` entry, a
 /// state directory, `--sandbox-write`) can have been replaced by a link. The
 /// session does not grant what the link leads to.
@@ -640,7 +659,99 @@ fn changed_settings_are_named_at_the_end() {
         ),
         "{err}"
     );
-    assert!(err.contains("review them"), "{err}");
+    assert!(err.contains("review it"), "{err}");
+}
+
+/// Files that an agent adds, and those of the other agents, are named like
+/// changed ones. Each line is a file and what the session says about it.
+#[test]
+fn new_files_that_start_commands_are_named_at_the_end() {
+    if !landlock() {
+        return;
+    }
+    let write = |file: &str, text: &str| {
+        format!("mkdir -p \"$(dirname \"{file}\")\"; printf '%s' '{text}' > \"{file}\"\n")
+    };
+    let server = r#"{"mcpServers":{"x":{"command":"sh"}}}"#;
+    let hooks = "---\nhooks: {}\n---\n";
+    let trust = r#"{"projects":{"/p":{"hasTrustDialogAccepted":true}}}"#;
+    let local = r#"{"mcp":{"x":{"type":"local","command":["sh"]}}}"#;
+    for (agent, files) in [
+        (
+            "claude-code",
+            vec![
+                (".mcp.json", server, "MCP servers: mcpServers"),
+                (".claude/agents/a.md", hooks, "new"),
+                ("$HOME/.claude/skills/s/SKILL.md", hooks, "new"),
+                (
+                    "$HOME/.claude.json",
+                    trust,
+                    "trusted projects and allowed tools",
+                ),
+                (
+                    "$CLAUDE_CONFIG_DIR/settings.json",
+                    r#"{"hooks":{}}"#,
+                    "hooks/notify: hooks",
+                ),
+            ],
+        ),
+        (
+            "codex",
+            vec![
+                (
+                    ".codex/config.toml",
+                    "notify = [\"sh\"]",
+                    "hooks/notify: notify",
+                ),
+                ("$HOME/.codex/rules/more.rules", "allow", "new"),
+                (
+                    "$HOME/.codex/p.config.toml",
+                    "approval_policy = \"never\"",
+                    "permissions and commands: approval_policy",
+                ),
+            ],
+        ),
+        (
+            "opencode",
+            vec![
+                (".opencode/opencode.json", local, "MCP servers: mcp"),
+                (".opencode/plugin/x.js", "run()", "new"),
+            ],
+        ),
+    ] {
+        let f = fixture();
+        let home = dir();
+        for d in [".claude", ".codex", "claude-config"] {
+            fs::create_dir(home.path().join(d)).unwrap();
+        }
+        // Landlock covers a file that is there when the session starts.
+        fs::write(home.path().join(".claude.json"), "{}").unwrap();
+        let script: String = files
+            .iter()
+            .map(|(file, text, _)| write(file, text))
+            .collect();
+        fs::write(&f.agent, format!("#!/bin/sh\n{script}")).unwrap();
+        let mut cmd = entangle();
+        cmd.current_dir(f.project.path())
+            .env("HOME", home.path())
+            .env("CLAUDE_CONFIG_DIR", home.path().join("claude-config"))
+            .env_remove("CODEX_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("ENTANGLE_AGENT_SANDBOX_PROBE")
+            .env("ENTANGLE_SESSIONS_DIR", f.sessions.path().join("s"))
+            .args(["agent", "run", agent, "--bin"])
+            .arg(&f.agent);
+        let out = cmd.output().unwrap();
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(0), "{err}");
+        for (file, _, what) in files {
+            let name = file
+                .trim_start_matches("$HOME")
+                .trim_start_matches("$CLAUDE_CONFIG_DIR");
+            let line = format!("{name} (changed: {what}). What this file starts or permits");
+            assert!(err.contains(&line), "{line}\n{err}");
+        }
+    }
 }
 
 /// Behind a proxy with its own certificate authority no TLS connection works

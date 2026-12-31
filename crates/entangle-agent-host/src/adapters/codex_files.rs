@@ -15,9 +15,10 @@
 //! name ([`CodexFiles::discover`]).
 
 use super::{parse_server_entry, ConfigFormat, McpServerSpec, Snapshot};
+use crate::control_files::{Compare, ControlFile, Original};
 use crate::discovery::{
     current_dir, duration, env_dir, home, read_optional, repository_dirs, strings, Discovery,
-    FoundServer, Original, Scope, ServerSettings,
+    FoundServer, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -296,16 +297,13 @@ impl CodexFiles {
         }
 
         doc.insert("mcp_servers".into(), toml::Value::Table(routed));
-        let mut originals = vec![Original::of(user.file.clone(), user.bytes.clone(), false)];
+        let mut originals = vec![Original::of(user.file.clone(), user.bytes.clone())];
         originals.extend(
             others
                 .iter()
                 .filter(|l| !l.is_user_file)
-                .map(|l| Original::of(l.file.clone(), l.bytes.clone(), false)),
+                .map(|l| Original::of(l.file.clone(), l.bytes.clone())),
         );
-        for file in self.control_files() {
-            originals.push(Original::read(&file, false)?);
-        }
         Ok(Discovery {
             servers,
             unmediated,
@@ -322,26 +320,31 @@ impl CodexFiles {
         })
     }
 
-    /// Files besides `config.toml` that decide which commands Codex runs by
-    /// itself or without asking: hooks, and the rules it adds to when the user
-    /// approves a command for good. Assumption, not checked against a running
-    /// Codex.
-    fn control_files(&self) -> Vec<Utf8PathBuf> {
-        let mut dirs: Vec<Utf8PathBuf> = self
-            .user
-            .parent()
-            .map(Utf8Path::to_owned)
-            .into_iter()
-            .collect();
-        for dir in repository_dirs(&self.cwd) {
-            let dir = dir.join(".codex");
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
+    /// The files that decide which servers and commands Codex runs by itself
+    /// or without asking: configs with their profiles and roles, hooks, and
+    /// the rules it adds to when the user approves a command for good.
+    /// Assumption, not checked against a running Codex.
+    pub(crate) fn control_files(&self) -> Vec<ControlFile> {
+        let mut dirs: Vec<Utf8PathBuf> = Vec::new();
+        dirs.extend(self.user.parent().map(Utf8Path::to_owned));
+        dirs.extend(codex_home());
+        let mut out = Vec::new();
+        for dir in &dirs {
+            let is_profile = |n: &str| n.ends_with(".config.toml");
+            out.extend(ControlFile::in_dir(dir, 1, Compare::Settings, is_profile));
         }
-        dirs.iter()
-            .flat_map(|d| [d.join("hooks.json"), d.join("rules/default.rules")])
-            .collect()
+        dirs.extend(repository_dirs(&self.cwd).iter().map(|d| d.join(".codex")));
+        for dir in dirs {
+            for name in ["config.toml", "hooks.json"] {
+                out.push(ControlFile::settings(dir.join(name)));
+            }
+            let is_role = |n: &str| n.ends_with(".toml");
+            let is_rule = |n: &str| n.ends_with(".rules");
+            let (roles, rules) = (dir.join("agents"), dir.join("rules"));
+            out.extend(ControlFile::in_dir(&roles, 2, Compare::Settings, is_role));
+            out.extend(ControlFile::in_dir(&rules, 2, Compare::Contents, is_rule));
+        }
+        out
     }
 
     /// Whether the user's config says not to trust this project. Codex then
@@ -633,11 +636,7 @@ mod tests {
     /// never end.
     #[test]
     fn configuration_that_is_not_a_file_is_refused() {
-        for file in [
-            "codex/config.toml",
-            "codex/hooks.json",
-            "repo/.codex/config.toml",
-        ] {
+        for file in ["codex/config.toml", "repo/.codex/config.toml"] {
             let f = fixture("");
             let fifo = f.root.join(file);
             let _ = fs::remove_file(&fifo);

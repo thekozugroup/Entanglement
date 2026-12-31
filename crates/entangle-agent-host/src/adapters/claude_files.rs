@@ -18,9 +18,10 @@
 //! and a note names them.
 
 use super::{parse_server_entry, ConfigFormat, McpServerSpec, Snapshot};
+use crate::control_files::{Compare, ControlFile, Original};
 use crate::discovery::{
     current_dir, duration, env_dir, home, read_copied, read_json, repository_dirs, Discovery,
-    FoundServer, Original, Scope, ServerSettings,
+    FoundServer, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -80,7 +81,11 @@ impl ClaudeFiles {
         let repository = repository_dirs(&self.cwd);
 
         let mut notes = Vec::new();
-        let mut originals = vec![Original::read(&self.state, true)?];
+        let state_file = |path: &Utf8Path| ControlFile {
+            path: path.to_owned(),
+            compare: Compare::ClaudeState,
+        };
+        let mut originals = vec![Original::read(state_file(&self.state))];
         let mut found: BTreeMap<String, Entry> = BTreeMap::new();
         let mut dormant = BTreeSet::new();
         let mut add = |entries: Vec<(String, Entry)>| {
@@ -98,7 +103,7 @@ impl ClaudeFiles {
         for dir in repository.iter().rev() {
             let file = dir.join(".mcp.json");
             let Some(v) = read_json(&file)? else { continue };
-            originals.push(Original::read(&file, false)?);
+            originals.push(Original::read(ControlFile::settings(&file)));
             add(entries(&v, &file, None, Scope::Project)?);
         }
         let section = Some(format!("project {project}"));
@@ -117,12 +122,6 @@ impl ClaudeFiles {
                      servers)"
                 ));
             }
-        }
-
-        // They name commands that Claude Code runs (hooks, helpers) and the
-        // permissions it does not ask for.
-        for file in self.settings_files(&repository) {
-            originals.push(Original::read(&file, false)?);
         }
 
         let rules = self.rules(&project_state)?;
@@ -164,20 +163,47 @@ impl ClaudeFiles {
         })
     }
 
-    /// The settings files that the agent can write: the user's own, and those
-    /// of the project's directories.
-    fn settings_files(&self, repository: &[Utf8PathBuf]) -> Vec<Utf8PathBuf> {
-        let mut files = vec![self.dir.join("settings.json")];
-        for dir in repository {
+    /// The files that name commands which Claude Code runs (hooks, helpers,
+    /// servers) and the permissions it does not ask for: the user's own, and
+    /// those of the project's directories.
+    pub(crate) fn control_files(&self) -> Vec<ControlFile> {
+        let mut states = vec![self.state.clone()];
+        let mut dirs = vec![self.dir.clone()];
+        // With `$CLAUDE_CONFIG_DIR` a session can write these too.
+        if let Ok(home) = home() {
+            states.push(home.join(".claude.json"));
+            dirs.push(home.join(".claude"));
+        }
+        let mut out: Vec<ControlFile> = states
+            .into_iter()
+            .map(|path| ControlFile {
+                path,
+                compare: Compare::ClaudeState,
+            })
+            .collect();
+        for dir in &dirs {
+            out.extend(plugin_files(dir));
+        }
+        let repository = repository_dirs(&self.cwd);
+        for dir in &repository {
+            out.push(ControlFile::settings(dir.join(".mcp.json")));
+            dirs.push(dir.join(".claude"));
+        }
+        for dir in dirs {
             for name in ["settings.json", "settings.local.json"] {
-                let file = dir.join(".claude").join(name);
-                // A home directory that is a repository.
-                if !files.contains(&file) {
-                    files.push(file);
-                }
+                out.push(ControlFile::settings(dir.join(name)));
+            }
+            // Their first lines can hold hooks, servers and allowed tools.
+            for (name, is_one) in [
+                ("agents", (|n| n.ends_with(".md")) as fn(&str) -> bool),
+                ("commands", |n| n.ends_with(".md")),
+                ("skills", |n| n == "SKILL.md"),
+            ] {
+                let compare = Compare::Contents;
+                out.extend(ControlFile::in_dir(&dir.join(name), 3, compare, is_one));
             }
         }
-        files
+        out
     }
 
     /// The settings that turn servers off.
@@ -256,6 +282,31 @@ impl ClaudeFiles {
     }
 }
 
+/// The files of the installed plugins that name commands Claude Code runs. The
+/// code they start is not listed.
+fn plugin_files(dir: &Utf8Path) -> Vec<ControlFile> {
+    let installed = read_json(&dir.join("plugins/installed_plugins.json"));
+    let installed = installed.ok().flatten().unwrap_or_default();
+    let plugins = installed.get("plugins").and_then(Value::as_object);
+    plugins
+        .into_iter()
+        .flatten()
+        .flat_map(|(_, installs)| installs.as_array().into_iter().flatten())
+        .filter_map(|install| install.get("installPath")?.as_str())
+        .flat_map(|path| {
+            [
+                ".claude-plugin/plugin.json",
+                "hooks/hooks.json",
+                ".mcp.json",
+            ]
+            .map(|name| ControlFile {
+                path: Utf8Path::new(path).join(name),
+                compare: Compare::Contents,
+            })
+        })
+        .collect()
+}
+
 /// The servers of one file the user named with `--config`.
 pub(crate) fn discover_file(file: &Utf8Path) -> Result<Discovery, AdapterError> {
     let (original_bytes, copied) = read_copied(file)?.unzip();
@@ -287,7 +338,6 @@ pub(crate) fn discover_file(file: &Utf8Path) -> Result<Discovery, AdapterError> 
         originals: vec![Original::of(
             file.to_owned(),
             snapshot.original_bytes.clone(),
-            false,
         )],
         session_source: snapshot,
         copied,
@@ -555,7 +605,13 @@ mod tests {
 
     impl Fixture {
         fn write(&self, file: &str, v: Value) {
-            fs::write(self.root.join(file), v.to_string()).unwrap();
+            let file = self.root.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, v.to_string()).unwrap();
+        }
+        fn name<'a>(&self, path: &'a Utf8Path) -> &'a str {
+            // The home directory of whoever runs the tests is listed too.
+            path.strip_prefix(&self.root).unwrap_or(path).as_str()
         }
         fn state(&self, user: Value, project: Value) {
             let key = self.root.join("work/repo");
@@ -617,22 +673,44 @@ mod tests {
         // The session config is generated from exactly these servers.
         let v: Value = serde_json::from_slice(&d.session_source.original_bytes).unwrap();
         assert_eq!(v["mcpServers"].as_object().unwrap().len(), 5);
-        // The files with servers, then the settings (hooks, permissions).
-        let files: Vec<&str> = d
-            .originals
-            .iter()
-            .map(|o| o.path.strip_prefix(&f.root).unwrap().as_str())
-            .collect();
-        assert_eq!(files.len(), 3 + 5);
-        for settings in [
+        let files: Vec<&str> = d.originals.iter().map(|o| f.name(&o.path)).collect();
+        assert_eq!(files.len(), 3, "{files:?}");
+    }
+
+    /// Files that do not exist yet are listed too, and those that name
+    /// commands in the first lines of a text or in a plugin.
+    #[test]
+    fn every_file_that_can_start_a_command_is_listed() {
+        let f = fixture();
+        f.write("home/.claude/agents/team/a.md", json!({}));
+        f.write("home/.claude/skills/s/SKILL.md", json!({}));
+        f.write("home/.claude/skills/s/notes.md", json!({}));
+        f.write("work/repo/.claude/commands/c.md", json!({}));
+        let plugin = f.root.join("home/.claude/plugins/cache/p");
+        f.write(
+            "home/.claude/plugins/installed_plugins.json",
+            json!({"plugins": {"p@m": [{"installPath": plugin.as_str()}]}}),
+        );
+        let listed = f.files.control_files();
+        let names: Vec<&str> = listed.iter().map(|c| f.name(&c.path)).collect();
+        for expected in [
+            "home/.claude.json",
             "home/.claude/settings.json",
+            "home/.claude/agents/team/a.md",
+            "home/.claude/skills/s/SKILL.md",
+            "home/.claude/plugins/cache/p/hooks/hooks.json",
+            "home/.claude/plugins/cache/p/.mcp.json",
+            "work/repo/.mcp.json",
             "work/repo/.claude/settings.json",
             "work/repo/.claude/settings.local.json",
+            "work/repo/.claude/commands/c.md",
+            "work/repo/sub/.mcp.json",
             "work/repo/sub/.claude/settings.json",
             "work/repo/sub/.claude/settings.local.json",
         ] {
-            assert!(files[3..].contains(&settings), "{settings}: {files:?}");
+            assert!(names.contains(&expected), "{expected}: {names:?}");
         }
+        assert!(!names.iter().any(|n| n.ends_with("notes.md")));
     }
 
     #[test]

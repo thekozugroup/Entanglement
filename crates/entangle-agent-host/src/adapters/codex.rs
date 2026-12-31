@@ -5,6 +5,7 @@ use super::{
     gateway_route_url, parse_server_entry, Adapter, ConfigFormat, LaunchPlan, McpServerSpec,
     SandboxPaths, Snapshot,
 };
+use crate::control_files::ControlFile;
 use crate::discovery::{read_copied, Discovery};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -35,6 +36,12 @@ impl Adapter for CodexAdapter {
         })?;
         found.copied = copied;
         Ok(found)
+    }
+
+    fn control_files(&self, source: Option<&Utf8Path>) -> Vec<ControlFile> {
+        CodexFiles::from_env(source)
+            .map(|f| f.control_files())
+            .unwrap_or_default()
     }
 
     /// `$CODEX_HOME` (default `~/.codex`): the session's `CODEX_HOME` links every file of it except

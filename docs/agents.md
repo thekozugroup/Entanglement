@@ -41,8 +41,8 @@ the API hosts of the agent and the hosts you allow, see
    could not be launched. It names the copy of the original configuration
    that was made at the start:
    `~/.entangle/agent-host/<agent>/<session>/original-mcp-config.json` (mode
-   0600; it can hold credentials). It lists each file that was read with its
-   text; of `~/.claude.json`, only the MCP sections. The copy is deleted at
+   0600; it can hold credentials). It lists each settings file with its text; of
+   `~/.claude.json`, only the MCP sections. The copy is deleted at
    the end of a session that left the originals unchanged, and otherwise by
    the first session after 30 days.
 
@@ -155,23 +155,30 @@ At session start, for each file that is not a project file:
   prompt; without a terminal the session is refused with `ENTANGLE-E0684`.
   Approving records the new set; refusing records nothing.
 
-At the end of a session, if a configuration file changed, the
-`ENTANGLE-E0660` warning names it and which top-level parts changed (MCP
-servers, hooks/notify, permissions and commands, other keys), and whether it has
-become a symbolic link. These files are compared: every file the servers were
-read from, and
+At the end of a session, if a file that decides what the agent does by itself
+changed, the `ENTANGLE-E0660` warning names it and what changed: for settings the
+top-level parts (MCP servers, hooks/notify, permissions and commands, other keys),
+for other files that they are new, changed or deleted, and for all whether the
+file or its directory has become a symbolic link. New files count as well. These
+files are compared, in your directories and in those of the project:
 
-* Claude Code: `settings.json` in `~/.claude` (or `$CLAUDE_CONFIG_DIR`), and
-  `.claude/settings.json` and `.claude/settings.local.json` in the project;
-* Codex: `hooks.json` and `rules/default.rules` in `$CODEX_HOME` and in the
-  project's `.codex`.
+| Agent | Files |
+|---|---|
+| Claude Code | `~/.claude.json` (servers, trusted projects, allowed tools), `.mcp.json`, `settings.json` and `settings.local.json`, the texts in `agents`, `commands` and `skills`, and the manifest, hooks and servers of installed plugins |
+| Codex | `config.toml` and the profiles `*.config.toml` in `$CODEX_HOME`, `hooks.json`, `agents/*.toml`, `rules/*.rules` |
+| OpenCode | every config of the list in [OpenCode](#opencode), the code in `plugin` and `tool`, the texts in `agent`, `command` and `mode` |
 
-**Hooks, `notify` commands, helpers and permissions that an agent writes into
-its own config apply when you later start that agent directly**, outside any
+The lists for Codex and OpenCode were not checked against a running session. With
+`$CLAUDE_CONFIG_DIR`, `~/.claude` is compared too, because a session can write it.
+
+**Servers, hooks, `notify` commands, helpers and permissions that an agent writes
+into these files apply when you later start that agent directly**, outside any
 sandbox and without the gateway; review them when the warning names them. The
 warning also appears when you changed a setting yourself in the session. Not
-compared: the code of plugins, skills and scripts that such a file names, and
-files that make other programs run something, such as git hooks in the project.
+compared: the scripts and programs that such a file names, the other code of
+plugins and skills, what a program that the agent left running writes after the
+end of the session, and files that make other programs run something, such as git
+hooks in the project.
 
 **Symbolic links.** An agent can replace files in the directories it may write
 by symbolic links, so links there are not followed on trust:

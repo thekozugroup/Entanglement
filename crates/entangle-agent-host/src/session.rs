@@ -9,6 +9,7 @@
 
 use crate::{
     adapters::{find_adapter, Adapter, LaunchPlan, McpServerSpec},
+    control_files::{printable, Compare, Original},
     discovery::{Discovery, FoundServer, Scope, ServerSettings},
     errors::{AdapterError, SessionError},
 };
@@ -60,7 +61,23 @@ impl AgentSession {
             Some(p) => p.to_path_buf(),
             None => adapter.config_path()?,
         };
-        let found = adapter.discover(source)?;
+        let mut found = adapter.discover(source)?;
+        for file in adapter.control_files(source) {
+            if found.originals.iter().any(|o| o.path == file.path) {
+                continue;
+            }
+            let original = Original::read(file);
+            match &original.unreadable {
+                None => {}
+                Some(e) if original.compare == Compare::Contents => found.notes.push(format!(
+                    "{} cannot be read, so a change of it in this session will not be noticed: {e}",
+                    original.path
+                )),
+                // The agent would not start with it either, or skip it.
+                Some(e) => return Err(AdapterError::Io(e.clone()).into()),
+            }
+            found.originals.push(original);
+        }
         let servers = found
             .servers
             .iter()
@@ -264,19 +281,19 @@ impl AgentSession {
 
     /// The user's MCP configuration as it was when the session was prepared,
     /// as JSON text to keep next to the session (spec §8.3 item 2): each
-    /// file that was read, and its text. Of a file the agent keeps its own
+    /// file with settings, and its text. Of a file the agent keeps its own
     /// state in, only the MCP sections. May hold credentials.
     pub fn original_config(&self) -> Result<Vec<u8>, SessionError> {
         let files: Vec<serde_json::Value> = self
             .found
             .originals
             .iter()
-            .map(|o| {
-                serde_json::json!({
+            .filter_map(|o| {
+                Some(serde_json::json!({
                     "path": o.path.as_str(),
-                    "mcp_sections_only": o.mcp_only,
-                    "text": String::from_utf8_lossy(&o.relevant()),
-                })
+                    "mcp_sections_only": o.compare == Compare::ClaudeState,
+                    "text": String::from_utf8_lossy(&o.kept()?),
+                }))
             })
             .collect();
         serde_json::to_vec_pretty(&serde_json::json!({
@@ -299,50 +316,26 @@ impl AgentSession {
     /// The files that are not as they were when the session was prepared,
     /// with what changed in each.
     fn changed_originals(&self) -> Vec<String> {
-        self.found
-            .originals
+        /// More would hide the first ones.
+        const SHOWN: usize = 20;
+        let before = &self.found.originals;
+        let source = self.explicit_source.then_some(self.source_path.as_path());
+        let new = self.adapter.control_files(source).into_iter();
+        let new = new
+            .filter(|f| !before.iter().any(|o| o.path == f.path))
+            .map(Original::absent);
+        let mut changed: Vec<String> = before
             .iter()
-            .filter_map(|before| {
-                let now = before.now();
-                let (was, is) = (before.relevant(), now.relevant());
-                let relinked = before.link != now.link;
-                if was == is && !relinked {
-                    return None;
-                }
-                let mut parts = if before.mcp_only && was != is {
-                    vec!["MCP servers".to_owned()]
-                } else {
-                    changed_parts(&was, &is)
-                };
-                // OpenCode adds the name of its schema to files without one.
-                if parts == ["other: $schema"] && !relinked {
-                    return None;
-                }
-                let runs_later = parts
-                    .iter()
-                    .any(|p| p.starts_with("hooks") || p.starts_with("permissions"));
-                if relinked {
-                    parts.insert(
-                        0,
-                        match &now.link {
-                            Some(target) => format!("now a symbolic link to {target}"),
-                            None => "no longer a symbolic link".to_owned(),
-                        },
-                    );
-                }
-                let mut text = before.path.to_string();
-                if !parts.is_empty() {
-                    text.push_str(&format!(" (changed: {})", parts.join("; ")));
-                }
-                if runs_later {
-                    text.push_str(
-                        ". The commands and permissions in this file apply when you start the \
-                         agent directly, outside any sandbox: review them",
-                    );
-                }
-                Some(text)
-            })
-            .collect()
+            .cloned()
+            .chain(new)
+            .filter_map(|o| Some(printable(&o.change()?)))
+            .collect();
+        if changed.len() > SHOWN {
+            let more = changed.len() - SHOWN;
+            changed.truncate(SHOWN);
+            changed.push(format!("and {more} more files"));
+        }
+        changed
     }
 
     fn remove_session_dir(&mut self) {
@@ -365,84 +358,6 @@ impl AgentSession {
             Err(SessionError::OriginalModified(changed.join("; ")))
         }
     }
-}
-
-/// Parts of the names of settings that say what an agent does without asking,
-/// or that hold a command it runs by itself.
-const PERMISSION_WORDS: &[&str] = &[
-    "permission",
-    "approval",
-    "sandbox",
-    "trust",
-    "helper",
-    "statusline",
-    "credentialexport",
-    "authrefresh",
-    "plugin",
-    "env",
-    "shell",
-    "projects",
-];
-
-/// Which parts of an agent config changed between `before` and `after`,
-/// for the end-of-session warning: the top-level keys (JSON or TOML) that
-/// differ, grouped as `MCP servers`, `hooks/notify`, `permissions and
-/// commands` and `other`. Empty when
-/// either version does not parse (the caller then names only the file).
-pub fn changed_parts(before: &[u8], after: &[u8]) -> Vec<String> {
-    fn top_level(bytes: &[u8]) -> Option<BTreeMap<String, String>> {
-        let text = std::str::from_utf8(bytes).ok()?;
-        if text.trim().is_empty() {
-            return Some(BTreeMap::new());
-        }
-        if let Ok(serde_json::Value::Object(m)) = serde_json::from_str(text) {
-            return Some(m.into_iter().map(|(k, v)| (k, v.to_string())).collect());
-        }
-        let t: toml::Table = toml::from_str(text).ok()?;
-        Some(t.into_iter().map(|(k, v)| (k, v.to_string())).collect())
-    }
-    let (Some(a), Some(b)) = (top_level(before), top_level(after)) else {
-        return Vec::new();
-    };
-    let mut keys: Vec<&String> = a
-        .keys()
-        .chain(b.keys())
-        .filter(|k| a.get(*k) != b.get(*k))
-        .collect();
-    keys.sort();
-    keys.dedup();
-    let (mut servers, mut hooks) = (Vec::new(), Vec::new());
-    let (mut permissions, mut other) = (Vec::new(), Vec::new());
-    for k in keys {
-        // A nested section (Claude Code's per-project `projects`) can hold
-        // servers or hooks too: look at the new value as well as the key.
-        let l = format!("{k} {}", b.get(k).map(String::as_str).unwrap_or(""));
-        let l = l.to_ascii_lowercase();
-        if l.contains("mcp") {
-            servers.push(k.as_str());
-        } else if l.contains("hook") || l.contains("notify") {
-            hooks.push(k.as_str());
-        } else if PERMISSION_WORDS
-            .iter()
-            .any(|w| k.to_ascii_lowercase().contains(w))
-        {
-            permissions.push(k.as_str());
-        } else {
-            other.push(k.as_str());
-        }
-    }
-    let mut out = Vec::new();
-    for (label, list) in [
-        ("MCP servers", servers),
-        ("hooks/notify", hooks),
-        ("permissions and commands", permissions),
-        ("other", other),
-    ] {
-        if !list.is_empty() {
-            out.push(format!("{label}: {}", list.join(", ")));
-        }
-    }
-    out
 }
 
 /// Create `dir` with mode `0700` (unix), and any missing parents likewise.

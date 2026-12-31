@@ -11,6 +11,7 @@
 //! it is not available.
 
 use crate::adapters::{McpServerSpec, Snapshot};
+use crate::control_files::Original;
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::Value;
@@ -88,58 +89,6 @@ pub struct CopiedFile {
     pub target: Utf8PathBuf,
 }
 
-/// A configuration file as it was when the session started, to tell at the
-/// end whether it changed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Original {
-    /// Its path.
-    pub path: Utf8PathBuf,
-    /// Its bytes (empty when it did not exist).
-    pub bytes: Vec<u8>,
-    /// The agent rewrites this file itself on every run (Claude Code's
-    /// `~/.claude.json`): only its MCP servers are compared and kept.
-    pub mcp_only: bool,
-    /// Where the path led to, when it was a symbolic link.
-    pub link: Option<Utf8PathBuf>,
-}
-
-impl Original {
-    /// Read `path` (a missing file has no bytes).
-    pub fn read(path: &Utf8Path, mcp_only: bool) -> Result<Self, AdapterError> {
-        Ok(Self::of(
-            path.to_owned(),
-            read_optional(path)?.unwrap_or_default(),
-            mcp_only,
-        ))
-    }
-
-    /// `path` with the bytes that were read from it.
-    pub fn of(path: Utf8PathBuf, bytes: Vec<u8>, mcp_only: bool) -> Self {
-        Self {
-            link: link_target(&path),
-            path,
-            bytes,
-            mcp_only,
-        }
-    }
-
-    /// The same file as it is now. One that cannot be read counts as empty.
-    pub(crate) fn now(&self) -> Self {
-        let bytes = read_optional(&self.path).ok().flatten();
-        Self::of(self.path.clone(), bytes.unwrap_or_default(), self.mcp_only)
-    }
-
-    /// What of the file is compared and kept: all of it, or its MCP
-    /// sections.
-    pub fn relevant(&self) -> Vec<u8> {
-        if self.mcp_only {
-            claude_state_mcp_sections(&self.bytes)
-        } else {
-            self.bytes.clone()
-        }
-    }
-}
-
 /// Everything found for a session (see the module documentation).
 #[derive(Clone, Debug)]
 pub struct Discovery {
@@ -191,11 +140,6 @@ pub(crate) fn read_copied(path: &Utf8Path) -> Result<Option<(Vec<u8>, CopiedFile
         Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => Ok(None),
         Err(e) => Err(bad(e.to_string())),
     }
-}
-
-/// Where `path` leads to, when it is a symbolic link.
-fn link_target(path: &Utf8Path) -> Option<Utf8PathBuf> {
-    Utf8PathBuf::from_path_buf(std::fs::read_link(path).ok()?).ok()
 }
 
 /// The JSON object in `path`, or `None` when the file does not exist or is
@@ -277,36 +221,6 @@ pub(crate) fn env_dir(var: &str) -> Result<Option<Utf8PathBuf>, AdapterError> {
     }
 }
 
-/// The MCP sections of Claude Code's state file (`mcpServers` of the user
-/// and of each project), as JSON text. Empty when there are none.
-fn claude_state_mcp_sections(bytes: &[u8]) -> Vec<u8> {
-    let Ok(state) = serde_json::from_slice::<Value>(bytes) else {
-        return Vec::new();
-    };
-    let non_empty = |v: &Value| v.as_object().is_some_and(|m| !m.is_empty());
-    let mut out = serde_json::Map::new();
-    if let Some(m) = state.get("mcpServers").filter(|m| non_empty(m)) {
-        out.insert("mcpServers".into(), m.clone());
-    }
-    let projects: serde_json::Map<String, Value> = state
-        .get("projects")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter_map(|(path, p)| {
-            let servers = p.get("mcpServers").filter(|m| non_empty(m))?;
-            Some((path.clone(), serde_json::json!({ "mcpServers": servers })))
-        })
-        .collect();
-    if !projects.is_empty() {
-        out.insert("projects".into(), Value::Object(projects));
-    }
-    if out.is_empty() {
-        return Vec::new();
-    }
-    serde_json::to_vec_pretty(&out).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,24 +265,5 @@ mod tests {
             assert_eq!(d(bad, s), None);
         }
         assert_eq!(d(serde_json::json!("5"), s), None);
-    }
-
-    /// Claude Code rewrites its state file on every run; only a change of
-    /// the MCP servers in it counts.
-    #[test]
-    fn only_the_mcp_sections_of_a_state_file_are_relevant() {
-        let original = |text: &str| Original {
-            path: "/h/.claude.json".into(),
-            bytes: text.into(),
-            mcp_only: true,
-            link: None,
-        };
-        let a = original(r#"{"numStartups":1,"projects":{"/p":{"mcpServers":{"x":{}}},"/q":{}}}"#);
-        let b = original(r#"{"numStartups":2,"projects":{"/p":{"mcpServers":{"x":{}},"n":1}}}"#);
-        assert_eq!(a.relevant(), b.relevant());
-        let c = original(r#"{"projects":{"/p":{"mcpServers":{"x":{},"y":{}}}}}"#);
-        assert_ne!(a.relevant(), c.relevant());
-        assert!(original(r#"{"mcpServers":{}}"#).relevant().is_empty());
-        assert!(original("").relevant().is_empty());
     }
 }

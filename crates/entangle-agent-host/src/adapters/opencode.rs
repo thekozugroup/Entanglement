@@ -33,8 +33,9 @@ use super::codex_files::merge;
 use super::{
     gateway_route_url, Adapter, ConfigFormat, LaunchPlan, McpServerSpec, SandboxPaths, Snapshot,
 };
+use crate::control_files::{Compare, ControlFile, Original};
 use crate::discovery::{
-    duration, env_dir, home, read_copied, read_optional, Discovery, FoundServer, Original, Scope,
+    duration, env_dir, home, read_copied, read_optional, Discovery, FoundServer, Scope,
     ServerSettings,
 };
 use crate::errors::AdapterError;
@@ -290,7 +291,7 @@ impl OpenCodeAdapter {
             originals: layers
                 .into_iter()
                 .filter(|l| !l.file.as_str().starts_with('$'))
-                .map(|l| Original::of(l.file, l.bytes, false))
+                .map(|l| Original::of(l.file, l.bytes))
                 .collect(),
             dormant,
         })
@@ -429,12 +430,53 @@ impl Adapter for OpenCodeAdapter {
             originals: vec![Original::of(
                 source.to_owned(),
                 snapshot.original_bytes.clone(),
-                false,
             )],
             session_source: snapshot,
             copied,
             dormant: BTreeSet::new(),
         })
+    }
+
+    /// Every config OpenCode merges, and the directories next to them from
+    /// which it loads code (plugins, tools) and agents with permissions.
+    fn control_files(&self, _source: Option<&Utf8Path>) -> Vec<ControlFile> {
+        let files = self.merged_config_files().unwrap_or_default();
+        let mut dirs: Vec<Utf8PathBuf> = files
+            .iter()
+            .filter_map(|(f, _)| f.parent())
+            .filter(|d| d.file_name() == Some(".opencode"))
+            .map(Utf8Path::to_owned)
+            .collect();
+        dirs.extend(self.global_dir());
+        dirs.extend(self.user_dirs().unwrap_or_default());
+        dirs.sort();
+        dirs.dedup();
+        let mut out: Vec<ControlFile> = files
+            .into_iter()
+            .map(|(f, _)| ControlFile::settings(f))
+            .collect();
+        for dir in dirs {
+            for (names, is_one) in [
+                (
+                    ["plugin", "plugins", "tool", "tools"].as_slice(),
+                    (|n| {
+                        [".js", ".ts", ".mjs", ".cjs", ".mts", ".cts"]
+                            .iter()
+                            .any(|e| n.ends_with(e))
+                    }) as fn(&str) -> bool,
+                ),
+                (
+                    &["agent", "agents", "command", "commands", "mode", "modes"],
+                    |n| n.ends_with(".md"),
+                ),
+            ] {
+                for name in names {
+                    let compare = Compare::Contents;
+                    out.extend(ControlFile::in_dir(&dir.join(name), 3, compare, is_one));
+                }
+            }
+        }
+        out
     }
 
     fn config_path(&self) -> Result<Utf8PathBuf, AdapterError> {
@@ -761,7 +803,7 @@ fn substitute_env(s: &str) -> String {
 
 /// Parse JSON with comments (`//`, `/* */`) and trailing commas, which
 /// OpenCode accepts in its config files.
-fn parse_jsonc(bytes: &[u8]) -> Result<Value, String> {
+pub(crate) fn parse_jsonc(bytes: &[u8]) -> Result<Value, String> {
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     serde_json::from_str(&strip_jsonc(text)).map_err(|e| e.to_string())
 }

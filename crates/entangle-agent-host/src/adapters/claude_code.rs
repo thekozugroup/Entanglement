@@ -5,6 +5,7 @@ use super::{
     gateway_route_url, parse_server_entry, Adapter, ConfigFormat, LaunchPlan, McpServerSpec,
     SandboxPaths, Snapshot,
 };
+use crate::control_files::ControlFile;
 use crate::discovery::{env_dir, Discovery};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -31,6 +32,12 @@ impl Adapter for ClaudeCodeAdapter {
             Some(s) => discover_file(s),
             None => ClaudeFiles::from_env()?.discover(),
         }
+    }
+
+    fn control_files(&self, _source: Option<&Utf8Path>) -> Vec<ControlFile> {
+        ClaudeFiles::from_env()
+            .map(|f| f.control_files())
+            .unwrap_or_default()
     }
 
     /// `~/.claude/settings.json` (spec §8.3): the user's own config, which a

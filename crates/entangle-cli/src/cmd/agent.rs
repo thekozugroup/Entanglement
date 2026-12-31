@@ -417,7 +417,7 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         std::io::stdin().is_terminal(),
     )?;
     for note in &session.discovery().notes {
-        eprintln!("note: {note}");
+        eprintln!("note: {}", entangle_agent_host::printable(note));
     }
     for (name, file) in session.unmediated_servers() {
         eprintln!(
