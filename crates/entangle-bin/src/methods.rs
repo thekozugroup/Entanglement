@@ -391,7 +391,16 @@ async fn handle_plugins_load(
         accept_new_capabilities: p.accept_new_capabilities,
         allow_downgrade: p.allow_downgrade,
     };
-    match state.kernel.load_plugin(&dir, opts).await {
+    // The plugin can be disabled while its cosign signature is checked.
+    let still_wanted = || {
+        state.refresh_disabled_plugins();
+        Ok(())
+    };
+    match state
+        .kernel
+        .load_plugin_if(&dir, opts, None, &still_wanted)
+        .await
+    {
         // Wire contract: `{ "plugin_id": "<id>" }`, not a bare string; a hot
         // reload adds `replaced` (and `migrated`).
         Ok(outcome) => {

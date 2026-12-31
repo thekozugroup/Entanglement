@@ -1,7 +1,7 @@
 //! A minimal HTTP/1.1 client over a Unix socket.
 //!
 //! One connection per request, and every part of the answer is bounded: the
-//! head by [`MAX_HEAD`], the body by the caller's limit, and the whole
+//! head by `MAX_HEAD`, the body by the caller's limit, and the whole
 //! exchange by a deadline. Anything the parser does not understand is an
 //! error, never a guess.
 

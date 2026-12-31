@@ -82,6 +82,7 @@ class Promote(ReleaseTest):
             self.files[name + ".ed25519"] = b"signature"
         self.set_draft()
         self.work = self.root / "work"
+        self.checked = int(time.time())
 
     def a_run(self, number, **changes):
         return {
@@ -125,7 +126,7 @@ class Promote(ReleaseTest):
 
     def publish(self):
         """Publish the fetched draft; returns the fields that were sent, None for no request."""
-        promote.publish(REPOSITORY, TAG, self.work, self.digest)
+        promote.publish(REPOSITORY, TAG, self.work, self.digest, self.checked)
         if not (self.root / "patched").exists():
             return None
         (patch,) = (self.root / "patched").read_text().splitlines()
@@ -322,7 +323,7 @@ class Promote(ReleaseTest):
         record.write_text(json.dumps(changed))
         reason = "is not the record that fetch wrote"
         self.refused(reason, promote.verify, self.work, self.digest, self.bin / "entangle")
-        self.refused(reason, promote.publish, self.work, self.digest)
+        self.refused(reason, promote.publish, self.work, self.digest, self.checked)
         with self.assertRaisesRegex(ReleaseError, reason):
             promote.check(TAG, self.work, self.digest)
 
@@ -341,12 +342,12 @@ class Promote(ReleaseTest):
             *({"id": 8, "tag_name": other, "draft": False} for other in published),
         ]
         self.save()
-        verified = {"fetched": time.time(), "release": 7, "commit": COMMIT, "sha256": {}}
+        verified = {"release": 7, "commit": COMMIT, "sha256": {}}
         with tempfile.TemporaryDirectory(dir=self.root) as work, \
                 mock.patch.object(promote, "check", lambda *_: verified), \
                 mock.patch.object(promote, "tagged_commit", lambda *_: COMMIT), \
                 mock.patch.object(promote, "asset_names", lambda _: set()):
-            promote.publish(REPOSITORY, tag, Path(work), "")
+            promote.publish(REPOSITORY, tag, Path(work), "", self.checked)
         sent = json.loads((self.root / "patched").read_text())
         (self.root / "patched").unlink()
         return sent
@@ -368,13 +369,43 @@ class Promote(ReleaseTest):
     def test_publish_refuses_when_a_newer_version_of_the_line_became_public(self):
         self.fetch()
         self.set_draft(published=["v1.2.4"])
-        self.refused("v1.2.4 is published already", promote.publish, self.work, self.digest)
+        self.refused("v1.2.4 is published already", promote.publish, self.work, self.digest,
+                     self.checked)
 
     def test_publish_refuses_checks_that_are_over_a_day_old(self):
+        # "Re-run failed jobs" downloads the draft again, but keeps the results of
+        # `gate` and of the advisory check.
+        now = int(time.time())
+        self.checked = now - 24 * 60 * 60 - 60
         self.fetch()
-        fetched = json.loads((self.work / "draft.json").read_text())["fetched"]
-        with mock.patch.object(promote.time, "time", lambda: fetched + 24 * 60 * 60 + 60):
-            self.refused("over a day old", promote.publish, self.work, self.digest)
+        self.refused("over a day old", promote.publish, self.work, self.digest, self.checked)
+        self.checked = now - 23 * 60 * 60
+        self.assertEqual(len(self.publish()), 9)
+
+    def test_the_age_counts_from_the_start_of_the_gate(self):
+        clock = [1000.9]
+
+        def gate(*_):
+            clock[0] = 5000.0
+            return COMMIT
+
+        printed = io.StringIO()
+        with mock.patch.object(sys, "argv", ["promote.py", "gate", "--tag", TAG]), \
+                mock.patch.dict(promote.os.environ, GITHUB_REPOSITORY=REPOSITORY), \
+                mock.patch.object(promote.time, "time", lambda: clock[0]), \
+                mock.patch.object(promote, "gate", gate), contextlib.redirect_stdout(printed):
+            promote.run()
+        self.assertEqual(printed.getvalue(), f"commit={COMMIT}\nchecked=1000\n")
+
+    def test_the_publish_step_needs_the_time_of_the_gate(self):
+        for value in ([], ["--checked", ""]):
+            errors = io.StringIO()
+            with mock.patch.object(sys, "argv", ["promote.py", "publish", "--tag", TAG,
+                                                 "--digest", "0" * 64, *value]), \
+                    mock.patch.dict(promote.os.environ, GITHUB_REPOSITORY=REPOSITORY), \
+                    contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
+                promote.run()
+            self.assertIn("--checked", errors.getvalue())
 
     def test_publishing_can_be_repeated(self):
         self.fetch()
@@ -396,7 +427,8 @@ class Promote(ReleaseTest):
         self.fetch()
         self.files[archive_names(TAG)[0]] = b"replaced"
         self.set_draft(draft=False)
-        self.refused("was replaced after it was verified", promote.publish, self.work, self.digest)
+        self.refused("was replaced after it was verified", promote.publish, self.work, self.digest,
+                     self.checked)
 
     def test_publish_refuses_a_draft_that_changed(self):
         self.fetch()
@@ -404,15 +436,16 @@ class Promote(ReleaseTest):
         good = self.files[name]
         self.files[name] = b"replaced"
         self.set_draft()
-        self.refused("was replaced after it was verified", promote.publish, self.work, self.digest)
+        self.refused("was replaced after it was verified", promote.publish, self.work, self.digest,
+                     self.checked)
         self.files[name] = good
         self.set_draft(id=8)
         (self.work / "again").rename(self.root / "old")
-        self.refused("draft was replaced", promote.publish, self.work, self.digest)
+        self.refused("draft was replaced", promote.publish, self.work, self.digest, self.checked)
         self.set_draft()
         self.state[f"repos/{REPOSITORY}/git/tags/a1"]["object"]["sha"] = "d" * 40
         self.save()
-        self.refused("was moved", promote.publish, self.work, self.digest)
+        self.refused("was moved", promote.publish, self.work, self.digest, self.checked)
 
     def test_long_lists_are_read_completely(self):
         self.assertEqual(len(asset_names(TAG)), 20)

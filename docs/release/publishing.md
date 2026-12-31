@@ -127,7 +127,7 @@ gh workflow run publish-release.yml --repo thekozugroup/Entanglement --ref main 
 | `fetch` | the tag was moved after `gate`; there is no draft or release, or it does not hold exactly the 20 files |
 | `verify` | a checksum file, a release-key signature or a cosign bundle does not match, or the bundle was made for another commit |
 | `run-archives` | after `verify` passed: an archive does not run on Ubuntu 22.04 (x86_64, arm64) or macOS 15 (arm64, x86_64) |
-| `publish` | the draft or the tag changed after `verify`; the files were fetched more than a day ago |
+| `publish` | the draft or the tag changed after `verify`; `gate` started more than a day ago |
 | `docker-publish` | the image does not build. The release is public by then |
 
 The scripts, the public key and the `entangle` that verifies come from `main`,
@@ -135,10 +135,13 @@ not from the tag or the archive.
 
 A failed run can be repeated, with "Re-run failed jobs", "Re-run all jobs" or a
 new start. If the release is public already, the run checks the same things,
-changes nothing in the release, and builds and pushes the image again. A
-`publish` job that waited or failed for more than a day needs a new start, so that
-the advisories are checked again. An advisory that appears after the release is
-public therefore also stops a new start that is only meant to push the image.
+changes nothing in the release, and builds and pushes the image again.
+"Re-run failed jobs" keeps the results of the jobs that passed, also those of
+`advisories`. A run that started more than a day ago, for example before the
+signatures were uploaded, therefore cannot publish: use "Re-run all jobs" or a
+new start, so that the advisories are checked again. An advisory that appears
+after the release is public also stops a new start that is only meant to push the
+image.
 
 The release with the highest version becomes the "latest" release, which
 `scripts/install.sh` installs by default. A patch of an older minor version does

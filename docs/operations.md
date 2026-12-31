@@ -630,11 +630,11 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0990` | A limit in `[native]` or `[agent]` of `config.toml` is out of range. The message names the key and the range. With one in `[native]` the daemon does not start and a local kernel is not made (§12); one in `[agent]` stops `entangle agent run`, and `entangle config validate` and the `config` check of `entangle doctor` fail. |
 | `ENTANGLE-E0991` | All processes of one call of a native plugin together reached the memory limit (`[native] memory_mb`, or less if the manifest says so), and the kernel killed them (§12). Only with a control group that limits memory; otherwise the plugin itself sees a failed allocation. |
 | `ENTANGLE-E0993` | An agent session was ended because the agent and everything it started used up their CPU time (exit status 137); see [agents.md](agents.md#limits-of-a-session). |
-| `ENTANGLE-E0970` | `plugins build`: a cargo configuration file above the project's workspace root, or in `$CARGO_HOME`, has a setting that would change the package and that the build cannot override (`[profile.release]`, `[patch]`, `paths`, the wasm target's `linker`, `build.target` for a native plugin). The message lists file and setting. Move it into the project or remove it (§19). A warning for `plugins install NAME`, `quickstart` and `verify --rebuild`. |
+| `ENTANGLE-E0970` | `plugins build`: a cargo configuration file above the project's workspace root, or in `$CARGO_HOME`, has a setting that would change the package and that the build cannot override (`[profile.release]`, `[patch]`, `paths`, the wasm target's `linker`, also in a `[target.'cfg(…)']` table, `build.target` for a native plugin), or `paths` in the project's configuration names a directory that is not a package. The message lists file and setting. Move it into the project or remove it (§19). A warning for `plugins install NAME`, `quickstart` and `verify --rebuild`. |
 | `ENTANGLE-E0971` | `plugins build`: `SOURCE_DATE_EPOCH` or `--source-date-epoch` is not a number of seconds since 1970 (or is after the year 9999). Nothing was built (§19). |
 | `ENTANGLE-E0972` | A package build could not run rustc with its own crate identities: the compiler could not be started, cargo passed its arguments in a file, or the identity scheme is unknown (§19). |
 | `ENTANGLE-E0973` | `plugins build`: the `Cargo.toml` in the given directory is not a package (a workspace root without `[package]`). Name the plugin's own directory (§19). |
-| `ENTANGLE-E0974` | `plugins verify --rebuild --clone`: the package records no git commit, or changes on top of it, or the repository holding `--source` does not have the commit. Fetch it, or verify without `--clone` (§19). |
+| `ENTANGLE-E0974` | `plugins verify --rebuild --clone`: the package records no git commit, or changes on top of it, or the repository holding `--source` does not have the commit on a branch or tag, or a directory above the clone (`~/.entangle` and its parents) has a cargo configuration or toolchain file. Fetch the commit, move the file away, or verify without `--clone` (§19). |
 | `ENTANGLE-W0214` | **Warning (audit).** A plugin was unloaded and disabled because `max_tier_allowed` was lowered below its tier; one entry per plugin (§16). |
 | `ENTANGLE-I0215` | **Info (audit).** Summary of a ceiling lowering (§16). |
 | `ENTANGLE-I0216` | **Info (audit).** The operator cancelled a ceiling lowering; the previous ceiling stays (§16). |
@@ -3212,14 +3212,25 @@ normalised and zstd uses fixed parameters.
   environment (a removed variable that would have changed the build is named), and a
   wrapper, compiler or `rustflags` in `~/.cargo/config.toml` has no effect. `[profile.release]`, `[patch]`, `paths` and the wasm target's `linker` in a cargo
   configuration file outside the project cannot be overridden and are refused
-  (`ENTANGLE-E0970`). Configuration files inside the project, up to its workspace root,
+  (`ENTANGLE-E0970`). A `linker` in any `[target.'cfg(…)']` table is refused too, because the
+  expression is not evaluated: put a linker for the host under its triple
+  (`[target.x86_64-unknown-linux-gnu]`). Configuration files inside the project, up to its workspace root,
   apply. Other variables reach build scripts and macros, and so does an `[env]` table.
 * **`provenance.json`** (schema 2) holds the digests of the project, of its path
-  dependencies and, for a workspace member, of the workspace files that apply to it
-  (`Cargo.toml`, `Cargo.lock`, toolchain and cargo configuration files); the git commit and
+  dependencies (including the directories that `[patch]` names) and, for a workspace member, of
+  the workspace files that apply to it
+  (`Cargo.toml`, `Cargo.lock`, toolchain and cargo configuration files); `other_inputs`, one
+  digest of the files outside these that the build read (the WIT that the SDK reads from the
+  crate next to it, the workspace manifest of a path dependency, a file behind a symbolic
+  link); the git commit and
   `git_dirty`, which is `true` when those files were not exactly the ones of the commit
-  (changed, untracked, ignored by git, or outside the repository; the build prints a warning);
+  (changed, untracked, ignored by git, in a submodule, converted by a filter or line-ending
+  setting, or outside the repository; the build prints a warning);
   the toolchain, flags and epoch; and the zstd version and thread count of the archive.
+  Not covered: files that a build script reads without `cargo::rerun-if-changed`, that a macro
+  reads without telling the compiler, or that a registry crate reads. `git_dirty` says nothing
+  about them. A symbolic link that the build does not use is not a change. For a pre-built
+  artifact (`--wasm`, `--bin`) nothing is compiled, so `other_inputs` covers manifests only.
 * **`implied_tier`**, the tier that follows from the capabilities, is written into the signed
   `entangle.toml` and printed. A different value in the source manifest is replaced with a
   warning. A declared tier below it is refused (`ENTANGLE-E0042`).
@@ -3284,16 +3295,24 @@ normalised and zstd uses fixed parameters.
   recorded; the build passes them, with the remap flags, as `CARGO_ENCODED_RUSTFLAGS`
   (so paths with spaces work), which replaces any `build.rustflags` in `.cargo/config.toml`.
 * `entangle plugins verify --rebuild <package|dist-dir> [--source <dir>]` rebuilds in a
-  scratch target dir, with the recorded `SOURCE_DATE_EPOCH`, and compares source digest,
-  git commit, toolchain, flags, manifest, plugin id, wasm and the signature bundle's hashes and
-  `created_at`, then checks the publisher signature against the keyring (`--keyring`, default
-  `~/.entangle/keyring.toml`; an untrusted publisher is a failure), then every other field of
+  scratch target dir, with the recorded `SOURCE_DATE_EPOCH`. It first checks the publisher
+  signature against the keyring (`--keyring`, default
+  `~/.entangle/keyring.toml`; an untrusted publisher is a failure), then compares source digest,
+  git commit, toolchain, flags, manifest, plugin id, the other files that the build read, wasm and
+  the signature bundle's hashes and `created_at`, then every other field of
   `provenance.json` and the bytes of the archive. It prints `PASS`
   (exit 0) or `FAIL: <first difference>` (non-zero). Without `--rebuild` it only checks
   the publisher signature, and that the signer is the publisher named in the plugin id and in the
   optional `[signature]` section (`ENTANGLE-E0105`), as an install does.
   With `--clone` the source is a fresh local clone of the git repository that holds
   `--source`, at the recorded commit; changes in the working directory do not matter then.
+  The clone is made below `~/.entangle` and removed afterwards. A cargo configuration or
+  toolchain file in a directory above it is refused (`ENTANGLE-E0974`), except the one in
+  `$CARGO_HOME`.
+  **A rebuild runs code**: the build scripts and macros of the source and of its dependencies,
+  as your user. With `--clone` the package chooses the commit, and that statement is not
+  signed. The commit must be on a branch or tag of the repository (or an ancestor of `HEAD`), so
+  use a repository whose branches you all trust.
   The source may be at another commit than the recorded one, but its files must be those of
   the recorded commit, unless the record says `git_dirty`. A recorded commit that the
   repository does not have is a failure. Outside a repository, and in a shallow or partial clone
@@ -3867,6 +3886,9 @@ cosign_issuer = 'https://token\.actions\.githubusercontent\.com'
   again after 30 s, then at growing intervals of at most 10 minutes, until
   they are loaded or refused for another reason. A daemon that stops ends a
   running check.
+- `[plugins] disabled` is read again when a check has ended. A plugin that was
+  disabled in the meantime is not loaded (`E0759`), whether the operator or a
+  later try of the daemon asked for it.
 - `plugins install <NAME>` and `quickstart` build on this machine, without a
   cosign signature. They are refused (`E0231`) before anything is built or
   written, so an installed plugin stays as it is. Build the plugin with

@@ -199,11 +199,24 @@ jobs:
           for manifest in plugins/*/Cargo.toml; do
             (cd "$(dirname "$manifest")" && cargo test --locked)
           done
+      # The docs job covers the workspace only, and this crate is outside it.
+      - name: Docker plugin documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cd plugins/docker && cargo doc --locked --no-deps
       - name: Rebuild fixtures and compare with the committed blobs
         run: |
           crates/entangle-scheduler/tests/fixtures/build.sh
           git diff --exit-code --stat -- crates/entangle-scheduler/tests/fixtures \
             || { echo "committed metric fixtures differ from a rebuild: run tests/fixtures/build.sh and commit"; exit 1; }
+      # The docs job runs `cargo doc --workspace`, which does not reach these crates.
+      - name: API docs of the metric plugins
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          for d in metric-bleu-4 metric-numerical-l2-relative metric-embedding-cosine metric-image-ssim metric-logprob-kl; do
+            (cd plugins/$d && cargo doc --locked --no-deps)
+          done
       - name: Rebuild caps-probe and compare with the committed blob
         run: |
           crates/entangle-host/fixtures-src/caps-probe/build.sh

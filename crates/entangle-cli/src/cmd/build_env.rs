@@ -14,8 +14,8 @@
 //!   file (a `build.rustc-wrapper` in `~/.cargo/config.toml` has no effect);
 //! * refuses (`ENTANGLE-E0970`) the settings of configuration files outside
 //!   the project that it cannot override: `[profile]`, `[patch]`, `paths`,
-//!   the wasm target's `linker`, and `build.target` for a native plugin
-//!   ([`require_no_outside_config`]).
+//!   the wasm target's `linker` (also one in a `[target.'cfg(..)']` table),
+//!   and `build.target` for a native plugin ([`require_no_outside_config`]).
 //!
 //! Configuration files between the project and its workspace root are source.
 //! They apply, and the provenance covers them.
@@ -125,6 +125,8 @@ pub fn cargo_command(
         .env("CARGO_TARGET_DIR", target_root)
         // Intermediate files stay below the directory whose path is remapped.
         .env("CARGO_BUILD_BUILD_DIR", target_root)
+        // Build output is relative in the dependency files, sources are not.
+        .env("CARGO_BUILD_DEP_INFO_BASEDIR", target_root)
         .env("CARGO_INCREMENTAL", "0")
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
@@ -202,9 +204,16 @@ fn build_settings(doc: &toml::Table, target: Option<&str>) -> Vec<String> {
     };
     match target {
         Some(t) => {
-            if let Some((_, table)) = setting("target", t) {
+            // A cfg() table is not evaluated: it may match the target.
+            for (name, table) in doc
+                .get("target")
+                .and_then(|v| v.as_table())
+                .into_iter()
+                .flatten()
+                .filter(|(name, _)| *name == t || name.starts_with("cfg("))
+            {
                 if let Some(linker) = table.get("linker") {
-                    found.push(format!("[target.{t}] linker = {}", one_line(linker)));
+                    found.push(format!("[target.{name}] linker = {}", one_line(linker)));
                 }
             }
         }
@@ -259,6 +268,37 @@ pub fn require_no_outside_config(
         return Ok(());
     }
     bail!("{msg} Nothing was built or written.")
+}
+
+/// Refuse (`ENTANGLE-E0974`) to build a clone in `dir` when a directory above
+/// it has a cargo configuration or a toolchain file. Such a file can name
+/// programs for cargo to run, and it is not part of the cloned source. The
+/// user's own configuration in `$CARGO_HOME` applies as to every build.
+pub fn require_no_config_above(dir: &Path) -> Result<()> {
+    let dir = std::fs::canonicalize(dir).with_context(|| format!("resolving {}", dir.display()))?;
+    let home = repro::cargo_home().and_then(|h| std::fs::canonicalize(h).ok());
+    let found = dir.ancestors().flat_map(|above| {
+        let cargo = above.join(".cargo");
+        let is_home = std::fs::canonicalize(&cargo).ok() == home && home.is_some();
+        let config = [cargo.join("config.toml"), cargo.join("config")];
+        config.into_iter().filter(move |_| !is_home).chain([
+            above.join("rust-toolchain.toml"),
+            above.join("rust-toolchain"),
+        ])
+    });
+    let found: Vec<String> = found
+        .filter(|f| f.symlink_metadata().is_ok())
+        .map(|f| f.display().to_string())
+        .collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "ENTANGLE-E0974: a clone in {} would be built with settings that are not part of its \
+         source:\n  {}\nMove these files away, or verify against a source directory without --clone.",
+        dir.display(),
+        found.join("\n  ")
+    )
 }
 
 fn outside_settings(
@@ -380,6 +420,13 @@ mod tests {
         assert!(found.iter().any(|f| f.starts_with("[patch.crates-io]")));
         assert!(found.contains(&"paths = [\"/x\"]".to_owned()));
         assert!(found.contains(&"[target.wasm32-wasip2] linker = \"my-ld\"".to_owned()));
+        let cfg = doc("[target.'cfg(target_family = \"wasm\")']\nlinker = \"my-ld\"\n");
+        let found = build_settings(&cfg, Some("wasm32-wasip2"));
+        assert_eq!(
+            found,
+            ["[target.cfg(target_family = \"wasm\")] linker = \"my-ld\""]
+        );
+        assert!(build_settings(&cfg, None).is_empty());
         // --target decides for wasm; nothing does for a native build.
         assert!(
             build_settings(&wasm, None).contains(&"[build] target = \"wasm32-wasip1\"".to_owned())

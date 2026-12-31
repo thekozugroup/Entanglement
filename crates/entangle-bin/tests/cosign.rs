@@ -8,8 +8,9 @@ use entangle_bin::plugin_state::{
     restore, retry_unchecked, PluginStateFile, PluginStateStore, STATE_FILE,
 };
 use entangle_bin::precompile::{Precompiler, COSIGN_PAUSE};
+use entangle_bin::state::DaemonState;
 use entangle_runtime::{AotCacheConfig, Kernel, KernelConfig};
-use entangle_scheduler::{WorkerInfo, WorkerPool};
+use entangle_scheduler::{Dispatcher, WorkerInfo, WorkerPool};
 use entangle_signing::revocation::PUBLISHER_REVOCATIONS_FILE;
 use entangle_signing::{
     sign_artifact, CosignPolicy, IdentityKeyPair, Keyring, RevocationSet, TrustEntry,
@@ -135,6 +136,48 @@ impl Home {
         PluginStateStore::new(self.path(STATE_FILE))
     }
 
+    /// The state of a daemon whose cosign may run for as long as a test.
+    fn daemon(&self) -> Arc<DaemonState> {
+        let (kernel, pool) = (self.kernel(DEADLINE), WorkerPool::new());
+        let identity = IdentityKeyPair::generate();
+        let peer =
+            entangle_types::peer_id::PeerId::from_public_key_bytes(identity.public().as_bytes());
+        let dispatcher = Arc::new(Dispatcher::new(pool.clone(), Arc::clone(&kernel), peer));
+        let state = DaemonState::new(
+            kernel,
+            dispatcher,
+            pool,
+            entangle_peers::PeerStore::new(),
+            identity,
+            "test".into(),
+        );
+        Arc::new(
+            state
+                .with_plugin_state(Arc::new(self.store()))
+                .with_config_path(self.path("config.toml")),
+        )
+    }
+
+    /// What `entangle plugins disable` does.
+    fn disable(&self, name: &str) {
+        let config = format!("[plugins]\ndisabled = [\"{}\"]\n", self.id(name));
+        std::fs::write(self.path("config.toml"), config).unwrap();
+    }
+
+    fn id(&self, name: &str) -> String {
+        format!("{}/{name}@0.1.0", self.kp.fingerprint_hex())
+    }
+
+    /// Mark the recorded plugins as a start does that cannot use cosign.
+    fn mark_unchecked(&self) {
+        let path = self.path(STATE_FILE);
+        let mut file = PluginStateFile::read(&path).unwrap();
+        for entry in &mut file.plugins {
+            entry.failed = Some("ENTANGLE-E0230: no answer".into());
+        }
+        file.write(&path).unwrap();
+    }
+
     fn failed(&self) -> Vec<Option<String>> {
         let file = PluginStateFile::read(&self.path(STATE_FILE)).unwrap();
         file.plugins.into_iter().map(|e| e.failed).collect()
@@ -170,9 +213,9 @@ async fn a_restore_asks_an_unanswering_cosign_once_and_retries_later() {
     let home = Home::new();
     let dirs = home.record(&["alpha", "beta", "gamma"]).await;
     home.hang();
-    let kernel = home.kernel(Duration::from_millis(500));
-    let store = home.store();
-    let report = restore(&kernel, &store, None).await;
+    // Time enough for the program to start and write its line.
+    let kernel = home.kernel(Duration::from_secs(3));
+    let report = restore(&kernel, &home.store(), None).await;
     assert_eq!(
         home.runs(),
         1,
@@ -185,13 +228,14 @@ async fn a_restore_asks_an_unanswering_cosign_once_and_retries_later() {
 
     // The program answers again; one package has lost its bundle meanwhile.
     home.answer();
-    let kernel = home.kernel(DEADLINE);
+    let state = home.daemon();
     std::fs::remove_file(dirs[1].join("plugin.wasm.sig.sigstore")).unwrap();
-    let retry = retry_unchecked(&kernel, &store, None, Duration::from_millis(10));
+    let retry = retry_unchecked(&state, Duration::from_millis(10));
     tokio::time::timeout(DEADLINE, retry)
         .await
         .expect("nothing is left to try");
-    let loaded: Vec<String> = kernel.list_plugins().into_iter().map(|p| p.name).collect();
+    let loaded = state.kernel.list_plugins().into_iter().map(|p| p.name);
+    let loaded: Vec<String> = loaded.collect();
     assert_eq!(loaded, ["alpha", "gamma"]);
     let failed = home.failed();
     assert_eq!((&failed[0], &failed[2]), (&None, &None));
@@ -205,21 +249,77 @@ async fn a_restore_asks_an_unanswering_cosign_once_and_retries_later() {
 async fn a_retry_does_not_load_what_the_operator_forgot_meanwhile() {
     let home = Home::new();
     home.record(&["alpha"]).await;
+    home.mark_unchecked();
     home.hang();
-    let store = home.store();
-    restore(&home.kernel(Duration::from_millis(500)), &store, None).await;
-
-    let kernel = home.kernel(DEADLINE);
-    let id = format!("{}/alpha@0.1.0", home.kp.fingerprint_hex());
-    let retry = retry_unchecked(&kernel, &store, None, Duration::from_millis(10));
+    let state = home.daemon();
+    let retry = retry_unchecked(&state, Duration::from_millis(10));
     let operator = async {
-        until("the retry starts the program", || home.runs() == 2).await;
-        store.record(&kernel, Some(&id.parse().unwrap()));
+        until("the retry starts the program", || home.runs() == 1).await;
+        let id = home.id("alpha").parse().unwrap();
+        let store = state.plugin_state.as_ref().unwrap();
+        store.record(&state.kernel, Some(&id));
         home.answer();
     };
     tokio::join!(retry, operator);
-    assert!(kernel.list_plugins().is_empty());
+    assert!(state.kernel.list_plugins().is_empty());
     assert!(home.failed().is_empty());
+}
+
+/// `entangle plugins disable` holds for the later tries too, also when it
+/// comes while the signature is being checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_does_not_load_what_the_operator_disabled_meanwhile() {
+    for while_cosign_runs in [false, true] {
+        let home = Home::new();
+        home.record(&["alpha"]).await;
+        home.mark_unchecked();
+        let state = home.daemon();
+        if while_cosign_runs {
+            home.hang();
+        } else {
+            home.disable("alpha");
+        }
+        let retry = retry_unchecked(&state, Duration::from_millis(10));
+        let operator = async {
+            if while_cosign_runs {
+                until("the retry starts the program", || home.runs() == 1).await;
+                home.disable("alpha");
+                home.answer();
+            }
+        };
+        let both = async { tokio::join!(retry, operator) };
+        tokio::time::timeout(DEADLINE, both)
+            .await
+            .expect("nothing is left to try");
+        assert!(state.kernel.list_plugins().is_empty());
+        assert_eq!(home.runs(), usize::from(while_cosign_runs));
+        let failed = home.failed();
+        let reason = failed[0].as_ref().unwrap();
+        assert!(reason.contains("ENTANGLE-E0759"), "{reason}");
+    }
+}
+
+/// The same for a load that the operator asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_load_is_refused_when_the_plugin_is_disabled_while_cosign_runs() {
+    let home = Home::new();
+    let dir = home.install("alpha");
+    std::fs::write(home.path("config.toml"), "").unwrap();
+    home.hang();
+    let state = home.daemon();
+    let request = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "plugins/load", "params": { "dir": dir },
+    })
+    .to_string();
+    let load = entangle_bin::methods::dispatch(&request, &state);
+    let operator = async {
+        until("the load starts the program", || home.runs() == 1).await;
+        home.disable("alpha");
+        home.answer();
+    };
+    let (answer, ()) = tokio::join!(load, operator);
+    assert!(answer.contains("ENTANGLE-E0759"), "{answer}");
+    assert!(state.kernel.list_plugins().is_empty());
 }
 
 #[tokio::test]
