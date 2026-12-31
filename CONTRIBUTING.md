@@ -58,6 +58,7 @@ PRs need 1 maintainer approval (per spec §12.1 role policy). Tier-5 / signing /
 - Unit tests in `src/<mod>.rs` `#[cfg(test)]`. Integration tests in `tests/<scenario>.rs`.
 - Tests that mutate `current_dir` or environment variables: mark `#[ignore = "mutates state"]` and document the run command.
 - Don't depend on `wasm32-wasip2` being installed in test code; commit pre-built fixtures (e.g. `crates/entangle-host/tests/fixtures/hello-pong.wasm`).
+- Behaviour on real networks, a real tailnet and a real Docker daemon: `scripts/acceptance`, see [docs/testing.md](docs/testing.md).
 
 ## Filing an issue
 
