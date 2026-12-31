@@ -106,6 +106,7 @@ use tracing::Instrument as _;
 
 use crate::capability::{present_to, task_binding, CapabilityGate, CapabilityTokens, GatePath};
 use crate::dispatcher::DispatchError;
+use crate::refusals::RefusalLog;
 use crate::report::{NodeCapabilities, ReportError, WorkerReport};
 use crate::retry::RetryCause;
 use crate::transport::{
@@ -1250,6 +1251,7 @@ pub struct RemoteTaskServer {
     metrics: Option<entangle_observability::Registry>,
     /// What this node reports about itself; `None`: no report.
     capabilities: Option<Arc<NodeCapabilities>>,
+    refusals: RefusalLog,
 }
 
 impl std::fmt::Debug for RemoteTaskServer {
@@ -1287,6 +1289,7 @@ impl RemoteTaskServer {
             running_interval: None,
             metrics: None,
             capabilities: None,
+            refusals: RefusalLog::default(),
         }
     }
 
@@ -1468,11 +1471,14 @@ impl RemoteTaskServer {
         if self.allowlist.is_authorized(&from) {
             return None;
         }
-        tracing::warn!(
-            peer = %from,
-            transport = transport.as_str(),
-            "scheduler: refused task from a peer that is not in the trusted allowlist"
-        );
+        if let Some(refusals) = self.refusals.due(from, "allowlist") {
+            tracing::warn!(
+                peer = %from,
+                transport = transport.as_str(),
+                refusals,
+                "scheduler: refused task from a peer that is not in the trusted allowlist"
+            );
+        }
         Some(RemoteTaskResponse::err(
             RemoteErrorCode::NotAuthorized,
             "peer is not in this node's trusted peer allowlist",
@@ -1593,7 +1599,9 @@ impl RemoteTaskServer {
         let envelope = match PolicyEnvelope::open(request.policy, request.policy_hash) {
             Ok(env) => env,
             Err(e) => {
-                tracing::warn!(peer = %from, error = %e, "scheduler: refused task with a bad policy envelope");
+                if let Some(refusals) = self.refusals.due(from, "policy") {
+                    tracing::warn!(peer = %from, error = %e, refusals, "scheduler: refused task with a bad policy envelope");
+                }
                 return RemoteTaskResponse::err(RemoteErrorCode::PolicyHashMismatch, e.to_string());
             }
         };
@@ -1625,7 +1633,9 @@ impl RemoteTaskServer {
         };
 
         if let Some(capability) = crate::host_only::host_only_capability(&self.kernel, &plugin) {
-            tracing::warn!(peer = %from, %plugin, "scheduler: refused a peer's task for a plugin that holds {capability}");
+            if let Some(refusals) = self.refusals.due(from, "host-only") {
+                tracing::warn!(peer = %from, %plugin, refusals, "scheduler: refused a peer's task for a plugin that holds {capability}");
+            }
             return RemoteTaskResponse::err(
                 RemoteErrorCode::NotAuthorized,
                 format!("plugin {plugin} holds `{capability}` and runs only for callers on its own node"),

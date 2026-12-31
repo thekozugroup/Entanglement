@@ -66,6 +66,7 @@ use super::validate::{
 };
 use super::{StreamEvent, STREAM_TRACE_TARGET};
 use crate::capability::{stream_binding, Admission, CapabilityGate, GatePath};
+use crate::refusals::RefusalLog;
 use crate::remote::PeerAllowlist;
 use crate::transport::{FrameError, FrameSend, StreamIo};
 use crate::work_unit::PolicyEnvelope;
@@ -111,6 +112,7 @@ pub struct StreamServer {
     in_flight: InFlight,
     events: Option<mpsc::UnboundedSender<(PeerId, StreamEvent)>>,
     metrics: Option<entangle_observability::Registry>,
+    refusals: RefusalLog,
 }
 
 impl std::fmt::Debug for StreamServer {
@@ -160,6 +162,7 @@ impl StreamServer {
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             events: None,
             metrics: None,
+            refusals: RefusalLog::default(),
         }
     }
 
@@ -264,12 +267,15 @@ impl StreamServer {
         // before reading a byte of the stream: an unauthorized peer gets
         // neither this node's frame decoder nor its kernel.
         if !self.allowlist.is_authorized(&peer) {
-            tracing::warn!(
-                target: STREAM_TRACE_TARGET,
-                %peer,
-                transport = transport.as_str(),
-                "refused a stream from a peer that is not in the trusted allowlist"
-            );
+            if let Some(refusals) = self.refusals.due(peer, "allowlist") {
+                tracing::warn!(
+                    target: STREAM_TRACE_TARGET,
+                    %peer,
+                    transport = transport.as_str(),
+                    refusals,
+                    "refused a stream from a peer that is not in the trusted allowlist"
+                );
+            }
             let refusal = StreamError::PeerAborted {
                 by: Side::Executor,
                 reason: Reason::NotAuthorized,
@@ -361,7 +367,9 @@ impl StreamServer {
             Ok(admitted) => admitted,
             Err((reason, message)) => {
                 drop(open.input);
-                tracing::warn!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), %reason, "refused a stream: {message}");
+                // A gate has logged its refusal; a server without one said so
+                // when it was made.
+                tracing::debug!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), %reason, "refused a stream: {message}");
                 refuse(&mut send, reason, &message).await;
                 return Err(StreamError::PeerAborted {
                     by: Side::Executor,
@@ -380,7 +388,9 @@ impl StreamServer {
         // interval away.
         if let Err(ended) = trust.check() {
             drop(open.input);
-            tracing::warn!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), "refused a stream: {ended}");
+            if let Some(refusals) = self.refusals.due(peer, "trust-ended") {
+                tracing::warn!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), refusals, "refused a stream: {ended}");
+            }
             refuse(&mut send, Reason::NotAuthorized, TRUST_ENDED_MESSAGE).await;
             return Err(ended);
         }

@@ -60,6 +60,7 @@ pub mod errors;
 pub mod host_only;
 pub mod integrity;
 pub mod placement;
+mod refusals;
 pub mod remote;
 pub mod report;
 pub mod report_poll;

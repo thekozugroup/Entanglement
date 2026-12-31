@@ -3768,6 +3768,11 @@ and the revocation set, and counts the outcome in
 `task` or `stream`, `outcome` a fixed set of labels, including
 `tokenless_accepted` while the gate is off).
 
+The log gets one warning for each peer and reason at the first refusal, and
+then at most one a minute, whose `refusals` says how many it stands for. The
+counter counts every refusal. The same holds for requests of a peer that may
+not run work here (§21a), task or stream.
+
 **When the token is attenuated, and late arrival.** The submitter
 attenuates its token per attempt, once that attempt's transport has
 connected and immediately before the frame is written (a stream: once the
