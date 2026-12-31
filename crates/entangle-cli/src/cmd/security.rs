@@ -296,7 +296,7 @@ async fn own_state_directory() -> Result<DaemonLock> {
 }
 
 /// For a command that only reads: refuse if a daemon runs all the same.
-/// Without a lock file no daemon ever ran, and none is created.
+/// A running daemon has created the lock file, so this does not need to.
 fn refuse_beside_a_daemon() -> Result<()> {
     let socket = RpcClient::default_socket();
     if entangle_fsutil::lock_path(&socket).exists()
@@ -305,6 +305,13 @@ fn refuse_beside_a_daemon() -> Result<()> {
         return Err(unreachable_daemon());
     }
     Ok(())
+}
+
+fn note_no_daemon() {
+    eprintln!(
+        "note: daemon not running at {}; no plugins are loaded.",
+        RpcClient::default_socket().display()
+    );
 }
 
 fn fmt_uptime(secs: u64) -> String {
@@ -476,16 +483,10 @@ async fn lower_or_raise(new: Tier, mode: Mode, flags: Flags) -> Result<i32> {
     // "current" can only come from the daemon.
     match client.security_plan_max_tier(new as u8).await {
         Ok(plan) => with_daemon(&client, plan, new, mode, flags).await,
-        Err(e) if daemon_down(&e) => {
-            eprintln!(
-                "note: daemon not running at {}; no plugins are loaded.",
-                RpcClient::default_socket().display()
-            );
-            match mode {
-                Mode::Reload => reload_without_daemon(new),
-                Mode::SetMaxTier => set_without_daemon(new, flags).await,
-            }
-        }
+        Err(e) if daemon_down(&e) => match mode {
+            Mode::Reload => reload_without_daemon(new),
+            Mode::SetMaxTier => set_without_daemon(new, flags).await,
+        },
         Err(e) => Err(e).context(
             "asking the daemon which plugins the new ceiling affects (nothing was changed)",
         ),
@@ -701,6 +702,7 @@ fn recorded_above(new: Tier, disabled: &[String]) -> Result<Affected> {
 /// edited ceiling keeps out are named.
 fn reload_without_daemon(new: Tier) -> Result<i32> {
     refuse_beside_a_daemon()?;
+    note_no_daemon();
     let path = config::config_path();
     let disabled = ConfigDoc::load(&path)?.get_str_array("plugins", "disabled");
     let affected = recorded_above(new, &disabled)?;
@@ -732,6 +734,7 @@ fn reload_without_daemon(new: Tier) -> Result<i32> {
 /// start until the change is made.
 async fn set_without_daemon(new: Tier, flags: Flags) -> Result<i32> {
     let _no_daemon = own_state_directory().await?;
+    note_no_daemon();
     let path = config::config_path();
     let disabled = ConfigDoc::load(&path)?.get_str_array("plugins", "disabled");
     let old = config::load(&path)
