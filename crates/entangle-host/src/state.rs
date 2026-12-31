@@ -97,7 +97,7 @@ pub(crate) fn guest_store(engine: &Engine, state: HostState) -> Store<HostState>
     store
 }
 
-/// Per-plugin host state stored inside a Wasmtime [`Store`][wasmtime::Store].
+/// Per-plugin host state stored inside a Wasmtime [`Store`].
 ///
 /// Implements [`WasiView`] so that `wasmtime_wasi::p2::add_to_linker_async`
 /// can wire up the WASI 0.2 host implementations.
