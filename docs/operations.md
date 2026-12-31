@@ -2660,7 +2660,8 @@ every archive (`docs/release/publishing.md`). The key ceremony (2-of-3 Shamir sp
 two active holders; the weekly workflow runs it and opens the P0 issue. A holder is active
 when, in the last 60 days, they authored a merge commit on `HEAD`'s first-parent history that
 changes a crate which `.github/CODEOWNERS` gives to the role and names them as owner. Squash
-and rebase merges leave no merge commit and do not count.
+and rebase merges leave no merge commit and do not count. `bus-factor` and `commit-share`
+refuse a shallow clone (`git fetch --unshallow`).
 
 `cargo xtask rotation-note-check` fails when the newest `## YYYY-MM-DD` note in
 `docs/governance/rotations.md` is older than 35 days or does not list two holders of every
