@@ -33,18 +33,23 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn start(mut cmd: Command, socket: &Path) -> Self {
+    /// Returns before the daemon listens.
+    fn spawn(mut cmd: Command, socket: &Path) -> Self {
         let stderr = tempfile::NamedTempFile::new().unwrap();
         let child = cmd
             .stdout(Stdio::null())
             .stderr(stderr.reopen().unwrap())
             .spawn()
             .unwrap();
-        let mut daemon = Self {
+        Self {
             child,
             socket: socket.to_path_buf(),
             stderr,
-        };
+        }
+    }
+
+    fn start(cmd: Command, socket: &Path) -> Self {
+        let mut daemon = Self::spawn(cmd, socket);
         let deadline = Instant::now() + DEADLINE;
         while UnixStream::connect(&daemon.socket).is_err() {
             assert_eq!(daemon.child.try_wait().unwrap(), None, "{}", daemon.log());
@@ -99,8 +104,8 @@ impl Daemon {
     }
 
     fn terminate(&mut self) -> Option<i32> {
-        let pid = self.child.id().to_string();
-        assert!(Command::new("kill").arg(&pid).status().unwrap().success());
+        let pid = rustix::process::Pid::from_child(&self.child);
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
         self.wait()
     }
 }
@@ -214,6 +219,22 @@ fn replace_files(daemon: &Daemon) -> UnixListener {
 fn assert_replaced_files_remain(daemon: &Daemon) {
     UnixStream::connect(&daemon.socket).expect("the socket of somebody else was removed");
     assert_eq!(std::fs::read(daemon.token()).unwrap(), b"theirs");
+}
+
+/// The daemon stops in order from the moment its socket exists.
+#[test]
+fn a_stop_right_after_the_start_is_a_clean_stop() {
+    for _ in 0..10 {
+        let home = tempfile::tempdir().unwrap();
+        let socket = home.path().join(".entangle/sock");
+        let mut daemon = Daemon::spawn(entangled(home.path(), None), &socket);
+        let deadline = Instant::now() + DEADLINE;
+        while !socket.exists() {
+            assert!(Instant::now() < deadline, "no socket: {}", daemon.log());
+        }
+        assert_eq!(daemon.terminate(), Some(0), "{}", daemon.log());
+        assert!(!socket.exists() && !daemon.token().exists());
+    }
 }
 
 #[test]

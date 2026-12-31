@@ -468,6 +468,11 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // ── 4. Shutdown channel (shared with maintenance loop) ────────────────────
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
+    // An ordered stop removes the files that step 5 creates, so the signals
+    // are handled before the first of them exists. Until here a signal ends the
+    // process at once, also while it waits for a plugin or a program.
+    let stop = StopSignals::register().context("registering the stop signals")?;
+
     // ── 5. Bind the socket and register it for removal on a fault exit
     // BEFORE any supervised task runs: a core task that faults early must
     // find the socket already on disk and registered, never create-after-
@@ -512,7 +517,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
 
     // ── 7. Block on shutdown signal (or a core task ending) ──────────────────
     tokio::select! {
-        () = wait_for_shutdown() => {}
+        () = stop.received() => {}
         // Exits with status 70, removing the socket and the token (registered
         // above; the next start would replace stale ones anyway).
         ended = supervisor.next_ended() => ended.exit(),
@@ -565,20 +570,31 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Wait for SIGTERM or Ctrl-C (SIGINT).
+/// The signals that stop the daemon in order: SIGTERM, and SIGINT (Ctrl-C).
 #[cfg(unix)]
-async fn wait_for_shutdown() {
-    use tokio::signal::unix::{signal, SignalKind};
+struct StopSignals {
+    terminate: tokio::signal::unix::Signal,
+    interrupt: tokio::signal::unix::Signal,
+}
 
-    let mut sigterm = signal(SignalKind::terminate()).expect("failed to register SIGTERM handler");
+#[cfg(unix)]
+impl StopSignals {
+    /// From now on the signals do not end the process by themselves. One that
+    /// arrives before [`Self::received`] is called is kept.
+    fn register() -> std::io::Result<Self> {
+        use tokio::signal::unix::{signal, SignalKind};
+        Ok(Self {
+            terminate: signal(SignalKind::terminate())?,
+            interrupt: signal(SignalKind::interrupt())?,
+        })
+    }
 
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {
-            tracing::info!("received SIGINT");
-        }
-        _ = sigterm.recv() => {
-            tracing::info!("received SIGTERM");
-        }
+    async fn received(mut self) {
+        let name = tokio::select! {
+            _ = self.terminate.recv() => "SIGTERM",
+            _ = self.interrupt.recv() => "SIGINT",
+        };
+        tracing::info!("received {name}");
     }
 }
 
