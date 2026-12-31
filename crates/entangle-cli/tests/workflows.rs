@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use serde_yaml::Value;
 use tempfile::TempDir;
+use yaml_serde::Value;
 
 const TAG_PUSH: &str = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
 
@@ -27,7 +27,7 @@ fn read(path: &str) -> String {
 }
 
 fn workflow(name: &str) -> Value {
-    serde_yaml::from_str(&read(&format!(".github/workflows/{name}"))).unwrap()
+    yaml_serde::from_str(&read(&format!(".github/workflows/{name}"))).unwrap()
 }
 
 /// Every workflow file, by name.
@@ -122,7 +122,7 @@ fn tracked_lockfile_directories() -> BTreeSet<String> {
 #[test]
 fn a_tag_run_creates_a_draft_and_publishes_nothing() {
     let doc = workflow("release.yml");
-    let all = serde_yaml::to_string(&doc["jobs"]).unwrap();
+    let all = yaml_serde::to_string(&doc["jobs"]).unwrap();
     for publishing in [
         "docker/",
         "ghcr.io",
@@ -146,7 +146,7 @@ fn a_tag_run_creates_a_draft_and_publishes_nothing() {
     // Only these two jobs hold a token that can sign or write.
     assert_eq!(doc["permissions"]["contents"].as_str(), Some("read"));
     for (name, job) in jobs(&doc) {
-        let writes = serde_yaml::to_string(&job["permissions"])
+        let writes = yaml_serde::to_string(&job["permissions"])
             .unwrap()
             .contains("write");
         assert_eq!(
@@ -268,7 +268,7 @@ fn publishing_waits_for_every_check() {
                 assert!(step.get(key).is_none(), "a step of {name} has `{key}`");
             }
         }
-        let permissions = serde_yaml::to_string(&job["permissions"]).unwrap();
+        let permissions = yaml_serde::to_string(&job["permissions"]).unwrap();
         assert!(!permissions.contains("id-token"), "{name} could sign");
         let writes = permissions.contains("contents: write");
         assert_eq!(writes, ["fetch", "publish"].contains(&name), "{name}");
@@ -296,7 +296,7 @@ fn release_builds_are_native_uncached_and_started() {
     let matrix = &build["strategy"]["matrix"];
     assert_eq!(
         matrix["attempt"],
-        serde_yaml::from_str::<Value>("[1, 2]").unwrap()
+        yaml_serde::from_str::<Value>("[1, 2]").unwrap()
     );
     let runners: BTreeMap<_, _> = matrix["include"]
         .as_sequence()
@@ -529,7 +529,7 @@ fn every_lockfile_is_audited_on_a_schedule() {
 /// Dependabot proposes updates for every tracked lockfile and for the actions.
 #[test]
 fn dependabot_covers_every_lockfile_and_the_actions() {
-    let doc: Value = serde_yaml::from_str(&read(".github/dependabot.yml")).unwrap();
+    let doc: Value = yaml_serde::from_str(&read(".github/dependabot.yml")).unwrap();
     let updates = doc["updates"].as_sequence().unwrap();
     let directories = |ecosystem: &str| -> Vec<&str> {
         updates
