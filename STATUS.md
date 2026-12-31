@@ -12,6 +12,8 @@ tagged or released.
 | `834c4467` | clippy, warnings are errors | clean |
 | `834c4467` | complete test suite (`cargo nextest`) | 3,419 passed, 0 failed, 8 skipped |
 | `834c4467` | 7 of the 8 skipped tests: they need multicast, and ran in a private network namespace | 7 passed |
+| `834c4467` | `scripts/acceptance/lan.py`: LAN, devices behind NAT, a relay | 26 of 26 checks passed |
+| `834c4467` | `scripts/acceptance/tailnet.py`: private tailnet | 17 of 17 checks passed |
 | `834c4467` | doc tests | 5 passed, 0 failed, 4 ignored |
 | `834c4467` | rustdoc, warnings are errors | clean |
 | `43cdef5` | complete test suite, for comparison | 624 passed, 0 failed, 28 ignored |
@@ -27,10 +29,11 @@ What these numbers do not cover:
 - No test ran on several physical machines. Tests with two nodes run two daemons
   or two endpoints on one machine. The scripts in `scripts/acceptance`
   ([`docs/testing.md`](docs/testing.md)) use separate networks, a private tailnet and
-  a real Docker daemon on one machine; they pass there.
+  a real Docker daemon on one machine. The scripts for the Docker plugin and for the
+  release archive passed on an earlier commit of this round.
 - 8 tests are ignored on `834c4467`. Seven need a network with multicast (mDNS
-  discovery and pairing); no CI job runs them yet. One is empty and tests nothing:
-  `mesh_peers_merges_sighted_and_trusted`.
+  discovery and pairing); `scripts/ci/multicast-tests.sh` runs them, and a CI step
+  that calls it has not run yet. One was empty; the newer code replaces it.
 - The machines that ran these tests cannot put memory and process limits on a
   control group. The tests of these limits pass there without testing them.
 

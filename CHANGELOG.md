@@ -133,7 +133,7 @@ Distribution and release
 - `entangle release verify` (Ed25519 release key and cosign, identity pinned to the tag); `entangle release key split|combine` (2 of 3 by default).
 - Release workflows: a tag builds each target twice and creates a signed draft; a separate manual run checks that the commit is on `main`, the CI results, current advisories and every file again, then publishes it. Linux programs need glibc 2.35 or later.
 - Acceptance scripts (`scripts/acceptance`) check the programs on a LAN, behind NAT, on a private tailnet, with a real Docker daemon and from a release archive; `docs/testing.md` describes them. CI also checks links and anchors in the Markdown files.
-- CI runs the tests of every catalog plugin and calls each of them once (`scripts/catalog-smoke.py`).
+- CI runs the tests of every catalog plugin and calls each of them once (`scripts/catalog-smoke.py`), and runs the tests that need multicast in a private network namespace (`scripts/ci/multicast-tests.sh`).
 - Maintainer checks `cargo xtask bus-factor`, `commit-share`, `maintainers-check` and `rotation-note-check`; a daily advisory check of all lockfiles; key ceremony and shutdown documents under `docs/governance/`.
 
 Tokens
