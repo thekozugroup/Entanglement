@@ -7,15 +7,24 @@
 Every plugin in the catalog is built from source and signed with a throwaway
 key. A daemon in a temporary HOME loads them and gets real input; the output is
 checked without using the code of the plugin. The stream plugin is driven by a
-second, paired profile over the signed stream protocol, and the metrics decide
-`semantic-equivalent` tasks.
+second, paired profile over the signed stream protocol, and the metrics judge
+`semantic-equivalent` tasks. The docker plugin is tier 5: it has a profile and
+a daemon of its own with cap 5, and lists the containers of a stand-in Docker
+Engine. The other plugins run under cap 2.
 
 Needs Python 3.11, the wasm32-wasip2 target and, on the first run, access to
-crates.io. Not covered: tasks dispatched to another
-node, a second machine (both profiles are on loopback) and transports other
-than iroh.
+crates.io. Not covered: tasks dispatched to another node, a second machine
+(both profiles are on loopback), transports other than iroh, and the value of
+a metric's distance (metric-bleu-4 is only shown two equal outputs, which it
+must accept; the other metrics must also refuse equal outputs they cannot
+read). Of the docker plugin only `help` and `list` are called, and `list` only
+under the Landlock sandbox, which alone lets it open another socket than
+/var/run/docker.sock.
 
-Exit status: 0 all checks passed, 1 a check failed, 128+N stopped by signal N.
+A NONE line names a check that this host cannot run.
+
+Exit status: 0 no check failed or was skipped, 1 otherwise, 128+N stopped by
+signal N.
 """
 
 import argparse
@@ -30,15 +39,18 @@ import zlib
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from smoke_docker import StandInEngine  # noqa: E402
 from smoke_formats import png_decode, png_encode, qr_decode  # noqa: E402
 from smoke_harness import (  # noqa: E402
     REPO,
     CommandFailed,
     Interrupted,
     Node,
+    NotCovered,
     Report,
     Sandbox,
     binaries,
+    cargo_target_dir,
     clean_env,
     expect,
     free_udp_port,
@@ -201,6 +213,8 @@ WORKLOADS = {
     "qr-encode": (("QR symbol", qr_symbol),),
 }
 STREAMS = ("stream-lines",)
+# Tier 5: checked in a profile of its own (`docker_checks`).
+DOCKER = "docker"
 
 # Metrics: the plugin whose output is compared, and its input.
 MARKDOWN = ("markdown-html", b"# Release notes for the next version\n")
@@ -221,10 +235,19 @@ METRICS = {
     "metric-logprob-kl": LOGPROBS,
     "metric-numerical-l2-relative": NUMBERS,
 }
+# Outputs that a metric must refuse although the replicas' outputs are equal,
+# because it cannot read them. A metric that accepts everything fails here.
+# metric-bleu-4 gives every pair of byte strings a distance, so it has none.
+REFUSED = {
+    "metric-embedding-cosine": PICTURE,  # not UTF-8
+    "metric-image-ssim": MARKDOWN,
+    "metric-logprob-kl": MARKDOWN,
+    "metric-numerical-l2-relative": MARKDOWN,
+}
 
 
 def checked_plugins():
-    return set(WORKLOADS) | set(STREAMS) | set(METRICS)
+    return set(WORKLOADS) | set(STREAMS) | set(METRICS) | {DOCKER}
 
 
 class CatalogSmoke:
@@ -232,10 +255,15 @@ class CatalogSmoke:
         self.report = report
         self.options = options
         self.catalog = options.catalog.resolve()
-        env = {**clean_env(), "CARGO_TARGET_DIR": str(options.target_dir.resolve())}
-        # `daemon` runs the plugins; `client` submits streams.
+        self.sandbox = sandbox
+        self.target_dir = options.target_dir.resolve()
+        env = clean_env()
+        # `daemon` runs the plugins, `client` submits streams, and `docker`
+        # holds the one plugin that needs cap 5.
         self.daemon = Node(sandbox, "daemon", bins, env)
         self.client = Node(sandbox, "client", bins, env)
+        self.docker = Node(sandbox, "docker", bins, env)
+        report.logs += [self.daemon.log, self.docker.log]
         self.ids = {}
 
     def run(self):
@@ -243,14 +271,16 @@ class CatalogSmoke:
             return
         self.report.run("catalog: every plugin listed", self.list_catalog)
         for name, kind in self.kinds.items():
-            self.report.run(f"{name}: build and sign", lambda: self.build(name))
+            if name == DOCKER:
+                continue
+            self.report.run(f"{name}: build and sign", lambda: self.build(self.daemon, name))
             if name not in checked_plugins():
                 self.report.run(f"{name}: has a smoke check", lambda: expect(False, "none yet"))
         started = self.report.run("daemon: starts", self.daemon.start_daemon)
         for name, kind in self.kinds.items():
-            if kind == "plugin":
+            if kind == "plugin" and name != DOCKER:
                 needs = ["daemon: starts", f"{name}: build and sign"]
-                self.report.run(f"{name}: load", lambda: self.load(name), needs=needs)
+                self.report.run(f"{name}: load", lambda: self.load(self.daemon, name), needs=needs)
         self.workloads()
         for name in STREAMS:
             self.report.run(
@@ -263,6 +293,8 @@ class CatalogSmoke:
         if started:
             self.report.run("daemon: lists the loaded plugins", self.listed)
             self.report.run("daemon: stops cleanly", self.daemon.stop_daemon)
+        if DOCKER in self.kinds:
+            self.docker_checks()
 
     def setup(self):
         for node in (self.daemon, self.client):
@@ -297,25 +329,35 @@ class CatalogSmoke:
 
     kinds = {}
 
-    def build(self, name):
-        self.daemon.cli(
-            "plugins", "install", name, "--catalog", self.catalog, "--no-load", timeout=900
+    def build(self, node, name):
+        # One directory per plugin: the flags of a package build name the
+        # plugin's path, so in a shared directory each build would replace the
+        # dependencies that the one before had compiled.
+        node.cli(
+            "plugins",
+            "install",
+            name,
+            "--catalog",
+            self.catalog,
+            "--no-load",
+            timeout=900,
+            env={"CARGO_TARGET_DIR": str(self.target_dir / name)},
         )
-        manifest = tomllib.loads((self.package(name) / "entangle.toml").read_text())
+        manifest = tomllib.loads((self.package(node, name) / "entangle.toml").read_text())
         self.ids[name] = manifest["plugin"]["id"]
         return f"tier {manifest['plugin']['tier']}"
 
-    def package(self, name):
-        return self.daemon.state / "plugins" / name
+    def package(self, node, name):
+        return node.state / "plugins" / name
 
-    def load(self, name):
-        self.daemon.cli("plugins", "load", self.package(name), timeout=120)
+    def load(self, node, name):
+        node.cli("plugins", "load", self.package(node, name), timeout=120)
 
-    def invoke(self, name, payload):
-        input_file, output_file = self.daemon.home / "input", self.daemon.home / "output"
+    def invoke(self, node, name, payload):
+        input_file, output_file = node.home / "input", node.home / "output"
         input_file.write_bytes(payload)
         output_file.unlink(missing_ok=True)
-        self.daemon.cli(
+        node.cli(
             "plugins",
             "invoke",
             self.ids[name],
@@ -326,12 +368,52 @@ class CatalogSmoke:
         )
         return output_file.read_bytes()
 
+    def docker_checks(self):
+        profile, started = f"{DOCKER}: a profile with cap 5", f"{DOCKER}: daemon starts"
+        build, load = f"{DOCKER}: build and sign", f"{DOCKER}: load"
+        self.report.run(profile, self.setup_docker)
+        self.report.run(build, lambda: self.build(self.docker, DOCKER), needs=[profile])
+        running = self.report.run(started, self.docker.start_daemon, needs=[profile])
+        self.report.run(load, lambda: self.load(self.docker, DOCKER), needs=[started, build])
+        self.report.run(f"{DOCKER}: answers help", self.docker_help, needs=[load])
+        self.report.run(
+            f"{DOCKER}: lists containers of a stand-in engine", self.docker_list, needs=[load]
+        )
+        if running:
+            self.report.run(f"{DOCKER}: daemon stops cleanly", self.docker.stop_daemon)
+
+    def setup_docker(self):
+        self.docker.cli("init", "--non-interactive")
+        self.docker.configure("[mesh]\ntransports = []\n[security]\nmax_tier_allowed = 5\n")
+
+    def docker_help(self):
+        answer = json.loads(self.invoke(self.docker, DOCKER, b'{"op":"help"}'))
+        allowed = answer.get("allowed", {})
+        expect(allowed.get("images") == [], f"without docker.toml no image may run: {answer}")
+
+    def docker_list(self):
+        if b"Linux Landlock available" not in self.docker.cli("print-platform"):
+            raise NotCovered(
+                "another socket than /var/run/docker.sock needs Landlock; "
+                "`cargo test` in plugins/docker covers list"
+            )
+        engine = StandInEngine(self.sandbox, self.sandbox.dir / "engine.sock")
+        publisher = self.ids[DOCKER].split("/")[0]
+        config = self.docker.state / "data" / "plugins" / publisher / DOCKER / "docker.toml"
+        config.write_text(f"socket = {json.dumps(str(engine.socket))}\n", encoding="utf-8")
+        answer = json.loads(self.invoke(self.docker, DOCKER, b'{"op":"list","all":true}'))
+        seen = [(c["name"], c["image"], c["state"], c["own"]) for c in answer["containers"]]
+        expect(seen == [("web", "nginx:1.27", "running", False)], f"got {answer}")
+        asked = [path for path in engine.requests if path.endswith("/containers/json?all=true")]
+        expect(len(asked) == 1, f"the engine was asked {engine.requests}")
+        return "1 container"
+
     def workloads(self):
         for name, checks in WORKLOADS.items():
             for label, check in checks:
                 self.report.run(
                     f"{name}: {label}",
-                    lambda: check(lambda payload: self.invoke(name, payload)),
+                    lambda: check(lambda payload: self.invoke(self.daemon, name, payload)),
                     needs=[f"{name}: load"],
                 )
 
@@ -385,41 +467,52 @@ class CatalogSmoke:
             expect(errors == [None, None], f"replicas {result['replicas']}")
             return f"{metric} on {task[0]}: 1 of 1 pairs"
 
-        self.report.run(f"{metric}: decides a semantic-equivalent task", agrees, needs=needs)
-        if task is MARKDOWN:
+        self.report.run(f"{metric}: accepts equal outputs", agrees, needs=needs)
+        refused = REFUSED.get(metric)
+        if refused is None:
             return
 
-        def refuses_text():
-            # HTML is not what this metric reads, so it reports the two equal
-            # outputs as incomparable. This shows that the metric decides.
+        def refuses():
+            # The two outputs are equal and this metric cannot read them, so it
+            # reports them as incomparable. This shows that the metric decides.
             try:
-                result = self.semantic(metric, MARKDOWN)
+                result = self.semantic(metric, refused)
             except CommandFailed as error:
                 expect("ENTANGLE-E0314" in error.stderr, f"another error: {error}")
                 return "ENTANGLE-E0314"
             expect(False, f"accepted: {result['pair_agreement']}")
 
-        needs = [f"{metric}: build and sign", f"{MARKDOWN[0]}: load"]
-        self.report.run(
-            f"{metric}: rejects outputs in another form", refuses_text, needs=needs
-        )
+        needs = [f"{metric}: build and sign", f"{refused[0]}: load"]
+        self.report.run(f"{metric}: rejects outputs it cannot read", refuses, needs=needs)
 
     def listed(self):
         loaded = json.loads(self.daemon.cli("plugins", "list", "--json"))["plugins"]
-        expected = sorted(self.ids[name] for name, kind in self.kinds.items() if kind == "plugin")
+        # A plugin that was not built or loaded has its own FAIL or SKIP line.
+        expected = sorted(
+            self.ids[name]
+            for name in self.kinds
+            if name != DOCKER and self.report.passed(f"{name}: load")
+        )
         expect(sorted(loaded) == expected, f"loaded {sorted(loaded)}, expected {expected}")
         return f"{len(loaded)} plugins"
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--bin-dir", type=Path, default=REPO / "target" / "debug")
+    target = cargo_target_dir()
+    parser.add_argument(
+        "--bin-dir",
+        type=Path,
+        default=target / "debug",
+        help="directory of entangle and entangled (default: %(default)s)",
+    )
     parser.add_argument("--catalog", type=Path, default=REPO / "plugins")
     parser.add_argument(
         "--target-dir",
         type=Path,
-        default=REPO / "target" / "catalog-smoke",
-        help="cargo target directory for the plugin builds (kept between runs)",
+        default=target / "catalog-smoke",
+        help="directory for the plugin builds, one cargo target directory per plugin "
+        "(kept between runs)",
     )
     parser.add_argument("--keep", action="store_true", help="keep the temporary directory")
     options = parser.parse_args(argv)
@@ -429,10 +522,10 @@ def main(argv=None):
     status = None
     try:
         with Sandbox(keep=options.keep) as sandbox:
-            smoke = CatalogSmoke(sandbox, report, options, bins)
-            smoke.run()
-            if not report.ok() and smoke.daemon.log.exists():
-                print(f"--- daemon log:\n{smoke.daemon.log_tail()}\n", file=sys.stderr)
+            for executable in bins:
+                version = sandbox.run([executable, "--version"], env=clean_env())[0]
+                print(f"using {executable}: {version.decode().strip()}", flush=True)
+            CatalogSmoke(sandbox, report, options, bins).run()
     except Interrupted as stop:
         status = 128 + stop.signum
     print(report.table(), flush=True)

@@ -35,6 +35,10 @@ class CheckFailed(Exception):
     pass
 
 
+class NotCovered(Exception):
+    """Raised by a check that this host cannot run. The message says why."""
+
+
 def expect(condition, message):
     if not condition:
         raise CheckFailed(message)
@@ -56,6 +60,8 @@ class Report:
     def __init__(self, progress=None):
         self.rows = []
         self.progress = progress or sys.stderr
+        # Daemon logs. What a check adds to them is printed when it fails.
+        self.logs = []
 
     def passed(self, name):
         return any(row[0] == name and row[1] == "PASS" for row in self.rows)
@@ -68,8 +74,12 @@ class Report:
             self._add(name, "SKIP", 0.0, f"needs: {missing[0]}")
             return False
         start = time.monotonic()
+        marks = [(log, log.stat().st_size if log.exists() else 0) for log in self.logs]
         try:
             detail = action() or ""
+        except NotCovered as why:
+            self._add(name, "NONE", time.monotonic() - start, str(why))
+            return False
         except Interrupted:
             self._add(name, "STOP", time.monotonic() - start, "interrupted")
             raise
@@ -77,6 +87,11 @@ class Report:
             text = str(error) or type(error).__name__
             self._add(name, "FAIL", time.monotonic() - start, text.splitlines()[0][:160])
             print(f"--- {name} failed:\n{text}\n", file=self.progress, flush=True)
+            for log, offset in marks:
+                added = _added_lines(log, offset)
+                if added:
+                    header = f"--- {log.parent.name}: daemon log during this check:"
+                    print(f"{header}\n{added}\n", file=self.progress, flush=True)
             return False
         self._add(name, "PASS", time.monotonic() - start, detail)
         return True
@@ -86,7 +101,10 @@ class Report:
         print(f"{status}  {name}", file=self.progress, flush=True)
 
     def ok(self):
-        return bool(self.rows) and all(row[1] == "PASS" for row in self.rows)
+        """Something passed, and nothing failed or was skipped. NONE rows name
+        what this host cannot check and do not count."""
+        statuses = {row[1] for row in self.rows}
+        return "PASS" in statuses and statuses <= {"PASS", "NONE"}
 
     def table(self):
         width = max((len(row[0]) for row in self.rows), default=5)
@@ -99,6 +117,16 @@ class Report:
         total = ", ".join(f"{count} {status}" for status, count in sorted(counts.items()))
         lines.append(f"{len(self.rows)} checks: {total or 'none ran'}")
         return "\n".join(lines)
+
+
+def _added_lines(log, offset, lines=200):
+    """The last `lines` of what `log` got after its first `offset` bytes."""
+    if not log.exists():
+        return ""
+    with log.open("rb") as file:
+        file.seek(offset)
+        text = file.read().decode(errors="replace")
+    return "\n".join(text.splitlines()[-lines:])
 
 
 class Sandbox:
@@ -253,6 +281,13 @@ def clean_env(environ=None):
     return env
 
 
+def cargo_target_dir(environ=None):
+    """Where `cargo build` in this repository writes, unless a cargo
+    configuration file says otherwise."""
+    environ = os.environ if environ is None else environ
+    return Path(environ.get("CARGO_TARGET_DIR") or REPO / "target")
+
+
 def binaries(bin_dir):
     """The `entangle` and `entangled` executables in `bin_dir`."""
     found = tuple((Path(bin_dir) / name).resolve() for name in ("entangle", "entangled"))
@@ -260,9 +295,14 @@ def binaries(bin_dir):
     if missing:
         raise SystemExit(
             f"missing: {', '.join(missing)}\n"
-            "build them with: cargo build --locked -p entangle-cli -p entangle-bin"
+            "build them with: cargo build --locked -p entangle-cli -p entangle-bin\n"
+            "or name the directory that has them with --bin-dir"
         )
     return found
+
+
+# `sun_path` holds 108 bytes on Linux and 104 on macOS, with the final zero.
+SOCKET_PATH_MAX = 107 if sys.platform == "linux" else 103
 
 
 def free_udp_port():
@@ -281,14 +321,21 @@ class Node:
         self.entangle, self.entangled = bins
         self.home = sandbox.dir / name
         self.state = self.home / ".entangle"
+        # Said here, before anything is built: the daemon would fail to bind.
+        if len(os.fsencode(self.state / "sock")) > SOCKET_PATH_MAX:
+            raise SystemExit(
+                f"the daemon socket {self.state / 'sock'} is longer than {SOCKET_PATH_MAX} "
+                "bytes, the limit of a Unix socket path: set TMPDIR to a shorter directory"
+            )
         self.home.mkdir()
         self.env = {**env, "HOME": str(self.home)}
         self.log = self.home / "entangled.log"
         self.daemon = None
 
-    def cli(self, *args, timeout=60):
+    def cli(self, *args, timeout=60, env=None):
+        env = {**self.env, **(env or {})}
         return self.sandbox.run(
-            [self.entangle, *args], env=self.env, timeout=timeout, cwd=self.home
+            [self.entangle, *args], env=env, timeout=timeout, cwd=self.home
         )[0]
 
     def configure(self, text):
