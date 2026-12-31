@@ -396,6 +396,28 @@ fn ago(secs: u64) -> String {
     }
 }
 
+/// What a running daemon knows about reaching a peer, in one cell. `entangle
+/// diag mesh` shows the same.
+pub fn reach_summary(p: &RouteRow) -> String {
+    if !p.reachable.is_empty() && !p.configured.is_empty() {
+        format!(
+            "{} (configured: {})",
+            p.reachable.join(", "),
+            p.configured.join(", ")
+        )
+    } else if !p.reachable.is_empty() {
+        p.reachable.join(", ")
+    } else if p.last_try_failed {
+        "NOT REACHABLE (last try failed)".to_owned()
+    } else if !p.configured.is_empty() {
+        format!("configured: {} (no contact)", p.configured.join(", "))
+    } else if !p.seen.is_empty() {
+        format!("NOT REACHABLE (seen: {})", p.seen.join(", "))
+    } else {
+        "NOT REACHABLE".to_owned()
+    }
+}
+
 /// Render for a terminal.
 pub fn render_text(r: &RoutesReport) -> String {
     let mut out = String::new();
@@ -424,24 +446,10 @@ pub fn render_text(r: &RoutesReport) -> String {
         } else {
             p.display_name.clone()
         };
-        let reach = if !r.daemon_running {
-            "unknown (daemon not running)".to_owned()
-        } else if !p.reachable.is_empty() && !p.configured.is_empty() {
-            format!(
-                "{} (configured: {})",
-                list(&p.reachable),
-                p.configured.join(", ")
-            )
-        } else if !p.reachable.is_empty() {
-            list(&p.reachable)
-        } else if p.last_try_failed {
-            "NOT REACHABLE (last try failed)".to_owned()
-        } else if !p.configured.is_empty() {
-            format!("configured: {} (no contact)", p.configured.join(", "))
-        } else if !p.seen.is_empty() {
-            format!("NOT REACHABLE (seen: {})", p.seen.join(", "))
+        let reach = if r.daemon_running {
+            reach_summary(p)
         } else {
-            "NOT REACHABLE".to_owned()
+            "unknown (daemon not running)".to_owned()
         };
         // Nothing marks a device as a control surface; an observer is the
         // kind of peer that hosts no work for this node.

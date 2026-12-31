@@ -174,7 +174,9 @@ pub fn render_text(r: &DiagMeshResult) -> String {
     } else if r.peers.is_empty() {
         let _ = writeln!(out, "  (none) — pair a device with `entangle pair`");
     }
-    for p in &r.peers {
+    // The rule of `mesh routes`: a path alone does not make a peer reachable.
+    let routes = crate::cmd::routes::from_diag(r, &Default::default());
+    for (p, row) in r.peers.iter().zip(&routes.peers) {
         let name = if p.display_name.is_empty() {
             "(unnamed)"
         } else {
@@ -187,6 +189,10 @@ pub fn render_text(r: &DiagMeshResult) -> String {
                 "    no path: no transport currently knows how to reach this peer"
             );
             let _ = writeln!(out, "    {}", hint_for_unreachable(r));
+        }
+        if !p.paths.is_empty() {
+            let reach = crate::cmd::routes::reach_summary(row);
+            let _ = writeln!(out, "    reachability: {reach}");
         }
         for path in &p.paths {
             let addr = path.address.as_deref().unwrap_or("-");
@@ -416,6 +422,7 @@ mod tests {
             "the tailnet is not active",
             "Trusted peers (2)",
             "desk  bb22  [trusted]",
+            "reachability: iroh",
             "rtt 4.2 ms",
             "(unnamed)  cc33  [observer]",
             "no path: no transport currently knows",

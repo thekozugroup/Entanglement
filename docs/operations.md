@@ -1924,6 +1924,7 @@ This node
 
 Trusted peers (2)
   desk  7a21…  [trusted]
+    reachability: local, iroh
     mdns       192.168.1.31:41641  sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
     iroh       192.168.1.31:41641  address book ([scheduler] peers)  rtt 3.2 ms
     route: local -> iroh  (last used: local, 12s ago)
@@ -1947,6 +1948,9 @@ not revoked) each path a transport currently knows: an mDNS sighting, an iroh ad
 (`[scheduler] peers`), a tailscale candidate. Untrusted mDNS sightings are only
 counted. When `peers.toml` cannot be used, the report says why
 (`peer_store_error` in the JSON) and lists no peer.
+
+A `reachability:` line says which transports are reachable, only configured or
+not reachable, by the rule of `entangle mesh routes` (§29).
 
 Each trusted peer also has a `route:` line: the transports remote dispatch
 would try for it right now, in order (§20), the transports it would skip and
