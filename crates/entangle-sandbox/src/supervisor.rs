@@ -194,16 +194,20 @@ impl Supervisor {
         };
         let result = match outcome {
             Err(e) => {
-                // An answer that breaks off is what is left of a plugin that
-                // the kernel killed.
-                let limit = match &e {
-                    SupervisorError::Protocol(_) | SupervisorError::Io(_) => {
-                        memory_reached(cgroup.as_ref())
-                    }
-                    _ => None,
-                };
+                // An answer that breaks off can be what is left of a plugin
+                // that the kernel ended at a limit. Only its exit status and
+                // its group tell, so there is nothing to wait for without one.
+                let broken = cgroup.is_some()
+                    && matches!(e, SupervisorError::Protocol(_) | SupervisorError::Io(_));
+                let killed = broken && self.exits_killed(&mut child, deadline).await;
                 end(pid, cgroup.as_ref());
                 let _ = child.kill().await;
+                group.armed = false;
+                let limit = if broken {
+                    limit_reached(cgroup.as_ref(), killed)
+                } else {
+                    None
+                };
                 Err(limit.unwrap_or(e))
             }
             Ok(Exchange::Response(payload)) => {
@@ -251,6 +255,19 @@ impl Supervisor {
         result
     }
 
+    /// How long the child may still run after the exchange is over.
+    fn grace_end(&self, deadline: tokio::time::Instant) -> tokio::time::Instant {
+        (tokio::time::Instant::now() + self.limits.exit_grace).min(deadline)
+    }
+
+    /// Wait (bounded) for the child to exit by itself. Whether somebody else
+    /// ended it with `SIGKILL`.
+    async fn exits_killed(&self, child: &mut Child, deadline: tokio::time::Instant) -> bool {
+        tokio::time::timeout_at(self.grace_end(deadline), child.wait())
+            .await
+            .is_ok_and(|r| r.is_ok_and(by_sigkill))
+    }
+
     /// Wait (bounded) for the child to exit, then kill its process group and
     /// `cgroup` so no descendant outlives the invocation. Returns the rendered
     /// status, and whether somebody else ended the child with `SIGKILL`.
@@ -261,21 +278,13 @@ impl Supervisor {
         cgroup: Option<&InvocationGroup>,
         deadline: tokio::time::Instant,
     ) -> (String, bool) {
-        let grace_end = (tokio::time::Instant::now() + self.limits.exit_grace).min(deadline);
-        match tokio::time::timeout_at(grace_end, child.wait()).await {
+        match tokio::time::timeout_at(self.grace_end(deadline), child.wait()).await {
             Ok(Ok(status)) => {
                 // The leader is reaped; sweep descendants still in its group.
                 // (The group id cannot be reused until every member is gone,
                 // and the window is two consecutive syscalls.)
                 end(pid, cgroup);
-                #[cfg(unix)]
-                let killed = {
-                    use std::os::unix::process::ExitStatusExt as _;
-                    status.signal() == Some(libc::SIGKILL)
-                };
-                #[cfg(not(unix))]
-                let killed = false;
-                (status.to_string(), killed)
+                (status.to_string(), by_sigkill(status))
             }
             Ok(Err(e)) => {
                 end(pid, cgroup);
@@ -414,6 +423,19 @@ impl Drop for GroupKill {
     }
 }
 
+fn by_sigkill(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        status.signal() == Some(libc::SIGKILL)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
+    }
+}
+
 /// Kill everything that belongs to the invocation.
 fn end(pid: Option<u32>, cgroup: Option<&InvocationGroup>) {
     kill_group(pid);
@@ -437,7 +459,7 @@ fn memory_reached(cgroup: Option<&InvocationGroup>) -> Option<SupervisorError> {
     })
 }
 
-/// The limit that ended a plugin which gave no answer, as far as its group can
+/// The limit that ended a plugin which gave no whole answer, as far as its group can
 /// tell. `killed`: the kernel, or somebody else, ended it with `SIGKILL`.
 fn limit_reached(cgroup: Option<&InvocationGroup>, killed: bool) -> Option<SupervisorError> {
     memory_reached(cgroup).or_else(|| {

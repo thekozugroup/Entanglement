@@ -42,6 +42,7 @@
 //! | `fill:<path>:<n>`    | write a file of n bytes; ok("filled") or err(errno)    |
 //! | `memory:<n>:<mib>`   | fill so much memory in each of n processes, then wait   |
 //! | `spin:<n>`           | compute without end in n processes                     |
+//! | `half:<request>`     | announce an ok frame of 64 bytes, write some of it, then do that request; `half:exit:3` ends |
 //!
 //! Started as `testchild drive <processes> <request>...` it is not the child
 //! but the supervisor: it runs one invocation for each request, all at the
@@ -766,8 +767,14 @@ fn main() {
         if input.read_exact(&mut req).is_err() {
             std::process::exit(3);
         }
-        let req = String::from_utf8_lossy(&req).into_owned();
+        let mut req = String::from_utf8_lossy(&req).into_owned();
 
+        if let Some(rest) = req.strip_prefix("half:") {
+            let _ = out.write_all(&65u32.to_be_bytes());
+            let _ = out.write_all(b"\0half");
+            let _ = out.flush();
+            req = rest.to_owned();
+        }
         if let Some(code) = req.strip_prefix("exit:") {
             let code: i32 = code.parse().unwrap_or(1);
             eprintln!("exiting with {code}");

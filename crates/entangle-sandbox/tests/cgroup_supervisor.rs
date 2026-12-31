@@ -43,14 +43,15 @@ async fn call(
 }
 
 /// Two processes that share their second, and one that uses all of it, which
-/// the kernel ends at `RLIMIT_CPU` before the supervisor looks at the group.
+/// the kernel ends at `RLIMIT_CPU` before the supervisor looks at the group,
+/// also in the middle of its answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn used_up_cpu_time_is_named_as_the_reason() {
     let Some(test) = Delegated::new() else { return };
     let parent = GroupParent::open(&test.dir).unwrap();
     let mut profile = profile();
     profile.limits.cpu_time_secs = Some(1);
-    for busy in ["spin:2", "spin:1"] {
+    for busy in ["spin:2", "spin:1", "half:spin:1"] {
         let err = call(&profile, group(&parent, Some(1)), busy)
             .await
             .unwrap_err();
@@ -73,6 +74,10 @@ async fn other_ends_stay_what_they_are() {
         .await
         .unwrap_err();
     assert!(matches!(err, SupervisorError::NoResponse { .. }), "{err}");
+    let err = call(&profile(), group(&parent, Some(60)), "half:exit:3")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SupervisorError::Protocol(_)), "{err}");
     assert!(test.groups().is_empty(), "{:?}", test.groups());
 }
 
