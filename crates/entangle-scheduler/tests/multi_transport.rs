@@ -310,9 +310,13 @@ impl Submitter {
     }
 
     fn iroh_link(&self, worker: &Worker) -> Arc<IrohLink> {
+        self.iroh_link_to(worker, worker.iroh_address())
+    }
+
+    fn iroh_link_to(&self, worker: &Worker, address: IrohPeer) -> Arc<IrohLink> {
         self.paired_with(worker);
         let book = PeerDirectory::new();
-        book.insert(worker.iroh_address());
+        book.insert(address);
         Arc::new(
             IrohLink::new(
                 Arc::clone(&self.iroh) as Arc<dyn MeshTransport>,
@@ -825,8 +829,41 @@ impl PeerAdmission for Nobody {
     }
 }
 
+/// A path to `server` on which every answer takes `delay`. Returns the
+/// address to dial.
+async fn slow_path(server: std::net::SocketAddr, delay: Duration) -> std::net::SocketAddr {
+    let front = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let rear = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    rear.connect(server).await.unwrap();
+    let address = front.local_addr().unwrap();
+    let front = Arc::new(front);
+    tokio::spawn(async move {
+        let mut dialler = None;
+        let (mut out, mut back) = (vec![0u8; 65536], vec![0u8; 65536]);
+        loop {
+            tokio::select! {
+                got = front.recv_from(&mut out) => {
+                    let Ok((n, from)) = got else { continue };
+                    dialler = Some(from);
+                    let _ = rear.send(&out[..n]).await;
+                }
+                got = rear.recv(&mut back) => {
+                    let (Ok(n), Some(to)) = (got, dialler) else { continue };
+                    let (front, answer) = (Arc::clone(&front), back[..n].to_vec());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        let _ = front.send_to(&answer, to).await;
+                    });
+                }
+            }
+        }
+    });
+    address
+}
+
 /// The endpoint of a peer that refuses this node accepts the handshake and
-/// closes the connection after it. The stream goes over the next transport.
+/// closes the connection after it, which this node learns one round trip
+/// later. The stream goes over the next transport.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stream_the_iroh_endpoint_refuses_falls_back_to_the_next_transport() {
     let a = Submitter::start().await;
@@ -837,8 +874,15 @@ async fn a_stream_the_iroh_endpoint_refuses_falls_back_to_the_next_transport() {
         ..iroh_config()
     };
     b.iroh = Arc::new(MeshIroh::start(refusing, &b.key).await.unwrap());
+    let path = slow_path(b.iroh.local_addrs()[0], Duration::from_millis(200)).await;
+    let address = IrohPeer::new(b.iroh.local_public_key(), path);
     let policy = RoutePolicy::from_names([], Some("iroh"), Vec::<(&str, Vec<&str>)>::new());
-    let router = a.router(&b, policy.unwrap());
+    let router = Arc::new(
+        a.new_router()
+            .with_link(a.iroh_link_to(&b, address))
+            .with_link(a.tailnet_link())
+            .with_policy(policy.unwrap()),
+    );
     let first = router.plan(&b.peer_id).candidates[0].transport;
     assert_eq!(first, TransportKind::Iroh);
 
