@@ -62,7 +62,7 @@ For two IDs the local test checks less than the ID states:
 | `entangle-signing` | Signs and verifies plugin packages, manages the keyring, calls cosign, and splits and combines keys (Shamir) |
 | `entangle-wit` | Defines the plugin interfaces as WIT packages: `entangle:plugin@0.1.0` and `entangle:integrity@0.1.0` (the `metric` interface) |
 | `entangle-sdk` | Helps plugin authors with guest-side functions and the `entangle_plugin!` macro |
-| `entangle-host` | Runs wasm plugins with Wasmtime and WASI 0.2 and gives them the storage and network access that was granted |
+| `entangle-host` | Runs wasm plugins with Wasmtime 36 (a release line with long-term support) and WASI 0.2, and gives them the storage and network access that was granted |
 | `entangle-broker` | Decides which capabilities a plugin gets, records each decision, and revokes grants |
 | `entangle-ipc` | Passes messages between parts of the daemon by topic |
 | `entangle-core` | Turns a panic or an ended task in core code into a clean stop of the daemon |
@@ -123,7 +123,8 @@ Each item has tests in the workspace. Details are in
 ### Daemon
 
 - One daemon owns a socket and a state directory; a second one is refused
-  (`ENTANGLE-E0868`). RPC clients need a token that the daemon writes at each
+  (`ENTANGLE-E0868`), and so are commands that must not run beside a daemon they
+  cannot ask (`ENTANGLE-E0879`). RPC clients need a token that the daemon writes at each
   start.
 - A panic in core code, or a core task that ends, stops the daemon with status 70
   so that the service manager restarts it. A panic in one plugin call fails only
@@ -170,8 +171,9 @@ Each item has tests in the workspace. Details are in
   refuses them (`ENTANGLE-E0700`) unless the operator allows it.
 - `plugins/docker` lets an agent list containers, read logs, and run, start, stop
   and remove its own containers from images that the operator named. Without a
-  `docker.toml` that names images, no image runs. By default the plugin may read the
-  logs of every container on the host; `logs = "own"` limits this to its own.
+  `docker.toml` that names images, no image runs. It reads the logs of its own
+  containers; `logs = "all"` adds those of every container on the host. Only callers
+  on the same node can use it: a task from a peer is refused.
 - Installs work from the catalog, an OCI registry, a mirror, an `https://` URL, a
   file, or an offline pack (`entangle pack`). Downgrades need a flag.
 - With the default build options, the same source and signing key give the same
@@ -213,6 +215,9 @@ Each item has tests in the workspace. Details are in
 - The scheduler tries the transports in the order of `[mesh] transports`.
   `[mesh] preferred` and `[mesh.overrides]` change it. It moves on only when
   connecting fails.
+- With `iroh` on, the daemon also listens on IPv6 and asks the router (UPnP, PCP,
+  NAT-PMP) to forward a UDP port to it. `[scheduler] port_mapping = false` turns the
+  request to the router off.
 - A transport that does not start is tried again. Unlisted peers are refused after
   the handshake, and the number of connections is limited. With `acl-mode =
   "trust-tailnet"` unlisted peers on the tailnet may connect, but they cannot run
@@ -224,8 +229,9 @@ Each item has tests in the workspace. Details are in
   deadline, at most 5 minutes on the worker. It runs the task on this node if no
   paired node is available and the task states no CPU or memory requirement, or if a
   paired node is known but no transport runs. Replicas for which there is no paired node run here too.
-- A worker that sends nothing for 20 s counts as lost, and the task is retried, at
-  most 3 attempts in all by default (`--max-attempts`). A task that a worker answered
+- A worker that sends nothing for a third of the task's timeout (at least 6 s, at
+  most 20 s) counts as lost, and the task is retried, at most 3 attempts in all by
+  default (`--max-attempts`). A task that a worker answered
   with an error, or that ran into its timeout, is not retried. A missed deadline
   cancels the work.
 - A peer listed in `[scheduler] peers` stays a candidate while it is switched off. A
@@ -289,7 +295,7 @@ Each item has tests in the workspace. Details are in
 | Agent sandbox | An additional protection. Do not rely on it alone for an agent that you do not trust. It does not restrict network access or local Unix sockets, MCP servers run outside it, and there is none on macOS. On a kernel without Landlock the agent still starts, with a warning and without a limit on files, unless `--require-sandbox` is given. It was tried with test programs, not with a full interactive session |
 | Agent gateway | It does not cover servers that Codex plugins bring or that `/etc/opencode` configures; the session names them. The MCP servers of Claude Code plugins and claude.ai connectors are turned off during a session. The gateway does not log in with OAuth or a helper command, so servers that need this may refuse its requests. Aider, Cline and Continue are refused (`ENTANGLE-E0689`) |
 | Image dehazing | The speed-up over several machines was not measured. Camera RAW needs LibRaw and was tested with a stand-in converter |
-| Local inference server | `[runtime.inference]` and its client exist, are off by default and are not connected to streams, so peers cannot use a model |
+| Local inference server | `[runtime.inference]` and its client exist, are off by default and are not connected to streams, so peers cannot use a model. On Linux a server that runs as another user than the daemon or root must be named with `server_uid`; on macOS this is not checked |
 | Cosign for plugins | Tested with a stand-in program only |
 | Backup | Plugins, their data and the publisher keys made with `entangle keys gen` (`~/.entangle/publishers/`) are not in the archive; `config.toml` is only with `--include-config` |
 | Logs and traces | The daemon's buffers are in memory and are empty after a restart |
@@ -384,6 +390,11 @@ generated, and `install.sh` and Homebrew need a published release.
 
 A release also needs a rotation note that is at most 35 days old and names two
 holders for each role.
+
+`tests/fixtures/biscuit6-dalek2` holds keys, signatures and tokens that an earlier
+build of this repository made for tests. The tests of six crates check with them that
+such files still work. The private keys there protect nothing; a secret scanner may
+report them.
 
 ## Read next
 
