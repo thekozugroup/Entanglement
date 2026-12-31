@@ -14,6 +14,7 @@
 //! Active  -- credit_exhausted + credit_timeout --> Stalled   (StalledEvent)
 //! Stalled -- Credit received -------------------> Active    (Resumed)
 //! Stalled -- credit_timeout again (2x total) ---> Closed(SubmitterUnresponsive)
+//! Stalled -- wall-clock deadline ---------------> Closed(SubmitterUnresponsive)
 //! Active|Stalled -- 3 missed pongs -------------> Closed(PeerLost)
 //! Active|Stalled -- plugin returned -------------> Finished  (signed End)
 //! any -- Cancel / Error / violation / timeout --> Closed(reason)
@@ -226,6 +227,11 @@ impl ExecutorMachine {
         &self.limits
     }
 
+    /// The stream's wall-clock deadline.
+    pub const fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
     /// The task id.
     pub const fn task_id(&self) -> TaskId {
         self.task_id
@@ -240,8 +246,8 @@ impl ExecutorMachine {
     /// credit.
     ///
     /// A chunk over `max_chunk_bytes`, or one that would carry the stream
-    /// past `max_total_bytes` or past its chunk allowance
-    /// ([`chunk_allowance`]), is never sent: the stream closes with
+    /// past `max_total_bytes` (output and input chunks together) or past its
+    /// chunk allowance ([`chunk_allowance`]), is never sent: the stream closes with
     /// `ChunkSizeExceeded` / `TotalBytesExceeded` and the error is returned.
     pub fn try_send_chunk(
         &mut self,
@@ -258,7 +264,8 @@ impl ExecutorMachine {
                 actual: len,
             }));
         }
-        let attempted = self.bytes_sent.saturating_add(len);
+        let sent = self.bytes_sent.saturating_add(len);
+        let attempted = sent.saturating_add(self.input.received_bytes);
         if attempted > self.limits.max_total_bytes {
             return Err(self.fail(StreamError::StreamBytesExceeded {
                 limit: self.limits.max_total_bytes,
@@ -284,7 +291,7 @@ impl ExecutorMachine {
         }));
         self.out_credit -= 1;
         self.next_seq += 1;
-        self.bytes_sent = attempted;
+        self.bytes_sent = sent;
         if self.out_credit == 0 {
             self.credit_zero_since = Some(now);
         }
@@ -317,9 +324,15 @@ impl ExecutorMachine {
     /// the submitter why. Returns `error` for convenience. No-op (returning
     /// the error) once terminal.
     pub fn fail(&mut self, error: StreamError) -> StreamError {
+        let message = error.to_string();
+        self.fail_with_message(error, &message)
+    }
+
+    /// [`ExecutorMachine::fail`] with another text for the submitter, for an
+    /// error whose own text is not for it.
+    pub fn fail_with_message(&mut self, error: StreamError, message: &str) -> StreamError {
         if !self.is_terminal() {
-            self.outbox
-                .push_back(Frame::error(error.reason(), error.to_string()));
+            self.outbox.push_back(Frame::error(error.reason(), message));
             self.close(error.clone());
         }
         error
@@ -335,8 +348,20 @@ impl ExecutorMachine {
             return Ok(());
         }
         match frame {
-            Frame::Credit { n } => self.on_credit(n, now),
-            Frame::Input(input) => self.on_input(input),
+            // Both show that the submitter is alive: it consumed output, or
+            // produced input.
+            Frame::Credit { n } => {
+                self.on_credit(n, now)?;
+                if n > 0 {
+                    self.on_progress();
+                }
+                Ok(())
+            }
+            Frame::Input(input) => {
+                self.on_input(input)?;
+                self.on_progress();
+                Ok(())
+            }
             Frame::InputEnd { chunks, bytes } => {
                 if self.input.ended {
                     return Err(self.violation("a second InputEnd"));
@@ -490,6 +515,11 @@ impl ExecutorMachine {
             return;
         }
         if now >= self.deadline {
+            // Not the task's own slowness: the submitter took no output.
+            if let ExecutorState::Stalled { .. } = self.state {
+                self.fail(self.unresponsive(now));
+                return;
+            }
             self.fail(StreamError::Timeout {
                 after_ms: u64::try_from(self.limits.timeout.as_millis()).unwrap_or(u64::MAX),
             });
@@ -520,14 +550,9 @@ impl ExecutorMachine {
                     self.events.push_back(StreamEvent::Stalled(event));
                 }
             }
-            (ExecutorState::Stalled { since }, zero) => {
+            (ExecutorState::Stalled { since }, _) => {
                 if now >= self.unresponsive_at(since) {
-                    let waited = zero
-                        .map(|z| now.saturating_duration_since(z))
-                        .unwrap_or(Duration::ZERO);
-                    self.fail(StreamError::SubmitterUnresponsive {
-                        waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
-                    });
+                    self.fail(self.unresponsive(now));
                     return;
                 }
             }
@@ -540,6 +565,14 @@ impl ExecutorMachine {
             }
             None => {}
         }
+    }
+
+    /// The submitter showed that it is alive, in a way that counts like a
+    /// `Pong` ([`Heartbeat::on_progress`]). Called for accepted input and
+    /// credit; the driver calls it for a `Ping` that arrives while this end's
+    /// data frames are still on their way.
+    pub fn on_progress(&mut self) {
+        self.heartbeat.on_progress();
     }
 
     /// Next frame to send.
@@ -582,6 +615,16 @@ impl ExecutorMachine {
     fn unresponsive_at(&self, since: Instant) -> Instant {
         let at = since + self.limits.credit_timeout;
         self.extended_until.map_or(at, |u| u.max(at))
+    }
+
+    /// The error of a stalled stream that is given up at `now`.
+    fn unresponsive(&self, now: Instant) -> StreamError {
+        let waited = self
+            .credit_zero_since
+            .map_or(Duration::ZERO, |z| now.saturating_duration_since(z));
+        StreamError::SubmitterUnresponsive {
+            waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+        }
     }
 
     fn closed_error(&self) -> Option<StreamError> {
@@ -649,7 +692,8 @@ impl ExecutorMachine {
                 actual: len,
             }));
         }
-        let attempted = self.input.received_bytes.saturating_add(len);
+        let received = self.input.received_bytes.saturating_add(len);
+        let attempted = received.saturating_add(self.bytes_sent);
         if attempted > self.limits.max_total_bytes {
             return Err(self.fail(StreamError::StreamBytesExceeded {
                 limit: self.limits.max_total_bytes,
@@ -673,7 +717,7 @@ impl ExecutorMachine {
             )));
         }
         self.input.next_seq += 1;
-        self.input.received_bytes = attempted;
+        self.input.received_bytes = received;
         self.input.buffer.push_back(input.bytes);
         Ok(())
     }

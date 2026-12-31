@@ -367,6 +367,13 @@ impl CapabilityGate {
         self
     }
 
+    /// Whether a token this gate admitted earlier is still good: none of
+    /// `revocation_ids` ([`VerifiedRequest::revocation_ids`]) has been revoked
+    /// since. An error when the revocation set cannot be read.
+    pub fn still_valid(&self, revocation_ids: &[Vec<u8>]) -> Result<(), TokenError> {
+        self.verifier.check_revocations(revocation_ids)
+    }
+
     /// Whether tokenless requests are refused.
     pub const fn requires_tokens(&self) -> bool {
         self.require

@@ -11,6 +11,9 @@
 //! | `Keep` | every chunk received before the interruption, as bytes |
 //! | `KeepSigned` | the same chunks **with** their executor signatures, after re-verifying the whole retained chain ([`verify_transcript`]); if that fails, nothing |
 //!
+//! An interrupted stream with less output than the task's
+//! `minimum_useful_bytes` keeps nothing, whatever the policy says.
+//!
 //! A complete stream (a verified, signed `End`) always keeps every chunk with
 //! its signature, and the `End` signature: it is attributable as a whole.
 
@@ -114,6 +117,9 @@ pub struct StreamContext {
     pub received_chunks: u64,
     /// Bytes received before the end.
     pub received_bytes: u64,
+    /// The least output an interrupted stream must have for any of it to be
+    /// kept (`StreamingTask::minimum_useful_bytes`).
+    pub minimum_useful_bytes: u64,
 }
 
 /// Apply `policy` to the verified `chunks` of a stream that ended with
@@ -136,6 +142,9 @@ pub fn finalize(
     };
     let kept = match (&outcome, policy) {
         (StreamOutcome::Complete(_), _) => signed(chunks),
+        (StreamOutcome::Interrupted(_), _) if ctx.received_bytes < ctx.minimum_useful_bytes => {
+            Vec::new()
+        }
         (StreamOutcome::Interrupted(_), PartialResultPolicy::Discard) => Vec::new(),
         (StreamOutcome::Interrupted(_), PartialResultPolicy::Keep) => chunks
             .into_iter()

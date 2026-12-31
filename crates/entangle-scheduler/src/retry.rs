@@ -18,6 +18,10 @@
 //!   knows an address for it any more ([`RouteError::NoRoute`], `E0430`).
 //!   Nothing was delivered.
 //!
+//! Streams have three more causes ([`RetryCause::Stalled`],
+//! [`RetryCause::Busy`], [`RetryCause::Refused`]; see
+//! [`crate::stream::supervise`]). One-shot dispatch does not use them.
+//!
 //! Everything else is final and is never retried: an answer from the worker
 //! — a plugin error (`Execution`), a plugin that is not loaded, a policy
 //! refusal (`PolicyHashMismatch`, `PolicyMutation`), a capability-token
@@ -76,6 +80,12 @@ pub enum RetryCause {
     Unreachable,
     /// A stalled stream was preempted to be reassigned (streams only).
     Stalled,
+    /// The worker did no work because it has no room now. It may take the
+    /// same request later.
+    Busy,
+    /// The worker did no work and will not take this request, for example
+    /// because the plugin is not loaded there. Another worker may.
+    Refused,
 }
 
 impl RetryCause {
@@ -85,13 +95,15 @@ impl RetryCause {
             Self::LostAfterSend => "lost_after_send",
             Self::Unreachable => "unreachable",
             Self::Stalled => "stalled",
+            Self::Busy => "busy",
+            Self::Refused => "refused",
         }
     }
 
     /// Whether a retry may go back to the worker that failed (only when no
-    /// other is eligible): only one that may have restarted.
+    /// other is eligible): one that may have restarted, or that was busy.
     pub const fn may_return_to_same_worker(self) -> bool {
-        matches!(self, Self::LostAfterSend)
+        matches!(self, Self::LostAfterSend | Self::Busy)
     }
 }
 
@@ -310,9 +322,27 @@ mod tests {
     }
 
     #[test]
-    fn only_a_lost_worker_may_be_retried_in_place() {
+    fn only_a_lost_or_busy_worker_may_be_retried_in_place() {
         assert!(RetryCause::LostAfterSend.may_return_to_same_worker());
         assert!(!RetryCause::Unreachable.may_return_to_same_worker());
         assert!(!RetryCause::Stalled.may_return_to_same_worker());
+        assert!(RetryCause::Busy.may_return_to_same_worker());
+        assert!(!RetryCause::Refused.may_return_to_same_worker());
+    }
+
+    /// Every cause has its own metric label.
+    #[test]
+    fn every_cause_is_a_metric_label() {
+        let causes = [
+            RetryCause::LostAfterSend,
+            RetryCause::Unreachable,
+            RetryCause::Stalled,
+            RetryCause::Busy,
+            RetryCause::Refused,
+        ];
+        assert_eq!(
+            causes.map(RetryCause::label),
+            entangle_observability::catalog::RETRY_CAUSES
+        );
     }
 }

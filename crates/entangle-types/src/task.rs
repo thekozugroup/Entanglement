@@ -363,8 +363,10 @@ impl OneShotTask {
 pub struct ChannelSpec {
     /// Maximum size of a single chunk in bytes (default: 1 MiB).
     pub max_chunk_bytes: u64,
-    /// Maximum cumulative transfer size in bytes, per direction (default:
-    /// 256 MiB). Crossing it closes the stream with `TotalBytesExceeded`.
+    /// Maximum cumulative size in bytes of the stream's chunks, input and
+    /// output together (default: 256 MiB). Crossing it closes the stream with
+    /// `TotalBytesExceeded`. The initial input does not count; it has its own
+    /// limit, [`StreamingTask::max_input_bytes`].
     pub max_total_bytes: u64,
     /// Back-pressure credit window in chunk units (default: 16): the
     /// executor may have at most this many chunks unacknowledged.
@@ -378,6 +380,14 @@ pub struct ChannelSpec {
     /// A stall that lasts twice this long cancels the stream.
     #[serde(default = "ChannelSpec::default_credit_exhaustion_timeout_ms")]
     pub credit_exhaustion_timeout_ms: u64,
+    /// The longest time, in milliseconds, in which no chunk moves in either
+    /// direction before the submitter cancels the stream (spec §7.1
+    /// `idle_timeout`). `None` (the default): no such limit. The time does not
+    /// run while the executor has no credit, because the consumer holds the
+    /// stream back then. Only the submitter enforces it: it is not sent to
+    /// the executor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_ms: Option<u64>,
 }
 
 impl ChannelSpec {
@@ -405,6 +415,7 @@ impl Default for ChannelSpec {
             credit_window: Self::DEFAULT_CREDIT_WINDOW,
             heartbeat_ms: Self::DEFAULT_HEARTBEAT_MS,
             credit_exhaustion_timeout_ms: Self::DEFAULT_CREDIT_EXHAUSTION_TIMEOUT_MS,
+            idle_timeout_ms: None,
         }
     }
 }
@@ -454,14 +465,17 @@ pub struct StreamingTask {
     /// fault (spec §7.1: "retries restart from `initial_inputs` only"). A
     /// stream that fails before the consumer received any chunk is restarted
     /// from [`StreamingTask::input`] on another executor; one that already
-    /// delivered chunks only with [`StreamingTask::restart_after_delivery`].
+    /// delivered chunks only with [`StreamingTask::restart_after_delivery`],
+    /// or when they are fewer bytes than
+    /// [`StreamingTask::minimum_useful_bytes`].
     #[serde(default)]
     pub retry: RetryPolicy,
     /// Opt in to restarting a stream that already delivered chunks. Every
     /// chunk of a restart carries a new attempt **epoch** and starts again
     /// at sequence 0, so the consumer can tell a re-delivered chunk from a
     /// new one and discard the duplicates. Default `false`: a stream that
-    /// delivered output is never restarted behind the consumer's back.
+    /// delivered output is not restarted behind the consumer's back, unless
+    /// the output is below [`StreamingTask::minimum_useful_bytes`].
     #[serde(default)]
     pub restart_after_delivery: bool,
     /// The output the submitter expects, in bytes, if it knows (e.g. an
@@ -471,6 +485,14 @@ pub struct StreamingTask {
     /// executor.
     #[serde(default)]
     pub expected_output_bytes: Option<u64>,
+    /// The least output, in bytes, that is worth keeping when the stream is
+    /// interrupted (spec §7.1 `partial_result.minimum_useful_bytes`). Below
+    /// it the stream counts as failed: nothing is kept, whatever
+    /// [`StreamingTask::partial_result`] says, and `retry` may start it again
+    /// although chunks were delivered. `0` (the default): any output is
+    /// useful. Never sent to the executor.
+    #[serde(default)]
+    pub minimum_useful_bytes: u64,
 }
 
 impl StreamingTask {
@@ -499,6 +521,7 @@ impl StreamingTask {
             retry: RetryPolicy::default(),
             restart_after_delivery: false,
             expected_output_bytes: None,
+            minimum_useful_bytes: 0,
         }
     }
 }
@@ -515,6 +538,33 @@ mod tests {
         assert_eq!(c.credit_window, 16);
         assert_eq!(c.heartbeat_ms, 5_000);
         assert_eq!(c.credit_exhaustion_timeout_ms, 30 * 60 * 1_000);
+    }
+
+    /// A stream task written before `idle_timeout_ms` and
+    /// `minimum_useful_bytes` existed still parses, and a task that does not
+    /// use the idle timeout is written without it.
+    #[test]
+    fn a_stream_task_without_the_new_fields_still_parses() {
+        let task = StreamingTask::with_defaults(
+            "0123456789abcdef0123456789abcdef/p@0.1.0".parse().unwrap(),
+            Vec::new(),
+        );
+        let mut old = serde_json::to_value(&task).unwrap();
+        assert!(old["channel"].get("idle_timeout_ms").is_none(), "{old}");
+        let removed = old.as_object_mut().unwrap().remove("minimum_useful_bytes");
+        assert_eq!(removed, Some(0.into()));
+        let parsed: StreamingTask = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.channel, task.channel);
+        assert_eq!(parsed.channel.idle_timeout_ms, None);
+        assert_eq!(parsed.minimum_useful_bytes, 0);
+
+        let mut set = task;
+        set.channel.idle_timeout_ms = Some(7);
+        set.minimum_useful_bytes = 9;
+        let text = serde_json::to_string(&set).unwrap();
+        let parsed: StreamingTask = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed.channel.idle_timeout_ms, Some(7));
+        assert_eq!(parsed.minimum_useful_bytes, 9);
     }
 
     /// A channel spec serialised before `credit_exhaustion_timeout_ms`

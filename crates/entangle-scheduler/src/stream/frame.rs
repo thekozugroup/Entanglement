@@ -133,7 +133,7 @@ impl std::fmt::Debug for Signature64 {
 pub struct WireChannel {
     /// Largest chunk, in bytes.
     pub max_chunk_bytes: u64,
-    /// Largest cumulative byte count per direction.
+    /// Largest cumulative byte count of the chunks, both directions together.
     pub max_total_bytes: u64,
     /// Output credit window, in chunks.
     pub credit_window: u32,

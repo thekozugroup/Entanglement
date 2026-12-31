@@ -410,7 +410,7 @@ canonical range table, maintained in
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
 | E0320–E0327 | (inside the range above) `mesh.iroh` connections (`entangle_mesh_iroh::MeshIrohError`): the peer closed the connection right after the handshake without reading anything, because it does not trust this node or is at its connection limit (E0320; see §20) |
 | E0328–E0334 | Remote one-shot tasks (`entangle-mesh-iroh`, `entangle-mesh-tailscale`, `entangle-scheduler`; see §11 "Failure handling"): the worker sent nothing for 20 s and is taken for lost, over iroh or the LAN (E0328) or the tailnet (E0329), always inside an E0432 that says whether it was retried; the peer speaks another scheduler wire version (E0330, run the same Entanglement version on both nodes); no answer before the task's deadline (E0331) |
-| E0350–E0399 | Streaming tasks (`entangle_scheduler::stream::StreamError`; see §17): integrity policy not usable for a stream (E0350), invalid task field or limit (E0351), chunk signature or sequence rejected (E0352), `max_total_bytes` (E0353) or `max_chunk_bytes` (E0354) exceeded, credit violation (E0355), peer lost after missed heartbeats (E0356), submitter unresponsive (E0357), cancelled (E0358), protocol violation (E0359), unsupported stream wire version (E0360), the other end closed the stream and said why (E0361), bad end-of-stream frame (E0362), transport failure under the stream (E0363; carries an E0430–E0433 routing error; E0434/E0435 are config errors raised before any stream exists), wall-clock timeout (E0364), input over `max_input_bytes` (E0365), operation on a closed stream (E0366), executor observed another policy hash (E0367), executor outside the `TrustedExecutor` allowlist (E0368), plugin failure (E0369), policy envelope rejected (E0370), chunk-count allowance exceeded (E0371) |
+| E0350–E0399 | Streaming tasks (`entangle_scheduler::stream::StreamError`; see §17): integrity policy not usable for a stream (E0350), invalid task field or limit (E0351), chunk signature or sequence rejected (E0352), `max_total_bytes` (E0353) or `max_chunk_bytes` (E0354) exceeded, credit violation (E0355), peer lost after missed heartbeats (E0356), submitter unresponsive (E0357), cancelled (E0358), protocol violation (E0359), unsupported stream wire version (E0360), the other end closed the stream and said why (E0361), bad end-of-stream frame (E0362), transport failure under the stream (E0363; carries an E0430–E0433 routing error; E0434/E0435 are config errors raised before any stream exists), wall-clock timeout (E0364), input over `max_input_bytes` (E0365), operation on a closed stream (E0366), executor observed another policy hash (E0367), executor outside the `TrustedExecutor` allowlist (E0368), plugin failure (E0369), policy envelope rejected (E0370), chunk-count allowance exceeded (E0371), peer no longer trusted while the stream runs (E0372), no chunk moved for the idle timeout (E0373) |
 | E0470–E0489 | Scheduler failure handling and submit-time checks (see §11, §17): a `Deterministic` task for a plugin whose manifest declares non-determinism (E0470; also answered by an executor as `nondeterministic`), an unknown `--workload` (E0471), workload `a` without the executors to trust (E0472), a one-shot-only workload used for a stream (E0473), a stalled stream preempted by the scheduler (E0474), a supervised stream that ran out of attempts (E0475, carrying the last attempt's error) |
 | E0430–E0435 | Scheduler transport selection (`entangle_scheduler::transport::RouteError`; see §20): no route to the peer on any usable transport (E0430), every candidate failed to connect (E0431), a transport failed after the request was sent and it was not retried (E0432), a frame over the transport cap (E0433), an unknown transport name in `[mesh] preferred` / `[mesh.overrides]` (E0434), an unusable `[mesh.overrides]` entry (E0435) |
 | E0436–E0449 | Keyring files — `keyring.toml`, `release-keyring.toml`, `mirror-keys.toml` (`entangle_signing::KeyringError`, E0436–E0439) — and the files of a package directory (`entangle_signing::PackageFileError`, E0440–E0441) |
@@ -1656,9 +1656,9 @@ scrape_configs:
 | `entangle_mesh_peers` | gauge | `state` (`trusted`, `observer`, `revoked`, `sighted`) | Peer-store (one per trust level) and mDNS counts. `sighted` is unauthenticated and exists only with `mesh.local`. |
 | `entangle_scheduler_inflight_tasks` | gauge | — | Tasks inside the dispatcher right now. The dispatcher places and runs immediately and has **no queue**, so this is the saturation signal. |
 | `entangle_scheduler_workers` | gauge | — | Live workers in the scheduler pool. |
-| `entangle_scheduler_retries_total` | counter | `kind` (`one_shot`, `stream`), `cause` (`lost_after_send`, `unreachable`, `stalled`) | Attempts the scheduler retried (§11 *Failure handling*, §17): the transport failed after the request was sent (worker crash, lost connection), the worker could not be reached, or a stalled stream was preempted to be reassigned. |
+| `entangle_scheduler_retries_total` | counter | `kind` (`one_shot`, `stream`), `cause` (`lost_after_send`, `unreachable`, `stalled`, `busy`, `refused`) | Attempts the scheduler retried (§11 *Failure handling*, §17): the transport failed after the request was sent (worker crash, lost connection), the worker could not be reached, a stalled stream was preempted to be reassigned, or the executor of a stream did no work because it had no free slot (`busy`) or does not have the plugin (`refused`). |
 | `entangle_scheduler_speculative_total` | counter | `event` (`launched`, `won`, `lost`, `cancelled`) | Speculative backup copies of slow attempts: started, whose result was used (`won`) or not (`lost`), and copies cancelled because the other copy answered first. |
-| `entangle_scheduler_streams_stalled_total` | counter | `outcome` (`preempted`, `extended`, `reassigned`, `waited`) | Stalls a submitter observed on its streams, by what the scheduler did (§17). Never labelled by peer. |
+| `entangle_scheduler_streams_stalled_total` | counter | `outcome` (`preempted`, `extended`, `reassigned`, `waited`) | Stalls of streams, by what the scheduler did (§17). The submitter of a stream counts what it did. The daemon that runs a stream counts each stall it declares as `waited`. Never labelled by peer. |
 | `entangle_mesh_tailscale_state` | gauge | `state` (`active`, `stopped`, `uninstalled`, `unknown`) | One-hot: 1 for the tailnet state the liveness poller last confirmed (`unknown` until the first poll). **Absent unless `mesh.tailscale` is running.** |
 | `entangle_build_info` | gauge | `version` | Always 1. |
 | `entangle_daemon_uptime_seconds` | gauge | — | Seconds since the daemon started. |
@@ -2236,9 +2236,11 @@ running on a network grant at once, as a revocation would.
 
 Every limit a submitter asks for is clamped by the executor (and reported
 back in the `Accepted` frame): stream timeout ≤ 1 h, input ≤ 16 MiB, chunk ≤
-4 MiB, total ≤ 256 MiB per direction, credit window ≤ 256, heartbeat between
-1 s and 60 s, credit-exhaustion timeout between 1 s and 30 min, at most 64
-streams at once.
+4 MiB, total ≤ 256 MiB for input chunks and output together, credit window ≤ 256, heartbeat between
+1 s and 60 s, credit-exhaustion timeout between 1 s and 30 min. At most 64
+streams run at once, and at most 16 of one peer; the next one is refused as
+`busy`. (Over iroh one peer has at most 16 connections of this protocol, so a
+17th connection fails to connect instead.)
 
 ### Running one
 
@@ -2302,12 +2304,39 @@ interrupted stream either way. Ctrl-C cancels the stream on the executor.
 | Code | Reason | Meaning |
 |---|---|---|
 | `E0352` | `bad-chunk-signature` | A chunk did not verify against the executor's key, or arrived replayed / out of order. The stream aborts; the executor loses reputation. |
-| `E0353` | `total-bytes-exceeded` | The stream reached `max_total_bytes`. The executor stops itself; a submitter facing one that does not tears the stream down. |
+| `E0353` | `total-bytes-exceeded` | The chunks of the stream, input and output together, reached `max_total_bytes`. The initial input does not count (it has `max_input_bytes`). The executor stops itself; a submitter tears the stream down when the output alone exceeds the cap. |
 | `E0354` | `chunk-size-exceeded` | One chunk over `max_chunk_bytes`. |
 | `E0371` | `total-bytes-exceeded` | More chunks than `max_total_bytes` allows: every chunk counts as at least 128 bytes (with a floor of 1024 chunks), however small it is. |
-| `E0356` | `peer-lost` | Three heartbeats in a row went unanswered (15 s at the 5 s default). |
-| `E0357` | `submitter-unresponsive` | The executor had no credit for twice the credit-exhaustion timeout. |
+| `E0356` | `peer-lost` | For three heartbeats in a row (15 s at the 5 s default) nothing showed that the other end is alive: no answer to a heartbeat, no chunk, no input and no credit. A heartbeat of the other end counts only while this end's own data is still on its way to it. |
+| `E0357` | `submitter-unresponsive` | The executor had no credit for twice the credit-exhaustion timeout, or a stall lasted until the stream's wall-clock timeout. |
+| `E0373` | `cancelled` | No chunk moved in either direction for the channel's `idle_timeout_ms`. The submitter cancels the stream. Off unless the task sets it; it does not run while the executor has no credit. |
+| `E0372` | `not-authorized` | Trust in the other end ended while the stream ran (below). |
 | `E0361` | (the peer's reason) | The other end closed the stream and said why. |
+
+**Trust ends.** The executor asks before it starts the plugin, then at every
+heartbeat and at least every 5 s, whether the submitter may still run work here
+and whether its capability token is still unrevoked. `entangle peers remove`, a
+lower trust level, and a peer or revocation file that cannot be read therefore
+end a running stream within seconds. Output that is still queued is not sent.
+The peer is told only `not-authorized`; the log of the executor names the
+failed check. An expiry date that passes while the stream runs does not end it.
+A submitter that opens its stream through a router with an allowlist checks the
+executor in the same way and keeps the chunks that it had verified. `entangle
+compute stream` checks its one peer when it starts, not again.
+
+When the plugin has finished, the executor sends the rest of the output for as
+long as it moves: it gives up when no frame was written for three heartbeats
+(at least 2 s), and at the stream's wall-clock timeout at the latest. The slot
+of the stream stays taken until then. Input that the submitter still sends when
+the output ends is read and discarded.
+
+On a slow link one complete frame has to arrive within three heartbeats, so use
+smaller chunks or a longer heartbeat there: a chunk of 1 MiB at the 5 s default
+needs about 70 KB/s. While the plugin runs, the link also has to carry 8 KiB/s
+or more. Chunks that the transport has already taken into its buffer hold back
+credit and the answers to heartbeats, and the executor allows them the time
+that a link of this speed needs. A submitter whose heartbeats arrive but whose
+answers do not is therefore noticed later while much output is on its way.
 
 A consumer that stops reading stalls the executor: after the
 credit-exhaustion timeout (30 min by default) the executor logs a
@@ -2341,7 +2370,8 @@ frame closes the stream as a protocol violation. While the stall lasts, the
 next `Extend` is sent a quarter of `by` (at most 30 s) before the previous
 one runs out, so each of the `times` extensions lands in time) or `PreemptAndReassign`
 (cancel it and restart it on another executor, below). Each is counted in
-`entangle_scheduler_streams_stalled_total{outcome}`.
+`entangle_scheduler_streams_stalled_total{outcome}`. A daemon that runs the
+stream counts the credit stalls it declares in its own metrics as `waited`.
 
 **Stall blame.** A producer stall after at least half of the task's
 `expected_output_bytes`, or an executor's second producer stall within an
@@ -2352,12 +2382,15 @@ does it count towards "second": it is the consumer's doing.
 
 A `SupervisedStream` (library) runs a stream over candidate executors. When
 an attempt is lost (transport failure, `peer-lost`), its executor cannot be
-reached, or a stall is preempted to be reassigned, the stream restarts **from
-its initial input** on the next candidate — a new stream with a fresh task id
+reached, has no free slot (`busy`) or does not have the plugin
+(`plugin-not-loaded`), or a stall is preempted to be reassigned, the stream
+restarts **from its initial input** on the next candidate — a new stream with a fresh task id
 and capability token — within the task's retry policy and deadline. Anything
 else (a plugin error, a refusal, a bad signature, a timeout, a plain cancel)
 is final.
 
+* An executor that was lost or busy is tried again when no other candidate is
+  left. One without the plugin is not. Neither loses reputation for its answer.
 * Before the consumer received any chunk, the restart is transparent.
 * After chunks were delivered, the stream restarts only when the task opts in
   (`restart_after_delivery`); the restart produces the whole output again
@@ -2365,6 +2398,9 @@ is final.
   consumer discards what it holds from the earlier epoch instead of appending
   duplicates. Without the opt-in the consumer keeps what it got and sees the
   failure.
+* Output below the task's `minimum_useful_bytes` (default 0) counts as nothing:
+  an interrupted stream keeps none of it, and it may restart without the
+  opt-in, also under a new epoch.
 * A supervised stream carries only its initial input (its input is finished
   when each attempt opens): a restart could not replay further input.
   `entangle compute stream` uses a single executor and does not restart.

@@ -140,7 +140,8 @@ pub mod names {
     /// ([`SPECULATIVE_EVENTS`](super::SPECULATIVE_EVENTS)).
     pub const SCHEDULER_SPECULATIVE: &str = "entangle_scheduler_speculative_total";
     /// Stalled streams, by what the scheduler did about them: `outcome`
-    /// ([`STALL_OUTCOMES`](super::STALL_OUTCOMES)). Never labelled by peer.
+    /// ([`STALL_OUTCOMES`](super::STALL_OUTCOMES)). Counted by the submitter
+    /// of a stream and by the node that runs it. Never labelled by peer.
     pub const STREAMS_STALLED: &str = "entangle_scheduler_streams_stalled_total";
 }
 
@@ -151,9 +152,17 @@ pub const RETRY_KINDS: [&str; 2] = ["one_shot", "stream"];
 /// The values of the `cause` label of [`names::SCHEDULER_RETRIES`]: the
 /// transport failed after the request was sent and before any answer (the
 /// worker crashed or the connection was lost: `lost_after_send`), the peer
-/// could not be reached at all (`unreachable`), or a stalled stream was
-/// preempted and reassigned (`stalled`). Anything else folds into `other`.
-pub const RETRY_CAUSES: [&str; 3] = ["lost_after_send", "unreachable", "stalled"];
+/// could not be reached at all (`unreachable`), a stalled stream was
+/// preempted and reassigned (`stalled`), or a worker did no work because it had
+/// no room (`busy`) or cannot run the request (`refused`). Anything else folds
+/// into `other`.
+pub const RETRY_CAUSES: [&str; 5] = [
+    "lost_after_send",
+    "unreachable",
+    "stalled",
+    "busy",
+    "refused",
+];
 
 /// The values of the `event` label of [`names::SCHEDULER_SPECULATIVE`]: a
 /// backup copy was started (`launched`), its result was the one used
@@ -165,7 +174,7 @@ pub const SPECULATIVE_EVENTS: [&str; 4] = ["launched", "won", "lost", "cancelled
 /// scheduler cancelled the stalled stream (`preempted`), extended its stall
 /// timeout through a control frame (`extended`), cancelled it and restarted
 /// it on another executor (`reassigned`), or left it to the executor's own
-/// timers (`waited`).
+/// timers (`waited`). An executor counts its own streams as `waited`.
 pub const STALL_OUTCOMES: [&str; 4] = ["preempted", "extended", "reassigned", "waited"];
 
 /// The scheduler retried a `kind` task (`one_shot` or `stream`) after a
