@@ -67,7 +67,7 @@ Integrity
 Scheduler failure handling
 - Retries of one-shot tasks after a worker is lost, with a cancel to the lost attempt. No retry after a timeout, refusal, mismatch or plugin error.
 - Speculative backup copies (`[scheduler] speculation*`, off by default).
-- In the `entangle-scheduler` library only: streaming retry from the input, a choice of stall reaction, stall blame and the counter `entangle_scheduler_streams_stalled_total`. No command or configuration key turns them on. `entangle compute stream` waits on a stall and does not restart.
+- In the `entangle-scheduler` library only: streaming retry from the input, a choice of stall reaction, stall blame, moving on from an executor that is busy or lacks the plugin, an idle timeout (`ENTANGLE-E0373`), a minimum of useful output and the counter `entangle_scheduler_streams_stalled_total`. No command or configuration key turns them on. `entangle compute stream` waits on a stall and does not restart.
 - Workload presets `--workload a|b|b-federated|c`; `b`, `b-federated` and `c` work only with `compute dispatch`, and `compute stream` accepts only `a` (`ENTANGLE-E0473`). NPU and measured round-trip time in placement.
 
 Streaming
@@ -139,6 +139,7 @@ Tokens
 - RPC requests have a size limit per method (`ENTANGLE-E0604`): about 64 MiB for `plugins/invoke` and `compute/dispatch`, 1 MiB for `security/apply-max-tier`, 64 KiB for the others. The daemon holds at most 4 requests over 64 KiB at a time (`ENTANGLE-E0606`). A request id that is a string may have at most 1024 bytes. Error replies carry the error code in `error.data`.
 - A connection to the RPC socket has 10 s to present its token, and counts towards the limit of 128 clients only after that. The daemon closes a connection whose client takes no byte of its reply for 60 s.
 - The daemon loads the plugins of its last run again before it accepts connections from peers. If it cannot open its RPC socket, it ends with status 1 and the reason.
+- A node runs at most 16 streams of one peer; the next one is refused as busy. `max_total_bytes` of a stream counts input chunks and output together. When the plugin has finished, the rest of the output is sent for as long as it moves.
 - `entangle compute stream` uses only direct addresses while a daemon with the same identity runs, because a relay serves one connection per node.
 - `entangle mesh peers` and `entangle peers list` show the trust of each peer, and tell a revoked peer from an unpaired one.
 - `entangle init` says when the daemon must be restarted, and `entangle doctor` compares the transports of the running daemon with `config.toml`.
@@ -147,6 +148,9 @@ Tokens
 - When a peer is revoked or removed, its open iroh connection takes no new request, and is closed about 3 s after its running work has ended.
 - `entangle doctor` checks the whole `config.toml`, peer trust, the daemon's user and the agent sandbox. The daemon warns when it runs as root.
 - `entangle version` prints the exact Wasmtime version.
+- Installed packages are precompiled one per minute at most, on one thread, and only up to a size limit. A package whose compilation ended the daemon is not precompiled again (`ENTANGLE-E0928`). Precompiled entries that were never loaded leave the cache first.
+- A loaded plugin can also be named as `<name>@<version>`. `compute dispatch` and `plugins invoke` check the `--output-file` before the task runs.
+- `entangle quickstart` refuses a plugin without a `run` export before it builds it (`ENTANGLE-E0764`).
 - The wasm runtime uses the LTS line of Wasmtime (36.0.25). The daemon compiles each plugin once more after the update. One host call takes over at most 128 MiB from a plugin, and a request for random bytes returns at most 64 MiB. An error names the trap that ended a plugin, not its call stack.
 - Capability tokens use `biscuit-auth` 7.1, and signatures use `ed25519-dalek` 3. Keys, packages, tokens, revocation lists, share sets and backups of earlier builds stay valid.
 - `scripts/verify-release.sh` fails when `cosign` or the signature bundle is missing, and pins the tag. If you have a release keyring, the Ed25519 signature must be there too, unless you give `--without-release-key`. `install.sh` replaces both programs in one transaction and checks the signature when `cosign` is installed; otherwise it checks only the checksum and says so, or stops with `--require-signature`. It does not replace a newer version unless you name the older one. Both need `cosign` 2.4.2 or newer.
@@ -159,6 +163,7 @@ Tokens
 - Streams: output that the executor sent before it closed the connection is delivered. Calls that read the next chunk, send input or finish input no longer wait forever when the stream ends at the same moment.
 - Changes to `config.toml` or the keyring made at the same time are all kept.
 - `security set-max-tier` does not write a `config.toml` that the daemon would refuse (`ENTANGLE-E0882`).
+- The daemon's log is also cut when the disk is too full to archive it (`ENTANGLE-E0929`), and its size is checked every minute.
 - After a daemon was killed, every command treats its socket like that of a stopped daemon.
 - `entangle plugins new` names the toolchain that the new project needs.
 - A native plugin with `host.docker-socket` starts when Docker is not running.
@@ -183,6 +188,7 @@ Tokens
 - The RPC socket requires a per-start token.
 - MCP servers of project files need consent, remote servers included. So do user-level servers that are added or changed after the first session of an agent, in whichever file. The prompt names the variables of your environment whose values a remote server gets.
 - Incoming connections are limited on iroh, LAN and tailnet; over iroh and LAN, a peer that is not paired is closed after the handshake. The number of dialled mDNS addresses is limited.
+- While a stream runs, the node that runs it asks at least every 5 s whether the submitter is still trusted and its token unrevoked, and ends the stream if not (`ENTANGLE-E0372`).
 - An iroh connection holds at most 64 KiB of a peer that is not admitted yet and at most 5 MB after that; a peer has at most four streams open on it. From its second handshake at the same time on, a source must first prove that it receives packets at its address. A peer that does not take its answer is given up.
 - Names, paths and error texts that come from project files or from other nodes are printed with their control characters escaped.
 - Configuration files of agents must be regular files and have a size limit.

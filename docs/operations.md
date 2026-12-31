@@ -3302,10 +3302,11 @@ in the file.
 The daemon follows the file. It checks on every request, and on every
 placement decision, whether `peers.toml` changed and reads it again if so.
 Pairing, `mesh trust`, `mesh revoke`, `peers remove` and a direct edit thus
-take effect on the next request, without a restart. A task or stream that is
-already running on an iroh connection when its submitter loses its trust runs
-to its end; the connection is closed about 3 s after that, so a large result
-on a slow link can be cut off. Exception: with `"local"` as the only entry of
+take effect on the next request, without a restart. A task that is already
+running when its submitter loses its trust runs to its end. Over iroh the
+connection is closed about 3 s after that, so a large result on a slow link can
+be cut off. A running stream ends within seconds (`ENTANGLE-E0372`, §17).
+Exception: with `"local"` as the only entry of
 `[mesh] transports` that uses the iroh endpoint, losing the **last** trusted
 peer closes the endpoint and ends everything that runs on it (§20).
 `revoked-tokens.toml` is followed in the same way.
@@ -3313,9 +3314,10 @@ peer closes the endpoint and ends everything that runs on it (§20).
 A missing `peers.toml` means that no peer is paired. A file that exists but
 cannot be read or parsed denies **every** peer until it is fixed, and so does
 a symbolic link to a file that is not there (for example on a volume that is
-not mounted): the daemon keeps running and serves local work. Work of peers
-that is already running goes on, and an iroh endpoint that is open stays open,
-but no peer gets a new connection or a new request through. The daemon logs
+not mounted): the daemon keeps running and serves local work. Tasks of peers
+that are already running go on, their streams end within seconds, and an iroh
+endpoint that is open stays open, but no peer gets a new connection or a new
+request through. The daemon logs
 `ENTANGLE-E0107` once per change of the file, and `entangle doctor` (`peers`,
 `revoked-tokens`) and `entangle diag mesh` show the reason: the line and column
 and what is wrong there, not the text of the line, which may be a capability

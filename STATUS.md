@@ -158,7 +158,8 @@ Each item has tests in the workspace. Details are in
   pass `--accept-new-capabilities`.
 - Loaded plugins come back after a restart. A new version replaces a loaded one
   while running calls finish on the old one. Lazy activation, idle teardown and a
-  cache of compiled components exist.
+  cache of compiled components exist. While the daemon is idle it compiles installed
+  packages ahead of their first load, within limits for their size.
 - `entangle security set-max-tier` saves a new tier ceiling before it applies it.
   Lowering it unloads the plugins above it, after a question or with
   `--force-unload`. A call or stream of a wasm plugin that runs on a network grant is
@@ -241,7 +242,7 @@ Each item has tests in the workspace. Details are in
 - `--workload a|b|b-federated|c` sets presets for `compute dispatch`;
   `compute stream` accepts only `a`.
 - `entangle compute stream` runs a streaming plugin on one node, with flow control
-  and signed chunks.
+  and signed chunks. A node runs at most 64 streams at once, 16 of one peer.
 - `entangle image dehaze` spreads the tiles of a photo over this machine and the
   trusted peers and can resume a batch.
 - Integrity policies: `Deterministic` (majority of equal hashes from distinct
@@ -284,7 +285,7 @@ Each item has tests in the workspace. Details are in
 | Native plugins | `net.lan` and `net.wan` open the network as a whole, without a list of hosts. Address space (2 GiB), CPU time and open files (256) are limited for each process. The number of processes, disk use and the sum over all processes of a plugin are not limited. One-shot calls only |
 | Installing plugins | There is no review of the capabilities when a plugin is loaded for the first time |
 | Faults | A panic in work that a plugin call handed to another thread, or in the host while a metric plugin compares results, stops the daemon instead of failing the call. The `tailscale` accept loops are not supervised |
-| Revocation | It is local: other nodes are not told. Removing a publisher key does not stop its loaded plugins. A task that runs when its submitter loses its trust runs to its end, and so does a stream over `local` or `iroh`. Over `tailscale` with the default `acl-mode`, a stream of a removed or revoked peer ends at the next record from that peer (`ENTANGLE-E0648`) |
+| Revocation | It is local: other nodes are not told. Removing a publisher key does not stop its loaded plugins. A task that runs when its submitter loses its trust runs to its end. A stream ends within seconds (`ENTANGLE-E0372`, or `ENTANGLE-E0648` over `tailscale`) |
 | Revocation of a capability | For wasm plugins, `capability.fetch` is refused at once and a running call that has network access is stopped within about 50 ms. Storage is withdrawn from the next call on. A native plugin is refused from its next call on; a call that already runs keeps its access. The grant returns when the plugin is loaded again; `deny_capabilities` denies for good |
 | Pairing | Each side is asked to confirm the fingerprints, unless `--yes` is given. A refusal in `entangle pair` is not sent to the other device; a pairing already stored there must be removed by hand with `entangle peers remove`. `entangle pair` over the network and `entangle diag pair` open their own endpoint with the default public relays of n0, the company behind iroh. `[mesh] transports`, `[scheduler] relay` and `relay_urls` do not change that; `entangle pair --manual` uses no network. Tokens from pairing have no expiry date. The tailnet is not searched for devices to pair; its address can be given with `--peer` |
 | `iroh` | A peer is found only by a configured address, not by its node id. The relay address is copied by hand. Relay fallback was tested with a local relay. By default the daemon uses the public relays of n0 while `iroh` is on; `relay_urls` names others and `relay = false` turns relays off. Pairing does not follow these settings, see above |
@@ -351,8 +352,7 @@ Planned. If a part of an item exists already, the item says so.
 - Tasks that name the digest of the component they run; all policy options in the
   CLI and in RPC; a repeated run for flaky tests in workload preset C
 - Streams through the daemon with choice of the worker, retry and a transcript that
-  can be verified; streams that end when trust ends on every transport (over
-  `tailscale` they do with the default `acl-mode`)
+  can be verified
 - Large inputs and components sent by digest between paired nodes
 - Running a Rust test suite over the mesh
 - A local inference server offered as a stream to trusted peers
