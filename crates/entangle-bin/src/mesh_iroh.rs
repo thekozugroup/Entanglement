@@ -16,17 +16,19 @@
 //! again with a growing pause ([`Backoff`]). The links appear in the router,
 //! and the address in the mDNS announcement, when it runs.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use entangle_mesh_iroh::{
-    MeshIroh, MeshIrohConfig, MeshTransport, PeerAdmission, ALPN_SCHEDULER, ALPN_STREAM,
+    parse_node_addr, IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, PeerAdmission, RelayUrl,
+    ALPN_SCHEDULER, ALPN_STREAM,
 };
 use entangle_mesh_local::Discovery;
-use entangle_peers::PeerStore;
+use entangle_peers::{PeerStore, TrustedPeer};
 use entangle_scheduler::transport::iroh_links;
-use entangle_scheduler::{PeerDirectory, TransportKind, TransportRouter};
+use entangle_scheduler::{PeerAddressBook, PeerDirectory, TransportKind, TransportRouter};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 use tokio::sync::watch;
@@ -170,7 +172,8 @@ pub struct IrohSetup {
     pub servers: SchedulerServers,
     /// Where the `local` and `iroh` links go while the endpoint runs.
     pub router: Arc<TransportRouter>,
-    /// The address book of the `iroh` link (only with `"iroh"`).
+    /// The address book of the `iroh` link (only with `"iroh"`): the entries
+    /// of `[scheduler] peers`. [`IrohServer`] adds the addresses in the store.
     pub book: Option<PeerDirectory>,
     /// The address book of the `local` link (only with `"local"`).
     pub sightings: Option<PeerDirectory>,
@@ -183,6 +186,65 @@ pub struct IrohServer {
     running: Option<Running>,
     backoff: Backoff,
     retry_at: Option<Instant>,
+    paired: PairedAddresses,
+}
+
+/// The addresses that peers sent while pairing ([`TrustedPeer::address`]) in
+/// the address book, besides the entries of `[scheduler] peers`.
+#[derive(Default)]
+struct PairedAddresses(HashMap<PeerId, PairedAddress>);
+
+struct PairedAddress {
+    sent: String,
+    /// The entry of `[scheduler] peers`, if there is one.
+    configured: Option<IrohPeer>,
+}
+
+impl PairedAddresses {
+    /// Make `book` follow `peers`. `allowed` are the relays of `[scheduler]
+    /// relay_urls`; empty allows every relay.
+    fn update(&mut self, book: &PeerDirectory, peers: &[TrustedPeer], allowed: &[RelayUrl]) {
+        let now: HashMap<PeerId, (&String, IrohPeer)> = peers
+            .iter()
+            .filter(|p| p.trust.may_connect())
+            .filter_map(|p| {
+                let sent = p.address.as_ref()?;
+                let given = parse_node_addr(sent).ok()?;
+                let relay = given.relay.as_ref()?;
+                let usable =
+                    given.peer_id == p.peer_id && (allowed.is_empty() || allowed.contains(relay));
+                usable.then_some((p.peer_id, (sent, given)))
+            })
+            .collect();
+        self.0.retain(|id, old| {
+            let kept = now.contains_key(id);
+            if !kept {
+                match old.configured.take() {
+                    Some(configured) => book.insert(configured),
+                    None => drop(book.remove(id)),
+                }
+            }
+            kept
+        });
+        for (id, (sent, given)) in now {
+            let configured = match self.0.get(&id) {
+                Some(known) if known.sent == *sent => continue,
+                Some(known) => known.configured.clone(),
+                None => book.lookup(&id),
+            };
+            let entry = match configured.clone() {
+                Some(mut entry) => {
+                    entry.merge(given);
+                    entry
+                }
+                None => given,
+            };
+            tracing::info!(peer_id = %id, relay = ?entry.relay, "using the address that the peer sent while pairing");
+            book.insert(entry);
+            let sent = sent.clone();
+            self.0.insert(id, PairedAddress { sent, configured });
+        }
+    }
 }
 
 struct Running {
@@ -199,6 +261,7 @@ impl IrohServer {
             running: None,
             backoff: Backoff::default(),
             retry_at: None,
+            paired: PairedAddresses::default(),
         }
     }
 
@@ -210,6 +273,11 @@ impl IrohServer {
     /// Start or stop the endpoint if that is due. A failed start is logged
     /// and tried again by a later call.
     pub async fn update(&mut self) {
+        let s = &self.setup;
+        // Such an address leads over a relay, so without relays it is no use.
+        if let (Some(book), true, Ok(relays)) = (&s.book, s.scheduler.relay, s.scheduler.relays()) {
+            self.paired.update(book, &s.store.list(), &relays);
+        }
         let wanted = self.setup.iroh || self.setup.store.trusted_count() > 0;
         if !wanted {
             self.retry_at = None;
@@ -306,6 +374,64 @@ pub async fn announce_endpoint(discovery: Arc<Discovery>, endpoint: Slot<Arc<Mes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The relay a peer named while pairing is used, also beside an entry of
+    /// `[scheduler] peers`, follows a new pairing, and goes with the peer.
+    #[test]
+    fn addresses_from_pairing_follow_the_peer_store() {
+        let peer = |seed: u8, relay: Option<&str>| {
+            let key = [seed; 32];
+            let mut p = TrustedPeer::new(
+                PeerId::from_public_key_bytes(&key),
+                hex::encode(key),
+                "p".into(),
+            );
+            let key = hex::encode(key);
+            p.address = relay.map(|r| format!("{key}@192.0.2.{seed}:5000?relay={r}"));
+            p
+        };
+        let relay_of = |book: &PeerDirectory, p: &TrustedPeer| {
+            Some(book.lookup(&p.peer_id)?.relay?.to_string())
+        };
+        const A: &str = "https://a.example/";
+        const B: &str = "https://b.example/";
+
+        let (one, two) = (peer(1, Some(A)), peer(2, Some(A)));
+        let book = PeerDirectory::new();
+        let configured = parse_node_addr(&format!("{}@198.51.100.2:41641", hex::encode([2; 32])));
+        let configured = configured.unwrap();
+        book.insert(configured.clone());
+        let mut paired = PairedAddresses::default();
+        paired.update(&book, &[one.clone(), two.clone(), peer(3, None)], &[]);
+        assert_eq!(relay_of(&book, &one).as_deref(), Some(A));
+        assert_eq!(relay_of(&book, &two).as_deref(), Some(A));
+        assert_eq!(book.lookup(&two.peer_id).unwrap().addr, configured.addr);
+        assert_eq!(book.len(), 2);
+
+        // Paired again, now with another relay.
+        paired.update(&book, &[peer(1, Some(B)), peer(2, Some(B))], &[]);
+        assert_eq!(relay_of(&book, &one).as_deref(), Some(B));
+        assert_eq!(relay_of(&book, &two).as_deref(), Some(B));
+
+        // `relay_urls` names the only relays that may be used.
+        let only_a = [entangle_mesh_iroh::parse_relay_url(A).unwrap()];
+        paired.update(&book, &[peer(1, Some(B)), two.clone()], &only_a);
+        assert_eq!(relay_of(&book, &one), None);
+        assert_eq!(relay_of(&book, &two).as_deref(), Some(A));
+
+        // Revoked or removed: only the configured entry is left.
+        let mut revoked = one.clone();
+        revoked.trust = entangle_peers::TrustLevel::Revoked;
+        paired.update(&book, &[revoked], &[]);
+        assert!(book.lookup(&one.peer_id).is_none());
+        assert_eq!(book.lookup(&two.peer_id), Some(configured));
+
+        // An address of another key is not used.
+        let mut wrong = peer(4, None);
+        wrong.address = one.address.clone();
+        paired.update(&book, &[wrong], &[]);
+        assert_eq!(book.len(), 1);
+    }
 
     #[test]
     fn the_pause_between_attempts_grows_to_five_minutes() {

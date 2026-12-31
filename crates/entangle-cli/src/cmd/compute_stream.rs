@@ -68,7 +68,7 @@ use entangle_mesh_iroh::{
 use entangle_mesh_tailscale::{
     LivenessSnapshot, MeshTailscale, MeshTailscaleConfig, StaticAllowlist as TailnetAllowlist,
 };
-use entangle_peers::PeerStore;
+use entangle_peers::{PeerStore, TrustedPeer};
 use entangle_runtime::Kernel;
 use entangle_scheduler::stream::{
     ChunkPoll, StreamError, StreamHandle, StreamOptions, StreamServer, TRUSTED_EXECUTOR_HINT,
@@ -389,6 +389,15 @@ impl Routing {
                 .policy
                 .order_for(peer)
                 .contains(&TransportKind::Tailscale)
+    }
+
+    /// The address `peer` sent while pairing, if its relay may be used: for a
+    /// peer without an entry in `[scheduler] peers`, as for the daemon.
+    fn paired_address(&self, peer: &TrustedPeer) -> Option<IrohPeer> {
+        let given = parse_node_addr(peer.address.as_deref()?).ok()?;
+        let relay = given.relay.as_ref()?;
+        let allowed = self.relay_urls.is_empty() || self.relay_urls.contains(relay);
+        (self.relay && allowed && given.peer_id == peer.peer_id).then_some(given)
     }
 
     /// Whether `iroh` may carry a stream to `peer`, whose long address is
@@ -713,6 +722,7 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
     let (peer, address) = resolve_target(spec, &routing)?;
     let store = PeerStore::open(config::entangle_dir().join("peers.toml"))?;
     let record = store.require_executor(&peer)?;
+    let address = address.or_else(|| routing.paired_address(&record));
     // The Open carries a per-request attenuation of the token the peer
     // minted for this node while pairing (`peers.toml`).
     let tokens = StaticTokens::new();
@@ -1083,6 +1093,31 @@ mod tests {
             (other, None)
         );
         assert!(resolve_target("nonsense", &routing).is_err());
+    }
+
+    #[test]
+    fn an_address_from_pairing_is_used_if_its_relay_may_be() {
+        let key = [7u8; 32];
+        let mut peer = TrustedPeer::new(
+            PeerId::from_public_key_bytes(&key),
+            hex::encode(key),
+            "p".into(),
+        );
+        let routing = |scheduler: &str| {
+            let text = format!("[mesh]\ntransports = [\"iroh\"]\n[scheduler]\n{scheduler}");
+            Routing::from_config(&toml::from_str(&text).unwrap()).unwrap()
+        };
+        assert_eq!(routing("").paired_address(&peer), None);
+        let sent = format!(
+            "{}@192.0.2.1:5000?relay=https://a.example/",
+            hex::encode(key)
+        );
+        peer.address = Some(sent.clone());
+        let used = |scheduler: &str| routing(scheduler).paired_address(&peer);
+        assert_eq!(used("").map(|p| p.to_node_addr()), Some(sent));
+        assert!(used("relay_urls = [\"https://a.example\"]").is_some());
+        assert!(used("relay_urls = [\"https://b.example\"]").is_none());
+        assert!(used("relay = false").is_none());
     }
 
     #[test]
