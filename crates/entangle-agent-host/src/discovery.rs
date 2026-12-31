@@ -11,7 +11,7 @@
 //! it is not available.
 
 use crate::adapters::{McpServerSpec, Snapshot};
-use crate::control_files::Original;
+use crate::control_files::{printable, Original};
 use crate::errors::AdapterError;
 use crate::headers_helper::HeadersHelper;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -154,7 +154,7 @@ pub(crate) fn read_optional(path: &Utf8Path) -> Result<Option<Vec<u8>>, AdapterE
 /// Like [`read_optional`], for a file whose text goes into the session
 /// config.
 pub(crate) fn read_copied(path: &Utf8Path) -> Result<Option<(Vec<u8>, CopiedFile)>, AdapterError> {
-    let bad = |e: String| AdapterError::Io(format!("{path}: {e}"));
+    let bad = |e: String| AdapterError::Io(printable(&format!("{path}: {e}")));
     match entangle_fsutil::read_resolved(path.as_std_path(), MAX_CONFIG) {
         Ok(None) => Ok(None),
         Ok(Some((contents, target))) => {
@@ -175,7 +175,7 @@ pub(crate) fn read_named(
     NamedFile { path, special }: NamedFile<'_>,
 ) -> Result<(Vec<u8>, Option<CopiedFile>), AdapterError> {
     use std::io::Read as _;
-    let failed = |e: String| AdapterError::Io(format!("{path}: {e}"));
+    let failed = |e: String| AdapterError::Io(printable(&format!("{path}: {e}")));
     let pipe = special
         .then(|| std::fs::File::open(path).ok())
         .flatten()
@@ -254,12 +254,12 @@ pub(crate) fn read_json(path: &Utf8Path) -> Result<Option<Value>, AdapterError> 
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
-    let v: Value =
-        serde_json::from_slice(&bytes).map_err(|e| AdapterError::Parse(format!("{path}: {e}")))?;
+    let bad = |e: String| AdapterError::Parse(printable(&format!("{path}: {e}")));
+    let v: Value = serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
     if v.is_object() {
         Ok(Some(v))
     } else {
-        Err(AdapterError::Parse(format!("{path}: not a JSON object")))
+        Err(bad("not a JSON object".into()))
     }
 }
 

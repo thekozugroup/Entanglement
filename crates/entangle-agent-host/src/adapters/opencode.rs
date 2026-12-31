@@ -33,7 +33,7 @@ use super::codex_files::merge;
 use super::{
     gateway_route_url, Adapter, ConfigFormat, LaunchPlan, McpServerSpec, SandboxPaths, Snapshot,
 };
-use crate::control_files::{Compare, ControlFile, Original};
+use crate::control_files::{printable, Compare, ControlFile, Original};
 use crate::discovery::{
     duration, env_dir, file_context, home, read_copied, read_named, read_optional, sent_env,
     Discovery, FoundServer, NamedFile, Scope, ServerSettings,
@@ -319,7 +319,7 @@ struct Layer {
 
 impl Layer {
     fn parse(file: Utf8PathBuf, scope: Scope, bytes: Vec<u8>) -> Result<Self, AdapterError> {
-        let bad = |e: String| AdapterError::Parse(format!("{file}: {e}"));
+        let bad = |e: String| AdapterError::Parse(printable(&format!("{file}: {e}")));
         let root = if bytes.iter().all(u8::is_ascii_whitespace) {
             json!({})
         } else {

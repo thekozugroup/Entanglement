@@ -19,7 +19,7 @@
 //! session's `--strict-mcp-config` turns them off, and a note names them.
 
 use super::{gateway_route_url, parse_server_entry, ConfigFormat, McpServerSpec, Snapshot};
-use crate::control_files::{Compare, ControlFile, Original};
+use crate::control_files::{printable, Compare, ControlFile, Original};
 use crate::discovery::{
     current_dir, duration, env_dir, home, read_json, read_named, read_optional, repository_dirs,
     sent_env, Discovery, FoundServer, NamedFile, Scope, ServerSettings,
@@ -513,9 +513,9 @@ fn entries(
                 (name.clone(), entry)
             })
             .collect()),
-        Some(_) => Err(AdapterError::Parse(format!(
+        Some(_) => Err(AdapterError::Parse(printable(&format!(
             "{file}: mcpServers is not an object"
-        ))),
+        )))),
     }
 }
 

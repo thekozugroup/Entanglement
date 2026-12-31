@@ -16,7 +16,7 @@
 //! there, which Codex would otherwise run itself for each session.
 
 use super::{parse_server_entry, ConfigFormat, McpServerSpec, Snapshot};
-use crate::control_files::{Compare, ControlFile, Original};
+use crate::control_files::{printable, Compare, ControlFile, Original};
 use crate::discovery::{
     current_dir, duration, env_dir, file_context, home, read_optional, repository_dirs, sent_env,
     strings, Discovery, FoundServer, Scope, ServerSettings,
@@ -546,7 +546,7 @@ pub(crate) fn profiles(source: &Utf8Path) -> Result<Profiles, AdapterError> {
         let bytes = match entangle_fsutil::read_regular(file.as_std_path(), MAX_PROFILE) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(AdapterError::Io(format!("{file}: {e}"))),
+            Err(e) => return Err(AdapterError::Io(printable(&format!("{file}: {e}")))),
         };
         out.files.push(Profile {
             doc: parse(&bytes, file)?,
@@ -559,14 +559,19 @@ pub(crate) fn profiles(source: &Utf8Path) -> Result<Profiles, AdapterError> {
 }
 
 fn parse(bytes: &[u8], file: &Utf8Path) -> Result<toml::Table, AdapterError> {
-    let bad = |e: String| AdapterError::Parse(format!("{file}: {e}"));
+    let shown = printable(file.as_str());
+    let bad = |e: String| AdapterError::Parse(format!("{shown}: {e}"));
     let text = std::str::from_utf8(bytes).map_err(|e| bad(e.to_string()))?;
-    text.parse()
-        .map_err(|e: toml::de::Error| bad(e.to_string()))
+    // The text has several lines, with one of the file. The message in it can
+    // name a key, which may contain a line feed.
+    text.parse().map_err(|e: toml::de::Error| {
+        let message = e.message().replace('\n', "; ");
+        bad(e.to_string().replace(e.message(), &message))
+    })
 }
 
 fn servers_of(doc: &toml::Table, file: &Utf8Path) -> Result<BTreeMap<String, Value>, AdapterError> {
-    let bad = |e: &str| AdapterError::Parse(format!("{file}: {e}"));
+    let bad = |e: &str| AdapterError::Parse(printable(&format!("{file}: {e}")));
     match doc.get("mcp_servers") {
         None => Ok(BTreeMap::new()),
         Some(toml::Value::Table(t)) => t
