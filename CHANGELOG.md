@@ -34,7 +34,7 @@ Commands and scripts
 - `entangle plugins invoke` prints the output itself, without the `output: ` prefix.
 - `ENTANGLE_ALLOW_LOCAL` turns the local fallback on only for `1`, `true`, `yes` or `on`.
 - `entangle agent run --config <file>` fails if the file does not exist, for every agent. A named pipe, a device or another special file is refused in a directory that agents can write, also in `/tmp` (`ENTANGLE-E0684`); `--config <(command)` and `/dev/stdin` work as before.
-- A build from before publisher-key revocation ignores `~/.entangle/revoked-publishers.toml`. Before you go back to one, run `entangle keyring remove` for each revoked key.
+- A build from before publisher-key revocation ignores `~/.entangle/revoked-publishers.toml`. Before you go back to one, remove the revoked keys from `keyring.toml` (`entangle keyring remove`), `release-keyring.toml` and `mirror-keys.toml`.
 - Installing or loading an older version of a plugin needs `--allow-downgrade`. A hot reload that adds capabilities or raises the tier needs consent (`--accept-new-capabilities`).
 
 Agents
@@ -100,7 +100,7 @@ Runtime lifecycle
 - Hot reload with drain-and-swap and an optional `migrate` export.
 
 Operations
-- `entangle trust revoke|lift|revocations` stops a publisher key on this node: its plugins are unloaded at once, no task for them is sent to another node, and nothing signed with it is accepted until the revocation is lifted (`ENTANGLE-E0950` to `E0957`). `export-revocations` and `import-revocations` carry signed revocations to a paired node, whose operator confirms them. `entangle doctor` has the check `revoked-publishers`.
+- `entangle trust revoke|lift|revocations` stops a publisher key on this node: its plugins are unloaded at once, no task for them is sent to another node, and nothing signed with it is accepted until the revocation is lifted (`ENTANGLE-E0950` to `E0957`). `export-revocations` and `import-revocations` carry signed revocations to a paired node, whose operator confirms them. For a daemon with its own `--socket`, give the commands the same option. `entangle doctor` has the check `revoked-publishers`.
 - `entangle security set-max-tier`, `entangle config reload|validate|get|set|unset`, `[node] label`.
 - `entangle wrapper enable|disable|status|repair`.
 - `entangle init` wizard (`--single-node`, `--transport`, `--headless`, Tailscale detection); `entangle keys gen`.
@@ -117,9 +117,9 @@ Agents
 - MCP gateway over HTTP with bearer authentication, allow and deny policy, limits, and stdio and Streamable HTTP downstream servers. A pattern of the policy applies to the name in the agent's configuration, also when the session serves the server under another one. Legacy `type: "sse"` servers are refused.
 - `entangle agent run` for claude-code, codex and opencode with a configuration per session.
 - A session has the MCP servers of every file the agent reads; disabled servers stay disabled, tool lists and timeouts are kept. MCP servers of Claude Code plugins and claude.ai connectors are turned off in a session. Codex plugin servers and those in OpenCode's `/etc/opencode` run outside the gateway, and the gateway does not perform OAuth logins.
-- A remote MCP server can get its request headers from a command (Claude Code `headersHelper`, Codex `http_headers_helper`). The gateway runs the command outside the sandbox (`ENTANGLE-E0744` to `E0747`). It needs the same consent as the server: your own servers are recorded at the first session without a question, later changes and servers of project files need consent.
+- A remote MCP server can get its request headers from a command (Claude Code `headersHelper`, Codex `http_headers_helper`). The gateway runs the command outside the sandbox (`ENTANGLE-E0744` to `E0747`). When the server refuses the headers, it runs the command again and repeats the call. The command needs the same consent as the server: your own servers are recorded at the first session without a question, later changes and servers of project files need consent.
 - Agent sandbox on Linux (Landlock, seccomp, `no_new_privs`, rlimits, a network namespace with a proxy that allows listed hosts); `--require-sandbox` refuses to start without it. Refused destinations are listed when the session ends. On a kernel without Landlock or a host without network namespaces the agent starts with a warning that names what is not enforced, unless `--require-sandbox` is given. MCP servers run outside the sandbox. On macOS the agent is confined only with `--require-sandbox`, by a Seatbelt profile that it can go around and that was not tried on a Mac. The sandbox has been tried with test programs and `claude --version`, not with a full agent session.
-- Optional limits for an agent session: `--sandbox-max-cpu-secs`, `--sandbox-max-processes`, and `--sandbox-cgroup`, which makes them and `--sandbox-max-memory-mb` hold for the whole session (`[agent] max_cpu_time_secs`, `max_processes`, `cgroup`; `ENTANGLE-E0993`).
+- Optional limits for an agent session: `--sandbox-max-cpu-secs`, `--sandbox-max-processes`, and `--sandbox-cgroup`, which makes them and `--sandbox-max-memory-mb` hold for the whole session (`[agent] max_cpu_time_secs`, `max_processes`, `cgroup`; `ENTANGLE-E0993`). Before Linux 6.12 the CPU time holds only for each process; a warning says so.
 - At the end of a session `entangle agent run` names the settings, hooks and servers of the agent that changed during it.
 - One audit file per session, read with `entangle logs gateway`. Arguments and results are written only with `--audit-payloads`, and only until the file is half full. No tool call runs once the file is full (`ENTANGLE-E0661`).
 - The original MCP configuration is copied at the start of a session; if the original changed during the session (`ENTANGLE-E0660`), the copy is kept until the first session after 30 days. `entangle agent host cleanup` removes session files.
@@ -164,7 +164,7 @@ Tokens
 - `security set-max-tier`, `config reload` and `plugins disable` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`). While `set-max-tier` works without a daemon, no daemon starts. `entangle uninstall --purge` refuses while a daemon uses `~/.entangle` (`E0890`).
 - When a peer is revoked or removed, its open iroh connection takes no new request, and is closed about 3 s after its running work has ended.
 - `entangle doctor` checks the whole `config.toml`, peer trust, the daemon's user and the agent sandbox. The daemon warns when it runs as root.
-- `entangle version` prints the exact Wasmtime version and the compiler that built it.
+- `entangle version` prints the exact Wasmtime version and the compiler that built it, and `entangle doctor` names the same compiler.
 - `mesh.tailscale` repeats a discovery round every 10 s, up to six times after a change, while an online node does not answer.
 - A worker on Linux stops the task of a submitter that disappeared from the tailnet without a word after about 35 s.
 - The directory of `peers.toml` or `revoked-tokens.toml` is created with mode 0700 if it is missing.
@@ -208,7 +208,7 @@ Tokens
 ### Security
 
 - MCP gateway: a `tools/call` without an id is denied and audited; connections, header read time and audit size are limited.
-- Agent and native sandboxes: the child drops all capabilities and cannot create namespaces. A native plugin also leaves the parent's keyrings. `bwrap` is taken only from system directories, `sandbox-exec` only from `/usr/bin`. A `cosign` without a path is looked for only in absolute directories of `PATH`, and refused if every user can write to it or to a directory on the way to it.
+- Agent and native sandboxes: the child drops all capabilities and cannot create namespaces. A native plugin also leaves the parent's keyrings. `bwrap` is taken only from system directories, `sandbox-exec` only from `/usr/bin`. A `cosign` without a path is looked for only in absolute directories of `PATH`, and refused if every user can replace it, a link or a directory on the way to it.
 - On Linux with user namespaces, Landlock and seccomp, native plugins and agents reach only hosts that they were granted, and their proxy refuses loopback, link-local and cloud metadata addresses. `--net open` and `--no-sandbox` turn this off for an agent, and `[security] allow_unsandboxed_native = true` lets a native plugin run without it on a host that cannot enforce it.
 - The RPC socket requires a per-start token.
 - MCP servers of project files need consent, remote servers included. So do user-level servers that are added or changed after the first session of an agent, in whichever file. The prompt names the variables of your environment whose values a remote server gets.
