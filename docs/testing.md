@@ -91,7 +91,7 @@ each limit next to the measured time.
 | 20 s without network | 0.1 s | 17.1 s |
 | `tailscale logout` and login of the worker | | 11.7 s |
 | Another IP address of the worker | 2.1 s | |
-| Restart of the relay (devices behind NAT) | 16.7 s | |
+| Restart of the relay (devices behind NAT) | 18.7 s | |
 
 These are the longest times of at least three runs on a busy machine.
 
