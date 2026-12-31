@@ -8,6 +8,7 @@
 
 #![cfg(unix)]
 
+use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -32,7 +33,7 @@ struct Node {
 
 impl Node {
     /// `compute` is the `[compute]` part of the configuration.
-    fn start(name: &str, plugin: &Package, identity: IdentityKeyPair, compute: &str) -> Self {
+    fn start(name: &str, keyring: &Keyring, identity: IdentityKeyPair, compute: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join(".entangle");
         std::fs::create_dir_all(&dir).unwrap();
@@ -48,7 +49,7 @@ impl Node {
         let key = dir.join("identity.key");
         std::fs::write(&key, identity.to_pem()).unwrap();
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-        plugin.keyring.save(&dir.join("keyring.toml")).unwrap();
+        keyring.save(&dir.join("keyring.toml")).unwrap();
         let log = std::fs::File::create(home.path().join("log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_entangled"))
             .arg("run")
@@ -134,52 +135,146 @@ impl Drop for Node {
     }
 }
 
-/// A signed `hello-pong` package and the keyring that trusts its publisher.
-struct Package {
-    dir: tempfile::TempDir,
-    id: String,
+/// Signs packages; both nodes trust it.
+struct Publisher {
+    key: IdentityKeyPair,
     keyring: Keyring,
 }
 
-fn package() -> Package {
-    let dir = tempfile::tempdir().unwrap();
-    let pkg = dir.path();
-    let publisher = IdentityKeyPair::generate();
+fn publisher() -> Publisher {
+    let key = IdentityKeyPair::generate();
     let mut keyring = Keyring::new();
     keyring.add(TrustEntry {
-        fingerprint: publisher.fingerprint(),
-        public_key: *publisher.public().as_bytes(),
+        fingerprint: key.fingerprint(),
+        public_key: *key.public().as_bytes(),
         publisher_name: "lan-dispatch".into(),
         added_at: 0,
         note: String::new(),
     });
-    let id = format!("{}/hello-pong@0.1.0", publisher.fingerprint_hex());
-    let manifest = format!(
-        "[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n\n\
-         [capabilities]\n"
-    );
-    std::fs::write(pkg.join("entangle.toml"), &manifest).unwrap();
-    std::fs::write(pkg.join("plugin.wasm"), PLUGIN).unwrap();
-    std::fs::write(
-        pkg.join("plugin.wasm.sig"),
-        toml::to_string(&sign_artifact(PLUGIN, manifest.as_bytes(), &publisher)).unwrap(),
+    Publisher { key, keyring }
+}
+
+/// A signed package.
+struct Package {
+    dir: tempfile::TempDir,
+    id: String,
+}
+
+impl Publisher {
+    fn package(&self, name: &str, wasm: &[u8], capabilities: &str) -> Package {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path();
+        let id = format!("{}/{name}@0.1.0", self.key.fingerprint_hex());
+        let manifest = format!(
+            "[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n\n\
+             [capabilities]\n{capabilities}"
+        );
+        std::fs::write(pkg.join("entangle.toml"), &manifest).unwrap();
+        std::fs::write(pkg.join("plugin.wasm"), wasm).unwrap();
+        std::fs::write(
+            pkg.join("plugin.wasm.sig"),
+            toml::to_string(&sign_artifact(wasm, manifest.as_bytes(), &self.key)).unwrap(),
+        )
+        .unwrap();
+        Package { dir, id }
+    }
+}
+
+/// A plugin that fails on its first call on a node and answers `passed` on
+/// every later one. It remembers the first call as the directory `ran` in its
+/// `storage.local`.
+fn flaky() -> Vec<u8> {
+    wat::parse_str(
+        r#"(component
+  (import "entangle:plugin/types@0.1.0" (instance $types
+    (type $e (variant (case "invalid-input" string) (case "resource-exhausted" string)
+      (case "capability-denied" string) (case "internal" string)))
+    (export "plugin-error" (type (eq $e)))))
+  (alias export $types "plugin-error" (type $plugin-error))
+  (import "wasi:filesystem/types@0.2.0" (instance $fs
+    (export "descriptor" (type $d (sub resource)))
+    (type $c (enum "access" "would-block" "already" "bad-descriptor" "busy" "deadlock" "quota"
+      "exist" "file-too-large" "illegal-byte-sequence" "in-progress" "interrupted" "invalid" "io"
+      "is-directory" "loop" "too-many-links" "message-size" "name-too-long" "no-device" "no-entry"
+      "no-lock" "insufficient-memory" "insufficient-space" "not-directory" "not-empty"
+      "not-recoverable" "unsupported" "no-tty" "no-such-device" "overflow" "not-permitted" "pipe"
+      "read-only" "invalid-seek" "text-file-busy" "cross-device"))
+    (export "error-code" (type $code (eq $c)))
+    (export "[method]descriptor.create-directory-at"
+      (func (param "self" (borrow $d)) (param "path" string) (result (result (error $code)))))))
+  (alias export $fs "descriptor" (type $descriptor))
+  (import "wasi:filesystem/preopens@0.2.0" (instance $preopens
+    (export "descriptor" (type $d (eq $descriptor)))
+    (export "get-directories" (func (result (list (tuple (own $d) string)))))))
+  (core module $mem
+    (memory (export "memory") 1)
+    (data (i32.const 0) "ran")
+    (data (i32.const 128) "first run")
+    (data (i32.const 144) "passed")
+    (global $next (mut i32) (i32.const 1024))
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+      (local $p i32)
+      (local.set $p (i32.and (i32.add (global.get $next) (i32.const 7)) (i32.const -8)))
+      (global.set $next (i32.add (local.get $p) (local.get 3)))
+      (local.get $p)))
+  (core instance $mem (instantiate $mem))
+  (alias core export $mem "memory" (core memory $memory))
+  (alias core export $mem "realloc" (core func $realloc))
+  (core func $dirs (canon lower (func $preopens "get-directories")
+    (memory $memory) (realloc $realloc)))
+  (core func $mkdir (canon lower (func $fs "[method]descriptor.create-directory-at")
+    (memory $memory)))
+  (core module $main
+    (import "h" "memory" (memory 1))
+    (import "h" "dirs" (func $dirs (param i32)))
+    (import "h" "mkdir" (func $mkdir (param i32 i32 i32 i32)))
+    (func (export "run") (param i32 i32) (result i32)
+      ;; The list of directories: address at 16, length at 20.
+      (call $dirs (i32.const 16))
+      (if (i32.eqz (i32.load (i32.const 20))) (then (unreachable)))
+      ;; Create "ran" in the first one; the result is at 32, its error at 33.
+      (call $mkdir (i32.load (i32.load (i32.const 16)))
+        (i32.const 0) (i32.const 3) (i32.const 32))
+      (if (i32.eqz (i32.load8_u (i32.const 32)))
+        (then
+          ;; err(internal("first run"))
+          (i32.store8 (i32.const 96) (i32.const 1))
+          (i32.store8 (i32.const 100) (i32.const 3))
+          (i32.store (i32.const 104) (i32.const 128))
+          (i32.store (i32.const 108) (i32.const 9)))
+        (else
+          ;; Another error than "exist" is a trap.
+          (if (i32.ne (i32.load8_u (i32.const 33)) (i32.const 7)) (then (unreachable)))
+          ;; ok("passed")
+          (i32.store (i32.const 100) (i32.const 144))
+          (i32.store (i32.const 104) (i32.const 6))))
+      (i32.const 96)))
+  (core instance $host
+    (export "memory" (memory $memory))
+    (export "dirs" (func $dirs))
+    (export "mkdir" (func $mkdir)))
+  (core instance $main (instantiate $main (with "h" (instance $host))))
+  (func (export "run") (param "input" (list u8))
+    (result (result (list u8) (error $plugin-error)))
+    (canon lift (core func $main "run") (memory $memory) (realloc $realloc))))"#,
     )
-    .unwrap();
-    Package { dir, id, keyring }
+    .expect("the component assembles")
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn paired_daemons_with_the_default_configuration_share_work() {
-    let plugin = package();
+    let publisher = publisher();
+    let plugin = publisher.package("hello-pong", PLUGIN, "");
+    let unsteady = publisher.package("flaky", &flaky(), "\"storage.local\" = {}\n");
     let (key_a, key_b) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
     let id_b = PeerId::from_public_key_bytes(key_b.public().as_bytes()).to_hex();
     // a trusts the results of b, and b offers a resource of its own.
     let trusts_b = format!("[compute.peers]\ntrusted = [\"{id_b}\"]\n");
     let (a, b) = (
-        Node::start("node-a", &plugin, key_a, &trusts_b),
+        Node::start("node-a", &publisher.keyring, key_a, &trusts_b),
         Node::start(
             "node-b",
-            &plugin,
+            &publisher.keyring,
             key_b,
             "[compute.resources]\nscanner = 1\n",
         ),
@@ -212,19 +307,22 @@ async fn paired_daemons_with_the_default_configuration_share_work() {
     }
 
     // A daemon dispatches only plugins it has loaded itself.
-    // Only b has the plugin.
-    b.client()
-        .plugins_load(plugin.dir.path())
-        .await
-        .expect("load");
+    // Only b has the plugins.
+    for package in [&plugin, &unsteady] {
+        b.client()
+            .plugins_load(package.dir.path())
+            .await
+            .expect("load");
+    }
     // Each knows the other from its own report, plugins included.
-    for (node, other, plugins) in [(&a, &b, vec![plugin.id.clone()]), (&b, &a, vec![])] {
+    let of_b = HashSet::from([&plugin.id, &unsteady.id]);
+    for (node, other, plugins) in [(&a, &b, of_b), (&b, &a, HashSet::new())] {
         let report = node
             .wait_report("a report with the plugins", |r| {
                 r.peers.iter().any(|p| {
-                    p.worker
-                        .as_ref()
-                        .is_some_and(|w| w.source == "report" && w.plugins == plugins)
+                    p.worker.as_ref().is_some_and(|w| {
+                        w.source == "report" && w.plugins.iter().collect::<HashSet<_>>() == plugins
+                    })
                 })
             })
             .await;
@@ -262,6 +360,50 @@ async fn paired_daemons_with_the_default_configuration_share_work() {
 
     let digest = done.executed_component.expect("b names its component");
     a_task_says_what_it_needs(&a, &b, &plugin.id, &digest).await;
+    a_flaky_task_runs_once_more(&a, &b, &unsteady.id).await;
+}
+
+/// Workload `c` on `worker`, the only node that has `plugin` ([`flaky`]).
+async fn a_flaky_task_runs_once_more(node: &Node, worker: &Node, plugin: &str) {
+    let run = |rerun_failed: bool| {
+        let client = node.client();
+        let params = ComputeDispatchParams {
+            plugin_id: plugin.to_owned(),
+            timeout_ms: 30_000,
+            integrity: ComputeIntegrity::Deterministic { replicas: 1 },
+            rerun_failed,
+            ..Default::default()
+        };
+        async move { client.compute_dispatch(params).await }
+    };
+    let done = run(true)
+        .await
+        .unwrap_or_else(|e| panic!("dispatch: {e}\n{}", worker.log()));
+    assert_eq!(done.output, b"passed");
+    assert!(done.flaky);
+    let [first, second] = &done.attempts[..] else {
+        panic!("{:?}", done.attempts)
+    };
+    for (attempt, kind, outcome) in [(first, "first", "failed"), (second, "rerun", "used")] {
+        assert_eq!(attempt.peer, worker.id().to_hex());
+        assert!(attempt.remote);
+        assert_eq!((&*attempt.kind, &*attempt.outcome), (kind, outcome));
+    }
+    let why = first.error.as_deref().expect("why the first run failed");
+    assert!(why.contains("first run"), "{why}");
+
+    // It passes from now on: one run, and not flaky.
+    let done = run(true).await.expect("the plugin remembers its first run");
+    assert_eq!(done.output, b"passed");
+    assert!(!done.flaky);
+    assert_eq!(done.attempts.len(), 1);
+
+    // Without the option the first failure is the result.
+    let publisher = plugin.split('/').next().unwrap();
+    let data = worker.home.path().join(".entangle/data/plugins");
+    std::fs::remove_dir(data.join(publisher).join("flaky/ran")).expect("the plugin's mark");
+    let error = run(false).await.unwrap_err().to_string();
+    assert!(error.contains("first run"), "{error}");
 }
 
 /// `node` has `worker` in its list of trusted executors, and only `worker`
