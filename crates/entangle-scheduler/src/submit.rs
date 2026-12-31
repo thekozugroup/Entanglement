@@ -17,7 +17,7 @@
 
 use std::str::FromStr;
 
-use entangle_runtime::Kernel;
+use entangle_runtime::{Kernel, PluginSource};
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
 use entangle_types::task::{
@@ -112,35 +112,36 @@ pub enum SubmitError {
     PresetNotForStreams(&'static str),
 }
 
-/// Why `plugin`'s manifest says its runs may differ, if `kernel` has it
-/// loaded: what the manifest **verified at load** declares (the kernel
-/// records it from the verified bytes; the file in the package directory
-/// is not read again, so editing or deleting it later changes nothing).
-/// `None` when the plugin is not loaded here; `Some(Err(_))` when its
-/// declaration keys have the wrong type and cannot be read.
-pub fn declared_nondeterminism(
-    kernel: &Kernel,
-    plugin: &PluginId,
-) -> Option<Result<Vec<String>, String>> {
-    let resolved = kernel.resolve(plugin)?;
-    Some(kernel.loaded_source(&resolved)?.nondeterminism)
-}
-
 /// Refuse a `Deterministic` policy for `plugin` when `kernel`'s copy of it
 /// declares non-determinism — or declares it in a form that cannot be read
-/// (fail closed). Any other policy, and a plugin not loaded here, pass.
+/// (fail closed). Any other policy, a plugin not loaded here, and one that is
+/// loaded as another component than the task names pass.
 pub fn check_determinism(
     kernel: &Kernel,
     plugin: &PluginId,
     policy: &IntegrityPolicy,
+    component: Option<&[u8; 32]>,
 ) -> Result<(), SubmitError> {
     if !matches!(policy, IntegrityPolicy::Deterministic { .. }) {
         return Ok(());
     }
-    let reasons = match declared_nondeterminism(kernel, plugin) {
-        None => return Ok(()),
-        Some(Ok(reasons)) => reasons,
-        Some(Err(why)) => vec![format!(
+    match crate::determinism::judged_here(kernel, plugin, component) {
+        Some(source) => check_declaration(plugin, &source),
+        None => Ok(()),
+    }
+}
+
+/// [`check_determinism`] for what was loaded as `source`: what the manifest
+/// **verified at load** declares (the kernel records it from the verified
+/// bytes; the file in the package directory is not read again, so editing or
+/// deleting it later changes nothing).
+pub(crate) fn check_declaration(
+    plugin: &PluginId,
+    source: &PluginSource,
+) -> Result<(), SubmitError> {
+    let reasons = match &source.nondeterminism {
+        Ok(reasons) => reasons.clone(),
+        Err(why) => vec![format!(
             "its manifest's `pure` / `nondeterministic` declaration cannot be read ({}), \
              so it cannot be taken as deterministic",
             why.trim()

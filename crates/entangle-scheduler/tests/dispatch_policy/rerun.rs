@@ -2,12 +2,16 @@
 //! plugin with the one loaded here.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use entangle_scheduler::wire::{
     decode_response, encode_response, RemoteErrorCode, RemoteOutcome, RemoteTaskResponse,
 };
-use entangle_scheduler::{AttemptKind, AttemptOutcome, DispatchError, Dispatcher, WorkerPool};
+use entangle_scheduler::{
+    AttemptKind, AttemptOutcome, DispatchError, DispatchResult, Dispatcher, SpeculationConfig,
+    WorkerPool,
+};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::task::{IntegrityPolicy, PolicyKind};
 
@@ -19,15 +23,209 @@ fn failing_at_first(failures: usize) -> impl Fn(Vec<u8>) -> Vec<u8> + Send + Syn
     let seen = AtomicUsize::new(0);
     move |answer| {
         if seen.fetch_add(1, Ordering::SeqCst) < failures {
-            let failed = RemoteTaskResponse::err(
-                RemoteErrorCode::PluginFailed,
-                "ENTANGLE-E0505: plugin returned error: the test failed",
-            );
-            encode_response(&failed).unwrap()
+            plugin_failure()
         } else {
             answer
         }
     }
+}
+
+fn error(code: RemoteErrorCode, message: &str) -> Vec<u8> {
+    encode_response(&RemoteTaskResponse::err(code, message)).unwrap()
+}
+
+fn plugin_failure() -> Vec<u8> {
+    error(
+        RemoteErrorCode::PluginFailed,
+        "ENTANGLE-E0505: plugin returned error: the test failed",
+    )
+}
+
+/// The peers of the attempts, as the numbers of the workers, and their kinds.
+fn attempts(mesh: &Mesh, result: &DispatchResult) -> Vec<(usize, &'static str, &'static str)> {
+    let number = |peer| mesh.workers.iter().position(|w| w.peer == peer).unwrap();
+    result
+        .attempts
+        .iter()
+        .map(|a| (number(a.peer), a.kind.label(), a.outcome.label()))
+        .collect()
+}
+
+/// A node that does no work for the second run does not use it up: the node
+/// that failed runs it.
+#[tokio::test]
+async fn a_refusal_does_not_use_up_the_second_run() {
+    for code in [
+        RemoteErrorCode::CapabilityRequired,
+        RemoteErrorCode::CapabilityRejected,
+        RemoteErrorCode::NotAuthorized,
+        RemoteErrorCode::Nondeterministic,
+    ] {
+        let mesh = Mesh::plain(&[HELLO, HELLO]).await;
+        mesh.workers[0].answers_through(failing_at_first(1));
+        mesh.workers[1].answers_through(move |_| error(code, "not here"));
+        let mut task = mesh.task(b"x");
+        task.rerun_failed = true;
+        let result = mesh.dispatcher().dispatch_one_shot(task).await;
+        let result = result.expect("the first node runs it again");
+        assert!(result.flaky);
+        assert_eq!(result.chosen.peer_id, mesh.workers[0].peer);
+        assert_eq!(
+            attempts(&mesh, &result),
+            [
+                (0, "first", "failed"),
+                (1, "rerun", "failed"),
+                (0, "rerun", "used")
+            ],
+            "{code}"
+        );
+        let mut ids = mesh.task_ids();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 3, "each run is a new request");
+    }
+}
+
+/// Without a second run of the plugin the task has not failed twice: the
+/// error is the one of the first run, and says why there is no second one.
+#[tokio::test]
+async fn a_task_without_a_second_run_reports_its_first_failure() {
+    let mesh = Mesh::plain(&[HELLO, HELLO]).await;
+    let runs = AtomicUsize::new(0);
+    mesh.workers[0].answers_through(move |_| match runs.fetch_add(1, Ordering::SeqCst) {
+        0 => plugin_failure(),
+        _ => error(RemoteErrorCode::NotAuthorized, "not any more"),
+    });
+    mesh.workers[1].answers_through(|_| error(RemoteErrorCode::CapabilityRequired, "no token"));
+    let mut task = mesh.task(b"x");
+    task.rerun_failed = true;
+    let first_failure = |err: DispatchError, why: &str| {
+        let text = err.to_string();
+        let DispatchError::NotRepeated { first, .. } = err else {
+            panic!("{text}")
+        };
+        assert!(first.to_string().contains("the test failed"), "{first}");
+        assert!(text.starts_with(&first.to_string()), "{text}");
+        assert!(text.contains(why), "{text}");
+        assert!(!text.contains("failed too"), "{text}");
+    };
+    let err = mesh.dispatcher().dispatch_one_shot(task.clone()).await;
+    first_failure(err.unwrap_err(), "not any more");
+    assert_eq!((mesh.tasks_of(0), mesh.tasks_of(1)), (2, 1));
+
+    // A lost worker may have run the plugin, so nobody runs it a third time.
+    let mesh = Mesh::plain(&[HELLO, HELLO]).await;
+    mesh.workers[0].answers_through(failing_at_first(1));
+    mesh.workers[1].answers_through(|_| Vec::new());
+    task.plugin = mesh.publisher.id();
+    let err = mesh.dispatcher().dispatch_one_shot(task).await;
+    first_failure(err.unwrap_err(), "connection lost");
+    assert_eq!((mesh.tasks_of(0), mesh.tasks_of(1)), (1, 1));
+}
+
+/// Something that happens once, for which answers can wait.
+#[derive(Clone, Default)]
+struct Event(Arc<(Mutex<bool>, Condvar)>);
+
+impl Event {
+    fn happened(&self) {
+        *self.0 .0.lock().unwrap() = true;
+        self.0 .1.notify_all();
+    }
+
+    fn wait(&self) {
+        tokio::task::block_in_place(|| {
+            let done = self.0 .0.lock().unwrap();
+            let wait = self
+                .0
+                 .1
+                .wait_timeout_while(done, Duration::from_secs(30), |d| !*d);
+            assert!(*wait.unwrap().0, "it did not happen");
+        });
+    }
+}
+
+/// Two workers with a backup copy on the second one. The plugin fails on the
+/// first one once the backup copy runs, and the backup copy gets `backup` as
+/// its answer after that. Later tasks get the true answer from the first
+/// worker, and `backup` from the second one.
+async fn with_backup(
+    backup: impl Fn(Vec<u8>) -> Vec<u8> + Send + Sync + 'static,
+) -> (Mesh, Result<DispatchResult, DispatchError>) {
+    let mesh = Mesh::plain(&[HELLO, HELLO]).await;
+    let (started, failed) = (Event::default(), Event::default());
+    let fail_once = failing_at_first(1);
+    {
+        let (started, failed) = (started.clone(), failed.clone());
+        mesh.workers[0].answers_through(move |answer| {
+            started.wait();
+            let answer = fail_once(answer);
+            failed.happened();
+            answer
+        });
+    }
+    mesh.workers[1].answers_through(move |answer| {
+        started.happened();
+        failed.wait();
+        // The answer of the first copy is already on its way.
+        tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(500)));
+        backup(answer)
+    });
+    let dispatcher = mesh
+        .dispatcher()
+        .with_speculation(SpeculationConfig::After(Duration::from_millis(50)));
+    let mut task = mesh.task(b"x");
+    task.retry.max_attempts = 3;
+    task.rerun_failed = true;
+    let result = dispatcher.dispatch_one_shot(task).await;
+    (mesh, result)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backup_copy_does_not_hide_that_the_plugin_failed() {
+    let (mesh, result) = with_backup(|answer| answer).await;
+    let result = result.expect("the backup copy passes");
+    assert!(result.flaky);
+    assert_eq!(
+        attempts(&mesh, &result),
+        [(0, "first", "failed"), (1, "speculative", "used")],
+        "the backup copy was the second run"
+    );
+}
+
+/// The plugin failed in one copy, and the other one ended without a result:
+/// that is a failed test and no lost worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_that_is_lost_after_the_plugin_failed_is_not_retried() {
+    type Answer = fn(Vec<u8>) -> Vec<u8>;
+    let lost: Answer = |_| Vec::new();
+    let refused: Answer = |_| error(RemoteErrorCode::PluginNotLoaded, "not here");
+    for answer in [lost, refused] {
+        let (mesh, result) = with_backup(answer).await;
+        // The first run ends with its two copies. No retry comes before the
+        // second run.
+        let kinds: Vec<_> = match &result {
+            Ok(result) => attempts(&mesh, result)
+                .iter()
+                .map(|(_, kind, _)| *kind)
+                .collect(),
+            Err(e) => panic!("the first worker runs it again: {e}"),
+        };
+        assert_eq!(kinds[..3], ["first", "speculative", "rerun"], "{kinds:?}");
+        assert!(result.unwrap().flaky);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_that_fails_in_both_copies_has_failed_twice() {
+    let (mesh, result) = with_backup(|_| plugin_failure()).await;
+    let err = result.unwrap_err();
+    assert!(matches!(err, DispatchError::FailedTwice { .. }), "{err:?}");
+    assert_eq!(
+        (mesh.tasks_of(0), mesh.tasks_of(1)),
+        (1, 1),
+        "two runs, no more"
+    );
 }
 
 #[tokio::test]

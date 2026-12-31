@@ -24,11 +24,12 @@
 //!
 //! [`Kernel::invoke_once`]: entangle_runtime::Kernel::invoke_once
 
-use entangle_runtime::Kernel;
+use entangle_runtime::{Kernel, PluginSource, RuntimeError};
 use entangle_types::plugin_id::PluginId;
 use entangle_types::task::IntegrityPolicy;
 
-use crate::submit::SubmitError;
+use crate::submit::{check_declaration, SubmitError};
+use crate::wire::RemoteErrorCode;
 
 /// Packages and interfaces of which every function is permitted.
 const PERMITTED: [&str; 6] = [
@@ -65,6 +66,85 @@ pub fn nondeterministic_imports(imports: &[String]) -> Vec<&str> {
         .collect()
 }
 
+/// What `kernel` has loaded for `plugin`, if a task that names `component` can
+/// be judged by it. `None` when the plugin is not loaded here, and when
+/// another component is: whoever runs the named one checks it.
+pub(crate) fn judged_here(
+    kernel: &Kernel,
+    plugin: &PluginId,
+    component: Option<&[u8; 32]>,
+) -> Option<PluginSource> {
+    let source = kernel.loaded_source(&kernel.resolve(plugin)?)?;
+    let other = component.is_some_and(|asked| source.component().as_ref() != Some(asked));
+    (!other).then_some(source)
+}
+
+/// Why the node that was about to run a task does not run it.
+#[derive(Debug)]
+pub(crate) enum NotRun {
+    /// It has not loaded what the task asks for.
+    Kernel(RuntimeError),
+    /// Two runs of what it has loaded may differ.
+    Policy(SubmitError),
+}
+
+impl NotRun {
+    /// What a worker answers.
+    pub fn code(&self) -> RemoteErrorCode {
+        match self {
+            Self::Kernel(RuntimeError::ComponentMismatch { .. }) => {
+                RemoteErrorCode::ComponentMismatch
+            }
+            Self::Kernel(_) => RemoteErrorCode::PluginNotLoaded,
+            Self::Policy(_) => RemoteErrorCode::Nondeterministic,
+        }
+    }
+}
+
+impl std::fmt::Display for NotRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Kernel(e) => e.fmt(f),
+            Self::Policy(e) => e.fmt(f),
+        }
+    }
+}
+
+/// The checks of the node that runs a task, made directly before the run, and
+/// the component to run.
+///
+/// Under `Deterministic` this is always `Some`: the component that was judged.
+/// The kernel compares it with what it runs, so a plugin that is loaded or
+/// replaced after the check does not run unchecked. For the same reason a
+/// plugin that is not loaded is an error here and does not pass, as it does in
+/// [`check_imports`]. For every other policy it is `component`.
+pub(crate) fn component_to_run(
+    kernel: &Kernel,
+    plugin: &PluginId,
+    policy: &IntegrityPolicy,
+    component: Option<[u8; 32]>,
+    assumed: bool,
+) -> Result<Option<[u8; 32]>, NotRun> {
+    if !matches!(policy, IntegrityPolicy::Deterministic { .. }) {
+        return Ok(component);
+    }
+    let Some(source) = judged_here(kernel, plugin, component.as_ref()) else {
+        return Err(NotRun::Kernel(match component {
+            Some(expected) if kernel.resolve(plugin).is_some() => RuntimeError::ComponentMismatch {
+                plugin: plugin.clone(),
+                expected,
+            },
+            _ => RuntimeError::NotLoaded(plugin.clone()),
+        }));
+    };
+    check_declaration(plugin, &source).map_err(NotRun::Policy)?;
+    if !assumed {
+        check_source_imports(plugin, &source).map_err(NotRun::Policy)?;
+    }
+    // A digest that cannot be read is no component, so the kernel refuses it.
+    Ok(Some(source.component().unwrap_or([0xFF; 32])))
+}
+
 /// Refuse a `Deterministic` policy for `plugin` when the component that
 /// `kernel` has loaded for it imports a function whose results can differ.
 ///
@@ -81,15 +161,14 @@ pub fn check_imports(
     if assumed || !matches!(policy, IntegrityPolicy::Deterministic { .. }) {
         return Ok(());
     }
-    let Some(source) = kernel
-        .resolve(plugin)
-        .and_then(|loaded| kernel.loaded_source(&loaded))
-    else {
-        return Ok(());
-    };
-    if component.is_some_and(|asked| hex::encode(asked) != source.artifact_digest) {
-        return Ok(());
+    match judged_here(kernel, plugin, component) {
+        Some(source) => check_source_imports(plugin, &source),
+        None => Ok(()),
     }
+}
+
+/// [`check_imports`] for what was loaded as `source`.
+fn check_source_imports(plugin: &PluginId, source: &PluginSource) -> Result<(), SubmitError> {
     let found = nondeterministic_imports(&source.imports);
     if found.is_empty() {
         return Ok(());
@@ -107,6 +186,41 @@ pub fn check_imports(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{digest, Publisher, HELLO, STRESS};
+
+    /// Whoever runs a `Deterministic` task gets the component that was
+    /// checked, and an error when there is nothing to check.
+    #[tokio::test]
+    async fn a_run_is_bound_to_the_component_that_was_checked() {
+        let publisher = Publisher::new();
+        let kernel = publisher.kernel();
+        let id = publisher.id();
+        let strict = IntegrityPolicy::Deterministic { replicas: 1 };
+        let run = |policy: &IntegrityPolicy, component, assumed| {
+            component_to_run(&kernel, &id, policy, component, assumed)
+                .map_err(|refusal| (refusal.code(), refusal.to_string()))
+        };
+
+        let (code, _) = run(&strict, None, false).unwrap_err();
+        assert_eq!(code, RemoteErrorCode::PluginNotLoaded);
+        // The kernel answers for every other policy.
+        assert_eq!(run(&IntegrityPolicy::None, None, false), Ok(None));
+
+        publisher.load(&kernel, HELLO, "").await;
+        assert_eq!(run(&strict, None, false), Ok(Some(digest(HELLO))));
+        assert_eq!(run(&strict, None, true), Ok(Some(digest(HELLO))));
+        let (code, why) = run(&strict, Some([7; 32]), false).unwrap_err();
+        assert_eq!(code, RemoteErrorCode::ComponentMismatch);
+        assert!(why.starts_with("ENTANGLE-E0214"), "{why}");
+
+        kernel.unload(&id).await.expect("unloads");
+        publisher.load(&kernel, STRESS, "").await;
+        let (code, why) = run(&strict, None, false).unwrap_err();
+        assert_eq!(code, RemoteErrorCode::Nondeterministic);
+        assert!(why.starts_with("ENTANGLE-E0220"), "{why}");
+        assert_eq!(run(&strict, None, true), Ok(Some(digest(STRESS))));
+        assert_eq!(run(&IntegrityPolicy::None, None, false), Ok(None));
+    }
 
     fn refused(function: &str) -> bool {
         !nondeterministic_imports(&[function.to_owned()]).is_empty()

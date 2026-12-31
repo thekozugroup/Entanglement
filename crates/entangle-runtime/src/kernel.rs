@@ -135,7 +135,7 @@ pub struct PluginSource {
 
 impl PluginSource {
     /// `artifact_digest` as bytes.
-    fn component(&self) -> Option<[u8; 32]> {
+    pub fn component(&self) -> Option<[u8; 32]> {
         let mut digest = [0u8; 32];
         hex::decode_to_slice(&self.artifact_digest, &mut digest).ok()?;
         Some(digest)

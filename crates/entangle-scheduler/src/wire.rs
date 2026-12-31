@@ -572,6 +572,32 @@ impl RemoteErrorCode {
         }
     }
 
+    /// Whether the executor refused the task before it ran anything.
+    pub const fn did_no_work(self) -> bool {
+        match self {
+            Self::NotAuthorized
+            | Self::UnsupportedVersion
+            | Self::MalformedRequest
+            | Self::PluginNotLoaded
+            | Self::InputTooLarge
+            | Self::PolicyHashMismatch
+            | Self::DuplicateTask
+            | Self::CapabilityRequired
+            | Self::CapabilityRejected
+            | Self::Nondeterministic
+            | Self::ComponentMismatch
+            | Self::ResourcesUnavailable
+            | Self::MetricRefused => true,
+            Self::OutputTooLarge
+            | Self::Execution
+            | Self::Internal
+            | Self::PolicyMutation
+            | Self::UnknownTask
+            | Self::Cancelled
+            | Self::PluginFailed => false,
+        }
+    }
+
     /// Whether the executor did no work and another one may take the same
     /// task.
     pub const fn another_may_run_it(self) -> bool {

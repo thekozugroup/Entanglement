@@ -27,6 +27,8 @@ use entangle_types::task::{IntegrityPolicy, OneShotTask, PolicyKind, RetryPolicy
 use parking_lot::Mutex;
 
 const WASM: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
+/// Reads a clock.
+const STRESS: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/stress.wasm");
 const GIB: u64 = 1 << 30;
 const TTL: Duration = Duration::from_secs(3600);
 
@@ -39,6 +41,8 @@ enum Behaviour {
     NoReports,
     /// Takes a task, and then its connection dies.
     DiesOnTask,
+    /// The same, once the test says so ([`Net::die`]).
+    DiesLater,
     /// Takes a task and answers this much later.
     Slow(Duration),
     /// Takes everything and never answers.
@@ -58,6 +62,7 @@ struct Net {
     nodes: HashMap<PeerId, ([u8; 32], Arc<RemoteTaskServer>)>,
     behaviour: Mutex<HashMap<PeerId, Behaviour>>,
     log: Mutex<Vec<(PeerId, &'static str)>>,
+    die: tokio::sync::Notify,
 }
 
 impl std::fmt::Debug for Net {
@@ -93,6 +98,10 @@ impl Link for Net {
         match behaviour.unwrap_or_default() {
             Behaviour::Silent => std::future::pending().await,
             Behaviour::DiesOnTask if kind == "task" => {
+                return Err(LinkError::Transport("connection lost".into()));
+            }
+            Behaviour::DiesLater if kind == "task" => {
+                self.die.notified().await;
                 return Err(LinkError::Transport("connection lost".into()));
             }
             Behaviour::Slow(d) if kind == "task" => tokio::time::sleep(d).await,
@@ -144,6 +153,10 @@ struct World {
 
 impl World {
     fn new(workers: usize) -> Self {
+        Self::with_plugin(workers, WASM)
+    }
+
+    fn with_plugin(workers: usize, wasm: &[u8]) -> Self {
         let publisher = IdentityKeyPair::generate();
         let mut keyring = Keyring::new();
         keyring.add(TrustEntry {
@@ -159,8 +172,8 @@ impl World {
             format!("[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n");
         let file = |name: &str| package.path().join(name);
         std::fs::write(file("entangle.toml"), &manifest).unwrap();
-        std::fs::write(file("plugin.wasm"), WASM).unwrap();
-        let signature = sign_artifact(WASM, manifest.as_bytes(), &publisher);
+        std::fs::write(file("plugin.wasm"), wasm).unwrap();
+        let signature = sign_artifact(wasm, manifest.as_bytes(), &publisher);
         std::fs::write(
             file("plugin.wasm.sig"),
             toml::to_string(&signature).unwrap(),
@@ -211,6 +224,7 @@ impl World {
                 .collect(),
             behaviour: Mutex::default(),
             log: Mutex::default(),
+            die: tokio::sync::Notify::new(),
         });
         let router = TransportRouter::new(me).with_link(net.clone() as Arc<dyn Link>);
         let remote = Arc::new(RemoteDispatch::with_router(Arc::new(router)));
@@ -552,6 +566,82 @@ async fn replicas_run_only_where_they_can() {
     assert!(why.contains("ENTANGLE-E0404"), "{why}");
     assert_eq!(w.sent("task"), 2);
     assert_eq!(w.reserved(), 0);
+}
+
+/// The preference for this node holds for replicas too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_runs_here_if_the_task_prefers_this_node() {
+    let w = World::new(2);
+    w.load(&w.kernel).await;
+    w.load_on(&[0, 1]).await;
+    let d = w.dispatcher(5.0);
+    let mut task = w.task();
+    task.integrity = IntegrityPolicy::Deterministic { replicas: 2 };
+    let here = |result: &DispatchResult| result.replicas.iter().filter(|r| !r.remote).count();
+    let result = d.dispatch_one_shot(task.clone()).await.expect("agree");
+    assert_eq!((here(&result), w.sent("task")), (0, 2));
+
+    task.affinity.prefer = vec![w.me];
+    let result = d.dispatch_one_shot(task.clone()).await.expect("agree");
+    assert_eq!((here(&result), w.sent("task")), (1, 3));
+    let peers: Vec<_> = result.replicas.iter().map(|r| r.peer).collect();
+    assert_ne!(peers[0], peers[1]);
+
+    // Not before nodes with a free slot, and not before better ones.
+    let full = [w.pool.hold(w.me), w.pool.hold(w.me)];
+    let result = d.dispatch_one_shot(task.clone()).await.expect("agree");
+    assert_eq!(here(&result), 0);
+    drop(full);
+    task.affinity.prefer = vec![w.nodes[0].id, w.nodes[1].id, w.me];
+    let result = d.dispatch_one_shot(task.clone()).await.expect("agree");
+    assert_eq!(here(&result), 0);
+
+    // Without the plugin here the preference changes nothing.
+    w.kernel.unload(&w.plugin).await.unwrap();
+    task.affinity.prefer = vec![w.me];
+    let result = d.dispatch_one_shot(task).await.expect("agree");
+    assert_eq!(here(&result), 0);
+    assert_eq!(w.reserved(), 0);
+}
+
+/// The plugin comes to this node while the task is under way. What this node
+/// runs is checked here, not only what it had when the task was submitted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_that_arrives_during_a_task_is_checked_before_it_runs_here() {
+    for replicas in [1, 2] {
+        let workers = usize::from(replicas);
+        let w = World::with_plugin(workers, STRESS);
+        w.load_on(&(0..workers).collect::<Vec<_>>()).await;
+        for i in 0..workers {
+            w.behave(i, Behaviour::DiesLater);
+        }
+        let d = w.dispatcher(1.0);
+        let mut task = w.task();
+        task.input = b"spin:1".to_vec();
+        task.integrity = IntegrityPolicy::Deterministic { replicas };
+        task.timeout_ms = 60_000;
+        let mut events = w.kernel.bus().subscribe();
+        let running = tokio::spawn(async move { d.dispatch_one_shot(task).await });
+        while w.sent("task") < workers {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        w.load(&w.kernel).await;
+        for _ in 0..workers {
+            w.net.die.notify_one();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let err = running.await.unwrap().expect_err("it reads a clock");
+        // Of several replicas the error names one, which can be a lost one.
+        assert!(
+            replicas > 1 || err.to_string().contains("ENTANGLE-E0220"),
+            "{err}"
+        );
+        while let Ok(Ok(event)) =
+            tokio::time::timeout(Duration::from_millis(50), events.recv()).await
+        {
+            assert_ne!(event.payload.phase, LifecyclePhase::Activated, "it ran");
+        }
+    }
 }
 
 /// Waiting for reports is part of the time of the task.

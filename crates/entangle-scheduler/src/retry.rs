@@ -71,7 +71,9 @@
 //! has a free task slot. An attempt on this node gets no backup copy. The first
 //! **valid** result wins and the other copy is cancelled with a `Cancel`
 //! control frame. For a replicated policy a backup only ever
-//! replaces the slow replica — it never adds a vote.
+//! replaces the slow replica — it never adds a vote. A failure of the plugin
+//! in one copy is final once the other one has ended without a valid result,
+//! however that one ended: nothing is retried after it.
 //!
 //! [`RouteError::Failed`]: crate::transport::RouteError::Failed
 //! [`RouteError::Unreachable`]: crate::transport::RouteError::Unreachable

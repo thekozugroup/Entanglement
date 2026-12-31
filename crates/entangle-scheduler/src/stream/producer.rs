@@ -92,3 +92,49 @@ impl StreamExecutor for KernelExecutor {
             .map_err(|e| e.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{digest, Publisher};
+
+    const LINES: &[u8] = include_bytes!("../../tests/fixtures/stream-lines.wasm");
+
+    /// The peer was told which component runs. When another one has taken its
+    /// place since, the stream fails and yields nothing.
+    #[tokio::test]
+    async fn a_stream_runs_only_the_component_that_was_announced() {
+        let publisher = Publisher::new();
+        let kernel = publisher.kernel();
+        let id = publisher.load(&kernel, LINES, "").await;
+        let executor = KernelExecutor(Arc::clone(&kernel));
+        let announced = executor.serves(&id).expect("loaded");
+        assert_eq!(announced, digest(LINES));
+
+        // The same program with an empty custom section: another artifact.
+        let rebuilt = [LINES, &[0, 2, 1, b'x']].concat();
+        kernel.unload(&id).await.expect("unloads");
+        publisher.load(&kernel, &rebuilt, "").await;
+        let current = executor.serves(&id).expect("loaded");
+        assert_eq!(current, digest(&rebuilt));
+
+        let run = |component| {
+            let (port, driver) = entangle_host::stream_port(4);
+            let input = b"a\nb\n".to_vec();
+            (
+                executor.run(id.clone(), input, port, 20_000, component),
+                driver,
+            )
+        };
+        let (stream, mut driver) = run(announced);
+        let why = stream.await.expect_err("it was replaced");
+        assert!(why.starts_with("ENTANGLE-E0214"), "{why}");
+        assert!(driver.chunks.recv().await.is_none(), "no chunk");
+
+        let (stream, mut driver) = run(current);
+        tokio::select! {
+            ended = stream => panic!("ended without a chunk: {ended:?}"),
+            chunk = driver.chunks.recv() => assert_eq!(chunk.expect("a chunk").bytes, b"a\n"),
+        }
+    }
+}

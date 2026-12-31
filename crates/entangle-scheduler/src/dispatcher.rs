@@ -200,6 +200,16 @@ pub enum DispatchError {
         /// The error of the second run.
         second: Box<DispatchError>,
     },
+    /// The plugin failed, and the second run of the task
+    /// ([`OneShotTask::rerun_failed`]) did not take place, or ended without
+    /// an answer.
+    #[error("{first} (the task was to run once more, and that gave no result: {why})")]
+    NotRepeated {
+        /// The error of the first run.
+        first: Box<DispatchError>,
+        /// Why there is no second result.
+        why: String,
+    },
     /// The task's integrity policy was refused at submit time, or its
     /// replicas failed verification (`ENTANGLE-E0302`–`E0349`; see
     /// [`IntegrityError`]). An oversized replica is reported as
@@ -245,9 +255,9 @@ pub struct DispatchResult {
     /// the executor's claim — attributable to it through the transport's
     /// authentication, not independently verifiable.
     pub executed_component: Option<[u8; 32]>,
-    /// The plugin failed at first, and the output is that of a second run
-    /// ([`OneShotTask::rerun_failed`]). Both are in
-    /// [`DispatchResult::attempts`].
+    /// The task has [`OneShotTask::rerun_failed`], the plugin failed, and the
+    /// output is that of another run: a second one, or a backup copy that ran
+    /// at the same time. Both are in [`DispatchResult::attempts`].
     pub flaky: bool,
 }
 
@@ -631,7 +641,12 @@ impl Dispatcher {
         // §7.5: `Deterministic` is refused for a plugin whose manifest (as
         // this node's kernel loaded it) declares non-determinism. Executors
         // check their own copy as well.
-        crate::submit::check_determinism(&self.kernel, &task.plugin, &task.integrity)?;
+        crate::submit::check_determinism(
+            &self.kernel,
+            &task.plugin,
+            &task.integrity,
+            task.component.as_ref(),
+        )?;
         crate::determinism::check_imports(
             &self.kernel,
             &task.plugin,
@@ -762,22 +777,26 @@ impl Dispatcher {
         let n = replica_count(&task.integrity);
         let kind = task.integrity.kind();
 
-        // Distinct remote targets, best first; this node for the rest.
+        // Distinct nodes, best first; this node for the rest.
         let mut task = task;
-        let place::Replicas { remote, local_gap } = self.place_replicas(n, &mut task).await?;
+        let place::Replicas { nodes, local_gap } = self.place_replicas(n, &mut task).await?;
+        let mut remote = nodes
+            .iter()
+            .filter(|(node, _)| node.peer_id != self.local_peer_id);
         if self.connected_remote().is_none() {
             // Workers are chosen without a transport in strict mode only.
-            if let Some((best, _)) = remote.first() {
+            if let Some((best, _)) = remote.next() {
                 return Err(DispatchError::RemoteNotImplemented {
                     peer: best.peer_id,
                     reason: best.reason.clone(),
                 });
             }
         }
-        let remote_count = remote.len();
+        let remote_count = remote.count();
+        let placed = nodes.len();
         let (mut targets, mut places): (Vec<PlacementChoice>, Vec<Reservation>) =
-            remote.into_iter().unzip();
-        for k in remote_count..n {
+            nodes.into_iter().unzip();
+        for k in placed..n {
             targets.push(PlacementChoice {
                 peer_id: self.local_peer_id,
                 score: 0.0,
@@ -840,6 +859,8 @@ impl Dispatcher {
                         SlotResult {
                             replica,
                             attempts: vec![attempt],
+                            plugin_failures: Vec::new(),
+                            nothing_ran: false,
                         }
                     } else {
                         this.run_slot(ctx, idx, place, AttemptKind::First).await
@@ -964,6 +985,11 @@ impl Dispatcher {
         let mut backup_launched = false;
         // Results that were not valid, in arrival order.
         let mut rejected: Vec<ReplicaResult> = Vec::new();
+        // What the plugin failed with. That is final, as without a backup
+        // copy.
+        let mut plugin_failures: Vec<String> = Vec::new();
+        // Whether no attempt got as far as running the plugin.
+        let mut nothing_ran = true;
         // The nodes that did no work, and what they answered.
         let mut refused: Vec<(PeerId, RemoteErrorCode)> = Vec::new();
         loop {
@@ -1034,11 +1060,22 @@ impl Dispatcher {
                         for bad in &rejected {
                             self.penalize_discarded(&ctx, bad);
                         }
-                        return SlotResult { replica, attempts };
+                        return SlotResult {
+                            replica,
+                            attempts,
+                            plugin_failures,
+                            nothing_ran: false,
+                        };
                     }
                     attempts[run.attempt].outcome = AttemptOutcome::Failed(describe_failure(&replica));
                     let answered_invalid = replica.outcome.is_ok();
                     let failed_peer = replica.peer;
+                    if let Err(e) = &replica.outcome {
+                        if rerun::plugin_failed(e) {
+                            plugin_failures.push(e.to_string());
+                        }
+                    }
+                    nothing_ran &= rerun::did_no_work(&replica, cause);
                     rejected.push(replica);
                     // Lost after the request was sent: the worker may still
                     // be running this copy (only the connection was lost).
@@ -1056,6 +1093,12 @@ impl Dispatcher {
                         }
                         // Another copy is still running: it may yet win.
                         continue;
+                    }
+                    if !plugin_failures.is_empty() {
+                        if lost {
+                            self.cancel_remote(failed_peer, run.task_id);
+                        }
+                        break;
                     }
                     let Some(cause) = cause.filter(|_| !answered_invalid) else { break };
                     if cause == RetryCause::Refused {
@@ -1189,10 +1232,13 @@ impl Dispatcher {
         }
         // Nothing valid: report the most telling result — an answer that
         // broke an integrity guard (acceptance penalises and reports it),
-        // else the last failure — and penalise the other discarded answers.
+        // else a failure of the plugin, else the last failure — and penalise
+        // the other discarded answers.
+        let failed = |r: &ReplicaResult| r.outcome.as_ref().is_err_and(rerun::plugin_failed);
         let pick = rejected
             .iter()
             .position(|r| discarded_penalty(r, &ctx).is_some())
+            .or_else(|| rejected.iter().rposition(failed))
             .unwrap_or(rejected.len().saturating_sub(1));
         let replica = if rejected.is_empty() {
             ReplicaResult {
@@ -1210,7 +1256,12 @@ impl Dispatcher {
             }
             replica
         };
-        SlotResult { replica, attempts }
+        SlotResult {
+            replica,
+            attempts,
+            plugin_failures,
+            nothing_ran,
+        }
     }
 
     /// Correct what is known about `peer`, which did no work for the task and
@@ -1888,16 +1939,16 @@ impl Dispatcher {
     /// One replica on the local kernel: exactly one invocation, no policy
     /// applied (verification happens in the acceptance pipeline).
     async fn local_replica(&self, task: &OneShotTask, envelope: &PolicyEnvelope) -> ReplicaResult {
-        let outcome = self
-            .kernel
-            .invoke_once(task)
-            .await
-            .map(|out| ReplicaBytes {
-                bytes: out.output,
-                observed_policy_hash: envelope.recompute_hash(),
-                component: Some(out.component),
-            })
-            .map_err(DispatchError::from);
+        let run = async {
+            let task = self.checked_here(task)?;
+            let run = self.kernel.invoke_once(&task);
+            run.await.map_err(DispatchError::from)
+        };
+        let outcome = run.await.map(|out| ReplicaBytes {
+            bytes: out.output,
+            observed_policy_hash: envelope.recompute_hash(),
+            component: Some(out.component),
+        });
         ReplicaResult {
             peer: self.local_peer_id,
             remote: false,
@@ -2010,6 +2061,11 @@ struct SingleRun {
 struct SlotResult {
     replica: ReplicaResult,
     attempts: Vec<Attempt>,
+    /// The errors with which the plugin failed, also in a copy that did not
+    /// decide the slot.
+    plugin_failures: Vec<String>,
+    /// Whether the plugin certainly ran in no attempt.
+    nothing_ran: bool,
 }
 
 /// Whether `replica` passes the guards acceptance applies first: it has an

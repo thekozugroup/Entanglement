@@ -34,9 +34,10 @@ pub(super) type Placed = (PlacementChoice, Reservation);
 
 /// The nodes of a replicated task.
 pub(super) struct Replicas {
-    /// Distinct workers, best first.
-    pub remote: Vec<Placed>,
-    /// Why this node cannot run the replicas for which there is no worker.
+    /// Distinct nodes, best first. This node is among them only if the task
+    /// prefers it.
+    pub nodes: Vec<Placed>,
+    /// Why this node cannot run the replicas for which there is no node.
     pub local_gap: Option<PlacementError>,
 }
 
@@ -202,53 +203,61 @@ impl Dispatcher {
     }
 
     /// The nodes for the `n` replicas of `task`: distinct workers first, and
-    /// this node for the rest. Fails when this node cannot run the rest and
-    /// the workers alone cannot reach the quorum.
+    /// this node for the rest. A task that prefers this node gets it for one
+    /// replica by the order that holds for every node. Fails when this node
+    /// cannot run the rest and the others alone cannot reach the quorum.
     pub(super) async fn place_replicas(
         &self,
         n: usize,
         task: &mut OneShotTask,
     ) -> Result<Replicas, DispatchError> {
-        let me = HashSet::from([self.local_peer_id]);
+        let me = self.local_peer_id;
+        let here = self
+            .view()
+            .local
+            .filter(|_| task.affinity.prefer.contains(&me));
+        let exclude: HashSet<PeerId> = here.is_none().then_some(me).into_iter().collect();
         let view = PlacementView {
-            local: None,
+            local: here,
             remote: self.connected_remote().is_some() || self.strict_remote,
             ..self.view()
         };
         let least = least_replicas(&task.integrity);
-        let (mut remote, mut refusal) = self.workers.reserve_many(n, &request_of(task, &me), &view);
-        if remote.len() < least && self.local_gaps(task).is_some() && self.refresh_for(task).await {
+        let (mut nodes, mut refusal) =
+            self.workers
+                .reserve_many(n, &request_of(task, &exclude), &view);
+        if nodes.len() < least && self.local_gaps(task).is_some() && self.refresh_for(task).await {
             // Give the places back before others are taken.
-            remote.clear();
-            (remote, refusal) = self.workers.reserve_many(n, &request_of(task, &me), &view);
+            nodes.clear();
+            (nodes, refusal) = self
+                .workers
+                .reserve_many(n, &request_of(task, &exclude), &view);
         }
-        let local_gap = self
-            .local_gaps(task)
-            .filter(|_| remote.len() < n)
-            .map(|reasons| {
-                let mut nodes = match refusal {
-                    PlacementError::NoMatch(refusal) => refusal.nodes,
-                    PlacementError::NoWorkers => Vec::new(),
-                };
-                nodes.retain(|n| n.peer_id != self.local_peer_id);
-                nodes.insert(
-                    0,
-                    ExcludedNode {
-                        peer_id: self.local_peer_id,
-                        name: None,
-                        reasons,
-                    },
-                );
-                PlacementError::NoMatch(Box::new(NoMatch {
-                    plugin: Some(task.plugin.clone()),
-                    found: remote.len(),
-                    needed: least,
-                    nodes,
-                }))
-            });
+        let found = nodes.len();
+        let local_gap = self.local_gaps(task).filter(|_| found < n).map(|reasons| {
+            let mut nodes = match refusal {
+                PlacementError::NoMatch(refusal) => refusal.nodes,
+                PlacementError::NoWorkers => Vec::new(),
+            };
+            nodes.retain(|n| n.peer_id != self.local_peer_id);
+            nodes.insert(
+                0,
+                ExcludedNode {
+                    peer_id: self.local_peer_id,
+                    name: None,
+                    reasons,
+                },
+            );
+            PlacementError::NoMatch(Box::new(NoMatch {
+                plugin: Some(task.plugin.clone()),
+                found,
+                needed: least,
+                nodes,
+            }))
+        });
         match local_gap {
-            Some(gap) if remote.len() < least => Err(gap.into()),
-            local_gap => Ok(Replicas { remote, local_gap }),
+            Some(gap) if found < least => Err(gap.into()),
+            local_gap => Ok(Replicas { nodes, local_gap }),
         }
     }
 
@@ -399,16 +408,16 @@ impl Dispatcher {
         } else {
             // Enforce the task's policy on the local kernel (TrustedExecutor
             // allowlist, Deterministic { 0 | 1 } as a single invocation).
-            let outcome = self
-                .kernel
-                .invoke_with_integrity(task, self.local_peer_id)
-                .await
-                .map(|out| ReplicaBytes {
-                    bytes: out.output,
-                    observed_policy_hash: ctx.envelope.recompute_hash(),
-                    component: Some(out.component),
-                })
-                .map_err(DispatchError::from);
+            let run = async {
+                let task = self.checked_here(task)?;
+                let run = self.kernel.invoke_with_integrity(&task, self.local_peer_id);
+                run.await.map_err(DispatchError::from)
+            };
+            let outcome = run.await.map(|out| ReplicaBytes {
+                bytes: out.output,
+                observed_policy_hash: ctx.envelope.recompute_hash(),
+                component: Some(out.component),
+            });
             ReplicaResult {
                 peer: self.local_peer_id,
                 remote: false,

@@ -1517,22 +1517,17 @@ impl RemoteTaskServer {
         // §7.5, the executor's half: a `Deterministic` replica of a plugin
         // whose manifest here declares non-determinism, or whose component
         // imports it, is refused before it runs (the submitter may not have
-        // the plugin to check).
-        let determinism =
-            crate::submit::check_determinism(&self.kernel, &plugin, envelope.policy()).and_then(
-                |()| {
-                    crate::determinism::check_imports(
-                        &self.kernel,
-                        &plugin,
-                        envelope.policy(),
-                        request.component.as_ref(),
-                        request.assume_deterministic,
-                    )
-                },
-            );
-        if let Err(refusal) = determinism {
-            return RemoteTaskResponse::err(RemoteErrorCode::Nondeterministic, refusal.to_string());
-        }
+        // the plugin to check). What was checked is the component that runs.
+        let component = match crate::determinism::component_to_run(
+            &self.kernel,
+            &plugin,
+            envelope.policy(),
+            request.component,
+            request.assume_deterministic,
+        ) {
+            Ok(component) => component,
+            Err(refusal) => return RemoteTaskResponse::err(refusal.code(), refusal.to_string()),
+        };
 
         // Register as in flight. One frame, one execution: a second frame
         // with the same id while this one runs is refused, not run twice.
@@ -1581,7 +1576,7 @@ impl RemoteTaskServer {
             // Retrying is the submitter's decision; one frame is one run.
             retry: entangle_types::task::RetryPolicy::never(),
             // Compared by the kernel with the artifact that runs.
-            component: request.component,
+            component,
             affinity: Default::default(),
             assume_deterministic: false,
             rerun_failed: false,

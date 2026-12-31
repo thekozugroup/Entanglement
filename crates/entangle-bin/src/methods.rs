@@ -106,9 +106,10 @@ pub(crate) fn error_resp(id: serde_json::Value, code: i32, message: impl Into<St
 /// node also carries that node's reason as `error.data.remote_code`.
 fn dispatch_error_resp(id: serde_json::Value, error: &DispatchError) -> String {
     let message = format!("dispatch error: {error}");
-    // The second run of a task that failed twice.
+    // Of a task that was to run twice, the run that the message begins with.
     let error = match error {
         DispatchError::FailedTwice { second, .. } => second,
+        DispatchError::NotRepeated { first, .. } => first,
         error => error,
     };
     match error {

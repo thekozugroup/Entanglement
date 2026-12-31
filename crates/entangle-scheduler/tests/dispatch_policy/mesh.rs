@@ -20,7 +20,8 @@ use parking_lot::Mutex;
 
 use super::support::{peer_of, Publisher};
 
-/// Changes the answer of a worker on its way to the submitter.
+/// Changes the answer of a worker on its way to the submitter. When it leaves
+/// nothing, the connection is lost.
 pub type Tamper = Arc<dyn Fn(Vec<u8>) -> Vec<u8> + Send + Sync>;
 
 pub struct Worker {
@@ -82,10 +83,14 @@ impl Link for Wire {
                 .map_err(|e| LinkError::Transport(e.to_string()))?
         };
         let tamper = worker.tamper.lock().clone();
-        Ok(match tamper {
+        let answer = match tamper {
             Some(tamper) => tamper(answer),
             None => answer,
-        })
+        };
+        if answer.is_empty() {
+            return Err(LinkError::Transport("connection lost".into()));
+        }
+        Ok(answer)
     }
     async fn open_stream(&self, _target: &DialTarget) -> Result<StreamIo, LinkError> {
         Err(LinkError::Connect("no streams here".into()))
@@ -204,6 +209,13 @@ impl Mesh {
             ..RetryPolicy::default()
         };
         task
+    }
+
+    /// Load `wasm` on `kernel` instead of what it has, with `extra` lines in
+    /// the manifest.
+    pub async fn replace(&self, kernel: &Kernel, wasm: &[u8], extra: &str) {
+        let _ = kernel.unload(&self.publisher.id()).await;
+        self.publisher.load(kernel, wasm, extra).await;
     }
 
     /// How many tasks worker `i` got.

@@ -1047,8 +1047,8 @@ same flags:
 | `--npu <vendor>` | An NPU of this vendor, or `any`. |
 | `--network-bps <n>` | Changes the score and excludes no node. It has no effect while no node reports a bandwidth. |
 | `--resource <name>=<n>` | At least this much of a custom resource (below). May be repeated. |
-| `--component <blake3>` | Exactly this build of the plugin. `Component:` in the output of an earlier task shows the digest. |
-| `--prefer <peer-id>` | `dispatch` only. This node before others that can run the task and have a free slot. Excludes no node; replicas and retries follow it too. May be repeated, up to 64. |
+| `--component <blake3>` | Exactly this build of the plugin. `Component:` in the output of an earlier task or stream shows the digest. |
+| `--prefer <peer-id>` | `dispatch` only. This node before others that can run the task and have a free slot. Excludes no node; replicas and retries follow it too. The id of this node counts as well: without it, replicas go to other nodes first and here only if there are too few. May be repeated, up to 64. |
 
 `compute stream` runs on its `--peer`; there the flags only let that peer refuse
 the stream before it starts. Without a daemon, `--allow-local` compares the
@@ -1202,7 +1202,9 @@ back up:
   worker, which stops the run at its next await point (for a computing wasm
   guest within about 50 ms) and frees its slot. For a
   replicated policy the backup only ever **replaces** the slow replica — the
-  result still has exactly `N` replicas. `won` / `lost` are counted only
+  result still has exactly `N` replicas. If the plugin fails in one copy and
+  the other one gives no valid result, that failure is the result and nothing
+  is retried. `won` / `lost` are counted only
   when a backup was actually launched (with no other eligible worker, no
   backup starts and nothing is counted). A `median` threshold too large to
   represent (a huge `speculation_factor`) never fires.
@@ -1240,7 +1242,10 @@ verified bytes at load; editing or deleting `entangle.toml` afterwards
 changes nothing until a reload); an executor checks its own copy again
 before running a `deterministic` replica and answers `nondeterministic`
 (with the same E0470 text) — so a submitter without the plugin is refused
-too. Both keys are optional; without them nothing is assumed. A key of the
+too. A node checks what it has loaded directly before it runs the task, also
+when it is the submitter itself, and runs exactly that build. A node that has
+another component than the task names is not asked for its manifest: it answers
+`component-mismatch`. Both keys are optional; without them nothing is assumed. A key of the
 wrong type (`nondeterministic = "entropy"` instead of a list) does not stop
 the plugin from loading, but fails closed: `deterministic` is refused with
 E0470 naming the unreadable declaration.
@@ -1327,12 +1332,20 @@ crashes or is lost mid-task, §7.6 above), which is also the default.
 **Flaky tests.** With workload `c`, or `--rerun-failed`, a task whose plugin
 returns an error or traps runs once more, on another node that can run it if
 there is one, else on the same one, and with the time that is left of its
-`--timeout-ms`. The side effects of the plugin then happen twice.
+`--timeout-ms`. If the other node refuses the task or cannot be reached, it runs
+on the node where it failed. The side effects of the plugin then happen twice.
 
 * If the second run succeeds, its output is the result, marked as flaky
   (`"flaky": true` in `--json`, `Result: flaky` in text mode). The exit code is
   0. Both runs are listed as attempts, the first one with its error.
-* If it fails too, the task fails with the second error, and the text has both.
+* If it fails too, or runs out of time, the task fails with the second error,
+  and the text has both.
+* If there is no second result, because no node takes the task again, no time is
+  left, or the connection is lost, the task fails with the first error. The text
+  says why there is none.
+* With `[scheduler] speculation`, a backup copy counts as the second run: the
+  task is flaky if the plugin fails in one copy and succeeds in the other, and
+  has failed twice if it fails in both.
 * Timeouts, refusals and lost workers do not count as a failed test, and a
   failed test costs the worker no reputation.
 * A test that reports its failure inside a successful output is not seen,
@@ -1347,7 +1360,8 @@ The library equivalent is `entangle_scheduler::Workload::apply_one_shot` /
 ### The executed component
 
 Every task records the BLAKE3 digest of the component that produced its output
-(`executed_component` in `--json`, `Component:` in text mode): this node's own
+(`executed_component` in `--json`, `Component:` in text mode; for `compute
+stream` in the last JSON object, and on stderr in text mode): this node's own
 loaded artifact when it ran the task, otherwise the digest the executor
 reports. It is the executor's claim, attributable to it through the
 authenticated transport, not independently verified: a dishonest executor can

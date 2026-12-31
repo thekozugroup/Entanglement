@@ -118,3 +118,9 @@ pub use wire::{
 };
 pub use work_unit::{PolicyEnvelope, PolicyHash};
 pub use worker::{ReportStatus, Reservation, WorkerInfo, WorkerPool, WorkerSnapshot};
+
+/// Signed plugins for the tests of this crate's own functions.
+#[cfg(test)]
+#[path = "../tests/dispatch_policy/support.rs"]
+#[allow(dead_code)]
+mod test_support;

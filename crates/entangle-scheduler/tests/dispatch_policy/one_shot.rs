@@ -372,3 +372,34 @@ async fn an_error_of_the_plugin_has_a_code_of_its_own() {
     );
     assert!(message.contains("ENTANGLE-E0504"), "{message}");
 }
+
+/// What the manifest of another build declares says nothing about the
+/// component that the task names, on a worker and on the submitter.
+#[tokio::test]
+async fn another_build_that_is_not_deterministic_does_not_stop_a_named_one() {
+    let mesh = Mesh::plain(&[STRESS, HELLO]).await;
+    let first = &mesh.workers[0].kernel;
+    mesh.replace(first, STRESS, "pure = false").await;
+    let mut task = mesh.task(b"x");
+    task.integrity = IntegrityPolicy::Deterministic { replicas: 1 };
+    task.component = Some(digest(HELLO));
+    let dispatcher = mesh.dispatcher();
+    let result = dispatcher.dispatch_one_shot(task.clone()).await;
+    let result = result.expect("the second worker has the component");
+    assert_eq!(result.chosen.peer_id, mesh.workers[1].peer);
+    assert_eq!((mesh.tasks_of(0), mesh.tasks_of(1)), (1, 1));
+    let first = format!("{:?}", result.attempts[0].outcome);
+    assert!(first.contains("component-mismatch"), "{first}");
+
+    mesh.replace(&mesh.kernel, STRESS, "pure = false").await;
+    let result = dispatcher.dispatch_one_shot(task.clone()).await;
+    result.expect("the submitter does not run it");
+
+    // The build that is loaded here is still judged, by its name too.
+    for component in [None, Some(digest(STRESS))] {
+        task.component = component;
+        let err = dispatcher.dispatch_one_shot(task.clone()).await;
+        let text = err.expect_err("refused").to_string();
+        assert!(text.starts_with("ENTANGLE-E0470"), "{text}");
+    }
+}

@@ -1,12 +1,49 @@
-//! Comparing the component that a worker reports with this node's own copy of
-//! the plugin, when the task does not name one.
+//! Which component runs: what this node checks before it runs a task itself,
+//! and comparing the component that a worker reports with this node's own copy
+//! of the plugin, when the task does not name one.
+
+use std::borrow::Cow;
 
 use entangle_types::task::OneShotTask;
 
-use super::Dispatcher;
+use super::{DispatchError, Dispatcher};
+use crate::determinism::{component_to_run, NotRun};
 use crate::integrity::ReplicaReport;
 
+impl From<NotRun> for DispatchError {
+    fn from(refusal: NotRun) -> Self {
+        match refusal {
+            NotRun::Kernel(e) => e.into(),
+            NotRun::Policy(e) => e.into(),
+        }
+    }
+}
+
 impl Dispatcher {
+    /// `task` as the kernel of this node is to run it. The plugin may have
+    /// been loaded or replaced since the task was submitted, so what is loaded
+    /// now is checked, and the run is bound to it.
+    pub(super) fn checked_here<'a>(
+        &self,
+        task: &'a OneShotTask,
+    ) -> Result<Cow<'a, OneShotTask>, DispatchError> {
+        let component = component_to_run(
+            &self.kernel,
+            &task.plugin,
+            &task.integrity,
+            task.component,
+            task.assume_deterministic,
+        )?;
+        Ok(if component == task.component {
+            Cow::Borrowed(task)
+        } else {
+            Cow::Owned(OneShotTask {
+                component,
+                ..task.clone()
+            })
+        })
+    }
+
     /// Note in each report of another node whether it ran the component that
     /// this node has loaded for exactly this plugin id, and warn when it did
     /// not. That is no fault: `plugins install` builds the plugin on each
