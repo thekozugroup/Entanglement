@@ -364,15 +364,22 @@ async fn a_proof_that_arrives_from_another_address_does_not_fail_the_dial() {
 
     let misplaced = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&misplaced);
+    // The first attempt, by the connection id that the server chose for it.
+    // Its hello takes several packets, each with the proof.
+    let mut first: Option<Vec<u8>> = None;
     let via = on_the_way(server.local_addrs()[0], true, move |datagram, send| {
-        let first_proof = has_token(datagram) && count.load(Ordering::SeqCst) == 0;
-        send(usize::from(first_proof));
-        count.fetch_add(usize::from(first_proof), Ordering::SeqCst);
+        let mut misplace = false;
+        if has_token(datagram) {
+            let id = &datagram[6..][..usize::from(datagram[5])];
+            misplace = first.get_or_insert_with(|| id.to_vec()) == id;
+        }
+        send(usize::from(misplace));
+        count.fetch_add(usize::from(misplace), Ordering::SeqCst);
     });
     let to = IrohPeer::new(server.local_public_key(), via);
     let answer = deadline("request", peer.request(&to, b"hi")).await;
     assert_eq!(answer.expect("dialled again"), b"hi");
-    assert_eq!(misplaced.load(Ordering::SeqCst), 1);
+    assert_ne!(misplaced.load(Ordering::SeqCst), 0);
 }
 
 /// The same with the real addresses of this machine, from which packets go out
