@@ -442,14 +442,16 @@ fn read_limited(path: &Path, max_len: u64, flags: libc::c_int) -> io::Result<(Co
         .read(true)
         .custom_flags(flags | libc::O_NONBLOCK)
         .open(path)?;
-    read_open_file(file, path, max_len)
+    let contents = read_open_file(&file, path, max_len)?;
+    let real = real_path(&file, path)?;
+    Ok((contents, real))
 }
 
 /// Read a file that the caller has opened, for example relative to a directory
 /// handle: at most `max_len` bytes, and only a regular file. `path` is only
 /// used in error messages. Open it with `O_NONBLOCK`, so that a FIFO does not
 /// block the caller before this check.
-pub fn read_open_file(mut file: File, path: &Path, max_len: u64) -> io::Result<Contents> {
+pub fn read_open_file(file: &File, path: &Path, max_len: u64) -> io::Result<Contents> {
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(refused(path, "is not a regular file"));
@@ -465,18 +467,15 @@ pub fn read_open_file(mut file: File, path: &Path, max_len: u64) -> io::Result<C
     }
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
     // One byte more than allowed, to notice a file that grew after the check.
-    (&mut file)
-        .take(max_len.saturating_add(1))
+    file.take(max_len.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max_len {
         return Err(too_large());
     }
-    let contents = Contents {
+    Ok(Contents {
         bytes,
         stamp: FileStamp::from_metadata(&meta),
-    };
-    let real = real_path(&file, path)?;
-    Ok((contents, real))
+    })
 }
 
 fn refused(path: &Path, why: &str) -> io::Error {

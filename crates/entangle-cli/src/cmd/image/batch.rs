@@ -192,7 +192,7 @@ impl Item {
             })
             .and_then(|file| {
                 let mode = file.metadata()?.permissions().mode();
-                let contents = entangle_fsutil::read_open_file(file, &self.input, MAX_FILE)?;
+                let contents = entangle_fsutil::read_open_file(&file, &self.input, MAX_FILE)?;
                 Ok((contents.bytes, mode))
             })
             .map_err(ImageError::io(&self.input))
