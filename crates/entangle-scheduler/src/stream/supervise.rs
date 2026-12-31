@@ -4,8 +4,9 @@
 //! A [`SupervisedStream`] runs one stream over a list of candidate
 //! executors. When an attempt fails in a way that says nothing about the
 //! task — the connection or the executor was lost (`Transport`,
-//! `PeerLost`), the executor could not be reached when opening, or the
-//! scheduler preempted a stall to reassign it
+//! `PeerLost`), the executor could not be reached when opening, it did no
+//! work because it has too many streams (`Busy`) or does not have the plugin
+//! (`PluginNotLoaded`), or the scheduler preempted a stall to reassign it
 //! ([`StallReaction::PreemptAndReassign`](super::StallReaction)) — the
 //! stream is started again **from the task's initial input** on the next
 //! candidate, as a new stream: a fresh task id, and a fresh per-attempt
@@ -13,6 +14,11 @@
 //! error, a policy or capability refusal, a bad signature, a timeout, a
 //! plain cancel or preemption) is final, as for one-shot tasks
 //! ([`crate::retry`]).
+//!
+//! An executor that was lost or busy is tried again when no other candidate
+//! is left. One that does not have the plugin is not. Neither answer costs
+//! reputation. Both mean that no work was done, so an executor that sends one
+//! of them after it delivered a chunk is not believed: the stream ends.
 //!
 //! # Restarting after chunks were delivered
 //!
@@ -37,6 +43,8 @@
 //! soon as it is opened. A stream that needs further input (more turns)
 //! uses a bare [`StreamHandle`], which is never restarted.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -44,7 +52,7 @@ use entangle_types::peer_id::PeerId;
 use entangle_types::task::StreamingTask;
 
 use super::driver::{StreamHandle, StreamOptions, SubmitterReport};
-use super::error::StreamError;
+use super::error::{Reason, Side, StreamError};
 use super::submitter::{ChunkPoll, EndSummary, VerifiedChunk};
 use crate::retry::RetryCause;
 use crate::transport::TransportRouter;
@@ -119,6 +127,27 @@ pub struct StreamAttempt {
     pub error: Option<String>,
 }
 
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// Where the current attempt is. The futures live here, not in the call that
+/// polls them, so a dropped [`SupervisedStream::next`] is resumed by the next
+/// one.
+enum Attempt {
+    /// Waiting for the backoff to pass before `target` is tried, because
+    /// `error` ended the attempt before.
+    Waiting {
+        wait: BoxFuture<()>,
+        target: PeerId,
+        error: StreamError,
+    },
+    /// Opening the stream on [`SupervisedStream::executor`].
+    Opening(BoxFuture<Result<StreamHandle, StreamError>>),
+    /// Streaming.
+    Running(StreamHandle),
+    /// No attempt runs, and none will.
+    Over,
+}
+
 /// A stream restarted on other executors as the task's retry policy
 /// allows. See the module docs.
 pub struct SupervisedStream {
@@ -126,7 +155,7 @@ pub struct SupervisedStream {
     task: StreamingTask,
     candidates: Vec<PeerId>,
     options: StreamOptions,
-    handle: Option<StreamHandle>,
+    attempt: Attempt,
     executor: PeerId,
     epoch: u32,
     delivered: u64,
@@ -168,7 +197,7 @@ impl SupervisedStream {
             task,
             candidates,
             options,
-            handle: None,
+            attempt: Attempt::Over,
             executor: first,
             epoch: 0,
             delivered: 0,
@@ -176,10 +205,9 @@ impl SupervisedStream {
             attempts: Vec::new(),
             terminal: None,
         };
-        match this.start_attempt(None).await {
-            Ok(()) => Ok(this),
-            Err(e) => Err(e),
-        }
+        this.open_attempt();
+        this.start().await?;
+        Ok(this)
     }
 
     /// The executor of the current attempt.
@@ -199,15 +227,21 @@ impl SupervisedStream {
 
     /// The next chunk, or the stream's end. Restarts the stream on another
     /// executor as the module docs describe.
+    ///
+    /// Cancel safe: a call that is dropped before it returns loses neither a
+    /// chunk nor the stream. The next call goes on where it stopped, also
+    /// during the backoff and while an executor is being connected.
     pub async fn next(&mut self) -> SupervisedPoll {
         loop {
             if let Some(done) = &self.terminal {
                 return done.clone();
             }
-            let Some(handle) = self.handle.as_mut() else {
-                let done = SupervisedPoll::Closed(StreamError::Closed(super::Reason::Internal));
-                self.terminal = Some(done.clone());
-                return done;
+            if let Err(e) = self.start().await {
+                return self.end(SupervisedPoll::Closed(e));
+            }
+            let Attempt::Running(handle) = &mut self.attempt else {
+                let internal = StreamError::Closed(Reason::Internal);
+                return self.end(SupervisedPoll::Closed(internal));
             };
             match handle.next().await {
                 ChunkPoll::Chunk(chunk) => {
@@ -219,63 +253,54 @@ impl SupervisedStream {
                     });
                 }
                 ChunkPoll::Ended(end) => {
-                    let done = SupervisedPoll::Ended {
+                    return self.end(SupervisedPoll::Ended {
                         epoch: self.epoch,
                         executor: self.executor,
                         end,
-                    };
-                    self.terminal = Some(done.clone());
-                    return done;
+                    });
                 }
                 ChunkPoll::Pending => continue,
                 ChunkPoll::Closed(error) => {
                     if let Some(last) = self.attempts.last_mut() {
                         last.error = Some(error.to_string());
                     }
-                    let cause = restart_cause(&error);
-                    let refused = match cause {
-                        None => Some("the failure is final"),
+                    let cause = match restart_cause(&error) {
+                        None => Err("the failure is final"),
+                        Some(RetryCause::Busy | RetryCause::Refused) if self.delivered > 0 => {
+                            Err("an executor that delivered chunks cannot have done no work")
+                        }
                         Some(_) if self.delivered > 0 && !self.task.restart_after_delivery => {
-                            Some("chunks were delivered and the task does not opt in to restarts")
+                            Err("chunks were delivered and the task does not opt in to restarts")
                         }
-                        Some(_) => None,
+                        Some(cause) => Ok(cause),
                     };
-                    if let Some(why) = refused {
-                        tracing::debug!(task = %self.task.id, error = %error, why, "stream not restarted");
-                        let done = SupervisedPoll::Closed(self.exhausted(error));
-                        self.terminal = Some(done.clone());
-                        return done;
-                    }
-                    let restarted_after_delivery = self.delivered > 0;
-                    let previous = self.handle.take();
-                    if let Some(old) = previous {
-                        // Collect the old attempt (its executor is already
-                        // gone, or was cancelled).
-                        let _ = old.finish().await;
-                    }
-                    if let Err(e) = self.start_attempt(cause.map(|c| (c, error.clone()))).await {
-                        let done = SupervisedPoll::Closed(e);
-                        self.terminal = Some(done.clone());
-                        return done;
-                    }
-                    if restarted_after_delivery {
-                        self.epoch += 1;
-                        if let Some(last) = self.attempts.last_mut() {
-                            last.epoch = self.epoch;
+                    let next = match cause {
+                        Ok(cause) => self.wait_for_retry(cause, error),
+                        Err(why) => {
+                            tracing::debug!(task = %self.task.id, error = %error, why, "stream not restarted");
+                            Err(self.exhausted(error))
                         }
+                    };
+                    if let Err(e) = next {
+                        return self.end(SupervisedPoll::Closed(e));
                     }
-                    self.delivered = 0;
                 }
             }
         }
     }
 
+    /// Remember how the stream ended.
+    fn end(&mut self, done: SupervisedPoll) -> SupervisedPoll {
+        self.terminal = Some(done.clone());
+        done
+    }
+
     /// Cancel the current attempt and return its report (`None` once the
-    /// stream is over).
-    pub async fn finish(mut self) -> Option<SubmitterReport> {
-        match self.handle.take() {
-            Some(handle) => Some(handle.finish().await),
-            None => None,
+    /// stream is over, or while no attempt runs).
+    pub async fn finish(self) -> Option<SubmitterReport> {
+        match self.attempt {
+            Attempt::Running(handle) => Some(handle.finish().await),
+            Attempt::Waiting { .. } | Attempt::Opening(_) | Attempt::Over => None,
         }
     }
 
@@ -292,104 +317,142 @@ impl SupervisedStream {
         }
     }
 
-    /// Start the next attempt: the first one (`after = None`), or a restart
-    /// after `after` failed the previous one. Moves past executors that
-    /// cannot be reached while attempts and time are left.
-    async fn start_attempt(
-        &mut self,
-        mut after: Option<(RetryCause, StreamError)>,
-    ) -> Result<(), StreamError> {
-        let policy = self.task.retry;
+    /// Bring the attempt that was begun with [`Self::open_attempt`] or
+    /// [`Self::wait_for_retry`] to the point where it streams, moving past
+    /// executors that cannot be reached while attempts and time are left.
+    ///
+    /// Cancel safe: `self` changes only between two awaits, and the futures
+    /// stay in [`Self::attempt`].
+    async fn start(&mut self) -> Result<(), StreamError> {
         loop {
-            let tried: Vec<PeerId> = self.attempts.iter().map(|a| a.executor).collect();
-            let target = match &after {
-                None => Some(self.executor),
-                Some((cause, _)) => {
-                    let fresh = self.candidates.iter().copied().find(|p| !tried.contains(p));
-                    fresh.or_else(|| {
-                        (cause.may_return_to_same_worker() && !tried.is_empty())
-                            .then_some(self.executor)
-                    })
-                }
-            };
-            if let Some((cause, error)) = &after {
-                let made = self.attempts.len();
-                let now = Instant::now();
-                let Some(target) =
-                    target.filter(|_| made < usize::from(policy.attempts()) && now < self.deadline)
-                else {
-                    return Err(self.exhausted(error.clone()));
-                };
-                if let Some(last) = self.attempts.last_mut() {
-                    last.restarted_because = Some(*cause);
-                }
-                if let Some(reg) = &self.options.metrics {
-                    entangle_observability::catalog::scheduler_retry(reg, "stream", cause.label());
-                }
-                let wait = policy
-                    .backoff(u32::try_from(made).unwrap_or(u32::MAX))
-                    .min(self.deadline.saturating_duration_since(now));
-                tracing::info!(
-                    task = %self.task.id,
-                    failed = %self.executor,
-                    next = %target,
-                    cause = cause.label(),
-                    wait_ms = wait.as_millis() as u64,
-                    "restarting the stream from its initial input"
-                );
-                tokio::time::sleep(wait).await;
-                if Instant::now() >= self.deadline {
-                    return Err(self.exhausted(error.clone()));
-                }
-                self.executor = target;
-            }
-            // Every attempt after the first is a new stream: a fresh id
-            // (and so a fresh per-attempt capability token, minted for its
-            // own `Open`), and the time left.
-            let mut attempt = self.task.clone();
-            if !self.attempts.is_empty() {
-                attempt.id = uuid::Uuid::new_v4();
-                attempt.timeout_ms = u64::try_from(
-                    self.deadline
-                        .saturating_duration_since(Instant::now())
-                        .as_millis(),
-                )
-                .unwrap_or(u64::MAX)
-                .max(1);
-            }
-            self.attempts.push(StreamAttempt {
-                executor: self.executor,
-                task_id: attempt.id,
-                epoch: self.epoch,
-                restarted_because: None,
-                error: None,
-            });
-            match self
-                .opener
-                .open(self.executor, &attempt, self.options.clone())
-                .await
-            {
-                Ok(mut handle) => {
-                    // A supervised stream carries its initial input only
-                    // (a restart could not replay more): tell the executor
-                    // no more follows. A failure here shows in `next`.
-                    let _ = handle.finish_input().await;
-                    self.handle = Some(handle);
-                    return Ok(());
-                }
-                Err(e) => {
-                    if let Some(last) = self.attempts.last_mut() {
-                        last.error = Some(e.to_string());
+            match &mut self.attempt {
+                Attempt::Running(_) | Attempt::Over => return Ok(()),
+                Attempt::Waiting {
+                    wait,
+                    target,
+                    error,
+                } => {
+                    wait.as_mut().await;
+                    let (target, error) = (*target, error.clone());
+                    if Instant::now() >= self.deadline {
+                        return Err(self.exhausted(error));
                     }
-                    // Opening failed: only an unreachable executor is moved
-                    // past.
-                    match open_failure_cause(&e) {
-                        Some(cause) => after = Some((cause, e)),
-                        None => return Err(self.exhausted(e)),
-                    }
+                    self.executor = target;
+                    self.open_attempt();
                 }
+                Attempt::Opening(open) => match open.as_mut().await {
+                    Ok(handle) => {
+                        self.attempt = Attempt::Running(handle);
+                        if self.delivered > 0 {
+                            // The new attempt repeats what was delivered.
+                            self.epoch += 1;
+                            if let Some(last) = self.attempts.last_mut() {
+                                last.epoch = self.epoch;
+                            }
+                        }
+                        self.delivered = 0;
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        if let Some(last) = self.attempts.last_mut() {
+                            last.error = Some(e.to_string());
+                        }
+                        // Opening failed: only an unreachable executor is
+                        // moved past.
+                        match open_failure_cause(&e) {
+                            Some(cause) => self.wait_for_retry(cause, e)?,
+                            None => return Err(self.exhausted(e)),
+                        }
+                    }
+                },
             }
         }
+    }
+
+    /// Choose the executor of the next attempt after `error` ended the one
+    /// before, and begin the backoff. `Err` when no candidate, no attempt or
+    /// no time is left.
+    fn wait_for_retry(&mut self, cause: RetryCause, error: StreamError) -> Result<(), StreamError> {
+        let policy = self.task.retry;
+        let previous = std::mem::replace(&mut self.attempt, Attempt::Over);
+        let tried: Vec<PeerId> = self.attempts.iter().map(|a| a.executor).collect();
+        let fresh = self.candidates.iter().copied().find(|p| !tried.contains(p));
+        let target = fresh.or_else(|| {
+            (cause.may_return_to_same_worker() && !tried.is_empty()).then_some(self.executor)
+        });
+        let made = self.attempts.len();
+        let deadline = self.deadline;
+        let Some(target) =
+            target.filter(|_| made < usize::from(policy.attempts()) && Instant::now() < deadline)
+        else {
+            return Err(self.exhausted(error));
+        };
+        if let Some(last) = self.attempts.last_mut() {
+            last.restarted_because = Some(cause);
+        }
+        if let Some(reg) = &self.options.metrics {
+            entangle_observability::catalog::scheduler_retry(reg, "stream", cause.label());
+        }
+        let backoff = policy.backoff(u32::try_from(made).unwrap_or(u32::MAX));
+        tracing::info!(
+            task = %self.task.id,
+            failed = %self.executor,
+            next = %target,
+            cause = cause.label(),
+            wait_ms = backoff.as_millis() as u64,
+            "restarting the stream from its initial input"
+        );
+        let wait = Box::pin(async move {
+            if let Attempt::Running(old) = previous {
+                // Collect the old attempt (its executor is already gone, or
+                // was cancelled).
+                let _ = old.finish().await;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            tokio::time::sleep(backoff.min(left)).await;
+        });
+        self.attempt = Attempt::Waiting {
+            wait,
+            target,
+            error,
+        };
+        Ok(())
+    }
+
+    /// Record an attempt on [`Self::executor`] and begin to open it.
+    fn open_attempt(&mut self) {
+        // Every attempt after the first is a new stream: a fresh id (and so a
+        // fresh per-attempt capability token, minted for its own `Open`), and
+        // the time left.
+        let mut attempt = self.task.clone();
+        if !self.attempts.is_empty() {
+            attempt.id = uuid::Uuid::new_v4();
+            attempt.timeout_ms = u64::try_from(
+                self.deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX)
+            .max(1);
+        }
+        self.attempts.push(StreamAttempt {
+            executor: self.executor,
+            task_id: attempt.id,
+            epoch: self.epoch,
+            restarted_because: None,
+            error: None,
+        });
+        let opener = Arc::clone(&self.opener);
+        let options = self.options.clone();
+        let executor = self.executor;
+        self.attempt = Attempt::Opening(Box::pin(async move {
+            let mut handle = opener.open(executor, &attempt, options).await?;
+            // A supervised stream carries its initial input only (a restart
+            // could not replay more): tell the executor no more follows. A
+            // failure here shows in `next`.
+            let _ = handle.finish_input().await;
+            Ok(handle)
+        }));
     }
 
     /// How long the stream has been running.
@@ -398,12 +461,23 @@ impl SupervisedStream {
     }
 }
 
-/// Why a running stream that failed with `error` may be restarted (see the
-/// module docs).
+/// Why a stream that failed with `error` may be restarted (see the module
+/// docs). A refusal arrives here too: a stream counts as open once its `Open`
+/// frame is on the way.
 pub fn restart_cause(error: &StreamError) -> Option<RetryCause> {
     match error {
         StreamError::Transport(_) | StreamError::PeerLost { .. } => Some(RetryCause::LostAfterSend),
         StreamError::Preempted { reassign: true, .. } => Some(RetryCause::Stalled),
+        StreamError::PeerAborted {
+            by: Side::Executor,
+            reason: Reason::Busy,
+            ..
+        } => Some(RetryCause::Busy),
+        StreamError::PeerAborted {
+            by: Side::Executor,
+            reason: Reason::PluginNotLoaded,
+            ..
+        } => Some(RetryCause::Refused),
         _ => None,
     }
 }
@@ -422,7 +496,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_lost_streams_and_reassignments_restart() {
+    fn only_failures_that_say_nothing_about_the_task_restart() {
         assert_eq!(
             restart_cause(&StreamError::Transport("reset".into())),
             Some(RetryCause::LostAfterSend)
@@ -438,7 +512,27 @@ mod tests {
         };
         assert_eq!(restart_cause(&stall(true)), Some(RetryCause::Stalled));
         assert_eq!(restart_cause(&stall(false)), None);
+        let refusal = |by, reason| StreamError::PeerAborted {
+            by,
+            reason,
+            message: String::new(),
+        };
+        assert_eq!(
+            restart_cause(&refusal(Side::Executor, Reason::Busy)),
+            Some(RetryCause::Busy)
+        );
+        assert_eq!(
+            restart_cause(&refusal(Side::Executor, Reason::PluginNotLoaded)),
+            Some(RetryCause::Refused)
+        );
         for final_error in [
+            refusal(Side::Submitter, Reason::Busy),
+            refusal(Side::Executor, Reason::NotAuthorized),
+            refusal(Side::Executor, Reason::PluginFailed),
+            StreamError::TrustEnded {
+                peer: PeerId::from_public_key_bytes(&[1; 32]),
+                detail: "x".into(),
+            },
             StreamError::Plugin("trap".into()),
             StreamError::Timeout { after_ms: 1 },
             StreamError::SubmitterUnresponsive { waited_ms: 1 },

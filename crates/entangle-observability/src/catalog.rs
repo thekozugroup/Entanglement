@@ -151,9 +151,17 @@ pub const RETRY_KINDS: [&str; 2] = ["one_shot", "stream"];
 /// The values of the `cause` label of [`names::SCHEDULER_RETRIES`]: the
 /// transport failed after the request was sent and before any answer (the
 /// worker crashed or the connection was lost: `lost_after_send`), the peer
-/// could not be reached at all (`unreachable`), or a stalled stream was
-/// preempted and reassigned (`stalled`). Anything else folds into `other`.
-pub const RETRY_CAUSES: [&str; 3] = ["lost_after_send", "unreachable", "stalled"];
+/// could not be reached at all (`unreachable`), a stalled stream was
+/// preempted and reassigned (`stalled`), or a worker did no work because it had
+/// no room (`busy`) or cannot run the request (`refused`). Anything else folds
+/// into `other`.
+pub const RETRY_CAUSES: [&str; 5] = [
+    "lost_after_send",
+    "unreachable",
+    "stalled",
+    "busy",
+    "refused",
+];
 
 /// The values of the `event` label of [`names::SCHEDULER_SPECULATIVE`]: a
 /// backup copy was started (`launched`), its result was the one used

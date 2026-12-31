@@ -1653,7 +1653,7 @@ scrape_configs:
 | `entangle_mesh_peers` | gauge | `state` (`trusted`, `observer`, `revoked`, `sighted`) | Peer-store (one per trust level) and mDNS counts. `sighted` is unauthenticated and exists only with `mesh.local`. |
 | `entangle_scheduler_inflight_tasks` | gauge | — | Tasks inside the dispatcher right now. The dispatcher places and runs immediately and has **no queue**, so this is the saturation signal. |
 | `entangle_scheduler_workers` | gauge | — | Live workers in the scheduler pool. |
-| `entangle_scheduler_retries_total` | counter | `kind` (`one_shot`, `stream`), `cause` (`lost_after_send`, `unreachable`, `stalled`) | Attempts the scheduler retried (§11 *Failure handling*, §17): the transport failed after the request was sent (worker crash, lost connection), the worker could not be reached, or a stalled stream was preempted to be reassigned. |
+| `entangle_scheduler_retries_total` | counter | `kind` (`one_shot`, `stream`), `cause` (`lost_after_send`, `unreachable`, `stalled`, `busy`, `refused`) | Attempts the scheduler retried (§11 *Failure handling*, §17): the transport failed after the request was sent (worker crash, lost connection), the worker could not be reached, a stalled stream was preempted to be reassigned, or the executor of a stream did no work because it had no free slot (`busy`) or does not have the plugin (`refused`). |
 | `entangle_scheduler_speculative_total` | counter | `event` (`launched`, `won`, `lost`, `cancelled`) | Speculative backup copies of slow attempts: started, whose result was used (`won`) or not (`lost`), and copies cancelled because the other copy answered first. |
 | `entangle_scheduler_streams_stalled_total` | counter | `outcome` (`preempted`, `extended`, `reassigned`, `waited`) | Stalls a submitter observed on its streams, by what the scheduler did (§17). Never labelled by peer. |
 | `entangle_mesh_tailscale_state` | gauge | `state` (`active`, `stopped`, `uninstalled`, `unknown`) | One-hot: 1 for the tailnet state the liveness poller last confirmed (`unknown` until the first poll). **Absent unless `mesh.tailscale` is running.** |
@@ -2369,12 +2369,15 @@ does it count towards "second": it is the consumer's doing.
 
 A `SupervisedStream` (library) runs a stream over candidate executors. When
 an attempt is lost (transport failure, `peer-lost`), its executor cannot be
-reached, or a stall is preempted to be reassigned, the stream restarts **from
-its initial input** on the next candidate — a new stream with a fresh task id
+reached, has no free slot (`busy`) or does not have the plugin
+(`plugin-not-loaded`), or a stall is preempted to be reassigned, the stream
+restarts **from its initial input** on the next candidate — a new stream with a fresh task id
 and capability token — within the task's retry policy and deadline. Anything
 else (a plugin error, a refusal, a bad signature, a timeout, a plain cancel)
 is final.
 
+* An executor that was lost or busy is tried again when no other candidate is
+  left. One without the plugin is not. Neither loses reputation for its answer.
 * Before the consumer received any chunk, the restart is transparent.
 * After chunks were delivered, the stream restarts only when the task opts in
   (`restart_after_delivery`); the restart produces the whole output again

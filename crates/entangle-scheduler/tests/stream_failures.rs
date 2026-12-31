@@ -117,6 +117,10 @@ enum Behaviour {
     /// Accepts, sends this many signed chunks, then sends nothing more
     /// (answering pings, holding credit).
     StallAfter(u64),
+    /// Refuses the first `times` streams with this reason, then is healthy.
+    Refuse { reason: Reason, times: usize },
+    /// Accepts, sends one signed chunk, then claims that it is busy.
+    BusyAfterChunk,
 }
 
 struct Executor {
@@ -164,8 +168,28 @@ impl StreamOpener for Opener {
         self.opens
             .lock()
             .push((executor, *task.id.as_bytes(), had_token));
+        let earlier = self
+            .opens
+            .lock()
+            .iter()
+            .filter(|(peer, ..)| *peer == executor)
+            .count()
+            - 1;
         match ex.behaviour {
-            Behaviour::Healthy => {
+            Behaviour::Refuse { reason, times } if earlier < times => {
+                tokio::spawn(refuse(exec_io, reason));
+            }
+            Behaviour::BusyAfterChunk => {
+                let key = ex.key.clone();
+                tokio::spawn(async move {
+                    let mut io = scripted(exec_io, key, 1, false).await.expect("the stream");
+                    let busy = Frame::error(Reason::Busy, "too many streams");
+                    let _ = io.send(&encode_frame(&busy).unwrap()).await;
+                    let _ = io.finish().await;
+                    while let Ok(Some(_)) = io.recv().await {}
+                });
+            }
+            Behaviour::Healthy | Behaviour::Refuse { .. } => {
                 let server = StreamServer::new(
                     Arc::clone(&self.kernel),
                     Arc::new(StaticAllowlist::new().allow(peer_of(&self.submitter))),
@@ -193,14 +217,19 @@ impl StreamOpener for Opener {
 }
 
 /// A scripted executor: accept, send `n` signed chunks (`chunk-<i>`), then
-/// drop the stream (`stall = false`) or keep it open answering pings and
-/// sending nothing (`stall = true`).
-async fn scripted(mut io: FramedStream, key: IdentityKeyPair, n: u64, stall: bool) {
+/// hand the stream back (`stall = false`; dropping it is a crash) or keep it
+/// open answering pings and sending nothing (`stall = true`).
+async fn scripted(
+    mut io: FramedStream,
+    key: IdentityKeyPair,
+    n: u64,
+    stall: bool,
+) -> Option<FramedStream> {
     let Ok(Some(bytes)) = io.recv().await else {
-        return;
+        return None;
     };
     let Ok(Frame::Open(open)) = decode_frame(&bytes, Side::Submitter) else {
-        return;
+        return None;
     };
     let accepted = Frame::Accepted(AcceptedFrame {
         observed_policy_hash: open.policy_hash,
@@ -219,11 +248,11 @@ async fn scripted(mut io: FramedStream, key: IdentityKeyPair, n: u64, stall: boo
             signature,
         });
         if io.send(&encode_frame(&frame).unwrap()).await.is_err() {
-            return;
+            return None;
         }
     }
     if !stall {
-        return; // the connection dies with `io`
+        return Some(io);
     }
     while let Ok(Some(bytes)) = io.recv().await {
         if let Ok(Frame::Ping { seq, ts_ms }) = decode_frame(&bytes, Side::Submitter) {
@@ -231,6 +260,17 @@ async fn scripted(mut io: FramedStream, key: IdentityKeyPair, n: u64, stall: boo
                 .send(&encode_frame(&Frame::Pong { seq, ts_ms }).unwrap())
                 .await;
         }
+    }
+    None
+}
+
+/// An executor that answers the `Open` with `reason` and does no work.
+async fn refuse(mut io: FramedStream, reason: Reason) {
+    if let Ok(Some(_)) = io.recv().await {
+        let error = Frame::error(reason, "refused");
+        let _ = io.send(&encode_frame(&error).unwrap()).await;
+        let _ = io.finish().await;
+        while let Ok(Some(_)) = io.recv().await {}
     }
 }
 
@@ -454,6 +494,123 @@ async fn a_refused_stream_is_not_restarted() {
         other => panic!("expected the refusal, got {other:?}"),
     }
     assert_eq!(s.opener.opened().len(), 1);
+}
+
+/// An executor without room, or without the plugin, did no work: the stream
+/// moves to the next one, which costs one attempt and no reputation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_executor_that_cannot_take_the_stream_is_passed_over() {
+    for (reason, cause) in [
+        (Reason::Busy, RetryCause::Busy),
+        (Reason::PluginNotLoaded, RetryCause::Refused),
+    ] {
+        let refuses = Behaviour::Refuse { reason, times: 9 };
+        let s = setup(&[refuses, Behaviour::Healthy]).await;
+        let reg = Registry::new();
+        let reputation = Arc::new(ReputationStore::new());
+        let before = reputation.get(&s.peers[0], PolicyKind::None);
+        let options = StreamOptions {
+            reputation: Some(Arc::clone(&reputation)),
+            ..s.options(&reg)
+        };
+        let mut stream = s.supervise(s.task(3), options).await;
+        let (chunks, end) = drain(&mut stream).await;
+        assert_eq!(chunks.len(), 3, "{reason}");
+        assert!(chunks.iter().all(|(epoch, _)| *epoch == 0));
+        assert!(
+            matches!(&end, SupervisedPoll::Ended { executor, .. } if *executor == s.peers[1]),
+            "{end:?}"
+        );
+        assert_eq!(stream.attempts()[0].restarted_because, Some(cause));
+        assert_eq!(retries(&reg, cause.label()), 1.0);
+        assert_eq!(reputation.get(&s.peers[0], PolicyKind::None), before);
+    }
+}
+
+/// With one candidate only, a busy executor is asked again after the backoff.
+/// One that does not have the plugin will not have it then either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_busy_executor_is_tried_again() {
+    let refuse_once = |reason| Behaviour::Refuse { reason, times: 1 };
+    let s = setup(&[refuse_once(Reason::Busy)]).await;
+    let mut stream = s.supervise(s.task(3), s.options(&Registry::new())).await;
+    let (chunks, end) = drain(&mut stream).await;
+    assert_eq!(chunks.len(), 3);
+    assert!(matches!(end, SupervisedPoll::Ended { .. }), "{end:?}");
+    assert_eq!(stream.attempts().len(), 2);
+
+    let s = setup(&[refuse_once(Reason::PluginNotLoaded)]).await;
+    let mut stream = s.supervise(s.task(3), s.options(&Registry::new())).await;
+    let (chunks, end) = drain(&mut stream).await;
+    assert!(chunks.is_empty());
+    assert!(
+        matches!(
+            &end,
+            SupervisedPoll::Closed(StreamError::PeerAborted {
+                reason: Reason::PluginNotLoaded,
+                ..
+            })
+        ),
+        "{end:?}"
+    );
+    assert_eq!(s.opener.opened().len(), 1);
+}
+
+/// "Busy" after a chunk contradicts itself. It does not start the stream
+/// again, not even for a task that permits a restart after a delivery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_after_a_chunk_is_final() {
+    let s = setup(&[Behaviour::BusyAfterChunk, Behaviour::Healthy]).await;
+    let mut task = s.task(3);
+    task.restart_after_delivery = true;
+    let mut stream = s.supervise(task, s.options(&Registry::new())).await;
+    let (chunks, end) = drain(&mut stream).await;
+    assert_eq!(chunks.len(), 1);
+    assert!(
+        matches!(
+            &end,
+            SupervisedPoll::Closed(StreamError::PeerAborted {
+                reason: Reason::Busy,
+                ..
+            })
+        ),
+        "{end:?}"
+    );
+    assert_eq!(s.opener.opened().len(), 1);
+}
+
+/// A consumer that gives up waiting during the backoff (a timeout, a
+/// `select!`) and asks again gets the stream, started once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_next_dropped_during_the_backoff_resumes_the_restart() {
+    let s = setup(&[Behaviour::CrashAfter(0), Behaviour::Healthy]).await;
+    let mut task = s.task(3);
+    task.retry.backoff_ms = 1_500;
+    task.retry.max_backoff_ms = 1_500;
+    let mut stream = s.supervise(task, s.options(&Registry::new())).await;
+    let mut dropped = 0;
+    let first = deadline("the first chunk", async {
+        loop {
+            match tokio::time::timeout(Duration::from_millis(100), stream.next()).await {
+                Ok(poll) => break poll,
+                Err(_) => dropped += 1,
+            }
+        }
+    })
+    .await;
+    assert!(
+        dropped >= 5,
+        "the backoff was waited for in {dropped} calls"
+    );
+    assert!(
+        matches!(&first, SupervisedPoll::Chunk(c) if c.chunk.seq == 0),
+        "{first:?}"
+    );
+    let (chunks, end) = drain(&mut stream).await;
+    assert_eq!(chunks.len(), 2);
+    assert!(matches!(end, SupervisedPoll::Ended { .. }), "{end:?}");
+    assert_eq!(s.opener.opened().len(), 2, "one restart");
+    assert_eq!(stream.attempts().len(), 2);
 }
 
 // ═════════════════════════════════════════════════════════════════════════
