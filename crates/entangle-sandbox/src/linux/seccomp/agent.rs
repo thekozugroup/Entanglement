@@ -1,8 +1,8 @@
 //! The seccomp program of an agent session (see [`crate::agent`]).
 //!
 //! Narrower than the native-plugin program in the parent module: an agent
-//! is an interactive tool that runs shells, so process groups, sessions,
-//! keyrings and priorities are left alone. What it refuses:
+//! is an interactive tool that runs shells, so process groups, sessions and
+//! keyrings are left alone. What it refuses:
 //!
 //! ```text
 //!   arch != native            -> KILL_PROCESS   (no i386/x32 bypass)
@@ -12,6 +12,10 @@
 //!   nr == setns               -> ERRNO(EPERM)
 //!   nr == unshare|clone with a CLONE_NEW* flag -> ERRNO(EPERM)
 //!   nr == prlimit64 on pid != 0   -> ERRNO(EPERM)   (limits of other processes)
+//!   in a session with a control group:
+//!     nr == sched_set{param,scheduler,affinity,attr} on pid != 0
+//!                                   -> ERRNO(EPERM)
+//!     nr == setpriority unless (PROCESS, 0) -> ERRNO(EPERM)
 //!   nr == ioctl:
 //!     request is TIOCSTI | TIOCLINUX  -> ERRNO(EPERM)   (terminal input injection)
 //!     otherwise                       -> ALLOW
@@ -35,9 +39,10 @@
 //! ```
 
 use super::{
-    deny, deny_fast_open, flags_block, guarded, jump, self_only_block, socket_block, stmt, Arch,
-    Filter, Sockets, CSIGNAL, JEQ_K, LD_W_ABS, NAMESPACE_FLAGS, NATIVE, OFF_ARCH, OFF_ARG1_LO,
-    OFF_NR, RET_ALLOW, RET_ENOSYS, RET_EPERM, RET_K, RET_KILL_PROCESS, X32_SYSCALL_BIT,
+    deny, deny_fast_open, flags_block, guarded, jump, self_only_block, socket_block, stmt,
+    which_who_block, Arch, Filter, Sockets, CSIGNAL, JEQ_K, LD_W_ABS, NAMESPACE_FLAGS, NATIVE,
+    OFF_ARCH, OFF_ARG1_LO, OFF_NR, PRIO_PROCESS, RET_ALLOW, RET_ENOSYS, RET_EPERM, RET_K,
+    RET_KILL_PROCESS, X32_SYSCALL_BIT,
 };
 
 const JGE_K: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
@@ -73,9 +78,10 @@ fn ioctl_block() -> [libc::sock_filter; 5] {
     ]
 }
 
-/// Which sockets the agent may create, besides `NETLINK_ROUTE`.
+/// What differs between sessions. The sockets are those that the agent may
+/// create, besides `NETLINK_ROUTE`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct AgentSockets {
+pub(crate) struct AgentRules {
     /// `AF_UNIX`. Otherwise only connected pairs, which runtimes use for the
     /// pipes to their children: such a pair cannot be pointed at another
     /// socket, but a `SOCK_DGRAM` pair can send to any of them.
@@ -83,11 +89,15 @@ pub(crate) struct AgentSockets {
     /// Landlock's TCP rules are all that limits connections, so every IP
     /// socket has to be a TCP socket.
     pub(crate) tcp_only: bool,
+    /// The session has a control group. The process that counts its CPU time
+    /// has to run in time, so the agent may change priority, scheduling and
+    /// processor affinity only for itself, with pid 0.
+    pub(crate) group: bool,
 }
 
-impl AgentSockets {
+impl AgentRules {
     /// The rules for `socket` and for `socketpair`.
-    fn rules(self) -> [Vec<(libc::c_int, Sockets)>; 2] {
+    fn sockets(self) -> [Vec<(libc::c_int, Sockets)>; 2] {
         let ip = if self.tcp_only {
             Sockets::Tcp
         } else {
@@ -111,7 +121,7 @@ impl AgentSockets {
 }
 
 /// Assemble the agent program for `arch`.
-pub(crate) fn assemble(arch: Arch, sockets: AgentSockets) -> Vec<libc::sock_filter> {
+pub(crate) fn assemble(arch: Arch, rules: AgentRules) -> Vec<libc::sock_filter> {
     let nr = arch.nr;
     let mut p = vec![
         stmt(LD_W_ABS, OFF_ARCH),
@@ -131,11 +141,22 @@ pub(crate) fn assemble(arch: Arch, sockets: AgentSockets) -> Vec<libc::sock_filt
     // The process that counts the CPU time of the session runs as the same
     // user, and Landlock does not hook this call. `ulimit` uses pid 0.
     guarded(&mut p, nr.prlimit64, &self_only_block());
+    if rules.group {
+        for call in [
+            nr.sched_setparam,
+            nr.sched_setscheduler,
+            nr.sched_setaffinity,
+            nr.sched_setattr,
+        ] {
+            guarded(&mut p, call, &self_only_block());
+        }
+        guarded(&mut p, nr.setpriority, &which_who_block(PRIO_PROCESS));
+    }
     guarded(&mut p, ioctl_nr(arch), &ioctl_block());
-    let [socket, pair] = sockets.rules();
+    let [socket, pair] = rules.sockets();
     guarded(&mut p, nr.socket, &socket_block(&socket));
     guarded(&mut p, nr.socketpair, &socket_block(&pair));
-    if sockets.tcp_only {
+    if rules.tcp_only {
         deny_fast_open(&mut p, &nr);
     }
     p.push(stmt(RET_K, RET_ALLOW));
@@ -144,9 +165,9 @@ pub(crate) fn assemble(arch: Arch, sockets: AgentSockets) -> Vec<libc::sock_filt
 
 /// The agent filter for the running architecture, or `None` if this crate
 /// has no syscall table for it.
-pub(crate) fn filter(sockets: AgentSockets) -> Option<Filter> {
+pub(crate) fn filter(rules: AgentRules) -> Option<Filter> {
     NATIVE.map(|arch| Filter {
-        prog: assemble(arch, sockets),
+        prog: assemble(arch, rules),
     })
 }
 
@@ -163,7 +184,7 @@ mod tests {
     #[test]
     fn socket_families_and_types() {
         for arch in [X86_64, AARCH64] {
-            let p = assemble(arch, AgentSockets::default());
+            let p = assemble(arch, AgentRules::default());
             let sock =
                 |fam: i32, ty: i32| run(&p, arch.audit_arch, arch.nr.socket, fam as u32, ty as u32);
             let pair = |fam: i32, ty: i32| {
@@ -232,9 +253,9 @@ mod tests {
             for unix in [false, true] {
                 let p = assemble(
                     arch,
-                    AgentSockets {
+                    AgentRules {
                         unix,
-                        tcp_only: false,
+                        ..AgentRules::default()
                     },
                 );
                 let call = |nr, ty: i32| {
@@ -253,13 +274,13 @@ mod tests {
     fn with_landlock_rules_every_ip_socket_is_tcp() {
         const MPTCP: u32 = 262;
         for arch in [X86_64, AARCH64] {
-            let elsewhere = assemble(arch, AgentSockets::default());
+            let elsewhere = assemble(arch, AgentRules::default());
             assert!(!refuses_fast_open(&elsewhere, arch));
             let p = assemble(
                 arch,
-                AgentSockets {
-                    unix: false,
+                AgentRules {
                     tcp_only: true,
+                    ..AgentRules::default()
                 },
             );
             assert!(refuses_fast_open(&p, arch));
@@ -280,7 +301,7 @@ mod tests {
     #[test]
     fn namespaces_io_uring_and_foreign_architectures_are_refused() {
         let a = X86_64;
-        let p = assemble(a, AgentSockets::default());
+        let p = assemble(a, AgentRules::default());
         let call = |nr: u32, arg0: u32| run(&p, a.audit_arch, nr, arg0, 0);
         assert_eq!(call(a.nr.io_uring_setup, 0), RET_EPERM);
         assert_eq!(call(a.nr.clone3, 0), RET_ENOSYS);
@@ -304,7 +325,7 @@ mod tests {
     fn terminal_injection_ioctls_are_refused() {
         // ioctl is 16 on x86_64, 29 in the generic table (aarch64, riscv64).
         for (arch, ioctl) in [(X86_64, 16u32), (AARCH64, 29u32)] {
-            let p = assemble(arch, AgentSockets::default());
+            let p = assemble(arch, AgentRules::default());
             let io = |req: u32| run(&p, arch.audit_arch, ioctl, 0, req);
             assert_eq!(io(libc::TIOCSTI as u32), RET_EPERM);
             assert_eq!(io(0x541C), RET_EPERM); // TIOCLINUX
@@ -325,7 +346,7 @@ mod tests {
     #[test]
     fn only_netlink_route_is_allowed() {
         for arch in [X86_64, AARCH64] {
-            let p = assemble(arch, AgentSockets::default());
+            let p = assemble(arch, AgentRules::default());
             let nl = |proto: i32| {
                 run3(
                     &p,
@@ -354,10 +375,41 @@ mod tests {
     #[test]
     fn limits_of_other_processes_are_refused() {
         for arch in [X86_64, AARCH64] {
-            let p = assemble(arch, AgentSockets::default());
+            let p = assemble(arch, AgentRules::default());
             let on = |pid: u32| run(&p, arch.audit_arch, arch.nr.prlimit64, pid, 0);
             assert_eq!(on(0), RET_ALLOW);
             assert_eq!(on(1234), RET_EPERM);
+        }
+    }
+
+    #[test]
+    fn with_a_control_group_the_agent_schedules_only_itself() {
+        const PROCESS: u32 = libc::PRIO_PROCESS as u32;
+        const GROUP: u32 = libc::PRIO_PGRP as u32;
+        const USER: u32 = libc::PRIO_USER as u32;
+        for arch in [X86_64, AARCH64] {
+            for (group, other) in [(false, RET_ALLOW), (true, RET_EPERM)] {
+                let rules = AgentRules {
+                    group,
+                    ..AgentRules::default()
+                };
+                let p = assemble(arch, rules);
+                let call = |nr, arg0, arg1| run(&p, arch.audit_arch, nr, arg0, arg1);
+                for nr in [
+                    arch.nr.sched_setparam,
+                    arch.nr.sched_setscheduler,
+                    arch.nr.sched_setaffinity,
+                    arch.nr.sched_setattr,
+                ] {
+                    assert_eq!(call(nr, 0, 1), RET_ALLOW, "nr {nr}");
+                    assert_eq!(call(nr, 1234, 1), other, "nr {nr}");
+                }
+                let nr = arch.nr.setpriority;
+                assert_eq!(call(nr, PROCESS, 0), RET_ALLOW);
+                for (which, who) in [(PROCESS, 1234), (GROUP, 0), (USER, 0)] {
+                    assert_eq!(call(nr, which, who), other, "which {which}, who {who}");
+                }
+            }
         }
     }
 
@@ -365,7 +417,7 @@ mod tests {
     #[test]
     fn process_groups_sessions_and_everything_else_are_allowed() {
         let a = X86_64;
-        let p = assemble(a, AgentSockets::default());
+        let p = assemble(a, AgentRules::default());
         for nr in [a.nr.setsid, a.nr.setpgid, a.nr.keyctl, a.nr.setpriority] {
             assert_eq!(run(&p, a.audit_arch, nr, 1234, 0), RET_ALLOW, "nr {nr}");
         }

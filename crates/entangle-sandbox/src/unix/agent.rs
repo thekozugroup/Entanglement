@@ -121,9 +121,10 @@ pub(crate) fn confine(
     };
     let seccomp = if plan.seccomp {
         Some(
-            seccomp::agent::filter(seccomp::agent::AgentSockets {
+            seccomp::agent::filter(seccomp::agent::AgentRules {
                 unix: plan.unix_sockets,
                 tcp_only,
+                group: group.is_some(),
             })
             .ok_or_else(|| {
                 AgentSandboxError::Setup("no syscall table for this architecture".into())
