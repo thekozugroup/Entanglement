@@ -132,7 +132,7 @@ Distribution and release
 - Optional cosign signature on plugins (`plugins build --cosign`), required by `[trust] require_cosign` for every install and load; the Ed25519 signature stays required. With the setting on, a build from the catalog is refused, because it has no such signature (`ENTANGLE-E0231`). A `cosign` program that does not answer does not hold up the daemon, which tries again later.
 - `entangle release verify` (Ed25519 release key and cosign, identity pinned to the tag); `entangle release key split|combine` (2 of 3 by default).
 - Release workflows: a tag builds each target twice and creates a signed draft; a separate manual run checks that the commit is on `main`, the CI results, current advisories and every file again, then publishes it. Linux programs need glibc 2.35 or later.
-- Acceptance scripts (`scripts/acceptance`) check the programs on a LAN, behind NAT, on a private tailnet, with a real Docker daemon and from a release archive; `docs/testing.md` describes them. CI also checks links and anchors in the Markdown files.
+- Acceptance scripts (`scripts/acceptance`) check the programs on a LAN, behind NAT, on a private tailnet, with a real Docker daemon, from a release archive, and in a virtual machine with systemd control groups; `docs/testing.md` describes them. CI also checks links and anchors in the Markdown files.
 - CI runs the tests of every catalog plugin and calls each of them once (`scripts/catalog-smoke.py`), and runs the tests that need multicast in a private network namespace (`scripts/ci/multicast-tests.sh`).
 - Maintainer checks `cargo xtask bus-factor`, `commit-share`, `maintainers-check` and `rotation-note-check`; a daily advisory check of all lockfiles; key ceremony and shutdown documents under `docs/governance/`.
 
@@ -163,7 +163,8 @@ Tokens
 - An `entangle` command whose output is no longer read (`entangle ... | head -1`) ends without a message, with status 141.
 - `security set-max-tier`, `config reload` and `plugins disable` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`). While `set-max-tier` works without a daemon, no daemon starts. `entangle uninstall --purge` refuses while a daemon uses `~/.entangle` (`E0890`).
 - When a task fails on another node, the submitter gets the error code, the limit that was reached or the plugin's own answer. The complete error is in the log of that node.
-- The daemon logs a plugin load that it refuses. When it refuses requests of peers, it logs one warning for each peer and reason, then at most one a minute with the number of refusals.
+- The daemon logs a plugin load that it refuses. When it refuses requests of peers, it logs one warning for each peer and reason, then at most one a minute with the number of refusals; peers that may not run work here have a log of their own. Refused streams are counted in `entangle_remote_stream_refusals_total`.
+- An entry of `peers.toml` whose key does not belong to its id is refused like a revoked peer, also with `acl-mode = "trust-tailnet"`, until it is corrected, paired again or removed. A change of another entry no longer drops it.
 - `entangle release verify` needs a writable `~/.entangle` and creates it if it is missing.
 - When a peer is revoked or removed, its open iroh connection takes no new request, and is closed about 3 s after its running work has ended.
 - `entangle doctor` checks the whole `config.toml`, the limits in `[agent]`, peer trust, the daemon's user, the agent sandbox, and the `wasm32-wasip2` target of the Rust release that a new plugin would pin. The daemon warns when it runs as root.

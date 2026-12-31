@@ -339,8 +339,9 @@ class Scripts(unittest.TestCase):
             self.assertIn("--relay", text)
 
     def test_every_script_explains_itself(self):
+        not_started_by_hand = {"lib.py", "vm_guest.py"}
         for path in sorted(ACCEPTANCE.glob("*.py")):
-            if path.name == "lib.py":
+            if path.name in not_started_by_hand:
                 continue
             with self.subTest(path.name):
                 self.assertTrue(os.access(path, os.X_OK), "not executable")
