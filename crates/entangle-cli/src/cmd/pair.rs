@@ -40,12 +40,13 @@ use anyhow::{bail, Context};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use clap::Args;
+use entangle_mesh_iroh::MeshIroh;
 use entangle_pairing::confirm::CONFIRM_TIMEOUT;
 use entangle_pairing::grant;
 use entangle_pairing::mesh::{
     dial_and_pair, discover_pairing_hosts, format_node_addr, parse_node_addr,
     start_pairing_transport, PairingCandidate, PairingListener, PairingMeshError, PairingTarget,
-    PairingTransportExt as _, DEFAULT_PAIRING_BIND,
+    PairingTransportExt as _, DEFAULT_PAIRING_BIND, RELAY_WAIT,
 };
 use entangle_pairing::net::{
     sanitize_display_name, AbortReason, HostConfig, PairingNetError, RejectReason,
@@ -61,6 +62,8 @@ use entangle_pairing::{
 use entangle_peers::TrustedPeer;
 use entangle_signing::{IdentityKeyPair, IdentityPublicKey, Signature};
 use entangle_types::peer_id::PeerId;
+use entangle_types::text::clean_line;
+use tokio::time::Instant;
 
 use crate::cmd::pairfinish::{self, TrustFiles};
 use crate::cmd::pairlog::Tried;
@@ -298,7 +301,9 @@ fn decode_blob<T: serde::de::DeserializeOwned>(prefix: &str, blob: &str) -> anyh
     let json = URL_SAFE_NO_PAD
         .decode(rest.as_bytes())
         .context("base64 decode failed — is the blob intact?")?;
-    serde_json::from_slice(&json).context("JSON decode failed")
+    // The decoder repeats parts of the blob, which another device made.
+    serde_json::from_slice(&json)
+        .map_err(|e| anyhow::anyhow!(clean_line(&e.to_string(), 200)).context("JSON decode failed"))
 }
 
 // ── I/O helpers ───────────────────────────────────────────────────────────────
@@ -668,7 +673,9 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
         files: &files,
         role: "show-code",
         network: &network,
-        addresses: listener.node_addrs(),
+        endpoint: listener.transport(),
+        // It has waited for a relay already.
+        relay_by: Instant::now(),
         tried,
     };
     let result = decide_and_store(end, pending).await;
@@ -684,8 +691,11 @@ struct Ending<'a> {
     /// For the log of attempts.
     role: &'static str,
     network: &'a PairNetwork,
-    /// What the pairing endpoint shows as its addresses.
-    addresses: Vec<String>,
+    /// The pairing endpoint. Where it can be reached is read after both
+    /// answers, when it has found its relay.
+    endpoint: &'a MeshIroh,
+    /// Until when to wait for that relay.
+    relay_by: Instant,
     tried: Vec<Tried>,
 }
 
@@ -762,7 +772,7 @@ async fn decide(
         end.identity,
         accepted,
         record,
-        end.network.daemon_address(&end.addresses),
+        end.network.address_for_later(end.endpoint, end.relay_by),
         |address| end.network.accept_address(address),
         interrupt.pressed(),
     )
@@ -797,9 +807,10 @@ fn peer_record(paired: &PairedPeer) -> anyhow::Result<TrustedPeer> {
     .context("refusing to store a peer whose id does not match its public key")
 }
 
-/// Ctrl-C from the moment the user is asked. Before that it ends the program
-/// at once; from here on the other device is told, and a token that was sent
-/// is revoked.
+/// Ctrl-C from the moment the user is asked, or on the copy-paste channel
+/// from the moment a token exists. Before that it ends the program at once;
+/// from here on the other device is told if it is connected, and a token that
+/// was sent is revoked.
 struct Interrupt {
     pressed: tokio::sync::watch::Receiver<bool>,
     ended: Arc<AtomicBool>,
@@ -842,6 +853,27 @@ impl Interrupt {
         if pressed.wait_for(|p| *p).await.is_err() {
             // No signal can be received here.
             std::future::pending::<()>().await;
+        }
+    }
+
+    /// Run `work`, which may block on a terminal or a file, on a thread of its
+    /// own, and give up at Ctrl-C. The thread is then left behind: the command
+    /// ends next.
+    async fn or_stopped<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let (tx, done) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        tokio::select! {
+            biased;
+            done = done => done.context("the step did not finish")?,
+            () = self.pressed() => {
+                eprintln!();
+                bail!("stopped. The pairing was not finished, and nothing of it was stored")
+            }
         }
     }
 
@@ -946,6 +978,7 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
             return Err(err);
         }
     };
+    let relay_by = Instant::now() + RELAY_WAIT;
     let pending = dial_and_pair(&transport, target.clone(), &kp, &display_name, code).await;
     let dial_target = format!(
         "{} ({})",
@@ -986,7 +1019,8 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
         files: &files,
         role: "enter-code",
         network: &network,
-        addresses: transport.node_addrs_with_relay(),
+        endpoint: &transport,
+        relay_by,
         tried,
     };
     let result = decide_and_store(end, pending).await;
@@ -1374,6 +1408,8 @@ async fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
     let paired = paired_peer(&their_pubkey_arr, &accept.responder_display_name);
     report_pairing(&paired, fp, &their_pubkey_arr);
     ask_user(&args).await?;
+    // From here until the end Ctrl-C revokes the token.
+    let interrupt = Interrupt::install().await;
     let issued = files.begin(&kp, peer_record(&paired)?)?;
 
     // Build and emit FINALIZE blob (initiator signs too).
@@ -1388,11 +1424,14 @@ async fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
     if args.emit_finalize_file.is_none() {
         eprintln!("\nPaste this FINALIZE blob to the other device:\n");
     }
-    write_blob(args.emit_finalize_file.as_deref(), &fin_blob)?;
+    let to = args.emit_finalize_file.clone();
+    interrupt
+        .or_stopped(move || write_blob(to.as_deref(), &fin_blob))
+        .await?;
 
     let received = match early {
         Some(token) => token,
-        None => read_grant(&args, &their_pubkey_arr, peer_id)?,
+        None => read_grant(&args, &their_pubkey_arr, peer_id, &interrupt).await?,
     };
     issued.store(Some(&received), None)?;
     eprintln!("✓ added to {}", files.path().display());
@@ -1401,14 +1440,25 @@ async fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
 
 /// Read and check the GRANT blob: the responder's capability token for this
 /// device.
-fn read_grant(args: &PairArgs, issuer: &[u8; 32], own_id: PeerId) -> anyhow::Result<Vec<u8>> {
-    let raw = if args.consume_grant_file.is_some() {
-        read_blob_line(args.consume_grant_file.as_deref(), "")
+async fn read_grant(
+    args: &PairArgs,
+    issuer: &[u8; 32],
+    own_id: PeerId,
+    interrupt: &Interrupt,
+) -> anyhow::Result<Vec<u8>> {
+    let from = args.consume_grant_file.clone();
+    let prompt = if from.is_some() {
+        ""
     } else {
         eprintln!("\nWaiting for GRANT blob (the other device prints it after the FINALIZE blob):");
-        read_blob_line(None, "> ")
-    }
-    .context("no GRANT blob; the pairing was not finished and nothing was stored")?;
+        "> "
+    };
+    let raw = interrupt
+        .or_stopped(move || {
+            read_blob_line(from.as_deref(), prompt)
+                .context("no GRANT blob; the pairing was not finished and nothing was stored")
+        })
+        .await?;
     let message: PairingGrant =
         decode_blob(PREFIX_GRANT, &raw).context("failed to decode GRANT blob")?;
     grant::check(&message.capability_token_hex, issuer, own_id)
@@ -1520,6 +1570,8 @@ async fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
     // Both users agreed: this one by entering the code, the other one by
     // sending FINALIZE.
     let paired = paired_peer(&their_pubkey_arr, &their_name);
+    // From here until the end Ctrl-C revokes the token.
+    let interrupt = Interrupt::install().await;
     let issued = files.begin(&kp, peer_record(&paired)?)?;
     let message = PairingGrant {
         capability_token_hex: grant::to_hex(issued.token()),
@@ -1528,7 +1580,10 @@ async fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
     if args.emit_grant_file.is_none() {
         eprintln!("\nPaste this GRANT blob to the initiator:\n");
     }
-    write_blob(args.emit_grant_file.as_deref(), &grant_blob)?;
+    let to = args.emit_grant_file.clone();
+    interrupt
+        .or_stopped(move || write_blob(to.as_deref(), &grant_blob))
+        .await?;
     issued.store(received.as_deref(), None)?;
     eprintln!("\n✓ Paired with '{their_name}' ({their_fp})");
     eprintln!("✓ added to {}", files.path().display());

@@ -791,6 +791,54 @@ async fn pairing_has_a_key_of_its_own_at_the_relay_beside_a_daemon() {
     );
 }
 
+/// Two devices that may use the same relay pair over a direct address, with
+/// `--yes`, so without a pause for the answers. Each stores where the other
+/// can be reached over the relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_over_a_direct_address_passes_both_relays_on() {
+    use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+    let mut config = ServerConfig::default();
+    config.relay = Some(RelayConfig::new((std::net::Ipv4Addr::LOCALHOST, 0)));
+    let relay = Server::spawn(config).await.expect("the relay starts");
+    let url = format!("http://{}/", relay.http_addr().unwrap());
+
+    let homes = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    for home in &homes {
+        let dir = home.path().join(".entangle");
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings =
+            format!("[mesh]\ntransports = [\"iroh\"]\n[scheduler]\nrelay_urls = [\"{url}\"]\n");
+        std::fs::write(dir.join("config.toml"), settings).unwrap();
+    }
+    // Processes are waited for, so not on a thread of the relay.
+    let run = move || {
+        let work = TempDir::new().unwrap();
+        let file = |name: &str| work.path().join(name);
+        let (r_peers, i_peers) = (file("r-peers.toml"), file("i-peers.toml"));
+        let responder = start_responder(&homes[0], &r_peers, &file("r-identity.key"));
+        let direct = responder.node_addr.split('?').next().unwrap();
+        entangle(&homes[1])
+            .args(["pair", &responder.code, "--peer", direct])
+            .args(["--yes", "--no-mdns", "--bind", "127.0.0.1:0"])
+            .arg("--peers-file")
+            .arg(&i_peers)
+            .arg("--identity-file")
+            .arg(file("i-identity.key"))
+            .timeout(Duration::from_secs(90))
+            .assert()
+            .success();
+        let (ok, tail) = responder.finish();
+        assert!(ok, "{tail}");
+        for peers in [&r_peers, &i_peers] {
+            let stored = entangle_peers::PeerStore::open(peers).unwrap().list();
+            let address = stored[0].address.as_deref().expect("an address");
+            assert!(address.starts_with(&stored[0].public_key_hex), "{address}");
+            assert!(address.ends_with(&format!("?relay={url}")), "{address}");
+        }
+    };
+    tokio::task::spawn_blocking(run).await.unwrap();
+}
+
 /// Two devices with a running daemon and no direct path pair over a relay:
 /// the code screen gives an address for it, and both store the node key of
 /// the other, not the key that was used at the relay.
@@ -858,6 +906,13 @@ async fn devices_with_a_daemon_pair_over_the_relay() {
     tokio::task::spawn_blocking(run).await.unwrap();
 }
 
+#[cfg(unix)]
+fn press_ctrl_c(child: &std::process::Child) {
+    let pid = child.id().to_string();
+    let sent = StdCommand::new("kill").args(["-INT", &pid]).status();
+    assert!(sent.unwrap().success());
+}
+
 /// Ctrl-C while the other device's user has not answered: that device is told
 /// at once, and nothing is stored.
 #[cfg(unix)]
@@ -872,9 +927,7 @@ async fn ctrl_c_tells_the_other_device() {
         line.clear();
         assert!(responder.stderr.read_line(&mut line).unwrap() > 0, "ended");
     }
-    let pid = responder.child.id().to_string();
-    let sent = StdCommand::new("kill").args(["-INT", &pid]).status();
-    assert!(sent.unwrap().success());
+    press_ctrl_c(&responder.child);
     let never = std::future::pending::<bool>;
     let told = pairing
         .confirm(never(), std::future::pending(), Duration::from_secs(60))
@@ -1090,6 +1143,104 @@ fn a_manual_pairing_without_a_grant_revokes_the_sent_token() {
         assert!(revoked.any_revoked(&[id]).unwrap());
     }
     let peers = entangle_peers::PeerStore::open(m.peers("i")).unwrap();
+    assert!(peers.list().is_empty(), "{:?}", peers.list());
+}
+
+/// Ctrl-C at the prompt for the GRANT blob, when FINALIZE has gone out with
+/// this device's token: the token is revoked. A peer from an earlier pairing
+/// keeps the token it had.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_while_waiting_for_the_grant_revokes_the_sent_token() {
+    for known in [false, true] {
+        let m = Manual::new();
+        let before = if known {
+            let (mut initiator, i_err, code) = m.initiator(&["--yes"]);
+            let mut responder = m.responder(&code);
+            let r_err = BufReader::new(responder.stderr.take().unwrap());
+            m.carry("acc.blob", &mut initiator);
+            m.carry("fin.blob", &mut responder);
+            m.carry("grant.blob", &mut initiator);
+            assert!(ended(&mut responder, r_err).0 && ended(&mut initiator, i_err).0);
+            for blob in ["req.blob", "acc.blob", "fin.blob", "grant.blob"] {
+                std::fs::remove_file(m.path(blob)).unwrap();
+            }
+            entangle_peers::PeerStore::open(m.peers("i"))
+                .unwrap()
+                .list()
+        } else {
+            Vec::new()
+        };
+
+        let (mut initiator, mut i_err, code) = m.initiator(&["--yes"]);
+        let mut responder = m.responder(&code);
+        m.carry("acc.blob", &mut initiator);
+        let mut line = String::new();
+        while !line.contains("Waiting for GRANT blob") {
+            line.clear();
+            assert!(i_err.read_line(&mut line).unwrap() > 0, "ended");
+        }
+        press_ctrl_c(&initiator);
+        // Its stdin stays open: only the signal can end it.
+        let ok = initiator.wait_timeout(Duration::from_secs(60));
+        let _ = responder.kill();
+        let _ = responder.wait();
+        let (_, text) = ended(&mut initiator, i_err);
+        assert_eq!(ok, Some(false), "{text}");
+        assert!(text.contains("stopped."), "{text}");
+
+        let finalize = blob_json(&m.path("fin.blob"), "ENT-FIN-");
+        let token = finalize["capability_token_hex"].as_str().expect("a token");
+        let ids = token_ids(token, &m.path("i/identity.key"), &m.path("r/identity.key"));
+        let revoked =
+            entangle_peers::RevocationStore::open(m.path("i").join("revoked-tokens.toml")).unwrap();
+        for id in ids {
+            assert!(revoked.any_revoked(&[id]).unwrap(), "known: {known}");
+        }
+        let after = entangle_peers::PeerStore::open(m.peers("i"))
+            .unwrap()
+            .list();
+        assert_eq!(after.len(), before.len(), "{after:?}");
+        for (peer, old) in after.iter().zip(&before) {
+            assert_eq!(peer.trust, old.trust);
+            let ids = peer.issued_revocation_ids();
+            assert_eq!(ids, old.issued_revocation_ids());
+            assert!(!revoked.any_revoked(&ids).unwrap(), "the first token lives");
+        }
+    }
+}
+
+/// The same on the device that enters the code, stopped while it hands out the
+/// GRANT blob. Nobody reads from the pipe, so it cannot finish that step.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_while_the_grant_is_written_revokes_its_token() {
+    let m = Manual::new();
+    let made = StdCommand::new("mkfifo").arg(m.path("grant.blob")).status();
+    assert!(made.unwrap().success());
+    let (mut initiator, _i_err, code) = m.initiator(&["--yes"]);
+    let mut responder = m.responder(&code);
+    let r_err = BufReader::new(responder.stderr.take().unwrap());
+    m.carry("acc.blob", &mut initiator);
+    m.carry("fin.blob", &mut responder);
+    wait_for_file(&m.peers("r"));
+    let recorded = entangle_peers::PeerStore::open(m.peers("r"))
+        .unwrap()
+        .list();
+    let ids = recorded[0].issued_revocation_ids();
+    assert!(!ids.is_empty());
+    press_ctrl_c(&responder);
+    let ok = responder.wait_timeout(Duration::from_secs(60));
+    let _ = initiator.kill();
+    let _ = initiator.wait();
+    let (_, text) = ended(&mut responder, r_err);
+    assert_eq!(ok, Some(false), "{text}");
+    let revoked =
+        entangle_peers::RevocationStore::open(m.path("r").join("revoked-tokens.toml")).unwrap();
+    for id in ids {
+        assert!(revoked.any_revoked(&[id]).unwrap());
+    }
+    let peers = entangle_peers::PeerStore::open(m.peers("r")).unwrap();
     assert!(peers.list().is_empty(), "{:?}", peers.list());
 }
 

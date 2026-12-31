@@ -123,9 +123,9 @@ impl Drop for Issued<'_> {
     }
 }
 
-/// Exchange tokens with the other device and store it. `address` is where this
-/// device can be reached later, and `usable` decides about the address that
-/// the other one sends. `cancel` resolves when the user stops the command.
+/// Exchange tokens with the other device and store it. `address` resolves to
+/// where this device can be reached later, and `usable` decides about the
+/// address that the other one sends. `cancel` resolves when the user stops the command.
 ///
 /// # Errors
 /// After every error but [`ConfirmError::NotConfirmed`] this device has not
@@ -135,7 +135,7 @@ pub async fn complete(
     identity: &IdentityKeyPair,
     mut accepted: AcceptedPairing,
     peer: TrustedPeer,
-    address: Option<String>,
+    address: impl Future<Output = Option<String>>,
     usable: impl FnOnce(String) -> Option<String>,
     cancel: impl Future<Output = ()>,
 ) -> Result<(), ConfirmError> {
@@ -148,7 +148,8 @@ pub async fn complete(
         }
     };
     let exchange = async {
-        let granted = accepted.exchange(&issued.token().bytes, address).await?;
+        let token = &issued.token().bytes;
+        let granted = accepted.exchange(token, address.await).await?;
         accepted.before_store().await?;
         Ok::<Granted, ConfirmError>(granted)
     };
@@ -311,7 +312,7 @@ mod tests {
                     &t.our_id,
                     t.ours,
                     our_record,
-                    Some(sent.clone()),
+                    ready(Some(sent.clone())),
                     Some,
                     pending()
                 ),
@@ -320,7 +321,7 @@ mod tests {
                     &t.their_id,
                     t.theirs,
                     their_record,
-                    None,
+                    ready(None),
                     Some,
                     pending()
                 )
@@ -350,7 +351,15 @@ mod tests {
             let peer = record(&t.ours);
             let (result, (ids, _)) = in_time(async {
                 tokio::join!(
-                    complete(&t.files, &t.our_id, t.ours, peer, None, Some, pending()),
+                    complete(
+                        &t.files,
+                        &t.our_id,
+                        t.ours,
+                        peer,
+                        ready(None),
+                        Some,
+                        pending()
+                    ),
                     async {
                         let damage = |_: &[Vec<u8>]| std::fs::write(&peers, "[[peer]").unwrap();
                         let (ids, theirs) = other_side(t.theirs, t.their_id, &peers, damage).await;
@@ -386,7 +395,15 @@ mod tests {
         };
         let (result, _) = in_time(async {
             tokio::join!(
-                complete(&t.files, &t.our_id, t.ours, peer, None, Some, pending()),
+                complete(
+                    &t.files,
+                    &t.our_id,
+                    t.ours,
+                    peer,
+                    ready(None),
+                    Some,
+                    pending()
+                ),
                 other_side(t.theirs, t.their_id, &peers, revoke)
             )
         })
@@ -408,7 +425,15 @@ mod tests {
         let own = grant::issue(&t.their_id, theirs.peer().peer_id).unwrap();
         let (result, got) = in_time(async {
             tokio::join!(
-                complete(&t.files, &t.our_id, t.ours, peer, None, Some, pending()),
+                complete(
+                    &t.files,
+                    &t.our_id,
+                    t.ours,
+                    peer,
+                    ready(None),
+                    Some,
+                    pending()
+                ),
                 theirs.exchange(&own.bytes, None)
             )
         })
@@ -431,7 +456,7 @@ mod tests {
             &t.our_id,
             t.ours,
             peer,
-            None,
+            ready(None),
             Some,
             tokio::time::sleep(Duration::from_millis(300)),
         ))

@@ -475,7 +475,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0709` | Pairing: the two users did not both answer within 300 s. Nothing was stored. |
 | `ENTANGLE-E0710` | Pairing: the other device went away, was stopped, gave up or sent an invalid message before the end. This device stored nothing, and its token, if it was sent, is revoked. |
 | `ENTANGLE-E0711` | Pairing: this device could not record its token (then nothing was sent) or could not store the other device (then its token is revoked). The message says why. |
-| `ENTANGLE-E0712` | Pairing: only on the device that showed the code. It stored the other device, which did not confirm the same. Look at `entangle peers list` there; if this device is missing, run `entangle peers remove <id>` here and pair again. |
+| `ENTANGLE-E0712` | Pairing: only on the device that showed the code. It stored the other device, which did not confirm the same. Pair the two again: until then each may refuse the requests of the other, also if they were paired before and `entangle peers list` shows them on both (§28). To give up instead, run `entangle peers remove <id>` here. |
 | `ENTANGLE-E0750` | Daemon refused `security/apply-max-tier`: the new ceiling would unload plugins and the caller did not authorise unloading (§16). |
 | `ENTANGLE-E0751` | A shell rc file has a damaged or duplicated wrapper block; run `entangle wrapper repair` (§15). |
 | `ENTANGLE-E0752` | `max_tier_allowed` outside 1..=5 (argument or `config.toml`) (§16). |
@@ -2772,9 +2772,15 @@ relay_urls = ["https://relay.example"]   # your own relay; empty: the public one
 * Two devices that both use relays learn each other's address with the relay
   when they pair over the network (§28), and use it without an entry in
   `[scheduler] peers`. `peers.toml` keeps it (`address`). With an entry, the
-  relay is added if the entry has none. A relay that this node's `relay_urls`
-  does not name is not used. If the peer moves to another relay later, pair
-  again, or put its new address into `[scheduler] peers`.
+  relay is added if the entry has none. If the peer moves to another relay
+  later, pair again, or put its new address into `[scheduler] peers`.
+* An address that a peer sent is used only if its relay is one that this node
+  may use: one of `relay_urls`, compared as a whole URL, or without that setting
+  one of the public relays of n0 that this version knows. It must name an IP
+  address, not a host name. If the peer uses a relay of its own, add that relay
+  to `relay_urls` here, with every other relay this node should use, or write
+  the address of the peer into `[scheduler] peers`. An address in
+  `[scheduler] peers` is used as it is.
 * The mDNS announcement and the copy-paste channel of `entangle pair` do not
   pass the relay on: copy the address by hand.
 * What the operator of a relay can see: the IP address and the public key of
@@ -3585,7 +3591,11 @@ shows a code or connects.
   `entangle peers remove <id>` revokes the token, and so does the next pairing
   with that device.
 - The device that showed the code stores first. If the other one then cannot
-  store, the first reports `ENTANGLE-E0712` and keeps its entry.
+  store, the first reports `ENTANGLE-E0712` and keeps its entry. Pair again in
+  that case, also if the two were paired before: a device that stores a pairing
+  revokes the token it had issued to the other one earlier, so each of the two
+  may refuse the requests of the other until a pairing ends well. A pairing that
+  ends before the first device has stored leaves an earlier one as it was.
 - A code is used up by the first device that enters it, also if that pairing is
   then rejected. Show a new one with `entangle pair --print-code`.
 
@@ -3593,11 +3603,12 @@ On the copy-paste channel (`--manual`; the steps are in
 [tutorial.md §11](tutorial.md#11-pair-a-second-device)) the device that enters
 the code agrees by entering it, and the other one is asked (or needs `--yes`)
 before it writes the FINALIZE blob. Tokens travel in the last two blobs,
-FINALIZE and GRANT, under the same rules. If the other device runs an older
-version that prints no GRANT blob, its token arrives earlier and the pairing
-still works. An older version cannot read a GRANT blob: it then holds no token
-of this device, which `entangle peers list` shows there; upgrade it and pair
-again.
+FINALIZE and GRANT, under the same rules: Ctrl-C while the command waits for
+the GRANT blob, or hands one out, revokes the token of this device too. If the
+other device runs an older version that prints no GRANT blob, its token arrives
+earlier and the pairing still works. An older version cannot read a GRANT blob:
+it then holds no token of this device, which `entangle peers list` shows there;
+upgrade it and pair again.
 
 Over the network both devices need the same version of the pairing protocol.
 With another one nothing is stored (`ENTANGLE-E0707`).
@@ -3633,17 +3644,22 @@ daemon would use (§20), and prints which:
   connects to one relay: a public one of n0, or one of `relay_urls` if that is
   set. The code screen then has an address with a `?relay=<url>` part, which
   the other device can enter with `--peer` from any network. The other
-  device must be allowed to use that relay by its own settings, else it tries
-  the direct address only and says so. If no relay answers within 5 s, the
-  addresses are shown without one.
+  device must be allowed to use that relay by its own settings (a public relay
+  of n0 without `relay_urls`, else one of those), otherwise it tries the direct
+  address only and says so. If no relay answers within 5 s, the addresses are
+  shown without one.
 - With `relay = false`, or without `"iroh"` in `transports` (as on a fresh
   installation), no relay is contacted. Both devices then need a direct UDP
   path to each other: the same LAN, a forwarded port, or a tailnet. To use
   relays: `entangle config set mesh.iroh.enabled true`.
 - After two yes answers a device that is connected to a relay sends the other
   one its address with that relay, so that the two daemons reach each other
-  later from any network (§20). The port in it is that of `[scheduler] bind` if
-  that is fixed; if not, only the relay leads to the daemon.
+  later from any network (§20). This also holds if they paired over a direct
+  address. The device that enters the code waits for its relay if necessary, at
+  most until 5 s after it began to connect. The port in the address is that of
+  `[scheduler] bind` if that is fixed; if not, only the relay leads to the
+  daemon. An address with a relay that this node may not use is not stored, and
+  a note says so.
 - While the daemon of this device runs, pairing uses the relay with a temporary
   key, and says so. A relay keeps one connection for a key, and the one for the
   key of the device belongs to the daemon. The code screen then has a line of
