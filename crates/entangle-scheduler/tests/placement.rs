@@ -41,6 +41,8 @@ enum Behaviour {
     DiesOnTask,
     /// The same for the next task only.
     DiesOnce,
+    /// Takes the next task and then sends nothing, until the submitter gives up.
+    SilentOnce,
     /// Takes a task and answers this much later.
     Slow(Duration),
     /// Takes everything and never answers.
@@ -100,6 +102,10 @@ impl Link for Net {
             Behaviour::DiesOnce if kind == "task" => {
                 self.behaviour.lock().remove(&peer);
                 return Err(LinkError::Transport("connection lost".into()));
+            }
+            Behaviour::SilentOnce if kind == "task" => {
+                self.behaviour.lock().remove(&peer);
+                return Err(LinkError::Silent("the worker sent nothing".into()));
             }
             Behaviour::Slow(d) if kind == "task" => tokio::time::sleep(d).await,
             Behaviour::NoReports if kind == "report" => {
@@ -442,6 +448,34 @@ async fn a_lost_task_goes_back_when_the_others_refuse_it() {
         .copied()
         .collect();
     assert_eq!(log, [(a, "task"), (a, "cancel"), (b, "task"), (a, "task")]);
+    assert_eq!(w.reserved(), 0);
+}
+
+/// As above after silence: the first worker is told to stop, but nothing waits
+/// for its answer, and the way back is counted as a retry after silence.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_lost_to_silence_goes_back_when_the_others_refuse_it() {
+    let w = World::new(2);
+    w.behave(1, Behaviour::NoReports);
+    w.load_on(&[0]).await;
+    w.behave(0, Behaviour::SilentOnce);
+    let d = w.dispatcher(1.0);
+    let mut task = w.task();
+    task.retry.max_attempts = 2;
+    let result = d.dispatch_one_shot(task).await.expect("runs");
+    let (a, b) = (w.nodes[0].id, w.nodes[1].id);
+    let silent = AttemptKind::Retry(RetryCause::Silent);
+    let attempts: Vec<_> = result.attempts.iter().map(|a| (a.peer, a.kind)).collect();
+    assert_eq!(
+        attempts,
+        [(a, AttemptKind::First), (b, silent), (a, silent)]
+    );
+    let start = std::time::Instant::now();
+    while w.sent("cancel") == 0 {
+        assert!(start.elapsed() < Duration::from_secs(30), "no cancel");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(w.sent("cancel"), 1);
     assert_eq!(w.reserved(), 0);
 }
 
