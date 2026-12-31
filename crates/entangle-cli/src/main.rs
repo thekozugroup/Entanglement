@@ -8,11 +8,13 @@
 //! Pairing goes directly to peers.toml (no daemon RPC).
 
 use clap::{CommandFactory, Parser, Subcommand};
+use std::io::Write as _;
 
 mod cmd;
 mod config;
-mod identity;
 mod daemon;
+mod identity;
+mod output;
 
 use entangle_bin::configedit;
 
@@ -194,8 +196,12 @@ are stored. Fails if the daemon is not running.")]
     },
 }
 
+fn main() -> std::process::ExitCode {
+    output::exit_quietly_when_closed(start)
+}
+
 #[tokio::main]
-async fn main() -> std::process::ExitCode {
+async fn start() -> std::process::ExitCode {
     // cargo runs this program around rustc during a package build.
     if let Some(code) = cmd::crate_ids::run_as_rustc_wrapper() {
         std::process::exit(code);
@@ -211,6 +217,7 @@ async fn main() -> std::process::ExitCode {
 
     match run().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) if output::is_closed(&e) => output::CLOSED.into(),
         Err(e) => {
             // Print a clean, single-line error plus its cause chain. We
             // deliberately format with `Display` (not `Debug`) so an ambient
@@ -303,7 +310,10 @@ pub(crate) fn daemon_not_running_error() -> anyhow::Error {
 fn generate_completions(shell: clap_complete::Shell) -> anyhow::Result<()> {
     let mut cmd = Cli::command();
     let bin_name = cmd.get_name().to_string();
-    clap_complete::generate(shell, &mut cmd, bin_name, &mut std::io::stdout());
+    // Generated in memory: `generate` panics when it cannot write.
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut cmd, bin_name, &mut script);
+    std::io::stdout().write_all(&script)?;
     Ok(())
 }
 

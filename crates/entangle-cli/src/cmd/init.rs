@@ -892,39 +892,51 @@ pub(crate) async fn ensure_initialised(
         edit_config(&mut doc, &answers, &cfg_path, &peers_path)?;
     }
 
+    // What was done is printed when every file is there: the reader of the
+    // output may go away at any line (`entangle init --headless | head -1`).
+    // Only an import asks something in between.
     create_entangle_dir(&dir)?;
-    println!();
-    match &answers.action {
-        IdentityAction::Generate => println!("Setting up identity..."),
-        IdentityAction::Import(_) => println!("Importing identity..."),
-    }
+    let mut done: Vec<String> = Vec::new();
 
     // --- identity.key ---
     let kp = match &answers.action {
         IdentityAction::Generate => {
             let kp = ensure_identity(&id_path)?;
-            println!("  Identity ready at {} (mode 0600)", id_path.display());
+            done.push("\nSetting up identity...".to_owned());
+            done.push(format!(
+                "  Identity ready at {} (mode 0600)",
+                id_path.display()
+            ));
             kp
         }
-        IdentityAction::Import(pem_path) => import_identity(pem_path, &id_path, &peers_path)?,
+        IdentityAction::Import(pem_path) => {
+            println!("\nImporting identity...");
+            import_identity(pem_path, &id_path, &peers_path)?
+        }
     };
 
     let fingerprint = fmt_fingerprint(&kp.fingerprint_hex());
-    println!("  Fingerprint: {fingerprint}");
-    println!(
+    done.push(format!("  Fingerprint: {fingerprint}"));
+    done.push(
         "  Write the fingerprint down: it identifies this device. Back the key up with \
          `entangle backup`."
+            .to_owned(),
     );
 
     // --- config.toml ---
-    println!("  {}", write_config(&answers, &cfg_path, &peers_path)?);
+    let config_before = std::fs::read(&cfg_path).ok();
+    done.push(format!(
+        "  {}",
+        write_config(&answers, &cfg_path, &peers_path)?
+    ));
+    let config_changed = std::fs::read(&cfg_path).ok() != config_before;
 
     // --- peers.toml ---
     if !peers_path.exists() {
         write_peers_stub(&peers_path)?;
-        println!("  Wrote {} (empty)", peers_path.display());
+        done.push(format!("  Wrote {} (empty)", peers_path.display()));
     } else {
-        println!("  Kept existing {}", peers_path.display());
+        done.push(format!("  Kept existing {}", peers_path.display()));
     }
 
     // --- keyring.toml ---
@@ -932,9 +944,22 @@ pub(crate) async fn ensure_initialised(
         // Creates the file. A key that another command added since the check
         // above stays.
         Keyring::edit(&kr_path, |_| anyhow::Ok(()))?;
-        println!("  Wrote {} (empty)", kr_path.display());
+        done.push(format!("  Wrote {} (empty)", kr_path.display()));
     } else {
-        println!("  Kept existing {}", kr_path.display());
+        done.push(format!("  Kept existing {}", kr_path.display()));
+    }
+    for line in &done {
+        println!("{line}");
+    }
+
+    let daemon_runs = crate::daemon::is_in_use().await;
+    if daemon_runs && config_changed {
+        println!(
+            "\n{} a daemon is running and has not read this config.toml: restart it \
+             (`systemctl restart entangled`, `docker restart entangled`, or stop it and run \
+             `entangled run`).",
+            Style::stdout().warning()
+        );
     }
 
     // The notes are about what config.toml now holds, not what was asked.
