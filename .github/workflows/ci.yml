@@ -201,6 +201,8 @@ jobs:
         run: |
           python3 -m unittest discover --start-directory scripts/release/tests
           python3 -m unittest discover --start-directory scripts/tests
+      - name: Check the links in the documents
+        run: python3 scripts/check-links.py
       - name: Check the workflows
         env:
           VERSION: 1.7.12

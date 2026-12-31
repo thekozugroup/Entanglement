@@ -16,6 +16,7 @@ cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
+python3 scripts/check-links.py   # links and anchors of the Markdown files
 ```
 
 ## Building example plugins
