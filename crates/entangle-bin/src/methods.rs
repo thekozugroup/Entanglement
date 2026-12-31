@@ -1232,7 +1232,7 @@ async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> 
                 .flat_map(|t| t.local_addrs())
                 .map(|a| a.to_string())
                 .collect(),
-            port_mapping: endpoint.is_some_and(|t| t.config().port_mapping),
+            port_mapping: endpoint.map(|t| t.config().port_mapping),
             seen_peer_count,
             trusted_peer_count,
         },

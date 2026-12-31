@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+import tomllib
 import unittest
 
 sys.dont_write_bytecode = True
@@ -30,6 +31,9 @@ try:
 except h.Interrupted as stop:
     sys.exit(128 + stop.signum)
 """
+
+
+BUILT = Path(os.environ.get("CARGO_TARGET_DIR", SCRIPTS.parent / "target")) / "debug"
 
 
 def running(pid):
@@ -70,6 +74,22 @@ class Harness(unittest.TestCase):
         env = smoke_harness.clean_env({"HOME": "/h", "ENTANGLE_ALLOW_LOCAL": "1"})
         self.assertNotIn("ENTANGLE_ALLOW_LOCAL", env)
         self.assertEqual(env["CARGO_HOME"], "/h/.cargo")
+
+    @unittest.skipUnless(
+        all((BUILT / name).exists() for name in ("entangle", "entangled")),
+        "needs cargo build -p entangle-cli -p entangle-bin",
+    )
+    def test_two_profiles_pair_over_the_copy_paste_channel(self):
+        with smoke_harness.Sandbox() as box:
+            bins = smoke_harness.binaries(BUILT)
+            env = smoke_harness.clean_env()
+            nodes = [smoke_harness.Node(box, name, bins, env) for name in ("one", "two")]
+            smoke_harness.pair(*nodes)
+            for node, other in zip(nodes, reversed(nodes)):
+                peers = tomllib.loads((node.state / "peers.toml").read_text())["peer"]
+                self.assertEqual([peer["display_name"] for peer in peers], [other.name])
+                self.assertEqual(peers[0]["trust"], "trusted")
+                self.assertTrue(peers[0]["capability_token"])
 
 
 class Formats(unittest.TestCase):

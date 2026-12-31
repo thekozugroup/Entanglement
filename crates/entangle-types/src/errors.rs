@@ -34,7 +34,8 @@
 //! | E0660–E0671, E0679 | Agent sessions and `entangle agent run` (see `entangle-agent-host`) |
 //! | E0672–E0678 | The network scope of native plugins and agents (`entangle_sandbox::egress`, `entangle_sandbox::SandboxError`) |
 //! | E0680–E0699 | Agent sessions, continued: the OS sandbox of the agent subprocess (`entangle_sandbox::agent::AgentSandboxError`, `entangle-cli` `cmd::agent`), the gateway's built-in `entangle` capability server and deferred adapters (see `entangle-agent-host`) |
-//! | E0700–E0719 | OS-sandbox engagement (see `entangle-sandbox`) |
+//! | E0700–E0706 | OS-sandbox engagement (see `entangle-sandbox`); E0719 is reserved for it too |
+//! | E0707–E0718 | Pairing, once both devices proved the code: another protocol version, rejection, time limit, broken off, not stored (`entangle_pairing::ConfirmError`; E0707–E0712 in use) |
 //! | E0720–E0739 | Native-plugin supervisor (see `entangle-sandbox`) |
 //! | E0740–E0743 | Native-plugin runtime glue (see `entangle-runtime::native`) |
 //! | E0744–E0749 | Headers helpers of remote MCP servers (see `entangle-agent-host`) |

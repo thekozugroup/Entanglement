@@ -56,20 +56,23 @@ const START_WINDOW: u32 = 64 * 1024;
 /// limits of its own an endpoint accepts 100 streams of each kind and has no
 /// limit for all of them together. Unidirectional streams and datagrams are
 /// not part of any protocol here and are refused.
-fn flow_control() -> QuicTransportConfig {
+fn flow_control(config: &MeshIrohConfig) -> QuicTransportConfig {
+    let at_most = |window: u32| window.min(config.receive_window.unwrap_or(window));
     QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(MAX_PEER_STREAMS.into())
         .max_concurrent_uni_streams(0u32.into())
-        .stream_receive_window(STREAM_WINDOW.into())
-        .receive_window(START_WINDOW.into())
+        .stream_receive_window(at_most(STREAM_WINDOW).into())
+        .receive_window(at_most(START_WINDOW).into())
         .datagram_receive_buffer_size(None)
         .build()
 }
 
 /// Let the peer of `conn`, which is known and allowed, send as much as the
-/// protocols need.
-pub(crate) fn open_window(conn: &Connection) {
-    conn.set_receive_window(CONNECTION_WINDOW.into());
+/// protocols need, or `limit` ([`MeshIrohConfig::receive_window`]) if that is
+/// less.
+pub(crate) fn open_window(conn: &Connection, limit: Option<u32>) {
+    let window = CONNECTION_WINDOW.min(limit.unwrap_or(CONNECTION_WINDOW));
+    conn.set_receive_window(window.into());
 }
 
 /// A live `mesh.iroh` transport.
@@ -276,7 +279,7 @@ impl MeshIroh {
                 conn.remote_peer_id()
             )));
         }
-        open_window(&conn.inner);
+        open_window(&conn.inner, self.config.receive_window);
         Ok(conn)
     }
 
@@ -516,7 +519,7 @@ fn endpoint_builder(
         .alpns(config.accepted_alpns())
         .relay_mode(relay_mode)
         .portmapper_config(port_mapping)
-        .transport_config(flow_control())
+        .transport_config(flow_control(config))
         // Replace iroh's default `0.0.0.0` + `[::]` sockets with exactly
         // the address the operator configured, so `bind` means bind.
         .clear_ip_transports();

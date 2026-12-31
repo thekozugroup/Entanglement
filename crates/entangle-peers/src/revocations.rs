@@ -285,8 +285,8 @@ impl PeerStore {
     }
 
     /// `entangle mesh trust`: add a peer by hand. An existing record keeps
-    /// its token fields (the token it presents, and the issued token's
-    /// revocation ids) unless `peer` carries its own, so re-trusting a
+    /// its address and its token fields (the token it presents, and the
+    /// issued token's revocation ids) unless `peer` carries its own, so re-trusting a
     /// paired peer never loses the ability to revoke what it was issued.
     pub fn add_keeping_tokens(&self, mut peer: TrustedPeer) -> Result<(), PeerStoreError> {
         if let Some(old) = self.record(&peer.peer_id)? {
@@ -295,6 +295,9 @@ impl PeerStore {
             }
             if peer.issued_token_revocation_ids.is_empty() {
                 peer.issued_token_revocation_ids = old.issued_token_revocation_ids;
+            }
+            if peer.address.is_none() {
+                peer.address = old.address;
             }
         }
         self.add(peer)
@@ -538,7 +541,8 @@ mod tests {
     #[test]
     fn re_trusting_by_hand_keeps_the_token_fields() {
         let store = PeerStore::new();
-        let p = peer(8).with_tokens(Some(&[5]), &[vec![6]]);
+        let mut p = peer(8).with_tokens(Some(&[5]), &[vec![6]]);
+        p.address = Some("somewhere".into());
         let id = p.peer_id;
         store.add(p).unwrap();
         let mut by_hand = peer(8);
@@ -548,6 +552,7 @@ mod tests {
         assert_eq!(got.display_name, "renamed");
         assert_eq!(got.capability_token_bytes(), Some(vec![5]));
         assert_eq!(got.issued_revocation_ids(), vec![vec![6]]);
+        assert_eq!(got.address.as_deref(), Some("somewhere"));
     }
 
     #[test]

@@ -65,6 +65,14 @@ pub struct TrustedPeer {
     /// the peer to the allowlist later does not revive that token.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issued_token_revocation_ids: Vec<String>,
+    /// Where the peer said, while pairing, that it can be reached from
+    /// another network: a long address of its key that names its relay
+    /// (`<pubkey-hex>@<host>:<port>?relay=<url>`). `None` for a peer that had
+    /// no relay then.
+    ///
+    /// Optional like the token fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 }
 
 impl TrustedPeer {
@@ -80,6 +88,7 @@ impl TrustedPeer {
             note: String::new(),
             capability_token: None,
             issued_token_revocation_ids: Vec::new(),
+            address: None,
         }
     }
 
@@ -192,6 +201,7 @@ mod tests {
             note: "co-located in the LAN".into(),
             capability_token: Some("0a0b".into()),
             issued_token_revocation_ids: vec!["ff".into()],
+            address: Some("00@192.0.2.1:1?relay=https://relay.example/".into()),
         };
         let serialised = toml::to_string(&peer).expect("toml serialise");
         let parsed: TrustedPeer = toml::from_str(&serialised).expect("toml deserialise");
@@ -213,6 +223,7 @@ mod tests {
         let text = toml::to_string(&parsed).unwrap();
         assert!(!text.contains("capability_token"), "{text}");
         assert!(!text.contains("issued_token_revocation_ids"), "{text}");
+        assert!(!text.contains("address"), "{text}");
 
         let with = parsed.with_tokens(Some(&[1, 2]), &[vec![3], vec![4]]);
         assert_eq!(with.capability_token_bytes(), Some(vec![1, 2]));

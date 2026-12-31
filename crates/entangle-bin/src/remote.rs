@@ -232,11 +232,16 @@ pub fn capability_gate(
 /// Start the QUIC endpoint that carries scheduler traffic, open to every
 /// authenticated peer: whoever serves on it must check each request. The
 /// daemon uses [`crate::mesh_iroh::start_endpoint`] with an admission check.
+/// The router is not asked for a port, whatever `cfg` says.
 pub async fn start_scheduler_transport(
     cfg: &SchedulerConfig,
     identity: &IdentityKeyPair,
 ) -> anyhow::Result<Arc<MeshIroh>> {
-    crate::mesh_iroh::start_endpoint(cfg, identity, None, cfg.relay).await
+    let cfg = SchedulerConfig {
+        port_mapping: false,
+        ..cfg.clone()
+    };
+    crate::mesh_iroh::start_endpoint(&cfg, identity, None, true).await
 }
 
 /// Serve scheduler work on `transport` for peers `store` authorizes and

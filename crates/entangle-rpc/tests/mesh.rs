@@ -86,7 +86,7 @@ async fn mesh_status_includes_local_peer_id() {
     assert_eq!(res.local_display_name, "my-node");
     assert_eq!(res.transports_active, vec!["mesh.local"]);
     let from_an_older_daemon = (res.endpoint.is_empty(), res.port_mapping);
-    assert_eq!(from_an_older_daemon, (true, false));
+    assert_eq!(from_an_older_daemon, (true, None));
     assert_eq!(res.seen_peer_count, 3);
     assert_eq!(res.trusted_peer_count, 1);
 }

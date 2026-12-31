@@ -97,7 +97,10 @@ pub use crate::admission::{
 };
 pub use crate::error::{MeshIrohError, REFUSED_CODE};
 pub use crate::exchange::{ExchangeLimits, Progress, ProgressFor};
-pub use crate::peer::{format_node_addr, parse_node_addr, parse_relay_url, HostAddr, IrohPeer};
+pub use crate::peer::{
+    format_node_addr, parse_node_addr, parse_relay_url, public_relays, relay_allowed, HostAddr,
+    IrohPeer,
+};
 pub use crate::stream::{
     duplex_pair, FramedRecv, FramedSend, FramedStream, DEFAULT_DUPLEX_BUFFER, STREAM_ABANDONED,
 };
@@ -191,6 +194,12 @@ pub struct MeshIrohConfig {
     /// Per-frame payload cap. Clamped to [`MAX_FRAME_BYTES`]; a smaller value
     /// is honoured, a larger one is not.
     pub max_frame_bytes: usize,
+    /// How many bytes one connection may have in flight to this endpoint or
+    /// buffered here unread, on all its streams together, if that is to be
+    /// less than the 5 MB (64 KiB before the peer is admitted) of every
+    /// endpoint. For an endpoint that serves strangers and expects small
+    /// messages.
+    pub receive_window: Option<u32>,
     /// What inbound connections can hold: numbers and timeouts.
     pub limits: ServerLimits,
     /// Which peers may connect, asked right after the handshake and before
@@ -213,6 +222,7 @@ impl Default for MeshIrohConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_frame_bytes: MAX_FRAME_BYTES,
+            receive_window: None,
             limits: ServerLimits::default(),
             admission: None,
         }
@@ -364,6 +374,7 @@ mod tests {
         let c = MeshIrohConfig::default();
         assert_eq!(c.bind.port(), 0);
         assert!(c.allow_derp_relay);
+        assert!(!c.port_mapping, "only on request");
         assert_eq!(c.alpn, ALPN_CONTROL);
     }
 

@@ -157,8 +157,8 @@ The metrics endpoint has no authentication. It is off by default and refuses a
 non-loopback address unless `[metrics] allow_non_loopback = true`. With the
 `iroh` transport the daemon may use third-party relay servers unless
 `[scheduler] relay = false`, and asks the router to forward a public port to it
-unless `[scheduler] port_mapping = false`. `entangle pair` may use third-party
-relay servers whatever these settings are.
+unless `[scheduler] port_mapping = false`. `entangle pair` uses the relays that
+the daemon may use, and never asks the router.
 
 ## Not implemented
 

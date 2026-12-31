@@ -75,6 +75,8 @@ const ERROR_SOURCES: &[&str] = &[
     // `entangle trust` (E0955, E0956).
     "../entangle-cli/src/cmd/trust.rs",
     "../entangle-inference/src/error.rs",
+    // Pairing, after both devices proved the code (E0707–E0712).
+    "../entangle-pairing/src/confirm.rs",
     // The local RPC client (E0603–E0609).
     "../entangle-rpc/src/errors.rs",
     // The Docker plugin (E0250–E0259); its text reaches the caller unchanged.

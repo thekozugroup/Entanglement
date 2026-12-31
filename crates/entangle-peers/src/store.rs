@@ -222,7 +222,7 @@ impl PeerStore {
     /// changes (each `save` rewrites the whole file). The cache follows the
     /// saved file, so a failed save changes nothing. For in-memory stores it
     /// simply mutates the map.
-    fn locked_mutate<F, R>(&self, f: F) -> Result<R, PeerStoreError>
+    pub(crate) fn locked_mutate<F, R>(&self, f: F) -> Result<R, PeerStoreError>
     where
         F: FnOnce(&mut PeerMap) -> Result<R, PeerStoreError>,
     {

@@ -32,6 +32,7 @@
 mod cache;
 /// Error types for peer store operations.
 pub mod errors;
+pub mod pairing;
 /// [`TrustedPeer`] and [`TrustLevel`] domain types.
 pub mod peer;
 /// The local set of revoked capability-token ids.
@@ -40,6 +41,7 @@ pub mod revocations;
 pub mod store;
 
 pub use errors::PeerStoreError;
+pub use pairing::PENDING_NOTE;
 pub use peer::{TrustLevel, TrustedPeer};
 pub use revocations::{RevocationStore, RevokedToken, REVOCATIONS_FILE};
 pub use store::PeerStore;
