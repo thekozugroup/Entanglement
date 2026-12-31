@@ -40,7 +40,8 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use entangle_signing::{sign_artifact_at, IdentityKeyPair};
 
-use crate::cmd::{build_env, repro};
+use crate::cmd::logs::{escape_controls, escape_controls_in_lines};
+use crate::cmd::{build_env, build_inputs, repro};
 use crate::config;
 
 /// Default rustup/cargo target triple for wasm plugins.
@@ -496,8 +497,9 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
         config::load_keyring(&kr_path).with_context(|| format!("loading {}", kr_path.display()))?;
     if !opts.rebuild {
         let manifest = package.files.manifest.clone();
+        // An error about the signature file quotes a line of it.
         let verified = entangle_oci::verify_files(package.files, &keyring)
-            .map_err(|e| anyhow::anyhow!("FAIL: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("FAIL: {}", escape_controls_in_lines(&e.to_string())))?;
         check_signed_manifest(&manifest)?;
         println!(
             "PASS: {} is signed by its publisher, whose key is in the keyring (no rebuild \
@@ -508,16 +510,27 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
     }
     let mut source = opts.source.clone().unwrap_or_else(|| PathBuf::from("."));
     let mut _clone = None;
+    let mut refused = None;
     if opts.clone {
-        let (dir, project) = repro::clone_recorded_source(files, &source)?;
-        println!("[entangle] cloned the source at the recorded commit");
-        (_clone, source) = (Some(dir), project);
+        // The package chooses the commit whose code the rebuild runs, so its
+        // signature comes first.
+        refused = repro::check_publisher(files, Some(&keyring))?.err();
+        if refused.is_none() {
+            let (dir, project) = repro::clone_recorded_source(files, &source)?;
+            println!("[entangle] cloned the source at the recorded commit");
+            (_clone, source) = (Some(dir), project);
+        }
     }
-    match repro::verify_rebuild(&package, &source, Some(&keyring), &opts.target)? {
+    let verdict = match refused {
+        Some(reason) => repro::RebuildVerdict::Fail(reason),
+        None => repro::verify_rebuild(&package, &source, Some(&keyring), &opts.target)?,
+    };
+    // Both contain text from the package's unsigned provenance.
+    match verdict {
         repro::RebuildVerdict::Pass(notes) => {
             check_signed_manifest(&files.manifest)?;
             for n in &notes {
-                println!("[entangle] {n}");
+                println!("[entangle] {}", escape_controls(n));
             }
             println!(
                 "PASS: rebuild from {} reproduces the package",
@@ -526,6 +539,7 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
             Ok(())
         }
         repro::RebuildVerdict::Fail(first) => {
+            let first = escape_controls(&first);
             println!("FAIL: {first}");
             bail!("ENTANGLE-E0832: rebuild verification failed: {first}")
         }
@@ -625,7 +639,7 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
     }
 
     // Step 3 — obtain the artifact.
-    let mut recipe: Option<repro::BuildRecipe> = None;
+    let mut built_from = None;
     let settings = BuildSettings {
         target_dir: None,
         source_date_epoch: epoch,
@@ -655,7 +669,7 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
                     );
                 }
                 let built = build_native_in(&cargo_manifest, &settings)?;
-                recipe = Some(built.recipe);
+                built_from = Some((built.recipe, built.inputs));
                 built.exe
             }
         }
@@ -682,7 +696,7 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
                     );
                 }
                 let built = build_wasm_in(&cargo_manifest, &opts.target, &settings)?;
-                recipe = Some(built.recipe);
+                built_from = Some((built.recipe, built.inputs));
                 built.wasm
             }
         }
@@ -715,7 +729,7 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
             &dist,
             &dir,
             &rendered.plugin_id,
-            recipe,
+            built_from,
             &keypair,
             opts.threads,
         )?;
@@ -743,6 +757,8 @@ pub struct WasmBuild {
     pub wasm: PathBuf,
     /// Toolchain, flags and epoch used (recorded in provenance).
     pub recipe: repro::BuildRecipe,
+    /// The files that the compiler read.
+    pub inputs: repro::CompilerInputs,
 }
 
 /// How [`build_wasm_in`] and [`build_native_in`] build.
@@ -774,6 +790,29 @@ fn package_target_dir(info: &CrateInfo, settings: &BuildSettings<'_>) -> Result<
         .join(TARGET_SUBDIR);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)
+}
+
+/// Remove what an earlier build left at `artifact` (and its dependency file),
+/// so that a cargo run which writes to another place cannot pass off the old
+/// file as its result. cargo puts an artifact that is up to date back there.
+fn remove_earlier(artifact: &Path) -> Result<()> {
+    for file in [artifact.to_path_buf(), artifact.with_extension("d")] {
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("removing {}", file.display()))
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// What the build of `artifact` in `target_dir` read.
+fn compiler_inputs(artifact: &Path, target_dir: PathBuf) -> Result<repro::CompilerInputs> {
+    Ok(repro::CompilerInputs {
+        files: build_inputs::read_dep_info(&artifact.with_extension("d"))?,
+        target_dir,
+    })
 }
 
 /// Compile the plugin to wasm reproducibly (`--locked`, path-remapped,
@@ -808,7 +847,7 @@ pub fn build_wasm_in(
     // dependencies it is built against.
     let mut wit_dirs = vec![project.to_path_buf()];
     wit_dirs.extend(
-        repro::path_dependencies(cargo_manifest, &cargo_bin())?
+        repro::path_dependencies(cargo_manifest, &cargo_bin(), settings.schema)?
             .into_iter()
             .map(|(_, dir)| dir),
     );
@@ -840,6 +879,11 @@ pub fn build_wasm_in(
          [entangle] time while dependencies are fetched and compiled."
     );
     println!("[entangle] toolchain: {}", prepared.recipe.toolchain);
+    let wasm = target_root
+        .join(target)
+        .join("release")
+        .join(format!("{}.wasm", artifact_stem(cdylib)));
+    remove_earlier(&wasm)?;
     let status = build_env::cargo_command(
         &cargo_bin(),
         cargo_manifest,
@@ -853,10 +897,6 @@ pub fn build_wasm_in(
         bail!("cargo build --release --locked --target {target} failed");
     }
 
-    let wasm = target_root
-        .join(target)
-        .join("release")
-        .join(format!("{}.wasm", artifact_stem(cdylib)));
     if !wasm.exists() {
         bail!(
             "built artifact not found at {}\n\
@@ -866,6 +906,7 @@ pub fn build_wasm_in(
         );
     }
     Ok(WasmBuild {
+        inputs: compiler_inputs(&wasm, target_root)?,
         wasm,
         recipe: prepared.recipe,
     })
@@ -886,6 +927,8 @@ pub struct NativeBuild {
     pub exe: PathBuf,
     /// Toolchain, flags, epoch and host used (recorded in provenance).
     pub recipe: repro::BuildRecipe,
+    /// The files that the compiler read.
+    pub inputs: repro::CompilerInputs,
 }
 
 /// The binary target a native plugin project packages: its only one, or the
@@ -974,6 +1017,10 @@ pub fn build_native_in(cargo_manifest: &Path, settings: &BuildSettings<'_>) -> R
         prepared.recipe.host.as_deref().unwrap_or("unknown")
     );
     println!("[entangle] toolchain: {}", prepared.recipe.toolchain);
+    let exe = target_root
+        .join("release")
+        .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX));
+    remove_earlier(&exe)?;
     let status =
         build_env::cargo_command(&cargo_bin(), cargo_manifest, None, &prepared, &target_root)?
             .status()
@@ -981,13 +1028,16 @@ pub fn build_native_in(cargo_manifest: &Path, settings: &BuildSettings<'_>) -> R
     if !status.success() {
         bail!("cargo build --release --locked --bin {bin} failed");
     }
-    let exe = target_root
-        .join("release")
-        .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX));
     if !exe.exists() {
-        bail!("built executable not found at {}", exe.display());
+        bail!(
+            "built executable not found at {}\n\
+             A native plugin is built for the host. If a .cargo/config.toml of the project sets \
+             `[build] target`, remove that setting.",
+            exe.display()
+        );
     }
     Ok(NativeBuild {
+        inputs: compiler_inputs(&exe, target_root)?,
         exe,
         recipe: prepared.recipe,
     })

@@ -951,7 +951,7 @@ impl Kernel {
         dir: &Path,
         opts: LoadOptions,
     ) -> Result<LoadOutcome, RuntimeError> {
-        self.load_inner(dir, opts, None).await
+        self.load_inner(dir, opts, None, &|| Ok(())).await
     }
 
     /// [`Kernel::load_plugin`] of a package that must be exactly `expected`
@@ -970,7 +970,25 @@ impl Kernel {
         opts: LoadOptions,
         expected: &ExpectedPackage,
     ) -> Result<LoadOutcome, RuntimeError> {
-        self.load_inner(dir, opts, Some(expected)).await
+        self.load_inner(dir, opts, Some(expected), &|| Ok(())).await
+    }
+
+    /// [`Kernel::load_plugin`], or [`Kernel::load_plugin_expecting`] with
+    /// `expected`, that asks `still_wanted` once the cosign check is done.
+    ///
+    /// That check can take a minute, in which the operator may have decided
+    /// otherwise. An error of `still_wanted` refuses the load before anything
+    /// of the package is registered, granted, compiled or swapped. The
+    /// disabled plugins are looked up again after it, so it may also bring
+    /// them up to date ([`Kernel::set_disabled_plugins`]).
+    pub async fn load_plugin_if(
+        &self,
+        dir: &Path,
+        opts: LoadOptions,
+        expected: Option<&ExpectedPackage>,
+        still_wanted: &(dyn Fn() -> Result<(), RuntimeError> + Send + Sync),
+    ) -> Result<LoadOutcome, RuntimeError> {
+        self.load_inner(dir, opts, expected, still_wanted).await
     }
 
     async fn load_inner(
@@ -978,6 +996,7 @@ impl Kernel {
         dir: &Path,
         opts: LoadOptions,
         expected: Option<&ExpectedPackage>,
+        still_wanted: &(dyn Fn() -> Result<(), RuntimeError> + Send + Sync),
     ) -> Result<LoadOutcome, RuntimeError> {
         // The package's real, absolute path: what is recorded (and restored
         // by the daemon after a restart, from whatever working directory)
@@ -1082,6 +1101,11 @@ impl Kernel {
             if !matches!(done, Ok(Ok(_))) {
                 return Err(RuntimeError::StillDraining(Box::new(plugin_id)));
             }
+        }
+        // The checks above can have taken a minute.
+        still_wanted()?;
+        if self.is_plugin_disabled(&plugin_id) {
+            return Err(RuntimeError::PluginDisabled(plugin_id));
         }
         // Another version of the same plugin: this load is a hot reload.
         let previous = self.loaded_version_of(&plugin_id);

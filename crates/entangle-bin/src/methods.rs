@@ -399,7 +399,16 @@ async fn handle_plugins_load(
         accept_new_capabilities: p.accept_new_capabilities,
         allow_downgrade: p.allow_downgrade,
     };
-    match state.kernel.load_plugin(&dir, opts).await {
+    // The plugin can be disabled while its cosign signature is checked.
+    let still_wanted = || {
+        state.refresh_disabled_plugins();
+        Ok(())
+    };
+    match state
+        .kernel
+        .load_plugin_if(&dir, opts, None, &still_wanted)
+        .await
+    {
         // Wire contract: `{ "plugin_id": "<id>" }`, not a bare string; a hot
         // reload adds `replaced` (and `migrated`).
         Ok(outcome) => {
@@ -1256,6 +1265,61 @@ mod tests {
 
         std::fs::write(&path, "[[peer").unwrap();
         assert!(shown(&sighted).values().all(|trust| *trust == "unknown"));
+    }
+
+    /// A peer that is sighted and paired is listed once: the addresses, port
+    /// and version of the sighting, the name and trust of the store. A sighting
+    /// alone never makes a peer trusted.
+    #[test]
+    fn mesh_peers_merges_sighted_and_trusted() {
+        use entangle_peers::{PeerStore, TrustedPeer};
+        let id = |byte| PeerId::from_public_key_bytes(&[byte; 32]);
+        let sighting = |byte: u8| entangle_mesh_local::PeerSeen {
+            peer_id: id(byte),
+            display_name: format!("announced-{byte}"),
+            addresses: vec![std::net::Ipv4Addr::new(192, 0, 2, byte).into()],
+            port: 7000 + u16::from(byte),
+            version: format!("0.0.{byte}"),
+            hardware: None,
+            public_key: None,
+            mesh_port: None,
+            last_seen: std::time::SystemTime::now(),
+        };
+        let store = PeerStore::new();
+        for byte in [1, 3] {
+            let key = hex::encode([byte; 32]);
+            let name = format!("stored-{byte}");
+            store.add(TrustedPeer::new(id(byte), key, name)).unwrap();
+        }
+
+        // 1 is sighted and paired, 2 is only sighted, 3 is only paired.
+        let mut peers = mesh_peers(&store, &[sighting(1), sighting(2)]).peers;
+        peers.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+        let shown: Vec<_> = peers
+            .iter()
+            .map(|p| {
+                (
+                    p.peer_id.clone(),
+                    p.display_name.as_str(),
+                    p.addresses.join(","),
+                    p.port,
+                    p.version.as_str(),
+                    p.trusted,
+                )
+            })
+            .collect();
+        let row = |byte, name, addresses: &str, port, version, trusted| {
+            let id = id(byte).to_hex();
+            (id, name, addresses.to_owned(), port, version, trusted)
+        };
+        assert_eq!(
+            shown,
+            [
+                row(2, "announced-2", "192.0.2.2", 7002, "0.0.2", false),
+                row(1, "stored-1", "192.0.2.1", 7001, "0.0.1", true),
+                row(3, "stored-3", "", 0, "", true),
+            ]
+        );
     }
 
     #[test]

@@ -44,6 +44,7 @@ jobs:
       actions: read
     outputs:
       commit: ${{ steps.gate.outputs.commit }}
+      checked: ${{ steps.gate.outputs.checked }}
     steps:
       - name: The run must be on main
         run: |
@@ -185,7 +186,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   publish:
     name: Publish the release
-    needs: [advisories, fetch, verify, run-archives]
+    needs: [gate, advisories, fetch, verify, run-archives]
     runs-on: ubuntu-24.04
     # Reviewers for this environment can be set in the repository settings.
     environment: release
@@ -205,9 +206,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ needs.fetch.outputs.digest }}
+          # "Re-run failed jobs" keeps this output with the results it belongs to.
+          CHECKED: ${{ needs.gate.outputs.checked }}
         run: |
           python3 scripts/release/promote.py publish --tag "${TAG}" --directory draft \
-            --digest "${DIGEST}"
+            --digest "${DIGEST}" --checked "${CHECKED}"
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Job 5: Publish the multi-arch container image to GHCR

@@ -134,14 +134,11 @@ async fn mesh_status_includes_real_local_peer_id() {
     assert_ne!(got_id, "0".repeat(32));
 }
 
-/// `mesh/peers` merges sighted (mDNS) and trusted (PeerStore) peers correctly.
+/// Without discovery (None) `mesh/peers` lists the trusted peers of the store,
+/// with `trusted=true` and empty addresses.
 ///
-/// Two trusted peers in the store + discovery not wired (None) → both appear
-/// with `trusted=true` and empty addresses (the trusted-but-not-sighted path).
-///
-/// The full sighted-and-trusted merge path requires a live Discovery with a
-/// mutable internal peer map that is not publicly accessible, so the half that
-/// exercises the sighted view is marked `#[ignore]`.
+/// The merge with sighted peers is tested at the function that merges, in
+/// `methods.rs`.
 #[tokio::test]
 async fn mesh_peers_merges_trusted_only_when_no_discovery() {
     let store = PeerStore::new();
@@ -171,17 +168,6 @@ async fn mesh_peers_merges_trusted_only_when_no_discovery() {
             "trusted-but-not-sighted peers have no addresses"
         );
     }
-}
-
-/// Full merge: sighted AND trusted peers both appear, with correct flags.
-///
-/// Ignored because `Discovery`'s internal peer map is not publicly mutable.
-/// Run manually with: `cargo test -p entangle-bin -- --ignored mesh_peers_merges_sighted_and_trusted`
-#[tokio::test]
-#[ignore]
-async fn mesh_peers_merges_sighted_and_trusted() {
-    // This test requires a controllable Discovery mock; deferred to Phase 2
-    // when the internal peer map will have a test-injection API.
 }
 
 /// `mesh/status` trusted_peer_count reflects the live store.
