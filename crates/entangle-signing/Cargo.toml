@@ -31,3 +31,5 @@ tempfile = { workspace = true }
 # `cosign`: whether a bundle carries a certificate.
 base64 = { workspace = true }
 serde_json = { workspace = true }
+# `cosign`: who owns the program on the way to it.
+rustix = { workspace = true }

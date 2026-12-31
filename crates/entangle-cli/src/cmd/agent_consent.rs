@@ -137,7 +137,9 @@ fn describe_helper(server: &FoundServer) -> String {
         return String::new();
     };
     let mut out = format!(
-        ", headers from the command {:?} (the gateway runs it outside the sandbox)",
+        ", headers from the command {:?} (the gateway runs it outside the sandbox, and again \
+         during the session when the server refuses the headers; the agent can change a script \
+         that it may write to)",
         helper.command
     );
     if let Some(dir) = &helper.cwd {
@@ -972,6 +974,7 @@ mod tests {
                 environment: HelperEnvironment::Inherited,
                 variables: BTreeMap::from([("URL".into(), "value".into())]),
                 keep_authorization: false,
+                new_session: true,
             };
             change(&mut helper);
             let mut server = plain.clone();
@@ -993,7 +996,13 @@ mod tests {
 
         assert!(!describe("s", &plain).contains("command"));
         let line = describe("s", &with(&|h| h.environment = named("MY_KEY")));
-        for shown in [r"print-headers\u{1b}", "/h/.claude", "MY_KEY", "outside"] {
+        for shown in [
+            r"print-headers\u{1b}",
+            "/h/.claude",
+            "MY_KEY",
+            "outside the sandbox",
+            "again during the session",
+        ] {
             assert!(line.contains(shown), "{shown}: {line}");
         }
         assert!(

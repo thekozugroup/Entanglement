@@ -431,3 +431,52 @@ fn verify_judges_the_package_that_cosign_was_given() {
     assert_eq!(std::fs::read(&archive).unwrap(), b"replaced\n");
     err(&m.run(&["plugins", "verify", archive.to_str().unwrap()]));
 }
+
+/// `plugins build --cosign` finds `cosign` with the same rules as the check:
+/// not through a relative directory in `PATH`, nor in one that every user can
+/// write to. The stand-in would sign.
+#[test]
+fn build_does_not_sign_with_a_replaceable_cosign() {
+    let script = stand_in();
+    let alice = IdentityKeyPair::from_seed(&[1; 32]);
+    let m = Machine::new(&alice, "");
+    let key = m.home.path().join("key.pem");
+    std::fs::write(&key, alice.to_pem()).unwrap();
+    std::fs::write(
+        m.home.path().join("entangle.toml"),
+        "[plugin]\nid = \"x/hello@0.1.0\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n",
+    )
+    .unwrap();
+    let wasm = m.home.path().join("hello.wasm");
+    std::fs::write(&wasm, b"\0asm\x01\x00\x00\x00 one").unwrap();
+    let bin = m.home.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    std::os::unix::fs::symlink(script, bin.join("cosign")).unwrap();
+    // The other directories stay, for the tools the stand-in uses.
+    let others: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|d| !d.join("cosign").exists())
+        .collect();
+    let build = |first: &Path| {
+        let path = std::iter::once(first.to_owned()).chain(others.clone());
+        let mut cmd = m.command(&["plugins", "build", "."]);
+        cmd.current_dir(m.home.path())
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env("SIGN_AS", format!("{IDENTITY} {ISSUER}"));
+        cmd.arg("--key").arg(&key).arg("--wasm").arg(&wasm);
+        cmd.arg("--cosign").output().unwrap()
+    };
+    mode(0o755);
+    ok(&build(&bin));
+    let e = err(&build(Path::new("bin")));
+    assert!(e.contains("ENTANGLE-E0230"), "{e}");
+    mode(0o777);
+    let e = err(&build(&bin));
+    assert!(
+        e.contains("ENTANGLE-E0230") && e.contains("every user"),
+        "{e}"
+    );
+    assert!(!m.home.path().join("dist/plugin.wasm.sig.sigstore").exists());
+}

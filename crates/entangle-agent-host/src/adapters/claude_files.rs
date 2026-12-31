@@ -450,6 +450,7 @@ impl Entry {
                 ("CLAUDE_CODE_MCP_SERVER_URL".to_owned(), url),
             ]),
             keep_authorization: false,
+            new_session: true,
         })
     }
 
@@ -1174,7 +1175,7 @@ mod tests {
             assert_eq!(h.environment, environment, "{name}");
             assert_eq!(h.variables["CLAUDE_CODE_MCP_SERVER_NAME"], name);
             assert_eq!(h.variables["CLAUDE_CODE_MCP_SERVER_URL"], url, "{name}");
-            assert!(!h.direct && !h.keep_authorization);
+            assert!(!h.direct && !h.keep_authorization && h.new_session);
         }
         assert_eq!(helper("p").command, "./helper.sh");
         // Not a command: the server is not contacted without the headers.

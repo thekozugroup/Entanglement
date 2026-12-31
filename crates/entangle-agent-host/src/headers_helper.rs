@@ -37,7 +37,7 @@ const LIMIT: Duration = Duration::from_secs(10);
 const MAX_OUTPUT: usize = 64 * 1024;
 
 /// What Codex passes to every command it starts for an MCP server, besides
-/// the variables the configuration names.
+/// [`CERTIFICATE_VARIABLES`] and the variables the configuration names.
 const BASIC_VARIABLES: &[&str] = &[
     "HOME",
     "LOGNAME",
@@ -52,6 +52,25 @@ const BASIC_VARIABLES: &[&str] = &[
     "TZ",
 ];
 
+/// The files with certificates that a program is to trust, which Codex passes
+/// on too (`CUSTOM_CA_ENV_KEYS` in `codex-rs/network-proxy/src/certs.rs`).
+/// Behind a proxy with a certificate authority of its own, a command cannot
+/// reach anything without them. As in Codex, an empty value is left out and a
+/// relative path is made absolute.
+const CERTIFICATE_VARIABLES: &[&str] = &[
+    "CODEX_CA_CERTIFICATE",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "GIT_SSL_CAINFO",
+    "CARGO_HTTP_CAINFO",
+    "PIP_CERT",
+    "BUNDLE_SSL_CA_CERT",
+    "npm_config_cafile",
+    "NPM_CONFIG_CAFILE",
+];
+
 /// The environment a command gets, besides [`HeadersHelper::variables`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HelperEnvironment {
@@ -59,7 +78,8 @@ pub enum HelperEnvironment {
     Inherited,
     /// The same without the variables whose names suggest a credential.
     WithoutCredentials,
-    /// A few basic variables (`PATH`, `HOME`, ...) and the ones named here.
+    /// A few basic variables (`PATH`, `HOME`, ...), those that name files with
+    /// certificates (`SSL_CERT_FILE`, ...), and the ones named here.
     Basic(BTreeSet<String>),
 }
 
@@ -81,10 +101,15 @@ pub struct HeadersHelper {
     /// A configured `Authorization` header stays, also when the command
     /// prints one. Every other header it prints replaces the configured one.
     pub keep_authorization: bool,
+    /// What happens when the server refuses the headers and the command
+    /// prints others: the gateway opens a new session with them, as Claude
+    /// Code does, or it sends them in the session that is open, as Codex
+    /// does.
+    pub new_session: bool,
 }
 
 /// Why a command gave no headers.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub(crate) enum HelperError {
     #[error("ENTANGLE-E0744: the headers helper could not be started: {0}")]
     NotStarted(String),
@@ -158,15 +183,22 @@ impl HeadersHelper {
         &self,
         all: impl Iterator<Item = (OsString, OsString)>,
     ) -> Vec<(OsString, OsString)> {
-        all.filter(|(name, _)| match &self.environment {
-            HelperEnvironment::Inherited => true,
+        all.filter_map(|(name, value)| match &self.environment {
+            HelperEnvironment::Inherited => Some((name, value)),
             // A name that is not UTF-8 cannot be judged.
-            HelperEnvironment::WithoutCredentials => {
-                name.to_str().is_some_and(|n| !is_credential_name(n))
-            }
-            HelperEnvironment::Basic(more) => name
+            HelperEnvironment::WithoutCredentials => name
                 .to_str()
-                .is_some_and(|n| BASIC_VARIABLES.contains(&n) || more.contains(n)),
+                .is_some_and(|n| !is_credential_name(n))
+                .then_some((name, value)),
+            HelperEnvironment::Basic(more) => {
+                let n = name.to_str()?;
+                if CERTIFICATE_VARIABLES.contains(&n) {
+                    // Fails for an empty value.
+                    let path = std::path::absolute(&value).ok()?;
+                    return Some((name, path.into()));
+                }
+                (BASIC_VARIABLES.contains(&n) || more.contains(n)).then_some((name, value))
+            }
         })
         .collect()
     }
@@ -278,6 +310,7 @@ mod tests {
             environment: HelperEnvironment::Inherited,
             variables: BTreeMap::new(),
             keep_authorization: false,
+            new_session: false,
         }
     }
 
@@ -409,5 +442,22 @@ mod tests {
             names(HelperEnvironment::Basic(["db_password".to_owned()].into())),
             ["PATH", "HOME", "db_password"]
         );
+    }
+
+    #[test]
+    fn codex_helpers_get_the_certificate_files() {
+        let mut h = helper("true");
+        h.environment = HelperEnvironment::Basic(BTreeSet::new());
+        let got = |name: &str, value: &str| {
+            let mut vars = h.inherited(std::iter::once((name.into(), value.into())));
+            vars.pop().map(|(_, v)| v)
+        };
+        for name in CERTIFICATE_VARIABLES {
+            assert_eq!(got(name, "/etc/ca.pem"), Some("/etc/ca.pem".into()));
+            assert_eq!(got(name, ""), None, "{name}");
+            let absolute = std::env::current_dir().unwrap().join("ca.pem");
+            assert_eq!(got(name, "ca.pem"), Some(absolute.into()), "{name}");
+        }
+        assert_eq!(got("SSL_CERT_KEY", "/etc/key.pem"), None);
     }
 }

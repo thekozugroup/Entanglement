@@ -560,3 +560,32 @@ fn print_platform_shows_the_host_and_both_tier5_plans() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
 }
+
+/// `doctor` names the compiler that built the program, as `version` does,
+/// whatever `rustc` is in `PATH`.
+#[cfg(unix)]
+#[test]
+fn doctor_and_version_name_the_compiler_of_the_build() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("rustc"), "#!/bin/sh\necho rustc 9.9.9\n").unwrap();
+    fs::set_permissions(bin.join("rustc"), fs::Permissions::from_mode(0o755)).unwrap();
+    let line = |command: &str, label: &str| {
+        let out = Command::cargo_bin("entangle")
+            .unwrap()
+            .arg(command)
+            .env("HOME", home.path())
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let line = text.lines().find(|l| l.contains(label));
+        let line = line.unwrap_or_else(|| panic!("no {label} line: {text}"));
+        let version = line.split_once(label).unwrap().1;
+        version.trim().to_owned()
+    };
+    let built_with = line("version", "Toolchain");
+    assert!(built_with.starts_with("rustc 1."), "{built_with}");
+    assert_eq!(line("doctor", "rust-toolchain"), built_with);
+}

@@ -263,11 +263,11 @@ by symbolic links, so links there are not followed on trust:
 the program: a script or package that the command names can change without a
 prompt. This goes for a headers helper too, and for a relative path in it.
 When that program is in a directory the agent can write (the project,
-a package cache you granted), the agent can change what is started outside the
-sandbox: in every later session, and in the running one as long as the server
-was not started yet or is started again after it ended (the gateway starts a
-stdio server at its first request). Keep the programs of your MCP servers outside
-such directories.
+`~/.claude`, a package cache you granted), the agent can change what is
+started outside the sandbox: in every later session, and in the running one too,
+because the gateway starts a stdio server at its first request and again after it
+ended, and runs a headers helper again when the server refuses its headers. Keep
+the programs of your MCP servers outside such directories.
 
 **The agent's executable.** `entangle agent run` records the SHA-256 of the
 file it starts in `~/.entangle/agent-host/agent-binaries.json` and prints a
@@ -819,7 +819,19 @@ as "not supported yet", and the shell wrapper installs no shim for them.
     included;
   - when the server answers a request of an open session with 401 or 403, the
     command runs once more. If it prints other headers, the request is sent
-    again with them, once. The session with the server is kept;
+    again with them, once; if it prints the same, the refusal is the answer.
+    For Claude Code the gateway first opens a new session with the new
+    headers. For Codex it keeps the session; if the server refuses the
+    repeated request too, that request fails and the next one opens a new
+    session;
+  - requests that are refused at the same time share one run of the command
+    and its outcome, and other requests go on meanwhile. The time the command
+    takes is not part of the request timeout;
+  - **the command can therefore run several times in a session, each time
+    outside the sandbox.** A script in the project or in `~/.claude` is one
+    that the agent of this session can change before the next run, without
+    another prompt. Keep the script, and what it reads, where the agent
+    cannot write;
   - if the command fails, the request fails (`ENTANGLE-E0744` to `E0747`).
     The server is not contacted without the headers. No error or log line
     holds the output or the command; what the command writes to its standard
@@ -837,7 +849,12 @@ as "not supported yet", and the shell wrapper installs no shim for them.
     names only;
   - Codex: a configured `Authorization` header or bearer token stays; any
     other printed header replaces a configured one. The command runs in the
-    current directory with `PATH`, `HOME` and a few more variables. With
+    current directory with `PATH`, `HOME` and a few more variables, and those
+    that name a file of trusted certificates, when they are set:
+    `CODEX_CA_CERTIFICATE`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
+    `CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`,
+    `CARGO_HTTP_CAINFO`, `PIP_CERT`, `BUNDLE_SSL_CA_CERT` and
+    `npm_config_cafile` (also in capitals). With
     `http_headers_helper_env_vars` it must be the absolute path of a program,
     which gets the variables named there, but only when one entry of your own
     configuration holds the URL, the path and the names together; a note says

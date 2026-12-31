@@ -324,20 +324,7 @@ fn check_dir_perms() -> CheckResult {
 // ---------------------------------------------------------------------------
 
 fn check_rust_toolchain() -> CheckResult {
-    // RUSTC_VERSION may be injected by a build script; fall back to shelling out.
-    let v = option_env!("RUSTC_VERSION")
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            std::process::Command::new("rustc")
-                .arg("--version")
-                .output()
-                .ok()
-                .and_then(|o| String::from_utf8(o.stdout).ok())
-                .unwrap_or_else(|| "unknown".into())
-                .trim()
-                .to_string()
-        });
-    CheckResult::ok("rust-toolchain", v)
+    CheckResult::ok("rust-toolchain", super::version::TOOLCHAIN)
 }
 
 // ---------------------------------------------------------------------------

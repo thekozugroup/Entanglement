@@ -3695,7 +3695,11 @@ cosign_issuer = 'https://token\.actions\.githubusercontent\.com'
   daemon looks `cosign` up in its own `PATH`; a service often has a short one,
   so give the absolute path there. In `PATH`, directories that are not absolute
   are skipped, and a `cosign` is refused (`E0230`) when every user of the
-  machine can write to it or to its directory. An absolute path is not checked.
+  machine can write to it, to its directory, to the directory of a link that
+  leads to it, or to a directory above one of these. A sticky directory above,
+  such as `/tmp`, is accepted if what it holds on the way belongs to you or to
+  root. Write access of a group is not checked, and an absolute path is not
+  checked at all.
 - cosign may need the network for the Sigstore trust root. A machine without
   one must have it cached, or every plugin is refused.
 - One check may take 60 s. While the daemon starts it may take 10 s, and the
