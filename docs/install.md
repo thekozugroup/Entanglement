@@ -384,8 +384,12 @@ What it will do:
    the script gets `HUP`, `INT`, `QUIT`, `PIPE` or `TERM`, the previous files are
    put back.
 
-It does nothing when both binaries already report the requested version. The
-Ed25519 release signature is not checked by the installer: see
+It does nothing when both binaries already report the requested version, and then
+checks nothing else about them. With `--require-signature` it downloads, verifies
+and installs that version again, because the signature of installed files cannot
+be checked.
+
+The Ed25519 release signature is not checked by the installer: see
 [Verify the release yourself](#verify-the-release-yourself).
 
 If the script is killed with `SIGKILL` or the machine loses power, the lock
@@ -406,8 +410,9 @@ lock directory.
 --dry-run           Print the resolved platform, URLs and destination; download
                     and install nothing.
 --require-signature Stop when cosign is not installed, instead of checking only
-                    the checksum. ENTANGLE_INSTALL_REQUIRE_SIGNATURE=1 does the
-                    same.
+                    the checksum. A version that is already installed is
+                    installed again. ENTANGLE_INSTALL_REQUIRE_SIGNATURE=1 does
+                    the same.
 --allow-root        Permit running as root (refused by default).
 --force             Reinstall even when that version is already present.
 -h, --help          Show help.
@@ -446,14 +451,13 @@ TARGET=x86_64-unknown-linux-gnu
 BASE="https://github.com/thekozugroup/Entanglement/releases/download/${TAG}"
 TARBALL="entanglement-${TAG}-${TARGET}.tar.gz"
 
-curl -fsSLO "${BASE}/${TARBALL}"
-curl -fsSLO "${BASE}/${TARBALL}.sha256"
-curl -fsSLO "${BASE}/${TARBALL}.b3"
-curl -fsSLO "${BASE}/${TARBALL}.sigstore"
-curl -fsSLO "${BASE}/${TARBALL}.ed25519"
-
 # From a repository checkout. Each step runs only if the one before succeeded.
-./scripts/verify-release.sh "${TARBALL}" &&
+curl -fsSLO "${BASE}/${TARBALL}" &&
+  curl -fsSLO "${BASE}/${TARBALL}.sha256" &&
+  curl -fsSLO "${BASE}/${TARBALL}.b3" &&
+  curl -fsSLO "${BASE}/${TARBALL}.sigstore" &&
+  curl -fsSLO "${BASE}/${TARBALL}.ed25519" &&
+  ./scripts/verify-release.sh "${TARBALL}" &&
   tar -xzf "${TARBALL}" &&
   mkdir -p ~/.local/bin &&
   install -m0755 "entanglement-${TAG}-${TARGET}/entangle"  ~/.local/bin/ &&
