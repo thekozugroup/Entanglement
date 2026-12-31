@@ -433,6 +433,9 @@ pub struct DiagWorker {
     /// What the last question for a report came to: `current`, `unsupported`,
     /// `other-version`, `not-authorized`, `failed`, or `none` (not asked).
     pub report: String,
+    /// The seconds since that question ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_age_secs: Option<u64>,
     /// The age of the last report.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report_age_secs: Option<u64>,

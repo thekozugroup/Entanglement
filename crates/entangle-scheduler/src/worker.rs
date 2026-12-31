@@ -178,6 +178,8 @@ pub(crate) struct Entry {
     refused: HashMap<PluginId, Clock>,
     /// It should be asked for a report before its turn.
     pub(crate) wanted: bool,
+    /// When the last question for a report ended.
+    asked_at: Option<Clock>,
 }
 
 pub(crate) struct HeldReport {
@@ -247,6 +249,7 @@ impl Entry {
             report: kept.report,
             refused: kept.refused,
             wanted: returns,
+            asked_at: None,
         }
     }
 
@@ -399,6 +402,8 @@ pub struct WorkerSnapshot {
     pub info: WorkerInfo,
     /// What the last question for a report came to.
     pub status: ReportStatus,
+    /// The time since that question ended, if one did.
+    pub asked_ago: Option<Duration>,
     /// The last report and its age.
     pub report: Option<(Arc<WorkerReport>, Duration)>,
     /// How many tasks it wants to run at once.
@@ -543,6 +548,7 @@ impl WorkerPool {
         });
         entry.status = ReportStatus::Current;
         entry.wanted = false;
+        entry.asked_at = Some(Clock::now());
         entry.report = Some(HeldReport {
             // The node counts every call that runs there, those of this node
             // included.
@@ -561,6 +567,7 @@ impl WorkerPool {
         if let Some(entry) = guard.workers.get_mut(peer) {
             entry.status = status;
             entry.wanted = false;
+            entry.asked_at = Some(Clock::now());
             if matches!(
                 status,
                 ReportStatus::Unsupported | ReportStatus::OtherVersion(_)
@@ -619,6 +626,7 @@ impl WorkerPool {
                     let snapshot = WorkerSnapshot {
                         info: e.info(reserved),
                         status: e.status,
+                        asked_ago: e.asked_at.map(|at| at.elapsed()),
                         report: e
                             .report
                             .as_ref()

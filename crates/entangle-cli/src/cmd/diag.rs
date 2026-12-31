@@ -380,6 +380,7 @@ mod tests {
                     worker: Some(DiagWorker {
                         source: "report".into(),
                         report: "current".into(),
+                        question_age_secs: Some(12),
                         report_age_secs: Some(12),
                         cpu_cores: 8.0,
                         memory_bytes: 16 << 30,

@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use entangle_rpc::methods::{DiagMeshParams, DiagMeshResult};
+use entangle_rpc::methods::{DiagMeshParams, DiagMeshResult, DiagPeer};
 use entangle_rpc::{Client as RpcClient, RpcError};
 use entangle_types::peer_id::PeerId;
 use serde::Serialize;
@@ -31,6 +31,11 @@ pub const NO_BRIDGING: &str = "transport bridging is not supported (deferred, sp
 /// answers is contacted several times in this time.
 pub const CONTACT_FRESH_SECS: u64 = 180;
 
+/// Why a peer turned this node down ([`RouteRow::refusal`]).
+const NOT_ACCEPTED: &str = "that peer does not accept work from this node";
+const OTHER_VERSION: &str = "that peer speaks another protocol version";
+const REFUSED: &str = "that peer refused the request";
+
 /// One trusted peer.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct RouteRow {
@@ -42,12 +47,14 @@ pub struct RouteRow {
     pub fingerprint: Option<String>,
     /// `trusted` or `observer`.
     pub trust: String,
-    /// Seconds since this node last heard from it: an answered request, its
-    /// capability report, or `last_seen_at` in `peers.toml`.
+    /// Seconds since this node last heard from it: an answered request or
+    /// probe, its capability report, or the time kept in `last-seen.toml`.
     pub last_seen_secs: Option<u64>,
     /// This node's transports that know a path to it **and** that the
-    /// router would use for it (`local`, `iroh`, `tailscale`); with
-    /// `--probe`, only those that answered. Without it, a transport counts
+    /// router would use for it (`local`, `iroh`, `tailscale`); for an
+    /// observer, which gets no work, the running ones that its route policy
+    /// allows. With `--probe`, only those that answered. Without it, a
+    /// transport counts
     /// only with an answered request over it in the last
     /// [`CONTACT_FRESH_SECS`]; a tailnet candidate answered discovery and
     /// counts as it is.
@@ -55,9 +62,14 @@ pub struct RouteRow {
     /// Transports the router would use for a path (address book, mDNS
     /// sighting) without a recent contact: configured, not known to work.
     pub configured: Vec<String>,
-    /// Whether the last question the daemon asked this peer got no answer.
-    /// No path is reachable or configured then (not set with `--probe`).
+    /// Whether the last question the daemon asked this peer got no answer,
+    /// and nothing was answered since. No path is reachable or configured
+    /// then (not set with `--probe`).
     pub last_try_failed: bool,
+    /// Why the peer turned this node down: its answer to the daemon's last
+    /// question or, with `--probe`, to the probe. No path is reachable or
+    /// configured then.
+    pub refusal: Option<String>,
     /// Transports with a path to it that the router will not use: a
     /// passive mDNS sighting when this node has nothing that carries work
     /// (no router), or a transport its `[mesh.overrides]` entry leaves out.
@@ -103,10 +115,12 @@ const ALL: [&str; 3] = ["local", "tailscale", "iroh"];
 
 /// Hints for a peer no running transport can reach. `overridden`: its
 /// route is fixed by a `[mesh.overrides]` entry for `peer_id`.
+/// `has_address`: the address book has an entry for it.
 fn hints_for(
     name: &str,
     peer_id: &str,
     overridden: bool,
+    has_address: bool,
     configured: &[String],
     running: &[String],
     tailnet: Option<&str>,
@@ -138,7 +152,12 @@ fn hints_for(
              with this node on its side too?"
         ));
     }
-    if has(running, "iroh") {
+    if has(running, "iroh") && has_address {
+        out.push(format!(
+            "mesh.iroh: is {name} running, and is its address in [scheduler] peers still right \
+             (`entangle config get scheduler.peers`)?"
+        ));
+    } else if has(running, "iroh") {
         out.push(format!(
             "mesh.iroh: add {name}'s <pubkey-hex>@host:port address to [scheduler] peers \
              (`entangle config get scheduler.peers`, then `entangle config set scheduler.peers \
@@ -170,6 +189,58 @@ fn fingerprint_of(keys: &HashMap<String, String>, peer_id: &str) -> Option<Strin
     Some(entangle_pairing::ShortFingerprint::from_public_key(&key).to_string())
 }
 
+/// Why `p` turned this node down. With a probe, only what the probes say
+/// counts, and nothing when one of them was answered cleanly. Without it, the
+/// answer to the daemon's last question for a report counts; the daemon asks
+/// an observer none, so what it holds about one is old.
+fn refusal_of(p: &DiagPeer, probed: bool) -> Option<&'static str> {
+    if !probed {
+        let worker = p.worker.as_ref().filter(|_| p.trust != "observer")?;
+        return match worker.report.as_str() {
+            "not-authorized" => Some(NOT_ACCEPTED),
+            "other-version" => Some(OTHER_VERSION),
+            _ => None,
+        };
+    }
+    if p.paths
+        .iter()
+        .any(|x| x.rtt_ms.is_some() && x.probe_error.is_none())
+    {
+        return None;
+    }
+    let says = |needles: &[&str]| {
+        p.paths
+            .iter()
+            .filter_map(|x| x.probe_error.as_deref())
+            .any(|e| needles.iter().any(|n| e.contains(n)))
+    };
+    if says(&["NotAuthorized", "does not trust this node"]) {
+        Some(NOT_ACCEPTED)
+    } else if says(&["ENTANGLE-E0330", "unsupported-version"]) {
+        Some(OTHER_VERSION)
+    } else if p.paths.iter().any(|x| x.rtt_ms.is_some()) {
+        Some(REFUSED)
+    } else {
+        None
+    }
+}
+
+/// What to do about a refusal.
+fn refusal_hints(name: &str, why: &str, probed: bool) -> Vec<String> {
+    let mut hints = vec![match why {
+        NOT_ACCEPTED => format!(
+            "check that {name} lists this node as trusted (`entangle peers list` there), or pair \
+             the two again with `entangle pair`"
+        ),
+        OTHER_VERSION => format!("run the same Entanglement version here and on {name}"),
+        _ => format!("`entangle diag mesh --probe` shows what {name} answered"),
+    }];
+    if !probed {
+        hints.push("`entangle mesh routes --probe` asks it again now".to_owned());
+    }
+    hints
+}
+
 /// Build the report from the daemon's `diag/mesh` answer. `keys` maps peer
 /// id to public key (from `peers.toml`), for the fingerprints.
 pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesReport {
@@ -178,15 +249,26 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
         .peers
         .iter()
         .map(|p| {
+            let observer = p.trust == "observer";
             // Reachable means the router would use it (spec §6.4: evaluated
             // against actual connectivity), not just that a path is known:
             // with no router (no route plan) nothing carries work to the
             // peer, and a transport outside its plan (an override, a down
-            // link) is only "seen".
+            // link) is only "seen". The router plans nothing for an observer,
+            // which gets no work; what its plan skips are the transports the
+            // policy allows for it, and the running ones can reach it.
             let usable = |t: &str| {
-                p.route
-                    .as_ref()
-                    .is_some_and(|plan| plan.order.iter().any(|o| o == t))
+                p.route.as_ref().is_some_and(|plan| {
+                    if observer && plan.order.is_empty() {
+                        r.transports_active.iter().any(|a| a == t)
+                            && plan
+                                .skipped
+                                .iter()
+                                .any(|s| s.split_once(':').is_some_and(|(k, _)| k == t))
+                    } else {
+                        plan.order.iter().any(|o| o == t)
+                    }
+                })
             };
             let mut reachable: Vec<String> = Vec::new();
             let mut seen: Vec<String> = Vec::new();
@@ -199,9 +281,24 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                         && plan.last_used_secs.is_some_and(|s| s <= CONTACT_FRESH_SECS)
                 })
             };
-            // A later probe says more than the daemon's own last question.
-            let last_try_failed =
-                !r.probed && p.worker.as_ref().is_some_and(|w| w.report == "failed");
+            // A later probe says more than the daemon's own last question, and
+            // so does a request that was answered after it: the router
+            // records every answer, also one that is no valid report. A
+            // question that had no route tried nothing.
+            let last_try_failed = !r.probed
+                && p.route.as_ref().is_some_and(|plan| {
+                    !plan.order.is_empty()
+                        && p.worker.as_ref().is_some_and(|w| {
+                            // Both ages are whole seconds, and the answer is
+                            // recorded just before the question ends.
+                            let answered_since = w
+                                .question_age_secs
+                                .zip(plan.last_used_secs)
+                                .is_some_and(|(asked, used)| used <= asked.saturating_add(1));
+                            w.report == "failed" && !answered_since
+                        })
+                });
+            let refusal = refusal_of(p, r.probed);
             for path in &p.paths {
                 let t = if path.transport == "mdns" {
                     "local"
@@ -209,7 +306,7 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                     path.transport.as_str()
                 };
                 let answered = !r.probed || (path.rtt_ms.is_some() && path.probe_error.is_none());
-                if !answered || (last_try_failed && usable(t)) {
+                if !answered || refusal.is_some() || (last_try_failed && usable(t)) {
                     continue;
                 }
                 // A tailnet candidate answered the identity handshake of
@@ -232,8 +329,11 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
             } else {
                 p.display_name.clone()
             };
+            let has_address = p.paths.iter().any(|x| x.transport == "iroh");
             let hints = if !reachable.is_empty() {
                 Vec::new()
+            } else if let Some(why) = refusal {
+                refusal_hints(&name, why, r.probed)
             } else if last_try_failed {
                 let mut hints = vec![format!(
                     "the last question to {name} got no answer: `entangle mesh routes --probe` \
@@ -243,6 +343,7 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                     &name,
                     &p.peer_id,
                     overridden,
+                    has_address,
                     &r.transports_configured,
                     &r.transports_active,
                     tailnet,
@@ -259,15 +360,18 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                     &name,
                     &p.peer_id,
                     overridden,
+                    has_address,
                     &r.transports_configured,
                     &r.transports_active,
                     tailnet,
                 )
             };
-            // The record of the router and the age of the report are both
-            // times at which the peer answered.
+            // The record of the router, the age of the report and a probe
+            // that was answered are all times at which the peer was heard.
+            // The router does not record probes.
             let report_age = p.worker.as_ref().and_then(|w| w.report_age_secs);
-            let last_seen_secs = [route.last_used_secs, report_age]
+            let probed_now = r.probed && p.paths.iter().any(|x| x.rtt_ms.is_some());
+            let last_seen_secs = [probed_now.then_some(0), route.last_used_secs, report_age]
                 .into_iter()
                 .flatten()
                 .min();
@@ -280,6 +384,7 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                 reachable,
                 configured,
                 last_try_failed,
+                refusal: refusal.map(str::to_owned),
                 seen,
                 overridden,
                 picked: route.order.first().cloned(),
@@ -321,7 +426,7 @@ pub fn offline(
         .map(|p| {
             let id = p.peer_id.to_hex();
             let hints = if configured.is_empty() {
-                hints_for(&p.display_name, &id, false, &configured, &[], None)
+                hints_for(&p.display_name, &id, false, false, &configured, &[], None)
             } else {
                 vec!["start the daemon (`entangled run`) to see which transports reach it".into()]
             };
@@ -338,6 +443,7 @@ pub fn offline(
                 reachable: Vec::new(),
                 configured: Vec::new(),
                 last_try_failed: false,
+                refusal: None,
                 seen: Vec::new(),
                 overridden: false,
                 route: Vec::new(),
@@ -361,13 +467,13 @@ pub fn offline(
     }
 }
 
-/// Add what only this side has: `last_seen_at` of `peers.toml`, which
-/// outlives a restart of the daemon, and the fingerprint of this node's key
-/// (only when the key belongs to the node the report is about). `now` is in
-/// Unix seconds.
+/// Add what only this side has: the stored times at which the peers answered
+/// ([`entangle_peers::PeerStore::last_seen`]), which outlive a restart of the
+/// daemon, and the fingerprint of this node's key (only when the key belongs
+/// to the node the report is about). `now` is in Unix seconds.
 pub fn add_local(
     report: &mut RoutesReport,
-    peers: &[entangle_peers::TrustedPeer],
+    answered: &HashMap<PeerId, u64>,
     own_key: Option<&[u8; 32]>,
     now: u64,
 ) {
@@ -377,11 +483,10 @@ pub fn add_local(
         })
         .map(|key| entangle_pairing::ShortFingerprint::from_public_key(key).to_string());
     for row in &mut report.peers {
-        let stored = peers
-            .iter()
-            .find(|p| p.peer_id.to_hex() == row.peer_id)
-            .and_then(|p| p.last_seen_at)
-            .map(|at| now.saturating_sub(at));
+        let stored = PeerId::from_hex(&row.peer_id)
+            .ok()
+            .and_then(|id| answered.get(&id))
+            .map(|at| now.saturating_sub(*at));
         row.last_seen_secs = [row.last_seen_secs, stored].into_iter().flatten().min();
     }
 }
@@ -407,6 +512,8 @@ pub fn reach_summary(p: &RouteRow) -> String {
         )
     } else if !p.reachable.is_empty() {
         p.reachable.join(", ")
+    } else if let Some(why) = &p.refusal {
+        format!("NOT REACHABLE ({why})")
     } else if p.last_try_failed {
         "NOT REACHABLE (last try failed)".to_owned()
     } else if !p.configured.is_empty() {
@@ -574,7 +681,7 @@ pub async fn run(json: bool, probe: bool, timeout_ms: u64) -> anyhow::Result<()>
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    add_local(&mut report, &peers, own_key.as_ref(), now);
+    add_local(&mut report, &store.last_seen(now), own_key.as_ref(), now);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -586,7 +693,7 @@ pub async fn run(json: bool, probe: bool, timeout_ms: u64) -> anyhow::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use entangle_rpc::methods::{DiagPath, DiagPeer, DiagRoute, DiagTailscale};
+    use entangle_rpc::methods::{DiagPath, DiagPeer, DiagRoute, DiagTailscale, DiagWorker};
 
     fn peer(id: &str, name: &str, paths: Vec<(&str, Option<f64>)>, order: &[&str]) -> DiagPeer {
         DiagPeer {
@@ -607,10 +714,32 @@ mod tests {
                 order: order.iter().map(|s| (*s).to_owned()).collect(),
                 skipped: Vec::new(),
                 last_used: order.first().map(|s| (*s).to_owned()),
-                last_used_secs: Some(3),
+                last_used_secs: order.first().map(|_| 3),
                 overridden: false,
             }),
             worker: None,
+        }
+    }
+
+    /// What the daemon says about a peer as a worker, `asked` seconds after
+    /// its last question ended.
+    fn worker(report: &str, asked: u64) -> DiagWorker {
+        DiagWorker {
+            report: report.into(),
+            question_age_secs: Some(asked),
+            ..Default::default()
+        }
+    }
+
+    /// The route of an observer as the daemon plans it: nothing, with the
+    /// transports of its policy skipped.
+    fn observer_route(policy: &[&str]) -> DiagRoute {
+        DiagRoute {
+            skipped: policy
+                .iter()
+                .map(|t| format!("{t}: the peer is not trusted to run work (peers.toml)"))
+                .collect(),
+            ..DiagRoute::default()
         }
     }
 
@@ -715,6 +844,8 @@ mod tests {
         let mut d = sample(&["local"], &["local"]);
         d.peers[0] = peer("bb22", "bob", vec![("mdns", None)], &[]);
         d.peers[0].route = None;
+        // The daemon's question had no route either.
+        d.peers[0].worker = Some(worker("failed", 2));
         let r = from_diag(&d, &HashMap::new());
         let bob = &r.peers[0];
         assert!(bob.reachable.is_empty(), "{:?}", bob.reachable);
@@ -755,9 +886,13 @@ mod tests {
                 "iroh: not in this peer's [mesh.overrides] entry".into(),
             ];
         }
+        // A question that had no route is no failed try.
+        d.peers[0].worker = Some(worker("failed", 2));
         let r = from_diag(&d, &HashMap::new());
         let bob = &r.peers[0];
         assert!(bob.reachable.is_empty(), "{:?}", bob.reachable);
+        assert!(!bob.last_try_failed);
+        assert!(!bob.hints.iter().any(|h| h.contains("got no answer")));
         assert_eq!(bob.seen, ["local", "iroh"]);
         assert!(bob.overridden);
         assert!(
@@ -812,10 +947,8 @@ mod tests {
         );
         // The last question got no answer: neither reachable nor configured.
         d.peers[0] = peer("bb22", "bob", vec![("iroh", None)], &["iroh"]);
-        d.peers[0].worker = Some(entangle_rpc::methods::DiagWorker {
-            report: "failed".into(),
-            ..Default::default()
-        });
+        d.peers[0].worker = Some(worker("failed", 0));
+        d.peers[0].route.as_mut().unwrap().last_used_secs = Some(30);
         let r = from_diag(&d, &HashMap::new());
         let bob = &r.peers[0];
         assert!(bob.last_try_failed && bob.reachable.is_empty() && bob.configured.is_empty());
@@ -828,14 +961,231 @@ mod tests {
         assert_eq!(r.peers[0].reachable, ["iroh"]);
     }
 
+    /// A failed question hides paths only while nothing was answered after
+    /// it, and does not ask for an address that is already there.
+    #[test]
+    fn a_newer_answer_outweighs_a_failed_question() {
+        let mut d = sample(&["iroh", "tailscale"], &["iroh", "tailscale"]);
+        d.peers[0] = peer("bb22", "bob", vec![("iroh", None)], &["iroh"]);
+        d.peers[0].worker = Some(worker("failed", 10));
+        for (used, failed) in [(1, false), (10, false), (11, false), (12, true)] {
+            d.peers[0].route.as_mut().unwrap().last_used_secs = Some(used);
+            let bob = from_diag(&d, &HashMap::new()).peers.remove(0);
+            assert_eq!(bob.last_try_failed, failed, "used {used}s ago");
+            assert_eq!(bob.reachable.is_empty(), failed, "used {used}s ago");
+            if failed {
+                assert!(bob.hints.iter().any(|h| h.contains("got no answer")));
+                assert!(
+                    !bob.hints.iter().any(|h| h.contains("add bob's")),
+                    "{:?}",
+                    bob.hints
+                );
+                assert!(bob.hints.iter().any(|h| h.contains("is its address")));
+            }
+        }
+    }
+
+    /// A peer that turns this node down is not reachable, whether the daemon
+    /// recorded its answer or not.
+    #[test]
+    fn a_peer_that_refuses_this_node_is_named() {
+        let mut d = sample(&["iroh"], &["iroh"]);
+        for (report, why) in [
+            ("not-authorized", "does not accept work from this node"),
+            ("other-version", "another protocol version"),
+        ] {
+            for used in [None, Some(3)] {
+                d.peers[0] = peer("bb22", "bob", vec![("iroh", None)], &["iroh"]);
+                d.peers[0].route.as_mut().unwrap().last_used_secs = used;
+                d.peers[0].worker = Some(worker(report, 60));
+                let r = from_diag(&d, &HashMap::new());
+                let bob = &r.peers[0];
+                assert!(bob.reachable.is_empty() && bob.configured.is_empty());
+                let text = render_text(&r);
+                assert!(text.contains("NOT REACHABLE (that peer"), "{text}");
+                assert!(text.contains(why), "{report}: {text}");
+                assert!(text.contains("mesh routes --probe"), "{text}");
+                assert!(
+                    !bob.hints.iter().any(|h| h.contains("enable it here")),
+                    "{:?}",
+                    bob.hints
+                );
+            }
+        }
+        // The same from a probe that was refused; the report is older.
+        d.probed = true;
+        for (rtt, error, why) in [
+            (
+                Some(2.0),
+                "reached, but that peer does not trust this node (NotAuthorized)",
+                NOT_ACCEPTED,
+            ),
+            (
+                Some(2.0),
+                "ENTANGLE-E0320: peer bb22 refused this node: it does not trust this node",
+                NOT_ACCEPTED,
+            ),
+            (
+                None,
+                "ENTANGLE-E0330: unsupported scheduler wire version 2",
+                OTHER_VERSION,
+            ),
+            (
+                Some(2.0),
+                "reached; peer answered malformed-request",
+                REFUSED,
+            ),
+        ] {
+            d.peers[0] = peer("bb22", "bob", vec![("iroh", rtt)], &["iroh"]);
+            d.peers[0].paths[0].probe_error = Some(error.into());
+            let r = from_diag(&d, &HashMap::new());
+            assert_eq!(r.peers[0].refusal.as_deref(), Some(why), "{error}");
+            assert!(r.peers[0].reachable.is_empty(), "{error}");
+        }
+        // A probe that was answered outweighs what the daemon heard before.
+        d.peers[0] = peer("bb22", "bob", vec![("iroh", Some(2.0))], &["iroh"]);
+        d.peers[0].worker = Some(worker("not-authorized", 60));
+        let r = from_diag(&d, &HashMap::new());
+        assert_eq!(r.peers[0].reachable, ["iroh"]);
+        assert_eq!(r.peers[0].refusal, None);
+    }
+
+    #[test]
+    fn an_observer_is_judged_without_a_route() {
+        let mut d = sample(&["iroh", "local"], &["iroh", "local"]);
+        d.peers[0] = peer("bb22", "bob", vec![("iroh", None)], &[]);
+        d.peers[0].trust = "observer".into();
+        d.peers[0].route = Some(observer_route(&["local", "tailscale", "iroh"]));
+        // Left from before it became an observer.
+        d.peers[0].worker = Some(worker("not-authorized", 600));
+        let r = from_diag(&d, &HashMap::new());
+        assert_eq!(r.peers[0].configured, ["iroh"], "{:?}", r.peers[0]);
+        assert!(!r.peers[0]
+            .hints
+            .iter()
+            .any(|h| h.contains("enable it here")));
+
+        d.probed = true;
+        d.peers[0].paths[0].rtt_ms = Some(2.0);
+        let r = from_diag(&d, &HashMap::new());
+        assert_eq!(r.peers[0].reachable, ["iroh"]);
+        assert_eq!(r.peers[0].last_seen_secs, Some(0));
+        assert!(r.peers[0].hints.is_empty());
+        assert!(render_text(&r).contains("iroh (observer)"));
+
+        // An override that leaves the transport out still counts.
+        let route = d.peers[0].route.as_mut().unwrap();
+        *route = observer_route(&["local"]);
+        route.overridden = true;
+        let r = from_diag(&d, &HashMap::new());
+        assert!(r.peers[0].reachable.is_empty());
+        assert_eq!(r.peers[0].seen, ["iroh"]);
+
+        // And so does a transport that is not running.
+        d.peers[0].route = Some(observer_route(&["local", "tailscale", "iroh"]));
+        d.transports_active = vec!["local".into()];
+        assert_eq!(from_diag(&d, &HashMap::new()).peers[0].seen, ["iroh"]);
+    }
+
+    /// The daemon's own report about an observer: its router admits executors
+    /// only, so it plans no route for one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_observer_of_a_running_daemon_is_reachable_when_it_answers() {
+        use entangle_bin::mesh::{build_router, RouterInputs};
+        use entangle_bin::state::{DaemonState, MeshDiagSources};
+        use entangle_mesh_iroh::{
+            IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, ALPN_SCHEDULER,
+        };
+        use entangle_runtime::{Kernel, KernelConfig};
+        use entangle_scheduler::{
+            CapabilityGate, Dispatcher, PeerDirectory, RemoteDispatch, RemoteTaskServer,
+            StaticAllowlist, WorkerPool,
+        };
+        use entangle_signing::{IdentityKeyPair, Keyring};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let loopback = || MeshIrohConfig {
+            alpn: ALPN_SCHEDULER.to_vec(),
+            ..MeshIrohConfig::loopback()
+        };
+        let kernel = || Arc::new(Kernel::new(KernelConfig::default(), Keyring::new()).unwrap());
+        let (id_a, id_b) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+        let a = Arc::new(MeshIroh::start(loopback(), &id_a).await.unwrap());
+        let b = Arc::new(MeshIroh::start(loopback(), &id_b).await.unwrap());
+        let server = RemoteTaskServer::new(
+            kernel(),
+            Arc::new(StaticAllowlist::new().allow(a.local_peer_id())),
+            Arc::new(CapabilityGate::new(&b.local_public_key()).unwrap()),
+        );
+        tokio::spawn(entangle_scheduler::serve_tasks(
+            Arc::clone(&b),
+            Arc::new(server),
+        ));
+
+        let peers = entangle_peers::PeerStore::new();
+        let mut observer = entangle_peers::TrustedPeer::new(
+            b.local_peer_id(),
+            hex::encode(b.local_public_key()),
+            "bob".into(),
+        );
+        observer.trust = entangle_peers::TrustLevel::Observer;
+        peers.add(observer).unwrap();
+        let directory = PeerDirectory::new();
+        let addr = b.local_addrs().into_iter().find(|x| x.ip().is_loopback());
+        directory.insert(IrohPeer::new(b.local_public_key(), addr.unwrap()));
+        let router = build_router(
+            a.local_peer_id(),
+            RouterInputs {
+                iroh: Some(Arc::clone(&a)),
+                iroh_directory: Some(directory.clone()),
+                allowlist: Some(Arc::new(entangle_bin::remote::PeerStoreAllowlist::new(
+                    peers.clone(),
+                ))),
+                ..RouterInputs::default()
+            },
+        )
+        .unwrap();
+        let pool = WorkerPool::new();
+        let dispatcher = Dispatcher::new(pool.clone(), kernel(), a.local_peer_id())
+            .with_remote(Arc::new(RemoteDispatch::with_router(Arc::new(router))));
+        let state = DaemonState::new(
+            kernel(),
+            Arc::new(dispatcher),
+            pool,
+            peers,
+            id_a,
+            "alice".into(),
+        )
+        .with_diag(MeshDiagSources {
+            configured_transports: vec!["iroh".into()],
+            iroh: Arc::clone(&a).into(),
+            iroh_directory: Some(directory),
+            tailscale: Default::default(),
+            metrics_listen: None,
+            node: None,
+        });
+
+        for (probe, cell) in [
+            (false, "configured: iroh (no contact) (observer)"),
+            (true, "iroh (observer)"),
+        ] {
+            let d = entangle_bin::diag::mesh_report(&state, probe, Duration::from_secs(10)).await;
+            assert!(d.peers[0].route.as_ref().unwrap().order.is_empty());
+            let r = from_diag(&d, &HashMap::new());
+            let text = render_text(&r);
+            assert!(text.contains(cell), "probe {probe}: {text}");
+            assert!(!text.contains("NOT REACHABLE"), "{text}");
+            assert!(!text.contains("enable it here"), "{text}");
+        }
+    }
+
     #[test]
     fn last_seen_this_nodes_fingerprint_and_observers_are_shown() {
         let key = [7u8; 32];
         let peer_key = [8u8; 32];
         let id = PeerId::from_public_key_bytes(&peer_key);
-        let mut stored =
-            entangle_peers::TrustedPeer::new(id, hex::encode(peer_key), "bob".to_owned());
-        stored.last_seen_at = Some(1_000);
+        let stored = HashMap::from([(id, 1_000)]);
         let mut d = sample(&["tailscale"], &["tailscale"]);
         d.local_peer_id = PeerId::from_public_key_bytes(&key).to_hex();
         d.peers = vec![peer(&id.to_hex(), "bob", vec![("tailscale", None)], &[])];
@@ -844,7 +1194,7 @@ mod tests {
 
         // Only the stored time is known.
         let mut r = from_diag(&d, &HashMap::new());
-        add_local(&mut r, &[stored.clone()], Some(&key), 1_000 + 12 * 60);
+        add_local(&mut r, &stored, Some(&key), 1_000 + 12 * 60);
         assert_eq!(r.peers[0].last_seen_secs, Some(720));
         let own = entangle_pairing::ShortFingerprint::from_public_key(&key).to_string();
         assert_eq!(r.fingerprint.as_deref(), Some(own.as_str()));
@@ -855,13 +1205,13 @@ mod tests {
 
         // A report that is newer than the stored time counts; a key of
         // another node is not shown as this node's.
-        d.peers[0].worker = Some(entangle_rpc::methods::DiagWorker {
+        d.peers[0].worker = Some(DiagWorker {
             report: "current".into(),
             report_age_secs: Some(4),
             ..Default::default()
         });
         let mut r = from_diag(&d, &HashMap::new());
-        add_local(&mut r, &[stored], Some(&peer_key), 2_000);
+        add_local(&mut r, &stored, Some(&peer_key), 2_000);
         assert_eq!(r.peers[0].last_seen_secs, Some(4));
         assert_eq!(r.fingerprint, None);
     }
