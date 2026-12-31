@@ -317,7 +317,7 @@ Each item has tests in the workspace. Details are in
 
 | Area | Limit |
 |---|---|
-| Tested hosts | bubblewrap, Seatbelt and macOS log rotation have not run on a real host in this work. Hole punching between real home routers, and a real second machine, have not been tried |
+| Tested hosts | bubblewrap ran only in a virtual machine with a kernel without Landlock. Seatbelt and macOS log rotation have not run on a real host in this work. Hole punching between real home routers, and a real second machine, have not been tried |
 | Wasm plugins | Tier 1 to 3 only. The interface functions `init`, `activate`, `idle` and `shutdown` are not implemented. After a hot reload, calls to the old version's id run the new version |
 | Native plugins | A program that ignores the proxy variables has no network, and there is no UDP. The proxy does not look into TLS, and a granted host can be used to carry data out. Memory, CPU time and the number of processes are limited for a whole call only where systemd gives the daemon a control group. Elsewhere memory and CPU time are limited for each process, and the number of processes only on Linux 5.14 or later for a daemon that does not run as root. The size of each file is limited, the disk use of all files together is not. The control group limits for memory and processes have not run on a kernel yet. One-shot calls only |
 | Installing plugins | There is no review of the capabilities when a plugin is loaded for the first time |
