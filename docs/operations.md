@@ -459,7 +459,8 @@ canonical range table, maintained in
 | E0600–E0699 | Agent-host adapter (`entangle-agent-host`), except E0603–E0609: the local RPC between `entangle` and `entangled` |
 | E0700–E0719 | OS-sandbox engagement (`entangle-sandbox`) — see §12 |
 | E0720–E0739 | Native-plugin supervisor (`entangle-sandbox`) — see §12 |
-| E0740–E0749 | Native-plugin staging / storage (`entangle-runtime::native`) |
+| E0740–E0743 | Native-plugin staging / storage (`entangle-runtime::native`) |
+| E0744–E0749 | Commands that print the request headers of a remote MCP server (`entangle-agent-host`) — see [agents.md](agents.md#headers-from-a-command) |
 | E0750–E0779 | Operator safety UX: shell wrappers and `max_tier_allowed` lowering (`entangle-cli`, `entangle-bin`) — see §15, §16 |
 | E0780–E0799 | Runtime lifecycle — see §22–§25: invalid manifest `[lifecycle]` (E0780); hot reload refused for consent (E0781, with the capability diff), as a downgrade (E0782), or because the new version's `migrate` hook failed (E0783); a plugin-state entry not restored at startup (E0784, logged); AOT cache entry refused (E0785, logged) or cache unusable (E0786, logged); a core fault that exits the daemon (E0787); a contained panic in a plugin call (E0788); a reload refused because another version of the plugin was loaded or unloaded meanwhile (E0789, retry); a load of a version that is still draining after being replaced or unloaded (E0790, retry once its calls and streams end); a recorded package that changed, refused at restore before anything of it is loaded (E0791, reported through E0784) |
 | E0800–E0829 | Plugin distribution (`entangle-oci`) — see §13: registry access, package and listing verification (E0800–E0819); a signed mirror listing older than one already seen (E0820) and an unusable listing-state file (E0821); a download URL that is not acceptable (E0822); a missing, malformed or mismatching detached archive signature (E0823); a malformed `.entanglepack` (E0824); an invalid mirror URL (E0825) |
@@ -512,6 +513,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0676` | A native plugin or agent asked for a destination that it was not granted. The program gets this text with HTTP status 403, or SOCKS5 reply 2; for a plugin the daemon also logs it |
 | `ENTANGLE-E0677` | The destination is allowed, but its name was not resolved or no connection was made (HTTP status 502, SOCKS5 reply 4) |
 | `ENTANGLE-E0680`–`E0691` | Agent sessions, continued (range E0680–E0699) — see [agents.md](agents.md): `--require-sandbox` on a host that cannot engage every sandbox layer — Landlock ABI ≥ 3, seccomp, `no_new_privs`, a network namespace unless `--net open` (E0680), the agent sandbox could not be prepared (E0681), an unusable sandbox path (E0682), a sandboxed session whose project directory would expose the home directory, credentials or `~/.entangle` (E0683), a new or changed user-level MCP server, or an agent configuration that has become a symbolic link to another file, without consent — `--trust-new-servers` (E0684), the daemon cannot be reached for `--entangle-tools` (E0685), no such plugin tool or bad tool arguments (E0686), the built-in server name `entangle` is already used by a configured server (E0687), a plugin invocation through the gateway failed (E0688), an agent whose adapter is deferred — Aider, Cline, Continue (E0689), the audit file of the session cannot be created (E0691). E0690 and E0692–E0699 are unassigned. |
+| `ENTANGLE-E0744`–`E0747` | The headers helper of a remote MCP server, run by the gateway of an agent session: it could not be started (E0744), did not finish within 10 s (E0745), exited with an error (E0746), or printed something other than a JSON object of valid headers (E0747). The request fails and the server is not contacted without the headers. Run the command by hand to see what it reports. See [agents.md](agents.md#headers-from-a-command). |
 | `ENTANGLE-E0630`, `E0640` | Retired `NotImplemented` codes for `mesh.iroh` and `mesh.tailscale`; both transports are implemented. |
 | `ENTANGLE-E0651`–`E0654` | OTLP trace export: invalid `[telemetry.otlp]` endpoint (E0651; `https://` is not supported), empty `service_name` (E0652), an out-of-range exporter setting (E0653), the export thread could not start (E0654). `E0650` is retired. See §14. |
 | `ENTANGLE-E0655`–`E0657` | Metrics endpoint: `[metrics] listen` is not an `ip:port` (E0655), a non-loopback `listen` without `allow_non_loopback = true` (E0656), the socket could not be bound (E0657). See §14. |
@@ -1050,9 +1052,11 @@ back up:
 * **A submitter that is gone stops the work** — a worker stops a task when
   the submitter's connection closes; its `entangle_remote_serve_total` counts
   it as `abandoned`. When the network silently drops everything, the
-  worker notices after about 30 s over iroh. Over the tailnet it notices only
-  when the operating system gives the connection up, which can take many
-  minutes; until then the task runs on, at most to its own timeout.
+  worker notices after about 30 s over iroh. Over the tailnet a worker on
+  Linux notices when a frame it sent has not been acknowledged for 30 s; it
+  sends one every 5 s, so after about 35 s. A worker on macOS relies on TCP
+  keep-alive probes instead, set to about the same time; that was not
+  measured. Until then the task runs on, at most to its own timeout.
 * **The lost copy is cancelled first** — after a failure lost after send,
   the dispatcher sends that attempt's worker a `Cancel` control frame and
   waits for its answer (at most 2 s) before the retry starts: only the
@@ -1199,7 +1203,8 @@ others that `bwrap` needs, as `packaging/entangled.service` does. `bwrap` instal
 same seccomp filter. Without a `bwrap` that works such a host uses Landlock, and the
 plan names what it leaves open. **Seatbelt** (`sandbox-exec
 -p <generated profile>`) on macOS. `bwrap` is used only from `/usr/bin`, `/bin`,
-`/usr/local/bin` or `/run/current-system/sw/bin`, never from `PATH`. On hosts that restrict unprivileged user
+`/usr/local/bin` or `/run/current-system/sw/bin`, and `sandbox-exec` only from
+`/usr/bin`, never from `PATH`. On hosts that restrict unprivileged user
 namespaces (Ubuntu ≥ 23.10 by default) network denial still holds via seccomp
 and Landlock's TCP rules; if only Landlock TCP rules remain, the plan is
 reported as *reduced* (UDP not isolated) rather than silently accepted.
@@ -3391,7 +3396,9 @@ cosign_issuer = 'https://token\.actions\.githubusercontent\.com'
 - An `.entanglepack` is installed only if every package in it passes.
 - The CLI reads the settings at each command, the daemon when it starts. The
   daemon looks `cosign` up in its own `PATH`; a service often has a short one,
-  so give the absolute path there.
+  so give the absolute path there. In `PATH`, directories that are not absolute
+  are skipped, and a `cosign` is refused (`E0230`) when every user of the
+  machine can write to it or to its directory. An absolute path is not checked.
 - cosign may need the network for the Sigstore trust root. A machine without
   one must have it cached, or every plugin is refused.
 - One check may take 60 s. While the daemon starts it may take 10 s, and the

@@ -51,7 +51,7 @@ pub struct HostSupport {
     /// `None` when it was not tried, because the plan does not depend on it:
     /// without a `bwrap`, without Landlock, and from Landlock ABI 3 on.
     pub bubblewrap_runs: Option<bool>,
-    /// Path of `sandbox-exec` (macOS).
+    /// [`SANDBOX_EXEC_PATH`], if it is there (macOS).
     pub sandbox_exec: Option<PathBuf>,
 }
 
@@ -125,10 +125,7 @@ pub fn probe_uncached() -> HostSupport {
             user_namespaces: namespaces.namespaces,
             net_namespace: namespaces.loopback,
             seccomp: crate::linux::seccomp::supported(),
-            bubblewrap: BWRAP_PATHS
-                .iter()
-                .map(PathBuf::from)
-                .find(|p| is_executable(p)),
+            bubblewrap: first_executable(&BWRAP_PATHS),
             bubblewrap_runs: None,
             sandbox_exec: None,
         };
@@ -139,12 +136,6 @@ pub fn probe_uncached() -> HostSupport {
     }
     #[cfg(target_os = "macos")]
     {
-        let fixed = PathBuf::from("/usr/bin/sandbox-exec");
-        let sandbox_exec = if fixed.is_file() {
-            Some(fixed)
-        } else {
-            find_in_path("sandbox-exec")
-        };
         HostSupport {
             platform: Platform::MacOs,
             landlock_abi: None,
@@ -153,7 +144,7 @@ pub fn probe_uncached() -> HostSupport {
             seccomp: false,
             bubblewrap: None,
             bubblewrap_runs: None,
-            sandbox_exec,
+            sandbox_exec: first_executable(&[SANDBOX_EXEC_PATH]),
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -197,7 +188,19 @@ pub(crate) fn no_bubblewrap() -> String {
     )
 }
 
+/// The only `sandbox-exec` that is used. macOS ships it at this path, and
+/// `PATH` is not searched, for the reason given at [`BWRAP_PATHS`].
+pub const SANDBOX_EXEC_PATH: &str = "/usr/bin/sandbox-exec";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn first_executable(paths: &[&str]) -> Option<PathBuf> {
+    paths.iter().map(PathBuf::from).find(|p| is_executable(p))
+}
+
 /// Look `name` up on `PATH` without spawning anything.
+///
+/// For programs the user chooses, such as an agent. Not for a program that
+/// confines another one: see [`BWRAP_PATHS`].
 pub fn find_in_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)

@@ -10,7 +10,9 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 use entangle_oci::VerifiedPackage;
-use entangle_signing::cosign::{bundle_path, CosignError, CosignPolicy, DEFAULT_COSIGN_PROGRAM};
+use entangle_signing::cosign::{
+    bundle_path, locate, CosignError, CosignPolicy, DEFAULT_COSIGN_PROGRAM,
+};
 
 use crate::config;
 
@@ -68,13 +70,16 @@ pub(crate) fn program() -> Result<PathBuf> {
 /// to log in with a browser.
 pub(crate) fn sign(program: &Path, signature_file: &Path) -> Result<PathBuf> {
     let bundle = bundle_path(signature_file);
-    let status = Command::new(program)
-        .args(["sign-blob", "--yes", "--bundle"])
-        .arg(&bundle)
-        .arg(signature_file)
-        // cosign also prints the bare signature, which nothing here uses.
-        .stdout(std::process::Stdio::null())
-        .status()
+    let status = locate(program)
+        .and_then(|program| {
+            Command::new(program)
+                .args(["sign-blob", "--yes", "--bundle"])
+                .arg(&bundle)
+                .arg(signature_file)
+                // cosign also prints the bare signature, which nothing here uses.
+                .stdout(std::process::Stdio::null())
+                .status()
+        })
         .map_err(|e| CosignError::Program {
             program: program.to_path_buf(),
             reason: e.to_string(),

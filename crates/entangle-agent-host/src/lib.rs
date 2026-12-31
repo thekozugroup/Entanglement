@@ -15,6 +15,7 @@ mod control_files;
 pub mod discovery;
 pub mod errors;
 pub mod gateway;
+mod headers_helper;
 mod http_downstream;
 pub mod session;
 
@@ -31,4 +32,5 @@ pub use gateway::{
     generate_bearer_token, AuditDecision, AuditOutcome, AuditRecord, AuditSink, Decision, Gateway,
     GatewayConfig, GatewayError, GatewayHandle, GatewayHooks, Policy, RefusedRequest, ToolCall,
 };
+pub use headers_helper::{HeadersHelper, HelperEnvironment};
 pub use session::AgentSession;

@@ -1,8 +1,8 @@
 //! Error types for sandbox engagement and the subprocess supervisor.
 //!
-//! The stable code block `ENTANGLE-E0700`–`ENTANGLE-E0749` belongs to the
+//! The stable code block `ENTANGLE-E0700`–`ENTANGLE-E0743` belongs to the
 //! native-plugin path: `E0700`–`E0719` sandbox engagement ([`SandboxError`]),
-//! `E0720`–`E0739` the supervisor ([`SupervisorError`]), and `E0740`–`E0749`
+//! `E0720`–`E0739` the supervisor ([`SupervisorError`]), and `E0740`–`E0743`
 //! the runtime's native-plugin glue (`entangle_runtime::native::NativeError`).
 //! See the range table in `entangle-types::errors`.
 

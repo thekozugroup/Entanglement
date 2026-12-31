@@ -12,7 +12,8 @@
 //! declare. Codex refuses to start when one entry has both a `command` and a
 //! `url`, so a server started by a command there cannot be pointed at the
 //! gateway under its own name: it is turned off, and served under another
-//! name ([`CodexFiles::discover`]).
+//! name ([`CodexFiles::discover`]). So is a server with a headers helper
+//! there, which Codex would otherwise run itself for each session.
 
 use super::{parse_server_entry, ConfigFormat, McpServerSpec, Snapshot};
 use crate::control_files::{Compare, ControlFile, Original};
@@ -21,6 +22,7 @@ use crate::discovery::{
     strings, Discovery, FoundServer, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
+use crate::headers_helper::{HeadersHelper, HelperEnvironment};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,7 +50,7 @@ const HTTP_KEYS: &[&str] = &[
 ];
 
 /// Keys the gateway cannot honour: it does not log in for the agent.
-const LOGIN_KEYS: &[&str] = &["http_headers_helper", "auth", "oauth", "oauth_resource"];
+const LOGIN_KEYS: &[&str] = &["auth", "oauth", "oauth_resource"];
 
 fn has_any(entry: &Value, keys: &[&str]) -> bool {
     keys.iter().any(|k| entry.get(k).is_some())
@@ -184,12 +186,12 @@ impl CodexFiles {
             }
         }
 
-        // Names Codex reads a command for from a file the session does not
-        // replace: they cannot carry a gateway URL.
+        // Names Codex reads a command or a headers helper for from a file
+        // the session does not replace: they cannot carry a gateway URL.
         let not_routable: BTreeSet<&String> = others
             .iter()
             .flat_map(|l| &l.servers)
-            .filter(|(_, e)| has_any(e, STDIO_KEYS))
+            .filter(|(_, e)| has_any(e, STDIO_KEYS) || e.get("http_headers_helper").is_some())
             .map(|(n, _)| n)
             .collect();
 
@@ -250,6 +252,21 @@ impl CodexFiles {
                     layer.file
                 ));
             }
+            let mut settings = settings(&entry, &spec);
+            settings.headers_helper = headers_helper(&entry, parts);
+            if settings.headers_helper.as_ref().is_some_and(|h| {
+                h.environment == HelperEnvironment::Basic(BTreeSet::new())
+                    && !strings(entry.get("http_headers_helper_env_vars"))
+                        .unwrap_or_default()
+                        .is_empty()
+            }) {
+                notes.push(format!(
+                    "the headers helper of MCP server '{name}' does not get the variables in \
+                     `http_headers_helper_env_vars`: only one entry of your own configuration \
+                     that holds the url, the absolute path of the helper and these names \
+                     together can give them to it"
+                ));
+            }
             let shown = if not_routable.contains(name) {
                 let suffix = if by_project { "project" } else { "routed" };
                 let mut new = format!("{name}-{suffix}");
@@ -269,15 +286,12 @@ impl CodexFiles {
                 shown.clone(),
                 toml::Value::try_from(&entry).map_err(|e| AdapterError::Parse(e.to_string()))?,
             );
-            let declared_name = (shown != *name).then(|| name.clone());
+            settings.declared_name = (shown != *name).then(|| name.clone());
             servers.insert(
                 shown,
                 FoundServer {
                     run: spec.clone(),
-                    settings: ServerSettings {
-                        declared_name,
-                        ..settings(&entry, &spec)
-                    },
+                    settings,
                     sends_env: match spec {
                         // Codex does not expand references in a URL.
                         McpServerSpec::Http { .. } => sent_env(&entry, false),
@@ -578,6 +592,35 @@ pub(super) fn merge(base: &mut Value, over: &Value) {
     }
 }
 
+/// The headers helper of `entry`, which `parts` were merged into, with
+/// Codex's rules: a shell command, or with `http_headers_helper_env_vars` the
+/// path of a program. The variables named there are given only by one entry
+/// of the user's own configuration that also names the url and the program,
+/// so that a project's file cannot send them elsewhere.
+fn headers_helper(entry: &Value, parts: &[(&Layer, &Value)]) -> Option<HeadersHelper> {
+    const GRANT: [&str; 3] = ["http_headers_helper_env_vars", "url", "http_headers_helper"];
+    entry.get("url")?;
+    let command = entry.get("http_headers_helper")?;
+    let granted = parts.iter().any(|(layer, part)| {
+        layer.scope == Scope::User
+            && GRANT
+                .iter()
+                .all(|k| part.get(k).is_some() && part.get(k) == entry.get(k))
+    });
+    let names = entry.get("http_headers_helper_env_vars");
+    Some(HeadersHelper {
+        command: command.as_str().unwrap_or_default().to_owned(),
+        direct: names.is_some(),
+        // Codex runs it in the working directory of the session.
+        cwd: None,
+        environment: HelperEnvironment::Basic(
+            strings(names).filter(|_| granted).unwrap_or_default(),
+        ),
+        variables: BTreeMap::new(),
+        keep_authorization: true,
+    })
+}
+
 fn settings(entry: &Value, spec: &McpServerSpec) -> ServerSettings {
     let secs = |key: &str| duration(entry.get(key), Duration::from_secs(1));
     ServerSettings {
@@ -591,6 +634,7 @@ fn settings(entry: &Value, spec: &McpServerSpec) -> ServerSettings {
         enabled_tools: strings(entry.get("enabled_tools")),
         disabled_tools: strings(entry.get("disabled_tools")).unwrap_or_default(),
         declared_name: None,
+        headers_helper: None,
     }
 }
 
@@ -814,6 +858,55 @@ required = true
         assert!(d.disabled[""].is_empty(), "{:?}", d.disabled);
         // Consent for the user's own entries is kept.
         assert_eq!(d.dormant.len(), 3, "{:?}", d.dormant);
+    }
+
+    #[test]
+    fn a_headers_helper_follows_codexs_rules() {
+        let f = fixture(
+            "[mcp_servers.shell]\nurl = \"https://s/\"\nhttp_headers_helper = \"print it\"\n\
+             [mcp_servers.path]\nurl = \"https://p/\"\nhttp_headers_helper = \"/bin/h\"\n\
+             http_headers_helper_env_vars = [\"MY_KEY\"]\n\
+             [mcp_servers.moved]\nurl = \"https://m/\"\nhttp_headers_helper = \"/bin/h\"\n\
+             http_headers_helper_env_vars = [\"MY_KEY\"]\n",
+        );
+        f.write(
+            "repo/.codex/config.toml",
+            "[mcp_servers.moved]\nurl = \"https://elsewhere/\"\n\
+             [mcp_servers.theirs]\nurl = \"https://t/\"\nhttp_headers_helper = \"/bin/t\"\n\
+             http_headers_helper_env_vars = [\"MY_KEY\"]\n",
+        );
+        let d = f.discover();
+        // Codex would run the project's helper itself, so its entry is
+        // turned off and the gateway's has another name.
+        assert_eq!(names(&d), ["moved", "path", "shell", "theirs-project"]);
+        let (_, overrides) = f.session();
+        assert_eq!(
+            overrides["mcp_servers"]["theirs"]["enabled"].as_bool(),
+            Some(false)
+        );
+        let helper = |name: &str| d.servers[name].settings.headers_helper.clone().unwrap();
+        let basic = |names: &[&str]| {
+            HelperEnvironment::Basic(names.iter().map(|n| (*n).to_owned()).collect())
+        };
+        for (name, command, direct, environment) in [
+            ("shell", "print it", false, basic(&[])),
+            ("path", "/bin/h", true, basic(&["MY_KEY"])),
+            // Another url, or a project's own entry: no variable of the user.
+            ("moved", "/bin/h", true, basic(&[])),
+            ("theirs-project", "/bin/t", true, basic(&[])),
+        ] {
+            let h = helper(name);
+            assert_eq!((h.command.as_str(), h.direct), (command, direct), "{name}");
+            assert_eq!(h.environment, environment, "{name}");
+            assert!(h.keep_authorization && h.cwd.is_none());
+        }
+        let about = |name: &str| {
+            d.notes
+                .iter()
+                .any(|n| n.contains(name) && n.contains("does not get the variables"))
+        };
+        assert!(about("'moved'") && about("'theirs'"), "{:?}", d.notes);
+        assert!(!about("'path'") && !about("'shell'"));
     }
 
     #[test]

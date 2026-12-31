@@ -663,7 +663,7 @@ async fn dial(
     let limit = cfg.connect_timeout;
     match timeout(limit, TcpStream::connect(addr)).await {
         Ok(Ok(s)) => {
-            let _ = s.set_nodelay(true);
+            crate::socket::prepare(&s);
             Ok(s)
         }
         Ok(Err(e)) => Err(MeshTailscaleError::Connect {
@@ -707,7 +707,7 @@ async fn accept_loop(
             debug!(%from, "mesh.tailscale: too many pending handshakes, dropping");
             continue;
         };
-        let _ = stream.set_nodelay(true);
+        crate::socket::prepare(&stream);
         let identity = identity.clone();
         let config = config.clone();
         let tx = tx.clone();

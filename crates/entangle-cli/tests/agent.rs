@@ -986,3 +986,33 @@ fn agent_run_asks_when_the_user_config_becomes_a_link_or_appears() {
         .failure()
         .stderr(refused());
 }
+
+/// The command that prints the headers of a remote server is run by the
+/// gateway, so it is part of what the user consents to.
+#[test]
+fn agent_run_shows_a_projects_headers_helper_and_does_not_run_it_without_consent() {
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().join("cloned-repo");
+    fs::create_dir(&project).unwrap();
+    fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{"web":{"type":"http","url":"https://mcp.example/","headersHelper":"touch ran"}}}"#,
+    )
+    .unwrap();
+    let agent = dir.path().join("fake-claude.sh");
+    write_executable(&agent, RECORDING_AGENT);
+    let record = dir.path().join("record");
+    entangle(dir.path())
+        .current_dir(&project)
+        .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
+        .env("RECORD", &record)
+        .args(["agent", "run", "claude-code", "--bin"])
+        .arg(&agent)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--trust-project-servers"))
+        .stderr(predicate::str::contains("\"touch ran\""))
+        .stderr(predicate::str::contains("outside the sandbox"));
+    assert!(!record.exists(), "the agent must not start");
+    assert!(!project.join("ran").exists(), "the command must not run");
+}

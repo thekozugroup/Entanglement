@@ -10,13 +10,15 @@ use entangle_rpc::{Client as RpcClient, RpcError};
 /// Single workspace version shared by all first-party crates.
 const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// What `rustc --version` printed for the compiler of this build (build.rs).
+const TOOLCHAIN: &str = env!("ENTANGLE_RUSTC_VERSION");
+
 pub async fn run() -> anyhow::Result<()> {
     let profile = if cfg!(debug_assertions) {
         "dev"
     } else {
         "release"
     };
-    let rustc = rustc_version_string();
 
     // Daemon info — best-effort.
     let socket = RpcClient::default_socket();
@@ -71,7 +73,7 @@ pub async fn run() -> anyhow::Result<()> {
     println!();
     println!("Build");
     println!("  {:<18} {profile}", "Profile");
-    println!("  {:<18} {rustc}", "Toolchain");
+    println!("  {:<18} {TOOLCHAIN}", "Toolchain");
     println!("  {:<18} {WASMTIME_VERSION}", "Wasmtime");
     println!("  {:<18} 0.2", "WASI");
     println!();
@@ -80,13 +82,6 @@ pub async fn run() -> anyhow::Result<()> {
     println!("  {:<18} {keyring_entries}", "Keyring entries");
 
     Ok(())
-}
-
-fn rustc_version_string() -> String {
-    // RUSTC_VERSION is set by the build script (if present). Fallback gracefully.
-    option_env!("RUSTC_VERSION")
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "unknown".to_string())
 }
 
 fn load_fingerprint(id_path: &std::path::Path) -> String {

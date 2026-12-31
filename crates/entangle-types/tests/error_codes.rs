@@ -44,6 +44,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-mesh-tailscale/src/error.rs",
     // Submit-time refusals and workload presets (E0470–E0473).
     "../entangle-scheduler/src/submit.rs",
+    // Commands that print the headers of a remote MCP server (E0744-E0747).
+    "../entangle-agent-host/src/headers_helper.rs",
     // Keyring files (E0436–E0439).
     "../entangle-signing/src/keyring.rs",
     // Files of a package directory (E0440, E0441).
