@@ -10,6 +10,10 @@ use entangle_sandbox::{
     Supervisor, SupervisorError,
 };
 
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+use fake_exe::write_executable;
+
 /// A user that has no other process on this machine, most likely.
 const SOMEBODY: u32 = 65533;
 
@@ -103,8 +107,7 @@ impl Stage {
         };
         open(dir.path(), 0o755);
         let program = dir.path().join("testchild");
-        std::fs::copy(testchild(), &program).unwrap();
-        open(&program, 0o755);
+        write_executable(&program, std::fs::read(testchild()).unwrap());
         let meeting = dir.path().join("meeting");
         std::fs::create_dir(&meeting).unwrap();
         open(&meeting, 0o777);

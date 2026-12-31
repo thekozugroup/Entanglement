@@ -29,9 +29,10 @@ import time
 from lib import REPO, arguments, execute, expect
 import vm_guest
 
-PACKAGES = ("systemd", "systemd-sysv", "dbus", "libpam-systemd", "udev", "linux-image-virtual",
-            "linux-image-virtual-hwe-24.04", "bubblewrap", "apparmor", "iproute2", "procps",
-            "kmod", "util-linux", "python3", "sudo", "passwd", "gcc", "libc6-dev")
+PACKAGES = ("systemd", "systemd-sysv", "dbus", "dbus-user-session", "libpam-systemd", "udev",
+            "linux-image-virtual", "linux-image-virtual-hwe-24.04", "bubblewrap", "apparmor",
+            "iproute2", "procps", "kmod", "util-linux", "python3", "sudo", "passwd", "gcc",
+            "libc6-dev")
 MIRROR = "http://archive.ubuntu.com/ubuntu"
 SUITES = ("noble", "noble-updates")
 NEEDS = ("qemu-system-x86_64", "mmdebstrap", "mke2fs", "git", "rustc")

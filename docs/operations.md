@@ -1445,11 +1445,12 @@ the profile; everything else is denied.
 
 Fallbacks: **bubblewrap** when Landlock is absent, and for a plugin without
 network grant and without `host.docker-socket` when Landlock is below ABI 3 (kernel
-older than 6.2), which does not restrict truncation. In that second case the daemon first runs `true` under `bwrap`
+older than 6.2), which does not restrict truncation. In both cases the daemon first runs `true` under `bwrap`
 with the same options: a host can allow user and network namespaces and refuse the
 others that `bwrap` needs, as `packaging/entangled.service` does. `bwrap` installs the
-same seccomp filter. Without a `bwrap` that works such a host uses Landlock, and the
-plan names what it leaves open. **Seatbelt** (`sandbox-exec
+same seccomp filter. Without a `bwrap` that works a host with an older Landlock uses
+Landlock, and the plan names what it leaves open; a host without Landlock refuses native
+plugins with `ENTANGLE-E0700`. **Seatbelt** (`sandbox-exec
 -p <generated profile>`) on macOS. `bwrap` is used only from `/usr/bin`, `/bin`,
 `/usr/local/bin` or `/run/current-system/sw/bin`, and `sandbox-exec` only from
 `/usr/bin`, never from `PATH`. On hosts that restrict unprivileged user
@@ -1503,7 +1504,7 @@ This needs Landlock, seccomp and unprivileged user namespaces together. Where
 one is missing the plugin is refused with `ENTANGLE-E0672`. Ubuntu 23.10 and later
 restrict user namespaces with AppArmor. Allow them for the daemon alone with a
 profile that contains `userns,` for its binary, for example in
-`/etc/apparmor.d/entangled` (not tested here):
+`/etc/apparmor.d/entangled`:
 
 ```
 abi <abi/4.0>,
@@ -1512,6 +1513,9 @@ profile entangled /usr/local/bin/entangled flags=(unconfined) {
   userns,
 }
 ```
+
+Load it with `sudo apparmor_parser -r /etc/apparmor.d/entangled` and restart the
+daemon. This was tried on Ubuntu 24.04 with the unit of `packaging/entangled.service`.
 
 `sysctl kernel.apparmor_restrict_unprivileged_userns=0` allows them for every
 program. With `[security] allow_unsandboxed_native = true` the plugin loads

@@ -73,7 +73,10 @@ pub fn probe() -> SandboxProbe {
     match &h.platform {
         entangle_sandbox::Platform::Linux => match (h.landlock_abi, &h.bubblewrap) {
             (Some(abi), _) => SandboxProbe::LandlockAvailable { abi },
-            (None, Some(_)) => SandboxProbe::BubblewrapFallback,
+            (None, Some(_)) if h.has_primitive() => SandboxProbe::BubblewrapFallback,
+            (None, Some(_)) => SandboxProbe::NoneAvailable {
+                reason: "Landlock unavailable, and bubblewrap cannot run a program here",
+            },
             (None, None) => SandboxProbe::NoneAvailable {
                 reason: "neither Landlock nor bubblewrap available",
             },

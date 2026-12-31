@@ -247,7 +247,11 @@ async fn child_cannot_reach_a_unix_socket_through_socketpair_unless_granted() {
 
     // Control: with Unix sockets granted the same request is delivered, so
     // the denial above is the filter's doing.
-    let granted = profile().allow_unix_sockets(true);
+    let mut granted = profile().allow_unix_sockets(true);
+    if matches!(plan.mechanism, Mechanism::Bubblewrap { .. }) {
+        // The socket is not visible otherwise.
+        granted = granted.read_write(outside.path());
+    }
     let out = call(&granted, &format!("unix-dgram:{}", sock.display()))
         .await
         .unwrap();
@@ -744,7 +748,11 @@ async fn each_network_layer_alone_denies_tcp() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let real = probe().clone();
-    let abi = real.landlock_abi.expect("Landlock needed for this test");
+    let Some(abi) = real.landlock_abi else {
+        // bubblewrap is not put together from single layers.
+        eprintln!("skipping: no Landlock on this host ({})", real.describe());
+        return;
+    };
 
     let variants = [
         // (name, user namespaces, seccomp, expected isolation)
