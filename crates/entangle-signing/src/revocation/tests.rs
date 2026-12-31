@@ -325,6 +325,31 @@ fn an_export_holds_the_active_records_of_one_issuer() {
     assert!(parse_export(&empty).unwrap().is_empty());
 }
 
+/// The parser quotes the file in its message, and the file can come from
+/// anybody: nothing of it may act on a terminal or fill it.
+#[test]
+fn a_parser_message_is_clean_and_short() {
+    let escape = "\\u001b[2Jverified\\u0007\\u202e";
+    for name in [
+        escape.to_owned(),
+        format!("{escape}{}", "x".repeat(100_000)),
+    ] {
+        let text = format!("version = 1\n\"{name}\" = 1\n");
+        let errors = [
+            parse_export(&text).unwrap_err().to_string(),
+            RevocationSet::from_toml(&text).unwrap_err().to_string(),
+        ];
+        for err in errors {
+            assert!(
+                err.contains("line 2") && err.contains("[2Jverified"),
+                "{err}"
+            );
+            assert_eq!(entangle_types::text::clean_text(&err), err);
+            assert!(err.chars().count() < 400, "{} characters", err.len());
+        }
+    }
+}
+
 #[test]
 fn an_export_file_is_parsed_strictly() {
     let mut set = RevocationSet::new();
