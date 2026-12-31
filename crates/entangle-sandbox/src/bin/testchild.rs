@@ -21,7 +21,7 @@
 //! | `unix-dgram:<path>`  | `socketpair(AF_UNIX, SOCK_DGRAM)` + `sendto(path)`     |
 //! | `unshare`            | `unshare(CLONE_NEWUSER\|CLONE_NEWNET)`; ok or err(errno) |
 //! | `prlimit:<pid>`      | set `pid`'s RLIMIT_NOFILE soft limit to 123            |
-//! | `renice:<pid>`       | `setpriority(PRIO_PROCESS, pid, 5)`                    |
+//! | `renice:<pid>`       | `setpriority(PRIO_PROCESS, pid, 19)`: allowed for the process itself, whatever its value is |
 //! | `keyring:<desc>`     | search the session keyring for user key `desc`, read it |
 //! | `caps`               | ok("eff=.. prm=.. inh=.. bnd=N amb=N") (sets in hex, counts) |
 //! | `raw`                | `socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)`              |
@@ -174,7 +174,7 @@ fn handle(req: &str) -> Result<Vec<u8>, String> {
         "renice" => {
             let pid: libc::id_t = arg.parse().map_err(|e| format!("bad pid: {e}"))?;
             // SAFETY: integer-only libc call.
-            if unsafe { libc::setpriority(libc::PRIO_PROCESS, pid, 5) } != 0 {
+            if unsafe { libc::setpriority(libc::PRIO_PROCESS, pid, 19) } != 0 {
                 return Err(errno_msg(&io::Error::last_os_error()));
             }
             Ok(b"reniced".to_vec())
