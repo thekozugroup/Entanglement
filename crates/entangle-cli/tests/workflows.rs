@@ -376,6 +376,17 @@ fn differing_or_missing_second_builds_stop_the_release() {
     assert!(!run(&[("a", "1"), ("b", "1"), ("c", "1")]));
 }
 
+/// CI runs the tests of all scripts without a Rust build, too.
+#[test]
+fn ci_runs_the_script_tests() {
+    let doc = workflow("ci.yml");
+    let run = step(&doc["jobs"]["release-scripts"], "Test the scripts");
+    for directory in ["scripts/release/tests", "scripts/tests"] {
+        let command = format!("python3 -m unittest discover --start-directory {directory}");
+        assert!(run.lines().any(|line| line == command), "{directory}");
+    }
+}
+
 /// The scripts of the release workflows pass their own tests.
 #[test]
 fn the_release_scripts_pass_their_tests() {

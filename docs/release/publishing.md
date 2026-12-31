@@ -63,19 +63,23 @@ delete the tag and the draft and push the tag again.
 
 ## 2. Sign with the release key
 
-Only people with write access see the draft. On the signing machine:
+Only people with write access see the draft. On the signing machine, with cosign
+2.4.2 or newer (older versions reject every bundle):
 
 ```sh
 TAG=v0.1.0
 mkdir "$TAG" && cd "$TAG"
 gh release download "$TAG" --repo thekozugroup/Entanglement
 
-# Sign only what the tag run built.
+# Sign only what the tag run built. cosign skips the comparison of the commit when
+# the value is empty, so stop unless there is one.
+commit=$(git ls-remote https://github.com/thekozugroup/Entanglement "refs/tags/$TAG^{}" | cut -f1)
+[ "${#commit}" -eq 40 ] || { echo "no commit found for the annotated tag $TAG" >&2; exit 1; }
 for archive in entanglement-*.tar.gz; do
   cosign verify-blob --bundle "$archive.sigstore" \
     --certificate-identity "https://github.com/thekozugroup/Entanglement/.github/workflows/release.yml@refs/tags/$TAG" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-    --certificate-github-workflow-sha "$(git ls-remote https://github.com/thekozugroup/Entanglement "refs/tags/$TAG^{}" | cut -f1)" \
+    --certificate-github-workflow-sha "$commit" \
     "$archive" || exit 1
 done
 
@@ -91,7 +95,8 @@ gh release upload "$TAG" --repo thekozugroup/Entanglement ./*.ed25519
 
 The signing machine should be offline while `release.pem` exists. In that case
 carry the archives there and the `.ed25519` files back. (`refs/tags/$TAG^{}` is
-the commit of an annotated tag; for a lightweight tag use `refs/tags/$TAG`.)
+the commit of an annotated tag. A lightweight tag has no such entry: use the
+annotated tag of step 1.)
 
 The draft now has 20 files: for each of the four targets the archive, `.sha256`,
 `.b3`, `.sigstore` and `.ed25519`.

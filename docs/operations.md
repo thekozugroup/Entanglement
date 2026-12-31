@@ -91,8 +91,10 @@ the full hardening rundown (`read_only`, `cap_drop: ALL`,
 `no-new-privileges`, `tmpfs` for `/tmp`). In short:
 
 ```bash
-docker build -f docker/Dockerfile -t entangledev/entangle .
-docker run -d --name entangled -v ent:/var/lib/entangle entangledev/entangle
+docker build -f docker/Dockerfile -t localhost/entangle:dev . &&
+docker run -d --name entangled --pull=never -v ent:/var/lib/entangle localhost/entangle:dev
+docker exec entangled entangle init --non-interactive   # new volume only: writes config.toml
+docker restart entangled                                # the daemon reads it when it starts
 ```
 
 The image sets `ENV HOME=/var/lib/entangle`, so the daemon's `~/.entangle`
@@ -2637,7 +2639,10 @@ Needs `<artifact>.ed25519` (from `entangle release sign`) and the cosign bundle
 `<artifact>.sigstore`, and verifies both; either failing fails the command. The release
 keyring is `~/.entangle/release-keyring.toml`, separate from the publisher keyring
 (`--release-key <hex>` trusts a single key instead). `cosign` must be on `PATH` (or
-`--cosign <path>`); if it is missing the command fails with `ENTANGLE-E0845`.
+`--cosign <path>`); if it is missing the command fails with `ENTANGLE-E0845`. It must be
+2.4.2 or newer: an older one cannot read the bundles of the releases, and the command then
+reports the signature as rejected (`ENTANGLE-E0846`), as it does when cosign cannot reach
+Sigstore.
 The cosign certificate identity is pinned to **one release**: the release workflow of this
 repository run on exactly `refs/tags/<tag>`, with `<tag>` from `--tag vX.Y.Z` or, when
 omitted, from an `entanglement-<tag>-<target>.tar.gz` file name. If neither is available the
