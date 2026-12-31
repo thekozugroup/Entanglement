@@ -30,6 +30,8 @@
 #![warn(missing_docs)]
 
 mod cache;
+/// Which peers may be trusted for correct results.
+pub mod correctness;
 /// Error types for peer store operations.
 pub mod errors;
 /// [`TrustedPeer`] and [`TrustLevel`] domain types.

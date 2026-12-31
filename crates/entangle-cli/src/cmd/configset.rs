@@ -169,8 +169,8 @@ const fn plain(
 const R: Applies = Applies::Restart;
 const INFERENCE: &[&str] = &["runtime", "inference"];
 
-/// Every key `config set|get|unset` knows. `mesh.overrides.<peer-id>` is
-/// accepted in addition (one transport or a list, see [`Kind::Transport`]).
+/// Every key `config set|get|unset` knows. The keys of [`PREFIXES`] are
+/// accepted in addition.
 pub const KEYS: &[KeySpec] = &[
     plain(
         "node.label",
@@ -416,6 +416,22 @@ pub const KEYS: &[KeySpec] = &[
         Kind::StrList,
         R,
         "capabilities never granted to any plugin, e.g. net.wan,storage.share.*",
+    ),
+    plain(
+        "compute.refuse_metrics",
+        &["compute"],
+        "refuse_metrics",
+        Kind::StrList,
+        R,
+        "metrics whose semantic-equivalent tasks this node refuses: <publisher>/<name>[@<version>]",
+    ),
+    plain(
+        "compute.peers.trusted",
+        &["compute", "peers"],
+        "trusted",
+        Kind::StrList,
+        R,
+        "peer ids of your own nodes, for trusted-executor tasks that name none",
     ),
     plain(
         "scheduler.bind",
@@ -710,18 +726,52 @@ pub const KEYS: &[KeySpec] = &[
     ),
 ];
 
-/// Prefix of the per-peer transport override keys.
-const OVERRIDES_PREFIX: &str = "mesh.overrides.";
+/// Keys whose last part the user chooses.
+struct PrefixSpec {
+    /// The part before the name, with its dot.
+    prefix: &'static str,
+    /// The key as the help shows it.
+    spec: KeySpec,
+    /// Whether the text after the prefix can be a name.
+    is_name: fn(&str) -> bool,
+}
+
+const PREFIXES: &[PrefixSpec] = &[
+    PrefixSpec {
+        prefix: "mesh.overrides.",
+        spec: plain(
+            "mesh.overrides.<peer-id>",
+            &["mesh", "overrides"],
+            "",
+            Kind::TransportList,
+            R,
+            "transports for one peer, in order (no fallback outside them)",
+        ),
+        is_name: |name| !name.is_empty() && !name.contains('.'),
+    },
+    PrefixSpec {
+        prefix: "compute.resources.",
+        spec: plain(
+            "compute.resources.<name>",
+            &["compute", "resources"],
+            "",
+            Kind::Float,
+            R,
+            "how much of a custom resource this node offers to tasks",
+        ),
+        is_name: entangle_types::resource::is_custom_name,
+    },
+];
 
 /// A key resolved against the registry.
 #[derive(Clone, Debug)]
 pub struct Resolved {
     /// The key as typed (trimmed).
     pub key: String,
-    /// The registry entry (a synthetic one for `mesh.overrides.<peer>`).
+    /// The registry entry.
     pub spec: KeySpec,
-    /// For `mesh.overrides.<peer>`, the peer id.
-    pub override_peer: Option<String>,
+    /// For a key of [`PREFIXES`], the part after the prefix.
+    pub name: Option<String>,
 }
 
 /// Look up `key`. Unknown keys fail with `ENTANGLE-E0880`, naming the keys
@@ -732,27 +782,20 @@ pub fn resolve(key: &str) -> Result<Resolved> {
         return Ok(Resolved {
             key: key.to_owned(),
             spec: *spec,
-            override_peer: None,
+            name: None,
         });
     }
-    if let Some(peer) = key.strip_prefix(OVERRIDES_PREFIX) {
-        if peer.is_empty() || peer.contains('.') {
-            bail!("ENTANGLE-E0880: `{key}`: expected mesh.overrides.<peer-id-hex>");
+    for p in PREFIXES {
+        let Some(name) = key.strip_prefix(p.prefix) else {
+            continue;
+        };
+        if !(p.is_name)(name) {
+            bail!("ENTANGLE-E0880: `{key}`: expected {}", p.spec.key);
         }
         return Ok(Resolved {
             key: key.to_owned(),
-            spec: KeySpec {
-                key: "mesh.overrides.<peer-id>",
-                target: Target::Plain {
-                    path: &["mesh", "overrides"],
-                    name: "",
-                },
-                kind: Kind::TransportList,
-                applies: Applies::Restart,
-                managed_by: None,
-                help: "transports for one peer, in order (no fallback outside them)",
-            },
-            override_peer: Some(peer.to_owned()),
+            spec: p.spec,
+            name: Some(name.to_owned()),
         });
     }
     let section = key.split('.').next().unwrap_or("");
@@ -771,8 +814,8 @@ pub fn resolve(key: &str) -> Result<Resolved> {
 
 impl Resolved {
     fn path_and_name(&self) -> Option<(&'static [&'static str], String)> {
-        match (self.spec.target, &self.override_peer) {
-            (Target::Plain { path, .. }, Some(peer)) => Some((path, peer.clone())),
+        match (self.spec.target, &self.name) {
+            (Target::Plain { path, .. }, Some(name)) => Some((path, name.clone())),
             (Target::Plain { path, name }, None) => Some((path, name.to_owned())),
             _ => None,
         }
@@ -1006,7 +1049,7 @@ pub fn apply_set(doc: &mut ConfigDoc, r: &Resolved, raw: &str) -> Result<Edit> {
             let (path, name) = r
                 .path_and_name()
                 .context("a plain key always has a path and a name")?;
-            let v = if r.override_peer.is_some() {
+            let v = if r.name.is_some() && r.spec.kind == Kind::TransportList {
                 let v = parse_value(&r.key, Kind::TransportList, raw)?;
                 // One transport is written as a string, as the docs show it.
                 match v.as_array().map(|a| a.len()) {
@@ -1241,7 +1284,7 @@ pub fn get(key: Option<&str>, json: bool) -> Result<i32> {
         let r = Resolved {
             key: spec.key.to_owned(),
             spec: *spec,
-            override_peer: None,
+            name: None,
         };
         let shown = current(&file, &r)?;
         rows.push((spec, shown));
@@ -1277,8 +1320,13 @@ pub fn get(key: Option<&str>, json: bool) -> Result<i32> {
         println!("{mark} {:<w$}  {value}   [{applies}]", spec.key);
     }
     println!(
-        "\nAlso: mesh.overrides.<peer-id> (transports for one peer). Change a key with \
-         `entangle config set <key> <value>`, drop it with `entangle config unset <key>`."
+        "\nAlso: {}. Change a key with `entangle config set <key> <value>`, drop it with \
+         `entangle config unset <key>`.",
+        PREFIXES
+            .iter()
+            .map(|p| format!("{} ({})", p.spec.key, p.spec.help))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     Ok(0)
 }
@@ -1329,6 +1377,8 @@ mod tests {
                 ("scheduler.relay_urls", _) => "https://relay.example",
                 ("security.deny_capabilities", _) => "net.wan",
                 ("scheduler.peers", _) => "[]",
+                ("compute.refuse_metrics", _) => "0123456789abcdef0123456789abcdef/m",
+                ("compute.peers.trusted", _) => "0123456789abcdef0123456789abcdef",
                 ("telemetry.otlp.endpoint", _) => "http://localhost:4318",
                 ("scheduler.speculation_factor", _) => "2.5",
                 ("telemetry.trace_store.max_spans", _) => "64",
@@ -1501,6 +1551,27 @@ mod tests {
             err.contains("ENTANGLE-E0882") && err.contains("E0435"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_custom_resource_is_a_number_under_a_name() {
+        let one = set_text("", "compute.resources.scanner", "2").unwrap();
+        let both = set_text(&one, "compute.resources.lab.licence", "0.5").unwrap();
+        let cfg: entangle_bin::config::Config = toml::from_str(&both).unwrap();
+        assert_eq!(cfg.compute.resources["scanner"], 2.0);
+        assert_eq!(cfg.compute.resources["lab.licence"], 0.5);
+        let file: toml::Table = both.parse().unwrap();
+        let r = resolve("compute.resources.lab.licence").unwrap();
+        assert_eq!(
+            current(&file, &r).unwrap().unwrap().value.as_float(),
+            Some(0.5)
+        );
+        for bad in ["compute.resources.", "compute.resources.A B"] {
+            let err = resolve(bad).unwrap_err().to_string();
+            assert!(err.contains("compute.resources.<name>"), "{err}");
+        }
+        let err = set_text("", "compute.resources.x", "many").unwrap_err();
+        assert!(err.to_string().contains("ENTANGLE-E0881"), "{err}");
     }
 
     #[test]

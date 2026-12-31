@@ -39,6 +39,7 @@
 
 pub mod capabilities;
 pub mod ceiling;
+pub mod compute_config;
 pub mod config;
 pub mod configedit;
 pub mod diag;

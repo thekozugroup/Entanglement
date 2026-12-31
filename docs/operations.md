@@ -154,6 +154,12 @@ install = false            # written by `entangle wrapper enable|disable` (§15)
 [plugins]
 disabled = []              # written by a `max_tier_allowed` lowering (§16)
 
+[compute]                  # daemon-only; see §11
+refuse_metrics = []        # e.g. ["<publisher>/<name>"]
+[compute.peers]
+trusted = []               # peer ids of your own nodes
+[compute.resources]        # custom resources, e.g. scanner = 1
+
 [scheduler]                # daemon-only; see §11, §20
 spot_check_probability = 0.01     # default 0.01 (spec §7.5: 1 %); 0 disables
 spot_check_max_concurrent = 4     # default 4
@@ -183,6 +189,9 @@ service_name = "entangled"
 | `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the order of `transports` (§20). Anything else fails the load (`ENTANGLE-E0434`). |
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
 | `[mesh]` | `multi_node` | bool | `false` | When `true`, the daemon requires at least one trusted peer in `peers.toml` **before it will start**. See §5 for the exact failure. |
+| `[compute.peers]` | `trusted` | array of strings | `[]` | Daemon-only. Peer ids of the nodes whose results you trust, at most 256: a `trusted-executor` task that names no node uses them (§11, "Nodes trusted for correct results"). A value that is no peer id stops the daemon (`ENTANGLE-E0223`). |
+| `[compute]` | `refuse_metrics` | array of strings | `[]` | Daemon-only. This node refuses the `semantic-equivalent` tasks of its peers that are compared with one of these metrics (`ENTANGLE-E0217`): `<publisher>/<name>` for every version or `<publisher>/<name>@<version>` for one, at most 256. |
+| `[compute.resources]` | `<name>` | number of at least 0 | none | Daemon-only. How much of a custom resource this node offers to tasks (§11, "Which node runs a task"): at most 16 names of 1 to 64 characters of `a-z 0-9 . _ -`. A daemon of an earlier version refuses a file with a `[compute]` section. |
 | `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, `peers`, `relay`, `relay_urls` configure the QUIC endpoint of `local` and `iroh`, §20.) |
 | `[scheduler]` | `speculation`, `speculation_delay_ms`, `speculation_factor`, `speculation_min_samples`, `speculation_floor_ms` | `"off"`/`"fixed"`/`"median"`, integer ≥ 1, float > 1, integer, integer | `"off"`, `10000`, `3.0`, `5`, `1000` | Daemon-only (settable with `entangle config set scheduler.<key>`). Speculative backup copies of slow remote attempts (§11, *Failure handling*): `fixed` starts a backup once an attempt has run `speculation_delay_ms`; `median` once it has run `speculation_factor` × the median of that plugin's last 32 successful attempts on this node (after `speculation_min_samples`, never before `speculation_floor_ms`). **Off by default**: a backup is a second execution on another machine. |
 | `[scheduler]` | `rtt_probe_interval_secs` | integer | `60` | Daemon-only. Seconds between rounds of round-trip-time probes to live workers (at most 16 per round, 4 at a time, 2 s each); placement uses the measured RTT for 10 minutes (a probe with no answer counts as the 2 s probe timeout, so a worker that stops answering ranks behind those that answer), else — for a worker not yet probed — the advertised constant (5 ms LAN, 20 ms tailnet). `0` disables the probes. |
@@ -217,7 +226,7 @@ Notes:
     `u8` (default `5`), while the daemon deserializes it into the `Tier` enum,
     which gets range validation for free — the wire representation (an
     integer 1–5) is identical either way.
-- `[runtime]`, `[metrics]` and `[telemetry]` are daemon-only; the CLI never
+- `[runtime]`, `[compute]`, `[metrics]` and `[telemetry]` are daemon-only; the CLI never
   writes them and ignores them when it reads the file. So are the `[mesh]`
   keys `preferred`, `[mesh.overrides]` and `[mesh.tailscale]`: the CLI's
   `[mesh]` models only `transports` and `multi_node`, ignores the rest when
@@ -319,6 +328,8 @@ reachable: the agent sandbox is defence in depth, not a containment boundary. Se
 daemon's socket and **warns** if it is root: the daemon does not drop
 privileges, so run it as a user of its own. The daemon logs the same warning
 at start. The systemd unit and the container image set a user.
+`trusted-executors` appears when `[compute.peers] trusted` has entries and
+**warns** about those that do not count, with the reason (§11).
 `tailscale` and `wrapper` are described in §10 and §15. `shell history` is
 informational (always `[ok]` or `[skip]`): it reports how many of the last
 500 entries of your shell history files (`$HISTFILE`, `~/.bash_history`,
@@ -455,9 +466,11 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0216` | The worker does not have a resource that the task asks for (`resources-unavailable`). Nothing ran; the task moves on to another node. The message names what is missing. |
 | `ENTANGLE-E0217` | The operator of the worker refuses tasks that are verified with this metric (`metric-refused`). Nothing ran there. |
 | `ENTANGLE-E0218` | A task or a node states its resources wrongly (a number that is negative or not finite, more than 16 custom resources, a name that is not 1 to 64 characters of `a-z 0-9 . _ -`), or a task names more than 64 preferred nodes. |
+| `ENTANGLE-E0219` | A `trusted-executor` task names no node, and `[compute.peers] trusted` has no entry that counts. `entangle doctor` shows why entries do not count. |
 | `ENTANGLE-E0220` | A `deterministic` task for a plugin whose component imports functions with results that can differ, such as a clock. Nothing was run. If the output does not depend on them, use `--assume-deterministic` (§11, "Submit-time determinism check"). |
 | `ENTANGLE-E0221` | `--rerun-failed` for a task with several replicas. Use one replica, or leave the option out. |
 | `ENTANGLE-E0222` | `--workload a-federated` without a metric. Install `metric-bleu-4`, or name one with `--metric`. |
+| `ENTANGLE-E0223` | A value in the `[compute]` section of `config.toml` cannot be used. The message names the key. The daemon does not start. |
 | `ENTANGLE-E0224` | The running daemon is older than the command and would ignore one of its options, so the task was not sent. Restart the daemon. |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
@@ -1035,6 +1048,13 @@ compares the resources in the request with its own hardware record, the same
 one that it gives to its peers (`ENTANGLE-E0216`). This is a check before the
 task runs. It limits no memory and gives a wasm plugin no GPU.
 
+**Custom resources** are for what the hardware record does not know, such as a
+scanner or a licence. The operator of a node declares them:
+`entangle config set compute.resources.scanner 1`, then restart the daemon. A
+task that asks for `scanner=1` runs only on nodes that declare at least 1.
+Entanglement does not check the declaration, and the tasks that run do not
+reduce the amount.
+
 **When nobody is left** this node asks the workers for new reports, waits at
 most 2 s and at most half of the task's `timeout_ms`, and then refuses the
 task. The message names up to 16 nodes with everything that speaks against
@@ -1228,6 +1248,27 @@ The hash maps of a plugin are not a source of differences: in a
 `deterministic` task `wasi:random/insecure-seed` returns a number that is
 computed from the input of the task, so a `HashMap` has the same order in
 every replica. In every other task the number is random.
+
+### Nodes trusted for correct results
+
+`--integrity trusted-executor` accepts the output of the nodes you name, without
+a comparison. To keep the list in one place, put your own nodes in the config
+and restart the daemon:
+
+```bash
+entangle config set compute.peers.trusted <peer-id>,<peer-id>
+```
+
+A `trusted-executor` task that names no node (`--allow`) then uses this list.
+An `--allow` replaces the list for one task.
+
+An entry counts only while the peer is also paired as `trusted` in `peers.toml`,
+because the list makes nobody trusted. An entry for a peer that is not paired,
+an observer or a revoked peer is ignored; the daemon logs it and `entangle
+doctor` shows it. Each task looks at `peers.toml` again, so a revoked peer gets
+no further task. The id of this node counts as well; without it no such task
+runs here. While `peers.toml` cannot be read no entry counts. If none is left
+the task is refused with `ENTANGLE-E0219`.
 
 ### Workload presets
 

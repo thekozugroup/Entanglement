@@ -44,6 +44,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-scheduler/src/wire.rs",
     // What an executor does not take (E0216, E0217).
     "../entangle-scheduler/src/admission.rs",
+    // Values of `[compute]` (E0223).
+    "../entangle-bin/src/compute_config.rs",
     // Placement and capability reports (E0404, E0405, E0407, E0408).
     "../entangle-scheduler/src/placement.rs",
     "../entangle-scheduler/src/report.rs",

@@ -6,9 +6,11 @@
 use std::io::IsTerminal as _;
 use std::path::Path;
 
+use crate::cmd::trusted_executors;
 use crate::config::{self, entangle_dir};
 use entangle_peers::{PeerStore, TrustLevel};
 use entangle_signing::{IdentityKeyPair, Keyring};
+use entangle_types::peer_id::PeerId;
 
 // ---------------------------------------------------------------------------
 // Result types
@@ -243,6 +245,41 @@ fn check_peers() -> CheckResult {
             }
         }
     }
+}
+
+/// `[compute.peers] trusted`: entries that do not count. No row without a
+/// list, or when another row says why the files cannot be read.
+fn check_trusted_executors() -> Option<CheckResult> {
+    const NAME: &str = "trusted-executors";
+    let own = std::fs::read_to_string(config::identity_path())
+        .ok()
+        .and_then(|pem| IdentityKeyPair::from_pem(&pem).ok())
+        .map_or([0; 32], |key| *key.public().as_bytes());
+    let found = trusted_executors::usable(&PeerId::from_public_key_bytes(&own)).ok()?;
+    if found.ignored.is_empty() {
+        return (!found.peers.is_empty()).then(|| {
+            CheckResult::ok(
+                NAME,
+                format!("{} node(s) in compute.peers.trusted", found.peers.len()),
+            )
+        });
+    }
+    let ignored: Vec<String> = found
+        .ignored
+        .iter()
+        .map(|(peer, why)| format!("{} ({why})", peer.to_hex()))
+        .collect();
+    Some(CheckResult::warn(
+        NAME,
+        format!(
+            "{} entries of compute.peers.trusted are ignored",
+            found.ignored.len()
+        ),
+        format!(
+            "{} — pair the node with `entangle pair`, or remove the entry",
+            ignored.join(", ")
+        ),
+    ))
 }
 
 /// The capability-token revocation set (`revoked-tokens.toml`).
@@ -1056,6 +1093,7 @@ pub async fn run() -> anyhow::Result<()> {
         check_rust_toolchain(),
         check_wasm_target(),
     ];
+    results.extend(check_trusted_executors());
 
     let (daemon_reach, daemon_ver) = check_daemon().await;
     let daemon_reachable = matches!(daemon_reach.status, Status::Ok);

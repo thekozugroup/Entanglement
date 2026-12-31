@@ -77,7 +77,7 @@ pub mod wire_resources;
 pub mod work_unit;
 pub mod worker;
 
-pub use admission::{Offer, RefusedMetric};
+pub use admission::{Offer, RefusedMetric, MAX_REFUSED_METRICS};
 pub use capability::{CapabilityGate, CapabilityTokens, HeldToken, StaticTokens};
 pub use dispatcher::{
     Attempt, AttemptKind, AttemptOutcome, DispatchError, DispatchResult, Dispatcher,

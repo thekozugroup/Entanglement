@@ -50,7 +50,7 @@ use entangle_rpc::methods::{
     PluginsUnloadParams,
 };
 use entangle_runtime::MaxTierRefusal;
-use entangle_scheduler::DispatchError;
+use entangle_scheduler::{DispatchError, SubmitError};
 use serde::{de::DeserializeOwned, Serialize};
 use std::sync::Arc;
 use tracing::Instrument as _;
@@ -827,6 +827,15 @@ async fn handle_compute_dispatch(
                         )
                     }
                 }
+            }
+            // An empty list means the nodes of `[compute.peers] trusted`.
+            if peers.is_empty() {
+                peers = state
+                    .trusted_executors
+                    .usable(&state.peer_store, &state.local_peer_id);
+            }
+            if peers.is_empty() {
+                return error_resp(id, -32602, SubmitError::NoTrustedExecutors.to_string());
             }
             IntegrityPolicy::TrustedExecutor { allowlist: peers }
         }

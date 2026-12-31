@@ -2,6 +2,7 @@
 //! and peer store. Constructed once at daemon startup, shared by all RPC
 //! handlers via `Arc<DaemonState>`.
 
+use crate::compute_config::TrustedExecutors;
 use crate::mesh_iroh::Slot;
 use entangle_mesh_iroh::MeshIroh;
 use entangle_mesh_local::Discovery;
@@ -61,6 +62,8 @@ pub struct DaemonState {
     pub worker_pool: WorkerPool,
     /// Trusted peer allowlist, persisted to `~/.entangle/peers.toml`.
     pub peer_store: PeerStore,
+    /// The nodes whose results this node trusts when a task names none.
+    pub trusted_executors: Arc<TrustedExecutors>,
     /// This node's stable identifier (derived from the identity key).
     pub local_peer_id: PeerId,
     /// Human-readable hostname / display name for this node.
@@ -111,6 +114,7 @@ impl DaemonState {
             dispatcher,
             worker_pool,
             peer_store,
+            trusted_executors: Arc::default(),
             local_peer_id,
             local_display_name: display_name,
             identity,
@@ -131,6 +135,15 @@ impl DaemonState {
     pub fn with_observability(mut self, logs: LogHub, traces: TraceStore) -> Self {
         self.logs = logs;
         self.traces = traces;
+        self
+    }
+
+    /// Use the nodes of `[compute.peers] trusted` for a `trusted-executor`
+    /// task that names none. Entries that do not count are logged now.
+    #[must_use]
+    pub fn with_trusted_executors(mut self, executors: TrustedExecutors) -> Self {
+        executors.usable(&self.peer_store, &self.local_peer_id);
+        self.trusted_executors = Arc::new(executors);
         self
     }
 

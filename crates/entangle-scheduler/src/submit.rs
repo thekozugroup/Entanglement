@@ -87,12 +87,20 @@ pub enum SubmitError {
          — the workloads of spec §7.0 and §7.5)"
     )]
     UnknownWorkload(String),
+    /// `ENTANGLE-E0219` — a `TrustedExecutor` task names no node, and the
+    /// config lists none that may run work.
+    #[error(
+        "ENTANGLE-E0219: no node is trusted for correct results: name one with --allow \
+         <peer-id>, or list your own nodes in compute.peers.trusted (`entangle doctor` shows \
+         the entries that do not count)"
+    )]
+    NoTrustedExecutors,
     /// `ENTANGLE-E0472` — workload A's `TrustedExecutor` preset needs the
     /// executors to trust and none were given.
     #[error(
         "ENTANGLE-E0472: workload a (LLM offload to your own machine) dispatches with \
-         Integrity::TrustedExecutor and needs the node ids you trust as executors: pass \
-         --allow <your-own-node-id> (or --peer for a stream)"
+         Integrity::TrustedExecutor and needs the node ids you trust as executors: list them \
+         in compute.peers.trusted, or pass --allow <your-own-node-id> (or --peer for a stream)"
     )]
     PresetNeedsExecutors,
     /// `ENTANGLE-E0473` — a one-shot-only workload preset used for a

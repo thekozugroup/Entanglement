@@ -5,6 +5,7 @@
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use entangle_bin::compute_config::TrustedExecutors;
 use entangle_bin::reputation_file::{self, ReputationFile};
 use entangle_bin::status::{version_line, STATUS_TIMEOUT};
 use entangle_bin::worker_feed::{self, LanSource, WorkerFeed};
@@ -106,6 +107,10 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // The config is read first because `[telemetry.otlp]` decides which
     // layers the global subscriber gets.
     let cfg = config::load_config(&config_path)
+        .with_context(|| format!("loading config from {}", config_path.display()))?;
+    let compute = cfg
+        .compute
+        .policy()
         .with_context(|| format!("loading config from {}", config_path.display()))?;
     let otel_cfg = cfg
         .telemetry
@@ -222,30 +227,34 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let hardware = detect_hardware();
     let this_node = WorkerInfo {
         cost: cfg.scheduler.cost,
+        custom: compute.custom,
         ..capabilities::describe(local_peer_id, "this node", &hardware)
     };
-    let servers = if iroh_on || local_on || tailscale_on {
-        let revocations = Arc::new(entangle_peers::RevocationStore::at(
-            config_dir.join(entangle_peers::REVOCATIONS_FILE),
-        ));
-        let gate = remote::capability_gate(
-            &identity,
-            cfg.trust.require_capability_tokens,
-            revocations,
-            &peer_store,
-            Some(registry.clone()),
-        )?;
-        let servers = entangle_bin::mesh::scheduler_servers(
-            kernel.clone(),
-            peer_store.clone(),
-            identity.clone(),
-            Some(registry.clone()),
-            gate,
-        );
-        Some(servers.with_offer(Offer::new(this_node.clone())))
-    } else {
-        None
-    };
+    let servers =
+        if iroh_on || local_on || tailscale_on {
+            let revocations = Arc::new(entangle_peers::RevocationStore::at(
+                config_dir.join(entangle_peers::REVOCATIONS_FILE),
+            ));
+            let gate = remote::capability_gate(
+                &identity,
+                cfg.trust.require_capability_tokens,
+                revocations,
+                &peer_store,
+                Some(registry.clone()),
+            )?;
+            let servers = entangle_bin::mesh::scheduler_servers(
+                kernel.clone(),
+                peer_store.clone(),
+                identity.clone(),
+                Some(registry.clone()),
+                gate,
+            );
+            Some(servers.with_offer(
+                Offer::new(this_node.clone()).refusing_metrics(compute.refused_metrics),
+            ))
+        } else {
+            None
+        };
     let mut node =
         NodeCapabilities::new(kernel.clone(), this_node).with_task_slots(cfg.scheduler.task_slots);
     if let Some(servers) = &servers {
@@ -402,6 +411,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         identity,
         display_name,
     )
+    .with_trusted_executors(TrustedExecutors::new(compute.trusted))
     .with_metrics(registry.clone());
     daemon_state.register_collectors();
 
