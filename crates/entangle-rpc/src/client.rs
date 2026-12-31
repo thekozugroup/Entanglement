@@ -18,7 +18,7 @@ const QUEUE_FULL_PAUSE: Duration = Duration::from_millis(10);
 /// Connect to `socket`. While the queue of connections that the daemon has not
 /// accepted yet is full, Linux refuses a non-blocking connect with `EAGAIN`:
 /// try again until there is a place. The caller limits the time.
-async fn connect_when_free(socket: &Path) -> std::io::Result<UnixStream> {
+pub async fn connect_when_free(socket: &Path) -> std::io::Result<UnixStream> {
     loop {
         match UnixStream::connect(socket).await {
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {

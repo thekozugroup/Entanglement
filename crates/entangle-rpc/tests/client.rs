@@ -244,8 +244,13 @@ async fn a_full_queue_of_connections_is_waited_for() {
         let (mut stream, _) = listener.accept().await.unwrap();
         let answer = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"plugins\":[]}}\n";
         stream.write_all(answer).await.unwrap();
-        stream
+        std::future::pending::<()>().await;
     };
-    let (answer, _stream) = tokio::join!(biased; client.plugins_list(), serve);
-    answer.unwrap();
+    tokio::select! {
+        biased;
+        answer = client.plugins_list() => {
+            answer.unwrap();
+        }
+        () = serve => {}
+    }
 }
