@@ -612,8 +612,8 @@ The plugin subcommands available in this revision are `new`, `build`, `list`,
 
 ```bash
 rustup target add wasm32-wasip2                 # once
-cargo xtask hello-world build                   # prints your publisher fingerprint
-entangle keyring add <fingerprint> --name self
+cargo xtask hello-world build                   # prints your public key and the plugin id
+entangle keyring add <public_key_hex> --name self
 entangle plugins load examples/hello-world/dist/ --allow-local
 entangle plugins invoke <fingerprint>/hello-world@0.1.0 --input world
 ```

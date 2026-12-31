@@ -234,7 +234,7 @@ fn publishing_waits_for_every_check() {
     assert_eq!(needs("run-archives"), ["fetch", "verify"]);
     assert_eq!(
         needs("publish"),
-        ["advisories", "fetch", "verify", "run-archives"]
+        ["gate", "advisories", "fetch", "verify", "run-archives"]
     );
     assert_eq!(needs("docker-publish"), ["gate", "publish"]);
 
@@ -275,6 +275,26 @@ fn publishing_waits_for_every_check() {
             .unwrap()
             .contains("--digest \"${DIGEST}\""));
     }
+    // The age of the checks. Every job starts after `gate`, and a repeated job
+    // gets the output of the `gate` whose result it reuses.
+    let gate = &doc["jobs"]["gate"];
+    assert_eq!(
+        gate["outputs"]["checked"].as_str(),
+        Some("${{ steps.gate.outputs.checked }}")
+    );
+    let checks = step_named(gate, "Every check of the commit passed");
+    assert_eq!(checks["id"].as_str(), Some("gate"));
+    assert!(checks["run"].as_str().unwrap().contains("GITHUB_OUTPUT"));
+    let publish = step_named(&doc["jobs"]["publish"], "Publish");
+    assert_eq!(
+        publish["env"]["CHECKED"].as_str(),
+        Some("${{ needs.gate.outputs.checked }}")
+    );
+    assert!(publish["run"]
+        .as_str()
+        .unwrap()
+        .contains("--checked \"${CHECKED}\""));
+
     let run = scripts(&doc["jobs"]["run-archives"]);
     assert!(run.find("promote.py check") < run.find("smoke.py"), "{run}");
 

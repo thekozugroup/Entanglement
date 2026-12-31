@@ -1282,11 +1282,11 @@ to `examples/hello-world/dist/plugin.wasm`, signs it with your identity key
 into `dist/plugin.wasm.sig`, and writes `dist/entangle.toml` with your real
 publisher fingerprint substituted into `[plugin] id`.
 
-**Step 4 — Trust your own publisher key** (the fingerprint was printed by
-Step 3):
+**Step 4 — Trust your own publisher key** (Step 3 printed the public key, 64
+hex digits; the fingerprint is not enough):
 
 ```
-entangle keyring add <fingerprint_hex> --name self
+entangle keyring add <public_key_hex> --name self
 ```
 
 **Step 5 — Load and invoke the plugin:**

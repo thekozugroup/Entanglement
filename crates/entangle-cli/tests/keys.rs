@@ -81,3 +81,29 @@ fn a_label_that_is_not_a_safe_file_name_is_refused() {
         .stderr(predicate::str::contains("ENTANGLE-E0885"));
     assert!(!home.path().join(".entangle").exists());
 }
+
+/// `keyring add` takes the public key. The fingerprint, which is part of every
+/// plugin id, is refused, so no document or script may tell people to pass it.
+/// (README.md and docs/tutorial.md are not covered.)
+#[test]
+fn documents_pass_the_public_key_to_keyring_add() {
+    let home = TempDir::new().unwrap();
+    entangle(&home)
+        .args(["keyring", "add", &"ab".repeat(16), "--name", "self"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("must be 32 bytes (64 hex chars)"));
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = std::process::Command::new("git")
+        .args(["grep", "-hoE", "keyring add <[^>]*>", "--"])
+        .args(["docs", "examples", "scripts", ":!docs/tutorial.md"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let found = String::from_utf8(out.stdout).unwrap();
+    assert!(found.lines().count() > 5, "{found}");
+    for command in found.lines() {
+        assert!(!command.contains("<fingerprint"), "{command}");
+    }
+}

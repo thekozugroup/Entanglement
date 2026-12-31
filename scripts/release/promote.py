@@ -4,7 +4,8 @@
   presign  for the custodians, before they sign: everything that `gate` and
            `verify` check, except the signatures of the release key
   gate     the tagged commit is on main, and the tag run, CI and the other
-           checks of it passed; prints `commit=<sha>` for $GITHUB_OUTPUT
+           checks of it passed; prints `commit=<sha>` and `checked=<time>` for
+           $GITHUB_OUTPUT
   fetch    download the release and record what was downloaded; prints
            `digest=<sha256 of the record>` for $GITHUB_OUTPUT
   check    the downloaded files are the ones that `fetch` recorded
@@ -40,8 +41,10 @@ DEFAULT_BRANCH = "main"
 # The workflows that must have passed on the tagged commit.
 CHECKS = ("ci.yml", "reproducibility.yml", "advisories.yml")
 CHECK_EVENTS = ("push", "schedule", "workflow_dispatch")
-# The approval of the `release` environment can take days. The checks of a run
-# say nothing about advisories that are published in the meantime.
+# The approval of the `release` environment can take days, and "Re-run failed
+# jobs" keeps the old results of the jobs that passed. Such results say nothing
+# about advisories that are published in the meantime. The age counts from the
+# start of `gate`, because every other job of the run starts after it.
 MAX_AGE_SECONDS = 24 * 60 * 60
 ISSUER = "https://token.actions.githubusercontent.com"
 
@@ -204,7 +207,7 @@ def fetch(repository, tag, directory, commit):
         raise ReleaseError(f"{tag} was moved after its checks were read")
     draft = find_release(repository, tag)
     description = {
-        "tag": tag, "commit": commit, "release": draft["id"], "fetched": int(time.time()),
+        "tag": tag, "commit": commit, "release": draft["id"],
         "sha256": download_all(repository, draft, directory / "assets", asset_names(tag)),
     }
     (directory / "draft.json").write_text(json.dumps(description, indent=2) + "\n")
@@ -283,9 +286,9 @@ def verify(repository, tag, directory, digest, entangle):
     print(f"{tag}: {len(draft['sha256'])} files verified")
 
 
-def publish(repository, tag, directory, digest):
+def publish(repository, tag, directory, digest, checked):
     verified = check(tag, directory, digest)
-    if time.time() - verified["fetched"] > MAX_AGE_SECONDS:
+    if time.time() - checked > MAX_AGE_SECONDS:
         raise ReleaseError("the checks of this run are over a day old: start the workflow again")
     release = find_release(repository, tag)
     if release["id"] != verified["release"]:
@@ -323,6 +326,7 @@ def run():
     parser.add_argument("--directory", type=Path, default=Path("release"))
     parser.add_argument("--commit", help="the commit that gate printed (step fetch)")
     parser.add_argument("--digest", help="the digest that fetch printed (the steps after it)")
+    parser.add_argument("--checked", type=int, help="the time that gate printed (step publish)")
     parser.add_argument("--entangle", type=Path, help="the program that verifies (step verify)")
     options = parser.parse_args()
     repository = os.environ["GITHUB_REPOSITORY"]
@@ -330,7 +334,8 @@ def run():
     if options.step == "presign":
         presign(repository, tag, options.directory)
     elif options.step == "gate":
-        print(f"commit={gate(repository, tag)}")
+        checked = int(time.time())
+        print(f"commit={gate(repository, tag)}\nchecked={checked}")
     elif options.step == "fetch":
         if options.commit is None:
             parser.error("fetch needs --commit")
@@ -343,8 +348,10 @@ def run():
         if options.entangle is None:
             parser.error("verify needs --entangle")
         verify(repository, tag, options.directory, options.digest, options.entangle)
+    elif options.checked is None:
+        parser.error("publish needs --checked")
     else:
-        publish(repository, tag, options.directory, options.digest)
+        publish(repository, tag, options.directory, options.digest, options.checked)
 
 
 if __name__ == "__main__":
