@@ -24,7 +24,7 @@ Mesh
 Daemon and configuration
 - An older build refuses a `config.toml` with sections or keys it does not know, such as `[node]`, `[logs]`, `[trust]`, `[agent]`, `[native]`, `[runtime.inference]`, `[telemetry.trace_store]`, or `task_slots` and `cost` in `[scheduler]`. Remove them before you go back.
 - Update `entangle` and `entangled` together. Every RPC connection presents the token from `<socket>.token`, raw socket clients included. `security set-max-tier` and `config reload` do not change the tier ceiling of an older daemon (`ENTANGLE-E0877`).
-- A state file that is a symbolic link to a missing file counts as a file that cannot be read, not as an absent one. With such a `config.toml` the daemon does not start; such a trust file denies what it governs. A `config.toml` must be a regular file of at most 4 MiB.
+- A state file that is a symbolic link to a missing file counts as a file that cannot be read, not as an absent one. With such a `config.toml` the daemon does not start; such a trust file denies what it governs. `entangle init`, `install` and `quickstart` stop before they write anything if one of the files they set up is such a link. A `config.toml` must be a regular file of at most 4 MiB.
 - The daemon removes the access of the group and of others from its state directory when it starts, and logs that. If another user needs to read that directory, change this before you update.
 - The daemon checks the whole `config.toml` when it starts, and does not start with one that `entangle config validate` refuses. Run that command before you restart the daemon.
 - The home directory is `HOME`, or without it the one in the password database. A `HOME` that is not an absolute path is an error, and the socket is no longer looked for in the runtime directory.
@@ -100,7 +100,7 @@ Runtime lifecycle
 - Hot reload with drain-and-swap and an optional `migrate` export.
 
 Operations
-- `entangle trust revoke|lift|revocations` stops a publisher key on this node: its plugins are unloaded at once, and nothing signed with it is accepted until the revocation is lifted (`ENTANGLE-E0950` to `E0957`). `export-revocations` and `import-revocations` carry signed revocations to a paired node, whose operator confirms them. `entangle doctor` has the check `revoked-publishers`.
+- `entangle trust revoke|lift|revocations` stops a publisher key on this node: its plugins are unloaded at once, no task for them is sent to another node, and nothing signed with it is accepted until the revocation is lifted (`ENTANGLE-E0950` to `E0957`). `export-revocations` and `import-revocations` carry signed revocations to a paired node, whose operator confirms them. `entangle doctor` has the check `revoked-publishers`.
 - `entangle security set-max-tier`, `entangle config reload|validate|get|set|unset`, `[node] label`.
 - `entangle wrapper enable|disable|status|repair`.
 - `entangle init` wizard (`--single-node`, `--transport`, `--headless`, Tailscale detection); `entangle keys gen`.
@@ -157,7 +157,7 @@ Tokens
 - `entangle` waits up to 2 s for a place when many processes connect to the daemon's RPC socket at once. A connection to that socket has 10 s to present its token, and counts towards the limit of 128 clients only after that. The daemon closes a connection whose client takes no byte of its reply for 60 s.
 - The daemon loads the plugins of its last run again before it accepts connections from peers. If it cannot open its RPC socket, it ends with status 1 and the reason.
 - A node runs at most 16 streams of one peer; the next one is refused as busy. `max_total_bytes` of a stream counts input chunks and output together. When the plugin has finished, the rest of the output is sent for as long as it moves.
-- `entangle compute stream` uses only direct addresses while a daemon with the same identity runs, because a relay serves one connection per node.
+- `entangle compute stream --peer <peer id>` uses the addresses in `[scheduler] peers` together with the one that the peer sent while pairing. While a daemon with the same identity runs, it uses only direct addresses, because a relay serves one connection per node.
 - `entangle mesh peers` and `entangle peers list` show the trust of each peer, and tell a revoked peer from an unpaired one. `entangle diag mesh` shows what placement knows about this node and each peer. `port_mapping` in `entangle mesh status --json` is missing while no endpoint runs.
 - `entangle init` says when the daemon must be restarted, and `entangle doctor` compares the transports of the running daemon with `config.toml`.
 - An `entangle` command whose output is no longer read (`entangle ... | head -1`) ends without a message, with status 141.
@@ -200,6 +200,7 @@ Tokens
 - `entangle doctor` names the daemon's user only while something listens on the socket.
 - A stop of the daemon right after its start removes the socket and the token file, like every other stop.
 - A stream to a peer that refuses this node fails with the reason (`ENTANGLE-E0320`) or goes over the next transport.
+- When a peer gets another address while this node connects to it, for example because its daemon started again on another port, the node connects to the new address at once.
 - `entangle agent run` ends when it is stopped while an MCP server is still starting. A session has the same Claude Code servers as Claude Code itself when `allowedMcpServers` is set or when a project server is turned off.
 - `entangle uninstall` and `entangle agent host cleanup` go on when the list of session directories cannot be read.
 - `install.sh --require-signature` installs a verified download also over the same version.
