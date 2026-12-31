@@ -25,6 +25,7 @@
 //! - [`methods`] — JSON-RPC 2.0 method dispatch (`version`, `plugins/*`).
 //! - [`ownership`] — the locks that keep a second daemon away from the socket
 //!   and the state directory.
+//! - [`reputation_file`] — keeps the reputation of peers over a restart.
 //! - [`remote`] — cross-node scheduler transport: serving work to trusted
 //!   peers and dispatching work to them. Off unless configured.
 //! - [`server`] — Unix-domain-socket listener that drives `methods::dispatch`.
@@ -54,6 +55,7 @@ pub mod perms;
 pub mod plugin_state;
 pub mod precompile;
 pub mod remote;
+pub mod reputation_file;
 pub mod server;
 pub mod state;
 pub mod status;

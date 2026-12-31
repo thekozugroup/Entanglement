@@ -16,14 +16,14 @@ use entangle_scheduler::transport::{DialTarget, Link, LinkError, Outbound, Strea
 use entangle_scheduler::wire::{decode_request, ControlAction, RequestFrame};
 use entangle_scheduler::{
     AttemptKind, DispatchError, DispatchResult, Dispatcher, NodeCapabilities, RemoteDispatch,
-    RemoteTaskServer, ReportPoller, ReportStatus, RetryCause, SpeculationConfig, StaticAllowlist,
-    TransportKind, TransportRouter, WorkerInfo, WorkerPool,
+    RemoteTaskServer, ReportPoller, ReportStatus, ReputationReason, RetryCause, SpeculationConfig,
+    StaticAllowlist, TransportKind, TransportRouter, WorkerInfo, WorkerPool,
 };
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
 use entangle_types::resource::{GpuBackend, GpuRequirement};
-use entangle_types::task::{IntegrityPolicy, OneShotTask, RetryPolicy};
+use entangle_types::task::{IntegrityPolicy, OneShotTask, PolicyKind, RetryPolicy};
 use parking_lot::Mutex;
 
 const WASM: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
@@ -579,4 +579,71 @@ async fn a_refresh_ends_with_the_time_of_the_task() {
     let took = started.elapsed();
     assert!(took >= Duration::from_millis(200), "{took:?}");
     assert!(took < Duration::from_millis(1500), "{took:?}");
+}
+
+/// An excluded peer gets no work, whatever the task says about it, and the
+/// error says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_excluded_peer_gets_not_even_a_first_try() {
+    let w = World::new(2);
+    w.load_on(&[0, 1]).await;
+    let d = w.dispatcher(1.0);
+    let bad = w.nodes[0].id;
+    let reputation = d.verifier().reputation().clone();
+    for kind in [PolicyKind::None, PolicyKind::TrustedExecutor] {
+        for _ in 0..3 {
+            reputation.penalize(&bad, kind, ReputationReason::OversizedOutput);
+        }
+    }
+    for _ in 0..3 {
+        let result = d.dispatch_one_shot(w.task()).await.expect("runs");
+        assert_eq!(result.chosen.peer_id, w.nodes[1].id);
+    }
+    let mut task = w.task();
+    task.integrity = IntegrityPolicy::TrustedExecutor {
+        allowlist: vec![bad],
+    };
+    let why = refused(d.dispatch_one_shot(task).await.unwrap_err());
+    assert!(
+        why.contains("reputation for \"trusted-executor\" is excluded (0.73)"),
+        "{why}"
+    );
+}
+
+/// A result that nothing speaks against raises the score of the peer that
+/// produced it, but not a single `deterministic` run, whose output nobody
+/// compared, and not a run on this node.
+#[tokio::test(flavor = "multi_thread")]
+async fn successes_are_recorded() {
+    let w = World::new(1);
+    w.load_on(&[0]).await;
+    let d = w.dispatcher(1.0);
+    let peer = w.nodes[0].id;
+    let reputation = d.verifier().reputation().clone();
+    let seen = |kind| {
+        let r = reputation.record(&peer, kind);
+        (r.correct, r.total)
+    };
+    reputation.penalize(&peer, PolicyKind::None, ReputationReason::OversizedOutput);
+    let before = reputation.get(&peer, PolicyKind::None);
+    d.dispatch_one_shot(w.task()).await.expect("runs");
+    assert!(reputation.get(&peer, PolicyKind::None) > before);
+    assert_eq!(seen(PolicyKind::None), (1, 2));
+
+    let mut task = w.task();
+    task.integrity = IntegrityPolicy::TrustedExecutor {
+        allowlist: vec![peer],
+    };
+    d.dispatch_one_shot(task).await.expect("runs");
+    assert_eq!(seen(PolicyKind::TrustedExecutor), (1, 1));
+    let mut task = w.task();
+    task.integrity = IntegrityPolicy::Deterministic { replicas: 1 };
+    d.dispatch_one_shot(task).await.expect("runs");
+    assert_eq!(seen(PolicyKind::Deterministic), (0, 0));
+
+    w.load(&w.kernel).await;
+    let result = d.dispatch_one_shot(w.task()).await.expect("runs");
+    assert_eq!(result.chosen.peer_id, w.me);
+    assert_eq!(seen(PolicyKind::None), (1, 2));
+    assert_eq!(reputation.record(&w.me, PolicyKind::None).total, 0);
 }

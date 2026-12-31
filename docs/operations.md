@@ -185,7 +185,7 @@ service_name = "entangled"
 | `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, `peers`, `relay`, `relay_urls` configure the QUIC endpoint of `local` and `iroh`, §20.) |
 | `[scheduler]` | `speculation`, `speculation_delay_ms`, `speculation_factor`, `speculation_min_samples`, `speculation_floor_ms` | `"off"`/`"fixed"`/`"median"`, integer ≥ 1, float > 1, integer, integer | `"off"`, `10000`, `3.0`, `5`, `1000` | Daemon-only (settable with `entangle config set scheduler.<key>`). Speculative backup copies of slow remote attempts (§11, *Failure handling*): `fixed` starts a backup once an attempt has run `speculation_delay_ms`; `median` once it has run `speculation_factor` × the median of that plugin's last 32 successful attempts on this node (after `speculation_min_samples`, never before `speculation_floor_ms`). **Off by default**: a backup is a second execution on another machine. |
 | `[scheduler]` | `rtt_probe_interval_secs` | integer | `60` | Daemon-only. Seconds between rounds of round-trip-time probes to live workers (at most 16 per round, 4 at a time, 2 s each); placement uses the measured RTT for 10 minutes (a probe with no answer counts as the 2 s probe timeout, so a worker that stops answering ranks behind those that answer), else — for a worker not yet probed — the advertised constant (5 ms LAN, 20 ms tailnet). `0` disables the probes. |
-| `[scheduler]` | `task_slots` | integer | `0` | Daemon-only. How many tasks this node wants to run at once, from 0 to 4096; `0` means one per whole CPU core. Peers are told, and a node without a free slot is chosen last. It is advice: a full node still runs what it is given. See §11, "Which node runs a task". |
+| `[scheduler]` | `task_slots` | integer | `0` | Daemon-only. How many tasks this node wants to run at once, from 0 to 4096; `0` means one per whole CPU core. Peers are told, and a node without a free slot is chosen last. It is advice: a full node still runs what it is given. See §11, "Which node runs a task". A daemon of an earlier version refuses a file with this key or `cost`. |
 | `[scheduler]` | `cost` | number | `1.0` | Daemon-only. From 0 to 1000. Peers are told, and a node with a higher cost is chosen later, for example a laptop on battery or a metered machine. |
 | `[metrics]` | `enabled`, `listen`, `allow_non_loopback` | bool, `ip:port`, bool | `false`, `127.0.0.1:9464`, `false` | Prometheus scrape endpoint (§14). A non-loopback `listen` is refused (`ENTANGLE-E0656`) unless `allow_non_loopback = true`. |
 | `[telemetry.otlp]` | `enabled`, `endpoint`, `service_name`, `include_plugin_output` | bool, URL, string, bool | `false`, `http://localhost:4318`, `entangled`, `false` | OTLP/HTTP trace export (§14). `endpoint` must be `http://`; `4318` is OTLP/HTTP (`4317` is gRPC, which is not spoken). `include_plugin_output` also sends what plugins print (§14b). |
@@ -252,6 +252,7 @@ world-writable path like `/tmp`).
 | `~/.entangle/sock.lock` | Empty file that a running daemon holds locked (`flock`) from before it reads any state until its process ends: one daemon per socket and per state directory (below). It stays after the daemon has stopped; that is not a sign of a running daemon. | `0600` | Created by `entangled run`. |
 | `~/.entangle/aot/` | AOT compilation cache: `cache.key` (32-byte per-node MAC key), `<key>.cwasm` (compiled component) + `<key>.meta` (sidecar with its keyed MAC). See §24. | `0700` directory, `0600` files | Created that way by the daemon; a directory or key file with group/other bits or another owner disables the cache (`ENTANGLE-E0786`); an entry file with them is refused and deleted. |
 | `~/.entangle/plugins.state.toml` | Plugins loaded at shutdown, reloaded at the next start (§23). | `0600` | Written atomically (temp file + rename) with mode `0600` on every load, unload and reload. |
+| `~/.entangle/reputation.toml` | What this node observed about the results of its peers (§11, "Reputation"). Not part of a backup; a missing file only means that nothing was observed yet. An older daemon ignores it. | `0600` | Written atomically (temp file + rename) with mode `0600`, 5 s after a change and when the daemon stops. |
 | `~/.entangle/publishers/` | Publisher keypairs from `entangle keys gen` (`<label>.key` PEM, `<label>.pub` hex), §31. | `0700` dir, `0600` keys | Created with the mode applied at creation; an existing key is never overwritten. |
 | `~/.entangle/pairing-attempts.json` | The last 20 `entangle pair` attempts (what was tried, the outcome; no codes or tokens), read by `entangle diag pair` (§28). | `0600` | Written atomically by `entangle pair`. |
 | `~/.entangle/agent-host/install-checksums.json` | SHA-256 of your own agent config files at `entangle install`, verified by `entangle uninstall` (§30). | `0600` | Written atomically by `entangle install`. |
@@ -451,6 +452,8 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
 | `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. |
 | `ENTANGLE-E0405` | No node is known that could run the task: no worker is in the pool, and this node was not considered. |
+| `ENTANGLE-E0406` | `reputation.toml` cannot be used: it is damaged, too large, or of another version. The daemon starts without what it knew about the reputation of peers and replaces the file. It is not a trust file, so nothing is refused because of it (§11, "Reputation"). |
+| `ENTANGLE-E0409` | `reputation.toml` cannot be written. The daemon goes on and tries again every minute; a restart in the meantime forgets the observations since the last write. |
 | `ENTANGLE-E0407` | A peer sent a capability report that is not valid (damaged, too large, or with impossible values). It is ignored; the older one stays in use for 60 s. Both nodes should run the same version (§11, "Capability reports"). |
 | `ENTANGLE-E0408` | A peer gives no capability report because it runs an older version. It is placed by its mDNS record, or as a node with one core (§11). |
 | `ENTANGLE-E0410`–`E0413` | Biscuit-auth parse / mint / verify / malformed-claim failures. |
@@ -1020,6 +1023,27 @@ GiB asked
 A worker that gives no reports may have the plugin, so it is tried. The input
 of a task with a mistyped plugin id can therefore reach such a peer; use
 `trusted-executor` to say who may see an input.
+
+### Reputation
+
+Spec §7.5. For each peer and each integrity policy this node keeps a score from
+0 to 1, which starts at 1. A result that is accepted raises it, a fault lowers
+it: an output over `max_output_bytes`, a wrong policy hash, disagreement with
+the majority, an output that a spot-check did not reproduce, a broken stream
+protocol. Below 0.80 the peer is excluded for that policy and gets no task, not
+even a first try. Three faults in a row are enough.
+
+* For `none` and `trusted-executor` an accepted result means only that the peer
+  answered within the limits. A single `deterministic` run (`--replicas 1`)
+  raises nothing, because nobody compared its output.
+* An exclusion ends 24 h after the last observation. The peer is then on
+  probation: one more fault excludes it again at once, and it needs several
+  good results to get above that.
+* The scores are kept in `~/.entangle/reputation.toml` over a restart. They
+  hold what this node saw itself, are never sent to anybody, and grant nothing.
+  At most 4096 are kept; the oldest go first, excluded ones last.
+* To forget them, stop the daemon, delete the file and start the daemon again.
+  Without the stop the daemon writes the file again.
 
 ### Capability reports
 

@@ -5,6 +5,7 @@
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use entangle_bin::reputation_file::{self, ReputationFile};
 use entangle_bin::status::{version_line, STATUS_TIMEOUT};
 use entangle_bin::worker_feed::{self, LanSource, WorkerFeed};
 use entangle_bin::{
@@ -379,6 +380,13 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     }
     let dispatcher = Arc::new(dispatcher);
 
+    // What earlier runs observed about the peers, before any task is placed.
+    let reputation = Arc::new(ReputationFile::open(
+        config_dir.join(reputation_file::FILE),
+        Arc::clone(dispatcher.verifier().reputation()),
+    ));
+    supervisor.spawn("reputation-saver", Arc::clone(&reputation).run());
+
     // ── 3c. Assemble shared DaemonState ──────────────────────────────────────
     // `[node] label` (spec §9.4), else the host name.
     let display_name = match cfg.node_label() {
@@ -562,6 +570,11 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         if let Err(e) = d.shutdown() {
             tracing::warn!(error = %e, "mDNS discovery shutdown failed");
         }
+    }
+
+    // The observations since the last write.
+    if let Err(e) = reputation.write_blocking().await {
+        tracing::warn!(error = %e, "reputation not saved");
     }
 
     // Remove the socket and the token, unless another file has taken their
