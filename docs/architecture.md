@@ -1696,6 +1696,8 @@ LOC count of first-party crates is half the story. The actual security-review su
 
 *Implementation note: the direct third-party dependencies of the trust layer (the crates of `docs/trust-footprint.toml` and the first-party crates that they depend on), and `iroh` and `mdns-sd`, are pinned with `=x.y.z` in the root `Cargo.toml`; `tools/xtask/tests/supply_chain.rs` checks this. `entangle-types` states ranges, and so does `entangle-sdk`, because plugin projects build both with lockfiles of their own. Dependencies that only crates outside the trust layer use have ranges. `Cargo.lock` fixes every other version, and the build and test commands of CI use `--locked`. wasmtime is not vendored. The tables above name some crates that are not used; `Cargo.toml` is the list.*
 
+*Implementation note (cargo-vet): the audit store is `supply-chain/` in the root of the repository, not `docs/supply-chain/`. CI checks that every dependency in `Cargo.lock` has an imported audit or an exemption. The project has no audit of its own yet, and many crates, including crates that the tables above mark with ✓, are exemptions, which means that they are not reviewed to the level that the policy asks for. The ✓ marks state the aim; `supply-chain/config.toml` states the facts.*
+
 ## 11. Threat Model
 
 | # | Threat | Mitigation |

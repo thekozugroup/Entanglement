@@ -1,5 +1,6 @@
-//! Spec §10.1: the direct dependencies of the trust layer are pinned, and the
-//! commands of CI use the committed lockfiles.
+//! Spec §10.1: the direct dependencies of the trust layer are pinned, the
+//! commands of CI use the committed lockfiles, and CI checks that `cargo vet`
+//! knows every dependency.
 //!
 //! The trust layer is the crate list of `docs/trust-footprint.toml` and the
 //! first-party crates that those depend on.
@@ -12,6 +13,10 @@ use toml::Table;
 /// Plugin workspaces build this crate with lockfiles of their own, so it states
 /// ranges. Other crates of the trust layer pin the same dependencies.
 const GUEST_FACING: &str = "entangle-types";
+
+/// The crates that the description of the `crypto-safe` criteria in
+/// `supply-chain/audits.toml` names.
+const CRYPTO: &[&str] = &["biscuit-auth", "blake3", "ed25519-dalek"];
 
 /// Named as pinned by the mesh table of spec §10.1. Not in the trust layer.
 const PINNED_TRANSPORT: &[&str] = &["iroh", "mdns-sd"];
@@ -26,9 +31,7 @@ fn read(path: &str) -> String {
 }
 
 fn table(path: &str) -> Table {
-    read(path)
-        .parse()
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
+    read(path).parse().unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
 /// The manifests of the workspace members, by package name.
@@ -122,15 +125,13 @@ fn unpinned(
             }
         }
     }
-    let guest = layer
-        .contains(GUEST_FACING)
-        .then(|| dependencies(&members[GUEST_FACING]))
-        .unwrap_or_default();
-    for (dependency, _) in guest {
-        if !members.contains_key(dependency) && !inherited.contains(dependency) {
-            problems.push(format!(
-                "{GUEST_FACING}: no other crate of the trust layer pins {dependency}"
-            ));
+    if layer.contains(GUEST_FACING) {
+        for (dependency, _) in dependencies(&members[GUEST_FACING]) {
+            if !members.contains_key(dependency) && !inherited.contains(dependency) {
+                problems.push(format!(
+                    "{GUEST_FACING}: no other crate of the trust layer pins {dependency}"
+                ));
+            }
         }
     }
     for dependency in inherited {
@@ -243,4 +244,57 @@ fn the_xtask_alias_and_the_fixture_scripts_are_locked() {
         }
         assert!(builds > 0, "{} builds nothing", script.display());
     }
+}
+
+/// `cargo vet` asks for `safe-to-deploy` unless a policy says more. So each
+/// crate that uses one of the named crypto crates needs a policy for it.
+#[test]
+fn every_user_of_a_crypto_crate_asks_for_a_crypto_review() {
+    let policy = table("supply-chain/config.toml");
+    let mut users = 0;
+    for (name, manifest) in members(&table("Cargo.toml")) {
+        for (dependency, _) in dependencies(&manifest) {
+            if !CRYPTO.contains(&dependency) {
+                continue;
+            }
+            users += 1;
+            let criteria = policy["policy"]
+                .get(&name)
+                .and_then(|p| p.get("dependency-criteria"))
+                .and_then(|c| c.get(dependency))
+                .and_then(|c| c.as_str());
+            assert_eq!(
+                criteria,
+                Some("crypto-safe"),
+                "[policy.{name}] in supply-chain/config.toml: dependency-criteria for {dependency}"
+            );
+        }
+    }
+    assert!(users > CRYPTO.len(), "{users}");
+}
+
+/// The exemption table is complete when `cargo vet` passes on the committed
+/// files, without fetching newer audits. That `phase-1-acceptance` needs the
+/// job is checked with the other jobs.
+#[test]
+fn ci_checks_the_vet_table() {
+    let ci: serde_yaml::Value = serde_yaml::from_str(&read(".github/workflows/ci.yml")).unwrap();
+    let job = &ci["jobs"]["vet"];
+    for key in ["if", "continue-on-error"] {
+        assert!(job.get(key).is_none(), "the vet job has `{key}`");
+    }
+    let commands: Vec<&str> = job["steps"]
+        .as_sequence()
+        .expect("ci.yml has a job `vet`")
+        .iter()
+        .filter_map(|step| step["run"].as_str())
+        .map(str::trim)
+        .collect();
+    assert_eq!(commands.last(), Some(&"cargo vet --locked"), "{commands:?}");
+    assert!(
+        commands.iter().any(
+            |c| c.starts_with("cargo install cargo-vet --version ") && c.ends_with(" --locked")
+        ),
+        "{commands:?}"
+    );
 }

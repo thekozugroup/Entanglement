@@ -17,9 +17,12 @@ well; the project publishes them first at
    whether our code calls the affected part. "Not reachable" lowers the
    urgency; it does not close the issue.
 2. **Update.** `cargo update --package <crate> --precise <version>` in the
-   directory of the lockfile. If the fix needs a major version, that is a normal
-   code change with its tests. If the lockfile belongs to a source of a committed
-   `.wasm` fixture, run that fixture's `build.sh` and commit the result.
+   directory of the lockfile. A version that the root `Cargo.toml` pins with `=`
+   is changed there. If the fix needs a major version, that is a normal code
+   change with its tests. After a change of the root `Cargo.lock`, regenerate the
+   audit exemptions ([`supply-chain/README.md`](../../supply-chain/README.md)).
+   If the lockfile belongs to a source of a committed `.wasm` fixture, run that
+   fixture's `build.sh` and commit the result.
 3. **If there is no fix**, prefer to remove the feature or the dependency. An
    entry in `ignore` of `deny.toml` is the last choice. It needs the advisory
    id, the reason why it does not apply and the date of the next review, and the
