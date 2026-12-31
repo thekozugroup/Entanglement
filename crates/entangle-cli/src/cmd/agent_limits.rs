@@ -222,19 +222,17 @@ impl SessionLimits {
     }
 }
 
-/// Wait until the session used up its CPU time, end it, and say so. Never
-/// returns without a group or a limit.
-pub(crate) async fn cpu_used_up(group: Option<&InvocationGroup>) {
+/// Wait until the session used up its CPU time, and end it; the text for the
+/// user. Never returns without a group or a limit.
+pub(crate) async fn cpu_used_up(group: Option<&InvocationGroup>) -> String {
     let Some(group) = group else {
         return std::future::pending().await;
     };
     let exceeded = group.cpu_exceeded().await;
-    // Before anything is written: the agent uses the same terminal, and writing
-    // to it can block.
     group.kill();
     match exceeded {
-        Ok(()) => eprintln!("{}", cpu_message(group)),
-        Err(e) => eprintln!("the agent session was ended: {e}"),
+        Ok(()) => cpu_message(group),
+        Err(e) => format!("the agent session was ended: {e}"),
     }
 }
 
@@ -246,15 +244,12 @@ fn cpu_message(group: &InvocationGroup) -> String {
     )
 }
 
-/// Whether an agent that ended with `code` was killed at the CPU limit of its
-/// own process, which is the same number; says so.
-pub(crate) fn killed_at_cpu_limit(group: Option<&InvocationGroup>, code: i32) -> bool {
-    let killed = code == ENDED && group.is_some_and(InvocationGroup::cpu_used_up);
-    if let (true, Some(group)) = (killed, group) {
-        group.kill();
-        eprintln!("{}", cpu_message(group));
-    }
-    killed
+/// The text for an agent that ended with `code` because it was killed at the CPU
+/// limit of its own process, which is the same number.
+pub(crate) fn killed_at_cpu_limit(group: Option<&InvocationGroup>, code: i32) -> Option<String> {
+    group
+        .filter(|group| code == ENDED && group.cpu_used_up())
+        .map(cpu_message)
 }
 
 /// Without a group nobody knows how much CPU time the agent had used, so the
@@ -278,18 +273,18 @@ pub(crate) fn own_limit_note(
     })
 }
 
-/// End what is left of the session and remove its group.
-pub(crate) async fn close(group: Option<InvocationGroup>) {
-    let Some(group) = group else { return };
+/// End what is left of the session and remove its group. Returns what the user
+/// should know about its memory limit.
+pub(crate) async fn close(group: Option<InvocationGroup>) -> Option<String> {
+    let group = group?;
     let killed = group.oom_kills();
-    group.kill();
-    if killed > 0 {
-        eprintln!(
+    group.close().await;
+    (killed > 0).then(|| {
+        format!(
             "warning: the kernel ended {killed} process(es) of this session at its memory limit \
              (--sandbox-max-memory-mb)"
-        );
-    }
-    group.close().await;
+        )
+    })
 }
 
 #[cfg(test)]
