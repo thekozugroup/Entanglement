@@ -3,6 +3,8 @@
 //! output that goes away.
 #![cfg(unix)]
 
+use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -16,6 +18,9 @@ use entangle_scheduler::{Dispatcher, WorkerPool};
 use entangle_signing::{IdentityKeyPair, Keyring};
 use entangle_types::peer_id::PeerId;
 use tempfile::TempDir;
+
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
 
 const PLUGIN: &str = "0123456789abcdef0123456789abcdef/demo@0.1.0";
 
@@ -236,14 +241,152 @@ fn a_closed_output_ends_the_command_quietly() {
         &["version"],
         &["completions", "bash"],
     ] {
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
-        let out = command(dir.path(), args).stdout(writer).output().unwrap();
-        assert_eq!(text(&out), "", "{args:?}");
-        assert_eq!(out.status.code(), Some(141), "{args:?}");
+        closed_output(dir.path(), args);
     }
     for file in ["identity.key", "config.toml", "peers.toml", "keyring.toml"] {
         let path = dir.path().join(".entangle").join(file);
         assert!(path.exists(), "{file} is missing");
     }
+}
+
+/// `args` with an output that is closed from the start.
+fn closed_output(home: &Path, args: &[&str]) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = command(home, args).stdout(writer).output().unwrap();
+    assert_eq!(text(&out), "", "{args:?}");
+    assert_eq!(out.status.code(), Some(141), "{args:?}");
+}
+
+/// Commands that write several files write all of them before the first line.
+#[test]
+fn a_closed_output_leaves_no_half_written_set_of_files() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+
+    // A native project has no dependencies, so its Cargo.lock needs no registry.
+    closed_output(
+        dir,
+        &["plugins", "new", "demo", "--native", "--path", &at("demo")],
+    );
+    for file in ["entangle.toml", "src/main.rs", ".gitignore", "Cargo.lock"] {
+        assert!(dir.join("demo").join(file).exists(), "{file} is missing");
+    }
+
+    closed_output(dir, &["keys", "gen", "--label", "ci", "--trust"]);
+    let public = std::fs::read_to_string(dir.join(".entangle/publishers/ci.pub")).unwrap();
+    let keyring = std::fs::read_to_string(dir.join(".entangle/keyring.toml")).unwrap();
+    assert!(keyring.contains(public.trim()), "{keyring}");
+
+    let split = ["release", "key", "split", "--threshold", "2"];
+    let key = at(".entangle/publishers/ci.key");
+    closed_output(dir, &[&split[..], &["--shares", "3", &key]].concat());
+    for share in 1..=3 {
+        assert!(PathBuf::from(format!("{key}.share-{share}")).exists());
+    }
+}
+
+/// The files directly in `dir`.
+fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+        .collect()
+}
+
+/// `entangle plugins build ... | head -1` over an earlier `dist/`: the output
+/// is closed while the files are written, and `dist/` is one build all the same.
+#[test]
+fn a_closed_output_leaves_a_complete_package() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    std::fs::create_dir(dir.join("demo")).unwrap();
+    std::fs::write(
+        dir.join("demo/entangle.toml"),
+        "[plugin]\nid = \"x/demo@0.1.0\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir(dir.join(".entangle")).unwrap();
+    std::fs::write(
+        dir.join("key.pem"),
+        IdentityKeyPair::from_seed(&[1; 32]).to_pem(),
+    )
+    .unwrap();
+    // The stand-in runs between two files of the package. It waits for the
+    // test while `sync` exists and `sync/go` does not. It prints nothing: the
+    // output is closed for it too.
+    let sync = dir.join("sync");
+    fake_exe::write_executable(
+        dir.join("cosign"),
+        format!(
+            "#!/bin/sh\necho bundle > \"$4\"\ncd '{}' 2>/dev/null || exit 0\n: > started\n\
+             while [ -e started ] && [ ! -e go ]; do sleep 0.05; done\n",
+            sync.display()
+        ),
+    );
+    std::fs::write(
+        dir.join(".entangle/config.toml"),
+        format!("[trust]\ncosign_program = \"{}\"\n", at("cosign")),
+    )
+    .unwrap();
+
+    let (project, wasm, key) = (at("demo"), at("demo.wasm"), at("key.pem"));
+    let args = [
+        &["plugins", "build", &project, "--wasm", &wasm, "--key", &key][..],
+        &["--cosign", "--threads", "2"],
+    ]
+    .concat();
+    let artifact = |text: &[u8]| {
+        std::fs::write(&wasm, [b"\0asm\x01\0\0\0", text].concat()).unwrap();
+    };
+    let dist = dir.join("demo/dist");
+    // The files after a build that nobody interrupts.
+    let undisturbed = || {
+        let out = run(dir, &args);
+        assert!(out.status.success(), "{}", text(&out));
+        contents(&dist)
+    };
+    artifact(b"one");
+    let first = undisturbed();
+
+    // stdout, closed while cosign runs.
+    artifact(b"two");
+    std::fs::create_dir(&sync).unwrap();
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let mut child = command(dir, &args)
+        .stdout(writer)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    while !sync.join("started").exists() {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("the build ended before cosign: {status}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut printed = vec![0; 1 << 16];
+    let length = reader.read(&mut printed).unwrap();
+    let printed = String::from_utf8_lossy(&printed[..length]);
+    assert!(printed.contains("implied tier"), "{printed}");
+    assert!(!printed.contains("wrote"), "{printed}");
+    drop(reader);
+    std::fs::write(sync.join("go"), "").unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(141));
+    std::fs::remove_dir_all(&sync).unwrap();
+    let second = contents(&dist);
+    assert_ne!(second, first);
+    assert!(second == undisturbed(), "dist/ has files of two builds");
+
+    // stderr: `--threads` always prints a warning.
+    artifact(b"three");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = command(dir, &args).stderr(writer).output().unwrap();
+    assert_eq!(out.status.code(), Some(141), "{}", text(&out));
+    let third = contents(&dist);
+    assert_ne!(third, second);
+    assert!(third == undisturbed(), "dist/ has files of two builds");
 }

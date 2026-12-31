@@ -141,6 +141,10 @@ fn gen(label: &str, trust: bool, dir: Option<PathBuf>) -> Result<()> {
         return Err(e);
     }
 
+    // Before the first line: a closed output ends the command there.
+    let trusted =
+        trust.then(|| crate::cmd::keyring::ensure_trusted(&public_hex, label, "entangle keys gen"));
+
     println!("Generated publisher key {label:?}");
     println!(
         "  private key: {} (mode 0600; keep it secret and back it up)",
@@ -152,8 +156,8 @@ fn gen(label: &str, trust: bool, dir: Option<PathBuf>) -> Result<()> {
         "  fingerprint: {} (as `entangle keyring list` shows it)",
         kp.fingerprint_hex()
     );
-    if trust {
-        match crate::cmd::keyring::ensure_trusted(&public_hex, label, "entangle keys gen")? {
+    if let Some(trusted) = trusted {
+        match trusted? {
             crate::cmd::keyring::TrustOutcome::Added { fp_hex } => {
                 println!(
                     "  trusted in {} ({fp_hex})",
