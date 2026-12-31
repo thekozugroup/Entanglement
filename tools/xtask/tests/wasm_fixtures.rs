@@ -100,8 +100,8 @@ fn every_fixture_build_uses_the_path_independent_settings() {
 #[test]
 fn ci_rebuilds_and_compares_every_committed_component() {
     let path = repo_root().join(".github/workflows/ci.yml");
-    let workflow: serde_yaml::Value =
-        serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let workflow: yaml_serde::Value =
+        yaml_serde::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let commands: Vec<&str> = workflow["jobs"]["metric-plugins"]["steps"]
         .as_sequence()
         .expect("the steps of metric-plugins")
