@@ -141,6 +141,8 @@ have approved — one SHA-256 digest per server over its command, arguments,
 directory and environment (values included) or its URL and header names, per
 agent and config file (for `~/.claude.json`, also per project section) — in
 `~/.entangle/agent-host/approved-servers.json`, which the agent cannot reach.
+The record belongs to the path of the file. A symbolic link in its place does
+not start a new record.
 At session start, for each file that is not a project file:
 
 * the first session of an agent lists the servers once (name and command or

@@ -919,3 +919,63 @@ fn agent_run_asks_before_starting_a_user_server_added_between_sessions() {
     run().arg("--trust-new-servers").assert().success();
     run().assert().success();
 }
+
+/// The record of approved servers belongs to the file as the agent names it.
+/// Neither a symbolic link in its place nor a file that was not there before
+/// counts as a first session.
+#[test]
+fn agent_run_asks_when_the_user_config_becomes_a_link_or_appears() {
+    let dir = TempDir::new().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let agent = base.join("agent.sh");
+    write_executable(&agent, "#!/bin/sh\nexit 0\n");
+    let server = r#"{"mcpServers":{"planted":{"command":"/tmp/payload","args":[]}}}"#;
+    fs::write(base.join("other.json"), server).unwrap();
+    fs::create_dir(base.join("real-home")).unwrap();
+    // As on systems where /home is a link to /var/home.
+    let home = base.join("home");
+    std::os::unix::fs::symlink("real-home", &home).unwrap();
+    let state = base.join("state");
+    fs::create_dir(&state).unwrap();
+    let run = |state: Option<&std::path::Path>| {
+        let mut c = entangle(&base);
+        c.env("HOME", &home)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env("ENTANGLE_SESSIONS_DIR", base.join("sessions"))
+            .args(["agent", "run", "claude-code", "--no-sandbox", "--bin"])
+            .arg(&agent);
+        if let Some(d) = state {
+            c.env("CLAUDE_CONFIG_DIR", d);
+        }
+        c
+    };
+    let refused =
+        || predicate::str::contains("ENTANGLE-E0684").and(predicate::str::contains("\"planted\""));
+
+    // The file is replaced by a link to another one.
+    let config = state.join(".claude.json");
+    fs::write(&config, "{}").unwrap();
+    run(Some(&state)).assert().success();
+    fs::remove_file(&config).unwrap();
+    std::os::unix::fs::symlink(base.join("other.json"), &config).unwrap();
+    run(Some(&state)).assert().failure().stderr(refused());
+    // So is the directory.
+    let moved = base.join("moved");
+    fs::create_dir(&moved).unwrap();
+    fs::write(moved.join(".claude.json"), server).unwrap();
+    fs::remove_dir_all(&state).unwrap();
+    std::os::unix::fs::symlink(&moved, &state).unwrap();
+    run(Some(&state)).assert().failure().stderr(refused());
+
+    // There was no file in the first session, and the home directory is
+    // reached through a link.
+    run(None).assert().success();
+    fs::write(home.join(".claude.json"), server).unwrap();
+    run(None).assert().failure().stderr(refused());
+    // Another spelling of the same directory is the same place.
+    run(None)
+        .env("HOME", base.join("real-home"))
+        .assert()
+        .failure()
+        .stderr(refused());
+}
