@@ -26,15 +26,24 @@
 //! plugin from the submitter's consumption and from the network alike.
 //!
 //! When a stream ends, each side flushes, finishes its send half, and waits
-//! briefly ([`LINGER`]) for the other side to finish too, so a final `End`,
-//! `Error` or `Cancel` is delivered rather than cut off.
+//! for the other side to finish too, so a final `End`, `Error` or `Cancel` is
+//! delivered rather than cut off. An executor whose plugin is done keeps
+//! sending for as long as frames move (`closing.rs`); every other close takes
+//! a few seconds at most ([`LINGER`]).
+//!
+//! On a slow link this end's own `Ping` waits behind its data, and so does
+//! the answer to it. What a peer cannot send unless it is alive therefore
+//! counts like a `Pong`: a chunk, an input chunk, a grant of credit, and a
+//! `Ping` that arrives while this end's data frames are still being written,
+//! or can still be on their way after the transport took them (`transit.rs`).
 //!
 //! On the submitter, a write that fails does not end the stream by itself:
-//! frames the executor sent before it went away are read first, for at most
-//! [`LINGER`].
+//! frames the executor sent before it went away are read first, for as long
+//! as chunks keep arriving within three heartbeats of each other.
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -42,18 +51,23 @@ use entangle_host::{PluginChunk, StreamInput, StreamPortDriver};
 use entangle_mesh_iroh::MeshConn;
 use entangle_types::peer_id::PeerId;
 use entangle_types::task::{PartialResultPolicy, StreamingTask, TaskId};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use super::closing::{close_stream, patience, CloseMode, Closing};
 use super::error::{Reason, Side, StreamError};
 use super::executor::{ExecutorMachine, InputPoll, SendOutcome};
 use super::frame::{
-    decode_frame, encode_frame_owned, is_data_frame_prefix, Frame, CONTROL_FRAME_MAX,
-    FRAME_KIND_PREFIX,
+    decode_frame, encode_frame_owned, is_data_frame_prefix, Frame, CHUNK_FRAME_OVERHEAD,
+    CONTROL_FRAME_MAX, FRAME_KIND_PREFIX,
 };
+use super::heartbeat::MISSED_PONGS_LIMIT;
 use super::partial::{finalize, StreamContext, StreamOutcome, StreamResult};
 use super::submitter::{ChunkPoll, InputSend, SubmitterMachine, SubmitterOptions, VerifiedChunk};
+use super::transit::InTransit;
+use super::trust::{StreamTrust, TrustTimer};
 use super::StreamEvent;
+use crate::remote::PeerAllowlist;
 use crate::reputation::{ReputationReason, ReputationStore};
 use crate::transport::{FrameError, FrameRecv, FrameSend, StreamIo};
 
@@ -66,9 +80,10 @@ const URGENT_QUEUE: usize = 32;
 
 /// Frames waiting for the writer queue beyond which the peer is treated as
 /// gone (it has stopped reading while still sending, e.g. a ping flood).
-const MAX_PENDING_FRAMES: usize = 1024;
+pub(super) const MAX_PENDING_FRAMES: usize = 1024;
 
-/// How long a finished side waits for the other to finish before closing.
+/// How long a side that has nothing more to deliver waits for its last frames
+/// to be written, and then for the other side to finish, before closing.
 pub const LINGER: Duration = Duration::from_secs(2);
 
 /// A wake-up far enough away to mean "no timer".
@@ -76,7 +91,7 @@ const IDLE: Duration = Duration::from_secs(3600);
 
 // ── reader / writer ─────────────────────────────────────────────────────────
 
-enum ReadItem {
+pub(super) enum ReadItem {
     Frame(Vec<u8>),
     Eof,
     /// A data frame (or one refused from its header alone) over its cap.
@@ -94,7 +109,7 @@ enum ReadItem {
 /// A chunk / input frame is held to that cap, every other frame to
 /// [`CONTROL_FRAME_MAX`]; which one a frame is, the reader learns from the
 /// header and the two bytes after it, before reading the rest.
-fn spawn_reader(
+pub(super) fn spawn_reader(
     mut recv: Box<dyn FrameRecv>,
     first_data_cap: usize,
 ) -> (
@@ -143,51 +158,148 @@ fn spawn_reader(
     (rx, cap_tx, task)
 }
 
-/// The writer's two queues: urgent frames go out before any queued data
-/// frame; within each queue, order is kept.
-struct WriteQueues {
-    urgent: mpsc::Sender<Vec<u8>>,
-    data: mpsc::Sender<Vec<u8>>,
+/// What the writer task has written so far.
+#[derive(Copy, Clone, Debug, Default)]
+pub(super) struct WriteProgress {
+    /// Frames of both queues.
+    pub(super) frames: u64,
+    /// Frames of the data queue.
+    pub(super) data: u64,
+    /// When the last frame of the data queue was written.
+    pub(super) last_data: Option<Instant>,
 }
 
-fn spawn_writer(mut send: Box<dyn FrameSend>) -> (WriteQueues, JoinHandle<()>) {
+/// The writer task and its two queues: urgent frames go out before any
+/// queued data frame; within each queue, order is kept.
+pub(super) struct Writing {
+    pub(super) urgent: mpsc::Sender<Vec<u8>>,
+    pub(super) data: mpsc::Sender<Vec<u8>>,
+    pub(super) progress: watch::Receiver<WriteProgress>,
+    /// Frames handed to the data queue.
+    pub(super) handed: u64,
+    /// The frames of the data queue that the peer has not confirmed.
+    in_transit: InTransit,
+    /// Set: the writer drops the chunks that are still in its queue.
+    pub(super) withhold: Arc<AtomicBool>,
+    /// Aborted when dropped: what was not written by then is not sent.
+    pub(super) task: AbortOnDrop<()>,
+}
+
+impl Writing {
+    /// Send nothing of the output any more: trust in the peer ended. The
+    /// frame that is being written, and what the transport has already taken,
+    /// can still arrive there.
+    fn withhold_chunks(&self, out: &mut Outbound) {
+        *out = Outbound::default();
+        self.withhold.store(true, Ordering::Release);
+    }
+
+    /// Queue `frame` in `out`. For a `Ping`, note how much data was written
+    /// before it.
+    fn queue(&mut self, frame: Frame, out: &mut Outbound) -> Result<(), StreamError> {
+        if let Frame::Ping { seq, .. } = &frame {
+            let written = self.progress.borrow().data;
+            self.in_transit.ping(*seq, written);
+        }
+        out.push(frame)
+    }
+
+    /// `true` when `frame` is a `Ping` that counts like a `Pong`: this end's
+    /// data is still on its way, so its own pings, or the answers to them,
+    /// can be waiting behind it.
+    ///
+    /// Without that condition, a peer whose pongs are lost could keep a
+    /// stream open with pings alone.
+    fn ping_counts(
+        &self,
+        frame: &Frame,
+        out: &Outbound,
+        heartbeat: Duration,
+        now: Instant,
+    ) -> bool {
+        matches!(frame, Frame::Ping { .. }) && self.data_moves(out, heartbeat, now)
+    }
+
+    /// While data frames wait to be written: `true` if the writer has
+    /// completed one within the last three heartbeats. A transport that takes
+    /// no more data does not look alive.
+    ///
+    /// Once the transport has taken all of them: `true` for as long as the
+    /// unconfirmed ones may need on a slow link ([`InTransit`]).
+    fn data_moves(&self, out: &Outbound, heartbeat: Duration, now: Instant) -> bool {
+        let progress = *self.progress.borrow();
+        if out.data.is_empty() && progress.data >= self.handed {
+            return self.in_transit.may_be_moving(now);
+        }
+        progress
+            .last_data
+            .is_some_and(|at| now.saturating_duration_since(at) <= heartbeat * MISSED_PONGS_LIMIT)
+    }
+}
+
+pub(super) fn spawn_writer(mut send: Box<dyn FrameSend>) -> Writing {
     let (urgent, mut urgent_rx) = mpsc::channel::<Vec<u8>>(URGENT_QUEUE);
     let (data, mut data_rx) = mpsc::channel::<Vec<u8>>(WRITE_QUEUE);
+    let (report, progress) = watch::channel(WriteProgress::default());
+    let withhold = Arc::new(AtomicBool::new(false));
+    let withheld = Arc::clone(&withhold);
     let task = tokio::spawn(async move {
         loop {
-            let frame = tokio::select! {
+            let (frame, is_data) = tokio::select! {
                 biased;
-                Some(frame) = urgent_rx.recv() => frame,
-                Some(frame) = data_rx.recv() => frame,
+                Some(frame) = urgent_rx.recv() => (frame, false),
+                Some(frame) = data_rx.recv() => (frame, true),
                 else => break,
             };
-            if let Err(e) = send.send(&frame).await {
-                tracing::debug!(target: super::STREAM_TRACE_TARGET, error = %e, "stream writer stopped");
-                return;
+            let skip = is_data
+                && withheld.load(Ordering::Acquire)
+                && frame
+                    .get(..FRAME_KIND_PREFIX)
+                    .is_some_and(is_data_frame_prefix);
+            if !skip {
+                if let Err(e) = send.send(&frame).await {
+                    tracing::debug!(target: super::STREAM_TRACE_TARGET, error = %e, "stream writer stopped");
+                    return;
+                }
             }
+            report.send_modify(|p| {
+                p.frames += 1;
+                if is_data {
+                    p.data += 1;
+                    p.last_data = Some(Instant::now());
+                }
+            });
         }
         let _ = send.finish().await;
     });
-    (WriteQueues { urgent, data }, task)
+    Writing {
+        urgent,
+        data,
+        progress,
+        handed: 0,
+        in_transit: InTransit::default(),
+        withhold,
+        task: AbortOnDrop(task),
+    }
 }
 
 /// The reader task and its two channels.
-struct Reading {
-    rx: mpsc::Receiver<ReadItem>,
-    caps: mpsc::Sender<usize>,
-    task: JoinHandle<()>,
+pub(super) struct Reading {
+    pub(super) rx: mpsc::Receiver<ReadItem>,
+    pub(super) caps: mpsc::Sender<usize>,
+    pub(super) task: JoinHandle<()>,
 }
 
 /// Encoded frames waiting for room in the writer's queues.
 #[derive(Default)]
-struct Outbound {
-    urgent: VecDeque<Vec<u8>>,
-    data: VecDeque<Vec<u8>>,
+pub(super) struct Outbound {
+    pub(super) urgent: VecDeque<Vec<u8>>,
+    pub(super) data: VecDeque<Vec<u8>>,
 }
 
 impl Outbound {
     /// Encode `frame` onto the queue its kind belongs to.
-    fn push(&mut self, frame: Frame) -> Result<(), StreamError> {
+    pub(super) fn push(&mut self, frame: Frame) -> Result<(), StreamError> {
         let urgent = frame.is_urgent();
         let bytes = encode_frame_owned(frame)?;
         if urgent {
@@ -198,59 +310,15 @@ impl Outbound {
         Ok(())
     }
 
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.urgent.len() + self.data.len()
     }
 }
 
 /// Wait until `deadline` (or effectively forever without one).
-async fn sleep_until(deadline: Option<Instant>) {
+pub(super) async fn sleep_until(deadline: Option<Instant>) {
     let at = deadline.unwrap_or_else(|| Instant::now() + IDLE);
     tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
-}
-
-/// Flush `out` into the writer, close the writer, and wait for the peer to
-/// finish its side (bounded by [`LINGER`]).
-///
-/// A peer that has not taken the final frames within [`LINGER`] has stopped
-/// reading: the writer is then aborted rather than left parked on a write
-/// that may never complete, which would keep its queued frames and the
-/// stream alive after this function returns. Dropping the stream's send
-/// half unfinished resets a QUIC stream, so the transport lets go of it too.
-async fn linger(mut out: Outbound, wq: WriteQueues, writer: JoinHandle<()>, reading: Reading) {
-    let Reading {
-        mut rx,
-        caps,
-        task: reader,
-    } = reading;
-    let abort_writer = writer.abort_handle();
-    let flush = async {
-        let WriteQueues { urgent, data } = wq;
-        for (queue, tx) in [(&mut out.urgent, urgent), (&mut out.data, data)] {
-            while let Some(frame) = queue.pop_front() {
-                if tx.send(frame).await.is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = writer.await;
-    };
-    if tokio::time::timeout(LINGER, flush).await.is_err() {
-        abort_writer.abort();
-    }
-    let drain = async {
-        // Whatever still arrives is discarded; only control-sized frames are
-        // read, so a closing peer cannot make this end allocate.
-        let _ = caps.try_send(CONTROL_FRAME_MAX);
-        while let Some(item) = rx.recv().await {
-            if !matches!(item, ReadItem::Frame(_)) {
-                break;
-            }
-            let _ = caps.try_send(CONTROL_FRAME_MAX);
-        }
-    };
-    let _ = tokio::time::timeout(LINGER, drain).await;
-    reader.abort();
 }
 
 // ── executor ────────────────────────────────────────────────────────────────
@@ -306,27 +374,67 @@ where
 
 /// [`drive_executor`] over an already-split stream.
 pub async fn drive_executor_halves<P>(
-    mut m: ExecutorMachine,
+    m: ExecutorMachine,
     send: Box<dyn FrameSend>,
     recv: Box<dyn FrameRecv>,
-    mut port: StreamPortDriver,
+    port: StreamPortDriver,
     plugin: P,
     events: Option<mpsc::UnboundedSender<StreamEvent>>,
 ) -> ExecutorReport
 where
     P: Future<Output = Result<(), String>> + Send + 'static,
 {
-    let plugin = spawn_plugin(plugin);
+    let options = ExecutorOptions {
+        events,
+        ..ExecutorOptions::default()
+    };
+    drive_executor_with(m, send, recv, port, plugin, options).await
+}
+
+/// Options for an executor stream beyond the machine's own.
+#[derive(Clone, Debug, Default)]
+pub struct ExecutorOptions {
+    /// Receives every [`StreamEvent`] as it happens.
+    pub events: Option<mpsc::UnboundedSender<StreamEvent>>,
+    /// What the submitter has to go on satisfying while the stream runs.
+    /// `None`: nothing is checked after the stream has started.
+    pub trust: Option<StreamTrust>,
+    /// Counts the stalls this executor declares, as `waited`: it only waits
+    /// for credit (`entangle_scheduler_streams_stalled_total{outcome}`).
+    pub metrics: Option<entangle_observability::Registry>,
+}
+
+/// What a peer is told when trust in it ends.
+pub(super) const TRUST_ENDED_MESSAGE: &str = "no longer authorized";
+
+/// [`drive_executor_halves`] with [`ExecutorOptions`].
+pub async fn drive_executor_with<P>(
+    mut m: ExecutorMachine,
+    send: Box<dyn FrameSend>,
+    recv: Box<dyn FrameRecv>,
+    mut port: StreamPortDriver,
+    plugin: P,
+    options: ExecutorOptions,
+) -> ExecutorReport
+where
+    P: Future<Output = Result<(), String>> + Send + 'static,
+{
+    let ExecutorOptions {
+        events,
+        trust,
+        metrics,
+    } = options;
+    let mut trust = TrustTimer::new(trust, m.limits().heartbeat, Instant::now());
+    let mut plugin = Box::pin(spawn_plugin(plugin));
     let (rx, caps, reader) = spawn_reader(recv, m.data_frame_cap());
     let mut reading = Reading {
         rx,
         caps,
         task: reader,
     };
-    let (wq, writer) = spawn_writer(send);
+    let mut wq = spawn_writer(send);
     let mut out = Outbound::default();
     let mut seen = Vec::new();
-    let mut plugin = std::pin::pin!(plugin);
     let mut plugin_done = false;
     let mut plugin_result: Option<Result<(), String>> = None;
     let mut chunks_open = true;
@@ -341,6 +449,10 @@ where
         // heartbeat by flooding (say) zero-credit frames.
         if m.poll_timeout().is_some_and(|at| at <= now) {
             m.on_timeout(now);
+        }
+        if let Some(ended) = trust.due(now).filter(|_| !m.is_terminal()) {
+            wq.withhold_chunks(&mut out);
+            m.fail_with_message(ended, TRUST_ENDED_MESSAGE);
         }
         // A chunk the plugin is blocked on: send it if there is credit now.
         if let Some(chunk) = pending.take() {
@@ -376,8 +488,11 @@ where
                 None => {}
             }
         }
-        move_frames_executor(&mut m, &mut out);
+        move_frames_executor(&mut m, &mut wq, &mut out);
         while let Some(event) = m.poll_event() {
+            if let (StreamEvent::Stalled(_), Some(reg)) = (&event, &metrics) {
+                entangle_observability::catalog::stream_stalled(reg, StallReaction::Wait.outcome());
+            }
             if let Some(tx) = &events {
                 let _ = tx.send(event.clone());
             }
@@ -393,7 +508,10 @@ where
             m.on_transport_lost("the submitter stopped reading the stream".into());
             continue;
         }
-        let deadline = m.poll_timeout();
+        let deadline = [m.poll_timeout(), trust.deadline()]
+            .into_iter()
+            .flatten()
+            .min();
         let take_chunk = chunks_open && pending.is_none() && out.data.is_empty();
         // The plugin's input channel holds one item: when the guest takes
         // it, the next buffered chunk (or the input's end) must follow at
@@ -405,7 +523,14 @@ where
             item = reading.rx.recv() => match item {
                 Some(ReadItem::Frame(bytes)) => {
                     match decode_frame(&bytes, Side::Submitter) {
-                        Ok(frame) => { let _ = m.on_frame(frame, Instant::now()); }
+                        Ok(frame) => {
+                            let now = Instant::now();
+                            wq.in_transit.heard(&frame, now);
+                            if wq.ping_counts(&frame, &out, m.limits().heartbeat, now) {
+                                m.on_progress();
+                            }
+                            let _ = m.on_frame(frame, now);
+                        }
                         Err(e) => { m.fail(e); }
                     }
                     let _ = reading.caps.try_send(m.data_frame_cap());
@@ -415,7 +540,15 @@ where
                     m.fail(oversized_control_frame(Side::Submitter, declared));
                 }
                 Some(ReadItem::Eof) => m.on_transport_lost("the submitter closed its side of the stream".into()),
-                Some(ReadItem::Failed(e)) => m.on_transport_lost(e),
+                // A transport may refuse the frames of a peer that has just
+                // lost its trust. That is not a broken connection.
+                Some(ReadItem::Failed(e)) => match trust.check() {
+                    Some(ended) => {
+                        wq.withhold_chunks(&mut out);
+                        m.fail_with_message(ended, TRUST_ENDED_MESSAGE);
+                    }
+                    None => m.on_transport_lost(e),
+                },
                 None => m.on_transport_lost("stream reader stopped".into()),
             },
             permit = wq.urgent.reserve(), if !out.urgent.is_empty() => match permit {
@@ -429,7 +562,9 @@ where
             permit = wq.data.reserve(), if !out.data.is_empty() => match permit {
                 Ok(permit) => {
                     if let Some(frame) = out.data.pop_front() {
+                        wq.in_transit.handed(frame.len(), Instant::now());
                         permit.send(frame);
+                        wq.handed += 1;
                     }
                 }
                 Err(_) => m.on_transport_lost("stream writer stopped".into()),
@@ -462,10 +597,51 @@ where
 
     // Close the plugin's input so a guest still reading sees the end.
     drop(port);
-    linger(out, wq, writer, reading).await;
-    let outcome = match m.error() {
-        None => Ok(()),
-        Some(e) => Err(e.clone()),
+    let limits = *m.limits();
+    let mode = match m.error() {
+        // The submitter is there and wants the rest of the output, and the
+        // reason why it stops.
+        None
+        | Some(
+            StreamError::Plugin(_)
+            | StreamError::StreamBytesExceeded { .. }
+            | StreamError::ChunkSizeExceeded { .. }
+            | StreamError::TooManyChunks { .. },
+        ) => CloseMode::Flush {
+            patience: patience(limits.heartbeat),
+            deadline: m.deadline(),
+        },
+        Some(_) => CloseMode::Linger,
+    };
+    let mut close = Box::pin(close_stream(
+        out,
+        wq,
+        reading,
+        Closing {
+            mode,
+            reads_from: Side::Submitter,
+            data_frame_cap: data_frame_cap(limits.max_chunk_bytes),
+            max_data_frames: limits.input_window,
+        },
+        trust,
+    ));
+    // A guest that is still running gets a moment to see that its port is
+    // closed. It is stopped before a long flush ends, and at once when the
+    // submitter is no longer trusted.
+    let grace = match m.error() {
+        Some(StreamError::TrustEnded { .. }) => Duration::ZERO,
+        _ => LINGER,
+    };
+    let closed = tokio::time::timeout(grace, &mut close).await;
+    drop(plugin);
+    let closed = match closed {
+        Ok(closed) => closed,
+        Err(_) => close.await,
+    };
+    let outcome = match (closed, m.error()) {
+        (Err(ended), _) => Err(ended),
+        (Ok(()), Some(e)) => Err(e.clone()),
+        (Ok(()), None) => Ok(()),
     };
     if let Err(e) = &outcome {
         tracing::info!(
@@ -486,18 +662,18 @@ where
     }
 }
 
-fn move_frames_executor(m: &mut ExecutorMachine, out: &mut Outbound) {
+fn move_frames_executor(m: &mut ExecutorMachine, wq: &mut Writing, out: &mut Outbound) {
     while let Some(frame) = m.poll_transmit() {
-        if let Err(e) = out.push(frame) {
+        if let Err(e) = wq.queue(frame, out) {
             m.fail(StreamError::Transport(e.to_string()));
         }
     }
 }
 
-/// Aborts the plugin task when the driver lets go of it.
-struct AbortOnDrop(JoinHandle<Result<(), String>>);
+/// Aborts a task when its owner lets go of it.
+pub(super) struct AbortOnDrop<T>(pub(super) JoinHandle<T>);
 
-impl Drop for AbortOnDrop {
+impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -517,6 +693,13 @@ where
             Err(e) => Err(format!("the plugin task panicked: {e}")),
         }
     }
+}
+
+/// The largest data frame a stream with this chunk limit carries.
+fn data_frame_cap(max_chunk_bytes: u64) -> usize {
+    usize::try_from(max_chunk_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(CHUNK_FRAME_OVERHEAD)
 }
 
 /// `by` sent a non-data frame over the control-frame bound.
@@ -628,6 +811,10 @@ pub struct StreamOptions {
     /// Counts stalls by what was done about them
     /// (`entangle_scheduler_streams_stalled_total{outcome}`).
     pub metrics: Option<entangle_observability::Registry>,
+    /// The executor has to stay on this allowlist while the stream runs
+    /// ([`StreamError::TrustEnded`]). `None`: nothing is checked after the
+    /// stream has started.
+    pub trust: Option<Arc<dyn PeerAllowlist>>,
 }
 
 /// What a submitter stream did, for the partial-result policy and audit.
@@ -653,19 +840,34 @@ enum Cmd {
     Cancel,
 }
 
-/// The driver's answer to a command sent on `cmds`, or `None` if the driver
-/// ended without answering it.
+/// What became of a command sent to the driver.
+enum Answer<T> {
+    Given(T),
+    /// The driver dropped the command. There will be no answer, and the
+    /// receiver must not be polled again.
+    Dropped,
+    /// `cmds` is closed, but the driver may still hold the command and answer
+    /// it.
+    Open,
+}
+
+/// Wait for the driver's answer to a command sent on `cmds`, or until the
+/// channel is closed.
 ///
 /// Waiting on `rx` alone is not enough. A command sent at the moment the
 /// driver drops its receiver can land in the channel after tokio has emptied
 /// it. Nobody will read it, and it (with the reply sender inside) lives as
 /// long as `cmds` does, so `rx` would stay pending forever.
-async fn reply<C, T>(cmds: &mpsc::Sender<C>, mut rx: oneshot::Receiver<T>) -> Option<T> {
+async fn reply<C, T>(cmds: &mpsc::Sender<C>, rx: &mut oneshot::Receiver<T>) -> Answer<T> {
     tokio::select! {
         biased;
-        answer = &mut rx => answer.ok(),
+        answer = &mut *rx => answer.map_or(Answer::Dropped, Answer::Given),
         // An answer given just before the driver ended still counts.
-        () = cmds.closed() => rx.try_recv().ok(),
+        () = cmds.closed() => match rx.try_recv() {
+            Ok(answer) => Answer::Given(answer),
+            Err(oneshot::error::TryRecvError::Closed) => Answer::Dropped,
+            Err(oneshot::error::TryRecvError::Empty) => Answer::Open,
+        },
     }
 }
 
@@ -692,6 +894,10 @@ enum HandleState {
 /// the stream.
 pub struct StreamHandle {
     state: HandleState,
+    /// The driver's answer to a [`StreamHandle::next`] that was dropped
+    /// before it returned. The driver may already have taken a chunk out of
+    /// the machine for it, so the next call must read this answer first.
+    pending: Option<oneshot::Receiver<ChunkPoll>>,
     task_id: TaskId,
     executor: PeerId,
     conn: Option<MeshConn>,
@@ -750,6 +956,7 @@ impl StreamHandle {
         ));
         Ok(Self {
             state: HandleState::Running { cmds, join },
+            pending: None,
             task_id: task.id,
             executor,
             conn,
@@ -776,20 +983,47 @@ impl StreamHandle {
 
     /// The next verified chunk, or the stream's end: never
     /// [`ChunkPoll::Pending`]. After the end, keeps returning it.
+    ///
+    /// Cancel safe: a call that is dropped before it returns (in a
+    /// `select!`, or under a timeout) loses no chunk. The next call returns
+    /// what the dropped one would have returned.
     pub async fn next(&mut self) -> ChunkPoll {
         loop {
             match &mut self.state {
                 HandleState::Done(done) => {
+                    // An answer given before the driver ended comes before
+                    // the chunks it left.
+                    if let Some(poll) = self.pending.take().and_then(|mut rx| rx.try_recv().ok()) {
+                        return poll;
+                    }
                     return match done.remaining.pop_front() {
                         Some(chunk) => ChunkPoll::Chunk(chunk),
                         None => done.terminal.clone(),
                     };
                 }
                 HandleState::Running { cmds, .. } => {
-                    let (tx, rx) = oneshot::channel();
-                    if cmds.send(Cmd::Next(tx)).await.is_ok() {
-                        if let Some(poll) = reply(cmds, rx).await {
-                            return poll;
+                    if self.pending.is_none() {
+                        if let Ok(slot) = cmds.reserve().await {
+                            // No await between storing the receiver and
+                            // sending the command.
+                            let (tx, rx) = oneshot::channel();
+                            self.pending = Some(rx);
+                            slot.send(Cmd::Next(tx));
+                        }
+                    }
+                    if let Some(rx) = &mut self.pending {
+                        match reply(cmds, rx).await {
+                            Answer::Given(poll) => {
+                                self.pending = None;
+                                return poll;
+                            }
+                            // The chunk, if there is one, is among those the
+                            // driver leaves behind.
+                            Answer::Dropped => self.pending = None,
+                            // The receiver stays: an earlier call that was
+                            // dropped while it joined the driver closes the
+                            // channel too, and the driver can still answer.
+                            Answer::Open => {}
                         }
                     }
                 }
@@ -799,6 +1033,9 @@ impl StreamHandle {
     }
 
     /// Send one input chunk, waiting for input credit.
+    ///
+    /// Not cancel safe: if the call is dropped before it returns, the chunk
+    /// may or may not have been sent.
     pub async fn send_input(&mut self, bytes: Vec<u8>) -> Result<(), StreamError> {
         let (tx, rx) = oneshot::channel();
         self.command(Cmd::Input(bytes, tx), rx).await
@@ -849,11 +1086,11 @@ impl StreamHandle {
     async fn command<T>(
         &mut self,
         cmd: Cmd,
-        rx: oneshot::Receiver<Result<T, StreamError>>,
+        mut rx: oneshot::Receiver<Result<T, StreamError>>,
     ) -> Result<T, StreamError> {
         if let HandleState::Running { cmds, .. } = &self.state {
             if cmds.send(cmd).await.is_ok() {
-                if let Some(result) = reply(cmds, rx).await {
+                if let Answer::Given(result) = reply(cmds, &mut rx).await {
                     return result;
                 }
             }
@@ -909,6 +1146,7 @@ fn placeholder_finished(task_id: TaskId, executor: PeerId) -> Finished {
                 executor_key: [0; 32],
                 received_chunks: 0,
                 received_bytes: 0,
+                minimum_useful_bytes: 0,
             },
             policy: PartialResultPolicy::Discard,
             executor,
@@ -1005,7 +1243,7 @@ async fn drive_submitter(
         caps,
         task: reader,
     };
-    let (wq, writer) = spawn_writer(send);
+    let mut wq = spawn_writer(send);
     let mut out = Outbound::default();
     let mut pending_next: Option<oneshot::Sender<ChunkPoll>> = None;
     let mut pending_input: Option<(Vec<u8>, Reply)> = None;
@@ -1015,9 +1253,20 @@ async fn drive_submitter(
     // Set once the writer has stopped: when to give up on the reader too.
     // An executor that sends its last frames and goes away breaks the write
     // side first, while those frames still wait to be read, so the stream
-    // ends when the reader does, not when the writer does. The credit window
-    // bounds what can still arrive: no further credit can be sent.
+    // ends when the reader does, not when the writer does. Every chunk moves
+    // the time on, and the credit window bounds how many can still arrive: no
+    // further credit can be sent. Other frames do not move it, or an executor
+    // that only pings would hold the stream until its deadline.
     let mut writer_lost: Option<Instant> = None;
+    let writer_patience = patience(m.heartbeat_interval());
+    let mut trust = TrustTimer::new(
+        options
+            .trust
+            .clone()
+            .map(|allowlist| StreamTrust::new(executor, allowlist)),
+        m.heartbeat_interval(),
+        Instant::now(),
+    );
 
     loop {
         // Timers first (see the executor loop): a flooding executor cannot
@@ -1026,11 +1275,15 @@ async fn drive_submitter(
         if m.poll_timeout().is_some_and(|at| at <= now) {
             m.on_timeout(now);
         }
+        if let Some(ended) = trust.due(now).filter(|_| !m.is_terminal()) {
+            wq.withhold_chunks(&mut out);
+            m.end_trust(ended);
+        }
         if writer_lost.is_some_and(|give_up| give_up <= now) {
             m.on_transport_lost("stream writer stopped".into());
         }
         if let Some(tx) = pending_next.take() {
-            match m.next_chunk() {
+            match m.next_chunk(now) {
                 ChunkPoll::Pending => pending_next = Some(tx),
                 poll => {
                     let _ = tx.send(poll);
@@ -1038,7 +1291,7 @@ async fn drive_submitter(
             }
         }
         if let Some((bytes, tx)) = pending_input.take() {
-            match m.send_input(bytes) {
+            match m.send_input(bytes, now) {
                 Ok(InputSend::Sent { .. }) => {
                     let _ = tx.send(Ok(()));
                 }
@@ -1062,7 +1315,7 @@ async fn drive_submitter(
             }
         }
         while let Some(frame) = m.poll_transmit() {
-            if let Err(e) = out.push(frame) {
+            if let Err(e) = wq.queue(frame, &mut out) {
                 m.fail(StreamError::Transport(e.to_string()));
             }
         }
@@ -1076,7 +1329,7 @@ async fn drive_submitter(
         }
         // A reaction may have queued an `Extend` or a `Cancel`.
         while let Some(frame) = m.poll_transmit() {
-            if let Err(e) = out.push(frame) {
+            if let Err(e) = wq.queue(frame, &mut out) {
                 m.fail(StreamError::Transport(e.to_string()));
             }
         }
@@ -1091,14 +1344,27 @@ async fn drive_submitter(
             m.on_transport_lost("the executor stopped reading the stream".into());
             continue;
         }
-        let deadline = [m.poll_timeout(), writer_lost].into_iter().flatten().min();
+        let deadline = [m.poll_timeout(), writer_lost, trust.deadline()]
+            .into_iter()
+            .flatten()
+            .min();
 
         tokio::select! {
             biased;
             item = reading.rx.recv() => match item {
                 Some(ReadItem::Frame(bytes)) => {
                     match decode_frame(&bytes, Side::Executor) {
-                        Ok(frame) => { let _ = m.on_frame(frame, Instant::now()); }
+                        Ok(frame) => {
+                            let now = Instant::now();
+                            let is_chunk = matches!(frame, Frame::Chunk(_));
+                            wq.in_transit.heard(&frame, now);
+                            if wq.ping_counts(&frame, &out, m.heartbeat_interval(), now) {
+                                m.on_progress();
+                            }
+                            if m.on_frame(frame, now).is_ok() && is_chunk && writer_lost.is_some() {
+                                writer_lost = Some(now + writer_patience);
+                            }
+                        }
                         Err(e) => { m.fail(e); }
                     }
                     let _ = reading.caps.try_send(m.data_frame_cap());
@@ -1108,7 +1374,13 @@ async fn drive_submitter(
                     m.fail(oversized_control_frame(Side::Executor, declared));
                 }
                 Some(ReadItem::Eof) => m.on_transport_lost("the executor closed its side of the stream".into()),
-                Some(ReadItem::Failed(e)) => m.on_transport_lost(e),
+                Some(ReadItem::Failed(e)) => match trust.check() {
+                    Some(ended) => {
+                        wq.withhold_chunks(&mut out);
+                        m.end_trust(ended);
+                    }
+                    None => m.on_transport_lost(e),
+                },
                 None => m.on_transport_lost("stream reader stopped".into()),
             },
             permit = wq.urgent.reserve(), if !out.urgent.is_empty() => match permit {
@@ -1117,15 +1389,23 @@ async fn drive_submitter(
                         permit.send(frame);
                     }
                 }
-                Err(_) => writer_lost = Some(Instant::now() + LINGER),
+                Err(_) => {
+                    writer_lost = Some(Instant::now() + writer_patience);
+                    m.stop_heartbeat();
+                }
             },
             permit = wq.data.reserve(), if !out.data.is_empty() => match permit {
                 Ok(permit) => {
                     if let Some(frame) = out.data.pop_front() {
+                        wq.in_transit.handed(frame.len(), Instant::now());
                         permit.send(frame);
+                        wq.handed += 1;
                     }
                 }
-                Err(_) => writer_lost = Some(Instant::now() + LINGER),
+                Err(_) => {
+                    writer_lost = Some(Instant::now() + writer_patience);
+                    m.stop_heartbeat();
+                }
             },
             () = sleep_until(deadline) => m.on_timeout(Instant::now()),
             cmd = cmds.recv(), if cmds_open => match cmd {
@@ -1171,16 +1451,30 @@ async fn drive_submitter(
         let _ = tx.send(m.finish_input(Instant::now()).map(|_| ()));
     }
     if let Some(tx) = pending_next.take() {
-        let _ = tx.send(m.next_chunk());
+        let _ = tx.send(m.next_chunk(Instant::now()));
     }
     let mut remaining = VecDeque::new();
     let terminal = loop {
-        match m.next_chunk() {
+        match m.next_chunk(Instant::now()) {
             ChunkPoll::Chunk(chunk) => remaining.push_back(chunk),
             other => break other,
         }
     };
-    linger(out, wq, writer, reading).await;
+    let limits = m.receive_limits();
+    // Bounded by `LINGER`, so this end does not check trust again.
+    let _ = close_stream(
+        out,
+        wq,
+        reading,
+        Closing {
+            mode: CloseMode::Linger,
+            reads_from: Side::Executor,
+            data_frame_cap: data_frame_cap(limits.max_chunk_bytes),
+            max_data_frames: limits.credit_window,
+        },
+        trust,
+    )
+    .await;
 
     let outcome = match &terminal {
         ChunkPoll::Ended(end) => StreamOutcome::Complete(end.clone()),
@@ -1218,6 +1512,7 @@ async fn drive_submitter(
                 executor_key: m.executor_key(),
                 received_chunks: m.chunks_received(),
                 received_bytes: m.bytes_received(),
+                minimum_useful_bytes: m.minimum_useful_bytes(),
             },
             policy: m.partial_result(),
             executor,
@@ -1236,25 +1531,179 @@ mod tests {
     #[tokio::test]
     async fn a_command_stranded_in_the_channel_is_not_waited_for() {
         let (cmds, driver) = mpsc::channel::<oneshot::Sender<u8>>(1);
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         // The race, one step at a time: `send` gets its slot, the driver
         // goes away and empties the channel, `send` writes the command.
         let slot = cmds.reserve().await.unwrap();
         drop(driver);
         slot.send(tx);
-        let answer = tokio::time::timeout(Duration::from_secs(5), reply(&cmds, rx))
+        let answer = tokio::time::timeout(Duration::from_secs(5), reply(&cmds, &mut rx))
             .await
             .expect("the driver is gone, so the wait ends");
-        assert_eq!(answer, None);
+        assert!(matches!(answer, Answer::Open));
     }
 
     /// An answer the driver gave before it went away is not lost.
     #[tokio::test]
     async fn an_answer_given_before_the_driver_ended_counts() {
         let (cmds, driver) = mpsc::channel::<oneshot::Sender<u8>>(1);
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         tx.send(7).unwrap();
         drop(driver);
-        assert_eq!(reply(&cmds, rx).await, Some(7));
+        assert!(matches!(reply(&cmds, &mut rx).await, Answer::Given(7)));
+    }
+
+    fn chunk(seq: u64) -> VerifiedChunk {
+        VerifiedChunk {
+            seq,
+            bytes: vec![seq as u8],
+            signature: super::super::frame::Signature64::from_bytes([0; 64]),
+        }
+    }
+
+    /// A call that is dropped while it joins the driver closes the command
+    /// channel although the driver still runs. A chunk that an earlier
+    /// dropped `next` asked for can arrive after that, and must come first.
+    #[tokio::test]
+    async fn a_dropped_next_and_a_dropped_send_input_lose_no_chunk() {
+        let executor = PeerId::from_public_key_bytes(&[1; 32]);
+        let task_id = uuid::Uuid::new_v4();
+        let (cmds, mut cmd_rx) = mpsc::channel(8);
+        let (go, wait_for_go) = oneshot::channel::<()>();
+        let join = tokio::spawn(async move {
+            let Some(Cmd::Next(answer)) = cmd_rx.recv().await else {
+                panic!("expected a request for the next chunk");
+            };
+            wait_for_go.await.unwrap();
+            let _ = answer.send(ChunkPoll::Chunk(chunk(0)));
+            let mut done = placeholder_finished(task_id, executor);
+            done.remaining.push_back(chunk(1));
+            done
+        });
+        let mut handle = StreamHandle {
+            state: HandleState::Running { cmds, join },
+            pending: None,
+            task_id,
+            executor,
+            conn: None,
+        };
+        let short = Duration::from_millis(20);
+        assert!(tokio::time::timeout(short, handle.next()).await.is_err());
+        // What a `send_input` that finds the driver gone does last.
+        assert!(tokio::time::timeout(short, handle.join_driver())
+            .await
+            .is_err());
+        // The channel is closed, the driver still runs: no answer yet.
+        assert!(tokio::time::timeout(short, handle.next()).await.is_err());
+        go.send(()).unwrap();
+        for seq in 0..2 {
+            let next = tokio::time::timeout(Duration::from_secs(10), handle.next())
+                .await
+                .expect("an answer");
+            assert!(
+                matches!(&next, ChunkPoll::Chunk(c) if c.seq == seq),
+                "expected chunk {seq}, got {next:?}"
+            );
+        }
+        assert!(matches!(handle.next().await, ChunkPoll::Closed(_)));
+    }
+
+    /// The driver ends without reading a request for the next chunk. A call
+    /// that has seen this and is dropped while it joins the driver leaves
+    /// nothing behind that the next call could not poll.
+    #[tokio::test]
+    async fn a_next_dropped_after_its_request_was_discarded_loses_no_chunk() {
+        let executor = PeerId::from_public_key_bytes(&[1; 32]);
+        let task_id = uuid::Uuid::new_v4();
+        let (cmds, mut cmd_rx) = mpsc::channel(8);
+        let (discarded, wait_for_discarded) = oneshot::channel::<()>();
+        let (go, wait_for_go) = oneshot::channel::<()>();
+        let join = tokio::spawn(async move {
+            drop(cmd_rx.recv().await);
+            drop(cmd_rx);
+            discarded.send(()).unwrap();
+            wait_for_go.await.unwrap();
+            let mut done = placeholder_finished(task_id, executor);
+            done.remaining.push_back(chunk(0));
+            done
+        });
+        let mut handle = StreamHandle {
+            state: HandleState::Running { cmds, join },
+            pending: None,
+            task_id,
+            executor,
+            conn: None,
+        };
+        {
+            let mut next = Box::pin(handle.next());
+            tokio::select! {
+                biased;
+                poll = &mut next => panic!("no chunk was given yet, got {poll:?}"),
+                done = wait_for_discarded => done.unwrap(),
+            }
+            // Polled once more, the call sees that there will be no answer
+            // and waits for the driver.
+            tokio::select! {
+                biased;
+                poll = &mut next => panic!("the driver still runs, got {poll:?}"),
+                () = std::future::ready(()) => {}
+            }
+        }
+        go.send(()).unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(10), handle.next())
+            .await
+            .expect("the driver has ended");
+        assert_eq!(next, ChunkPoll::Chunk(chunk(0)));
+    }
+
+    /// A `Ping` counts as a sign of life only while this end's own data is
+    /// what keeps its pings and their answers from moving.
+    #[tokio::test]
+    async fn a_ping_counts_only_behind_a_moving_backlog() {
+        let heartbeat = Duration::from_secs(1);
+        let now = Instant::now() + Duration::from_secs(60);
+        let ago = |secs| Some(now - Duration::from_secs(secs));
+        let unconfirmed = std::cell::Cell::new(0);
+        let moves = |handed, data, last_data, waiting: Option<Vec<u8>>| {
+            let (urgent, _) = mpsc::channel(1);
+            let (data_tx, _) = mpsc::channel(1);
+            let (_report, progress) = watch::channel(WriteProgress {
+                frames: data,
+                data,
+                last_data,
+            });
+            let mut in_transit = InTransit::default();
+            if unconfirmed.get() > 0 {
+                in_transit.handed(unconfirmed.get(), now - Duration::from_secs(5));
+            }
+            let writing = Writing {
+                urgent,
+                data: data_tx,
+                progress,
+                handed,
+                in_transit,
+                withhold: Arc::default(),
+                task: AbortOnDrop(tokio::spawn(async {})),
+            };
+            let out = Outbound {
+                data: waiting.into_iter().collect(),
+                ..Outbound::default()
+            };
+            writing.data_moves(&out, heartbeat, now)
+        };
+        // Frames wait in the writer's queue, or in front of it, and the last
+        // one was written a moment ago.
+        assert!(moves(5, 3, ago(1), None));
+        assert!(moves(3, 3, ago(3), Some(vec![0])));
+        // Everything is written: nothing holds this end's pings back.
+        assert!(!moves(3, 3, ago(0), None));
+        unconfirmed.set(100);
+        assert!(!moves(3, 3, ago(0), None));
+        // Unless the transport may still be busy with what it took.
+        unconfirmed.set(1 << 20);
+        assert!(moves(3, 3, ago(5), None));
+        // The transport takes nothing any more, or never did.
+        assert!(!moves(5, 3, ago(4), None));
+        assert!(!moves(5, 0, None, None));
     }
 }

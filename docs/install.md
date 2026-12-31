@@ -625,13 +625,20 @@ Then run these commands inside the clone:
 ```bash
 rustup target add wasm32-wasip2                 # once
 cargo xtask hello-world build                   # prints your public key and the next steps
-entangle keyring add <public_key_hex> --name self
+entangle keyring add <PUBLIC_KEY_HEX> --name self
 entangle plugins load examples/hello-world/dist
-entangle plugins invoke <fingerprint>/hello-world@0.1.0 --input world
+entangle plugins invoke hello-world --input world
 ```
 
 The keyring takes the public key (64 hex characters); a plugin id starts with
 the fingerprint (32 hex characters). The build prints both.
+
+Without a daemon, this loads the package and runs it once:
+
+```bash
+entangle --allow-local compute dispatch hello-world \
+  --plugin-dir examples/hello-world/dist --input world
+```
 
 `entangle quickstart` does the whole way with one command: it builds, signs,
 loads and runs a plugin of the catalog. `entangle plugins new <name>` scaffolds a
@@ -829,8 +836,9 @@ scripts warn about this. Find it with `command -v entangle` and remove it, or
 reorder `PATH`.
 
 **`error: daemon not running at ~/.entangle/sock`** — start it with
-`entangled run`, or pass `--allow-local` to run a throwaway in-process kernel
-(no persistent state; testing only).
+`entangled run`. `--allow-local` runs a throwaway in-process kernel instead (no
+persistent state; testing only). It starts with no plugin loaded, so it does not
+serve `plugins invoke` or `plugins unload`.
 
 **Daemon fails to start or uses another state directory under systemd or
 Docker** — almost always `$HOME`. The daemon resolves `~/.entangle` from

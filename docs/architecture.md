@@ -763,6 +763,8 @@ struct ResourceSpec {
 }
 ```
 
+*Implementation note: `idle_timeout` is `ChannelSpec.idle_timeout_ms`. It is optional and off by default, the submitter enforces it, and it does not run while the worker has no credit. `max_total_bytes` counts input chunks and output together. The initial input has its own limit, `max_input_bytes`. `minimum_useful_bytes` is a field of the task, not of the partial-result policy: an interrupted stream with less output keeps nothing and may restart although chunks were delivered.*
+
 **Integrity for streams.** Streaming tasks accept only `Integrity::TrustedExecutor` or `Integrity::None` (see §7.5). Hash-quorum across replicas does not apply — there is one executor and tokens flow back as they are produced. Replication of streaming inference would require running the same prompt on N executors, comparing outputs *somehow* (semantic? per-chunk?), and choosing a winner — and the latency-to-first-token would explode. The right answer is: **trust the executor (your own desktop, by NodeId allowlist) or don't dispatch**. **DoS limits — explicit byte ceilings on every task variant.** The verifier-locality rule of §7.5 (the `SemanticEquivalent` metric runs on the **submitter** over raw outputs from N replicas) closes the rubber-stamp attack but creates a new amplification: a malicious worker can return arbitrarily large bytes and OOM the submitter before the metric is even instantiated. | Field | Default | Worker MUST | Submitter MUST |
 |---|---|---|---|
 | `OneShotTask.max_input_bytes` | 16 MiB | Reject envelopes whose `inputs` resolve to >limit (refuse before fetch) | Validate own envelope before signing/dispatch |
@@ -819,7 +821,7 @@ Worker    -> Submitter: StreamClosed { reason: EndOfGeneration, total_bytes: 482
 | `Pong` | `rtt_estimate_ms` | not sent; the side that sent the `Ping` measures the round-trip time. `Pong` returns the sequence number and time of the `Ping` |
 | `Chunk` | `ts`, `executor_node_id` | neither; the executor is the peer that the transport authenticated |
 
-`Credit` flow control implements the `BackpressureMode::CreditBased { window: 32 }` channel spec. Backpressure is end-to-end: a slow-reading submitter does not OOM the worker. The `chunk` envelope carries a per-task biscuit (so a misbehaving submitter cannot inject extra turns into someone else's stream); biscuits are minted at task acceptance and attenuated for the stream lifetime. **Credit-exhaustion deadlock — explicit behavior.** When the producer (worker) saturates the credit window and the consumer (submitter) issues no further `Credit { add: N }` frame, the worker MUST NOT spin-wait or block forever. The runtime defines the following sequence:
+`Credit` flow control implements the `BackpressureMode::CreditBased { window: 32 }` channel spec. Backpressure is end-to-end: a slow-reading submitter does not OOM the worker. The `chunk` envelope carries a per-task biscuit (so a misbehaving submitter cannot inject extra turns into someone else's stream); biscuits are minted at task acceptance and attenuated for the stream lifetime. *Implementation note: a chunk carries no token. The transport authenticates the peer of every frame, and the token is bound to the stream's `Open`. The worker asks after it has read the `Open`, and while the stream runs at each heartbeat (at least every 5 s), whether the peer is still on its allowlist and the token's revocation ids are still unrevoked, and closes the stream if not.* **Credit-exhaustion deadlock — explicit behavior.** When the producer (worker) saturates the credit window and the consumer (submitter) issues no further `Credit { add: N }` frame, the worker MUST NOT spin-wait or block forever. The runtime defines the following sequence:
 
 ```rust
 // Worker-side, inside the streaming task loop:
@@ -848,7 +850,7 @@ loop {
 }
 ```
 
-**Defaults and overrides.** `task_timeout` defaults to **30 minutes**, configurable per task via `StreamingTask.channel.credit_exhaustion_timeout`. Streams with `task_timeout == 0` are rejected at submit-time (would cause an immediate stall on the first credit underflow). **Heartbeat ping (mandatory).** Independent of `Credit` frames, both ends of the stream send a `Ping` frame every **5 seconds**. Three consecutive missed pings (15s) auto-close the channel with `Reason::PeerLost`. The `Ping` frame is a 16-byte fixed-size control frame on the same QUIC stream [Implementation: `Ping { seq, ts_ms }` is a small postcard-encoded control frame (varint fields, at most `CONTROL_FRAME_MAX` = 2 KiB, typically under 32 bytes), not fixed-size] — it is unaffected by application-level credit exhaustion (i.e. `Ping` flows even when data credits are 0). The implementation lives in `entangle-plugin-scheduler::stream::heartbeat`.
+**Defaults and overrides.** `task_timeout` defaults to **30 minutes**, configurable per task via `StreamingTask.channel.credit_exhaustion_timeout`. Streams with `task_timeout == 0` are rejected at submit-time (would cause an immediate stall on the first credit underflow). **Heartbeat ping (mandatory).** Independent of `Credit` frames, both ends of the stream send a `Ping` frame every **5 seconds**. Three consecutive missed pings (15s) auto-close the channel with `Reason::PeerLost`. The `Ping` frame is a 16-byte fixed-size control frame on the same QUIC stream [Implementation: `Ping { seq, ts_ms }` is a small postcard-encoded control frame (varint fields, at most `CONTROL_FRAME_MAX` = 2 KiB, typically under 32 bytes), not fixed-size] — it is unaffected by application-level credit exhaustion (i.e. `Ping` flows even when data credits are 0). *Implementation note: a ping, and the answer to it, wait behind the frame that is being written, and behind what the transport has buffered. On a slow link a missed answer therefore does not mean that the peer is gone. An accepted chunk, input chunk or `Credit` counts like a `Pong`, and so does a `Ping` that arrives while the receiver's own chunks are still being written, or can still be on their way after the transport took them, at 8 KiB/s or more. The 15 s count from the end of that time. A `Ping` alone does not.* The implementation lives in `entangle-plugin-scheduler::stream::heartbeat`.
 
 ```
 Worker    -> Submitter: Ping { seq: 41, ts: 2026-04-28T11:23:55Z }
@@ -864,6 +866,8 @@ Stalled -- credit received -------------> Active
 Stalled -- task_timeout * 2 (no recovery) -> Cancelled
 Active|Stalled -- 3 missed pings -------> Closed { reason: PeerLost }
 ```
+
+*Implementation note: at the defaults (`task_timeout` 30 minutes, a stream of at most 1 hour) twice the `task_timeout` and the wall-clock limit of the stream end together. A stream that is stalled then is closed as `SubmitterUnresponsive`, not as timed out.*
 
 **StalledEvent surface.** Operators see stalled streams in `entangle logs scheduler --filter StalledEvent` and as the Prometheus counter `entangle_scheduler_streams_stalled_total{peer_id="..."}`. [Implementation: the counter is labelled by what the scheduler did — `{outcome="preempted"|"extended"|"reassigned"|"waited"}` — never by peer id, which would make its cardinality unbounded; the peer is in the `StalledEvent` log line. The submitter also reports a *producer* stall (credit held, nothing sent), which is what stall blame counts.] **Partial-result attribution — chunk signing.** Every `Chunk` frame is signed by the executor with their `peer_id`'s Ed25519 key:
 
@@ -1371,7 +1375,7 @@ key filled in. The argument is the public key (64 hex characters), not the
 32-character fingerprint, which is refused:
 
 ```
-entangle keyring add <public_key_hex> --name self
+entangle keyring add <PUBLIC_KEY_HEX> --name self
 ```
 
 **Step 5 — Start the daemon, then load and invoke the plugin** from a second
@@ -1390,7 +1394,9 @@ entangle plugins invoke <fingerprint_hex>/hello-world --input world
 `load` and `invoke` need a running daemon. With `--allow-local`, and only when
 no daemon runs, each command starts its own in-process kernel, which ends with
 the command: a plugin loaded that way is not loaded for the next command. While
-a daemon runs, the flag has no effect on these commands. See
+a daemon runs, the flag has no effect on these commands. `entangle --allow-local
+compute dispatch hello-world --plugin-dir examples/hello-world/dist --input
+world` loads the package and runs it in one command, without a daemon. See
 `examples/hello-world/README.md` for the full walkthrough, including the
 end-to-end integration test
 (`cargo test -p entangle-runtime --test hello_world_e2e`), which builds the

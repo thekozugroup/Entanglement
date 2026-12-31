@@ -508,8 +508,8 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
 
     // ── 6. Spawn maintenance loop and the RPC accept loop ─────────────────────
     let precompiler = cfg.runtime.precompile_idle.then(|| {
-        entangle_bin::precompile::Precompiler::new(
-            state.kernel.clone(),
+        entangle_bin::precompile::Precompiler::for_daemon(
+            state.clone(),
             config_dir.join("plugins"),
             keyring_path.clone(),
         )

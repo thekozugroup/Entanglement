@@ -3,8 +3,12 @@
 
 use entangle_bin::maintenance::{MaintenanceConfig, MaintenanceLoop};
 use entangle_bin::precompile::Precompiler;
+use entangle_bin::state::DaemonState;
+use entangle_peers::PeerStore;
 use entangle_runtime::{AotCacheConfig, Kernel, KernelConfig};
+use entangle_scheduler::{Dispatcher, WorkerPool};
 use entangle_signing::{sign_artifact, CosignPolicy, IdentityKeyPair, Keyring, TrustEntry};
+use entangle_types::peer_id::PeerId;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,10 +51,18 @@ impl Home {
     /// Install a package as `plugins/<name>`. A distinct component per
     /// `name`, so each needs its own cache entry.
     fn install(&self, name: &str) {
+        self.install_component(name, HELLO);
+    }
+
+    fn id(&self, name: &str) -> String {
+        format!("{}/{name}@0.1.0", self.kp.fingerprint_hex())
+    }
+
+    fn install_component(&self, name: &str, component: &[u8]) {
         let dir = self.path("plugins").join(name);
         std::fs::create_dir_all(&dir).unwrap();
         // A custom section changes the bytes and nothing else.
-        let mut wasm = HELLO.to_vec();
+        let mut wasm = component.to_vec();
         wasm.extend([0, u8::try_from(name.len() + 1).unwrap()]);
         wasm.push(u8::try_from(name.len()).unwrap());
         wasm.extend(name.as_bytes());
@@ -71,9 +83,16 @@ impl Home {
     }
 
     fn kernel(&self) -> Arc<Kernel> {
+        self.kernel_with_cache_limit(AotCacheConfig::DEFAULT_MAX_BYTES)
+    }
+
+    fn kernel_with_cache_limit(&self, max_bytes: u64) -> Arc<Kernel> {
         let kernel = Kernel::new(
             KernelConfig {
-                aot_cache: Some(AotCacheConfig::new(self.path("aot"))),
+                aot_cache: Some(AotCacheConfig {
+                    max_bytes,
+                    ..AotCacheConfig::new(self.path("aot"))
+                }),
                 ..KernelConfig::default()
             },
             Keyring::load(&self.path("keyring.toml")).unwrap(),
@@ -88,6 +107,16 @@ impl Home {
 
     fn precompiler(&self) -> Precompiler {
         self.precompiler_for(self.kernel())
+    }
+
+    /// The files in the cache directory with this extension.
+    fn cache_files(&self, extension: &str) -> Vec<PathBuf> {
+        std::fs::read_dir(self.path("aot"))
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == extension))
+            .collect()
     }
 
     fn compiled_entries(&self) -> usize {
@@ -270,4 +299,206 @@ async fn the_maintenance_loop_drives_the_precompiler() {
     }
     shutdown.send(true).unwrap();
     task.await.unwrap();
+}
+
+/// After a restart the installed but unused package must not outlive the one
+/// that is loaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_that_is_only_installed_does_not_displace_one_in_use() {
+    let home = Home::new();
+    home.install("installed");
+    home.install("used");
+    let kernel = home.kernel();
+    let used = home.path("plugins/used");
+    kernel.load_plugin_from_dir(&used).await.unwrap();
+    let in_use = home.cache_files("cwasm");
+    let one = std::fs::metadata(&in_use[0]).unwrap().len() + 1024;
+    let mut precompiler = home.precompiler_for(Arc::clone(&kernel));
+    assert_eq!(
+        precompiler.step().await,
+        Some(home.path("plugins/installed"))
+    );
+    assert_eq!(home.compiled_entries(), 2);
+    drop((precompiler, kernel));
+
+    let kernel = home.kernel_with_cache_limit(one);
+    kernel.load_plugin_from_dir(&used).await.unwrap();
+    // Looks at the cached package.
+    let mut precompiler = home.precompiler_for(Arc::clone(&kernel));
+    assert_eq!(precompiler.step().await, None);
+    assert_eq!(kernel.aot_cache().unwrap().gc().over_cap, 1);
+    assert_eq!(home.cache_files("cwasm"), in_use);
+
+    // And with the cache full, nothing is compiled that would not fit.
+    let mut precompiler = home.precompiler_for(kernel);
+    precompiler.step().await;
+    assert_eq!(home.cache_files("cwasm"), in_use);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_metric_package_is_not_compiled() {
+    const METRIC: &[u8] =
+        include_bytes!("../../entangle-scheduler/tests/fixtures/metric-bleu-4.wasm");
+    let home = Home::new();
+    home.install_component("a-metric", METRIC);
+    home.install("plugin");
+    let mut precompiler = home.precompiler();
+    assert_eq!(precompiler.step().await, Some(home.path("plugins/plugin")));
+    assert_eq!(home.compiled_entries(), 1);
+}
+
+/// One package per step, also when the compiler refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_that_does_not_compile_uses_up_the_step() {
+    let home = Home::new();
+    // Appends a type section whose content is invalid: the sections are well
+    // formed, and the component is not valid.
+    let mut broken = HELLO.to_vec();
+    broken.extend([7, 1, 0xff]);
+    home.install_component("broken", &broken);
+    home.install("plugin");
+    let mut precompiler = home.precompiler();
+    assert_eq!(precompiler.step().await, Some(home.path("plugins/broken")));
+    assert_eq!(home.compiled_entries(), 0);
+    assert_eq!(precompiler.step().await, Some(home.path("plugins/plugin")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_policy_of_the_moment_decides() {
+    let home = Home::new();
+    home.install("alpha");
+    let kernel = home.kernel();
+    let disabled = Arc::new(std::sync::Mutex::new(vec![home.id("alpha")]));
+    let (list, target) = (Arc::clone(&disabled), Arc::clone(&kernel));
+    let mut precompiler = home
+        .precompiler_for(kernel)
+        .with_policy_refresh(move || target.set_disabled_plugins(list.lock().unwrap().clone()));
+    // Disabled since the kernel was made.
+    assert_eq!(precompiler.step().await, None);
+    assert_eq!(home.compiled_entries(), 0);
+    // Enabled again: no file of the package has changed.
+    disabled.lock().unwrap().clear();
+    assert_eq!(precompiler.step().await, Some(home.path("plugins/alpha")));
+}
+
+/// The daemon's precompiler follows `[plugins] disabled` in config.toml.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_disabled_in_the_config_file_is_not_compiled_by_the_daemon() {
+    let home = Home::new();
+    home.install("alpha");
+    let config = home.path("config.toml");
+    let kernel = home.kernel();
+    let (pool, identity) = (WorkerPool::new(), IdentityKeyPair::generate());
+    let peer = PeerId::from_public_key_bytes(identity.public().as_bytes());
+    let dispatcher = Dispatcher::new(pool.clone(), Arc::clone(&kernel), peer);
+    let state = DaemonState::new(
+        kernel,
+        Arc::new(dispatcher),
+        pool,
+        PeerStore::new(),
+        identity,
+        "precompile".into(),
+    )
+    .with_config_path(config.clone());
+    let mut precompiler = Precompiler::for_daemon(
+        Arc::new(state),
+        home.path("plugins"),
+        home.path("keyring.toml"),
+    );
+
+    let disabled = format!("[plugins]\ndisabled = [\"{}\"]\n", home.id("alpha"));
+    std::fs::write(&config, disabled).unwrap();
+    assert_eq!(precompiler.step().await, None);
+    assert_eq!(home.compiled_entries(), 0);
+    std::fs::write(&config, "[plugins]\ndisabled = []\n").unwrap();
+    assert_eq!(precompiler.step().await, Some(home.path("plugins/alpha")));
+}
+
+/// Fault points are read from the environment of the whole process, so these
+/// tests run themselves again in a process of their own.
+#[cfg(debug_assertions)]
+mod faults {
+    use super::*;
+    use entangle_core::fault::FAULT_INJECT_ENV;
+
+    /// Whether this is the process with the fault armed. If not, start it and
+    /// wait for it.
+    fn in_child(test: &str, fault: &str) -> bool {
+        if std::env::var(FAULT_INJECT_ENV).is_ok_and(|v| v == fault) {
+            return true;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("faults::{test}"), "--nocapture"])
+            .env(FAULT_INJECT_ENV, fault)
+            .spawn()
+            .unwrap();
+        // The stalled compilation takes ten minutes.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "{status}");
+                return false;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the process did not end");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn a_compiler_panic_does_not_end_the_daemon() {
+        if !in_child("a_compiler_panic_does_not_end_the_daemon", "precompile") {
+            return;
+        }
+        entangle_core::fault::install_panic_hook();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let home = Home::new();
+            home.install("alpha");
+            let mut precompiler = home.precompiler();
+            assert_eq!(precompiler.step().await, Some(home.path("plugins/alpha")));
+            assert_eq!(home.compiled_entries(), 0);
+            // It ended in order, so the next daemon may try again.
+            assert!(home.cache_files("attempt").is_empty());
+        });
+    }
+
+    #[test]
+    fn a_running_compilation_holds_up_neither_maintenance_nor_shutdown() {
+        let name = "a_running_compilation_holds_up_neither_maintenance_nor_shutdown";
+        if !in_child(name, "precompile-stall") {
+            return;
+        }
+        let home = Home::new();
+        home.install("alpha");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let loop_ = MaintenanceLoop::new(MaintenanceConfig {
+                log_files: Vec::new(),
+                identity_path: home.path("identity.key"),
+                precompile_interval_secs: 1,
+                ..MaintenanceConfig::default()
+            })
+            .with_precompiler(Some(home.precompiler()));
+            let (shutdown, rx) = tokio::sync::watch::channel(false);
+            let task = tokio::spawn(loop_.run(rx));
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while home.cache_files("attempt").is_empty() {
+                assert!(Instant::now() < deadline, "no compilation started");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // The loop still answers while the compiler runs.
+            shutdown.send(true).unwrap();
+            task.await.unwrap();
+        });
+        // The end of `main`: waits for every blocking task of the runtime.
+        drop(runtime);
+        assert!(
+            home.cache_files("attempt").is_empty(),
+            "a clean stop is not a failed attempt"
+        );
+    }
 }

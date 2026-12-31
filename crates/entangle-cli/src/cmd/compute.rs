@@ -564,6 +564,7 @@ fn write_report(
 // ---------------------------------------------------------------------------
 
 async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
+    OutputSink::from_flags(a.output_file.clone(), a.raw).check()?;
     let input_bytes: Vec<u8> = match (a.input.as_deref(), a.input_file.as_deref()) {
         (Some(s), _) => s.as_bytes().to_vec(),
         (_, Some(path)) => tokio::fs::read(path)

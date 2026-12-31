@@ -93,6 +93,12 @@ pub fn check_channel(channel: &ChannelSpec) -> Result<(), StreamError> {
             "must be greater than 0 (a zero timeout stalls on the first credit underflow)",
         );
     }
+    if channel.idle_timeout_ms == Some(0) {
+        return bad(
+            "channel.idle_timeout_ms",
+            "must be greater than 0 (leave it out for no idle limit)",
+        );
+    }
     Ok(())
 }
 
@@ -162,7 +168,7 @@ pub const fn chunk_allowance(max_total_bytes: u64) -> u64 {
 pub struct StreamLimits {
     /// Largest chunk, either direction.
     pub max_chunk_bytes: u64,
-    /// Largest cumulative byte count, per direction.
+    /// Largest cumulative byte count of the chunks, both directions together.
     pub max_total_bytes: u64,
     /// Output credit window (chunks the executor may have unacknowledged).
     pub credit_window: u32,
@@ -203,7 +209,8 @@ pub struct StreamCeilings {
     pub max_input_bytes: u64,
     /// Ceiling on one chunk, either direction.
     pub max_chunk_bytes: u64,
-    /// Ceiling on cumulative bytes per direction.
+    /// Ceiling on the cumulative bytes of the chunks, both directions
+    /// together.
     pub max_total_bytes: u64,
     /// Ceiling on the output credit window.
     pub max_credit_window: u32,
@@ -222,6 +229,8 @@ pub struct StreamCeilings {
     pub max_credit_exhaustion_timeout_ms: u64,
     /// Streams this executor runs at once, across all peers.
     pub max_concurrent_streams: usize,
+    /// Of these, streams of one peer.
+    pub max_streams_per_peer: usize,
 }
 
 /// Default ceiling on a stream's wall-clock timeout (1 hour).
@@ -241,6 +250,7 @@ impl Default for StreamCeilings {
             min_credit_exhaustion_timeout_ms: 1_000,
             max_credit_exhaustion_timeout_ms: ChannelSpec::DEFAULT_CREDIT_EXHAUSTION_TIMEOUT_MS,
             max_concurrent_streams: 64,
+            max_streams_per_peer: 16,
         }
     }
 }
@@ -257,6 +267,7 @@ impl StreamCeilings {
     pub fn clamped(self) -> Self {
         let d = Self::default();
         let min_heartbeat_ms = self.min_heartbeat_ms.max(10);
+        let max_concurrent_streams = self.max_concurrent_streams.clamp(1, 4096);
         let max_credit_exhaustion_timeout_ms = self
             .max_credit_exhaustion_timeout_ms
             .clamp(10, d.max_credit_exhaustion_timeout_ms);
@@ -275,7 +286,8 @@ impl StreamCeilings {
                 .min_credit_exhaustion_timeout_ms
                 .clamp(10, max_credit_exhaustion_timeout_ms),
             max_credit_exhaustion_timeout_ms,
-            max_concurrent_streams: self.max_concurrent_streams.clamp(1, 4096),
+            max_concurrent_streams,
+            max_streams_per_peer: self.max_streams_per_peer.clamp(1, max_concurrent_streams),
         }
     }
 
@@ -293,6 +305,8 @@ impl StreamCeilings {
             credit_window: requested.credit_window,
             heartbeat_ms: requested.heartbeat_ms,
             credit_exhaustion_timeout_ms: requested.credit_exhaustion_timeout_ms,
+            // Not on the wire: only the submitter enforces it.
+            idle_timeout_ms: None,
         })?;
         if timeout_ms == 0 {
             return Err(StreamError::InvalidTask {
@@ -503,6 +517,7 @@ mod tests {
             min_credit_exhaustion_timeout_ms: 0,
             max_credit_exhaustion_timeout_ms: u64::MAX,
             max_concurrent_streams: usize::MAX,
+            max_streams_per_peer: usize::MAX,
         }
         .clamped();
         let d = StreamCeilings::default();
@@ -518,5 +533,11 @@ mod tests {
             loose.max_credit_exhaustion_timeout_ms,
             d.max_credit_exhaustion_timeout_ms
         );
+        assert_eq!(loose.max_streams_per_peer, loose.max_concurrent_streams);
+        let none = StreamCeilings {
+            max_streams_per_peer: 0,
+            ..d
+        };
+        assert_eq!(none.clamped().max_streams_per_peer, 1);
     }
 }

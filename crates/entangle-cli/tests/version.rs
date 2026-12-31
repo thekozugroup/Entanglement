@@ -88,19 +88,12 @@ fn version_with_no_identity_says_not_configured() {
         .stdout(predicate::str::contains("not configured"));
 }
 
-/// The Wasmtime row names the exact release the workspace pins (the same
-/// constant the AOT cache is keyed on).
+/// The Wasmtime row names the linked release: the constant the AOT cache is
+/// keyed on, which `entangle-aot` tests against Cargo.lock. The requirement in
+/// Cargo.toml is not an exact version.
 #[test]
-fn version_prints_the_pinned_wasmtime_release() {
+fn version_prints_the_linked_wasmtime_release() {
     let tmp = TempDir::new().unwrap();
-    let manifest =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"))
-            .expect("workspace Cargo.toml");
-    let manifest: toml::Table = manifest.parse().expect("workspace Cargo.toml parses");
-    let pinned = manifest["workspace"]["dependencies"]["wasmtime"]["version"]
-        .as_str()
-        .expect("wasmtime version");
-
     let assert = entangle(&tmp).arg("version").assert().success();
     let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
     let row = stdout
@@ -109,7 +102,7 @@ fn version_prints_the_pinned_wasmtime_release() {
         .unwrap_or_else(|| panic!("no Wasmtime row: {stdout}"));
     assert_eq!(
         row.split_whitespace().nth(1),
-        Some(pinned.trim_start_matches('=')),
+        Some(entangle_aot::WASMTIME_VERSION),
         "{row}"
     );
 }

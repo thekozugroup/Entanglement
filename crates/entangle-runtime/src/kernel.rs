@@ -34,7 +34,7 @@ use std::time::Instant;
 use tracing::Instrument as _;
 
 mod precompile;
-pub use precompile::Precompiled;
+pub use precompile::{PrecompileJob, PrecompilePlan, Precompiled};
 
 /// The topic every [`LifecycleEvent`] is published on.
 const LIFECYCLE_TOPIC: &str = "runtime.plugin.lifecycle";
@@ -2374,7 +2374,7 @@ async fn joined<T: Send + 'static>(
     }
 }
 
-/// Every signature check of a load, for [`Kernel::precompile`]:
+/// Every signature check of a load, for [`Kernel::plan_precompile`]:
 /// [`verify_publisher`], and [`verify_cosign`] with a `cosign` policy
 /// (`[trust] require_cosign`), which runs a program and can take a minute.
 fn verify_package(

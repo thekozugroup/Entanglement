@@ -54,7 +54,7 @@ Add your **public key** (64 hex characters, not the fingerprint) to the local
 keyring. The build step prints the complete command under `Next steps`:
 
 ```sh
-entangle keyring add <public_key_hex> --name self
+entangle keyring add <PUBLIC_KEY_HEX> --name self
 ```
 
 ## Load the plugin
@@ -80,6 +80,13 @@ and instantiates it — emitting four lifecycle events on the bus:
 2. `SignatureVerified`
 3. `Registered`
 4. `Loaded`
+
+Without a daemon, one command loads the package and runs it:
+
+```sh
+entangle --allow-local compute dispatch hello-world \
+  --plugin-dir examples/hello-world/dist --input world
+```
 
 ## Verify it loaded
 

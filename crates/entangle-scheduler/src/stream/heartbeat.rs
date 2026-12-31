@@ -23,6 +23,11 @@
 //! ping. Any pong for an outstanding ping (late ones included: a late pong
 //! still proves the peer is alive) resets the count. Pings are control
 //! frames: they need no credit and flow while data credit is zero.
+//!
+//! On a slow link a ping, and the pong to it, wait behind the data that is
+//! being written. A stream therefore also reports other proof that the peer
+//! is alive ([`Heartbeat::on_progress`]): the count starts again, and the
+//! next tick counts no miss.
 
 use std::time::{Duration, Instant};
 
@@ -57,6 +62,8 @@ pub struct Heartbeat {
     /// every sent ping has been answered).
     unanswered_from: u64,
     missed: u32,
+    /// The peer showed that it is alive since the last tick.
+    progressed: bool,
     last_rtt: Option<Duration>,
     sent_at: Option<(u64, Instant)>,
 }
@@ -71,6 +78,7 @@ impl Heartbeat {
             next_seq: 0,
             unanswered_from: 0,
             missed: 0,
+            progressed: false,
             last_rtt: None,
             sent_at: None,
         }
@@ -105,7 +113,8 @@ impl Heartbeat {
         if now < self.next_at {
             return None;
         }
-        if self.unanswered_from < self.next_seq {
+        let progressed = std::mem::take(&mut self.progressed);
+        if self.unanswered_from < self.next_seq && !progressed {
             self.missed += 1;
             if self.missed >= MISSED_PONGS_LIMIT {
                 return Some(Beat::PeerLost {
@@ -123,6 +132,15 @@ impl Heartbeat {
         let ts_ms = u64::try_from(now.saturating_duration_since(self.started).as_millis())
             .unwrap_or(u64::MAX);
         Some(Beat::Ping { seq, ts_ms })
+    }
+
+    /// The peer did something that only a live peer can do (see
+    /// [`SubmitterMachine`](super::SubmitterMachine) and
+    /// [`ExecutorMachine`](super::ExecutorMachine) for what counts). An open
+    /// ping can still be answered.
+    pub fn on_progress(&mut self) {
+        self.missed = 0;
+        self.progressed = true;
     }
 
     /// Record a `Pong { seq }`. Returns `false` (and changes nothing) for a
@@ -204,6 +222,27 @@ mod tests {
             Some(Beat::Ping { seq: 3, .. })
         ));
         assert_eq!(hb.missed(), 1);
+    }
+
+    #[test]
+    fn progress_restarts_the_count_and_spares_the_next_tick() {
+        let t0 = Instant::now();
+        let mut hb = Heartbeat::new(H, t0);
+        hb.on_tick(t0); // ping 0
+        hb.on_tick(t0 + H); // miss 1
+        hb.on_tick(t0 + 2 * H); // miss 2, ping 2
+        hb.on_progress();
+        assert_eq!(hb.missed(), 0);
+        assert!(matches!(hb.on_tick(t0 + 3 * H), Some(Beat::Ping { .. })));
+        assert_eq!(hb.missed(), 0, "the tick after progress counts no miss");
+        // Without further progress the peer is lost three misses later.
+        let lost = drive_until_lost(&mut hb, t0 + 3 * H);
+        assert_eq!(lost - t0, 6 * H);
+        // The ping that was open at the time can still be answered.
+        let mut hb = Heartbeat::new(H, t0);
+        hb.on_tick(t0);
+        hb.on_progress();
+        assert!(hb.on_pong(0, t0 + H));
     }
 
     #[test]

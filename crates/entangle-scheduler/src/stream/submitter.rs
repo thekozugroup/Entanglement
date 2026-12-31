@@ -158,11 +158,12 @@ impl Default for SubmitterOptions {
     }
 }
 
-#[derive(Debug)]
-struct Effective {
-    max_chunk_bytes: u64,
+/// The limits this end enforces.
+#[derive(Copy, Clone, Debug)]
+pub(super) struct Effective {
+    pub(super) max_chunk_bytes: u64,
     max_total_bytes: u64,
-    credit_window: u32,
+    pub(super) credit_window: u32,
     input_window: u32,
 }
 
@@ -184,6 +185,8 @@ pub struct SubmitterMachine {
     deadline: Instant,
     timeout_ms: u64,
     heartbeat: Option<Heartbeat>,
+    /// This end can send no more pings ([`SubmitterMachine::stop_heartbeat`]).
+    heartbeat_stopped: bool,
     // output (executor -> submitter)
     received: u64,
     received_bytes: u64,
@@ -210,6 +213,11 @@ pub struct SubmitterMachine {
     last_progress: Instant,
     /// Since when the executor has had no output credit.
     zero_credit_since: Option<Instant>,
+    /// The longest time in which no chunk moves
+    /// (`ChannelSpec::idle_timeout_ms`).
+    idle_after: Option<Duration>,
+    /// When a chunk last moved in either direction, or could move again.
+    last_chunk_at: Instant,
     /// When the next credit stall is reported after an `Extend` was sent:
     /// before that extension runs out at the executor (see
     /// [`SubmitterMachine::extend_stall`]). Cleared when credit returns.
@@ -221,6 +229,7 @@ pub struct SubmitterMachine {
     /// Producer stalls so far (credit stalls are this end's doing).
     producer_stalls: u32,
     expected_output_bytes: Option<u64>,
+    minimum_useful_bytes: u64,
 }
 
 impl SubmitterMachine {
@@ -276,6 +285,7 @@ impl SubmitterMachine {
             deadline: now + Duration::from_millis(task.timeout_ms) + options.deadline_slack,
             timeout_ms: task.timeout_ms,
             heartbeat: None,
+            heartbeat_stopped: false,
             received: 0,
             received_bytes: 0,
             granted: 0,
@@ -294,11 +304,14 @@ impl SubmitterMachine {
             credit_timeout: Duration::from_millis(declared.credit_exhaustion_timeout_ms),
             last_progress: now,
             zero_credit_since: None,
+            idle_after: task.channel.idle_timeout_ms.map(Duration::from_millis),
+            last_chunk_at: now,
             credit_stall_at: None,
             stalled: None,
             stalls: 0,
             producer_stalls: 0,
             expected_output_bytes: task.expected_output_bytes,
+            minimum_useful_bytes: task.minimum_useful_bytes,
         };
         machine.outbox.push_back(Frame::Open(open));
         Ok(machine)
@@ -308,6 +321,12 @@ impl SubmitterMachine {
     /// expected_output_bytes`).
     pub const fn expected_output_bytes(&self) -> Option<u64> {
         self.expected_output_bytes
+    }
+
+    /// The least output worth keeping from an interrupted stream
+    /// (`StreamingTask::minimum_useful_bytes`).
+    pub const fn minimum_useful_bytes(&self) -> u64 {
+        self.minimum_useful_bytes
     }
 
     /// Stalls observed so far.
@@ -380,6 +399,16 @@ impl SubmitterMachine {
                 reassign,
             });
         }
+    }
+
+    /// When the stream is cancelled as idle, unless a chunk moves before.
+    /// Never while the executor has no credit: this end holds it back then,
+    /// which the stall timers watch.
+    fn idle_deadline(&self) -> Option<Instant> {
+        if self.state != SubmitterState::Active || self.executor_credit() == 0 {
+            return None;
+        }
+        Some(self.last_chunk_at + self.idle_after?)
     }
 
     /// When the current stall timers fire, if any.
@@ -554,6 +583,8 @@ impl SubmitterMachine {
             (SubmitterState::Active, Frame::Chunk(c)) => {
                 self.on_chunk(c)?;
                 self.last_progress = now;
+                self.last_chunk_at = now;
+                self.on_progress();
                 if self.stalled == Some(StallKind::Producer) {
                     self.stalled = None;
                 }
@@ -646,7 +677,7 @@ impl SubmitterMachine {
     ///
     /// Chunks received before the stream closed are always delivered first;
     /// the terminal status follows them.
-    pub fn next_chunk(&mut self) -> ChunkPoll {
+    pub fn next_chunk(&mut self, now: Instant) -> ChunkPoll {
         if let Some(chunk) = self.buffer.pop_front() {
             if self.state == SubmitterState::Active {
                 self.ungranted += 1;
@@ -656,7 +687,9 @@ impl SubmitterMachine {
                     self.granted += u64::from(n);
                     self.ungranted = 0;
                     // The executor has credit again.
-                    self.zero_credit_since = None;
+                    if self.zero_credit_since.take().is_some() {
+                        self.last_chunk_at = now;
+                    }
                     self.credit_stall_at = None;
                     if self.stalled == Some(StallKind::Credit) {
                         self.stalled = None;
@@ -681,9 +714,10 @@ impl SubmitterMachine {
     /// input credit yet.
     ///
     /// Input over the stream's own limits is refused locally (the stream
-    /// stays open): this end never sends what the other end would have to
-    /// abort on.
-    pub fn send_input(&mut self, bytes: Vec<u8>) -> Result<InputSend, StreamError> {
+    /// stays open): this end does not send what the other end would have to
+    /// abort on. The total counts the output received so far. Output that is
+    /// still on the way can make the executor refuse input that passes here.
+    pub fn send_input(&mut self, bytes: Vec<u8>, now: Instant) -> Result<InputSend, StreamError> {
         match self.state {
             SubmitterState::Ended => return Err(StreamError::Closed(Reason::EndOfStream)),
             SubmitterState::Closed(r) => return Err(StreamError::Closed(r)),
@@ -703,7 +737,8 @@ impl SubmitterMachine {
                 actual: len,
             });
         }
-        let attempted = self.in_bytes.saturating_add(len);
+        let sent = self.in_bytes.saturating_add(len);
+        let attempted = sent.saturating_add(self.received_bytes);
         if attempted > self.eff.max_total_bytes {
             return Err(StreamError::StreamBytesExceeded {
                 limit: self.eff.max_total_bytes,
@@ -718,7 +753,8 @@ impl SubmitterMachine {
             .push_back(Frame::Input(InputFrame { seq, bytes }));
         self.in_credit -= 1;
         self.in_seq += 1;
-        self.in_bytes = attempted;
+        self.in_bytes = sent;
+        self.last_chunk_at = now;
         Ok(InputSend::Sent { seq })
     }
 
@@ -758,6 +794,18 @@ impl SubmitterMachine {
         }
     }
 
+    /// Close the stream because the executor is no longer trusted: queue
+    /// `Cancel`, which tells it nothing about the reason. Chunks verified so
+    /// far are still handed out.
+    pub fn end_trust(&mut self, error: StreamError) {
+        if !self.is_terminal() {
+            self.outbox.push_back(Frame::Cancel {
+                reason: Reason::Cancelled,
+            });
+            self.close(error);
+        }
+    }
+
     /// Close the stream because of `error`, telling the executor why.
     pub fn fail(&mut self, error: StreamError) -> StreamError {
         if !self.is_terminal() {
@@ -784,7 +832,11 @@ impl SubmitterMachine {
                     .heartbeat
                     .as_ref()
                     .map_or(self.deadline, |hb| hb.deadline().min(self.deadline));
-                Some(self.stall_deadline().map_or(next, |s| s.min(next)))
+                [self.stall_deadline(), self.idle_deadline()]
+                    .into_iter()
+                    .flatten()
+                    .chain([next])
+                    .min()
             }
             SubmitterState::Ended | SubmitterState::Closed(_) => None,
         }
@@ -808,6 +860,17 @@ impl SubmitterMachine {
             });
             return;
         }
+        if let (Some(after), Some(true)) =
+            (self.idle_after, self.idle_deadline().map(|at| now >= at))
+        {
+            self.outbox.push_back(Frame::Cancel {
+                reason: Reason::Cancelled,
+            });
+            self.close(StreamError::IdleTimeout {
+                after_ms: u64::try_from(after.as_millis()).unwrap_or(u64::MAX),
+            });
+            return;
+        }
         self.check_stall(now);
         let beat = self.heartbeat.as_mut().and_then(|hb| hb.on_tick(now));
         match beat {
@@ -817,6 +880,33 @@ impl SubmitterMachine {
             }
             None => {}
         }
+    }
+
+    /// The executor showed that it is alive, in a way that counts like a
+    /// `Pong` ([`Heartbeat::on_progress`]). Called for every verified chunk;
+    /// the driver calls it for a `Ping` that arrives while this end's data
+    /// frames are still on their way.
+    pub fn on_progress(&mut self) {
+        if let Some(hb) = self.heartbeat.as_mut() {
+            hb.on_progress();
+        }
+    }
+
+    /// Stop pinging the executor, and stop counting missed pongs: this end's
+    /// write side is gone, so no ping can leave.
+    pub fn stop_heartbeat(&mut self) {
+        self.heartbeat = None;
+        self.heartbeat_stopped = true;
+    }
+
+    /// The interval at which this end pings the executor.
+    pub fn heartbeat_interval(&self) -> Duration {
+        Duration::from_millis(u64::from(self.declared.heartbeat_ms))
+    }
+
+    /// The limits this end enforces on what it receives.
+    pub(super) const fn receive_limits(&self) -> Effective {
+        self.eff
     }
 
     /// Next frame to send.
@@ -884,14 +974,14 @@ impl SubmitterMachine {
                 .min(a.channel.credit_exhaustion_timeout_ms),
         );
         self.last_progress = now;
-        let mut hb = Heartbeat::new(
-            Duration::from_millis(u64::from(self.declared.heartbeat_ms)),
-            now,
-        );
+        self.last_chunk_at = now;
+        let mut hb = Heartbeat::new(self.heartbeat_interval(), now);
         if let Some(Beat::Ping { seq, ts_ms }) = hb.on_tick(now) {
             self.outbox.push_back(Frame::Ping { seq, ts_ms });
         }
-        self.heartbeat = Some(hb);
+        if !self.heartbeat_stopped {
+            self.heartbeat = Some(hb);
+        }
         Ok(())
     }
 

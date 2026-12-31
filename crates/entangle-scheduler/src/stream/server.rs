@@ -17,16 +17,22 @@
 //!    late-arrival grace the received `Open`'s size earns) and unrevoked
 //!    ([`CapabilityGate`], see [`crate::capability`]); otherwise one `Error
 //!    { CapabilityRequired | CapabilityRejected }` frame, and the plugin is
-//!    never looked up.
+//!    never looked up. The peer had time to send its `Open`, so the live
+//!    allowlist is asked once more here.
 //! 4. **The envelope**: the policy hash
 //!    (INV-INT-1), the integrity policy (streams take only `TrustedExecutor`
 //!    — which must name this node — or `None`), the input size, and the
-//!    plugin (loaded here, as a stream plugin).
+//!    plugin (loaded here as a stream plugin, or served by an added
+//!    [`StreamExecutor`]).
 //! 5. **Capacity.** At most [`StreamCeilings::max_concurrent_streams`] at
-//!    once; one stream per `(peer, task id)`.
+//!    once, [`StreamCeilings::max_streams_per_peer`] of them for one peer;
+//!    one stream per `(peer, task id)`.
 //! 6. **Clamping.** Every requested limit is lowered to this node's
 //!    [`StreamCeilings`]; the `Accepted` frame tells the submitter what
 //!    applies.
+//!
+//! The first and the third check are repeated while the stream runs
+//! ([`StreamTrust`]).
 //!
 //! One `Open` is exactly one plugin execution: the policy is verified and
 //! logged, never applied as replication.
@@ -45,16 +51,21 @@ use entangle_types::task::{StreamingTask, TaskId};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
-use super::driver::{drive_executor_halves, ExecutorReport, StreamHandle, StreamOptions};
+use super::driver::{
+    drive_executor_with, ExecutorOptions, ExecutorReport, StreamHandle, StreamOptions,
+    TRUST_ENDED_MESSAGE,
+};
 use super::error::{Reason, Side, StreamError};
 use super::executor::{ExecutorConfig, ExecutorMachine};
 use super::frame::{decode_frame, encode_frame, Frame, OPEN_FRAME_OVERHEAD};
+use super::producer::{KernelExecutor, StreamExecutor};
 use super::signing::{request_digest, ChunkSigner};
+use super::trust::StreamTrust;
 use super::validate::{
     check_executor_allowed, check_stream_integrity, validate_submit, StreamCeilings,
 };
 use super::{StreamEvent, STREAM_TRACE_TARGET};
-use crate::capability::{stream_binding, CapabilityGate, GatePath};
+use crate::capability::{stream_binding, Admission, CapabilityGate, GatePath};
 use crate::remote::PeerAllowlist;
 use crate::transport::{FrameError, FrameSend, StreamIo};
 use crate::work_unit::PolicyEnvelope;
@@ -88,7 +99,8 @@ impl Drop for InFlightGuard {
 /// Clone is cheap; clones share the in-flight table.
 #[derive(Clone)]
 pub struct StreamServer {
-    kernel: Arc<Kernel>,
+    /// Asked in this order for the plugin of a stream; the kernel is first.
+    executors: Vec<Arc<dyn StreamExecutor>>,
     allowlist: Arc<dyn PeerAllowlist>,
     /// `None` when no gate rooted at `identity` could be built: every stream
     /// is then refused (fail closed).
@@ -98,6 +110,7 @@ pub struct StreamServer {
     ceilings: StreamCeilings,
     in_flight: InFlight,
     events: Option<mpsc::UnboundedSender<(PeerId, StreamEvent)>>,
+    metrics: Option<entangle_observability::Registry>,
 }
 
 impl std::fmt::Debug for StreamServer {
@@ -110,6 +123,7 @@ impl std::fmt::Debug for StreamServer {
                 &self.gate.as_ref().map(|g| g.requires_tokens()),
             )
             .field("ceilings", &self.ceilings)
+            .field("executors", &self.executors.len())
             .field("in_flight", &self.in_flight.lock().len())
             .finish_non_exhaustive()
     }
@@ -137,7 +151,7 @@ impl StreamServer {
             }
         };
         Self {
-            kernel,
+            executors: vec![Arc::new(KernelExecutor(kernel))],
             allowlist,
             gate,
             identity,
@@ -145,6 +159,7 @@ impl StreamServer {
             ceilings: StreamCeilings::default(),
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             events: None,
+            metrics: None,
         }
     }
 
@@ -176,6 +191,42 @@ impl StreamServer {
     pub fn with_events(mut self, events: mpsc::UnboundedSender<(PeerId, StreamEvent)>) -> Self {
         self.events = Some(events);
         self
+    }
+
+    /// Count what the streams do into `registry` (the stalls, as `waited` in
+    /// `entangle_scheduler_streams_stalled_total`).
+    #[must_use]
+    pub fn with_metrics(mut self, registry: entangle_observability::Registry) -> Self {
+        self.metrics = Some(registry);
+        self
+    }
+
+    /// Also serve what `executor` serves. May be called more than once. The
+    /// kernel is asked first, then the added executors in this order.
+    #[must_use]
+    pub fn with_executor(mut self, executor: Arc<dyn StreamExecutor>) -> Self {
+        self.executors.push(executor);
+        self
+    }
+
+    /// What the added executors serve, with its digest. The plugins of the
+    /// kernel are not in it.
+    pub fn added_plugins(&self) -> Vec<(PluginId, [u8; 32])> {
+        self.executors.iter().flat_map(|e| e.plugins()).collect()
+    }
+
+    /// The executor that runs `plugin`, or why the kernel does not.
+    fn executor_for(&self, plugin: &PluginId) -> Result<Arc<dyn StreamExecutor>, String> {
+        let mut refusal = None;
+        for executor in &self.executors {
+            match executor.serves(plugin) {
+                Ok(_) => return Ok(Arc::clone(executor)),
+                Err(why) => {
+                    refusal.get_or_insert(why);
+                }
+            }
+        }
+        Err(refusal.unwrap_or_else(|| format!("plugin {plugin} is not loaded on this node")))
     }
 
     /// The ceilings in force.
@@ -292,6 +343,7 @@ impl StreamServer {
                     GatePath::Stream,
                     received_open_len,
                 )
+                .map(|admission| (gate, admission))
                 .map_err(|refusal| {
                     let reason = if refusal.is_missing() {
                         Reason::CapabilityRequired
@@ -305,15 +357,32 @@ impl StreamServer {
                 "this node has no capability verifier for its identity".to_owned(),
             )),
         };
-        if let Err((reason, message)) = admitted {
+        let (gate, admission) = match admitted {
+            Ok(admitted) => admitted,
+            Err((reason, message)) => {
+                drop(open.input);
+                tracing::warn!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), %reason, "refused a stream: {message}");
+                refuse(&mut send, reason, &message).await;
+                return Err(StreamError::PeerAborted {
+                    by: Side::Executor,
+                    reason,
+                    message,
+                });
+            }
+        };
+        // Both checks go on while the stream runs.
+        let mut trust = StreamTrust::new(peer, Arc::clone(&self.allowlist));
+        if let Admission::Verified(verified) = admission {
+            trust = trust.with_token(Arc::clone(gate), verified.revocation_ids);
+        }
+        // The answer of the allowlist above is as old as the peer took to
+        // send its `Open`, and the first check of the running stream is one
+        // interval away.
+        if let Err(ended) = trust.check() {
             drop(open.input);
-            tracing::warn!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), %reason, "refused a stream: {message}");
-            refuse(&mut send, reason, &message).await;
-            return Err(StreamError::PeerAborted {
-                by: Side::Executor,
-                reason,
-                message,
-            });
+            tracing::warn!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), "refused a stream: {ended}");
+            refuse(&mut send, Reason::NotAuthorized, TRUST_ENDED_MESSAGE).await;
+            return Err(ended);
         }
 
         // INV-INT-1: verify the policy envelope before any work happens.
@@ -355,26 +424,27 @@ impl StreamServer {
                 return Err(err);
             }
         };
-        if self.kernel.plugin_world(&plugin) != Some("stream-plugin") {
-            let message = match self.kernel.plugin_world(&plugin) {
-                Some(world) => {
-                    format!("plugin {plugin} is a `{world}` plugin, not a stream plugin")
-                }
-                None => format!("plugin {plugin} is not loaded on this node"),
-            };
-            refuse(&mut send, Reason::PluginNotLoaded, &message).await;
-            return Err(StreamError::PeerAborted {
-                by: Side::Executor,
-                reason: Reason::PluginNotLoaded,
-                message,
-            });
-        }
+        let executor = match self.executor_for(&plugin) {
+            Ok(executor) => executor,
+            Err(message) => {
+                refuse(&mut send, Reason::PluginNotLoaded, &message).await;
+                return Err(StreamError::PeerAborted {
+                    by: Side::Executor,
+                    reason: Reason::PluginNotLoaded,
+                    message,
+                });
+            }
+        };
 
         let key = (peer, open.task_id);
         let busy = {
             let mut table = self.in_flight.lock();
             if table.contains(&key) {
                 Some("a stream with this task id from this peer is already running here")
+            } else if table.iter().filter(|(p, _)| *p == peer).count()
+                >= self.ceilings.max_streams_per_peer
+            {
+                Some("this node is running its maximum number of streams for this peer")
             } else if table.len() >= self.ceilings.max_concurrent_streams {
                 Some("this node is running its maximum number of streams")
             } else {
@@ -433,17 +503,12 @@ impl StreamServer {
             Instant::now(),
         );
         let (port, driver_port) = stream_port(1);
-        let kernel = Arc::clone(&self.kernel);
         let input = open.input;
         let timeout_ms = u64::try_from(limits.timeout.as_millis()).unwrap_or(u64::MAX);
         let slot = Arc::clone(&in_flight);
         let plugin_run = async move {
             let _slot = slot;
-            kernel
-                .invoke_stream(&plugin, &input, port, timeout_ms)
-                .await
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            executor.run(plugin, input, port, timeout_ms).await
         };
         let events = self.events.clone().map(|tx| {
             let (etx, mut erx) = mpsc::unbounded_channel::<StreamEvent>();
@@ -456,8 +521,13 @@ impl StreamServer {
             });
             etx
         });
+        let options = ExecutorOptions {
+            events,
+            trust: Some(trust),
+            metrics: self.metrics.clone(),
+        };
         let report =
-            drive_executor_halves(machine, send, recv, driver_port, plugin_run, events).await;
+            drive_executor_with(machine, send, recv, driver_port, plugin_run, options).await;
         drop(in_flight);
         Ok(report)
     }

@@ -1201,3 +1201,85 @@ async fn diag_mesh_shows_the_chosen_transport_and_probes_the_tailnet_path() {
     a_ts.shutdown().await;
     b_ts.shutdown().await;
 }
+
+/// The daemon's own stream server counts the stalls of the streams it runs in
+/// the daemon's registry.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_stream_shows_in_the_daemon_metrics() {
+    use entangle_bin::mesh::scheduler_servers;
+    use entangle_observability::catalog::names;
+    use entangle_scheduler::capability::StaticTokens;
+    use entangle_scheduler::stream::{StreamHandle, StreamOptions};
+    use entangle_types::task::StreamingTask;
+
+    let publisher = IdentityKeyPair::generate();
+    let (submitter, daemon) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+    let peer = |k: &IdentityKeyPair| PeerId::from_public_key_bytes(k.public().as_bytes());
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = format!("{}/stream-lines@0.1.0", publisher.fingerprint_hex());
+    let manifest = format!(
+        "[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n\
+         description = \"observability test\"\n"
+    );
+    let wasm = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../entangle-scheduler/tests/fixtures/stream-lines.wasm"
+    ))
+    .expect("stream-lines.wasm fixture");
+    std::fs::write(dir.path().join("entangle.toml"), &manifest).unwrap();
+    std::fs::write(dir.path().join("plugin.wasm"), &wasm).unwrap();
+    let bundle = sign_artifact(&wasm, manifest.as_bytes(), &publisher);
+    std::fs::write(
+        dir.path().join("plugin.wasm.sig"),
+        toml::to_string(&bundle).unwrap(),
+    )
+    .unwrap();
+    let kernel = Arc::new(Kernel::new(KernelConfig::default(), keyring_for(&publisher)).unwrap());
+    kernel.load_plugin_from_dir(dir.path()).await.unwrap();
+
+    let store = PeerStore::new();
+    store
+        .add(trusted(
+            peer(&submitter),
+            *submitter.public().as_bytes(),
+            "submitter",
+        ))
+        .unwrap();
+    let registry = Registry::new();
+    let servers = scheduler_servers(
+        kernel,
+        store,
+        daemon.clone(),
+        Some(registry.clone()),
+        Arc::new(entangle_scheduler::CapabilityGate::for_identity(&daemon).unwrap()),
+    );
+
+    let (sub_io, exec_io) = entangle_mesh_iroh::duplex_pair(
+        *submitter.public().as_bytes(),
+        *daemon.public().as_bytes(),
+        entangle_mesh_iroh::MAX_FRAME_BYTES,
+        64 * 1024,
+    );
+    tokio::spawn(async move { servers.streams.handle(exec_io).await });
+    let tokens = StaticTokens::new();
+    tokens.paired_with(&daemon, peer(&submitter)).unwrap();
+    let mut task = StreamingTask::with_defaults(id.parse().unwrap(), b"a\nb\nc\n".to_vec());
+    task.channel.credit_window = 1;
+    task.channel.credit_exhaustion_timeout_ms = 1_000;
+    let options = StreamOptions {
+        capability: Some(Arc::new(tokens)),
+        ..StreamOptions::default()
+    };
+    // Nobody reads the output.
+    let _handle = StreamHandle::start(sub_io, &task, options).unwrap();
+    let stalled = || registry.value(names::STREAMS_STALLED, &[("outcome", "waited")]);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while stalled().is_none() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the stall is counted");
+    assert_eq!(stalled(), Some(1.0));
+}

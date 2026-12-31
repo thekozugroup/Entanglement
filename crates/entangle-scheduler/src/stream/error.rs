@@ -1,6 +1,7 @@
 //! Stream errors (`ENTANGLE-E0350`–`E0399`) and the close reasons carried on
 //! the wire.
 
+use entangle_types::peer_id::PeerId;
 use entangle_types::task::PolicyKind;
 use serde::{Deserialize, Serialize};
 
@@ -38,8 +39,9 @@ pub enum Reason {
     ProtocolViolation,
     /// The stream exceeded its wall-clock timeout.
     Timeout,
-    /// The submitter is not in the executor's trusted peer allowlist.
-    /// **No work was done.**
+    /// The submitter is not in the executor's trusted peer allowlist. As the
+    /// answer to an `Open`: **no work was done.** Later: the executor stopped
+    /// trusting the submitter while the stream ran.
     NotAuthorized,
     /// The peer speaks another stream wire version.
     UnsupportedVersion,
@@ -162,8 +164,8 @@ pub enum StreamError {
         detail: String,
     },
 
-    /// `ENTANGLE-E0353` — the stream would exceed `max_total_bytes`
-    /// (ATC-INT-6).
+    /// `ENTANGLE-E0353` — the chunks of the stream, input and output
+    /// together, would exceed `max_total_bytes` (ATC-INT-6).
     #[error(
         "ENTANGLE-E0353: stream exceeds max_total_bytes {limit} (would reach {attempted} bytes)"
     )]
@@ -319,6 +321,26 @@ pub enum StreamError {
         limit: u64,
     },
 
+    /// `ENTANGLE-E0372` — the peer is no longer trusted while the stream runs:
+    /// it left the allowlist, its token was revoked, or one of the two lists
+    /// cannot be read. `detail` stays on this node; the peer is told only that
+    /// it is no longer authorized.
+    #[error("ENTANGLE-E0372: stream closed: peer {peer} is no longer authorized: {detail}")]
+    TrustEnded {
+        /// The peer at the other end.
+        peer: PeerId,
+        /// Which check failed.
+        detail: String,
+    },
+
+    /// `ENTANGLE-E0373` — no chunk moved in either direction for the
+    /// channel's `idle_timeout_ms`, so the submitter cancelled the stream.
+    #[error("ENTANGLE-E0373: stream cancelled: no chunk moved for {after_ms}ms (idle_timeout_ms)")]
+    IdleTimeout {
+        /// The limit in force.
+        after_ms: u64,
+    },
+
     /// `ENTANGLE-E0474` — the scheduler preempted a stalled stream (spec
     /// §7.1 `Stalled → Cancelled` by `scheduler.preempt()`); with
     /// `reassign`, to restart it on another executor.
@@ -372,9 +394,10 @@ impl StreamError {
             Self::Timeout { .. } => Reason::Timeout,
             Self::PolicyHashMismatch { .. } | Self::Policy(_) => Reason::PolicyHashMismatch,
             Self::Plugin(_) => Reason::PluginFailed,
-            // On the wire a preemption is a plain cancel (every executor
-            // knows it).
-            Self::Preempted { .. } => Reason::Cancelled,
+            // On the wire a preemption or an idle timeout is a plain cancel
+            // (every executor knows it).
+            Self::Preempted { .. } | Self::IdleTimeout { .. } => Reason::Cancelled,
+            Self::TrustEnded { .. } => Reason::NotAuthorized,
             Self::AttemptsExhausted { last, .. } => last.reason(),
         }
     }
@@ -404,6 +427,8 @@ impl StreamError {
             Self::Plugin(_) => "ENTANGLE-E0369",
             Self::Policy(_) => "ENTANGLE-E0370",
             Self::TooManyChunks { .. } => "ENTANGLE-E0371",
+            Self::TrustEnded { .. } => "ENTANGLE-E0372",
+            Self::IdleTimeout { .. } => "ENTANGLE-E0373",
             Self::Preempted { .. } => "ENTANGLE-E0474",
             Self::AttemptsExhausted { .. } => "ENTANGLE-E0475",
         }
@@ -476,6 +501,11 @@ mod tests {
             StreamError::Plugin("x".into()),
             StreamError::Policy("x".into()),
             StreamError::TooManyChunks { limit: 1 },
+            StreamError::TrustEnded {
+                peer: PeerId::from_public_key_bytes(&[1; 32]),
+                detail: "d".into(),
+            },
+            StreamError::IdleTimeout { after_ms: 1 },
             StreamError::Preempted {
                 kind: super::super::StallKind::Producer,
                 waited_ms: 5,

@@ -3,19 +3,26 @@
 //! The packages are the directories under `~/.entangle/plugins`, where
 //! `entangle plugins install` writes them by default; one written elsewhere
 //! (`--out`) is compiled when it is loaded, as before. See
-//! [`Kernel::precompile`] for the checks a package passes first.
+//! [`Kernel::plan_precompile`] for the checks a package passes first.
 //!
-//! Each call of [`Precompiler::step`] compiles at most one package, and none
-//! while a plugin call or stream is running. A package is looked at once per
-//! daemon run, and again when its files or the keyring change, so that an
-//! entry the cache's size limit evicts is not compiled again every time.
+//! Each call of [`Precompiler::step`] gives at most one package to the
+//! compiler, and none while a plugin call or stream is running. A package is
+//! looked at once per daemon run, and again when its files or the keyring
+//! change, so that an entry the cache's size limit evicts is not compiled
+//! again every time. One held back by the policy is asked about at every step.
+//!
+//! A compilation cannot be interrupted. It runs on a thread that nothing waits
+//! for at shutdown, and a marker in the cache directory records it, so that a
+//! package whose compilation ends the process is not tried again after the
+//! restart.
 //!
 //! When the cosign program that `[trust] require_cosign` asks for cannot be
 //! used, nothing is known about the package: the step ends, and all packages
 //! wait for [`COSIGN_PAUSE`].
 
+use crate::state::DaemonState;
 use entangle_fsutil::FileStamp;
-use entangle_runtime::{Kernel, Precompiled, RuntimeError};
+use entangle_runtime::{Kernel, PrecompilePlan, Precompiled, RuntimeError};
 use entangle_signing::Keyring;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,6 +43,7 @@ pub struct Precompiler {
     keyring: PathBuf,
     seen: HashMap<PathBuf, Stamps>,
     keyring_unreadable: bool,
+    refresh_policy: Box<dyn Fn() + Send + Sync>,
     paused_until: Option<Instant>,
 }
 
@@ -49,16 +57,33 @@ impl Precompiler {
             keyring,
             seen: HashMap::new(),
             keyring_unreadable: false,
+            refresh_policy: Box::new(|| {}),
             paused_until: None,
         }
     }
 
+    /// [`Precompiler::new`] for the kernel of a running daemon, which re-reads
+    /// `[plugins] disabled` from its config.toml at each step.
+    pub fn for_daemon(state: Arc<DaemonState>, packages: PathBuf, keyring: PathBuf) -> Self {
+        Self::new(Arc::clone(&state.kernel), packages, keyring)
+            .with_policy_refresh(move || state.refresh_disabled_plugins())
+    }
+
+    /// Call `refresh` at the start of each step, so that the kernel knows the
+    /// `[plugins] disabled` list as it is on disk.
+    #[must_use]
+    pub fn with_policy_refresh(mut self, refresh: impl Fn() + Send + Sync + 'static) -> Self {
+        self.refresh_policy = Box::new(refresh);
+        self
+    }
+
     /// Compile the next package that needs it, if the daemon is idle.
-    /// Returns the directory compiled.
+    /// Returns the directory given to the compiler, whatever the result.
     pub async fn step(&mut self) -> Option<PathBuf> {
-        if self.paused_until.is_some_and(|t| Instant::now() < t) {
+        if self.paused_until.is_some_and(|t| Instant::now() < t) || !self.kernel.is_idle() {
             return None;
         }
+        (self.refresh_policy)();
         // Taken before the keyring is read, and the same for every package of
         // this step: a keyring replaced meanwhile must not be recorded as the
         // one that a package was checked against.
@@ -93,61 +118,126 @@ impl Precompiler {
             }
             // A file changed within the clock's resolution can keep its
             // stamp: look again at the next step.
-            if keyring_settled && stamps.iter().flatten().all(FileStamp::is_settled) {
-                self.seen.insert(dir.clone(), stamps);
-            }
-            match self.compile(dir.clone(), Arc::clone(&keyring)).await {
-                Ok(Precompiled::Compiled) => {
-                    tracing::info!(dir = %dir.display(), "maintenance: precompiled a plugin");
-                    return Some(dir);
-                }
-                Ok(Precompiled::Cached) => {}
-                Ok(Precompiled::Skipped(why)) => {
-                    tracing::debug!(dir = %dir.display(), why, "maintenance: not precompiled");
-                }
-                Err((error, no_cosign)) => {
-                    tracing::warn!(
-                        code = "ENTANGLE-E0926",
-                        dir = %dir.display(),
-                        error = %error,
-                        "ENTANGLE-E0926: an installed package was not precompiled"
-                    );
-                    if no_cosign {
-                        self.seen.remove(&dir);
-                        self.paused_until = Some(Instant::now() + COSIGN_PAUSE);
+            let settled = keyring_settled && stamps.iter().flatten().all(FileStamp::is_settled);
+            let (kernel, package, keyring) =
+                (Arc::clone(&self.kernel), dir.clone(), Arc::clone(&keyring));
+            let plan = detached(move || kernel.plan_precompile(&package, &keyring)).await;
+            let mut compiled = None;
+            let outcome = match plan {
+                Ok(PrecompilePlan::Done(outcome)) => Ok(outcome),
+                Ok(PrecompilePlan::Compile(job)) => {
+                    // A call may have started since the check above.
+                    if !self.kernel.is_idle() {
                         return None;
                     }
+                    tracing::info!(dir = %dir.display(), "maintenance: precompiling a plugin");
+                    compiled = Some(dir.clone());
+                    match job.begin() {
+                        // Removed when this future ends or is dropped, i.e.
+                        // unless the process ends first.
+                        Ok(_attempt) => {
+                            detached(move || {
+                                entangle_core::fault::inject("precompile");
+                                if entangle_core::fault::injected("precompile-stall") {
+                                    std::thread::sleep(std::time::Duration::from_secs(600));
+                                }
+                                job.run()
+                            })
+                            .await
+                        }
+                        Err(e) => Err(format!("cannot mark the attempt: {e}").into()),
+                    }
                 }
+                Err(e) => Err(e),
+            };
+            let no_cosign = matches!(&outcome, Err(failure) if failure.no_cosign);
+            if settled && !no_cosign && !matches!(outcome, Ok(Precompiled::NotNow(_))) {
+                self.seen.insert(dir.clone(), stamps);
+            }
+            match outcome {
+                Ok(Precompiled::Compiled) => {
+                    tracing::info!(dir = %dir.display(), "maintenance: precompiled a plugin");
+                }
+                Ok(Precompiled::Cached) => {}
+                Ok(Precompiled::Skipped(why) | Precompiled::NotNow(why)) => {
+                    tracing::debug!(dir = %dir.display(), why, "maintenance: not precompiled");
+                }
+                Ok(Precompiled::Unfinished) => tracing::warn!(
+                    code = "ENTANGLE-E0928",
+                    dir = %dir.display(),
+                    "ENTANGLE-E0928: the daemon ended while it precompiled this package before; \
+                     it is not precompiled again until its component changes or is loaded"
+                ),
+                Err(failure) => tracing::warn!(
+                    code = "ENTANGLE-E0926",
+                    dir = %dir.display(),
+                    error = %failure.error,
+                    "ENTANGLE-E0926: an installed package was not precompiled"
+                ),
+            }
+            if no_cosign {
+                self.paused_until = Some(Instant::now() + COSIGN_PAUSE);
+                return None;
+            }
+            if compiled.is_some() {
+                return compiled;
             }
         }
         None
     }
+}
 
-    /// Off the async worker threads, and contained: a compiler panic on one
-    /// package must not take the daemon down (and again after every restart).
-    /// The error says whether the cosign program could not be used.
-    async fn compile(
-        &self,
-        dir: PathBuf,
-        keyring: Arc<Keyring>,
-    ) -> Result<Precompiled, (String, bool)> {
-        let kernel = Arc::clone(&self.kernel);
-        let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            runtime.block_on(entangle_core::fault::contain(async {
-                kernel.precompile(&dir, &keyring).map_err(|e| {
-                    let no_cosign = matches!(
-                        &e,
-                        RuntimeError::Cosign(entangle_signing::CosignError::Program { .. })
-                    );
-                    (e.to_string(), no_cosign)
-                })
-            }))
-        })
-        .await
-        .map_err(|e| (e.to_string(), false))?
-        .map_err(|panic| (format!("the compiler panicked: {}", panic.message), false))?
+/// Why a package was not compiled.
+struct Failure {
+    error: String,
+    /// The cosign program could not be used, so nothing is known about the
+    /// package.
+    no_cosign: bool,
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self {
+            error,
+            no_cosign: false,
+        }
     }
+}
+
+impl From<RuntimeError> for Failure {
+    fn from(e: RuntimeError) -> Self {
+        Self {
+            error: e.to_string(),
+            no_cosign: matches!(
+                e,
+                RuntimeError::Cosign(entangle_signing::CosignError::Program { .. })
+            ),
+        }
+    }
+}
+
+/// Run `work` on a thread of its own that the runtime does not wait for when
+/// it shuts down (it does wait for `spawn_blocking`). A panic in it becomes an
+/// error instead of ending the daemon.
+async fn detached<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, RuntimeError> + Send + 'static,
+) -> Result<T, Failure> {
+    let (done, result) = tokio::sync::oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::Builder::new()
+        .name("entangle-precompile".into())
+        .spawn(move || {
+            let outcome = runtime
+                .block_on(entangle_core::fault::contain(async { work() }))
+                .map_or_else(
+                    |panic| Err(format!("the compiler panicked: {}", panic.message).into()),
+                    |result| result.map_err(Failure::from),
+                );
+            // Nobody listens any more when the daemon is stopping.
+            let _ = done.send(outcome);
+        })
+        .map_err(|e| e.to_string())?;
+    result.await.map_err(|e| Failure::from(e.to_string()))?
 }
 
 fn stamps(dir: &Path, keyring: Option<FileStamp>) -> Stamps {

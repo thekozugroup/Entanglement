@@ -575,10 +575,10 @@ Then, in another terminal:
   entangle plugins list
 
 Build the example plugin (needs the ${WASM_TARGET} target):
-  cargo xtask hello-world build      # prints your publisher fingerprint
-  entangle keyring add <fingerprint> --name self
-  entangle plugins load examples/hello-world/dist/ --allow-local
-  entangle plugins invoke <fingerprint>/hello-world@0.1.0 --input world
+  cargo xtask hello-world build      # prints the keyring line for your key
+  entangle keyring add <PUBLIC_KEY_HEX> --name self
+  entangle plugins load examples/hello-world/dist/   # needs entangled running
+  entangle plugins invoke hello-world --input world
 
 Shell completions:
   entangle completions bash   # also zsh, fish, powershell, elvish

@@ -643,6 +643,63 @@ fn quickstart_rejects_an_unknown_starter_by_name() {
         .stderr(predicate::str::contains("Available: csv-stats, json-query"));
 }
 
+/// Quickstart ends by calling `run`, so a plugin without that export is
+/// refused before anything is built, with what to do instead.
+#[test]
+fn quickstart_refuses_a_plugin_without_a_run_export_before_building() {
+    let tmp = TempDir::new().unwrap();
+    let catalog = tmp.path().join("catalog");
+    for (name, world, instead) in [
+        (
+            "lines",
+            "entangle:plugin@0.1.0/stream-plugin",
+            "entangle compute stream",
+        ),
+        (
+            "metric-demo",
+            "entangle:integrity@0.1.0/metric-plugin",
+            "entangle plugins install metric-demo",
+        ),
+    ] {
+        let dir = catalog_plugin(&catalog, name, 1, "no run export");
+        let manifest = std::fs::read_to_string(dir.join("entangle.toml"))
+            .unwrap()
+            .replace("[build]\n", &format!("[build]\nwit_world = \"{world}\"\n"));
+        std::fs::write(dir.join("entangle.toml"), manifest).unwrap();
+
+        entangle(&tmp)
+            .args(["quickstart", "--plugin", name, "--catalog"])
+            .arg(&catalog)
+            .assert()
+            .failure()
+            .stdout(predicate::str::contains("[4/6]").not())
+            .stderr(predicate::str::contains("ENTANGLE-E0764"))
+            .stderr(predicate::str::contains(instead));
+    }
+}
+
+/// A plugin with no sample input is not invoked with an empty one: the run
+/// succeeds, says so, and names the commands that work without a daemon.
+/// `examples/hello-world` is such a plugin.
+#[test]
+fn quickstart_does_not_invoke_a_plugin_it_has_no_input_for() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let tmp = TempDir::new().unwrap();
+    entangle(&tmp)
+        .args(["quickstart", "--plugin", "hello-world", "--catalog"])
+        .arg(&examples)
+        .timeout(std::time::Duration::from_secs(900))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("not invoked"))
+        .stdout(predicate::str::contains("Hello, !").not())
+        .stdout(predicate::str::contains(
+            "entangle quickstart --plugin hello-world --input '<your input>' --catalog",
+        ))
+        .stdout(predicate::str::contains("entangled run"))
+        .stdout(predicate::str::contains("entangle plugins load "));
+}
+
 // ---------------------------------------------------------------------------
 // The real thing (opt-in)
 // ---------------------------------------------------------------------------
@@ -676,7 +733,13 @@ fn quickstart_against_the_repository_catalog() {
         // The sample query's result, on a line of its own.
         .stdout(predicate::str::contains("\n\"entanglement\"\n"))
         .stdout(predicate::str::contains("What just happened"))
-        .stdout(predicate::str::contains("What to try next"));
+        .stdout(predicate::str::contains("What to try next"))
+        // The input as a shell reads it, and the load a daemon needs first.
+        .stdout(predicate::str::contains(
+            r#"--input '{"query":"hello","data":{"hello":"entanglement"}}'"#,
+        ))
+        .stdout(predicate::str::contains("entangled run"))
+        .stdout(predicate::str::contains("entangle plugins load "));
 
     // An input the plugin rejects fails the command, with the reason.
     entangle(&tmp)
@@ -686,7 +749,12 @@ fn quickstart_against_the_repository_catalog() {
         .assert()
         .failure()
         .stdout(predicate::str::contains("What just happened").not())
-        .stderr(predicate::str::contains("unknown field(s): nope"));
+        .stderr(predicate::str::contains("unknown field(s): nope"))
+        .stderr(predicate::str::contains(
+            "entangle quickstart --plugin json-query --input '<your input>' --catalog",
+        ))
+        .stderr(predicate::str::contains("entangled run"))
+        .stderr(predicate::str::contains("entangle plugins load "));
 
     // A second run must still succeed (idempotency, with the build cached).
     entangle(&tmp)

@@ -729,6 +729,40 @@ async fn a_stream_cut_before_its_end_is_interrupted_not_complete() {
     );
 }
 
+/// The router's allowlist is also what a running stream has to go on
+/// satisfying, without any option of the caller.
+#[tokio::test]
+async fn a_stream_of_the_router_ends_when_its_executor_loses_trust() {
+    #[derive(Debug)]
+    struct Switch(std::sync::atomic::AtomicBool);
+    impl crate::remote::PeerAllowlist for Switch {
+        fn is_authorized(&self, _: &PeerId) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+    let p = peer(1);
+    let trust = Arc::new(Switch(true.into()));
+    let link = Scripted::answering(TransportKind::Iroh, p);
+    let r = router(std::slice::from_ref(&link)).with_allowlist(trust.clone());
+    let mut task = stream_task(p);
+    task.channel.heartbeat_ms = 1_000;
+    let mut handle = r
+        .open_stream(p, &task, StreamOptions::default())
+        .await
+        .unwrap();
+    trust.0.store(false, Ordering::SeqCst);
+    let end = tokio::time::timeout(Duration::from_secs(20), handle.next())
+        .await
+        .expect("the stream ends");
+    assert!(
+        matches!(
+            end,
+            crate::stream::ChunkPoll::Closed(crate::stream::StreamError::TrustEnded { .. })
+        ),
+        "{end:?}"
+    );
+}
+
 #[tokio::test]
 async fn preferred_and_overrides_pick_the_first_candidate() {
     let p = peer(1);
