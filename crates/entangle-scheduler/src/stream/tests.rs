@@ -1738,6 +1738,8 @@ enum Then {
     Silent,
     /// A `Ping` every 100 ms, for ever.
     Pings,
+    /// A failed read.
+    Fails,
 }
 
 /// The read side of the same stream: `Accepted`, and once `go` is given,
@@ -1764,6 +1766,7 @@ impl crate::transport::FrameRecv for ArrivesLate {
         }
         match (self.frames.pop_front(), self.then) {
             (None, Then::Silent) => std::future::pending().await,
+            (None, Then::Fails) => Err(crate::transport::FrameError::Io("not allowed".into())),
             (None, Then::Pings) => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 Ok(Some(
@@ -2153,6 +2156,181 @@ async fn input_without_credit_ends_the_drain() {
         assert!(sent <= 6, "{sent} chunks were read with a window of 4");
     }
     executor.await.unwrap();
+}
+
+/// A submitter that got the end and goes on sending pings holds the slot of
+/// the stream until the stream's deadline, not longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pings_after_the_end_do_not_outlast_the_deadline() {
+    let (sub_io, exec_io) = raw_link(entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER);
+    let (mut sub_send, mut sub_recv) = sub_io.split();
+    let (_guest_port, driver_port) = entangle_host::stream_port(1);
+    let started = Instant::now();
+    let executor = tokio::spawn(driver::drive_executor(
+        executor_with(StreamLimits {
+            heartbeat: SEC,
+            timeout: 5 * SEC,
+            ..raw_limits()
+        }),
+        exec_io,
+        driver_port,
+        std::future::ready(Ok(())),
+        None,
+    ));
+    let pings = tokio::spawn(async move {
+        let ping = encode_frame(&Frame::Ping { seq: 1, ts_ms: 1 }).unwrap();
+        while sub_send.send(&ping).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    let reads = tokio::spawn(async move { while let Ok(Some(_)) = sub_recv.recv().await {} });
+    let report = tokio::time::timeout(Duration::from_secs(30), executor)
+        .await
+        .expect("the deadline ends the drain")
+        .unwrap();
+    assert_eq!(report.outcome, Ok(()));
+    assert!(
+        started.elapsed() >= Duration::from_millis(4_900),
+        "the pings kept it open"
+    );
+    pings.abort();
+    reads.abort();
+}
+
+/// Output that still moves when the deadline of the stream passes is cut off
+/// there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flush_does_not_outlast_the_deadline() {
+    use entangle_host::{stream_port, OUTPUT_HANDLE};
+
+    let (mut sub_io, exec_io) = raw_link(entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER);
+    let (mut port, driver_port) = stream_port(1);
+    let plugin = async move {
+        for i in 0..7u8 {
+            port.yield_chunk(OUTPUT_HANDLE, vec![i]).await?;
+        }
+        Ok(())
+    };
+    // Eight frames of one second each, and five seconds for all of them.
+    let executor = tokio::spawn(driver::drive_executor(
+        executor_with(StreamLimits {
+            heartbeat: SEC,
+            timeout: 5 * SEC,
+            ..raw_limits()
+        }),
+        slow_link(exec_io, SEC),
+        driver_port,
+        plugin,
+        None,
+    ));
+    let reads = tokio::spawn(async move {
+        let mut frames = Vec::new();
+        while let Ok(Some(bytes)) = sub_io.recv().await {
+            let frame = decode_frame(&bytes, Side::Executor).unwrap();
+            if let Frame::Ping { seq, ts_ms } = frame {
+                let _ = sub_io
+                    .send(&encode_frame(&Frame::Pong { seq, ts_ms }).unwrap())
+                    .await;
+            }
+            frames.push(frame);
+        }
+        frames
+    });
+    let report = tokio::time::timeout(Duration::from_secs(30), executor)
+        .await
+        .expect("the deadline ends the flush")
+        .unwrap();
+    assert_eq!(report.outcome, Ok(()), "the plugin itself finished");
+    let frames = reads.await.unwrap();
+    assert!(frames.iter().any(|f| matches!(f, Frame::Chunk(_))));
+    assert!(
+        !frames.iter().any(|f| matches!(f, Frame::End(_))),
+        "the flush ran on after the deadline"
+    );
+}
+
+/// A read side that delivers pings as fast as they are taken once `go` is
+/// given, and counts them.
+struct PingFlood {
+    go: Option<tokio::sync::oneshot::Receiver<()>>,
+    read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl crate::transport::FrameRecv for PingFlood {
+    async fn recv_capped(
+        &mut self,
+        _: usize,
+    ) -> Result<Option<Vec<u8>>, crate::transport::FrameError> {
+        if let Some(go) = self.go.take() {
+            let _ = go.await;
+        }
+        let seq = self.read.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as u64;
+        Ok(Some(encode_frame(&Frame::Ping { seq, ts_ms: 0 }).unwrap()))
+    }
+    async fn recv_capped_by(
+        &mut self,
+        cap: usize,
+        _: usize,
+        _: &mut (dyn for<'p> FnMut(&'p [u8]) -> usize + Send),
+    ) -> Result<Option<Vec<u8>>, crate::transport::FrameError> {
+        self.recv_capped(cap).await
+    }
+}
+
+/// A submitter that sends pings and reads nothing while the rest of the
+/// output is flushed cannot make this end queue answers without limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ping_flood_during_the_flush_ends_it() {
+    let (writer_alive, _writer_dropped) = tokio::sync::oneshot::channel::<()>();
+    let (send, _, _) =
+        crate::transport::StreamIo::from(entangle_mesh_iroh::FramedStream::from_parts(
+            StuckWriter(writer_alive),
+            SilentReader,
+            *IdentityKeyPair::from_seed(&[9; 32]).public().as_bytes(),
+            entangle_mesh_iroh::MAX_FRAME_BYTES,
+        ))
+        .into_parts();
+    let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (go, wait_for_go) = tokio::sync::oneshot::channel();
+    let flood = PingFlood {
+        go: Some(wait_for_go),
+        read: read.clone(),
+    };
+    let (_guest_port, driver_port) = entangle_host::stream_port(1);
+    let (events, mut closed) = tokio::sync::mpsc::unbounded_channel();
+    // The heartbeat and the deadline are a minute away.
+    let executor = tokio::spawn(driver::drive_executor_with(
+        executor_with(raw_limits()),
+        send,
+        Box::new(flood),
+        driver_port,
+        std::future::ready(Ok(())),
+        ExecutorOptions {
+            events: Some(events),
+            ..ExecutorOptions::default()
+        },
+    ));
+    let event = tokio::time::timeout(Duration::from_secs(20), closed.recv())
+        .await
+        .unwrap();
+    assert!(
+        matches!(event, Some(StreamEvent::Closed { .. })),
+        "{event:?}"
+    );
+    go.send(()).unwrap();
+    let report = tokio::time::timeout(Duration::from_secs(20), executor)
+        .await
+        .expect("the flood ends the flush")
+        .unwrap();
+    assert_eq!(report.outcome, Ok(()));
+    // The answers that wait, those in the writer's queue, and a few frames
+    // that were read but not answered.
+    let read = read.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        read <= driver::MAX_PENDING_FRAMES + 64,
+        "{read} pings were taken"
+    );
 }
 
 /// The submitter's heartbeat runs until the last chunk has arrived, so its
@@ -2671,6 +2849,91 @@ async fn trust_that_ends_during_the_flush_stops_it() {
     while let Ok(Some(bytes)) = sub_io.recv().await {
         let frame = decode_frame(&bytes, Side::Executor).unwrap();
         assert!(!matches!(frame, Frame::End(_)), "the end was sent");
+    }
+}
+
+/// A send half that writes an input chunk only when `permits` has a permit
+/// for it, and everything else at once.
+struct GatedInput {
+    permits: std::sync::Arc<tokio::sync::Semaphore>,
+    sent: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl crate::transport::FrameSend for GatedInput {
+    async fn send(&mut self, payload: &[u8]) -> Result<(), crate::transport::FrameError> {
+        if super::frame::is_data_frame_prefix(&payload[..super::frame::FRAME_KIND_PREFIX]) {
+            self.permits.acquire().await.unwrap().forget();
+            self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(())
+    }
+    async fn finish(&mut self) -> Result<(), crate::transport::FrameError> {
+        Ok(())
+    }
+}
+
+/// Input that waits when the submitter's trust in the executor ends stays
+/// here, whether the timer or a failed read makes the submitter look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_input_does_not_leave_after_trust_ended() {
+    for read_fails in [false, true] {
+        let task = task_with(ChannelSpec {
+            heartbeat_ms: if read_fails { 60_000 } else { 1_000 },
+            ..channel()
+        });
+        let (_, open) = fresh_submitter(&task);
+        let accepted = Frame::Accepted(AcceptedFrame {
+            observed_policy_hash: open.policy_hash,
+            channel: open.channel,
+            input_window: 8,
+            timeout_ms: open.timeout_ms,
+        });
+        let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (go, wait_for_go) = tokio::sync::oneshot::channel();
+        let io = crate::transport::StreamIo::new(
+            Box::new(GatedInput {
+                permits: permits.clone(),
+                sent: sent.clone(),
+            }),
+            Box::new(ArrivesLate {
+                frames: [encode_frame(&accepted).unwrap()].into(),
+                go: Some(wait_for_go),
+                accepted: false,
+                every: Duration::ZERO,
+                then: Then::Fails,
+            }),
+            *exec_key().public().as_bytes(),
+            crate::transport::TransportKind::Local,
+        );
+        let switch = std::sync::Arc::new(Switch::default());
+        let options = StreamOptions {
+            trust: Some(switch.clone()),
+            ..StreamOptions::default()
+        };
+        let mut handle = StreamHandle::start(io, &task, options).unwrap();
+        for i in 0..6 {
+            handle.send_input(vec![i]).await.unwrap();
+        }
+        switch.off();
+        // Dropping `go` would let the read fail too.
+        let mut go = Some(go);
+        if read_fails {
+            go.take().unwrap().send(()).unwrap();
+        }
+        let closed = tokio::time::timeout(Duration::from_secs(20), handle.next())
+            .await
+            .expect("the submitter looks again");
+        assert!(
+            matches!(closed, ChunkPoll::Closed(StreamError::TrustEnded { .. })),
+            "{closed:?}"
+        );
+        // The link is free again while the stream closes.
+        permits.add_permits(100);
+        handle.finish().await;
+        let sent = sent.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(sent <= 1, "{sent} input chunks left after trust ended");
     }
 }
 
