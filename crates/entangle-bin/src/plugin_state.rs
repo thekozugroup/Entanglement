@@ -473,7 +473,7 @@ enum Skip {
     Unchecked(String),
 }
 
-/// Asked after the cosign check whether the entry is still to be loaded.
+/// Asked whether the entry is still to be loaded ([`Kernel::load_plugin_if`]).
 type StillWanted<'a> = &'a (dyn Fn(&PluginId) -> Result<(), RuntimeError> + Send + Sync);
 
 fn is_disabled(kernel: &Kernel, entry: &PluginEntry) -> bool {

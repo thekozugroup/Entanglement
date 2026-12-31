@@ -2781,7 +2781,9 @@ before any signature work. A `SemanticEquivalent` metric package is a plugin
 too: the daemon refuses to load a listed metric id (`ENTANGLE-E0310` wrapping
 `ENTANGLE-E0759`) when a task names it with `--metric-dir`. The daemon
 re-reads the list from `config.toml` before every `plugins load` and every
-metric load, so the commands below take effect without a restart; an unreadable `config.toml` keeps the previous list (a broken edit
+metric load, so the commands below take effect without a restart. A `plugins load`
+reads it again before the plugin goes live, so a plugin that is disabled while it is
+compiled is refused too; a hot reload whose `migrate` hook (§25) has started is not. An unreadable `config.toml` keeps the previous list (a broken edit
 never re-enables a plugin) and is logged once per cause.
 
 ```bash
