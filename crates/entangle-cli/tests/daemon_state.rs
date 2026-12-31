@@ -122,12 +122,15 @@ fn a_socket_that_nobody_listens_on_is_a_stopped_daemon() {
 
 /// A daemon without a socket has read the list of disabled plugins already.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn plugins_disable_changes_nothing_while_a_daemon_cannot_be_asked() {
+async fn nothing_changes_while_a_daemon_cannot_be_asked() {
     let (home, socket) = home("# mine\n");
     let _lock = DaemonLock::for_socket(&socket).await.unwrap();
     let out = run(home.path(), &["plugins", "disable", PLUGIN]);
     assert!(!out.status.success());
     assert!(text(&out).contains("ENTANGLE-E0879"), "{}", text(&out));
+    let out = run(home.path(), &["uninstall", "--purge", "--yes"]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("ENTANGLE-E0890"), "{}", text(&out));
     assert_eq!(config(&home), "# mine\n");
 }
 
