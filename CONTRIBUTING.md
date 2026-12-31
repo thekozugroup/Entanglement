@@ -80,7 +80,8 @@ cargo vet --locked        # every dependency is audited or exempted
 After a change of `Cargo.lock`, run `cargo vet regenerate exemptions` and commit
 the result. The direct dependencies of the trust layer are pinned with `=` in the
 root `Cargo.toml`. [`supply-chain/README.md`](supply-chain/README.md) has the
-policy and says what an exemption means.
+steps for changing such a version and the policy, and says what an exemption
+means.
 
 ## Iteration sprint
 

@@ -46,6 +46,20 @@ It fetches the imported sets again and rewrites the exemptions so that the check
 passes. Read the diff before you commit it: each new or changed exemption is a
 version that nobody has reviewed.
 
+## Changing a pinned version
+
+The versions that the root `Cargo.toml` states with `=` are changed in three
+steps:
+
+1. Edit the version in the root `Cargo.toml`.
+2. `cargo update --workspace`. It changes in `Cargo.lock` only what the edit
+   needs.
+3. `cargo vet regenerate exemptions`.
+
+Without step 2, step 3 stops because `Cargo.lock` does not match `Cargo.toml`,
+and suggests `cargo generate-lockfile`. Do not run that: it resolves every
+dependency again, and step 3 then exempts all the unrelated updates.
+
 ## Auditing a crate
 
 `cargo vet suggest` lists the smallest reviews first. Read the source with

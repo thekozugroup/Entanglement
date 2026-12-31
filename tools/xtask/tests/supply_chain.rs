@@ -273,6 +273,30 @@ fn every_user_of_a_crypto_crate_asks_for_a_crypto_review() {
     assert!(users > CRYPTO.len(), "{users}");
 }
 
+/// `cargo vet regenerate exemptions` reads Cargo.lock with `--locked`, so it
+/// stops after a changed pin until the lockfile has followed.
+#[test]
+fn the_documents_name_every_step_of_a_version_change() {
+    for path in [
+        "Cargo.toml",
+        "supply-chain/README.md",
+        "docs/release/advisories.md",
+    ] {
+        let text = read(path);
+        let lock = text
+            .find("cargo update --workspace")
+            .unwrap_or_else(|| panic!("{path} does not say how Cargo.lock follows an edit"));
+        assert!(
+            text[lock..].contains("cargo vet regenerate exemptions"),
+            "{path}: the exemptions are regenerated after the lockfile"
+        );
+        assert!(
+            text.contains("cargo generate-lockfile"),
+            "{path} does not warn against the command that cargo suggests"
+        );
+    }
+}
+
 /// The exemption table is complete when `cargo vet` passes on the committed
 /// files, without fetching newer audits. That `phase-1-acceptance` needs the
 /// job is checked with the other jobs.
