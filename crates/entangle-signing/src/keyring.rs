@@ -231,7 +231,7 @@ impl TrustEntry {
 
 /// The parser's message with its line number. Its own `Display` quotes the
 /// source over several lines, which does not fit a log line or an RPC error.
-fn one_line(raw: &str, e: &toml::de::Error) -> String {
+pub(crate) fn one_line(raw: &str, e: &toml::de::Error) -> String {
     match e.span().and_then(|s| raw.get(..s.start)) {
         Some(before) => format!("line {}: {}", before.matches('\n').count() + 1, e.message()),
         None => e.message().to_owned(),

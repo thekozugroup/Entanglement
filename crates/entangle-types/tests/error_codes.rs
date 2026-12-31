@@ -46,6 +46,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-scheduler/src/submit.rs",
     // Keyring files (E0436–E0439).
     "../entangle-signing/src/keyring.rs",
+    // Revoked publisher keys (E0950-E0954, E0957).
+    "../entangle-signing/src/revocation.rs",
     // Files of a package directory (E0440, E0441).
     "../entangle-signing/src/package_io.rs",
     "../entangle-oci/src/error.rs",

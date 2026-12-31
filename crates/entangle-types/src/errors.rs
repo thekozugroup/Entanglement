@@ -46,6 +46,7 @@
 //! | E0900       | I/O                            |
 //! | E0920–E0939 | Operator log and trace stores: `entangle logs`, `entangle trace` (`entangle_observability::QueryError`, `entangle-bin` RPC `logs/read`, `trace/get`; E0920–E0924 in use) |
 //! | E0940–E0949 | Plugin distribution, CLI side (`entangle-cli` `cmd::dist`, `cmd::pack`, `cmd::mirror`, `cmd::repro`): untrusted publisher keys in a pack (E0940), `entangle pack` inputs and output (E0941), floating WIT imports (E0942), unpinned or overridden Rust toolchain (E0943), damaged mirror setting (E0944), a package that is not what was asked for (E0945), a refused downgrade (E0946), an OCI publisher pin mismatch or damaged pin file (E0947), a `--trust-pack-keys` list that is not the pack's unknown keys (E0948), an `--out` that is not a package directory (E0949) |
+//! | E0950–E0957 | Revoked publisher keys (`entangle_signing::RevocationError`, `RevokedKey`; `entangle-cli` `cmd::trust` for E0955 and E0956) |
 //! | E9999       | Internal / unexpected          |
 //!
 //! Other crates layer their own codes into the gaps between these ranges —
