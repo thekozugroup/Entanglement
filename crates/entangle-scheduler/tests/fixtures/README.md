@@ -17,6 +17,11 @@ the `wasm32-wasip2` target at test time.
 
 **Rebuild**: `bash build.sh` (from this directory or anywhere).
 
+The build gives the same bytes in every checkout and with every
+`CARGO_HOME`: `build.sh` sources
+[`scripts/fixture-env.sh`](../../../../scripts/fixture-env.sh). CI compares the
+files with a rebuild on x86_64 Linux; a build on another system is not compared.
+
 The source of truth is the plugin directory; these blobs are reproducible from
 it with the script above. They are unsigned: each test signs them with a
 throwaway publisher key, exactly like the `hello-pong.wasm` host fixture.
