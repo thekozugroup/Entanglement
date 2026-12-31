@@ -36,11 +36,12 @@ cargo run --release -p entangle-cli -- doctor
 cargo run --release -p entangle-cli -- plugins list
 ```
 
-Or `--allow-local` to skip the daemon and use an in-process kernel.
+`--allow-local` runs one plugin command in an in-process kernel instead of the
+daemon. That kernel ends with the command, so nothing stays loaded.
 
 ## §16 acceptance tests
 
-Every spec change adds an ATC ID and a test. The test name maps to the ATC ID (lowercased, hyphen → underscore): `ATC-MAN-1` → `fn atc_man_1_<slug>`. The matrix runner at `crates/entangle-atc-matrix` scrapes them.
+Every spec change adds an ATC ID and a test. The test name maps to the ATC ID (lowercased, hyphen → underscore): `ATC-MAN-1` → `fn atc_man_1_<slug>`. The matrix runner in `crates/entangle-atc-matrix/tests/matrix.rs` finds them by name and fails when an ID of the spec has no running test.
 
 ## Code review
 
@@ -48,7 +49,7 @@ PRs need 1 maintainer approval (per spec §12.1 role policy). Tier-5 / signing /
 
 ## Style
 
-- `#![forbid(unsafe_code)]` is the workspace default. `unsafe` requires security-lead approval.
+- `#![forbid(unsafe_code)]` is the default for library crates. `unsafe` exists in `entangle-sandbox`, `entangle-aot`, `entangle-sdk` and one function of `entangle-cli`; anywhere else it requires security-lead approval. Every `unsafe` block needs a `SAFETY` comment.
 - Every public item gets a `///` doc comment. `cargo doc --workspace --no-deps` must pass with `RUSTDOCFLAGS='-D warnings'`.
 - Use the existing `entangle-observability` crate for tracing setup; don't construct your own subscriber.
 - Capability surfaces, error codes, and ATC IDs follow the spec — don't invent new ones without spec changes.
@@ -56,8 +57,8 @@ PRs need 1 maintainer approval (per spec §12.1 role policy). Tier-5 / signing /
 ## Testing patterns
 
 - Unit tests in `src/<mod>.rs` `#[cfg(test)]`. Integration tests in `tests/<scenario>.rs`.
-- Tests that mutate `current_dir` or environment variables: mark `#[ignore = "mutates state"]` and document the run command.
-- Don't depend on `wasm32-wasip2` being installed in test code; commit pre-built fixtures (e.g. `crates/entangle-host/tests/fixtures/hello-pong.wasm`).
+- Tests set their own `HOME` and environment for the programs they start, and do not use the real home directory. A test that must change its own process's environment gets its own test program.
+- Prefer committed, pre-built components (e.g. `crates/entangle-host/tests/fixtures/hello-pong.wasm`) in tests. Some tests check the build itself and need the `wasm32-wasip2` target, and a few also the crates.io registry: `hello_world_e2e` in `entangle-runtime`, and `authoring`, `catalog`, `package_inputs` and `reproducible` in `entangle-cli`. The CI `test` job installs the target.
 
 ## Filing an issue
 
@@ -85,9 +86,9 @@ certify crates as they review them.
 `.iterations/` carries a snapshot of the 80-iteration completion sprint that
 took the codebase from Phase-1-complete to Phase-2-scaffolded. See
 `.iterations/PLAN.md` for the criteria list and `LOG.md` for the per-iter
-grading record. Phase-2 implementers can use the criteria as a punch list:
-each item that returned `NotImplemented` has a stable error code and a unit
-test pinning the contract.
+grading record. It is a record, not a task list: of the items it names as
+`NotImplemented`, only the `Attested` integrity policy still is. What is not
+done today is in [`STATUS.md`](STATUS.md).
 
 ## Bus factor
 
