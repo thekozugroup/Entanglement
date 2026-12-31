@@ -1,5 +1,8 @@
-//! The configuration example of `docs/architecture.md` §9.4 is a file the
-//! daemon accepts.
+//! The parser and the value checks of the daemon accept the configuration
+//! example of `docs/architecture.md` §9.4.
+//!
+//! Not covered: the start of the daemon. The example has `multi_node = true`,
+//! so the daemon starts with it only when `peers.toml` has a trusted peer.
 //!
 //! The example is read from the document, not copied, and goes through
 //! `load_config` and `Config::validate`, the same calls `entangled` makes.
