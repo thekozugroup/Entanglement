@@ -79,7 +79,7 @@ mod links;
 mod serve;
 mod stream_io;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -701,6 +701,9 @@ pub struct TransportRouter {
     connect_backoff: Duration,
     /// When each (peer, transport) last failed to connect.
     connect_failures: Mutex<HashMap<(PeerId, TransportKind), tokio::time::Instant>>,
+    /// The transports whose last try for a peer got no answer. Kept until a
+    /// try over them is answered; it does not change the routing.
+    unanswered: Mutex<HashSet<(PeerId, TransportKind)>>,
     /// The capability tokens presented on task frames and stream `Open`s.
     capability_tokens: Option<Arc<dyn crate::capability::CapabilityTokens>>,
     /// Who may be given work, asked for every request and stream.
@@ -730,6 +733,7 @@ impl TransportRouter {
             connect_timeout: DEFAULT_ATTEMPT_CONNECT_TIMEOUT,
             connect_backoff: DEFAULT_CONNECT_BACKOFF,
             connect_failures: Mutex::new(HashMap::new()),
+            unanswered: Mutex::new(HashSet::new()),
             capability_tokens: None,
             allowlist: None,
         }
@@ -781,6 +785,7 @@ impl TransportRouter {
         drop(links);
         // Failures of the previous link say nothing about this one.
         self.connect_failures.lock().retain(|(_, k), _| *k != kind);
+        self.unanswered.lock().retain(|(_, k)| *k != kind);
     }
 
     /// Take the `kind` transport out of a router in use, if it is there.
@@ -853,6 +858,29 @@ impl TransportRouter {
     /// The transport that last carried traffic to `peer`.
     pub fn last_route(&self, peer: &PeerId) -> Option<RouteRecord> {
         self.records.lock().get(peer).cloned()
+    }
+
+    /// The transports whose last try for `peer` got no answer: no connection,
+    /// or nothing came back after the request was sent. Attempts restricted to
+    /// one transport (diagnostics) are not counted.
+    pub fn unanswered(&self, peer: &PeerId) -> Vec<TransportKind> {
+        let unanswered = self.unanswered.lock();
+        TransportKind::NEGOTIATION_ORDER
+            .into_iter()
+            .filter(|kind| unanswered.contains(&(*peer, *kind)))
+            .collect()
+    }
+
+    /// Note that the last try for `peer` over `kind` got no answer.
+    pub(crate) fn note_no_answer(
+        &self,
+        peer: PeerId,
+        kind: TransportKind,
+        only: Option<TransportKind>,
+    ) {
+        if only.is_none() {
+            self.unanswered.lock().insert((peer, kind));
+        }
     }
 
     /// What the router would try for `peer` right now, and what it would
@@ -974,6 +1002,11 @@ impl TransportRouter {
     ) {
         if only.is_some() {
             return;
+        }
+        if failed {
+            self.note_no_answer(peer, kind, only);
+        } else {
+            self.unanswered.lock().remove(&(peer, kind));
         }
         let mut failures = self.connect_failures.lock();
         if failed {
@@ -1136,31 +1169,38 @@ impl TransportRouter {
                     })
                 }
                 Err(LinkError::Transport(reason)) => {
+                    self.note_no_answer(peer, kind, only);
                     return Err(RouteError::Failed {
                         peer,
                         transport: kind,
                         reason,
                         timed_out: false,
                         silent: false,
-                    })
+                    });
                 }
                 Err(LinkError::Silent(reason)) => {
+                    self.note_no_answer(peer, kind, only);
                     return Err(RouteError::Failed {
                         peer,
                         transport: kind,
                         reason,
                         timed_out: false,
                         silent: true,
-                    })
+                    });
                 }
                 Err(LinkError::TimedOut(reason)) => {
+                    // A task that ran out of its time says nothing about the
+                    // path; a control frame is answered at once.
+                    if limits.is_none_or(|l| l.progress_frame.is_none()) {
+                        self.note_no_answer(peer, kind, only);
+                    }
                     return Err(RouteError::Failed {
                         peer,
                         transport: kind,
                         reason,
                         timed_out: true,
                         silent: false,
-                    })
+                    });
                 }
             }
         }
@@ -1264,6 +1304,7 @@ impl TransportRouter {
                     | LinkError::Silent(reason)
                     | LinkError::TimedOut(reason),
                 ) => {
+                    self.note_no_answer(peer, kind, None);
                     self.count_stream("transport_error", Some(kind));
                     return Err(StreamError::Transport(
                         RouteError::Failed {

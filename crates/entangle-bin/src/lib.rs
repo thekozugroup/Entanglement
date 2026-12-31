@@ -45,6 +45,7 @@ pub mod ceiling;
 pub mod config;
 pub mod configedit;
 pub mod diag;
+pub mod last_seen;
 pub mod log_rotation;
 pub mod maintenance;
 pub mod mesh;

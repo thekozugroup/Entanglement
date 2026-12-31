@@ -231,6 +231,7 @@ fn a_background_loop_that_ends_ends_the_daemon() {
         "worker-reports",
         "rtt-prober",
         "reputation-saver",
+        "last-seen",
         "mesh-announcer",
         "mdns-browser",
         "metrics-server",

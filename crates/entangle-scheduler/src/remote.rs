@@ -737,6 +737,11 @@ impl RemoteDispatch {
             // The task ran into its own timeout (plus the overhead): never
             // retryable — it would only run into it again.
             Err(_elapsed) => {
+                // The router's future was dropped before it could note this.
+                // A task that runs out of its time says nothing about the path.
+                if let Some(kind) = attempt.get().filter(|_| !is_task) {
+                    self.router.note_no_answer(peer, kind, only);
+                }
                 self.cancel_overdue(peer, running_task, &frame);
                 return RoundTrip::failed(
                     DispatchError::RemoteTransport {

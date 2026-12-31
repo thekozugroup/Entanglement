@@ -1051,3 +1051,95 @@ async fn a_new_link_does_not_inherit_connect_failures() {
     r.add_link(Scripted::answering(TransportKind::Local, p));
     assert_eq!(r.plan(&p).candidates[0].transport, TransportKind::Local);
 }
+
+/// What `diag mesh` reports as the paths whose last try got no answer: a
+/// failed connect or a request that nothing came back for, until a try over
+/// the transport is answered. It is kept per transport.
+#[tokio::test]
+async fn the_transports_whose_last_try_got_no_answer_are_kept() {
+    use TransportKind::{Iroh, Tailscale};
+    const UP: usize = 0;
+    const NO_CONNECT: usize = 1;
+    const NO_ANSWER: usize = 2;
+    let p = peer(1);
+    let switched = |kind| {
+        let mode = Arc::new(AtomicUsize::new(UP));
+        let seen = Arc::clone(&mode);
+        let link = Scripted::new(kind, p, move || match seen.load(Ordering::SeqCst) {
+            UP => Ok(Vec::new()),
+            NO_CONNECT => Err(LinkError::Connect("refused".into())),
+            _ => Err(LinkError::Transport("reset".into())),
+        });
+        (link, mode)
+    };
+    let (ts, ts_mode) = switched(Tailscale);
+    let (iroh, iroh_mode) = switched(Iroh);
+    let r = router(&[ts, iroh]).with_connect_backoff(Duration::ZERO);
+
+    // The connect failed over one transport; the other answered.
+    ts_mode.store(NO_CONNECT, Ordering::SeqCst);
+    r.request(p, b"x", None).await.unwrap();
+    assert_eq!(r.unanswered(&p), [Tailscale]);
+    assert_eq!(r.unanswered(&peer(2)), []);
+
+    // An answer over that transport clears it.
+    ts_mode.store(UP, Ordering::SeqCst);
+    r.request(p, b"x", None).await.unwrap();
+    assert_eq!(r.unanswered(&p), []);
+
+    // Sent and never answered. A transport that was not tried is not named.
+    ts_mode.store(NO_ANSWER, Ordering::SeqCst);
+    r.request(p, b"x", None).await.unwrap_err();
+    assert_eq!(r.unanswered(&p), [Tailscale]);
+
+    // A diagnostic request, restricted to one transport, notes nothing and
+    // clears nothing.
+    iroh_mode.store(NO_ANSWER, Ordering::SeqCst);
+    r.request(p, b"x", Some(Iroh)).await.unwrap_err();
+    ts_mode.store(UP, Ordering::SeqCst);
+    r.request(p, b"x", Some(Tailscale)).await.unwrap();
+    assert_eq!(r.unanswered(&p), [Tailscale]);
+
+    // A new link starts afresh.
+    r.add_link(Scripted::answering(Tailscale, p));
+    assert_eq!(r.unanswered(&p), []);
+}
+
+/// A task that ran out of its time says nothing about the path, a control
+/// frame that was not answered does, also when the caller gave up first.
+#[tokio::test(start_paused = true)]
+async fn a_late_answer_counts_against_a_path_only_for_a_control_frame() {
+    use TransportKind::Iroh;
+    let p = peer(1);
+    let late = || Scripted::new(Iroh, p, || Err(LinkError::TimedOut("late".into())));
+    let limits = |progress_frame| ExchangeLimits {
+        total: Duration::from_secs(1),
+        silence: None,
+        max_response_bytes: MAX_FRAME_BYTES,
+        progress_frame,
+    };
+    for (progress_frame, expected) in [(Some(Vec::new()), &[][..]), (None, &[Iroh][..])] {
+        let r = router(&[late()]);
+        let limits = limits(progress_frame);
+        r.request_within(
+            p,
+            &|| Vec::new(),
+            None,
+            &AttemptCell::default(),
+            None,
+            Some(&limits),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(r.unanswered(&p), expected);
+    }
+
+    // The question for a report is given up before the link ever answers.
+    let r = Arc::new(router(&[Scripted::silent(Iroh, p)]));
+    let remote = crate::RemoteDispatch::with_router(Arc::clone(&r));
+    remote
+        .worker_report(p, Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert_eq!(r.unanswered(&p), [Iroh]);
+}

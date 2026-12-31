@@ -43,7 +43,9 @@ pub struct TrustedPeer {
     pub trust: TrustLevel,
     /// Unix seconds when this peer was paired.
     pub paired_at: u64,
-    /// Unix seconds; updated when peer last successfully authenticated.
+    /// Unix seconds when the peer last answered, if the file says so. The
+    /// program does not write it: it keeps those times in a file of its own,
+    /// see [`crate::PeerStore::last_seen`].
     pub last_seen_at: Option<u64>,
     /// Human-readable note.
     #[serde(default)]
