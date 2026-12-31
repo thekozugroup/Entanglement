@@ -521,7 +521,9 @@ fn a_tag_outside_main_stops_the_release() {
 
 /// Spec 12.1: an old rotation note, or one that shows a role with fewer than two
 /// holders, stops the tag run and the publishing run. `rotation-note-check`
-/// checks both (tools/xtask/tests/governance.rs), so no step may only warn.
+/// checks both (tools/xtask/tests/governance.rs). Its result must stop the run;
+/// a warning about something else, such as the activity of the holders, may not
+/// replace it.
 #[test]
 fn the_rotation_note_gate_stops_both_runs() {
     for (file, job, trial) in [
@@ -543,9 +545,11 @@ fn the_rotation_note_gate_stops_both_runs() {
             "{file}"
         );
         assert_eq!(gate["continue-on-error"].as_str(), trial, "{file}");
-        for (name, job) in jobs(&doc) {
-            assert!(!scripts(job).contains("::warning::"), "{file} {name}");
-        }
+        let all: String = jobs(&doc)
+            .into_iter()
+            .map(|(_, job)| scripts(job))
+            .collect();
+        assert_eq!(all.matches("rotation-note-check").count(), 1, "{file}");
     }
 }
 
