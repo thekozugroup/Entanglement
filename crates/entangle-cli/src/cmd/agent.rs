@@ -854,6 +854,10 @@ async fn launch(
     if let Some(hosts) = hosts {
         eprintln!("{hosts}");
     }
+    if let Some(stop) = *stop.borrow() {
+        // Asked to stop since the last look: do not start the agent.
+        return Ok(stop.exit_code());
+    }
     let mut child = cmd.spawn().with_context(not_found)?;
     if let (Some(group), Some(pid)) = (&mut group, child.id()) {
         group.agent_started(pid).await;

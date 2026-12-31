@@ -323,7 +323,11 @@ pub fn read_pack(bytes: &[u8]) -> Result<OfflinePack> {
     let mut seen_ids = std::collections::BTreeSet::new();
     let mut packages = Vec::with_capacity(index.packages.len());
     for entry in &index.packages {
-        if entry.file != format!("packages/{}.tar.zst", entry.sha256) {
+        let hex = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+        if entry.sha256.len() != 64
+            || !entry.sha256.bytes().all(hex)
+            || entry.file != format!("packages/{}.tar.zst", entry.sha256)
+        {
             return Err(bad(format!(
                 "index entry for {:?} names file {:?}, which is not packages/<sha256>.tar.zst",
                 entry.plugin_id, entry.file
@@ -603,14 +607,24 @@ mod tests {
 
         // Text of the index stays on the line of the error.
         let forged = "x\nPASS: signature verified";
-        let mut names = [index.clone(), index.clone(), index.clone(), index.clone()];
+        let mut names = std::array::from_fn::<_, 5, _>(|_| index.clone());
         names[0].packages[0].plugin_id = forged.into();
         names[1].packages[0].plugin_id = forged.into();
         names[1].packages[0].file = "zz".into();
         names[2].packages[0].publisher = forged.into();
         names[3].keys[0].fingerprint = forged.into();
+        // The pack holds an entry with this name too.
+        let forged_file = format!("packages/{forged}.tar.zst");
+        names[4].packages[0].sha256 = forged.into();
+        names[4].packages[0].file = forged_file.clone();
         for index in &names {
-            let e = read_pack(&assemble(index, &[(&file, &good)])).unwrap_err();
+            let held = [(file.as_str(), good.as_slice()), (&forged_file, &good)];
+            let held = if index.packages[0].file == forged_file {
+                &held[1..]
+            } else {
+                &held[..1]
+            };
+            let e = read_pack(&assemble(index, held)).unwrap_err();
             let e = e.to_string();
             assert!(e.contains(r"x\nPASS") && !e.contains('\n'), "{e}");
         }

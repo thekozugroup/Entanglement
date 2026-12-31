@@ -86,12 +86,16 @@ fn run_quiet(profile: &SandboxProfile, plan: &Plan) -> Result<bool, String> {
 
 /// Whether the `bwrap` of `host` can run `true` with the namespaces, mounts and
 /// the filter that a plugin without network gets (blocking; spawns a
-/// short-lived child). `None` when there is no `bwrap` or no `true`.
+/// short-lived child, two if the first one fails, because the answer holds for
+/// the life of the process). `None` when there is no `bwrap` or no `true`, or
+/// when `bwrap` could not be started.
 #[cfg(target_os = "linux")]
 pub fn bubblewrap_runs(host: &crate::probe::HostSupport) -> Option<bool> {
     let (bwrap, truth) = (host.bubblewrap.as_ref()?, find(TRUES)?);
     let plan = crate::plan::bubblewrap(bwrap, host, crate::plan::NetworkIsolation::Denied);
-    Some(run_quiet(&trial_profile(truth), &plan) == Ok(true))
+    let profile = trial_profile(truth);
+    let run = || run_quiet(&profile, &plan).ok();
+    Some(run()? || run()?)
 }
 
 /// Where `true` is looked for.
