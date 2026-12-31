@@ -53,6 +53,7 @@ fn report(slots: u32, running: u32, plugins: &[&str]) -> WorkerReport {
             })
             .collect(),
         plugins_omitted: 0,
+        custom: vec![],
     }
 }
 
@@ -332,7 +333,7 @@ fn every_requirement_has_its_reason() {
         .set_report_status(&peer(1), ReportStatus::OtherVersion(2));
     assert!(s
         .refusal()
-        .ends_with("speaks scheduler protocol 2, this node 3"));
+        .ends_with("speaks scheduler protocol 2, this node 4"));
     s.pool
         .set_report_status(&peer(1), ReportStatus::NotAuthorized);
     assert!(s.refusal().ends_with("does not accept work from this node"));

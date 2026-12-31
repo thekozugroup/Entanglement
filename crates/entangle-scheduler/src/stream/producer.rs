@@ -27,7 +27,9 @@ pub trait StreamExecutor: std::fmt::Debug + Send + Sync {
     /// identity. `Err` with the text that the peer is told.
     fn serves(&self, plugin: &PluginId) -> Result<[u8; 32], String>;
 
-    /// Run `plugin` on `input`: read further input from `port` and write the
+    /// Run `plugin` on `input`, if `component` is still the digest that
+    /// [`StreamExecutor::serves`] gives for it, and fail otherwise: the peer
+    /// was told that this is what runs. Read further input from `port` and write the
     /// output to it. Return when the output is complete, or with an error
     /// text after `timeout_ms` at the latest.
     ///
@@ -39,6 +41,7 @@ pub trait StreamExecutor: std::fmt::Debug + Send + Sync {
         input: Vec<u8>,
         port: StreamPort,
         timeout_ms: u64,
+        component: [u8; 32],
     ) -> Result<(), String>;
 }
 
@@ -70,10 +73,7 @@ impl StreamExecutor for KernelExecutor {
         }
         // The version that answers for `plugin` after a hot reload.
         self.0
-            .resolve(plugin)
-            .and_then(|current| self.0.loaded_source(&current))
-            .and_then(|source| blake3::Hash::from_hex(source.artifact_digest).ok())
-            .map(|digest| *digest.as_bytes())
+            .component(plugin)
             .ok_or_else(|| format!("plugin {plugin} is not loaded on this node"))
     }
 
@@ -83,9 +83,10 @@ impl StreamExecutor for KernelExecutor {
         input: Vec<u8>,
         port: StreamPort,
         timeout_ms: u64,
+        component: [u8; 32],
     ) -> Result<(), String> {
         self.0
-            .invoke_stream(&plugin, &input, port, timeout_ms)
+            .invoke_stream_pinned(&plugin, &input, port, timeout_ms, Some(component))
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())

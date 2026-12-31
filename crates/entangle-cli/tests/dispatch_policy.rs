@@ -10,6 +10,9 @@ use tempfile::TempDir;
 
 const PLUGIN: &str = "0123456789abcdef0123456789abcdef/demo@0.1.0";
 
+/// One case for each option that an earlier daemon does not know.
+const NEW_FLAGS: &[&[&str]] = &[&["--assume-deterministic"]];
+
 /// The requests a played daemon got.
 #[derive(Clone, Default)]
 struct Requests(Arc<Mutex<Vec<serde_json::Value>>>);
@@ -91,7 +94,7 @@ fn dispatch(home: &TempDir, flags: &[&str]) -> assert_cmd::assert::Assert {
 /// what the flag asks for, so it is not asked at all.
 #[test]
 fn a_daemon_that_would_ignore_an_option_gets_no_task() {
-    for flags in [&["--assume-deterministic"][..]] {
+    for flags in NEW_FLAGS {
         let home = TempDir::new().unwrap();
         let requests = daemon(&home, None);
         let out = dispatch(&home, flags).failure();

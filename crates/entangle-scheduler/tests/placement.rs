@@ -15,9 +15,9 @@ use entangle_scheduler::capability::CapabilityGate;
 use entangle_scheduler::transport::{DialTarget, Link, LinkError, Outbound, StreamIo};
 use entangle_scheduler::wire::{decode_request, ControlAction, RequestFrame};
 use entangle_scheduler::{
-    AttemptKind, DispatchError, DispatchResult, Dispatcher, NodeCapabilities, RemoteDispatch,
-    RemoteTaskServer, ReportPoller, ReportStatus, ReputationReason, RetryCause, SpeculationConfig,
-    StaticAllowlist, TransportKind, TransportRouter, WorkerInfo, WorkerPool,
+    AttemptKind, DispatchError, DispatchResult, Dispatcher, NodeCapabilities, Offer,
+    RemoteDispatch, RemoteTaskServer, ReportPoller, ReportStatus, ReputationReason, RetryCause,
+    SpeculationConfig, StaticAllowlist, TransportKind, TransportRouter, WorkerInfo, WorkerPool,
 };
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::peer_id::PeerId;
@@ -185,6 +185,7 @@ impl World {
                     Arc::new(StaticAllowlist::new().allow(me)),
                     Arc::new(gate),
                 )
+                .with_offer(Offer::new(info.clone()))
                 .with_capabilities(Arc::new(NodeCapabilities::new(
                     kernel.clone(),
                     info.clone(),

@@ -18,7 +18,7 @@ use entangle_mesh_local::{Discovery, DiscoveryConfig, HardwareAdvert, LocalPeer}
 use entangle_peers::PeerStore;
 use entangle_runtime::{Kernel, KeyringSource};
 use entangle_scheduler::{
-    Dispatcher, NodeCapabilities, PeerDirectory, RemoteDispatch, ReportPoller, WorkerInfo,
+    Dispatcher, NodeCapabilities, Offer, PeerDirectory, RemoteDispatch, ReportPoller, WorkerInfo,
     WorkerPool,
 };
 use entangle_signing::{IdentityKeyPair, Keyring};
@@ -217,6 +217,13 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let iroh_on = remote::scheduler_transport_enabled(&cfg.mesh.transports);
     let local_on = cfg.mesh.transports.iter().any(|t| t == "local");
     let tailscale_on = entangle_bin::tailscale::enabled(&cfg.mesh);
+    // This node as a place for tasks: told to peers, checked when they send a
+    // task, and a candidate for the tasks that start here.
+    let hardware = detect_hardware();
+    let this_node = WorkerInfo {
+        cost: cfg.scheduler.cost,
+        ..capabilities::describe(local_peer_id, "this node", &hardware)
+    };
     let servers = if iroh_on || local_on || tailscale_on {
         let revocations = Arc::new(entangle_peers::RevocationStore::at(
             config_dir.join(entangle_peers::REVOCATIONS_FILE),
@@ -228,27 +235,19 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             &peer_store,
             Some(registry.clone()),
         )?;
-        Some(entangle_bin::mesh::scheduler_servers(
+        let servers = entangle_bin::mesh::scheduler_servers(
             kernel.clone(),
             peer_store.clone(),
             identity.clone(),
             Some(registry.clone()),
             gate,
-        ))
+        );
+        Some(servers.with_offer(Offer::new(this_node.clone())))
     } else {
         None
     };
-    // This node as a place for tasks: told to peers, and a candidate for the
-    // tasks that start here.
-    let hardware = detect_hardware();
-    let mut node = NodeCapabilities::new(
-        kernel.clone(),
-        WorkerInfo {
-            cost: cfg.scheduler.cost,
-            ..capabilities::describe(local_peer_id, "this node", &hardware)
-        },
-    )
-    .with_task_slots(cfg.scheduler.task_slots);
+    let mut node =
+        NodeCapabilities::new(kernel.clone(), this_node).with_task_slots(cfg.scheduler.task_slots);
     if let Some(servers) = &servers {
         node = node.with_streams(Arc::clone(&servers.streams));
     }

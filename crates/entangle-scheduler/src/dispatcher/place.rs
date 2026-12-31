@@ -18,14 +18,15 @@ use crate::report::{NodeCapabilities, PluginState};
 use crate::report_poll::ReportPoller;
 use crate::reserve::{PlacementRequest, PlacementView};
 use crate::retry::RetryCause;
+use crate::wire::RemoteErrorCode;
 use crate::worker::Reservation;
 
 /// How long a task that nobody seems to be able to run waits for new reports,
 /// at most; never longer than half of its own time.
 const MAX_REFRESH_WAIT: Duration = Duration::from_secs(2);
 
-/// How often a task moves on because a node does not have its plugin loaded.
-/// Each move sends the input again.
+/// How often a task moves on because a node did no work, for example because
+/// the plugin is not loaded there. Each move sends the input again.
 pub const MAX_REFUSALS: usize = 8;
 
 /// A node chosen for an attempt, with the attempt counted on it.
@@ -68,6 +69,31 @@ fn asks_for_nothing(spec: &ResourceSpec) -> bool {
         && spec.custom.values().all(|need| *need == 0.0)
 }
 
+/// A refusal with `why`, as a reason not to choose the node.
+const fn refusal(why: RemoteErrorCode) -> Exclusion {
+    match why {
+        RemoteErrorCode::PluginNotLoaded => Exclusion::PluginRefused,
+        other => Exclusion::Refused(other),
+    }
+}
+
+/// Say of the nodes that answered and did no work what they answered, instead
+/// of only that they were asked already.
+fn name_refusals(
+    mut error: PlacementError,
+    refused: &[(PeerId, RemoteErrorCode)],
+) -> PlacementError {
+    if let PlacementError::NoMatch(no_match) = &mut error {
+        for node in &mut no_match.nodes {
+            let answer = refused.iter().find(|(peer, _)| *peer == node.peer_id);
+            if let (Some((_, why)), [Exclusion::Used]) = (answer, node.reasons.as_slice()) {
+                node.reasons = vec![refusal(*why)];
+            }
+        }
+    }
+    error
+}
+
 /// The replicas without which `policy` accepts nothing.
 fn least_replicas(policy: &IntegrityPolicy) -> usize {
     match policy {
@@ -103,7 +129,7 @@ impl Dispatcher {
         self
     }
 
-    fn view(&self) -> PlacementView<'_> {
+    pub(super) fn view(&self) -> PlacementView<'_> {
         PlacementView {
             ttl: self.worker_ttl,
             reputation: self.verifier.reputation(),
@@ -322,13 +348,13 @@ impl Dispatcher {
         }
     }
 
-    /// The next node after `refused` nodes, the last one just now, did not
-    /// have the plugin loaded. The error names them.
+    /// The next node after `refused` nodes, the last one just now, did no
+    /// work. The error names them and what they answered.
     pub(super) async fn after_refusal(
         &self,
         ctx: &SlotCtx,
         tried: &HashSet<PeerId>,
-        refused: &[PeerId],
+        refused: &[(PeerId, RemoteErrorCode)],
     ) -> Result<Reservation, PlacementError> {
         if refused.len() > MAX_REFUSALS {
             let names = self.workers.snapshot(self.worker_ttl);
@@ -336,28 +362,30 @@ impl Dispatcher {
                 plugin: Some(ctx.task.plugin.clone()),
                 nodes: refused
                     .iter()
-                    .map(|peer| ExcludedNode {
+                    .map(|(peer, why)| ExcludedNode {
                         peer_id: *peer,
                         name: Some(
                             names
                                 .get(peer)
                                 .map_or_else(String::new, |w| w.info.display_name.clone()),
                         ),
-                        reasons: vec![Exclusion::PluginRefused],
+                        reasons: vec![refusal(*why)],
                     })
                     .collect(),
                 ..NoMatch::default()
             })));
         }
-        let refusal = match self.claim(ctx, tried, false) {
+        let nobody = match self.claim(ctx, tried, false) {
             Ok(place) => return Ok(place),
             Err(e) => e,
         };
         let left = ctx.deadline.saturating_duration_since(Instant::now());
         if self.refresh_reports(left).await && Instant::now() < ctx.deadline {
-            return self.claim(ctx, tried, false);
+            return self
+                .claim(ctx, tried, false)
+                .map_err(|e| name_refusals(e, refused));
         }
-        Err(refusal)
+        Err(name_refusals(nobody, refused))
     }
 
     /// One attempt on this node's kernel.
@@ -387,13 +415,14 @@ impl Dispatcher {
                 outcome,
             }
         };
-        // Unloaded since it was chosen. Without a description of this node
+        // Unloaded or replaced since it was chosen. Without a description of this node
         // it was not chosen for the plugin, and the error of the kernel stands.
         let refused = self.local.is_some()
             && matches!(
                 &replica.outcome,
                 Err(DispatchError::Runtime(
                     entangle_runtime::RuntimeError::NotLoaded(_)
+                        | entangle_runtime::RuntimeError::ComponentMismatch { .. }
                 ))
             );
         (replica, refused.then_some(RetryCause::Refused))

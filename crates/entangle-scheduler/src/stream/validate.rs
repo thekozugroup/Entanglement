@@ -115,6 +115,12 @@ pub fn validate_submit(task: &StreamingTask) -> Result<PolicyEnvelope, StreamErr
             reason: "must be greater than 0".into(),
         });
     }
+    if let Err(e) = task.resources.validate() {
+        return Err(StreamError::InvalidTask {
+            field: "resources",
+            reason: e.to_string(),
+        });
+    }
     let actual = task.input.len() as u64;
     if actual > task.max_input_bytes {
         return Err(StreamError::InputTooLarge {

@@ -53,6 +53,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod admission;
 mod bytes_codec;
 pub mod capability;
 pub mod determinism;
@@ -72,9 +73,11 @@ pub mod stream;
 pub mod submit;
 pub mod transport;
 pub mod wire;
+pub mod wire_resources;
 pub mod work_unit;
 pub mod worker;
 
+pub use admission::{Offer, RefusedMetric};
 pub use capability::{CapabilityGate, CapabilityTokens, HeldToken, StaticTokens};
 pub use dispatcher::{
     Attempt, AttemptKind, AttemptOutcome, DispatchError, DispatchResult, Dispatcher,

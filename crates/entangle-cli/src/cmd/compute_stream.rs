@@ -75,7 +75,7 @@ use entangle_scheduler::stream::{
 };
 use entangle_scheduler::transport::{build_router, RouterInputs};
 use entangle_scheduler::{
-    HeldToken, PeerDirectory, RoutePolicy, StaticAllowlist, StaticTokens, TransportKind,
+    HeldToken, Offer, PeerDirectory, RoutePolicy, StaticAllowlist, StaticTokens, TransportKind,
     TransportRouter, Workload,
 };
 use entangle_signing::{IdentityKeyPair, Keyring};
@@ -814,6 +814,17 @@ fn with_notes(error: anyhow::Error, notes: &[String]) -> anyhow::Error {
     }
 }
 
+/// What this machine has, for a stream that runs in this process.
+fn this_node(identity: &IdentityKeyPair) -> Offer {
+    let hardware = entangle_mesh_local::hardware::detect();
+    let peer = PeerId::from_public_key_bytes(identity.public().as_bytes());
+    Offer::new(entangle_bin::capabilities::describe(
+        peer,
+        "this node",
+        &hardware,
+    ))
+}
+
 async fn run_local(a: &StreamArgs, task: &StreamingTask, plugin: &PluginId) -> anyhow::Result<()> {
     let keyring = Keyring::load(&config::keyring_path())?;
     // The same config-honouring kernel as `compute dispatch --allow-local`:
@@ -845,7 +856,8 @@ async fn run_local(a: &StreamArgs, task: &StreamingTask, plugin: &PluginId) -> a
         kernel,
         Arc::new(StaticAllowlist::new().allow(submitter_id)),
         executor.clone(),
-    );
+    )
+    .with_offer(this_node(&executor));
     let (sub_io, exec_io) = entangle_mesh_iroh::duplex_pair(
         *submitter.public().as_bytes(),
         *executor.public().as_bytes(),

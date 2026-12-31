@@ -5,8 +5,9 @@
 //! executors. When an attempt fails in a way that says nothing about the
 //! task — the connection or the executor was lost (`Transport`,
 //! `PeerLost`), the executor could not be reached when opening, it did no
-//! work because it has too many streams (`Busy`) or does not have the plugin
-//! (`PluginNotLoaded`), or the scheduler preempted a stall to reassign it
+//! work because it has too many streams (`Busy`), does not have the plugin
+//! (`PluginNotLoaded`) or has it as another component than the task names
+//! (`ComponentMismatch`), or lacks a resource (`ResourcesUnavailable`), or the scheduler preempted a stall to reassign it
 //! ([`StallReaction::PreemptAndReassign`](super::StallReaction)) — the
 //! stream is started again **from the task's initial input** on the next
 //! candidate, as a new stream: a fresh task id, and a fresh per-attempt
@@ -488,7 +489,8 @@ pub fn restart_cause(error: &StreamError) -> Option<RetryCause> {
         } => Some(RetryCause::Busy),
         StreamError::PeerAborted {
             by: Side::Executor,
-            reason: Reason::PluginNotLoaded,
+            reason:
+                Reason::PluginNotLoaded | Reason::ComponentMismatch | Reason::ResourcesUnavailable,
             ..
         } => Some(RetryCause::Refused),
         _ => None,
@@ -534,10 +536,16 @@ mod tests {
             restart_cause(&refusal(Side::Executor, Reason::Busy)),
             Some(RetryCause::Busy)
         );
-        assert_eq!(
-            restart_cause(&refusal(Side::Executor, Reason::PluginNotLoaded)),
-            Some(RetryCause::Refused)
-        );
+        for reason in [
+            Reason::PluginNotLoaded,
+            Reason::ComponentMismatch,
+            Reason::ResourcesUnavailable,
+        ] {
+            assert_eq!(
+                restart_cause(&refusal(Side::Executor, reason)),
+                Some(RetryCause::Refused)
+            );
+        }
         for final_error in [
             refusal(Side::Submitter, Reason::Busy),
             refusal(Side::Executor, Reason::NotAuthorized),

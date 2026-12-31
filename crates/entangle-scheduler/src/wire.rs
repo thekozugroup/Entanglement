@@ -35,6 +35,12 @@
 //!   frame for the answer, and a v2 executor never sends one, so the two
 //!   refuse each other as v1 and v2 do: at once, with an error that names
 //!   both versions.
+//! * **v4** — a task frame carries the component that must run, the resource
+//!   specification ([`WireResources`]) and the override of the import check,
+//!   and the token binding covers them and the limits
+//!   ([`crate::capability::task_binding`]). Every successful response says
+//!   which component ran. An older executor could not check what the
+//!   submitter asked for, so nothing is sent again in an older format.
 //!
 //! A variant that is added at the end of [`ControlAction`] and
 //! [`RemoteOutcome`] for an exchange that only the asking side starts does
@@ -48,9 +54,8 @@
 //! once, in any order: [`TRACE_EXTENSION_TAG`] (the submitter's
 //! `traceparent`) and [`CAPABILITY_EXTENSION_TAG`] (the per-request
 //! capability token, see [`crate::capability`]). A frame without them is
-//! byte-for-byte a plain frame, so nodes that predate a block keep
-//! talking to nodes that do not send it; a node that predates a block
-//! refuses a frame carrying it as malformed (trailing bytes).
+//! byte-for-byte a plain frame. A successful response ends with one block
+//! that is always there ([`COMPONENT_EXTENSION_TAG`]).
 //!
 //! # Untrusted input
 //!
@@ -75,18 +80,12 @@ use entangle_runtime::IntegrityError;
 use entangle_types::task::{OneShotTask, TaskId};
 use serde::{Deserialize, Serialize};
 
+use crate::wire_resources::WireResources;
 use crate::work_unit::{PolicyEnvelope, PolicyHash, MAX_POLICY_BYTES};
 
 /// First byte of the optional trailing extension block of a task frame; the
 /// block is `TRACE_EXTENSION_TAG` followed by the postcard encoding of the
-/// `traceparent` string.
-///
-/// Compatibility: a frame without the block is identical to a pre-extension
-/// v2 frame, and this decoder accepts both. A pre-extension peer rejects a
-/// frame *with* the block as malformed (it forbids trailing bytes), which is
-/// why the dispatcher only attaches it while a trace is being recorded and
-/// retries once without it when the peer answers `MalformedRequest` (see
-/// `RemoteDispatch`).
+/// `traceparent` string. It is attached while a trace is being recorded.
 pub const TRACE_EXTENSION_TAG: u8 = 0xE1;
 
 /// First byte of the optional capability-token extension block of a task
@@ -94,16 +93,10 @@ pub const TRACE_EXTENSION_TAG: u8 = 0xE1;
 /// most [`crate::capability::MAX_TOKEN_BYTES`]).
 pub const CAPABILITY_EXTENSION_TAG: u8 = 0xE2;
 
-/// Tag of the executed-component extension (spec §7.5 `TrustedExecutor`:
-/// "the work unit's signed component CID is recorded with the result").
-///
-/// On a **task frame** the tag alone (no payload) asks the executor to
-/// report which component it ran; on an `Ok` **response** it is followed by
-/// the 32-byte BLAKE3 digest of the component artifact the executor
-/// resolved the plugin id to. A frame without it is byte for byte a plain
-/// v2 frame. An executor that predates the block refuses a frame carrying
-/// it as malformed (trailing bytes); the submitter then resends without it,
-/// as for the trace block, and records no digest.
+/// Tag of the executed-component block (spec §7.5 `TrustedExecutor`: "the
+/// work unit's signed component CID is recorded with the result"): on an `Ok`
+/// **response** it is followed by the 32-byte BLAKE3 digest of the artifact
+/// that the executor ran. An `Ok` response without it is malformed.
 pub const COMPONENT_EXTENSION_TAG: u8 = 0xE3;
 
 /// The most bytes a capability-token extension block adds to a task frame:
@@ -114,7 +107,7 @@ pub const MAX_CAPABILITY_EXTENSION_BYTES: usize = 1 + 5 + crate::capability::MAX
 /// Current envelope version. Bump on any change to the field layout of
 /// [`RemoteRequest`] or [`RemoteTaskResponse`], or to what is sent when (see
 /// the module docs for the one exception).
-pub const WIRE_VERSION: u16 = 3;
+pub const WIRE_VERSION: u16 = 4;
 
 /// The most bytes a response frame has besides the task's output: envelope,
 /// policy hash, executed-component block, or a refusal with its message
@@ -200,6 +193,8 @@ impl RemoteRequest {
 
 /// The two kinds of request frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+// One value exists per request, and it is dropped after it is encoded or read.
+#[allow(clippy::large_enum_variant)]
 pub enum RequestFrame {
     /// Execute a task once.
     Task(RemoteTaskRequest),
@@ -318,6 +313,13 @@ pub struct RemoteTaskRequest {
     pub policy: Vec<u8>,
     /// `SHA-256(policy)` as sealed by the caller.
     pub policy_hash: PolicyHash,
+    /// BLAKE3 of the artifact that must run; `None`: any with this id.
+    pub component: Option<[u8; 32]>,
+    /// What the executor must have.
+    pub resources: WireResources,
+    /// Run a `Deterministic` task although the component imports functions
+    /// whose results can differ ([`crate::determinism`]).
+    pub assume_deterministic: bool,
     /// W3C `traceparent` of the submitter's span, so the worker's execution
     /// span joins the submitter's trace (spec §9.6).
     ///
@@ -338,13 +340,6 @@ pub struct RemoteTaskRequest {
     /// before anything else ([`crate::capability::CapabilityGate`]).
     #[serde(skip)]
     pub capability: Option<Vec<u8>>,
-    /// Ask the executor to report the digest of the component it ran
-    /// ([`COMPONENT_EXTENSION_TAG`]).
-    ///
-    /// **Not part of the postcard envelope** (`serde(skip)`): it travels as
-    /// the tag alone, after the envelope.
-    #[serde(skip)]
-    pub report_component: bool,
 }
 
 impl RemoteTaskRequest {
@@ -359,17 +354,12 @@ impl RemoteTaskRequest {
             max_output_bytes: task.max_output_bytes,
             policy: envelope.canonical().to_vec(),
             policy_hash: envelope.hash(),
+            component: task.component,
+            resources: WireResources::from(&task.resources),
+            assume_deterministic: task.assume_deterministic,
             traceparent: None,
             capability: None,
-            report_component: false,
         }
-    }
-
-    /// Ask the executor to report the digest of the component it ran.
-    #[must_use]
-    pub fn with_component_report(mut self, report: bool) -> Self {
-        self.report_component = report;
-        self
     }
 
     /// Attach the submitter's W3C `traceparent`.
@@ -394,9 +384,9 @@ pub struct RemoteTaskResponse {
     pub v: u16,
     /// Success payload or structured failure.
     pub outcome: RemoteOutcome,
-    /// BLAKE3 of the component artifact that produced an `Ok` output, when
-    /// the request asked for it ([`COMPONENT_EXTENSION_TAG`]). A claim by
-    /// the executor, recorded for audit; it decides nothing.
+    /// BLAKE3 of the artifact that produced an `Ok` output
+    /// ([`COMPONENT_EXTENSION_TAG`]); `None` in every other answer. It is a
+    /// claim of the executor.
     ///
     /// **Not part of the postcard envelope** (`serde(skip)`).
     #[serde(skip)]
@@ -404,24 +394,17 @@ pub struct RemoteTaskResponse {
 }
 
 impl RemoteTaskResponse {
-    /// Attach the executed component's digest (only an `Ok` response
-    /// carries it on the wire).
-    #[must_use]
-    pub fn with_component(mut self, component: Option<[u8; 32]>) -> Self {
-        self.component = component;
-        self
-    }
-
     /// A successful task response at the current [`WIRE_VERSION`], echoing
-    /// the policy hash the executor observed.
-    pub fn ok(output: Vec<u8>, observed_policy_hash: PolicyHash) -> Self {
+    /// the policy hash the executor observed and naming the artifact that
+    /// ran.
+    pub fn ok(output: Vec<u8>, observed_policy_hash: PolicyHash, component: [u8; 32]) -> Self {
         Self {
             v: WIRE_VERSION,
             outcome: RemoteOutcome::Ok {
                 output,
                 observed_policy_hash,
             },
-            component: None,
+            component: Some(component),
         }
     }
 
@@ -516,7 +499,8 @@ pub enum RemoteErrorCode {
     InputTooLarge,
     /// The produced output exceeded a size limit.
     OutputTooLarge,
-    /// The plugin ran and failed (trap, timeout, integrity refusal, …).
+    /// The task ran and failed for another reason than the plugin itself
+    /// ([`RemoteErrorCode::PluginFailed`]): a timeout, a resource limit.
     Execution,
     /// The executor hit an unexpected internal condition.
     Internal,
@@ -545,8 +529,20 @@ pub enum RemoteErrorCode {
     Cancelled,
     /// The task frame's policy is `Deterministic` and this executor's copy
     /// of the plugin declares non-determinism (`ENTANGLE-E0470`, spec
-    /// §7.5). **No work was done.**
+    /// §7.5) or imports functions whose results can differ
+    /// (`ENTANGLE-E0220`). **No work was done.**
     Nondeterministic,
+    /// The executor has the plugin as another component than the task names
+    /// (`ENTANGLE-E0214`). **No work was done.**
+    ComponentMismatch,
+    /// The executor lacks something that the task asks for
+    /// (`ENTANGLE-E0216`). **No work was done.**
+    ResourcesUnavailable,
+    /// The operator of the executor refuses the metric of the task's policy
+    /// (`ENTANGLE-E0217`). **No work was done.**
+    MetricRefused,
+    /// The plugin returned an error or trapped.
+    PluginFailed,
 }
 
 impl RemoteErrorCode {
@@ -569,7 +565,24 @@ impl RemoteErrorCode {
             Self::CapabilityRejected => "capability-rejected",
             Self::Cancelled => "cancelled",
             Self::Nondeterministic => "nondeterministic",
+            Self::ComponentMismatch => "component-mismatch",
+            Self::ResourcesUnavailable => "resources-unavailable",
+            Self::MetricRefused => "metric-refused",
+            Self::PluginFailed => "plugin-failed",
         }
+    }
+
+    /// Whether the executor did no work and another one may take the same
+    /// task.
+    pub const fn another_may_run_it(self) -> bool {
+        matches!(
+            self,
+            Self::PluginNotLoaded
+                | Self::UnsupportedVersion
+                | Self::ComponentMismatch
+                | Self::ResourcesUnavailable
+                | Self::MetricRefused
+        )
     }
 }
 
@@ -644,9 +657,6 @@ pub fn encode_request(req: &RemoteRequest) -> Result<Vec<u8>, WireError> {
                 );
             }
         }
-        if task.report_component {
-            bytes.push(COMPONENT_EXTENSION_TAG);
-        }
         // The capability block is always the last one (see
         // `append_capability`).
         if let Some(token) = &task.capability {
@@ -692,8 +702,8 @@ pub fn append_capability(frame: &mut Vec<u8>, token: &[u8]) -> Result<(), WireEr
 }
 
 /// Encode a response, refusing anything that could not be sent as one frame.
-/// An `Ok` response with a [`RemoteTaskResponse::component`] carries it as
-/// the [`COMPONENT_EXTENSION_TAG`] block.
+/// An `Ok` response carries [`RemoteTaskResponse::component`] as the
+/// [`COMPONENT_EXTENSION_TAG`] block.
 pub fn encode_response(resp: &RemoteTaskResponse) -> Result<Vec<u8>, WireError> {
     let mut bytes = encode(resp)?;
     if let (RemoteOutcome::Ok { .. }, Some(digest)) = (&resp.outcome, &resp.component) {
@@ -724,7 +734,8 @@ fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, WireError> {
 /// Decode a request from untrusted bytes.
 ///
 /// Enforces, in order: the frame cap, the envelope version, structural
-/// well-formedness with no trailing bytes, and — for a task frame — the
+/// well-formedness (the limits of the resource specification included) with
+/// no trailing bytes, and — for a task frame — the
 /// request's own `max_input_bytes` and the [`MAX_POLICY_BYTES`] cap. The
 /// policy hash itself is checked by the executor
 /// ([`crate::work_unit::verify_envelope`]), so it can answer with a typed
@@ -747,10 +758,6 @@ pub fn decode_request(bytes: &[u8]) -> Result<RemoteRequest, WireError> {
                     return Err(WireError::Malformed("trace extension too long".into()));
                 }
                 task.traceparent = Some(tp);
-                rest = after;
-            }
-            [COMPONENT_EXTENSION_TAG, after @ ..] if !task.report_component => {
-                task.report_component = true;
                 rest = after;
             }
             [CAPABILITY_EXTENSION_TAG, ext @ ..] if task.capability.is_none() => {
@@ -839,16 +846,16 @@ pub fn decode_response(
                 actual,
             });
         }
-        // The executed-component block: exactly 32 bytes, at most once.
-        if let [COMPONENT_EXTENSION_TAG, after @ ..] = rest {
-            let (digest, after) = after
-                .split_at_checked(32)
-                .ok_or_else(|| WireError::Malformed("truncated executed-component block".into()))?;
-            let mut component = [0u8; 32];
-            component.copy_from_slice(digest);
-            resp.component = Some(component);
-            rest = after;
-        }
+        // The executed-component block: exactly 32 bytes, exactly once.
+        let block = match rest {
+            [COMPONENT_EXTENSION_TAG, block @ ..] => block.split_first_chunk::<32>(),
+            _ => None,
+        };
+        let (component, after) = block.ok_or_else(|| {
+            WireError::Malformed("no executed-component block after the output".into())
+        })?;
+        resp.component = Some(*component);
+        rest = after;
     }
     reject_trailing(rest)?;
     if let RemoteOutcome::Err { message, .. } = &mut resp.outcome {
@@ -907,54 +914,32 @@ fn decode_prefix<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<(T, &[u8]
 #[cfg(test)]
 mod component_tests {
     use super::*;
-    use crate::work_unit::PolicyHash;
 
-    /// The executed-component block round-trips on both frames, is absent
-    /// unless asked for, and cannot be smuggled onto a refusal or repeated.
+    /// A successful answer names the artifact that ran, exactly once, and no
+    /// other answer does.
     #[test]
-    fn the_component_block_round_trips_and_is_bounded() {
-        let task: OneShotTask = OneShotTask::with_defaults(
-            "0123456789abcdef0123456789abcdef/demo@1.0.0"
-                .parse()
-                .expect("id"),
-            b"x".to_vec(),
-        );
-        let env = PolicyEnvelope::seal(&task.integrity).expect("seal");
-        let plain = encode_request(&RemoteRequest::task(RemoteTaskRequest::sealed(&task, &env)))
-            .expect("encode");
-        let asking = encode_request(&RemoteRequest::task(
-            RemoteTaskRequest::sealed(&task, &env).with_component_report(true),
-        ))
-        .expect("encode");
-        assert_eq!(asking.len(), plain.len() + 1);
-        assert_eq!(
-            asking[..plain.len()],
-            plain[..],
-            "an extension follows the v2 frame"
-        );
-        let RequestFrame::Task(t) = decode_request(&asking).expect("decode").frame else {
-            panic!("task frame")
-        };
-        assert!(t.report_component);
-        let mut twice = asking.clone();
-        twice.push(COMPONENT_EXTENSION_TAG);
-        assert!(decode_request(&twice).is_err(), "at most once");
-
-        let ok = RemoteTaskResponse::ok(b"out".to_vec(), PolicyHash([1; 32]))
-            .with_component(Some([7; 32]));
+    fn the_component_block_is_part_of_every_successful_answer() {
+        let ok = RemoteTaskResponse::ok(b"out".to_vec(), PolicyHash([1; 32]), [7; 32]);
         let bytes = encode_response(&ok).expect("encode");
         let back = decode_response(&bytes, 16).expect("decode");
         assert_eq!(back.component, Some([7; 32]));
         assert_eq!(back, ok);
-        assert!(
-            decode_response(&bytes[..bytes.len() - 1], 16).is_err(),
-            "a truncated digest is malformed"
-        );
-        let refusal =
-            RemoteTaskResponse::err(RemoteErrorCode::Execution, "no").with_component(Some([7; 32]));
-        let bytes = encode_response(&refusal).expect("encode");
-        assert_eq!(decode_response(&bytes, 16).expect("decode").component, None);
-        let mut smuggled = bytes.clone();
+        let block = 33;
+        let mut twice = bytes.clone();
+        twice.extend_from_slice(&bytes[bytes.len() - block..]);
+        for (what, bad) in [
+            ("truncated", &bytes[..bytes.len() - 1]),
+            ("missing", &bytes[..bytes.len() - block]),
+            ("twice", &twice[..]),
+        ] {
+            assert!(
+                matches!(decode_response(bad, 16), Err(WireError::Malformed(_))),
+                "{what}"
+            );
+        }
+        let refusal = RemoteTaskResponse::err(RemoteErrorCode::Execution, "no");
+        let mut smuggled = encode_response(&refusal).expect("encode");
+        assert_eq!(decode_response(&smuggled, 16).expect("decode"), refusal);
         smuggled.push(COMPONENT_EXTENSION_TAG);
         smuggled.extend_from_slice(&[7; 32]);
         assert!(
@@ -995,7 +980,7 @@ mod tests {
     const TP: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
     #[test]
-    fn a_frame_without_a_traceparent_is_byte_identical_to_a_plain_v2_frame() {
+    fn a_frame_without_a_traceparent_is_byte_identical_to_a_plain_frame() {
         let req = sample_request();
         let plain = postcard::to_allocvec(&req).expect("plain postcard encoding");
         assert_eq!(encode_request(&req).expect("encode"), plain);
@@ -1031,7 +1016,7 @@ mod tests {
 
         // Unknown tag, junk after the extension, a truncated extension, an
         // over-long one: all malformed. (0xE1 is the trace block, 0xE2 the
-        // capability block; 0xE3 is unassigned.)
+        // capability block; 0xE3 belongs to responses.)
         let mut unknown_tag = good.clone();
         unknown_tag[plain_len] = 0xE3;
         let mut junk_after = good.clone();
@@ -1211,7 +1196,7 @@ mod tests {
     #[test]
     fn ok_response_round_trips_with_the_echoed_hash() {
         let h = policy_hash(&IntegrityPolicy::None);
-        let resp = RemoteTaskResponse::ok(b"Hello, world!".to_vec(), h);
+        let resp = RemoteTaskResponse::ok(b"Hello, world!".to_vec(), h, [2; 32]);
         let decoded =
             decode_response(&encode_response(&resp).expect("encode"), 1024).expect("decode");
         assert_eq!(decoded, resp);
@@ -1288,7 +1273,8 @@ mod tests {
 
     #[test]
     fn future_response_version_is_detected() {
-        let mut resp = RemoteTaskResponse::ok(b"x".to_vec(), policy_hash(&IntegrityPolicy::None));
+        let mut resp =
+            RemoteTaskResponse::ok(b"x".to_vec(), policy_hash(&IntegrityPolicy::None), [2; 32]);
         resp.v = 999;
         let bytes = encode_response(&resp).expect("encode");
         assert!(matches!(
@@ -1302,7 +1288,11 @@ mod tests {
     /// limits are irrelevant.
     #[test]
     fn oversize_output_is_refused_by_the_caller() {
-        let resp = RemoteTaskResponse::ok(vec![0u8; 4096], policy_hash(&IntegrityPolicy::None));
+        let resp = RemoteTaskResponse::ok(
+            vec![0u8; 4096],
+            policy_hash(&IntegrityPolicy::None),
+            [2; 32],
+        );
         let bytes = encode_response(&resp).expect("encode");
         match decode_response(&bytes, 16) {
             Err(WireError::OutputTooLarge { declared, actual }) => {
@@ -1340,7 +1330,7 @@ mod tests {
     #[test]
     fn a_running_frame_is_never_taken_for_an_answer() {
         let running = running_frame();
-        assert_eq!(running, [3, RUNNING_MARK]);
+        assert_eq!(running, [4, RUNNING_MARK]);
         assert!(matches!(
             decode_response(&running, u64::MAX),
             Err(WireError::Malformed(_))
@@ -1391,7 +1381,7 @@ mod tests {
     fn the_response_cap_leaves_room_for_a_full_output() {
         let hash = policy_hash(&IntegrityPolicy::None);
         for size in [0usize, 1024, 1024 * 1024] {
-            let resp = RemoteTaskResponse::ok(vec![1; size], hash).with_component(Some([2; 32]));
+            let resp = RemoteTaskResponse::ok(vec![1; size], hash, [2; 32]);
             let bytes = encode_response(&resp).expect("encode");
             assert!(bytes.len() <= response_cap(size as u64));
         }
@@ -1411,7 +1401,7 @@ mod tests {
     fn oversize_output_with_trailing_bytes_is_still_oversize() {
         let h = policy_hash(&IntegrityPolicy::None);
         let mut bytes =
-            encode_response(&RemoteTaskResponse::ok(vec![b'A'; 2048], h)).expect("encode");
+            encode_response(&RemoteTaskResponse::ok(vec![b'A'; 2048], h, [2; 32])).expect("encode");
         bytes.push(0);
         match decode_response(&bytes, 1024) {
             Err(WireError::OutputTooLarge { declared, actual }) => {
@@ -1419,7 +1409,8 @@ mod tests {
             }
             other => panic!("expected OutputTooLarge, got {other:?}"),
         }
-        let mut small = encode_response(&RemoteTaskResponse::ok(vec![b'A'; 8], h)).expect("enc");
+        let mut small =
+            encode_response(&RemoteTaskResponse::ok(vec![b'A'; 8], h, [2; 32])).expect("enc");
         small.push(0);
         assert!(matches!(
             decode_response(&small, 1024),
@@ -1533,6 +1524,12 @@ mod tests {
             RemoteErrorCode::DuplicateTask,
             RemoteErrorCode::CapabilityRequired,
             RemoteErrorCode::CapabilityRejected,
+            RemoteErrorCode::Cancelled,
+            RemoteErrorCode::Nondeterministic,
+            RemoteErrorCode::ComponentMismatch,
+            RemoteErrorCode::ResourcesUnavailable,
+            RemoteErrorCode::MetricRefused,
+            RemoteErrorCode::PluginFailed,
         ];
         let mut labels: Vec<&str> = all.iter().map(|c| c.as_str()).collect();
         labels.sort_unstable();

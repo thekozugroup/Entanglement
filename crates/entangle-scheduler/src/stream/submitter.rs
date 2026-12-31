@@ -48,6 +48,7 @@ use super::signing::{
 };
 use super::validate::{check_executor_allowed, chunk_allowance, validate_submit};
 use super::{grant_threshold, StallKind, StallReport, StreamEvent};
+use crate::wire_resources::WireResources;
 use crate::work_unit::PolicyHash;
 
 /// Default time an executor has to answer `Open` with `Accepted`.
@@ -174,6 +175,10 @@ pub struct SubmitterMachine {
     policy_hash: PolicyHash,
     request: [u8; 32],
     policy_kind: entangle_types::task::PolicyKind,
+    /// The component the task names.
+    wanted: Option<[u8; 32]>,
+    /// The component that the executor says it runs.
+    component: Option<[u8; 32]>,
     partial: PartialResultPolicy,
     declared: WireChannel,
     eff: Effective,
@@ -261,6 +266,8 @@ impl SubmitterMachine {
             partial_result: task.partial_result.into(),
             policy: envelope.canonical().to_vec(),
             policy_hash: envelope.hash(),
+            component: task.component,
+            resources: WireResources::from(&task.resources),
             capability: None,
         };
         let request = request_digest(&open);
@@ -269,6 +276,8 @@ impl SubmitterMachine {
             policy_hash: envelope.hash(),
             request,
             policy_kind: task.integrity.kind(),
+            wanted: task.component,
+            component: None,
             partial: task.partial_result,
             declared,
             eff: Effective {
@@ -914,6 +923,12 @@ impl SubmitterMachine {
         self.outbox.pop_front()
     }
 
+    /// BLAKE3 of the component that the executor says it runs, once it has
+    /// accepted the stream.
+    pub const fn component(&self) -> Option<[u8; 32]> {
+        self.component
+    }
+
     /// Next event to report.
     pub fn poll_event(&mut self) -> Option<StreamEvent> {
         self.events.pop_front()
@@ -945,6 +960,14 @@ impl SubmitterMachine {
                 observed: a.observed_policy_hash.to_hex(),
             }));
         }
+        if self.wanted.is_some_and(|wanted| wanted != a.component) {
+            return Err(self.fail(StreamError::ComponentMismatch {
+                executor: PeerId::from_public_key_bytes(&self.executor_key).to_hex(),
+                expected: self.wanted.map(hex::encode).unwrap_or_default(),
+                reported: hex::encode(a.component),
+            }));
+        }
+        self.component = Some(a.component);
         if a.input_window == 0 || a.input_window > MAX_INPUT_WINDOW {
             return Err(self.violation(format!(
                 "Accepted with an input window of {} (must be 1..={MAX_INPUT_WINDOW})",

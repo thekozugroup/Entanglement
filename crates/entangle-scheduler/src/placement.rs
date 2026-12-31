@@ -18,6 +18,7 @@
 
 use std::cmp::Ordering;
 
+use crate::wire::RemoteErrorCode;
 use crate::worker::WorkerInfo;
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
@@ -171,6 +172,8 @@ pub enum Exclusion {
     },
     /// The node answered lately that it does not have the plugin loaded.
     PluginRefused,
+    /// The node was asked to run this task and did not take it.
+    Refused(RemoteErrorCode),
     /// Its reputation for the integrity policy is too low.
     Reputation {
         /// The policy.
@@ -229,6 +232,7 @@ impl std::fmt::Display for Exclusion {
             Self::PluginKind { stream: true } => f.write_str("the plugin is not a stream plugin"),
             Self::PluginKind { stream: false } => f.write_str("the plugin is a stream plugin"),
             Self::PluginRefused => f.write_str("refused the task: plugin not loaded"),
+            Self::Refused(why) => write!(f, "refused the task: {why}"),
             Self::Reputation { policy, score } => {
                 write!(f, "reputation for \"{policy}\" is excluded ({score:.2})")
             }

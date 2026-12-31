@@ -529,6 +529,14 @@ impl WorkerPool {
         self.ask_soon.notify_one();
     }
 
+    /// Ask `peer` for a new report before its turn.
+    pub fn ask_again(&self, peer: &PeerId) {
+        if let Some(entry) = self.inner.write().workers.get_mut(peer) {
+            entry.wanted = true;
+        }
+        self.ask_soon.notify_one();
+    }
+
     /// Count an attempt on `peer`, which was chosen without
     /// [`WorkerPool::reserve`].
     pub fn hold(&self, peer: PeerId) -> Reservation {

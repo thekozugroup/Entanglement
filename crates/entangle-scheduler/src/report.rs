@@ -23,14 +23,15 @@ use std::sync::Arc;
 
 use entangle_runtime::Kernel;
 use entangle_types::plugin_id::PluginId;
-use entangle_types::resource::{GpuBackend, GpuRequirement, NpuRequirement};
+use entangle_types::resource::{GpuRequirement, NpuRequirement};
 use serde::{Deserialize, Serialize};
 
 use crate::stream::StreamServer;
+use crate::wire_resources::{backend_number, wire_custom, BACKENDS};
 use crate::worker::WorkerInfo;
 
-/// Version of [`WorkerReport`].
-pub const REPORT_VERSION: u16 = 1;
+/// Version of [`WorkerReport`]: 2 added the custom resources.
+pub const REPORT_VERSION: u16 = 2;
 /// The largest encoded report. A larger one is refused.
 pub const MAX_REPORT_BYTES: usize = 48 * 1024;
 /// The most plugins in a report.
@@ -72,6 +73,10 @@ pub struct WorkerReport {
     /// Ids (replaced ones included) that did not fit. If this is not 0, a
     /// plugin that is not listed may be loaded all the same.
     pub plugins_omitted: u32,
+    /// Custom resources (`[compute.resources]`): names, strictly ascending,
+    /// and amounts as the bits of an `f32`. Since version 2.
+    #[serde(deserialize_with = "crate::wire_resources::custom")]
+    pub custom: Vec<(String, u32)>,
 }
 
 /// The GPU in a [`WorkerReport`].
@@ -96,14 +101,6 @@ pub struct ReportedPlugin {
     /// them are answered too.
     pub replaces: Vec<String>,
 }
-
-const BACKENDS: [GpuBackend; 5] = [
-    GpuBackend::Any,
-    GpuBackend::Metal,
-    GpuBackend::Cuda,
-    GpuBackend::Vulkan,
-    GpuBackend::Rocm,
-];
 
 /// Why there is no report from a peer.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -251,6 +248,11 @@ impl WorkerReport {
         });
         info.npu = self.npu.clone().map(|vendor| NpuRequirement { vendor });
         info.cost = self.cost;
+        info.custom = self
+            .custom
+            .iter()
+            .map(|(name, bits)| (name.clone(), f32::from_bits(*bits)))
+            .collect();
     }
 
     /// Put `plugins` in, sorted, as many as fit.
@@ -438,11 +440,7 @@ impl NodeCapabilities {
             memory_bytes: hw.memory_bytes,
             gpu: hw.gpu.as_ref().map(|gpu| ReportedGpu {
                 vram_bytes: gpu.vram_min_bytes,
-                backend: BACKENDS
-                    .iter()
-                    .position(|b| *b == gpu.backend)
-                    .and_then(|i| u8::try_from(i).ok())
-                    .unwrap_or_default(),
+                backend: backend_number(gpu.backend),
             }),
             npu: hw.npu.as_ref().map(|npu| {
                 npu.vendor
@@ -458,6 +456,7 @@ impl NodeCapabilities {
             free_stream_slots: u32::try_from(free_stream_slots).unwrap_or(u32::MAX),
             plugins: Vec::new(),
             plugins_omitted: 0,
+            custom: wire_custom(&hw.custom),
         };
         report.fill(plugins);
         report
@@ -481,7 +480,7 @@ mod tests {
 
     fn report() -> WorkerReport {
         WorkerReport {
-            v: 1,
+            v: 2,
             cpu_cores: 8.0,
             memory_bytes: 1 << 34,
             gpu: Some(ReportedGpu {
@@ -499,20 +498,22 @@ mod tests {
                 ..plugin(&format!("{PUBLISHER}/x@1.0.0"))
             }],
             plugins_omitted: 2,
+            custom: vec![("scanner".into(), 1.5f32.to_bits())],
         }
     }
 
-    /// The bytes of version 1. A change here needs a new `REPORT_VERSION`.
+    /// The bytes of version 2. A change here needs a new `REPORT_VERSION`.
     #[test]
     fn a_report_keeps_its_bytes() {
         let bytes = report().encode().unwrap();
         let id = hex::encode(format!("{PUBLISHER}/x@1.0.0"));
+        let scanner = hex::encode("scanner");
         let old = hex::encode(format!("{PUBLISHER}/x@0.9.0"));
         assert_eq!(
             hex::encode(&bytes),
             format!(
-                "01000000418080808040018080808020020105{}0000c03f080340\
-                 0128{id}{}010128{old}02",
+                "02000000418080808040018080808020020105{}0000c03f080340\
+                 0128{id}{}010128{old}020107{scanner}808080fe03",
                 hex::encode("apple"),
                 "ab".repeat(32)
             )
@@ -523,7 +524,7 @@ mod tests {
     #[test]
     fn a_newer_report_is_read_and_its_new_fields_are_ignored() {
         let mut newer = report();
-        newer.v = 2;
+        newer.v = REPORT_VERSION + 1;
         newer.gpu = Some(ReportedGpu {
             vram_bytes: 1,
             backend: 9,
@@ -544,8 +545,10 @@ mod tests {
         assert!(WorkerReport::decode(&vec![1; MAX_REPORT_BYTES + 1]).is_err());
 
         type Spoil = fn(&mut WorkerReport);
-        let cases: [(&str, Spoil); 12] = [
-            ("version", |r| r.v = 0),
+        let cases: [(&str, Spoil); 14] = [
+            ("version", |r| r.v = 1),
+            ("a NaN resource", |r| r.custom[0].1 = f32::NAN.to_bits()),
+            ("a resource twice", |r| r.custom.push(r.custom[0].clone())),
             ("NaN cores", |r| r.cpu_cores = f32::NAN),
             ("negative cores", |r| r.cpu_cores = -1.0),
             ("infinite cost", |r| r.cost = f32::INFINITY),

@@ -5,8 +5,7 @@
 //! span; the worker's `remote.task.execute` span must carry the *same trace
 //! id*, with the submitter's `remote.dispatch` span as its parent: the
 //! `traceparent` rode in the task frame. Further tests pin that the worker
-//! never lets a `traceparent` influence authorization, and that a peer built
-//! before the extension existed still interoperates.
+//! never lets a `traceparent` influence authorization.
 
 use std::sync::{Arc, Once};
 use std::time::Duration;
@@ -17,7 +16,7 @@ use entangle_runtime::{Kernel, KernelConfig};
 use entangle_scheduler::capability::{CapabilityGate, StaticTokens};
 use entangle_scheduler::wire::{
     decode_response, encode_request, encode_response, RemoteErrorCode, RemoteOutcome,
-    RemoteRequest, RemoteTaskRequest, RemoteTaskResponse, RequestFrame, TRACE_EXTENSION_TAG,
+    RemoteRequest, RemoteTaskResponse, RequestFrame, TRACE_EXTENSION_TAG,
 };
 use entangle_scheduler::{
     Dispatcher, PeerDirectory, RemoteDispatch, RemoteTaskServer, StaticAllowlist, WorkerInfo,
@@ -342,67 +341,6 @@ async fn a_traceparent_never_helps_an_unauthorized_peer() {
     );
 }
 
-/// A peer that predates the extension rejects the frame as malformed
-/// (trailing bytes). The dispatcher resends the same task without it, and
-/// remembers not to attach it for that peer again.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_pre_extension_peer_still_interoperates() {
-    spans();
-    let publisher = IdentityKeyPair::generate();
-    let a = Node::start(&publisher).await;
-    let legacy = Node::start(&publisher).await;
-
-    // The old decoder: postcard, then "no trailing bytes".
-    let seen: Arc<Mutex<Vec<bool>>> = Arc::default(); // true = frame carried the extension
-    let seen2 = Arc::clone(&seen);
-    tokio::spawn(entangle_mesh_iroh::serve(
-        Arc::clone(&legacy.transport),
-        move |_peer, bytes: Vec<u8>| {
-            let seen = Arc::clone(&seen2);
-            async move {
-                let (req, rest) = postcard::take_from_bytes::<RemoteRequest>(&bytes).unwrap();
-                seen.lock().push(!rest.is_empty());
-                let resp = if !rest.is_empty() {
-                    RemoteTaskResponse::err(RemoteErrorCode::MalformedRequest, "trailing bytes")
-                } else {
-                    match req.frame {
-                        RequestFrame::Task(RemoteTaskRequest { policy_hash, .. }) => {
-                            RemoteTaskResponse::ok(b"legacy-ok".to_vec(), policy_hash)
-                        }
-                        RequestFrame::Control(_) => {
-                            RemoteTaskResponse::err(RemoteErrorCode::Internal, "unexpected")
-                        }
-                    }
-                };
-                encode_response(&resp).unwrap()
-            }
-        },
-    ));
-
-    // A pre-extension peer predates capability tokens too: it issued none.
-    let dispatcher = dispatcher_with(&a, &legacy, false);
-    let plugin: PluginId = "0123456789abcdef0123456789abcdef/legacy@1.0.0"
-        .parse()
-        .unwrap();
-    for round in 0..2 {
-        let result = deadline(
-            "dispatch",
-            dispatcher
-                .dispatch_one_shot(task_for(plugin.clone(), b"hi"))
-                .instrument(tracing::info_span!(target: "entangle_test", "test.legacy", round)),
-        )
-        .await
-        .expect("a pre-extension peer must still run the task");
-        assert_eq!(result.output, b"legacy-ok");
-    }
-    assert_eq!(
-        *seen.lock(),
-        [true, false, false],
-        "first try carries the extension and is refused; the resend and the next \
-         dispatch go without it"
-    );
-}
-
 /// A Layer-2 spot-check re-run cannot be linked to the task it checks: its
 /// frame carries a fresh task id, and its trace context is a trace of its
 /// own, not the dispatch's. Otherwise a party with a node among the replicas
@@ -441,7 +379,11 @@ async fn a_spot_check_frame_is_not_linked_to_the_task_it_checks() {
                         ..
                     }) => {
                         seen.lock().push((task.task_id, task.traceparent.clone()));
-                        RemoteTaskResponse::ok(b"Hello, trace!".to_vec(), task.policy_hash)
+                        RemoteTaskResponse::ok(
+                            b"Hello, trace!".to_vec(),
+                            task.policy_hash,
+                            [0xCD; 32],
+                        )
                     }
                     _ => RemoteTaskResponse::err(RemoteErrorCode::MalformedRequest, "?"),
                 };

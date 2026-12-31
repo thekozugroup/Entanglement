@@ -47,6 +47,7 @@ fn report(cores: f32) -> WorkerReport {
         free_stream_slots: 0,
         plugins: vec![],
         plugins_omitted: 0,
+        custom: vec![],
     }
 }
 

@@ -61,6 +61,14 @@ pub enum SubmitError {
         /// The functions, joined with `, `.
         functions: String,
     },
+    /// `ENTANGLE-E0221` — a task that shall run again after a failure, with a
+    /// policy that has several replicas.
+    #[error(
+        "ENTANGLE-E0221: a task with several replicas cannot be run again after a failure \
+         (--rerun-failed): the replicas already show a difference. Use one replica, or leave \
+         the option out"
+    )]
+    RerunWithReplicas,
     /// `ENTANGLE-E0222` — workload `a-federated` compares outputs with a
     /// metric, and none was given.
     #[error(
@@ -165,9 +173,9 @@ pub enum Workload {
     BFederated,
     /// C — test-suite parallelisation: `Deterministic { replicas: 1 }`
     /// and the standard retry policy (three attempts: a crashed or lost
-    /// worker is retried). A failing test — a plugin error or a failing
-    /// output — is **not** re-run: the spec's "rerun on flake" is not
-    /// implemented. One-shot only.
+    /// worker is retried). A test that fails, because the plugin returns an
+    /// error or traps, runs once more, and a success of the second run is
+    /// reported as flaky ([`OneShotTask::rerun_failed`]). One-shot only.
     C,
 }
 
@@ -237,7 +245,7 @@ impl Workload {
     }
 
     /// Apply the preset to a one-shot task: integrity, `max_output_bytes`
-    /// (A) and the retry policy (C).
+    /// (A), and the retry policy and the rerun of a failed test (C).
     pub fn apply_one_shot(
         self,
         task: &mut OneShotTask,
@@ -250,7 +258,8 @@ impl Workload {
                 task.retry = RetryPolicy {
                     max_attempts: 3,
                     ..RetryPolicy::default()
-                }
+                };
+                task.rerun_failed = true;
             }
             Self::AFederated | Self::B | Self::BFederated => {}
         }
@@ -343,6 +352,7 @@ mod tests {
         Workload::C.apply_one_shot(&mut t, &[]).unwrap();
         assert_eq!(t.integrity, IntegrityPolicy::Deterministic { replicas: 1 });
         assert_eq!(t.retry.attempts(), 3);
+        assert!(t.rerun_failed);
         let mut s = StreamingTask::with_defaults(plugin(), vec![]);
         for w in [
             Workload::AFederated,

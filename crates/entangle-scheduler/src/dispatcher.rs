@@ -43,8 +43,9 @@
 //! worker, never one that holds a replica of the same task; and with
 //! [`Dispatcher::with_speculation`] a slow attempt gets a backup copy on
 //! another worker, the first valid result winning and the other copy being
-//! cancelled. A task whose worker does not have the plugin loaded any more
-//! moves on at once, without using up a retry. Every attempt is listed in
+//! cancelled. A task whose worker did no work (the plugin is not loaded
+//! there, or is another component than the task names, or the worker lacks a
+//! resource) moves on at once, without using up a retry. Every attempt is listed in
 //! [`DispatchResult::attempts`].
 //!
 //! [`RetryPolicy`]: entangle_types::task::RetryPolicy
@@ -75,10 +76,10 @@ use crate::{
     },
     wire::RemoteErrorCode,
     work_unit::{PolicyEnvelope, PolicyHash},
-    worker::{Reservation, WorkerPool},
+    worker::{ReportStatus, Reservation, WorkerPool},
 };
 use entangle_observability::{catalog, Registry};
-use entangle_runtime::{IntegrityError, Kernel};
+use entangle_runtime::{IntegrityError, Kernel, RuntimeError};
 use entangle_types::{
     errors::EntangleError,
     peer_id::PeerId,
@@ -90,7 +91,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::Instrument as _;
 
+mod component;
 mod place;
+mod rerun;
 pub use place::MAX_REFUSALS;
 
 /// How long a `Cancel` control frame to the losing copy of a speculative
@@ -173,6 +176,30 @@ pub enum DispatchError {
         /// The peer's human-readable detail.
         message: String,
     },
+    /// The peer ran another component than the task names, or says so. Its
+    /// output was discarded, and it loses reputation.
+    #[error(
+        "ENTANGLE-E0215: peer {peer} reports that it ran component {}..., and the task asks for \
+         {}...; the output was discarded",
+        &hex::encode(reported)[..16], &hex::encode(expected)[..16]
+    )]
+    ComponentMismatch {
+        /// The peer.
+        peer: PeerId,
+        /// The digest the task names.
+        expected: [u8; 32],
+        /// The digest the peer reported.
+        reported: [u8; 32],
+    },
+    /// The plugin failed, and the second run of the task
+    /// ([`OneShotTask::rerun_failed`]) gave no result either.
+    #[error("{second} (this was the second run; the first one failed too: {first})")]
+    FailedTwice {
+        /// The error of the first run.
+        first: String,
+        /// The error of the second run.
+        second: Box<DispatchError>,
+    },
     /// The task's integrity policy was refused at submit time, or its
     /// replicas failed verification (`ENTANGLE-E0302`–`E0349`; see
     /// [`IntegrityError`]). An oversized replica is reported as
@@ -213,12 +240,15 @@ pub struct DispatchResult {
     /// BLAKE3 digest of the component artifact that produced the returned
     /// output, when known (spec §7.5 `TrustedExecutor`: "the work unit's
     /// signed component CID is recorded with the result for after-the-fact
-    /// audit"): this node's own loaded artifact when it ran the task, the
-    /// executor's report when a `TrustedExecutor` task ran remotely (other
-    /// policies do not ask remote executors for it). The remote value is
+    /// audit"): this node's own loaded artifact when it ran the task, else
+    /// what the executor reported. The remote value is
     /// the executor's claim — attributable to it through the transport's
     /// authentication, not independently verifiable.
     pub executed_component: Option<[u8; 32]>,
+    /// The plugin failed at first, and the output is that of a second run
+    /// ([`OneShotTask::rerun_failed`]). Both are in
+    /// [`DispatchResult::attempts`].
+    pub flaky: bool,
 }
 
 /// Why an attempt was started.
@@ -230,15 +260,19 @@ pub enum AttemptKind {
     Retry(RetryCause),
     /// A speculative backup copy of a slow attempt.
     Speculative,
+    /// The second run of a task whose plugin failed
+    /// ([`OneShotTask::rerun_failed`]).
+    Rerun,
 }
 
 impl AttemptKind {
-    /// Stable label: `first`, `retry`, `speculative`.
+    /// Stable label: `first`, `retry`, `speculative`, `rerun`.
     pub const fn label(self) -> &'static str {
         match self {
             Self::First => "first",
             Self::Retry(_) => "retry",
             Self::Speculative => "speculative",
+            Self::Rerun => "rerun",
         }
     }
 }
@@ -336,6 +370,7 @@ fn remote_outcome<T>(result: &Result<T, DispatchError>) -> String {
             format!("rejected_{}", code.as_str().replace('-', "_"))
         }
         Err(DispatchError::OutputSizeExceeded(_)) => "output_too_large".to_owned(),
+        Err(DispatchError::ComponentMismatch { .. }) => "component_mismatch".to_owned(),
         Err(_) => "error".to_owned(),
     }
 }
@@ -610,6 +645,9 @@ impl Dispatcher {
             IntegrityPolicy::SemanticEquivalent { .. }
                 | IntegrityPolicy::Deterministic { replicas: 2.. }
         );
+        if task.rerun_failed && replicated {
+            return Err(crate::submit::SubmitError::RerunWithReplicas.into());
+        }
         if replicated {
             self.dispatch_replicated(task, envelope).await
         } else {
@@ -624,7 +662,7 @@ impl Dispatcher {
         envelope: PolicyEnvelope,
     ) -> Result<DispatchResult, DispatchError> {
         let mut task = task;
-        let (mut chosen, place) = self.place(&mut task).await?;
+        let (chosen, place) = self.place(&mut task).await?;
         if chosen.peer_id != self.local_peer_id
             && self.strict_remote
             && self.connected_remote().is_none()
@@ -640,31 +678,25 @@ impl Dispatcher {
             reason = %chosen.reason,
             "task placed"
         );
-        let ctx = Arc::new(SlotCtx {
-            threshold: self.speculation.threshold(&task.plugin, &self.history),
-            deadline: Instant::now() + Duration::from_millis(task.timeout_ms),
-            task: Arc::new(task.clone()),
-            envelope: Arc::new(envelope.clone()),
-            replicated: false,
-            holders: Arc::new(parking_lot::Mutex::new(HashSet::from([chosen.peer_id]))),
-        });
-        let slot = self.run_slot(ctx, 0, place).await;
-        if slot.replica.peer != chosen.peer_id {
-            chosen = PlacementChoice {
-                peer_id: slot.replica.peer,
-                score: chosen.score,
-                reason: format!(
-                    "{} — failed over from {} (see attempts)",
-                    chosen.reason, chosen.peer_id
-                ),
-            };
-        }
+        let deadline = rerun::deadline_of(&task);
+        let first = self
+            .run_single(
+                &task,
+                &envelope,
+                (chosen, place),
+                deadline,
+                AttemptKind::First,
+            )
+            .await;
+        let (run, flaky) = self.rerun_failed(&task, &envelope, first, deadline).await;
+        let SingleRun { chosen, slot } = run;
         let (replica, attempts) = (slot.replica, slot.attempts);
 
-        let acceptance = self
+        let mut acceptance = self
             .verifier
             .accept(&task, &envelope, vec![replica])
             .await?;
+        self.compare_components(&task, &mut acceptance.reports);
         let executed_component = acceptance
             .reports
             .get(acceptance.chosen)
@@ -685,7 +717,40 @@ impl Dispatcher {
             spot_check,
             attempts,
             executed_component,
+            flaky,
         })
+    }
+
+    /// Run `task` on the placed node, with the retries and the backup copy
+    /// that [`crate::retry`] allows. The first attempt is of `kind`.
+    async fn run_single(
+        &self,
+        task: &OneShotTask,
+        envelope: &PolicyEnvelope,
+        (mut chosen, place): place::Placed,
+        deadline: Instant,
+        kind: AttemptKind,
+    ) -> SingleRun {
+        let ctx = Arc::new(SlotCtx {
+            threshold: self.speculation.threshold(&task.plugin, &self.history),
+            deadline,
+            task: Arc::new(task.clone()),
+            envelope: Arc::new(envelope.clone()),
+            replicated: false,
+            holders: Arc::new(parking_lot::Mutex::new(HashSet::from([chosen.peer_id]))),
+        });
+        let slot = self.run_slot(ctx, 0, place, kind).await;
+        if slot.replica.peer != chosen.peer_id {
+            chosen = PlacementChoice {
+                peer_id: slot.replica.peer,
+                score: chosen.score,
+                reason: format!(
+                    "{} — failed over from {} (see attempts)",
+                    chosen.reason, chosen.peer_id
+                ),
+            };
+        }
+        SingleRun { chosen, slot }
     }
 
     /// The replicated path (see the module docs).
@@ -777,7 +842,7 @@ impl Dispatcher {
                             attempts: vec![attempt],
                         }
                     } else {
-                        this.run_slot(ctx, idx, place).await
+                        this.run_slot(ctx, idx, place, AttemptKind::First).await
                     };
                     (idx, slot)
                 }
@@ -832,7 +897,8 @@ impl Dispatcher {
             } else {
                 Vec::new()
             };
-        let acceptance = self.verifier.accept(&task, &envelope, replicas).await?;
+        let mut acceptance = self.verifier.accept(&task, &envelope, replicas).await?;
+        self.compare_components(&task, &mut acceptance.reports);
         let spot_check = self.schedule_spot_check(
             &task,
             &envelope,
@@ -863,13 +929,20 @@ impl Dispatcher {
             spot_check,
             attempts,
             executed_component,
+            flaky: false,
         })
     }
 
     /// Run one replica — on `first`, then retries and a backup copy as
     /// [`crate::retry`] allows — until an attempt yields a valid result or
     /// nothing more may be tried. See the module docs.
-    async fn run_slot(&self, ctx: Arc<SlotCtx>, slot: usize, place: Reservation) -> SlotResult {
+    async fn run_slot(
+        &self,
+        ctx: Arc<SlotCtx>,
+        slot: usize,
+        place: Reservation,
+        kind: AttemptKind,
+    ) -> SlotResult {
         let first = place.peer();
         let mut attempts: Vec<Attempt> = Vec::new();
         let mut tried: HashSet<PeerId> = HashSet::from([first]);
@@ -882,7 +955,7 @@ impl Dispatcher {
             &mut attempts,
             slot,
             place,
-            AttemptKind::First,
+            kind,
         );
         let mut retries: u32 = 0;
         // A backup copy was considered (the threshold passed) — at most once.
@@ -891,8 +964,8 @@ impl Dispatcher {
         let mut backup_launched = false;
         // Results that were not valid, in arrival order.
         let mut rejected: Vec<ReplicaResult> = Vec::new();
-        // The nodes that did not have the plugin loaded any more.
-        let mut refused: Vec<PeerId> = Vec::new();
+        // The nodes that did no work, and what they answered.
+        let mut refused: Vec<(PeerId, RemoteErrorCode)> = Vec::new();
         loop {
             // A backup copy is started once, while exactly one attempt runs.
             let backup_at = match ctx.threshold {
@@ -973,9 +1046,9 @@ impl Dispatcher {
                     // run a second copy next to an orphaned first one.
                     let lost = cause == Some(RetryCause::LostAfterSend) && !answered_invalid;
                     if cause == Some(RetryCause::Refused) {
-                        refused.push(failed_peer);
-                        self.workers
-                            .forget_plugin(&failed_peer, &ctx.task.plugin, run.revision);
+                        let why = rejected.last().map_or(RemoteErrorCode::PluginNotLoaded, refusal_of);
+                        refused.push((failed_peer, why));
+                        self.note_refusal(&ctx, failed_peer, why, run.revision);
                     }
                     if !running.is_empty() {
                         if lost {
@@ -1006,7 +1079,8 @@ impl Dispatcher {
                             refused_by = %failed_peer,
                             next = %place.peer(),
                             plugin = %ctx.task.plugin,
-                            "the plugin is not loaded there; trying another node"
+                            why = refused.last().map(|(_, why)| why.as_str()),
+                            "the node did not take the task; trying another one"
                         );
                         if let Some(reg) = &self.metrics {
                             catalog::scheduler_retry(reg, "one_shot", cause.label());
@@ -1139,6 +1213,21 @@ impl Dispatcher {
         SlotResult { replica, attempts }
     }
 
+    /// Correct what is known about `peer`, which did no work for the task and
+    /// answered `why`.
+    fn note_refusal(&self, ctx: &SlotCtx, peer: PeerId, why: RemoteErrorCode, revision: u64) {
+        match why {
+            RemoteErrorCode::PluginNotLoaded => {
+                self.workers
+                    .forget_plugin(&peer, &ctx.task.plugin, revision);
+            }
+            RemoteErrorCode::ComponentMismatch | RemoteErrorCode::ResourcesUnavailable => {
+                self.workers.ask_again(&peer);
+            }
+            _ => {}
+        }
+    }
+
     /// Start one attempt of slot `slot` on the node of `place`, which stays
     /// reserved until the attempt has ended or is aborted.
     #[allow(clippy::too_many_arguments)]
@@ -1161,7 +1250,7 @@ impl Dispatcher {
         // deadline, and, like every request, a fresh per-attempt capability
         // token (minted when its link connects).
         let (task_id, timeout_ms) = match kind {
-            AttemptKind::First => (ctx.task.id, ctx.task.timeout_ms),
+            AttemptKind::First | AttemptKind::Rerun => (ctx.task.id, ctx.task.timeout_ms),
             AttemptKind::Retry(_) | AttemptKind::Speculative => (
                 uuid::Uuid::new_v4(),
                 u64::try_from(ctx.deadline.saturating_duration_since(now).as_millis())
@@ -1755,6 +1844,15 @@ impl Dispatcher {
                 "the re-run returned {actual} bytes, over max_output_bytes {declared}"
             ));
         }
+        if remote
+            && matches!(
+                replica.outcome,
+                Err(DispatchError::ComponentMismatch { .. })
+            )
+        {
+            reputation.penalize(&executor, kind, ReputationReason::ComponentMismatch);
+            record.penalised.push(executor);
+        }
         let out = replica
             .outcome
             .map_err(|e| format!("the re-run did not complete: {e}"))?;
@@ -1834,20 +1932,19 @@ impl Dispatcher {
                         crate::transport::TransportKind::label(attempt.transport),
                     );
                 }
-                let refused = matches!(
-                    &attempt.result,
-                    Err(DispatchError::RemoteRejected {
-                        code: RemoteErrorCode::PluginNotLoaded,
-                        ..
-                    })
-                );
+                if let Some(v) = attempt.other_version {
+                    // It runs no task of this node until it answers a question
+                    // for its report in this node's version.
+                    self.workers
+                        .set_report_status(&peer, ReportStatus::OtherVersion(v));
+                }
                 (
                     attempt.result.map(|r| ReplicaBytes {
                         bytes: r.output,
                         observed_policy_hash: r.observed_policy_hash,
                         component: r.component,
                     }),
-                    attempt.cause.or(refused.then_some(RetryCause::Refused)),
+                    attempt.cause,
                 )
             }
             None => (
@@ -1902,6 +1999,13 @@ struct Running {
 /// What an attempt's task returns.
 type AttemptDone = (ReplicaResult, Option<RetryCause>, Duration);
 
+/// A run of a task with one replica.
+struct SingleRun {
+    /// The node that gave the result.
+    chosen: PlacementChoice,
+    slot: SlotResult,
+}
+
 /// A slot's result: the replica to judge and every attempt made for it.
 struct SlotResult {
     replica: ReplicaResult,
@@ -1916,8 +2020,8 @@ fn is_valid(replica: &ReplicaResult, ctx: &SlotCtx) -> bool {
             && out.observed_policy_hash == ctx.envelope.hash())
 }
 
-/// The penalty acceptance applies to `replica`, if any: an oversized output
-/// or a policy-hash mismatch.
+/// The penalty acceptance applies to `replica`, if any: an oversized output,
+/// a policy-hash mismatch or the output of another component.
 fn discarded_penalty(replica: &ReplicaResult, ctx: &SlotCtx) -> Option<ReputationReason> {
     match &replica.outcome {
         Ok(out) if out.bytes.len() as u64 > ctx.task.max_output_bytes => {
@@ -1927,7 +2031,21 @@ fn discarded_penalty(replica: &ReplicaResult, ctx: &SlotCtx) -> Option<Reputatio
             Some(ReputationReason::PolicyHashMismatch)
         }
         Err(DispatchError::OutputSizeExceeded(_)) => Some(ReputationReason::OversizedOutput),
+        Err(DispatchError::ComponentMismatch { .. }) => Some(ReputationReason::ComponentMismatch),
         _ => None,
+    }
+}
+
+/// What a node that did no work ([`RetryCause::Refused`]) answered.
+fn refusal_of(replica: &ReplicaResult) -> RemoteErrorCode {
+    match &replica.outcome {
+        Err(DispatchError::RemoteRejected { code, .. }) => *code,
+        Err(DispatchError::Runtime(RuntimeError::ComponentMismatch { .. })) => {
+            RemoteErrorCode::ComponentMismatch
+        }
+        Err(DispatchError::Runtime(_)) => RemoteErrorCode::PluginNotLoaded,
+        // Its answer is of another version.
+        _ => RemoteErrorCode::UnsupportedVersion,
     }
 }
 

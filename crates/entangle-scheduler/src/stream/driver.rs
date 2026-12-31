@@ -828,6 +828,9 @@ pub struct SubmitterReport {
     pub policy: PartialResultPolicy,
     /// The executor's peer id.
     pub executor: PeerId,
+    /// BLAKE3 of the component that the executor says it ran; `None` when it
+    /// did not accept the stream.
+    pub component: Option<[u8; 32]>,
 }
 
 /// Where the driver answers a command that can fail.
@@ -947,7 +950,7 @@ impl StreamHandle {
             options.capability.as_ref(),
             &executor,
             machine.capability_binding(),
-            false,
+            task.resources.gpu.is_some(),
         ) {
             machine.attach_capability(token);
         }
@@ -1151,6 +1154,7 @@ fn placeholder_finished(task_id: TaskId, executor: PeerId) -> Finished {
             },
             policy: PartialResultPolicy::Discard,
             executor,
+            component: None,
         },
         remaining: VecDeque::new(),
         terminal: ChunkPoll::Closed(err),
@@ -1226,6 +1230,7 @@ fn penalty(error: &StreamError) -> Option<ReputationReason> {
             by: Side::Executor, ..
         } => Some(ReputationReason::StreamProtocolViolation),
         StreamError::PolicyHashMismatch { .. } => Some(ReputationReason::PolicyHashMismatch),
+        StreamError::ComponentMismatch { .. } => Some(ReputationReason::ComponentMismatch),
         _ => None,
     }
 }
@@ -1517,6 +1522,7 @@ async fn drive_submitter(
             },
             policy: m.partial_result(),
             executor,
+            component: m.component(),
         },
         remaining,
         terminal,

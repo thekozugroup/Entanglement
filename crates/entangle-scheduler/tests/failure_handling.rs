@@ -990,12 +990,11 @@ async fn a_replica_backup_replaces_the_slow_replica_on_a_distinct_worker() {
 // TrustedExecutor: the executed component is recorded with the result
 // ═════════════════════════════════════════════════════════════════════════
 
-/// A `TrustedExecutor` task asks its executor which component it ran and
-/// records the digest — the BLAKE3 of the artifact the worker loaded — in
-/// the dispatch result (spec §7.5); a task under another policy does not
-/// ask remote executors.
+/// Every executor says which component it ran, and the digest — the BLAKE3 of
+/// the artifact the worker loaded — is recorded in the dispatch result (spec
+/// §7.5), whatever the policy.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_trusted_executor_result_records_the_executed_component() {
+async fn a_result_records_the_executed_component() {
     let (c, tokens) = cluster_with_tokens(&[HELLO_PONG_WASM]).await;
     let a = c.peers[0];
     let d = c.dispatcher(&tokens, SpeculationConfig::Off);
@@ -1020,10 +1019,7 @@ async fn a_trusted_executor_result_records_the_executed_component() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        plain.executed_component, None,
-        "not asked outside TrustedExecutor"
-    );
+    assert_eq!(plain.executed_component, Some(expected));
 }
 
 // ═════════════════════════════════════════════════════════════════════════

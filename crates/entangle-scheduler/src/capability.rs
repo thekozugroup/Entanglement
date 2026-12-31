@@ -11,8 +11,12 @@
 //! ([`entangle_biscuits::templates::present_for_request`]) with a 60 s
 //! expiry, a fresh nonce and a binding to the request:
 //!
-//! * a task: [`task_binding`] — `BLAKE3("entangle/capability/task/v1" ‖ 0x00
-//!   ‖ task_id ‖ u32 BE len(plugin) ‖ plugin ‖ BLAKE3(input) ‖ policy_hash)`;
+//! * a task: [`task_binding`] — BLAKE3 over
+//!   `"entangle/capability/task/v2" ‖ 0x00`, the task id, the plugin id with
+//!   its length, `BLAKE3(input)`, the policy hash, the limits of input and
+//!   output and the timeout, the component, the override of the import check
+//!   and the resource specification: everything in the frame that the
+//!   executor acts on;
 //! * a stream: [`stream_binding`] — `BLAKE3("entangle/capability/stream/v1"
 //!   ‖ 0x00 ‖ task_id ‖ policy_hash ‖ request)`, where `request` is the
 //!   stream's [`request_digest`](crate::stream::request_digest) (plugin,
@@ -72,7 +76,7 @@ use crate::work_unit::PolicyHash;
 pub use entangle_biscuits::templates::{MAX_TOKEN_BYTES, REQUEST_TOKEN_TTL_SECS};
 
 /// Domain separator of [`task_binding`].
-pub const TASK_BINDING_DOMAIN: &[u8] = b"entangle/capability/task/v1";
+pub const TASK_BINDING_DOMAIN: &[u8] = b"entangle/capability/task/v2";
 /// Domain separator of [`stream_binding`].
 pub const STREAM_BINDING_DOMAIN: &[u8] = b"entangle/capability/stream/v1";
 
@@ -242,16 +246,47 @@ pub fn present_to(
 
 /// The request binding of a task frame (see the module docs).
 pub fn task_binding(request: &RemoteTaskRequest) -> [u8; 32] {
+    // Without `..`: a field that is added to the frame does not compile until
+    // somebody decides here whether it is bound.
+    let RemoteTaskRequest {
+        task_id,
+        plugin,
+        input,
+        timeout_ms,
+        max_input_bytes,
+        max_output_bytes,
+        // Bound through its hash, which the executor compares with it.
+        policy: _,
+        policy_hash,
+        component,
+        resources,
+        assume_deterministic,
+        // Diagnostics, which grant nothing.
+        traceparent: _,
+        // The token itself.
+        capability: _,
+    } = request;
     let mut h = blake3::Hasher::new();
     h.update(TASK_BINDING_DOMAIN);
     h.update(&[0]);
-    h.update(&request.task_id);
+    h.update(task_id);
     // A plugin id is far below 4 GiB; saturate rather than wrap regardless.
-    let plugin_len = u32::try_from(request.plugin.len()).unwrap_or(u32::MAX);
-    h.update(&plugin_len.to_be_bytes());
-    h.update(request.plugin.as_bytes());
-    h.update(blake3::hash(&request.input).as_bytes());
-    h.update(&request.policy_hash.0);
+    let len = |bytes: &[u8]| u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_be_bytes();
+    h.update(&len(plugin.as_bytes()));
+    h.update(plugin.as_bytes());
+    h.update(blake3::hash(input).as_bytes());
+    h.update(&policy_hash.0);
+    for limit in [max_input_bytes, max_output_bytes, timeout_ms] {
+        h.update(&limit.to_be_bytes());
+    }
+    match component {
+        None => h.update(&[0]),
+        Some(digest) => h.update(&[1]).update(digest),
+    };
+    h.update(&[u8::from(*assume_deterministic)]);
+    let resources = resources.canonical();
+    h.update(&len(&resources));
+    h.update(&resources);
     *h.finalize().as_bytes()
 }
 
@@ -540,41 +575,58 @@ mod tests {
             policy: vec![],
             policy_hash: PolicyHash([policy; 32]),
             traceparent: None,
+            component: None,
+            resources: crate::wire_resources::WireResources::default(),
+            assume_deterministic: false,
             capability: None,
-            report_component: false,
         }
     }
 
     #[test]
-    fn the_task_binding_covers_what_identifies_the_request() {
+    fn the_task_binding_covers_every_field_that_the_executor_acts_on() {
+        use entangle_types::resource::{NpuRequirement, ResourceSpec};
         let base = request(1, "p/x@1.0.0", b"in", 1);
-        let b = task_binding(&base);
-        assert_ne!(
-            b,
-            task_binding(&request(2, "p/x@1.0.0", b"in", 1)),
-            "task id"
-        );
-        assert_ne!(
-            b,
-            task_binding(&request(1, "p/y@1.0.0", b"in", 1)),
-            "plugin"
-        );
-        assert_ne!(
-            b,
-            task_binding(&request(1, "p/x@1.0.0", b"other", 1)),
-            "input"
-        );
-        assert_ne!(
-            b,
-            task_binding(&request(1, "p/x@1.0.0", b"in", 2)),
-            "policy"
-        );
-        // Not bound: the clamped limits, the trace context, the token.
+        type Change = fn(&mut RemoteTaskRequest);
+        let changes: [(&str, Change); 11] = [
+            ("task id", |r| r.task_id = [2; 16]),
+            ("plugin", |r| r.plugin = "p/y@1.0.0".into()),
+            ("input", |r| r.input = b"other".to_vec()),
+            ("policy", |r| r.policy_hash = PolicyHash([2; 32])),
+            ("timeout", |r| r.timeout_ms = 2),
+            ("input limit", |r| r.max_input_bytes = 2),
+            ("output limit", |r| r.max_output_bytes = 2),
+            ("component", |r| r.component = Some([0; 32])),
+            ("override", |r| r.assume_deterministic = true),
+            ("resources", |r| {
+                r.resources = (&ResourceSpec {
+                    memory_bytes: 1,
+                    ..ResourceSpec::default()
+                })
+                    .into();
+            }),
+            ("npu", |r| {
+                r.resources = (&ResourceSpec {
+                    npu: Some(NpuRequirement {
+                        vendor: String::new(),
+                    }),
+                    ..ResourceSpec::default()
+                })
+                    .into();
+            }),
+        ];
+        let mut bindings = vec![task_binding(&base)];
+        for (what, change) in changes {
+            let mut changed = base.clone();
+            change(&mut changed);
+            let binding = task_binding(&changed);
+            assert!(!bindings.contains(&binding), "{what} is not bound");
+            bindings.push(binding);
+        }
+        // Not bound: the trace context and the token.
         let mut same = base.clone();
-        same.timeout_ms = 99;
         same.traceparent = Some("00-x".into());
         same.capability = Some(vec![1]);
-        assert_eq!(b, task_binding(&same));
+        assert_eq!(bindings[0], task_binding(&same));
         assert_ne!(
             stream_binding(&[1; 16], &PolicyHash([1; 32]), &[0; 32]),
             stream_binding(&[1; 16], &PolicyHash([1; 32]), &[1; 32])

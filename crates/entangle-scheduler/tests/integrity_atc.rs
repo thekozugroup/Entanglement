@@ -759,7 +759,7 @@ async fn atc_int_5_oversized_output_short_circuits_before_the_metric() {
         honest.push(w);
     }
     let rogue = Node::start(&publisher).await;
-    rogue.serve_rogue(|req| RemoteTaskResponse::ok(vec![b'A'; 2048], req.policy_hash));
+    rogue.serve_rogue(|req| RemoteTaskResponse::ok(vec![b'A'; 2048], req.policy_hash, [0xCD; 32]));
 
     let plugin: PluginId = format!("{}/hello@0.1.0", publisher.fingerprint_hex())
         .parse()
@@ -983,6 +983,7 @@ async fn a_dissenting_replica_is_outvoted_and_penalised() {
         RemoteTaskResponse::ok(
             b"Something else entirely, said with confidence".to_vec(),
             req.policy_hash,
+            [0xCD; 32],
         )
     });
     let plugin: PluginId = format!("{}/hello@0.1.0", publisher.fingerprint_hex())
@@ -1054,7 +1055,7 @@ async fn a_replica_echoing_another_policy_hash_is_refused() {
     let submitter = Node::start(&publisher).await;
     let liar = Node::start(&publisher).await;
     let other = policy_hash(&IntegrityPolicy::Deterministic { replicas: 9 });
-    liar.serve_rogue(move |_| RemoteTaskResponse::ok(b"Hello, world!".to_vec(), other));
+    liar.serve_rogue(move |_| RemoteTaskResponse::ok(b"Hello, world!".to_vec(), other, [0xCD; 32]));
     let (dispatcher, _) = submitter_dispatcher(&submitter, &[&liar]);
     let plugin: PluginId = format!("{}/hello@0.1.0", publisher.fingerprint_hex())
         .parse()
@@ -1486,7 +1487,9 @@ async fn colluders(publisher: &IdentityKeyPair, lie: &'static [u8]) -> Vec<Node>
     let mut out = Vec::new();
     for _ in 0..2 {
         let liar = Node::start(publisher).await;
-        liar.serve_rogue(move |req| RemoteTaskResponse::ok(lie.to_vec(), req.policy_hash));
+        liar.serve_rogue(move |req| {
+            RemoteTaskResponse::ok(lie.to_vec(), req.policy_hash, [0xCD; 32])
+        });
         out.push(liar);
     }
     out
@@ -1954,7 +1957,7 @@ async fn a_saturated_spot_checker_skips_and_counts() {
     let (open, gate) = tokio::sync::watch::channel(false);
     let checker = Node::start(&publisher).await;
     checker.serve_rogue_gated(gate, |req| {
-        RemoteTaskResponse::ok(b"Hello, world!".to_vec(), req.policy_hash)
+        RemoteTaskResponse::ok(b"Hello, world!".to_vec(), req.policy_hash, [0xCD; 32])
     });
     let plugin: PluginId = format!("{}/hello@0.1.0", publisher.fingerprint_hex())
         .parse()
@@ -2029,7 +2032,9 @@ async fn a_saturated_spot_checker_skips_and_counts() {
 /// A worker that answers every task frame with `bytes`, echoing the policy
 /// hash it was sent: honest-looking, executing nothing.
 fn answers(node: &Node, bytes: &'static [u8]) {
-    node.serve_rogue(move |req| RemoteTaskResponse::ok(bytes.to_vec(), req.policy_hash));
+    node.serve_rogue(move |req| {
+        RemoteTaskResponse::ok(bytes.to_vec(), req.policy_hash, [0xCD; 32])
+    });
 }
 
 /// A plugin id no test node loads: the workers that receive it are rogue
@@ -2335,7 +2340,7 @@ fn answers_counting(node: &Node, bytes: &'static [u8]) -> Arc<std::sync::atomic:
     let count = Arc::clone(&seen);
     node.serve_rogue(move |req| {
         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        RemoteTaskResponse::ok(bytes.to_vec(), req.policy_hash)
+        RemoteTaskResponse::ok(bytes.to_vec(), req.policy_hash, [0xCD; 32])
     });
     seen
 }

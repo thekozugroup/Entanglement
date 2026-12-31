@@ -8,7 +8,7 @@
 //! | Template | Shape | Lifetime | Consumed by |
 //! |---|---|---|---|
 //! | [`MESH_PEER`] | authority block: `peer("<holder>")`, `capability("mesh.peer")`, optional `expires(T)`; rooted at the **issuer's** identity key | long-lived: until revoked | every `entangle/scheduler/1` task and `entangle/stream/1` `Open` ([`verify_request`]) |
-//! | [`COMPUTE_GPU_JOB`] | a `mesh.peer` token plus an attenuation block `gpu_job(true)` and an optional `expires(T)` | the issuer's choice | nothing yet: a task frame carries no resource spec, so a worker cannot tell a GPU task from another and refuses the restriction ([`TokenError::RestrictionNotMet`]) |
+//! | [`COMPUTE_GPU_JOB`] | a `mesh.peer` token plus an attenuation block `gpu_job(true)` and an optional `expires(T)` | the issuer's choice | every task and `Open` that asks for a GPU, and no other: the restriction and the request must agree ([`TokenError::RestrictionNotMet`]) |
 //! | [`AGENT_SESSION`] | a `mesh.peer` token plus `agent_session("<id>")` and a required `expires(T)` at most [`AGENT_SESSION_MAX_TTL_SECS`] away | short | nothing yet: there is no `entangle/agent/1` server |
 //!
 //! # Who mints what

@@ -16,8 +16,8 @@ use entangle_peers::{PeerStore, TrustedPeer};
 use entangle_runtime::{Kernel, KernelConfig};
 use entangle_scheduler::capability::{CapabilityGate, StaticTokens};
 use entangle_scheduler::{
-    Dispatcher, PeerDirectory, RemoteDispatch, RemoteTaskServer, StaticAllowlist, WorkerInfo,
-    WorkerPool,
+    Dispatcher, Offer, PeerDirectory, RemoteDispatch, RemoteTaskServer, StaticAllowlist,
+    WorkerInfo, WorkerPool,
 };
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::peer_id::PeerId;
@@ -118,11 +118,14 @@ impl Mesh {
         worker.load_plugin_from_dir(&package_dir).await.unwrap();
         tokio::spawn(entangle_scheduler::serve_tasks(
             endpoint_b.clone(),
-            Arc::new(RemoteTaskServer::new(
-                worker,
-                Arc::new(StaticAllowlist::new().allow(peer(&a))),
-                Arc::new(CapabilityGate::for_identity(&b).unwrap()),
-            )),
+            Arc::new(
+                RemoteTaskServer::new(
+                    worker,
+                    Arc::new(StaticAllowlist::new().allow(peer(&a))),
+                    Arc::new(CapabilityGate::for_identity(&b).unwrap()),
+                )
+                .with_offer(Offer::new(worker_info(peer(&b)))),
+            ),
         ));
 
         let config = dcfg::load_config(&config_dir.join("config.toml")).unwrap();
