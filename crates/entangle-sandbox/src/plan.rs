@@ -217,11 +217,12 @@ impl Plan {
 ///    ≥ 4) Landlock TCP rules — the last alone yields
 ///    [`NetworkIsolation::TcpOnly`] and is reported as degraded.
 /// 2. **bubblewrap** when Landlock is missing, or present but unable to
-///    isolate the network. Also when Landlock is below ABI 3 and the plugin has
-///    neither network nor Unix sockets: it could then truncate files it may
-///    only read, and with bubblewrap those files are read-only mounts. This only where
-///    bubblewrap was seen to work ([`HostSupport::bubblewrap_runs`]), because
-///    Landlock works in more places than the namespaces that it needs.
+///    isolate the network, unless it was seen to fail
+///    ([`HostSupport::bubblewrap_runs`]). Also when Landlock is below ABI 3 and
+///    the plugin has neither network nor Unix sockets: it could then truncate
+///    files it may only read, and with bubblewrap those files are read-only
+///    mounts. This only where bubblewrap was seen to work, because Landlock
+///    works in more places than the namespaces that it needs.
 /// 3. With [`Policy::allow_unsandboxed`]: Landlock with the network
 ///    [`NetworkIsolation::NotIsolated`] when Landlock works but cannot take
 ///    the network away, else **Unsandboxed**. Otherwise
@@ -343,7 +344,7 @@ fn plan_scoped(host: &HostSupport, policy: Policy) -> Result<Plan, SandboxError>
             missing: missing.join(", "),
         });
     }
-    if let (None, Some(path)) = (abi, &host.bubblewrap) {
+    if let (None, Some(path)) = (abi, host.usable_bubblewrap()) {
         // It confines files, but its network is all or nothing.
         let network = NetworkIsolation::Scoped(EgressEnforcement::Advisory);
         return Ok(bubblewrap(path, host, network));
@@ -437,7 +438,7 @@ fn plan_linux(
         ));
     }
 
-    if let Some(path) = &host.bubblewrap {
+    if let Some(path) = host.usable_bubblewrap() {
         let network = granted_or(profile, NetworkIsolation::Denied);
         return Ok(bubblewrap(path, host, network));
     }
@@ -482,14 +483,20 @@ fn plan_linux(
         });
     }
 
-    let no_bwrap = crate::probe::no_bubblewrap();
+    let no_bwrap = match &host.bubblewrap {
+        Some(path) => format!(
+            "the bubblewrap at {} cannot run a program here",
+            path.display()
+        ),
+        None => crate::probe::no_bubblewrap(),
+    };
     match network_blocker {
         Some(reason) => Err(SandboxError::NetworkIsolationUnavailable {
             reason: format!("{reason}; {no_bwrap}"),
         }),
         None => Err(SandboxError::Unavailable {
             reason: format!(
-                "neither Landlock (kernel ≥ 5.13, enabled) nor bubblewrap is available; {no_bwrap}"
+                "neither Landlock (kernel ≥ 5.13, enabled) nor a bubblewrap that works is available; {no_bwrap}"
             ),
         }),
     }
@@ -508,7 +515,8 @@ mod tests {
             nproc_per_namespace: userns,
             seccomp,
             bubblewrap: bwrap.then(|| PathBuf::from("/usr/bin/bwrap")),
-            bubblewrap_runs: bwrap.then_some(userns),
+            // As `probe` does: not tried from ABI 3 on.
+            bubblewrap_runs: (bwrap && abi.is_none_or(|a| a < 3)).then_some(userns),
             sandbox_exec: None,
         }
     }
@@ -743,6 +751,44 @@ mod tests {
             }
         );
         assert!(!p.no_new_privs, "bwrap may be setuid; it sets NNP itself");
+    }
+
+    /// Without Landlock everything depends on bubblewrap, so one that cannot
+    /// run a program is the same as none, for every kind of network.
+    #[test]
+    fn without_landlock_a_bwrap_that_does_not_run_is_not_used() {
+        let host = |runs| HostSupport {
+            bubblewrap_runs: runs,
+            ..linux(None, true, true, true)
+        };
+        let scoped = no_net().network(Network::Scoped);
+        for policy in [STRICT, OPT_OUT] {
+            for runs in [Some(true), None] {
+                assert!(host(runs).has_primitive());
+                for profile in [no_net(), net()] {
+                    let p = plan(&profile, &host(runs), policy).unwrap();
+                    assert!(matches!(p.mechanism, Mechanism::Bubblewrap { .. }));
+                }
+            }
+        }
+        let p = plan(&scoped, &host(Some(true)), OPT_OUT).unwrap();
+        assert!(matches!(p.mechanism, Mechanism::Bubblewrap { .. }));
+
+        let broken = host(Some(false));
+        assert!(!broken.has_primitive());
+        for profile in [no_net(), net()] {
+            let err = plan(&profile, &broken, STRICT).unwrap_err().to_string();
+            assert!(err.contains("ENTANGLE-E0700"), "{err}");
+            assert!(
+                err.contains("/usr/bin/bwrap cannot run a program here"),
+                "{err}"
+            );
+        }
+        for profile in [no_net(), net(), scoped] {
+            let p = plan(&profile, &broken, OPT_OUT).unwrap();
+            assert_eq!(p.mechanism, Mechanism::Unsandboxed);
+            assert!(p.seccomp && p.is_degraded(), "{}", p.describe());
+        }
     }
 
     #[test]

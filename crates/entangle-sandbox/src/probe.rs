@@ -51,8 +51,8 @@ pub struct HostSupport {
     /// Whether `bwrap` ran a program with every namespace and mount that a
     /// plugin gets (Linux). It needs more than `user_namespaces` says: a
     /// service manager or a container can allow only some kinds of namespace.
-    /// `None` when it was not tried, because the plan does not depend on it:
-    /// without a `bwrap`, without Landlock, and from Landlock ABI 3 on.
+    /// `None` when it was not tried: without a `bwrap`, and from Landlock
+    /// ABI 3 on, where Landlock is used.
     pub bubblewrap_runs: Option<bool>,
     /// [`SANDBOX_EXEC_PATH`], if it is there (macOS).
     pub sandbox_exec: Option<PathBuf>,
@@ -62,10 +62,17 @@ impl HostSupport {
     /// Whether any primitive that can confine the filesystem is present.
     pub fn has_primitive(&self) -> bool {
         match self.platform {
-            Platform::Linux => self.landlock_abi.is_some() || self.bubblewrap.is_some(),
+            Platform::Linux => self.landlock_abi.is_some() || self.usable_bubblewrap().is_some(),
             Platform::MacOs => self.sandbox_exec.is_some(),
             Platform::Unsupported { .. } => false,
         }
+    }
+
+    /// The `bwrap` executable, unless it was seen to fail here.
+    pub(crate) fn usable_bubblewrap(&self) -> Option<&PathBuf> {
+        self.bubblewrap
+            .as_ref()
+            .filter(|_| self.bubblewrap_runs != Some(false))
     }
 
     /// One-line operator-facing summary, e.g. for `entangle doctor` and
@@ -141,7 +148,7 @@ pub fn probe_uncached() -> HostSupport {
             bubblewrap_runs: None,
             sandbox_exec: None,
         };
-        if host.bubblewrap.is_some() && host.landlock_abi.is_some_and(|abi| abi < 3) {
+        if host.bubblewrap.is_some() && host.landlock_abi.is_none_or(|abi| abi < 3) {
             host.bubblewrap_runs = Some(crate::trial::bubblewrap_runs(&host));
         }
         host
