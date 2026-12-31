@@ -3737,6 +3737,11 @@ The job ends early when every machine has failed in a trial. Without `--allow` t
 machines are this one and all trusted peers. A worker receives pixels, but no file
 names and no metadata.
 
+**Speed.** `python3 scripts/benchmark-image-dehaze.py --peer PEER photos/` compares
+this machine alone with this machine and the given peers (`--peer` is repeatable)
+on your photos. It uses the running daemons and gives no result if the runs differ
+or a machine processed nothing.
+
 **Files.** PNG and JPEG (grey or RGB) are read directly, up to 1 GiB, 64 million
 pixels and 32,768 pixels a side. Results are PNG files with the bit depth,
 transparency and colour profile of the source. A grey image becomes an RGB image,
