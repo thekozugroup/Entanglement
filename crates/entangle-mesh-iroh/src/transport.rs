@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -172,7 +172,7 @@ impl MeshIroh {
             RelayMode::custom(config.relay_urls.iter().cloned())
         };
 
-        let builder = Endpoint::builder(iroh::endpoint::presets::Minimal)
+        let mut builder = Endpoint::builder(iroh::endpoint::presets::Minimal)
             .secret_key(secret)
             .alpns(config.accepted_alpns())
             .relay_mode(relay_mode)
@@ -184,6 +184,16 @@ impl MeshIroh {
                 bind: config.bind,
                 reason: e.to_string(),
             })?;
+
+        if let Some(window) = config.receive_window {
+            builder = builder.transport_config(
+                QuicTransportConfig::builder()
+                    .receive_window(window.into())
+                    .stream_receive_window(window.into())
+                    .datagram_receive_buffer_size(None)
+                    .build(),
+            );
+        }
 
         let endpoint = builder.bind().await.map_err(|e| MeshIrohError::Bind {
             bind: config.bind,

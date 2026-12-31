@@ -176,6 +176,12 @@ pub struct MeshIrohConfig {
     /// Per-frame payload cap. Clamped to [`MAX_FRAME_BYTES`]; a smaller value
     /// is honoured, a larger one is not.
     pub max_frame_bytes: usize,
+    /// How many bytes one connection may have in flight to this endpoint or
+    /// buffered here unread, on all its streams together. `None`: the default
+    /// of iroh, which suits large transfers and allows many megabytes. For an
+    /// endpoint that serves strangers and expects small messages. Unreliable
+    /// datagrams, which this crate does not use, are switched off with it.
+    pub receive_window: Option<u32>,
     /// What inbound connections can hold: numbers and timeouts.
     pub limits: ServerLimits,
     /// Which peers may connect, asked right after the handshake and before
@@ -196,6 +202,7 @@ impl Default for MeshIrohConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_frame_bytes: MAX_FRAME_BYTES,
+            receive_window: None,
             limits: ServerLimits::default(),
             admission: None,
         }
