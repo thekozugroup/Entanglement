@@ -153,7 +153,7 @@ fn changed_permissions_are_set_back() {
     let procs = test.dir.join("cgroup.procs");
     let before = [&test.dir, &procs].map(|p| mode(p).unwrap());
     for path in [&procs, &test.dir] {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
     }
     // Root can go around permissions, so the thread gives that up. Only the
     // thread has other capabilities then.
