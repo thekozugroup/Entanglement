@@ -37,10 +37,26 @@ This command:
 
 ## Trust your own key
 
-Add your publisher fingerprint to the local keyring (printed by the build step):
+Add your public key to the local keyring. The build step prints this line with
+the 64-digit key filled in; the 32-digit fingerprint is not accepted:
 
 ```sh
-entangle keyring add <fingerprint_hex> --name "self"
+entangle keyring add <PUBLIC_KEY_HEX> --name self
+```
+
+## Start the daemon
+
+Loaded plugins live in the daemon. Start it in a second terminal:
+
+```sh
+entangled run
+```
+
+Without a daemon, one command loads the package and runs it:
+
+```sh
+entangle --allow-local compute dispatch hello-world \
+  --plugin-dir examples/hello-world/dist --input world
 ```
 
 ## Load the plugin
@@ -61,7 +77,7 @@ and instantiates it — emitting four lifecycle events on the bus:
 
 ```sh
 entangle plugins list
-# should show: <fingerprint>/hello-world@0.1.0  tier=1  wasm
+# should show: <fingerprint>/hello-world@0.1.0
 ```
 
 ## Run the e2e integration test
@@ -83,9 +99,6 @@ of each call (`Activated`, `Idled`), and `Unloaded` at the end.
 Once the plugin is loaded you can call its `run` export through the kernel:
 
 ```sh
-entangle plugins load examples/hello-world/dist/
-# ✓ loaded <id>
-
 entangle plugins invoke <id> --input "world"
 # Hello, world!
 ```
@@ -106,8 +119,3 @@ The invoke command:
 2. Calls the plugin's `run` export with the input bytes.
 3. Emits `Idled` on the lifecycle bus.
 4. Prints the output as UTF-8 text (or base64 if the bytes are not printable).
-
-**Note**: the actual byte-level roundtrip (`Hello, world!` output) requires
-WIT-generated host-side bindings that are completed in a later iteration. The
-`Activated` / `Idled` lifecycle events and the `invoke` CLI plumbing are
-available now.

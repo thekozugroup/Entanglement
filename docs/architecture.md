@@ -1247,24 +1247,26 @@ to `examples/hello-world/dist/plugin.wasm`, signs it with your identity key
 into `dist/plugin.wasm.sig`, and writes `dist/entangle.toml` with your real
 publisher fingerprint substituted into `[plugin] id`.
 
-**Step 4 — Trust your own publisher key** (the fingerprint was printed by
-Step 3):
+**Step 4 — Trust your own publisher key.** Step 3 prints this line with your
+64-digit public key filled in (not the 32-digit fingerprint):
 
 ```
-entangle keyring add <fingerprint_hex> --name self
+entangle keyring add <PUBLIC_KEY_HEX> --name self
 ```
 
-**Step 5 — Load and invoke the plugin:**
+**Step 5 — Load and invoke the plugin.** Start the daemon in a second
+terminal, because loaded plugins live in it:
 
 ```
-entangle plugins load examples/hello-world/dist/ --allow-local
+entangled run                  # second terminal
+entangle plugins load examples/hello-world/dist/
 entangle plugins invoke <fingerprint_hex>/hello-world --input world
 # → Hello, world!
 ```
 
-`--allow-local` spins up a short-lived in-process kernel when no `entangled`
-daemon is running; once `entangled run` is up, drop the flag and the CLI
-talks to the daemon over its Unix socket instead. See
+Without a daemon, `entangle --allow-local compute dispatch hello-world
+--plugin-dir examples/hello-world/dist --input world` loads the package and
+runs it in one command. See
 `examples/hello-world/README.md` for the full walkthrough, including the
 end-to-end integration test
 (`cargo test -p entangle-runtime --test hello_world_e2e`), which builds the
