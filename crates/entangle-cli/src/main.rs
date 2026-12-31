@@ -214,9 +214,12 @@ async fn main() -> std::process::ExitCode {
             // Print a clean, single-line error plus its cause chain. We
             // deliberately format with `Display` (not `Debug`) so an ambient
             // `RUST_BACKTRACE=1` never dumps a stack trace on routine errors.
-            eprintln!("error: {e}");
+            // The text can quote a plugin or another node, which must not send
+            // control sequences to the terminal.
+            let printable = cmd::logs::escape_controls_in_lines;
+            eprintln!("error: {}", printable(&e.to_string()));
             for cause in e.chain().skip(1) {
-                eprintln!("  caused by: {cause}");
+                eprintln!("  caused by: {}", printable(&cause.to_string()));
             }
             std::process::ExitCode::FAILURE
         }
