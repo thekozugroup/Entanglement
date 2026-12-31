@@ -3,7 +3,7 @@ use crate::{
     errors::PeerStoreError,
     peer::{TrustLevel, TrustedPeer},
 };
-use entangle_fsutil::{read_state_file, write_private_atomically, FileLock};
+use entangle_fsutil::{check_owner, read_state_file, write_private_atomically, FileLock};
 use entangle_types::peer_id::PeerId;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -228,7 +228,8 @@ impl PeerStore {
     /// across the whole operation and changes a fresh copy of the file, so
     /// concurrent CLI invocations serialize and cannot clobber each other's
     /// changes (each `save` rewrites the whole file). The cache follows the
-    /// saved file, so a failed save changes nothing. For in-memory stores it
+    /// saved file, so a failed save changes nothing. The file of another user
+    /// is refused ([`PeerStoreError::Unwritable`]). For in-memory stores it
     /// simply mutates the map.
     pub(crate) fn locked_mutate<F, R>(&self, f: F) -> Result<R, PeerStoreError>
     where
@@ -238,9 +239,8 @@ impl PeerStore {
             Backing::Memory(map) => return f(Arc::make_mut(&mut map.write())),
             Backing::File(file) => file.path(),
         };
-        // Serialize concurrent writers; released when `_lock` drops. Creates
-        // a missing directory with mode 0700.
-        let _lock = FileLock::acquire(path)?;
+        // Serialize concurrent writers; released when `_lock` drops.
+        let _lock = lock_own_file(path)?;
         let mut map = load(path)?.map;
         let result = f(&mut map)?;
         save_map(path, &map)?;
@@ -251,6 +251,18 @@ impl PeerStore {
 // ----------------------------------------------------------------------
 // Free helpers: load, save
 // ----------------------------------------------------------------------
+
+/// Take the lock of the trust file at `path`, which must belong to this user:
+/// the file is replaced, and its owner could not read the new one. Creates a
+/// missing directory with mode 0700.
+pub(crate) fn lock_own_file(path: &Path) -> Result<FileLock, PeerStoreError> {
+    check_owner(path)
+        .and_then(|()| FileLock::acquire(path))
+        .map_err(|source| PeerStoreError::Unwritable {
+            path: path.to_path_buf(),
+            source,
+        })
+}
 
 /// The usable entries of an allowlist file, and one message per entry that
 /// was skipped.
@@ -680,6 +692,55 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         store.check().unwrap();
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn the_files_of_another_user_are_not_changed() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let peer = make_peer(1, "a");
+        let id = peer.peer_id;
+        let peers = dir.path().join("peers.toml");
+        let tokens = dir.path().join("revoked-tokens.toml");
+        PeerStore::open(&peers).unwrap().add(peer).unwrap();
+        std::fs::write(&tokens, "").unwrap();
+        for path in [&peers, &tokens] {
+            std::fs::remove_file(entangle_fsutil::lock_path(path)).ok();
+            // Only root can give a file away. Another user edits a file of root.
+            if std::os::unix::fs::chown(path, Some(65534), None).is_err() {
+                std::fs::remove_file(path).unwrap();
+                std::os::unix::fs::symlink("/etc/passwd", path).unwrap();
+            }
+        }
+        let owner_and_file = |path: &Path| {
+            let meta = std::fs::metadata(path).unwrap();
+            (meta.uid(), meta.ino())
+        };
+        let before = [&peers, &tokens].map(|p| owner_and_file(p));
+
+        let store = PeerStore {
+            backing: Arc::new(Backing::File(FileCache::new(&peers, |b| {
+                parse(b).map(|l| l.map)
+            }))),
+        };
+        let revocations = crate::RevocationStore::at(&tokens);
+        for (path, err) in [
+            (&peers, store.add(make_peer(2, "b")).unwrap_err()),
+            (
+                &tokens,
+                revocations.revoke(&[vec![1]], &id, "test").unwrap_err(),
+            ),
+        ] {
+            let text = err.to_string();
+            let hint = format!("sudo -u '#{}'", before[0].0);
+            assert!(text.contains("ENTANGLE-E0290"), "{text}");
+            assert!(text.contains(&hint), "{text}");
+            assert!(text.contains(&path.display().to_string()), "{text}");
+            // A lock file of this user would shut the owner out as well.
+            assert!(!entangle_fsutil::lock_path(path).exists());
+        }
+        assert_eq!([&peers, &tokens].map(|p| owner_and_file(p)), before);
     }
 
     /// The reason goes to logs, `diag/mesh` and bug reports.
