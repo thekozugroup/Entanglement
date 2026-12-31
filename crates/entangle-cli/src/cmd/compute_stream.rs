@@ -45,8 +45,9 @@
 //!   `tailscale status` and one discovery round on `[mesh.tailscale] port`,
 //!   dialled from a client-only tailnet transport (its listener is bound to
 //!   loopback and serves nothing);
-//! * `iroh` — the peer has a long address (`--peer <key>@host:port`, or its
-//!   `[scheduler] peers` entry), as before.
+//! * `iroh` — the peer has a long address: `--peer <key>@host:port`, used as
+//!   it is, or for a peer id its `[scheduler] peers` entries together with the
+//!   address it sent while pairing (`address` in `peers.toml`).
 //!
 //! The endpoint has the key of the node, and a relay keeps one connection for
 //! a key, the newest. So while the daemon of this node runs, this command
@@ -111,9 +112,9 @@ pub struct StreamArgs {
     /// The executor: a peer id, or a long address `<pubkey-hex>@host:port`.
     /// It is reached over the transports ~/.entangle/config.toml enables, in
     /// the daemon's order (`[mesh] preferred`, `[mesh.overrides]`); its iroh
-    /// address comes from the long address or `[scheduler] peers`. The peer
-    /// must be paired (`entangle mesh trust`). Omit it, with --allow-local,
-    /// to run the plugin in this process.
+    /// address is the long address, or for a peer id what `[scheduler] peers`
+    /// and the pairing with it gave. The peer must be paired (`entangle mesh
+    /// trust`). Omit it, with --allow-local, to run the plugin in this process.
     #[arg(long)]
     pub peer: Option<String>,
 
@@ -393,11 +394,32 @@ impl Routing {
                 .contains(&TransportKind::Tailscale)
     }
 
-    /// The address `peer` sent while pairing, if its relay may be used: for a
-    /// peer without an entry in `[scheduler] peers`, as for the daemon.
+    /// The address `peer` sent while pairing, if its relay may be used.
     fn paired_address(&self, peer: &TrustedPeer) -> Option<IrohPeer> {
         let sent = peer.address.as_deref().filter(|_| self.relay)?;
         IrohPeer::sent_by(peer.peer_id, sent, &self.relay_urls)
+    }
+
+    /// Where `iroh` finds `peer`, for which [`resolve_target`] gave `address`
+    /// from `spec`. A long address in `--peer` is used as it is. For a peer id
+    /// the entry in `[scheduler] peers` and the address the peer sent while
+    /// pairing are taken together, as by the daemon; a relay in the entry stays.
+    fn dial_address(
+        &self,
+        spec: &str,
+        address: Option<IrohPeer>,
+        peer: &TrustedPeer,
+    ) -> Option<IrohPeer> {
+        if spec.contains('@') {
+            return address;
+        }
+        match (address, self.paired_address(peer)) {
+            (Some(mut entry), Some(sent)) => {
+                entry.merge(sent);
+                Some(entry)
+            }
+            (entry, sent) => entry.or(sent),
+        }
     }
 
     /// Whether `iroh` may carry a stream to `peer`, whose long address is
@@ -435,6 +457,30 @@ struct Dialers {
 }
 
 impl Dialers {
+    /// Keep the endpoint, or say why there is none. `unused_relay`: the relay
+    /// of the peer, if it is left to the daemon.
+    fn set_iroh(
+        &mut self,
+        started: Result<MeshIroh, impl std::fmt::Display>,
+        unused_relay: Option<&RelayUrl>,
+    ) {
+        match started {
+            Ok(iroh) => self.iroh = Some(Arc::new(iroh)),
+            Err(e) => {
+                self.notes
+                    .push(format!("iroh: the endpoint did not start: {e}"));
+                return;
+            }
+        }
+        if let Some(relay) = unused_relay {
+            self.notes.push(format!(
+                "iroh: the relay {relay} was not used, only direct addresses were tried, because \
+                 the daemon of this device runs and keeps its own connection to a relay; without a direct \
+                 path, stop the daemon while this command runs"
+            ));
+        }
+    }
+
     async fn shutdown(&self) {
         use entangle_mesh_iroh::MeshTransport as _;
         if let Some(iroh) = &self.iroh {
@@ -501,20 +547,10 @@ async fn start_dialers(
             ..MeshIrohConfig::default()
         }
         .with_ipv6();
-        match MeshIroh::start(config, identity).await {
-            Ok(iroh) => dialers.iroh = Some(Arc::new(iroh)),
-            Err(e) => dialers
-                .notes
-                .push(format!("iroh: the endpoint did not start: {e}")),
-        }
-        let relay = address.and_then(|a| a.relay.as_ref());
-        if let (true, true, Some(relay)) = (daemon_runs, routing.relay, relay) {
-            dialers.notes.push(format!(
-                "iroh: the relay {relay} was not used, only direct addresses were tried, because \
-                 the daemon of this device runs and keeps its own connection to a relay; without a direct \
-                 path, stop the daemon while this command runs"
-            ));
-        }
+        let unused_relay = address
+            .and_then(|a| a.relay.as_ref())
+            .filter(|_| daemon_runs && routing.relay);
+        dialers.set_iroh(MeshIroh::start(config, identity).await, unused_relay);
     }
     dialers
 }
@@ -735,7 +771,7 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
     let (peer, address) = resolve_target(spec, &routing)?;
     let store = PeerStore::open(config::entangle_dir().join("peers.toml"))?;
     let record = store.require_executor(&peer)?;
-    let address = address.or_else(|| routing.paired_address(&record));
+    let address = routing.dial_address(spec, address, &record);
     // The Open carries a per-request attenuation of the token the peer
     // minted for this node while pairing (`peers.toml`).
     let tokens = StaticTokens::new();
@@ -1187,6 +1223,72 @@ mod tests {
         let used = |scheduler: &str| routing(scheduler).paired_address(&peer);
         assert!(used("").is_some());
         assert!(used("relay = false").is_none());
+    }
+
+    /// The entry of `[scheduler] peers` and the address from pairing are one
+    /// target, as for the daemon.
+    #[test]
+    fn the_address_from_pairing_is_added_to_the_configured_entry() {
+        let key = hex::encode([7u8; 32]);
+        let id = PeerId::from_public_key_bytes(&[7; 32]);
+        let mut peer = TrustedPeer::new(id, key.clone(), "p".into());
+        peer.address = Some(format!("{key}@192.0.2.1:5000?relay=https://a.example/"));
+        let dialled = |spec: &str, entry: &str, more: &str| {
+            let text = format!(
+                "[mesh]\ntransports = [\"iroh\"]\n[scheduler]\npeers = [{entry}]\n\
+                 relay_urls = [\"https://a.example\", \"https://b.example\"]\n{more}"
+            );
+            let routing = Routing::from_config(&toml::from_str(&text).unwrap()).unwrap();
+            let (_, address) = resolve_target(spec, &routing).unwrap();
+            routing.dial_address(spec, address, &peer).map(|p| {
+                let addrs: Vec<_> = p.addrs().map(|a| a.to_string()).collect();
+                (addrs, p.relay)
+            })
+        };
+        let target = |entry: &str, more: &str| dialled(&id.to_hex(), entry, more);
+        let relay = |url: &str| Some(parse_relay_url(url).unwrap());
+        let (lan, sent) = ("192.168.1.20:41641", "192.0.2.1:5000");
+        let entry = format!("\"{key}@{lan}\"");
+        let both = vec![lan.to_owned(), sent.to_owned()];
+        assert_eq!(
+            target(&entry, ""),
+            Some((both.clone(), relay("https://a.example")))
+        );
+        // The relay that the operator wrote stays.
+        let relayed = format!("\"{key}@{lan}?relay=https://b.example\"");
+        assert_eq!(
+            target(&relayed, ""),
+            Some((both, relay("https://b.example")))
+        );
+        assert_eq!(
+            target("", ""),
+            Some((vec![sent.to_owned()], relay("https://a.example")))
+        );
+        // Without relays the entry is all there is.
+        assert_eq!(
+            target(&entry, "relay = false\n"),
+            Some((vec![lan.to_owned()], None))
+        );
+        assert_eq!(target("", "relay = false\n"), None);
+        // An address given with the command is used alone.
+        let other = "127.0.0.1:4100";
+        assert_eq!(
+            dialled(&format!("{key}@{other}"), &entry, ""),
+            Some((vec![other.to_owned()], None))
+        );
+    }
+
+    /// Without an endpoint no address was tried, and the daemon is not why.
+    #[test]
+    fn an_endpoint_that_did_not_start_is_the_only_reason_given() {
+        let relay = parse_relay_url("https://relay.example").unwrap();
+        let mut dialers = Dialers::default();
+        dialers.set_iroh(Err("no socket"), Some(&relay));
+        assert!(dialers.iroh.is_none());
+        assert_eq!(
+            dialers.notes,
+            ["iroh: the endpoint did not start: no socket"]
+        );
     }
 
     /// Beside a daemon the endpoint uses no relay, and the user learns that

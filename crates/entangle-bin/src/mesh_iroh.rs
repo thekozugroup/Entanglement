@@ -2,7 +2,8 @@
 //! may connect to it, and what happens when a transport does not start.
 //!
 //! The iroh endpoint carries two transports: `local` (LAN addresses learned
-//! over mDNS) and `iroh` (the addresses in `[scheduler] peers`, and relays).
+//! over mDNS) and `iroh` (the addresses in `[scheduler] peers`, those that
+//! peers sent while pairing, and relays).
 //! [`IrohServer`] runs it as follows:
 //!
 //! | `[mesh] transports` has | The endpoint runs | Relays | A port of the router |
