@@ -630,7 +630,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0990` | A limit in `[native]` or `[agent]` of `config.toml` is out of range. The message names the key and the range. With one in `[native]` the daemon does not start and a local kernel is not made (§12); one in `[agent]` stops `entangle agent run`, and `entangle config validate` and the `config` check of `entangle doctor` fail. |
 | `ENTANGLE-E0991` | All processes of one call of a native plugin together reached the memory limit (`[native] memory_mb`, or less if the manifest says so), and the kernel killed them (§12). Only with a control group that limits memory; otherwise the plugin itself sees a failed allocation. |
 | `ENTANGLE-E0993` | An agent session was ended because the agent and everything it started used up their CPU time (exit status 137); see [agents.md](agents.md#limits-of-a-session). |
-| `ENTANGLE-E0970` | `plugins build`: a cargo configuration file above the project's workspace root, or in `$CARGO_HOME`, has a setting that would change the package and that the build cannot override (`[profile.release]`, `[patch]`, `paths`, the wasm target's `linker`, also in a `[target.'cfg(…)']` table, `build.target` for a native plugin), or `paths` in the project's configuration names a directory that is not a package. The message lists file and setting. Move it into the project or remove it (§19). A warning for `plugins install NAME`, `quickstart` and `verify --rebuild`. |
+| `ENTANGLE-E0970` | `plugins build`: a cargo configuration file above the project's workspace root, or in `$CARGO_HOME`, has a setting that would change the package and that the build cannot override (`[profile.release]`, `[patch]`, `paths`, the wasm target's `linker`, also in a `[target.'cfg(…)']` table, `build.target` for a native plugin), or `paths` in the project's configuration names a directory that is not a package. The message lists file and setting. Move it into the project or remove it (§19). For `plugins install NAME`, `quickstart` and `verify --rebuild` a setting outside the project is only a warning; a directory in `paths` that is not a package is an error for them too. |
 | `ENTANGLE-E0971` | `plugins build`: `SOURCE_DATE_EPOCH` or `--source-date-epoch` is not a number of seconds since 1970 (or is after the year 9999). Nothing was built (§19). |
 | `ENTANGLE-E0972` | A package build could not run rustc with its own crate identities: the compiler could not be started, cargo passed its arguments in a file, or the identity scheme is unknown (§19). |
 | `ENTANGLE-E0973` | `plugins build`: the `Cargo.toml` in the given directory is not a package (a workspace root without `[package]`). Name the plugin's own directory (§19). |
@@ -2781,7 +2781,9 @@ before any signature work. A `SemanticEquivalent` metric package is a plugin
 too: the daemon refuses to load a listed metric id (`ENTANGLE-E0310` wrapping
 `ENTANGLE-E0759`) when a task names it with `--metric-dir`. The daemon
 re-reads the list from `config.toml` before every `plugins load` and every
-metric load, so the commands below take effect without a restart; an unreadable `config.toml` keeps the previous list (a broken edit
+metric load, so the commands below take effect without a restart. A `plugins load`
+reads it again before the plugin goes live, so a plugin that is disabled while it is
+compiled is refused too; a hot reload whose `migrate` hook (§25) has started is not. An unreadable `config.toml` keeps the previous list (a broken edit
 never re-enables a plugin) and is logged once per cause.
 
 ```bash

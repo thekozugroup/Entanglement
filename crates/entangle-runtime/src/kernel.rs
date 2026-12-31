@@ -366,6 +366,9 @@ pub struct ConsentRequired {
     pub diff: CapabilityDiff,
 }
 
+/// Asked during a load whether it is still to go on ([`Kernel::load_plugin_if`]).
+type StillWanted<'a> = &'a (dyn Fn() -> Result<(), RuntimeError> + Send + Sync);
+
 /// How long a `migrate` hook may run.
 const MIGRATE_TIMEOUT_MS: u64 = 30_000;
 
@@ -673,6 +676,13 @@ impl Kernel {
         self.disabled.contains(id)
     }
 
+    fn check_disabled(&self, id: &PluginId) -> Result<(), RuntimeError> {
+        if self.is_plugin_disabled(id) {
+            return Err(RuntimeError::PluginDisabled(id.clone()));
+        }
+        Ok(())
+    }
+
     /// The live `[plugins] disabled` set, shared: later
     /// [`Kernel::set_disabled_plugins`] calls are seen through it. Give it to
     /// a [`crate::MetricRegistry`] so metric packages honour the list too.
@@ -915,19 +925,23 @@ impl Kernel {
     }
 
     /// [`Kernel::load_plugin`], or [`Kernel::load_plugin_expecting`] with
-    /// `expected`, that asks `still_wanted` once the cosign check is done.
+    /// `expected`, that asks `still_wanted` before each step that follows a
+    /// slow one: after the cosign check, after the compilation of a new
+    /// version and before its `migrate` hook, and before the plugin goes live.
     ///
-    /// That check can take a minute, in which the operator may have decided
-    /// otherwise. An error of `still_wanted` refuses the load before anything
-    /// of the package is registered, granted, compiled or swapped. The
-    /// disabled plugins are looked up again after it, so it may also bring
-    /// them up to date ([`Kernel::set_disabled_plugins`]).
+    /// The operator may have decided otherwise meanwhile. An error of
+    /// `still_wanted` refuses the load, and nothing of the package stays
+    /// registered or granted. The disabled plugins are looked up again after
+    /// each answer, so it may also bring them up to date
+    /// ([`Kernel::set_disabled_plugins`]). It is not asked, and they are not
+    /// looked up, once a `migrate` hook has converted the stored data: that
+    /// version goes live, as if it was disabled just after its load.
     pub async fn load_plugin_if(
         &self,
         dir: &Path,
         opts: LoadOptions,
         expected: Option<&ExpectedPackage>,
-        still_wanted: &(dyn Fn() -> Result<(), RuntimeError> + Send + Sync),
+        still_wanted: StillWanted<'_>,
     ) -> Result<LoadOutcome, RuntimeError> {
         self.load_inner(dir, opts, expected, still_wanted).await
     }
@@ -937,7 +951,7 @@ impl Kernel {
         dir: &Path,
         opts: LoadOptions,
         expected: Option<&ExpectedPackage>,
-        still_wanted: &(dyn Fn() -> Result<(), RuntimeError> + Send + Sync),
+        still_wanted: StillWanted<'_>,
     ) -> Result<LoadOutcome, RuntimeError> {
         // The package's real, absolute path: what is recorded (and restored
         // by the daemon after a restart, from whatever working directory)
@@ -978,9 +992,7 @@ impl Kernel {
 
         // Operator-disabled plugins (`[plugins] disabled`) never load, whatever
         // their signature says; refusing needs no verified manifest.
-        if self.is_plugin_disabled(&plugin_id) {
-            return Err(RuntimeError::PluginDisabled(plugin_id));
-        }
+        self.check_disabled(&plugin_id)?;
 
         // Tier ceiling FIRST (spec §9.4.1, ATC-MAN-4): a plugin above
         // `max_tier_allowed` is refused before any signature work, broker
@@ -1045,9 +1057,7 @@ impl Kernel {
         }
         // The checks above can have taken a minute.
         still_wanted()?;
-        if self.is_plugin_disabled(&plugin_id) {
-            return Err(RuntimeError::PluginDisabled(plugin_id));
-        }
+        self.check_disabled(&plugin_id)?;
         // Another version of the same plugin: this load is a hot reload.
         let previous = self.loaded_version_of(&plugin_id);
         if previous.is_some() && expected.is_some_and(|e| e.only_if_absent) {
@@ -1142,6 +1152,7 @@ impl Kernel {
                             effective_tier,
                             lifecycle,
                             previous.as_ref(),
+                            still_wanted,
                         )
                         .await
                         .map(|(p, migrated)| (p, Vec::new(), migrated)),
@@ -1178,8 +1189,17 @@ impl Kernel {
             Some(gate) => gate,
             None => self.reload_gate.read().await,
         };
+        // The caller may read a file, so it is asked before the lock is taken.
+        // After a `migrate` hook this version goes live in any case.
+        let wanted = if migrated { Ok(()) } else { still_wanted() };
         let replaced_record = {
             let mut plugins = self.plugins.write();
+            let disabled = || self.check_disabled(&plugin_id);
+            if let Err(e) = wanted.and_then(|()| if migrated { Ok(()) } else { disabled() }) {
+                drop(plugins);
+                let _ = self.broker.unregister_plugin(&plugin_id);
+                return Err(e);
+            }
             // As for the ceiling: `apply_revocations` puts its set in force
             // under this lock, and the signature was checked before.
             if let Err(revoked) = self.revocation.check(&plugin_id) {
@@ -1566,6 +1586,7 @@ impl Kernel {
         effective_tier: Tier,
         lifecycle: Lifecycle,
         replacing: Option<&PluginId>,
+        still_wanted: StillWanted<'_>,
     ) -> Result<(PluginImpl, bool), RuntimeError> {
         let mut ctx = CapabilityContext::new(Arc::clone(&self.broker));
         if let Some(root) = &self.config.native.data_dir {
@@ -1590,6 +1611,9 @@ impl Kernel {
         // routed to it (spec §3.3).
         let mut migrated = false;
         if let Some(prev) = replacing {
+            // Asked before the hook: a version that has converted the data stays wanted.
+            still_wanted()?;
+            self.check_disabled(plugin_id)?;
             let from = prev.version.to_string();
             let failed = |message: String| RuntimeError::MigrateFailed {
                 from: Box::new(prev.clone()),
