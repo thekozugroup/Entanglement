@@ -147,7 +147,12 @@ impl ClaudeFiles {
                     }
                     Some(refusal) => {
                         for (context, names) in &mut disabled {
-                            if user && context.is_empty() == refusal.everywhere {
+                            let applies = if context.is_empty() {
+                                refusal.everywhere
+                            } else {
+                                refusal.here
+                            };
+                            if user && applies {
                                 names.insert(name.clone());
                             }
                         }
@@ -281,6 +286,9 @@ impl ClaudeFiles {
             if !managed_only && v.get("allowedMcpServers").is_some_and(Value::is_array) {
                 let allowed = list(&v, "allowedMcpServers").cloned();
                 rules.allowed.get_or_insert_default().extend(allowed);
+            }
+            if own {
+                rules.allowed_own.clone_from(&rules.allowed);
             }
             managed_only |= file == self.managed_settings
                 && v.get("allowManagedMcpServersOnly") == Some(&Value::Bool(true));
@@ -523,50 +531,46 @@ struct Rules {
     denied_here: Vec<Value>,
     /// `allowedMcpServers` entries, `None` when no file has the setting.
     allowed: Option<Vec<Value>>,
+    /// The part of `allowed` from the user and the administrator.
+    allowed_own: Option<Vec<Value>>,
 }
 
 /// Why a server is left out.
 struct Refusal {
     why: &'static str,
-    /// The rule holds in every project, not only in this one.
+    /// A rule that holds in every project refuses it. For the allowlist: the
+    /// lists of the user and the administrator do not cover it. A project's
+    /// list can still add it there.
     everywhere: bool,
+    /// A rule of this project refuses it.
+    here: bool,
 }
 
 impl Rules {
     fn refusal(&self, name: &str, server: &FoundServer) -> Option<Refusal> {
         let denied = |rules: &[Value]| rules.iter().any(|r| covers(r, name, &server.run));
-        let (why, everywhere) = if denied(&self.denied) {
-            ("the setting `deniedMcpServers` forbids it", true)
-        } else if self.disabled.contains(name)
-            || (server.scope == Scope::Project && self.disabled_project.contains(name))
-        {
-            ("it is disabled in your Claude Code configuration", false)
-        } else if denied(&self.denied_here) {
-            ("the setting `deniedMcpServers` forbids it", false)
-        } else if !self.allows(name, &server.run) {
-            ("the setting `allowedMcpServers` does not cover it", false)
+        let (denied, denied_here) = (denied(&self.denied), denied(&self.denied_here));
+        let disabled = self.disabled.contains(name)
+            || (server.scope == Scope::Project && self.disabled_project.contains(name));
+        let not_allowed = !allows(self.allowed.as_deref(), name, &server.run);
+        let not_allowed_by_own =
+            not_allowed && !allows(self.allowed_own.as_deref(), name, &server.run);
+        let why = if denied {
+            "the setting `deniedMcpServers` forbids it"
+        } else if disabled {
+            "it is disabled in your Claude Code configuration"
+        } else if denied_here {
+            "the setting `deniedMcpServers` forbids it"
+        } else if not_allowed {
+            "the setting `allowedMcpServers` does not cover it"
         } else {
             return None;
         };
-        Some(Refusal { why, everywhere })
-    }
-
-    /// `allowedMcpServers`: once it has a rule on commands, a stdio server
-    /// must match one of those, and once it has a rule on URLs, a remote
-    /// server must; a name is enough only without them.
-    fn allows(&self, name: &str, spec: &McpServerSpec) -> bool {
-        let Some(allowed) = &self.allowed else {
-            return true;
-        };
-        let key = match spec {
-            McpServerSpec::Stdio { .. } => "serverCommand",
-            McpServerSpec::Http { .. } | McpServerSpec::LegacySse { .. } => "serverUrl",
-        };
-        let by_name = !allowed.iter().any(|r| r.get(key).is_some());
-        allowed
-            .iter()
-            .filter(|r| by_name || r.get(key).is_some())
-            .any(|r| covers(r, name, spec))
+        Some(Refusal {
+            why,
+            everywhere: denied || not_allowed_by_own,
+            here: disabled || denied_here || (not_allowed && !not_allowed_by_own),
+        })
     }
 
     /// Whether Claude Code itself will apply the rules to the gateway's
@@ -578,8 +582,28 @@ impl Rules {
             headers: BTreeMap::new(),
         };
         let denied = self.denied.iter().chain(&self.denied_here);
-        !self.allows(name, &route) || denied.into_iter().any(|r| covers(r, name, &route))
+        !allows(self.allowed.as_deref(), name, &route)
+            || denied.into_iter().any(|r| covers(r, name, &route))
     }
+}
+
+/// Whether the entries of `allowedMcpServers` let the server pass; `None`
+/// lets every server pass. Once there is a rule on commands, a stdio server
+/// must match one of those, and once there is a rule on URLs, a remote server
+/// must; a name is enough only without them.
+fn allows(allowed: Option<&[Value]>, name: &str, spec: &McpServerSpec) -> bool {
+    let Some(allowed) = allowed else {
+        return true;
+    };
+    let key = match spec {
+        McpServerSpec::Stdio { .. } => "serverCommand",
+        McpServerSpec::Http { .. } | McpServerSpec::LegacySse { .. } => "serverUrl",
+    };
+    let by_name = !allowed.iter().any(|r| r.get(key).is_some());
+    allowed
+        .iter()
+        .filter(|r| by_name || r.get(key).is_some())
+        .any(|r| covers(r, name, spec))
 }
 
 /// Whether one entry of `deniedMcpServers` or `allowedMcpServers` covers the
@@ -1010,6 +1034,43 @@ mod tests {
             json!({"allowManagedMcpServersOnly": true, "allowedMcpServers": [name("web")]}),
         );
         assert_eq!(served(json!([name("cmd")])).0, "web");
+    }
+
+    /// The user's and the administrator's lists turn a server off in every
+    /// project, those of a project only there.
+    #[test]
+    fn a_server_off_by_an_allowlist_is_recorded_where_the_list_holds() {
+        let f = fixture();
+        let project = format!("project {}/work/repo", f.root);
+        let off = |disabled: &[&str]| {
+            f.state(
+                json!({"s": cmd("s"), "t": cmd("t")}),
+                json!({ "disabledMcpServers": disabled }),
+            );
+            let d = f.files.discover().unwrap();
+            ["", &project].map(|c| d.disabled[c].iter().cloned().collect::<Vec<_>>().join(" "))
+        };
+        let allow = |rules: Value| json!({ "allowedMcpServers": rules });
+        let (s, t) = (json!({"serverName": "s"}), json!({"serverName": "t"}));
+        let here = "work/repo/sub/.claude/settings.json";
+        for own in ["home/.claude/settings.json", "managed.json"] {
+            f.write(own, allow(json!([t])));
+            assert_eq!(off(&[]), ["s", ""], "{own}");
+            // Every rule counts, not only the one that is reported.
+            assert_eq!(off(&["s"]), ["s", "s"], "{own}");
+            // The project's list adds to it.
+            f.write(here, allow(json!([s])));
+            assert_eq!(off(&[]), ["", ""], "{own}");
+            f.write(here, json!({}));
+            f.write(own, json!({}));
+        }
+        f.write(here, allow(json!([t])));
+        assert_eq!(off(&[]), ["", "s"]);
+        // A rule on commands in the project's list makes the name in the
+        // user's list insufficient, only there.
+        f.write("home/.claude/settings.json", allow(json!([s])));
+        f.write(here, allow(json!([{"serverCommand": ["t"]}])));
+        assert_eq!(off(&[]), ["", "s"]);
     }
 
     /// Anyone can put a file into a directory such as `/tmp`.

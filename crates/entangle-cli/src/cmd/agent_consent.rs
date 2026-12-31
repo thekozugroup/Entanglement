@@ -210,9 +210,11 @@ fn save(path: &Path, keys: Vec<String>, servers: &BTreeMap<String, Approval>) ->
 /// credentials. As written when a variable's value decides on the address:
 /// the user has to see that, and there is no host to show instead.
 fn shown_url(url: &str) -> String {
-    use entangle_agent_host::{env_references, gateway::display_url};
+    use entangle_agent_host::gateway::display_url;
+    // A reference can hold `?` and `#` itself, so it counts from its start.
     let address = url.split(['?', '#']).next().unwrap_or(url);
-    if url::Url::parse(url).is_err() || !env_references(address).is_empty() {
+    let refers = ["${", "{env:"].iter().any(|open| address.contains(open));
+    if refers || url::Url::parse(url).is_err() {
         format!("{url:?}")
     } else {
         format!("{:?}", display_url(url))
@@ -394,13 +396,25 @@ pub(crate) fn confirm_discovered(
             interactive,
         )?;
     }
-    // After the prompts: a refusal keeps what was recorded.
+    // After the prompts: a refusal keeps what was recorded. A server that was
+    // off stays recorded until it is served, which is when the user consents.
+    let served: BTreeSet<&str> = found
+        .servers
+        .iter()
+        .filter(|(_, s)| s.scope == Scope::User)
+        .map(|(name, s)| declared_name(name, s))
+        .collect();
     for (context, names) in &found.disabled {
-        let now: BTreeMap<String, Approval> = names
+        let key = off_key(context);
+        let mut now: BTreeMap<String, Approval> = names
             .iter()
             .map(|n| (n.clone(), Approval::Digest(String::new())))
             .collect();
-        let key = off_key(context);
+        for (name, off) in record.get(&key).into_iter().flatten() {
+            if !served.contains(name.as_str()) {
+                now.entry(name.clone()).or_insert_with(|| off.clone());
+            }
+        }
         if record
             .get(&key)
             .map_or(!now.is_empty(), |before| *before != now)
@@ -420,7 +434,8 @@ struct Place<'a> {
     kept: BTreeSet<&'a str>,
     /// A missing record means "no servers", not "first session".
     known: bool,
-    /// Servers that the user's settings turned off at the last session.
+    /// Servers that the user's settings turned off and that were not served
+    /// since.
     off: &'a BTreeSet<String>,
 }
 
@@ -770,6 +785,31 @@ mod tests {
         assert!(confirm(true, "project /a", false).is_err());
     }
 
+    /// The setting that turned a server off can go in a session that does not
+    /// use the server for another reason. The next one still asks.
+    #[test]
+    fn a_server_stays_recorded_as_off_until_it_is_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = dir.path().join("approved-servers.json");
+        let primary = camino::Utf8Path::new("/h/.claude.json");
+        let confirm = |serves: &[&str], off: &[&str], trusted| {
+            let servers: Vec<_> = serves.iter().map(|n| (*n, stdio(n))).collect();
+            let mut d = discovery(&servers);
+            d.dormant.insert((primary.to_owned(), None, "s".into()));
+            let off = off.iter().map(|n| (*n).to_owned()).collect();
+            d.disabled.insert(String::new(), off);
+            confirm_discovered(&rec, "claude-code", primary, &d, trusted, false)
+        };
+        confirm(&["a", "s"], &[], false).unwrap();
+        confirm(&["a"], &["s"], false).unwrap();
+        // Hidden or turned off elsewhere: neither off here nor served.
+        confirm(&["a"], &[], false).unwrap();
+        let err = confirm(&["a", "s"], &[], false).unwrap_err().to_string();
+        assert!(err.contains("ENTANGLE-E0684"), "{err}");
+        confirm(&["a", "s"], &[], true).unwrap();
+        confirm(&["a", "s"], &[], false).unwrap();
+    }
+
     /// The prompt must show where a remote server is and what it gets.
     #[test]
     fn a_remote_server_is_described_with_the_variables_it_gets() {
@@ -791,6 +831,13 @@ mod tests {
             "${BASE:-https://h.example}/mcp",
             "https://${API_KEY}.h.example/",
             "https://h.example/{env:API_KEY}",
+            // `?` and `#` in a reference do not start the query.
+            "https://${X?:-evil.example/}mcp",
+            "https://good.example${X?:-.evil.example}/mcp",
+            "https://good.example${X#:-.evil.example}/mcp",
+            "https://good.example${X:-.evil.example/?}/mcp",
+            "https://good.example{env:X?}/mcp",
+            "https://good.example${X#}/mcp?k=${API_KEY}",
         ] {
             let line = describe("r", &remote(url));
             assert!(line.contains(&format!("url {url:?}")), "{line}");

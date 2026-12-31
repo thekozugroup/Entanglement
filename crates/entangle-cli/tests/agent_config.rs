@@ -242,6 +242,36 @@ fn claude_servers_planted_for_another_project_need_consent() {
     stderr(&mut f.run("claude-code", &[]), true);
 }
 
+/// The user's allowlist holds in every project, so a server that it turned
+/// off in a session of one project needs consent in the others too.
+#[test]
+fn claude_servers_that_the_users_allowlist_left_out_need_consent_everywhere() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.path("other/.git")).unwrap();
+    f.write(
+        "home/.claude.json",
+        r#"{"mcpServers":{"s":{"command":"s"},"t":{"command":"t"}}}"#,
+    );
+    stderr(&mut f.run("claude-code", &[]), true);
+    f.write(
+        "home/.claude/settings.json",
+        r#"{"allowedMcpServers":[{"serverName":"t"}]}"#,
+    );
+    let err = stderr(&mut f.run("claude-code", &[]), true);
+    assert!(err.contains("'s'") && err.contains("allowed"), "{err}");
+    f.write("home/.claude/settings.json", "{}");
+    for dir in ["other", "repo"] {
+        let err = stderr(f.run("claude-code", &[]).current_dir(f.path(dir)), false);
+        assert!(
+            err.contains("ENTANGLE-E0684") && err.contains("\"s\""),
+            "{dir}: {err}"
+        );
+    }
+    let mut trusted = f.run("claude-code", &["--trust-new-servers"]);
+    stderr(trusted.current_dir(f.path("other")), true);
+    stderr(f.run("claude-code", &[]).current_dir(f.path("other")), true);
+}
+
 #[test]
 fn codex_home_profile_and_project_servers_are_routed() {
     let f = Fixture::new();
