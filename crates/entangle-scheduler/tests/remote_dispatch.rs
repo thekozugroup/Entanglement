@@ -518,7 +518,9 @@ async fn authorization_follows_the_authenticated_identity_not_the_payload() {
             RemoteErrorCode::NotAuthorized,
             "identity, not payload, decides authorization"
         ),
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("node B executed work for a peer outside its allowlist")
         }
     }
@@ -677,7 +679,9 @@ async fn a_self_inconsistent_frame_is_rejected_by_the_executor() {
         RemoteOutcome::Err { code, .. } => {
             assert_eq!(code, RemoteErrorCode::InputTooLarge)
         }
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("executor accepted a self-inconsistent frame")
         }
     }
@@ -903,7 +907,9 @@ async fn a_future_wire_version_is_refused_not_misparsed() {
         RemoteOutcome::Err { code, .. } => {
             assert_eq!(code, RemoteErrorCode::UnsupportedVersion)
         }
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("executor ran a task from an unknown envelope version")
         }
     }

@@ -100,6 +100,7 @@ use tracing::Instrument as _;
 
 use crate::capability::{present_to, task_binding, CapabilityGate, CapabilityTokens, GatePath};
 use crate::dispatcher::DispatchError;
+use crate::report::{NodeCapabilities, ReportError, WorkerReport};
 use crate::retry::RetryCause;
 use crate::transport::{
     AttemptCell, DialTarget, IrohLink, Link, LinkError, Outbound, RouteError, TransportKind,
@@ -382,6 +383,7 @@ impl RemoteDispatch {
             response,
             transport: kind,
             cause,
+            ..
         } = self
             .dispatch_traced(task, peer, envelope)
             .instrument(span.clone())
@@ -396,10 +398,12 @@ impl RemoteDispatch {
                 observed_policy_hash,
                 component: response.component,
             }),
-            RemoteOutcome::Ack { .. } => Err(DispatchError::RemoteTransport {
-                peer,
-                reason: "peer answered a task frame with a control acknowledgement".into(),
-            }),
+            RemoteOutcome::Ack { .. } | RemoteOutcome::Capabilities { .. } => {
+                Err(DispatchError::RemoteTransport {
+                    peer,
+                    reason: "peer answered a task frame with the answer to a control frame".into(),
+                })
+            }
             RemoteOutcome::Err { code, message } => Err(DispatchError::RemoteRejected {
                 peer,
                 code,
@@ -538,6 +542,45 @@ impl RemoteDispatch {
             .round_trip(peer, &RemoteRequest::control(frame), None, timeout, 0, only)
             .await;
         control_outcome(peer, task_id, trip.response?)
+    }
+
+    /// Ask `peer` what it can run and how busy it is, bounded by `timeout`.
+    ///
+    /// The answer comes from the peer that the transport authenticated, and
+    /// is checked before it is returned ([`WorkerReport::decode`]).
+    pub async fn worker_report(
+        &self,
+        peer: PeerId,
+        timeout: Duration,
+    ) -> Result<WorkerReport, ReportError> {
+        let request = RemoteRequest::control(ControlFrame::capabilities());
+        let trip = self
+            .round_trip(peer, &request, None, timeout, 0, None)
+            .await;
+        if let Some(got) = trip.other_version {
+            return Err(ReportError::OtherVersion { got });
+        }
+        match trip.response.map(|r| r.outcome) {
+            Ok(RemoteOutcome::Capabilities { report }) => WorkerReport::decode(&report),
+            Ok(RemoteOutcome::Err { code, message }) => Err(match code {
+                RemoteErrorCode::NotAuthorized => ReportError::NotAuthorized,
+                RemoteErrorCode::MalformedRequest => ReportError::Unsupported,
+                other => ReportError::Failed(format!("{other}: {message}")),
+            }),
+            Ok(RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. }) => Err(ReportError::Invalid(
+                "the answer to another question".into(),
+            )),
+            Err(e) => {
+                let text = e.to_string();
+                // The peer closed the connection right after the handshake,
+                // because it does not trust this node.
+                Err(if text.contains(entangle_mesh_iroh::REFUSED_CODE) {
+                    ReportError::NotAuthorized
+                } else {
+                    ReportError::Failed(text)
+                })
+            }
+        }
     }
 
     /// Encode, send, and decode one request under `budget`. A task frame
@@ -704,6 +747,7 @@ impl RemoteDispatch {
 
         // The peer's answer is untrusted input: size-check it against *our*
         // limit, not anything it told us.
+        let mut other_version = None;
         let decoded = decode_response(&raw, max_output_bytes).map_err(|e| match e {
             WireError::OutputTooLarge { actual, .. } => oversized(actual),
             // Over the wire cap (reachable only with a transport whose own
@@ -713,15 +757,21 @@ impl RemoteDispatch {
             {
                 oversized(actual as u64)
             }
-            other => DispatchError::RemoteTransport {
-                peer,
-                reason: other.to_string(),
-            },
+            other => {
+                if let WireError::UnsupportedVersion { got, .. } = &other {
+                    other_version = Some(*got);
+                }
+                DispatchError::RemoteTransport {
+                    peer,
+                    reason: other.to_string(),
+                }
+            }
         });
         RoundTrip {
             response: decoded,
             transport: Some(kind),
             cause: None,
+            other_version,
         }
     }
 
@@ -760,6 +810,8 @@ struct RoundTrip {
     transport: Option<TransportKind>,
     /// Set only for a failure that may be retried.
     cause: Option<RetryCause>,
+    /// The envelope version of the peer, if it is not this node's.
+    other_version: Option<u16>,
 }
 
 impl RoundTrip {
@@ -772,6 +824,7 @@ impl RoundTrip {
             response: Err(error),
             transport,
             cause,
+            other_version: None,
         }
     }
 }
@@ -898,10 +951,12 @@ fn control_outcome(
             code,
             message,
         }),
-        RemoteOutcome::Ok { .. } => Err(DispatchError::RemoteTransport {
-            peer,
-            reason: "peer answered a control frame with task output".into(),
-        }),
+        RemoteOutcome::Ok { .. } | RemoteOutcome::Capabilities { .. } => {
+            Err(DispatchError::RemoteTransport {
+                peer,
+                reason: "peer answered a control frame with the answer to another request".into(),
+            })
+        }
     }
 }
 
@@ -1103,6 +1158,8 @@ pub struct RemoteTaskServer {
     running_interval: Duration,
     /// Metrics sink; `None` until [`RemoteTaskServer::with_metrics`].
     metrics: Option<entangle_observability::Registry>,
+    /// What this node reports about itself; `None`: no report.
+    capabilities: Option<Arc<NodeCapabilities>>,
 }
 
 impl std::fmt::Debug for RemoteTaskServer {
@@ -1139,11 +1196,21 @@ impl RemoteTaskServer {
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             running_interval: RUNNING_INTERVAL,
             metrics: None,
+            capabilities: None,
         }
     }
 
+    /// Answer the question for a capability report
+    /// ([`ControlAction::Capabilities`]) from `capabilities`. The peers that
+    /// may submit work, and no others, get an answer.
+    #[must_use]
+    pub fn with_capabilities(mut self, capabilities: Arc<NodeCapabilities>) -> Self {
+        self.capabilities = Some(capabilities);
+        self
+    }
+
     /// Count every answered frame by outcome and transport into `registry`
-    /// (`entangle_remote_serve_total`; outcomes: `ok`, `ack`, a
+    /// (`entangle_remote_serve_total`; outcomes: `ok`, `ack`, `report`, a
     /// [`RemoteErrorCode`] label, or `abandoned` for a frame whose sender was
     /// gone before the answer was ready; transport: `iroh` or `tailscale`, the one
     /// that carried the frame).
@@ -1261,6 +1328,7 @@ impl RemoteTaskServer {
             let outcome = match &response.outcome {
                 RemoteOutcome::Ok { .. } => "ok",
                 RemoteOutcome::Ack { .. } => "ack",
+                RemoteOutcome::Capabilities { .. } => "report",
                 RemoteOutcome::Err { code, .. } => code.as_str(),
             };
             entangle_observability::catalog::remote_serve(reg, outcome, transport.as_str());
@@ -1573,6 +1641,23 @@ impl RemoteTaskServer {
                 policy,
                 policy_hash,
             } => (policy, policy_hash),
+            ControlAction::Capabilities => {
+                let report = self.capabilities.as_ref().map(|c| c.report().encode());
+                return match report {
+                    Some(Ok(report)) => RemoteTaskResponse::capabilities(report),
+                    Some(Err(e)) => {
+                        tracing::error!(error = %e, "this node's own capability report is not valid");
+                        RemoteTaskResponse::err(
+                            RemoteErrorCode::Internal,
+                            "the capability report of this node is not valid",
+                        )
+                    }
+                    None => RemoteTaskResponse::err(
+                        RemoteErrorCode::MalformedRequest,
+                        "this node gives no capability reports",
+                    ),
+                };
+            }
             ControlAction::Cancel => {
                 let entry = self
                     .in_flight

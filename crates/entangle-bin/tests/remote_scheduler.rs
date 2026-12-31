@@ -129,7 +129,9 @@ async fn an_unpaired_peer_is_refused_by_the_daemon() {
             RemoteErrorCode::NotAuthorized,
             "an unpaired peer must be refused as unauthorized"
         ),
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("the daemon executed work for an unpaired peer")
         }
     }
@@ -164,7 +166,9 @@ async fn a_paired_peer_gets_past_the_gate() {
             RemoteErrorCode::PluginNotLoaded,
             "a paired peer must pass authorization and fail on the missing plugin instead"
         ),
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("a plugin that is not loaded cannot have produced output")
         }
     }
@@ -219,7 +223,9 @@ async fn revoking_a_peer_stops_it_mid_session() {
             RemoteErrorCode::NotAuthorized,
             "a revoked peer must lose the right to submit work immediately"
         ),
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("a revoked peer got work executed")
         }
     }

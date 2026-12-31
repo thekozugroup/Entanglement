@@ -36,6 +36,12 @@
 //!   refuse each other as v1 and v2 do: at once, with an error that names
 //!   both versions.
 //!
+//! A variant that is added at the end of [`ControlAction`] and
+//! [`RemoteOutcome`] for an exchange that only the asking side starts does
+//! not raise the version ([`ControlAction::Capabilities`]): the bytes of
+//! every other frame stay the same, and an older node refuses the question as
+//! [`RemoteErrorCode::MalformedRequest`] and never gets the answer.
+//!
 //! ## Extension blocks (since v2)
 //!
 //! A task frame may be followed by tagged extension blocks, each at most
@@ -106,7 +112,8 @@ pub const COMPONENT_EXTENSION_TAG: u8 = 0xE3;
 pub const MAX_CAPABILITY_EXTENSION_BYTES: usize = 1 + 5 + crate::capability::MAX_TOKEN_BYTES;
 
 /// Current envelope version. Bump on any change to the field layout of
-/// [`RemoteRequest`] or [`RemoteTaskResponse`], or to what is sent when.
+/// [`RemoteRequest`] or [`RemoteTaskResponse`], or to what is sent when (see
+/// the module docs for the one exception).
 pub const WIRE_VERSION: u16 = 3;
 
 /// The most bytes a response frame has besides the task's output: envelope,
@@ -225,6 +232,13 @@ pub enum ControlAction {
     /// or never arrived). Like every control frame it only ever addresses
     /// the sending peer's own tasks and never executes anything.
     Cancel,
+    /// Say what this node can run and how busy it is. About no task: the
+    /// `task_id` of the frame is zero and is not read.
+    ///
+    /// Answered with [`RemoteOutcome::Capabilities`]. A node that does not
+    /// know the question, or gives no reports, answers
+    /// [`RemoteErrorCode::MalformedRequest`].
+    Capabilities,
 }
 
 impl ControlFrame {
@@ -233,6 +247,14 @@ impl ControlFrame {
         Self {
             task_id: *task_id.as_bytes(),
             action: ControlAction::Cancel,
+        }
+    }
+
+    /// The question for a node's capability report.
+    pub const fn capabilities() -> Self {
+        Self {
+            task_id: [0; 16],
+            action: ControlAction::Capabilities,
         }
     }
 
@@ -267,6 +289,7 @@ pub struct RemoteTaskRequest {
     /// Fully-qualified plugin id: `<publisher>/<name>@<version>`.
     pub plugin: String,
     /// Serialised input payload.
+    #[serde(with = "crate::bytes_codec")]
     pub input: Vec<u8>,
     /// Wall-clock timeout requested by the caller, in milliseconds. The
     /// executor clamps this down; it is a request, not a command.
@@ -399,6 +422,15 @@ impl RemoteTaskResponse {
         }
     }
 
+    /// The answer to a question for the capability report.
+    pub const fn capabilities(report: Vec<u8>) -> Self {
+        Self {
+            v: WIRE_VERSION,
+            outcome: RemoteOutcome::Capabilities { report },
+            component: None,
+        }
+    }
+
     /// A failure response at the current [`WIRE_VERSION`]. The message is cut
     /// to [`MAX_ERROR_MESSAGE_BYTES`].
     pub fn err(code: RemoteErrorCode, message: impl Into<String>) -> Self {
@@ -426,6 +458,7 @@ pub enum RemoteOutcome {
     /// The plugin ran and produced `output`.
     Ok {
         /// Raw output bytes from the plugin.
+        #[serde(with = "crate::bytes_codec")]
         output: Vec<u8>,
         /// `SHA-256` of the policy bytes the executor held when it returned
         /// this result (INV-INT-1). The caller refuses the result unless it
@@ -446,6 +479,13 @@ pub enum RemoteOutcome {
         code: RemoteErrorCode,
         /// Human-readable detail from the executor.
         message: String,
+    },
+    /// The answer to [`ControlAction::Capabilities`].
+    Capabilities {
+        /// An encoded [`WorkerReport`](crate::report::WorkerReport), which
+        /// has a version of its own.
+        #[serde(with = "crate::bytes_codec")]
+        report: Vec<u8>,
     },
 }
 
