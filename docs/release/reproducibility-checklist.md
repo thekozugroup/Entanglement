@@ -7,8 +7,9 @@ This is the list a release engineer works through before cutting a release tag.
 It covers **plugin packages** (`*.tar.zst` built by `entangle plugins build`).
 A package must be byte-identical for the same source, toolchain and signing key,
 on the same host twice and, for WebAssembly plugins, across hosts. It does not
-cover the `entangle` and `entangled` binaries of a release: nothing checks that
-they can be rebuilt bit for bit.
+cover the archives with the `entangle` and `entangled` binaries: `release.yml`
+builds each of them on two machines and stops when they differ
+([publishing.md](./publishing.md), "Rebuilding a published archive").
 
 ## 1. What makes the output deterministic
 
