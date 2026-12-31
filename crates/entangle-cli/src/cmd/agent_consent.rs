@@ -560,6 +560,8 @@ mod tests {
             confirm(&["a"]).unwrap();
         }
         // A record under the resolved path of a link is still used.
+        std::fs::remove_file(&main).unwrap();
+        std::os::unix::fs::symlink(&other, &main).unwrap();
         let rec = dir.join("record.json");
         let approved = BTreeMap::from([("a".to_owned(), digest(&stdio("a")))]);
         let old = BTreeMap::from([(format!("codex {other}"), approved)]);

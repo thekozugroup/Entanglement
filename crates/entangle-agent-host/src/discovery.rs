@@ -166,6 +166,26 @@ pub(crate) fn read_optional(path: &Utf8Path) -> Result<Option<Vec<u8>>, AdapterE
     }
 }
 
+/// The bytes of a file that the user named, empty when it does not exist. It
+/// may be a pipe (`--config <(command)`), so only its size is limited.
+pub(crate) fn read_named(path: &Utf8Path) -> Result<Vec<u8>, AdapterError> {
+    use std::io::Read as _;
+    let failed = |e: String| AdapterError::Io(format!("{path}: {e}"));
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(failed(e.to_string())),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| failed(e.to_string()))?;
+    if bytes.len() as u64 > MAX_CONFIG {
+        return Err(failed(format!("larger than {MAX_CONFIG} bytes")));
+    }
+    Ok(bytes)
+}
+
 /// The names of the environment variables that `text` refers to, as
 /// `${VAR}`, `${VAR:-default}` or `{env:VAR}`.
 pub fn env_references(text: &str) -> BTreeSet<String> {
@@ -385,6 +405,10 @@ mod tests {
             assert!(err.contains("not a regular file"), "{err}");
         }
         assert_eq!(read_optional(&root.join("none")).unwrap(), None);
+        // One that the user names may be a pipe, but not an endless one.
+        let err = read_named(&root.join("zero")).unwrap_err().to_string();
+        assert!(err.contains("larger than"), "{err}");
+        assert!(read_named(&root.join("none")).unwrap().is_empty());
     }
 
     #[test]
