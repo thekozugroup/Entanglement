@@ -81,7 +81,7 @@ Plugins and sandboxing
 - Capability grants for wasm plugins, one-shot and stream: `/data`, `/shared` and `/shares/<n>` directories, `net.lan` and `net.wan` rules with pinned DNS, revocation while running, `deny_capabilities`.
 - `entangle perms list|revoke`.
 - New catalog plugins: `image-dehaze`, `stream-lines`, `docker` and the five `metric-*` plugins. New example: `native-echo`.
-- `docker` plugin (tier 5): a fixed set of operations on Docker. It runs only the images that `docker.toml` allows, and starts, stops and removes only containers it created. It lists up to 200 containers of the whole host and by default reads the logs of any of them (`logs = "own"` limits this). Without `docker.toml`, `list` and `logs` work and no image runs.
+- `docker` plugin (tier 5): a fixed set of operations on Docker. It runs only the images that `docker.toml` allows, and starts, stops and removes only containers it created. It lists up to 200 containers of the whole host, and reads the logs of its own containers only, unless `logs = "all"` is set. Without `docker.toml` no image runs. A plugin that holds `host.docker-socket` runs only for callers on its own node.
 - `entangle image dehaze`: dehazes PNG, JPEG and camera RAW photos (RAW needs `dcraw_emu`; not tested on macOS), with tiles spread over this machine and trusted peers that have the plugin.
 - `plugins invoke`, `plugins unload`, `compute dispatch`, `perms list` and `perms revoke` accept a plugin without its version when one loaded plugin matches (`ENTANGLE-E0762`, `E0763`). `compute stream` needs the exact `<publisher>/<name>@<version>`.
 
@@ -118,7 +118,7 @@ Distribution and release
 - OCI registry client; `plugins install oci://...`, `plugins publish`, `plugins tags`; publisher pin per repository.
 - Installs from HTTPS and local `.tar.zst` files and `.entanglepack` packs; `entangle pack`; mirrors (`entangle mirror`) with signed, expiring listings (`plugins mirror-sign`).
 - Reproducible plugin archives with provenance; `plugins verify --rebuild [--clone]`.
-- Optional cosign signature on plugins (`plugins build --cosign`), required by `[trust] require_cosign`; the Ed25519 signature stays required.
+- Optional cosign signature on plugins (`plugins build --cosign`), required by `[trust] require_cosign` for every install and load; the Ed25519 signature stays required. With the setting on, a build from the catalog is refused, because it has no such signature (`ENTANGLE-E0231`). A `cosign` program that does not answer does not hold up the daemon, which tries again later.
 - `entangle release verify` (Ed25519 release key and cosign, identity pinned to the tag); `entangle release key split|combine` (2 of 3 by default).
 - Release workflows: a tag builds each target twice and creates a signed draft; a separate manual run verifies and publishes it. Linux programs need glibc 2.35 or later.
 - Maintainer checks `cargo xtask bus-factor`, `commit-share`, `maintainers-check` and `rotation-note-check`; a daily advisory check of all lockfiles; key ceremony and shutdown documents under `docs/governance/`.
@@ -134,7 +134,7 @@ Tokens
 - A node has at most 12 tasks open to one peer over one transport. A further task waits for a place until its own deadline and then fails with `ENTANGLE-E0332`; the peer does not count as unreachable. Control frames have two places of their own.
 - `entangle_plugin_invocations_total` has the outcome `cancelled` for a call that was dropped before the plugin returned.
 - Trusted peers stay in the worker pool, and `[scheduler] peers` enter it. A change of the online tailnet nodes starts a discovery round.
-- Unloading a plugin and lowering the tier ceiling stop calls that still run after the drain time (default 10 s, `--drain-timeout`; `ENTANGLE-E0874`). The daemon saves a new ceiling before it applies it.
+- Unloading a plugin and lowering the tier ceiling stop calls that still run after the drain time (default 10 s, `--drain-timeout`; `ENTANGLE-E0874`), also calls on versions that a reload has replaced. The daemon saves a new ceiling before it applies it, and records it in `~/.entangle/audit.log` before it waits for calls. A ceiling that was edited in the file is recorded when a daemon starts with it.
 - A second daemon on the same socket or state directory is refused (`ENTANGLE-E0868`); the message names the process and the socket of the one that runs. `entangled status` gives up after 5 s (`E0873`).
 - RPC requests have a size limit per method (`ENTANGLE-E0604`): about 64 MiB for `plugins/invoke` and `compute/dispatch`, 1 MiB for `security/apply-max-tier`, 64 KiB for the others. The daemon holds at most 4 requests over 64 KiB at a time (`ENTANGLE-E0606`). A request id that is a string may have at most 1024 bytes. Error replies carry the error code in `error.data`.
 - A connection to the RPC socket has 10 s to present its token, and counts towards the limit of 128 clients only after that. The daemon closes a connection whose client takes no byte of its reply for 60 s.
@@ -143,13 +143,14 @@ Tokens
 - `entangle mesh peers` and `entangle peers list` show the trust of each peer, and tell a revoked peer from an unpaired one.
 - `entangle init` says when the daemon must be restarted, and `entangle doctor` compares the transports of the running daemon with `config.toml`.
 - An `entangle` command whose output is no longer read (`entangle ... | head -1`) ends without a message, with status 141.
-- `security set-max-tier`, `config reload` and `plugins disable` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`). `entangle uninstall --purge` refuses while a daemon uses `~/.entangle` (`E0890`).
+- `security set-max-tier`, `config reload` and `plugins disable` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`). While `set-max-tier` works without a daemon, no daemon starts. `entangle uninstall --purge` refuses while a daemon uses `~/.entangle` (`E0890`).
 - When a peer is revoked or removed, its open iroh connection takes no new request, and is closed about 3 s after its running work has ended.
 - `entangle doctor` checks the whole `config.toml`, peer trust, the daemon's user and the agent sandbox. The daemon warns when it runs as root.
 - `entangle version` prints the exact Wasmtime version.
-- The wasm runtime uses the LTS line of Wasmtime (36.0.25). The daemon compiles each plugin once more after the update. One host call takes over at most 128 MiB from a plugin, a request for random bytes returns at most 64 MiB, and an error message shows at most 20 frames of the plugin's stack, without source lines.
+- The wasm runtime uses the LTS line of Wasmtime (36.0.25). The daemon compiles each plugin once more after the update. One host call takes over at most 128 MiB from a plugin, and a request for random bytes returns at most 64 MiB. An error names the trap that ended a plugin, not its call stack.
 - Capability tokens use `biscuit-auth` 7.1, and signatures use `ed25519-dalek` 3. Keys, packages, tokens, revocation lists, share sets and backups of earlier builds stay valid.
-- `scripts/verify-release.sh` fails when `cosign` or the signature bundle is missing, and pins the tag. `install.sh` replaces both programs in one transaction and checks the signature when `cosign` is installed; otherwise it checks only the checksum and says so.
+- `scripts/verify-release.sh` fails when `cosign` or the signature bundle is missing, and pins the tag. If you have a release keyring, the Ed25519 signature must be there too, unless you give `--without-release-key`. `install.sh` replaces both programs in one transaction and checks the signature when `cosign` is installed; otherwise it checks only the checksum and says so, or stops with `--require-signature`. It does not replace a newer version unless you name the older one. Both need `cosign` 2.4.2 or newer.
+- The Docker image is built from base images pinned by digest and is called `localhost/entangle:dev`.
 
 ### Fixed
 
