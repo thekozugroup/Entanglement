@@ -1,0 +1,13 @@
+# Platform limits of the acceptance propositions (architecture.md §16).
+#
+# `cargo xtask acceptance` (CI job `acceptance-matrix`) asks every proposition to
+# pass on every test platform. An entry here names the one operating system,
+# "linux" or "macos", that a proposition is tested on instead. It is a gap in
+# what CI shows, and the table of the job says so. The job also fails when such
+# a proposition passes on the other system, so that no entry stays too long.
+
+[limits]
+# crates/entangle-cli/tests/max_tier.rs is built on Linux only.
+ATC-MAX-1 = "linux"
+ATC-MAX-2 = "linux"
+ATC-MAX-3 = "linux"

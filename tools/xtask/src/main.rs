@@ -10,6 +10,7 @@
 //! cargo xtask hash-it build [--key PATH]        # alias for examples/hash-it
 //! cargo xtask bus-factor | rotation-note-check | commit-share | maintainers-check
 //! cargo xtask loc-budget
+//! cargo xtask acceptance --log <RUNNER>=<FILE>...
 //! ```
 //!
 //! # Why this file no longer contains a build pipeline
@@ -29,8 +30,10 @@
 //! is consistent with what xtask already does (it shells out to `cargo` and
 //! `rustup`) and keeps `cargo xtask` free of heavy runtime dependencies.
 
+mod acceptance;
 mod governance;
 mod loc;
+mod spec_ids;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -92,6 +95,20 @@ enum Task {
         /// Directory the crate paths in the config are relative to.
         #[arg(long, default_value = ".")]
         root: PathBuf,
+    },
+    /// Spec §16: a table of the propositions and the platforms they passed on,
+    /// from the output of `cargo test`. Exits non-zero unless each one passed
+    /// on every platform that it is tested on.
+    Acceptance {
+        /// The test output of one platform, as `<runner>=<file>`.
+        #[arg(long = "log", value_name = "RUNNER=FILE", required = true)]
+        logs: Vec<String>,
+        /// The architecture document.
+        #[arg(long, default_value = "docs/architecture.md")]
+        spec: PathBuf,
+        /// The IDs that are tested on one operating system only.
+        #[arg(long, default_value = "docs/acceptance.toml")]
+        limits: PathBuf,
     },
     /// ATC-BUS-2: the newest note in docs/governance/rotations.md must be at
     /// most 35 days old and list >= 2 holders per role. Exits non-zero
@@ -224,6 +241,7 @@ fn main() -> Result<()> {
                 )
             }
         }
+        Task::Acceptance { logs, spec, limits } => run_acceptance(&logs, &spec, &limits),
         Task::RotationNoteCheck {
             file,
             max_age_days,
@@ -277,6 +295,41 @@ fn main() -> Result<()> {
             }
         }
     }
+}
+
+fn run_acceptance(logs: &[String], spec: &Path, limits: &Path) -> Result<()> {
+    let read = |path: &Path| {
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
+    };
+    let ids = spec_ids::spec_ids(&read(spec)?).into_keys().collect();
+    let limits = acceptance::parse_limits(&read(limits)?)
+        .with_context(|| format!("in {}", limits.display()))?;
+    let logs = logs
+        .iter()
+        .map(|log| {
+            let (platform, file) = log
+                .split_once('=')
+                .with_context(|| format!("--log {log:?} is not <runner>=<file>"))?;
+            let output = match std::fs::read(file) {
+                Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e).with_context(|| format!("reading {file}")),
+            };
+            Ok(acceptance::Log {
+                platform: platform.to_owned(),
+                output,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let report = acceptance::report(&ids, &limits, &logs)?;
+    print!("{}", report.markdown);
+    if report.problems.is_empty() {
+        return Ok(());
+    }
+    for problem in &report.problems {
+        eprintln!("VIOLATION {problem}");
+    }
+    bail!("{} acceptance problem(s)", report.problems.len())
 }
 
 /// Workspace root, resolved from this crate's `tools/xtask/` manifest dir.

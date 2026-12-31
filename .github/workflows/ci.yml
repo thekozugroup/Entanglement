@@ -82,7 +82,17 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - if: startsWith(matrix.os, 'ubuntu')
         run: sudo apt-get update && sudo apt-get install --yes bubblewrap
-      - run: cargo test --locked --workspace
+      # `shell: bash` sets pipefail, so a failed test still fails the step.
+      # --no-fail-fast: the acceptance job needs the result of every test.
+      - run: cargo test --locked --workspace --no-fail-fast 2>&1 | tee test.log
+        shell: bash
+      # Read by the acceptance job.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: test-log-${{ matrix.os }}
+          path: test.log
+          overwrite: true
       # The tests that need multicast, which `cargo test` skips. The script
       # creates a network namespace; the sysctl above allows that.
       - name: Run the multicast tests in a private network
@@ -97,6 +107,43 @@ jobs:
           echo "$SHA256  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" cargo-nextest
           PATH="$RUNNER_TEMP:$PATH" scripts/ci/multicast-tests.sh
+
+  # Spec §16: which proposition passed on which platform. The table is in the
+  # summary of the run and in the artifact `acceptance-matrix`.
+  acceptance:
+    name: acceptance-matrix
+    if: always()
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
+        with:
+          toolchain: "1.91.1"
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: test-log-*
+          path: logs
+      - name: Record the result of every proposition
+        shell: bash
+        run: |
+          logs=()
+          for os in ubuntu-24.04 ubuntu-24.04-arm macos-15 macos-15-intel; do
+            logs+=(--log "$os=logs/test-log-$os/test.log")
+          done
+          status=0
+          cargo xtask acceptance "${logs[@]}" > acceptance.md || status=$?
+          cat acceptance.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: acceptance-matrix
+          path: acceptance.md
+          overwrite: true
 
   cgroup:
     name: cgroup (delegated systemd unit)
@@ -141,6 +188,22 @@ jobs:
       # Spec §2.3/§10: L1+L2 LOC excluding tests stays under 25k. The crate list
       # and budget live in docs/trust-footprint.toml.
       - run: cargo xtask loc-budget
+
+  # Spec §10.1: every dependency in Cargo.lock has an imported audit or an
+  # exemption in supply-chain/. --locked reads the committed imports.
+  vet:
+    name: cargo-vet
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
+        with:
+          toolchain: "1.91.1"
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - run: cargo install cargo-vet --version 0.10.5 --locked
+      - run: cargo vet --locked
 
   build-wasm:
     name: build-wasm
@@ -354,7 +417,9 @@ jobs:
       - fmt
       - clippy
       - test
+      - acceptance
       - trust-footprint
+      - vet
       - build-wasm
       - metric-plugins
       - catalog-smoke

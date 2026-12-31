@@ -51,26 +51,37 @@ authors = ["thekozugroup <thekozugroup@gmail.com>"]
 rust-version = "1.91"
 
 [workspace.dependencies]
+# A requirement that starts with `=` is pinned: it is a direct dependency of the
+# trust layer (the crates in docs/trust-footprint.toml and the first-party crates
+# they depend on) or of the mesh transport (spec §10.1). To change such a version
+# (supply-chain/README.md):
+#   1. edit it here,
+#   2. `cargo update --workspace`, which changes only what the edit needs,
+#   3. `cargo vet regenerate exemptions`.
+# Without step 2, step 3 suggests `cargo generate-lockfile`. Do not run that: it
+# updates every dependency. Cargo.lock fixes every other version, and CI builds
+# with `--locked`. tools/xtask/tests/supply_chain.rs checks the pins.
+
 # Error handling
-anyhow = "1"
-thiserror = "2"
+anyhow = "=1.0.105"
+thiserror = "=2.0.24"
 
 # Serialization
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-toml = "0.8"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+toml = "=0.8.23"
 # Format-preserving TOML editing (comments, ordering, unknown sections survive).
 toml_edit = "0.22"
 yaml_serde = "0.10"
 
 # Async runtime
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "=1.55.0", features = ["full"] }
 # TCP options that tokio does not offer. Already in the graph via tokio.
-socket2 = { version = "0.6", features = ["all"] }
+socket2 = { version = "=0.6.7", features = ["all"] }
 
 # Tracing
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter", "json", "fmt"] }
 
 # Compression
 flate2 = "1"
@@ -81,23 +92,23 @@ png = "0.18.1"
 zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 
 # Raw OS interfaces (Landlock/seccomp syscalls, rlimits) for entangle-sandbox.
-libc = "0.2"
+libc = "=0.2.192"
 
 # Terminal detection
-is-terminal = "0.4"
+is-terminal = "=0.4.17"
 
 # Cryptography
-ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
-blake3 = "1"
+ed25519-dalek = { version = "=3.0.0", features = ["pkcs8", "pem"] }
+blake3 = "=1.8.9"
 # SHA-256 for the integrity-policy envelope hash (spec §7.5 INV-INT-1).
-sha2 = "0.10"
+sha2 = "=0.10.9"
 # `unsafe-protobuf-access` is the only typed view of the blocks of a token
 # (entangle-biscuits/src/content.rs). It exports the message types and turns no
 # check off. The Datalog macros and PEM keys are not used.
-biscuit-auth = { version = "7.1", default-features = false, features = ["unsafe-protobuf-access"] }
+biscuit-auth = { version = "=7.1.0", default-features = false, features = ["unsafe-protobuf-access"] }
 # Decodes the snapshot that biscuit-auth encodes; the version biscuit-auth uses.
-prost = "0.14"
-getrandom = "0.4"
+prost = "=0.14.6"
+getrandom = "=0.4.4"
 # X25519 / HKDF / ChaCha20-Poly1305 for the mesh.tailscale session layer;
 # already in the tree via rustls, same (default) features.
 ring = "0.17"
@@ -107,48 +118,48 @@ clap = { version = "4", features = ["derive"] }
 dialoguer = "0.11"
 
 # Versioning / IDs
-semver = { version = "1", features = ["serde"] }
-uuid = { version = "1", features = ["v4", "serde"] }
-hex = "0.4"
-tempfile = "3"
+semver = { version = "=1.0.28", features = ["serde"] }
+uuid = { version = "=1.30.0", features = ["v4", "serde"] }
+hex = "=0.4.3"
+tempfile = "=3.27.0"
 proptest = { version = "1", default-features = false, features = ["std"] }
 # `entangle backup` archive: Argon2id KDF + XChaCha20-Poly1305 AEAD (RustCrypto,
 # MIT/Apache-2.0). aead 0.5 is already in the lock file.
 # `zeroize`: `Block: Zeroize`, so the KDF work area can be wiped (backup.rs).
 argon2 = { version = "0.5", features = ["zeroize"] }
 chacha20poly1305 = "0.10"
-zeroize = "1"
+zeroize = "=1.9.2"
 
 # Utilities
 camino = "1"
-async-trait = "0.1"
-parking_lot = "0.12"
+async-trait = "=0.1.92"
+parking_lot = "=0.12.5"
 num_cpus = "1"
 
 # WebAssembly
 # The 36 LTS line, which gets security fixes and builds with the toolchain of
 # this workspace. Only the features the host uses: without `gc` and `threads` a
 # component that uses `externref`, shared memory or atomics is refused at load.
-wasmtime = { version = "36.0.25", default-features = false, features = [
+wasmtime = { version = "=36.0.25", default-features = false, features = [
     "async", "component-model", "cranelift", "parallel-compilation", "runtime",
     "std",
 ] }
-wasmtime-wasi = { version = "36.0.25", default-features = false }
+wasmtime-wasi = { version = "=36.0.25", default-features = false }
 wit-parser = "0.245"
 
 # Networking
 # The version mdns-sd uses. For the networks of the interfaces that an mDNS record can come
 # from, and for the addresses at which a device can be dialled.
-if-addrs = "0.15"
-mdns-sd = "0.19"
+if-addrs = "=0.15.0"
+mdns-sd = "=0.19.2"
 # HTTP server for the MCP gateway (entangle-agent-host). Already in Cargo.lock.
-hyper = { version = "1", features = ["server", "client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
-bytes = "1"
+hyper = { version = "=1.13.1", features = ["server", "client", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
+http-body-util = "=0.1.5"
+bytes = "=1.12.2"
 # Process-group kill for MCP gateway downstreams (unix). Already in
 # Cargo.lock; the workspace build already enables its `process` feature.
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "=1.1.7", features = ["process"] }
 # Iroh QUIC P2P transport (mesh.iroh, architecture.md §6.1).
 #
 # The 1.0 line, not the 0.95 line the scaffold's docs guessed at, for two
@@ -169,32 +180,32 @@ rustix = { version = "1", features = ["process"] }
 # crypto backend (ring builds faster and has no C toolchain requirement);
 # `portmapper` is kept because NAT-PMP/PCP/UPnP port mapping is load-bearing
 # for the WAN hole-punching this transport exists to do.
-iroh = { version = "1.0", default-features = false, features = [
+iroh = { version = "=1.7.0", default-features = false, features = [
     "tls-ring",
     "portmapper",
 ] }
 
 # OCI distribution client (entangle-oci): TLS, URL handling, zstd package layer.
 # rustls and ring are in the tree anyway, through iroh and reqwest.
-url = "2"
-zstd = "0.13"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-webpki-roots = "1"
-rustls-native-certs = "0.8"
+url = "=2.5.9"
+zstd = "=0.13.6"
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "=1.0.12"
+rustls-native-certs = "=0.8.5"
 # Test-only: mints a throw-away CA so tests can run a real TLS handshake with
 # an in-process server (`entangle-oci` feature `testing`). Never in a release
 # build. MIT OR Apache-2.0; uses the `ring` already in the tree.
-rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
+rcgen = { version = "=0.13.2", default-features = false, features = ["crypto", "ring"] }
 
 # CLI extras
-base64 = "0.22"
+base64 = "=0.22.1"
 assert_cmd = "2"
 predicates = "3"
 
 # Meta-test tooling
 walkdir = "2"
-regex = "1"
+regex = "=1.13.2"
 criterion = { version = "0.5", features = ["html_reports"] }
 
 # First-party crates

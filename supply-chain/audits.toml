@@ -1,8 +1,5 @@
-# cargo-vet local audits.
-#
-# This file is populated as maintainers certify crates with
-# `cargo vet certify <crate>`. Phase 1 ships the empty skeleton so
-# `cargo vet` runs without errors.
+
+# cargo-vet audits file
 
 [criteria.crypto-safe]
 description = """
