@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    resolve_outside, temp_dirs, AgentProfile, AgentSandboxError, AGENT_SYSTEM_DEVICES,
-    AGENT_SYSTEM_READ_EXEC, AGENT_SYSTEM_READ_WRITE,
+    program_link, resolve_outside, temp_dirs, AgentProfile, AgentSandboxError,
+    AGENT_SYSTEM_DEVICES, AGENT_SYSTEM_READ_EXEC, AGENT_SYSTEM_READ_WRITE,
 };
 use crate::profile::{Network, SandboxProfile};
 
@@ -30,6 +30,20 @@ fn required(p: &Path, what: &str) -> Result<PathBuf, AgentSandboxError> {
 /// path is canonical and exists (the builder treats profile paths as
 /// required).
 pub(crate) fn granted(profile: &AgentProfile) -> Result<SandboxProfile, AgentSandboxError> {
+    // What the agent of an earlier session could write: a link there is not
+    // followed to a grant.
+    let roots = profile.link_roots();
+    if let Some((link, real)) = program_link(&profile.program, &roots) {
+        return Err(AgentSandboxError::Path {
+            path: profile.program.clone(),
+            reason: format!(
+                "{} is a symbolic link in a directory that agents can write, and it leads out of \
+                 that directory to {}. If this is the agent's executable, name it with that path",
+                link.display(),
+                real.display()
+            ),
+        });
+    }
     let program = required(&profile.program, "agent executable")?;
     let project = required(&profile.project_dir, "project directory")?;
     let mut p = SandboxProfile::new(program).network(Network::Open);
@@ -46,13 +60,7 @@ pub(crate) fn granted(profile: &AgentProfile) -> Result<SandboxProfile, AgentSan
             .iter()
             .filter_map(|s| existing(Path::new(s))),
     );
-    rw.extend(temp_dirs(&project).iter().filter_map(|t| existing(t)));
-    // What the agent of an earlier session could write: a link there is not
-    // followed to a grant.
-    let mut roots = rw.clone();
-    for path in &profile.read_write {
-        roots.extend(existing(path));
-    }
+    rw.extend(temp_dirs(&roots).iter().filter_map(|t| existing(t)));
     for (list, paths) in [
         (&mut rx, &profile.read_only),
         (&mut rw, &profile.read_write),
@@ -155,6 +163,31 @@ mod tests {
                 assert!(err.contains("symbolic link"), "{err}");
             }
         }
+        // Nor in a directory that another session could write.
+        let mut profile =
+            AgentProfile::new("/bin/sh", project.path()).read_only(state.path().join("link"));
+        granted(&profile).unwrap();
+        profile.agent_writable = vec![state.path().to_path_buf()];
+        assert!(granted(&profile).is_err());
+        assert!(
+            granted(&AgentProfile {
+                read_only: Vec::new(),
+                ..profile.clone()
+            })
+            .unwrap()
+            .read_exec
+            .iter()
+            .all(|p| !p.starts_with(state.path())),
+            "it is not granted"
+        );
+        // Nor to the directory of a program.
+        profile.read_only.clear();
+        profile.program = state.path().join("sh");
+        std::os::unix::fs::symlink("/bin/sh", &profile.program).unwrap();
+        let err = granted(&profile).unwrap_err().to_string();
+        assert!(err.starts_with("ENTANGLE-E0682"), "{err}");
+        assert!(err.contains("leads out of"), "{err}");
+
         // Nor does the ruleset follow one that is made after that.
         #[cfg(target_os = "linux")]
         if let Some(abi) = crate::linux::landlock::abi_version() {

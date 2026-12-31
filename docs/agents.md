@@ -184,10 +184,26 @@ hooks in the project.
 by symbolic links, so links there are not followed on trust:
 
 * A path that a session would grant (a `PATH` entry, the agent's state
-  directory, `$TMPDIR`) is left out, with a warning, when it leads through a link
-  in the project, a temporary directory or the agent's state directories.
+  directory, `$TMPDIR`, a certificate file, your git settings) is left out, with a
+  warning (`$TMPDIR` without one), when it leads through a link in a directory that
+  an agent can write: the project, the temporary directories, a `--sandbox-write`
+  directory, the state directories of all supported agents, and every
+  directory that a sandboxed session could write before.
   `--sandbox-read` and `--sandbox-write` refuse such a path (`ENTANGLE-E0682`);
   give them the directory the link leads to.
+* Those directories are recorded in `~/.entangle/agent-host/writable-dirs.json`
+  when a session starts. Version managers such as nvm and mise keep links
+  (`current`) in their directories: after a session with `--sandbox-write ~/.nvm`
+  a `PATH` entry behind such a link is left out until you name it with
+  `--sandbox-read`. To trust the links in a directory again, look at them and
+  remove the directory from the file. A file that cannot be read stops the session
+  (`ENTANGLE-E0681`). Sessions without the filesystem sandbox (`--no-sandbox`, macOS
+  without `--require-sandbox`, no Landlock) could write everywhere, which the record
+  does not show.
+* An agent's executable is refused (`ENTANGLE-E0682`) when such a link leads to it
+  from outside of the directory that has the link, because the directory of the
+  executable is readable in the session. Links inside a project, as in
+  `node_modules/.bin`, are fine.
 * The session config takes over the settings of Codex's `config.toml`, of a file
   named with `--config`, and of `$OPENCODE_CONFIG`. If that file is such a link,
   the file it leads to is recorded in
@@ -445,7 +461,7 @@ Flags:
 | Flag | Effect |
 |---|---|
 | `--no-sandbox` | Start the agent without the sandbox, with the whole network. A warning is printed. Tool calls still go through the gateway. |
-| `--require-sandbox` | Refuse to start (`ENTANGLE-E0680`) unless every layer is engaged — a Landlock allowlist at ABI 3 or later, the seccomp filter, `no_new_privs`, and a network namespace unless you passed `--net open` — instead of starting with a warning. It does not close the gaps listed above. On macOS it starts the agent under a Seatbelt profile, see [below](#macos). |
+| `--require-sandbox` | Refuse to start (`ENTANGLE-E0680`) unless every layer is engaged — a Landlock allowlist at ABI 3 or later, the seccomp filter, `no_new_privs`, and a network namespace unless you passed `--net open` — instead of starting with a warning. It does not close the gaps listed above. On macOS it starts the agent under a Seatbelt profile, which an agent can go around, see [below](#macos). |
 | `--allow-host <host[:port]>` | Let the agent reach this host too (repeatable). |
 | `--net open` | The agent has the network of this machine, without a proxy. |
 | `--allow-unix-sockets` | The agent can connect to Unix sockets that have a path. |
@@ -458,8 +474,13 @@ reading the rest of your home directory, and the network except the proxy and
 the gateway (`--net open` and `--allow-unix-sockets` work as on Linux). It does
 not limit signals to other processes, Mach services (your keychain is one) or
 reading outside your home directory, and the agent cannot start servers of its
-own on this machine. It is not the default because it was not tried with real
-agents yet. macOS does not start one `sandbox-exec` inside another, so an agent
+own on this machine. **The agent can go around the limits on files and hosts**: a
+program that a system service starts for it is not in the sandbox. The profile
+refuses the known ways to ask for that (LaunchServices, Apple events, launchd
+jobs), so `open` does not work in a session. That list cannot be complete, and it
+was not tried on a Mac. `--require-sandbox` accepts this profile all the same,
+because macOS has nothing stricter; the status line names it. It is not the
+default because it was not tried with real agents yet. macOS does not start one `sandbox-exec` inside another, so an agent
 that runs commands in a Seatbelt sandbox of its own needs that switched off in
 its settings.
 

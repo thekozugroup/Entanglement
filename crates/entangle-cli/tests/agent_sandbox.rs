@@ -565,6 +565,37 @@ fn settings_that_are_not_a_file_stop_the_session() {
     );
 }
 
+/// A configuration can lie in a directory with any number of other files. Where
+/// too many files would have to be compared, a note says so.
+#[test]
+fn a_large_directory_does_not_stop_a_codex_session() {
+    let f = fixture();
+    let home = dir();
+    let config = f.outside.path().join("c.toml");
+    fs::write(&config, "model = \"m1\"\n").unwrap();
+    for i in 0..2100 {
+        fs::write(f.outside.path().join(format!("{i}.txt")), "").unwrap();
+    }
+    let run = || {
+        let out = codex(&f, home.path(), &["--config", config.to_str().unwrap()]);
+        let err = stderr(&out);
+        let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success() && shown.contains("m1"), "{err}");
+        err
+    };
+    assert!(!run().contains("not every file"), "no profile is left out");
+    let roles = f.project.path().join(".codex/agents");
+    fs::create_dir_all(&roles).unwrap();
+    for i in 0..2100 {
+        fs::write(roles.join(format!("{i}.txt")), "").unwrap();
+    }
+    let err = run();
+    assert!(
+        err.contains("not every file in ") && err.contains("more than 2000 entries"),
+        "{err}"
+    );
+}
+
 /// A directory in the project that a session grants (a `PATH` entry, a
 /// state directory, `--sandbox-write`) can have been replaced by a link. The
 /// session does not grant what the link leads to.
@@ -615,6 +646,81 @@ fn grants_do_not_follow_links_in_the_project() {
         let read = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(read.contains("private notes"), "{}", stderr(&out));
     }
+}
+
+/// The same for a link that the agent of a session in another project made.
+#[test]
+fn grants_do_not_follow_links_of_an_earlier_session() {
+    if !landlock() {
+        return;
+    }
+    let f = fixture();
+    fs::write(f.outside.path().join("notes.txt"), "private notes").unwrap();
+    let other = dir();
+    fs::create_dir_all(other.path().join(".git")).unwrap();
+    fs::create_dir(other.path().join("bin")).unwrap();
+    let path = format!(
+        "{}:{}",
+        other.path().join("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let script = "#!/bin/sh\ncat \"$OUTSIDE/notes.txt\"\n\
+                  [ -z \"$PLANT\" ] || { rmdir bin && ln -s \"$OUTSIDE\" bin; }\nexit 0\n";
+    fs::write(&f.agent, script).unwrap();
+    let run = |project: &Path, plant: &str| {
+        let mut cmd = f.run(&[]);
+        cmd.current_dir(project).env("PATH", &path);
+        let out = cmd.env("PLANT", plant).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let read = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(!read.contains("private notes"), "{}", stderr(&out));
+        stderr(&out)
+    };
+    run(other.path(), "1");
+    assert!(other.path().join("bin").is_symlink());
+    let err = run(f.project.path(), "");
+    assert!(
+        err.contains("bin is a symbolic link in a directory"),
+        "{err}"
+    );
+
+    // Without the list nobody knows whose links they are.
+    let list = "home/.entangle/agent-host/writable-dirs.json";
+    fs::write(f.sessions.path().join(list), "{").unwrap();
+    let out = f.run(&[]).output().unwrap();
+    let err = stderr(&out);
+    assert!(!out.status.success());
+    assert!(
+        err.contains("ENTANGLE-E0681") && err.contains("writable-dirs.json"),
+        "{err}"
+    );
+}
+
+/// Version managers have such links. A session that may write there starts
+/// without the entry.
+#[test]
+fn a_linked_path_entry_in_a_writable_directory_is_left_out() {
+    if !landlock() {
+        return;
+    }
+    let f = fixture();
+    let tools = dir();
+    fs::create_dir_all(tools.path().join("v1/bin")).unwrap();
+    std::os::unix::fs::symlink("v1", tools.path().join("current")).unwrap();
+    let path = format!(
+        "{}:{}",
+        tools.path().join("current/bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let written = tools.path().to_str().unwrap();
+    let mut cmd = f.run(&["--sandbox-write", written]);
+    let out = cmd.env("PATH", path).output().unwrap();
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(40), "the agent ran: {err}");
+    assert!(
+        err.contains("current is a symbolic link in a directory"),
+        "{err}"
+    );
 }
 
 /// Hooks and permissions that an agent writes into its settings apply when it

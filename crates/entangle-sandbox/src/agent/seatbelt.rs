@@ -8,7 +8,11 @@
 //! rules win over earlier ones.
 //!
 //! What stays open: signals to other processes, Mach services (the keychain
-//! among them) and reading outside the home directory.
+//! among them) and reading outside the home directory. A system service that
+//! starts a program for the agent starts it without the sandbox. The profile
+//! refuses the known ways to ask for that (LaunchServices, Apple events, jobs of
+//! launchd), but with `(allow default)` that cannot be complete, so the plan
+//! says that the agent can go around the limits.
 //!
 //! The text is generated and tested on every platform. That each agent works
 //! under it has not been tried. macOS does not let a program under
@@ -28,6 +32,28 @@ const DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/ptmx", "/dev/dtracehe
 
 /// The socket through which the C library resolves names.
 const RESOLVER: &str = "/private/var/run/mDNSResponder";
+
+/// Requests to system services to start or steer a program, which would run
+/// outside the sandbox, and typing into the terminal of the user's shell
+/// (`TIOCSTI`). Each is a name of the profile language with a rule that uses it.
+/// The language is not documented: a name that this version of macOS does not
+/// know is left out, because `sandbox-exec` would refuse the whole profile.
+const ESCAPES: &[(&str, &str)] = &[
+    ("lsopen", "(deny lsopen)"),
+    ("appleevent-send", "(deny appleevent-send)"),
+    ("job-creation", "(deny job-creation)"),
+    (
+        "mach-lookup",
+        "(deny mach-lookup (global-name \"com.apple.coreservices.launchservicesd\") \
+         (global-name \"com.apple.lsd.open\") \
+         (global-name \"com.apple.coreservices.appleevents\"))",
+    ),
+    // `_IOW('t', 114, char)`.
+    (
+        "ioctl-command",
+        "(deny file-ioctl (ioctl-command 2147578994))",
+    ),
+];
 
 /// The SBPL program for an agent. `granted` holds canonical paths, `home` is
 /// the canonical home directory, `ports` are those of the proxy and the
@@ -50,6 +76,9 @@ pub(crate) fn profile(
     let mut s = String::new();
     // Writing into a String cannot fail.
     let _ = writeln!(s, "(version 1)\n(allow default)");
+    for (name, rule) in ESCAPES {
+        let _ = writeln!(s, "(if (defined? '{name}) {rule})");
+    }
 
     let writable: Vec<&PathBuf> = granted.read_write.iter().collect();
     let _ = writeln!(s, "(deny file-write*)");
@@ -165,6 +194,40 @@ mod tests {
             deny < at("(allow file-read* (subpath \"/Users/a/.local/bin/agent\") \
                  (subpath \"/Users/a/.nvm\") (subpath \"/Users/a/work\"))")
         );
+    }
+
+    /// Programs that a system service starts are not in the sandbox. No later
+    /// rule may allow what these take away.
+    #[test]
+    fn asking_a_service_to_start_a_program_is_refused() {
+        assert_eq!(
+            0x8000_0000u32 | 1 << 16 | u32::from(b't') << 8 | 114,
+            2_147_578_994
+        );
+        for open_network in [false, true] {
+            let access = AgentAccess {
+                open_network,
+                unix_sockets: true,
+            };
+            let l = lines(access, &[]);
+            for operation in ["lsopen", "appleevent-send", "job-creation"] {
+                let rule = format!("(if (defined? '{operation}) (deny {operation}))");
+                assert!(l.contains(&rule), "{l:#?}");
+            }
+            let has = |parts: &[&str]| l.iter().any(|x| parts.iter().all(|p| x.contains(p)));
+            assert!(has(&[
+                "(deny mach-lookup",
+                "launchservicesd",
+                "appleevents"
+            ]));
+            assert!(has(&["(deny file-ioctl (ioctl-command 2147578994))"]));
+            for operation in ["lsopen", "appleevent", "job-", "mach-", "ioctl"] {
+                let allowed = l
+                    .iter()
+                    .any(|x| x.contains("(allow") && x.contains(operation));
+                assert!(!allowed, "{l:#?}");
+            }
+        }
     }
 
     #[test]

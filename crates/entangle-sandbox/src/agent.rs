@@ -154,6 +154,10 @@ pub struct AgentProfile {
     /// Extra trees or files that are readable, writable and executable (the
     /// agent's own config and cache directories).
     pub read_write: Vec<PathBuf>,
+    /// Directories that the agents of other sessions could write. They are not
+    /// granted, but a link in them is not followed to a grant, as in the
+    /// directories that this session can write.
+    pub agent_writable: Vec<PathBuf>,
     /// Resource limits. Core dumps are always disabled; the other limits
     /// apply when set.
     pub limits: ResourceLimits,
@@ -179,6 +183,7 @@ impl AgentProfile {
             project_dir: project_dir.into(),
             read_only: Vec::new(),
             read_write: Vec::new(),
+            agent_writable: Vec::new(),
             limits,
         }
     }
@@ -206,9 +211,28 @@ impl AgentProfile {
     /// existing entries of [`read_write`](Self::read_write).
     pub fn writable_roots(&self) -> Vec<PathBuf> {
         let mut out = vec![self.project_dir.clone()];
-        out.extend(temp_dirs(&self.project_dir));
+        out.extend(temp_dirs(&self.written_by_agents()));
         out.extend(self.read_write.iter().filter(|p| p.exists()).cloned());
         dedup(out)
+    }
+
+    /// Every directory in which a link can be an agent's work: those that this
+    /// session can write, and [`agent_writable`](Self::agent_writable). For
+    /// [`link_in`].
+    pub fn link_roots(&self) -> Vec<PathBuf> {
+        let mut out = self.written_by_agents();
+        out.extend(temp_dirs(&out));
+        dedup(out)
+    }
+
+    /// [`link_roots`](Self::link_roots) without `$TMPDIR`, which is granted
+    /// only if it does not lead through a link in these.
+    fn written_by_agents(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.project_dir.clone()];
+        out.extend(AGENT_SYSTEM_READ_WRITE.iter().map(PathBuf::from));
+        out.extend(self.read_write.iter().cloned());
+        out.extend(self.agent_writable.iter().cloned());
+        out
     }
 }
 
@@ -283,7 +307,9 @@ impl AgentPlan {
     /// `no_new_privs`, and a network that is limited to the allowed hosts. A
     /// network or Unix sockets that the user opened are the user's choice.
     ///
-    /// On macOS the Seatbelt profile stands for all of these.
+    /// On macOS the Seatbelt profile stands for these. It has gaps that the
+    /// Linux layers do not have, which [`describe`](Self::describe) names: an
+    /// agent can go around it with the help of a system service.
     pub fn enforces_every_layer(&self) -> bool {
         let linux = self
             .landlock_abi()
@@ -357,6 +383,10 @@ impl AgentPlan {
             add(
                 "signals, Mach services (the keychain) and reading outside your home directory \
                  NOT restricted",
+            );
+            add(
+                "the agent can go around the file and network limits if a system service starts a \
+                 program for it: the known ways are refused, which was not tried",
             );
         }
         if self.no_new_privs && !self.seccomp {
@@ -479,16 +509,15 @@ fn unconfined(reason: &str, egress: EgressEnforcement) -> AgentPlan {
 
 /// The temporary directories that exist here: [`AGENT_TEMP_DIRS`] plus an
 /// absolute `$TMPDIR`. A `$TMPDIR` that leads through a link in another of
-/// them or in the project directory is left out (see [`link_in`]).
-pub fn temp_dirs(project: &Path) -> Vec<PathBuf> {
-    temp_dirs_with(project, std::env::var_os("TMPDIR").map(PathBuf::from))
+/// them or in one of `roots` is left out (see [`link_in`]).
+fn temp_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
+    temp_dirs_with(roots, std::env::var_os("TMPDIR").map(PathBuf::from))
 }
 
-fn temp_dirs_with(project: &Path, tmpdir: Option<PathBuf>) -> Vec<PathBuf> {
+fn temp_dirs_with(roots: &[PathBuf], tmpdir: Option<PathBuf>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = AGENT_TEMP_DIRS.iter().map(PathBuf::from).collect();
     if let Some(t) = tmpdir.filter(|t| t.is_absolute()) {
-        let mut roots = out.clone();
-        roots.push(project.to_path_buf());
+        let roots = [out.as_slice(), roots].concat();
         if link_in(&t, &roots).is_none() {
             out.push(t);
         }
@@ -505,6 +534,24 @@ fn temp_dirs_with(project: &Path, tmpdir: Option<PathBuf>) -> Vec<PathBuf> {
 /// link elsewhere is the user's own or the system's.
 pub fn link_in(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
     resolve_outside(path, roots).err()
+}
+
+/// The first symbolic link in one of `roots` on the way to `program`, with the
+/// file that it leads to, when that file is not in the same directory of
+/// `roots`; or `None`.
+///
+/// The directory of an agent's executable is readable for the agent, so a link
+/// that an agent can make must not choose it. A link that stays inside, as those
+/// that package managers make in a project, chooses nothing that an agent could
+/// not write anyway.
+pub fn program_link(program: &Path, roots: &[PathBuf]) -> Option<(PathBuf, PathBuf)> {
+    let link = link_in(program, roots)?;
+    let real = std::fs::canonicalize(program).ok()?;
+    let inside = roots
+        .iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .any(|r| link.starts_with(&r) && real.starts_with(&r));
+    (!inside).then_some((link, real))
 }
 
 /// `path` without symbolic links, or the first link that [`link_in`] tells. A
@@ -564,7 +611,8 @@ fn dedup(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 /// `nvm`, `pipx`, a native installer) is usually a symbolic link in a `bin`
 /// directory pointing into a package tree, and both must be readable.
 ///
-/// Returned (existing paths only, canonical):
+/// Returned (existing paths only; a path can lead through a symbolic link, which
+/// the caller has to check, see [`link_in`]):
 /// - the directory holding `program`, and the directory holding the file it
 ///   resolves to;
 /// - when the resolved file lies in a `node_modules` tree, the package
@@ -578,10 +626,8 @@ fn dedup(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 pub fn install_roots(program: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     let mut add = |p: &Path| {
-        if let Ok(c) = std::fs::canonicalize(p) {
-            if c.parent().is_some() {
-                out.push(c);
-            }
+        if std::fs::canonicalize(p).is_ok_and(|c| c.parent().is_some()) {
+            out.push(p.to_path_buf());
         }
     };
     if let Some(dir) = program.parent() {
@@ -700,6 +746,7 @@ mod tests {
             net_namespace: true,
             seccomp,
             bubblewrap: None,
+            bubblewrap_runs: None,
             sandbox_exec: None,
         }
     }
@@ -746,7 +793,6 @@ mod tests {
     #[test]
     fn landlock_below_abi_3_is_degraded_and_names_the_gaps() {
         for abi in [1, 2] {
-            bubblewrap_runs: None,
             let p = agent_plan(&linux(Some(abi), true), DEFAULT);
             assert!(p.filesystem_confined() && p.is_degraded());
             assert!(!p.enforces_every_layer(), "ABI {abi}");
@@ -874,6 +920,7 @@ mod tests {
             net_namespace: false,
             seccomp: false,
             bubblewrap: None,
+            bubblewrap_runs: None,
             sandbox_exec: Some(PathBuf::from("/usr/bin/sandbox-exec")),
         };
         let p = agent_plan(&mac, DEFAULT);
@@ -889,6 +936,7 @@ mod tests {
         let d = p.describe();
         assert!(d.contains("not tried with real agents"), "{d}");
         assert!(d.contains("keychain") && !d.contains("Unix sockets"), "{d}");
+        assert!(d.contains("go around the file and network limits"), "{d}");
         let none = HostSupport {
             sandbox_exec: None,
             ..mac
@@ -920,7 +968,6 @@ mod tests {
         }
         symlink(home.join("secret"), work.join("planted")).unwrap();
         symlink("sub/../planted", work.join("again")).unwrap();
-            bubblewrap_runs: None,
         symlink("loop", work.join("loop")).unwrap();
         // The user's own link into a directory the agent can write.
         symlink(&work, home.join("link")).unwrap();
@@ -943,9 +990,55 @@ mod tests {
         }
 
         // `$TMPDIR` is granted unless it leads through such a link.
-        let tmp = |t: &Path| temp_dirs_with(&work, Some(t.to_path_buf()));
+        let writable = [work.clone()];
+        let tmp = |t: &Path| temp_dirs_with(&writable, Some(t.to_path_buf()));
         assert!(tmp(&work.join("sub")).contains(&work.join("sub")));
         assert!(!tmp(&work.join("planted")).contains(&work.join("planted")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_may_lead_to_a_program_in_the_same_directory_only() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let (work, own) = (base.join("work"), base.join("own"));
+        for d in ["work/node_modules/.bin", "work/node_modules/agent", "own"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let package = work.join("node_modules/agent/cli.js");
+        let tool = own.join("tool");
+        std::fs::write(&package, "").unwrap();
+        std::fs::write(&tool, "").unwrap();
+        let bin = work.join("node_modules/.bin/agent");
+        symlink("../agent/cli.js", &bin).unwrap();
+        let planted = work.join("agent");
+        symlink(&tool, &planted).unwrap();
+        let users = own.join("agent");
+        symlink(&package, &users).unwrap();
+        let roots = [work.clone(), base.join("missing")];
+        for allowed in [&bin, &package, &tool, &users] {
+            assert_eq!(program_link(allowed, &roots), None, "{allowed:?}");
+        }
+        let out = Some((planted.clone(), tool.clone()));
+        assert_eq!(program_link(&planted, &roots), out);
+        // Another directory that agents can write is not the same one.
+        assert_eq!(program_link(&planted, &[work, own]), out);
+    }
+
+    /// A link next to the program is left for the caller to see.
+    #[cfg(unix)]
+    #[test]
+    fn install_roots_do_not_hide_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        for d in ["venv/bin", "elsewhere"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("venv/bin/agent"), "").unwrap();
+        std::os::unix::fs::symlink("../elsewhere", root.join("venv/lib")).unwrap();
+        let roots = install_roots(&root.join("venv/bin/agent"));
+        assert_eq!(roots, vec![root.join("venv/bin"), root.join("venv/lib")]);
     }
 
     #[test]

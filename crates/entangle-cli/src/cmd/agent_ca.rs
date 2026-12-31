@@ -39,18 +39,18 @@ const DIRECTORY_VARIABLES: &[&str] = &["SSL_CERT_DIR", "GIT_SSL_CAPATH"];
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 
 /// The certificate files to make readable, as they are named, and a warning for each one that the
-/// agent cannot read. `readable` is what the session grants already, `writable`
-/// are the directories that agents can write.
+/// agent cannot read. `readable` is what the session grants already. A link in one
+/// of `link_roots`, the directories that agents can write, is not followed.
 pub(crate) fn grants(
     env: impl Fn(&str) -> Option<OsString>,
     readable: &[PathBuf],
-    writable: &[PathBuf],
+    link_roots: &[PathBuf],
     home: Option<&Path>,
 ) -> (Vec<PathBuf>, Vec<String>) {
     let readable: Vec<PathBuf> = AGENT_SYSTEM_READ_EXEC
         .iter()
         .map(PathBuf::from)
-        .chain(readable.iter().chain(writable).cloned())
+        .chain(readable.iter().cloned())
         .filter_map(|p| std::fs::canonicalize(p).ok())
         .collect();
     let files = VARIABLES
@@ -70,7 +70,7 @@ pub(crate) fn grants(
         if !path.is_absolute() || seen.contains(&path) {
             continue;
         }
-        let link = link_in(&path, writable);
+        let link = link_in(&path, link_roots);
         // The agent would not find a missing file outside the sandbox either.
         let Ok(real) = std::fs::canonicalize(&path) else {
             continue;
@@ -140,7 +140,9 @@ mod tests {
         let base = std::fs::canonicalize(dir.path()).unwrap();
         let home = base.join("home");
         let project = home.join("project");
-        for d in [&project, &home.join(".aws"), &home.join("certs")] {
+        // The project of another session.
+        let other = home.join("other");
+        for d in [&project, &other, &home.join(".aws"), &home.join("certs")] {
             std::fs::create_dir_all(d).unwrap();
         }
         let key = format!("{CERT}-----BEGIN RSA PRIVATE KEY-----\nBBBB\n");
@@ -150,6 +152,7 @@ mod tests {
             ("both.pem", key.as_str()),
             (".aws/ca.pem", CERT),
             ("project/ca.pem", CERT),
+            ("other/ca.pem", CERT),
         ] {
             std::fs::write(home.join(name), text).unwrap();
         }
@@ -158,8 +161,8 @@ mod tests {
         let run = |var: &str, value: &Path| {
             grants(
                 |v| (v == var).then(|| value.as_os_str().to_owned()),
-                &[],
                 std::slice::from_ref(&project),
+                &[project.clone(), other.clone()],
                 Some(&home),
             )
         };
@@ -176,6 +179,9 @@ mod tests {
         }
         let inside = run("SSL_CERT_FILE", &project.join("ca.pem"));
         assert_eq!(inside, Default::default());
+        // The agent of this session cannot read it without the grant.
+        let ca = other.join("ca.pem");
+        assert_eq!(run("SSL_CERT_FILE", &ca), (vec![ca], Vec::new()));
 
         for (var, path, why) in [
             ("SSL_CERT_FILE", "notes.txt", "no certificate"),

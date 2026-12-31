@@ -10,7 +10,7 @@ use anyhow::{bail, Result};
 use entangle_agent_host::SandboxPaths;
 use entangle_sandbox::egress::{self, EgressOptions, EgressProxy};
 use entangle_sandbox::{
-    agent::{install_roots, link_in, temp_dirs},
+    agent::{install_roots, link_in, program_link},
     agent_plan, confine_agent_command, seatbelt_agent_plan, AgentAccess, AgentPlan, AgentProfile,
     HostSupport,
 };
@@ -286,32 +286,76 @@ pub(crate) fn checked_project_dir(
     Ok(project)
 }
 
-/// The directories that a sandboxed agent can write by default: whatever is
-/// in them may have been put there by the agent of an earlier session.
-pub(crate) fn agent_writable(project: &Path, adapter: &SandboxPaths) -> Vec<PathBuf> {
-    let mut roots = vec![project.to_path_buf()];
-    roots.extend(temp_dirs(project));
-    roots.extend(adapter.read_write.iter().map(|p| p.clone().into()));
-    roots
+/// The directories in which a link can be the work of an agent: those that a
+/// session in `project` can write, and `other` (see [`written_by_others`]).
+pub(crate) fn link_roots(
+    project: &Path,
+    adapter: &SandboxPaths,
+    other: &[PathBuf],
+) -> Vec<PathBuf> {
+    // The program is not looked at.
+    let mut p = AgentProfile::new("/", project);
+    p.read_write
+        .extend(adapter.read_write.iter().map(|p| p.clone().into()));
+    p.agent_writable = other.to_vec();
+    p.link_roots()
+}
+
+/// The directories that the agents of other sessions could write: the state
+/// directories of every known agent, and what earlier sessions recorded.
+pub(crate) fn written_by_others() -> Result<Vec<PathBuf>> {
+    let mut out = super::agent_state::writable_dirs()?;
+    for adapter in entangle_agent_host::adapters::registry() {
+        let state = adapter.sandbox_paths().read_write;
+        out.extend(state.into_iter().map(PathBuf::from));
+    }
+    Ok(out)
 }
 
 /// The sandbox profile of one session, and the warnings to print about it
 /// (implicit grants that were skipped, explicit grants of sensitive paths).
 ///
+/// `others` are the directories of [`written_by_others`]. A path that the user
+/// did not name is not granted when it leads through a link in one of them or in
+/// a directory that this session can write.
+///
 /// Refuses (`ENTANGLE-E0683`) an unsafe project directory, see
-/// [`checked_project_dir`].
+/// [`checked_project_dir`], and (`ENTANGLE-E0682`) an executable to which such a
+/// link leads.
 pub(crate) fn build_profile(
     program: &Path,
     cwd: &Path,
     session_dir: &Path,
     adapter: &SandboxPaths,
     opts: &SandboxOptions,
+    others: &[PathBuf],
 ) -> Result<(AgentProfile, Vec<String>)> {
     let home = canonical_home();
     let project = checked_project_dir(cwd, home.as_deref(), &crate::config::entangle_dir())?;
     let mut p = AgentProfile::new(program, &project);
+    p.agent_writable = others.to_vec();
     let mut warnings = Vec::new();
-    let roots = agent_writable(&project, adapter);
+    let named = |path: &PathBuf| std::path::absolute(path).unwrap_or_else(|_| path.clone());
+    let git_dir = linked_worktree_git_dir(&project, home.as_deref());
+    let session_writable = adapter.session_dir_writable.then_some(session_dir);
+    // Everything that this session can write is in the list before the first
+    // path is checked, so that the check here and the one of the sandbox agree.
+    let mut own: Vec<PathBuf> = others.to_vec();
+    own.extend(git_dir.iter().cloned());
+    own.extend(session_writable.map(Path::to_path_buf));
+    own.extend(opts.write.iter().map(named));
+    let roots = link_roots(&project, adapter, &own);
+    if let Some((link, real)) = program_link(program, &roots) {
+        bail!(
+            "ENTANGLE-E0682: the agent's executable {}: {} is a symbolic link in a directory that \
+             agents can write, and it leads out of that directory to {}. If this is your agent, \
+             name it with --bin {}",
+            program.display(),
+            link.display(),
+            real.display(),
+            real.display()
+        );
+    }
     let mut implicit_read = |p: &mut AgentProfile, dir: PathBuf, why: &str| {
         if let Some(link) = link_in(&dir, &roots) {
             warnings.push(format!(
@@ -352,12 +396,10 @@ pub(crate) fn build_profile(
             ".config/git/ignore",
             ".config/git/attributes",
         ] {
-            p.read_only.push(home.join(file));
+            implicit_read(&mut p, home.join(file), "your git settings");
         }
     }
-    if let Some(git_dir) = linked_worktree_git_dir(&project, home.as_deref()) {
-        p.read_write.push(git_dir);
-    }
+    p.read_write.extend(git_dir);
 
     // The session directory holds the gateway-routed MCP config.
     if adapter.session_dir_writable {
@@ -398,7 +440,7 @@ pub(crate) fn build_profile(
         for path in given {
             // A path the user names must exist: a typo would otherwise
             // surface as an unexplained denial inside the agent.
-            let named = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+            let named = named(path);
             if let Some(link) = link_in(&named, &roots) {
                 bail!(
                     "ENTANGLE-E0682: agent sandbox path {}: {} is a symbolic link in a directory \
@@ -427,7 +469,7 @@ pub(crate) fn build_profile(
     }
 
     // After everything else, because it names only what is not readable yet.
-    let readable = [p.read_only.as_slice(), &p.read_write].concat();
+    let readable = [p.read_only.as_slice(), &p.writable_roots()].concat();
     let (certificates, unreadable) = super::agent_ca::grants(
         |name| std::env::var_os(name).filter(|v| !v.is_empty()),
         &readable,
@@ -681,6 +723,7 @@ mod tests {
             &session,
             &adapter,
             &SandboxOptions::default(),
+            &[],
         )
         .unwrap();
         assert!(!p.read_write.contains(&home));
@@ -818,6 +861,7 @@ mod tests {
             sess.path(),
             &adapter,
             &SandboxOptions::default(),
+            &[],
         )
         .unwrap_err();
         assert!(err.to_string().contains("ENTANGLE-E0683"), "{err}");
@@ -829,6 +873,7 @@ mod tests {
                 sess.path(),
                 &adapter,
                 &SandboxOptions::default(),
+                &[],
             )
             .unwrap_err();
             assert!(err.to_string().contains("home directory"), "{err}");
@@ -850,6 +895,7 @@ mod tests {
             &session,
             &SandboxPaths::default(),
             &SandboxOptions::default(),
+            &[],
         )
         .unwrap();
         let home = canonical_home();
@@ -880,7 +926,8 @@ mod tests {
             max_memory_mb: Some(8),
             ..SandboxOptions::default()
         };
-        let (p, _) = build_profile(Path::new("/bin/sh"), &cwd, &session, &adapter, &opts).unwrap();
+        let (p, _) =
+            build_profile(Path::new("/bin/sh"), &cwd, &session, &adapter, &opts, &[]).unwrap();
         assert_eq!(p.project_dir, cwd);
         assert!(p.read_write.contains(&state) && p.read_write.contains(&extra));
         // The session config is read-only unless the adapter writes there.
@@ -897,6 +944,7 @@ mod tests {
             &session,
             &codex,
             &Default::default(),
+            &[],
         )
         .unwrap();
         assert!(p.read_write.contains(&session));
@@ -905,9 +953,106 @@ mod tests {
             read: vec![root.join("missing")],
             ..SandboxOptions::default()
         };
-        let err = build_profile(Path::new("/bin/sh"), &cwd, &session, &adapter, &bad).unwrap_err();
+        let err =
+            build_profile(Path::new("/bin/sh"), &cwd, &session, &adapter, &bad, &[]).unwrap_err();
         assert!(err.to_string().contains("ENTANGLE-E0682"), "{err}");
         assert!(err.to_string().contains("--sandbox-read"), "{err}");
+    }
+
+    /// A directory with a project, an ordinary directory and a directory
+    /// `tools` with the link `current` -> `v1`.
+    fn linked_tools() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        for d in ["proj/.git", "sess", "own", "tools/v1/bin"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        std::os::unix::fs::symlink("v1", base.join("tools/current")).unwrap();
+        (dir, base)
+    }
+
+    /// The state directory stands for every path that the user did not name.
+    fn profile_with(
+        base: &Path,
+        state: &Path,
+        opts: &SandboxOptions,
+        others: &[PathBuf],
+    ) -> (AgentProfile, Vec<String>) {
+        let adapter = SandboxPaths {
+            read_only: vec![camino::Utf8PathBuf::from_path_buf(state.to_owned()).unwrap()],
+            ..SandboxPaths::default()
+        };
+        let program = Path::new("/bin/sh");
+        let (cwd, session) = (base.join("proj"), base.join("sess"));
+        build_profile(program, &cwd, &session, &adapter, opts, others).unwrap()
+    }
+
+    /// Links in a directory that this session or another one can write are not
+    /// followed, and the session starts without what they lead to.
+    #[test]
+    fn a_link_that_any_agent_could_make_is_left_out() {
+        let (_dir, base) = linked_tools();
+        let tools = base.join("tools");
+        let linked = tools.join("current/bin");
+        let writes = |dir: &Path| SandboxOptions {
+            write: vec![dir.to_owned()],
+            ..SandboxOptions::default()
+        };
+        let none = SandboxOptions::default();
+        for (opts, others, granted) in [
+            (&none, vec![], true),
+            (&none, vec![base.join("own")], true),
+            (&writes(&base.join("own")), vec![], true),
+            (&writes(&tools), vec![], false),
+            (&none, vec![tools.clone()], false),
+        ] {
+            let (p, warnings) = profile_with(&base, &linked, opts, &others);
+            assert_eq!(
+                p.read_only.contains(&linked),
+                granted,
+                "{opts:?} {others:?}"
+            );
+            let named = "tools/current is a symbolic link";
+            let warned = warnings.iter().any(|w| w.contains(named));
+            assert_eq!(warned, !granted, "{warnings:?}");
+            // The sandbox comes to the same answer.
+            let plan = host_plan(AgentAccess {
+                open_network: true,
+                unix_sockets: false,
+            });
+            let mut cmd = std::process::Command::new("/bin/sh");
+            confine_agent_command(&mut cmd, &p, &plan, None).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_executable_behind_a_link_of_an_agent_is_refused() {
+        let (_dir, base) = linked_tools();
+        let tool = base.join("own/tool");
+        std::fs::write(&tool, "").unwrap();
+        let program = base.join("proj/agent");
+        std::os::unix::fs::symlink(&tool, &program).unwrap();
+        let build = |program: &Path, others: &[PathBuf]| {
+            let (cwd, session) = (base.join("proj"), base.join("sess"));
+            let adapter = SandboxPaths::default();
+            build_profile(
+                program,
+                &cwd,
+                &session,
+                &adapter,
+                &Default::default(),
+                others,
+            )
+        };
+        let err = build(&program, &[]).unwrap_err().to_string();
+        assert!(err.contains("ENTANGLE-E0682"), "{err}");
+        assert!(err.contains(&format!("--bin {}", tool.display())), "{err}");
+        build(&tool, &[]).unwrap();
+        // The user's own link, until an agent could have made it.
+        let users = base.join("tools/agent");
+        std::os::unix::fs::symlink(&tool, &users).unwrap();
+        build(&users, &[]).unwrap();
+        assert!(build(&users, &[base.join("tools")]).is_err());
     }
 
     #[test]

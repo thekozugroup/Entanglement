@@ -145,6 +145,50 @@ async fn a_scoped_plugin_reaches_the_proxy_only() {
     assert!(direct.starts_with("errno="), "{direct}");
 }
 
+/// A job of launchd does not inherit the sandbox of the program that submits
+/// it, so submitting one has to fail.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cannot_start_a_program_through_launchd() {
+    let access = AgentAccess {
+        open_network: true,
+        unix_sockets: false,
+    };
+    let Some(pl) = seatbelt_agent_plan(probe(), access) else {
+        eprintln!("sandbox-exec not present; nothing to smoke-test");
+        return;
+    };
+    let base = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let base = std::fs::canonicalize(base.path()).unwrap();
+    let project = base.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    // Whether the job ran within ten seconds.
+    let submit = |sandboxed: bool| {
+        let marker = base.join(format!("ran-{sandboxed}"));
+        let label = format!("entangle-test-{}-{sandboxed}", std::process::id());
+        let mut cmd = std::process::Command::new("/bin/launchctl");
+        cmd.args(["submit", "-l", &label, "--", "/usr/bin/touch"])
+            .arg(&marker);
+        if sandboxed {
+            let profile = AgentProfile::new("/bin/launchctl", &project);
+            confine_agent_command(&mut cmd, &profile, &pl, None).unwrap();
+        }
+        let _ = cmd.status().unwrap();
+        let ran = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            marker.exists()
+        });
+        let _ = std::process::Command::new("/bin/launchctl")
+            .args(["remove", &label])
+            .status();
+        ran
+    };
+    if !submit(false) {
+        eprintln!("launchd does not take jobs here; nothing to smoke-test");
+        return;
+    }
+    assert!(!submit(true), "the job ran outside the sandbox");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_is_confined_to_its_project_and_the_proxy() {
     let Some(pl) = seatbelt_agent_plan(probe(), AgentAccess::default()) else {

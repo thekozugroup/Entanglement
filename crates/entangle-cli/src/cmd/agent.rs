@@ -403,7 +403,11 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         agent_config_file::confirm(
             session.agent(),
             session.discovery().copied.as_ref(),
-            &agent_sandbox::agent_writable(&project, &session.sandbox_paths()),
+            &agent_sandbox::link_roots(
+                &project,
+                &session.sandbox_paths(),
+                &agent_sandbox::written_by_others()?,
+            ),
             args.trust_new_servers,
             std::io::stdin().is_terminal(),
         )?;
@@ -692,11 +696,6 @@ async fn launch(
     let program = agent_sandbox::resolve_program(&bin)
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
         .with_context(not_found)?;
-    match agent_state::check_agent_binary(session.agent(), &program) {
-        Ok(None) => {}
-        Ok(Some(notice)) => eprintln!("note: {notice}"),
-        Err(e) => eprintln!("warning: the agent's executable could not be checked: {e:#}"),
-    }
     let mut cmd = tokio::process::Command::new(&program);
     cmd.args(&plan.args)
         .args(&args.agent_args)
@@ -717,12 +716,23 @@ async fn launch(
             dir.as_std_path(),
             &session.sandbox_paths(),
             &opts,
+            &agent_sandbox::written_by_others()?,
         )?;
         for w in warnings {
             eprintln!("{w}");
         }
+        // Before the agent can write there. The session directory is deleted at
+        // the end.
+        let written = profile.writable_roots();
+        let written = written.iter().filter(|d| !d.starts_with(dir.as_std_path()));
+        agent_state::record_writable_dirs(written)?;
         Some(profile)
     };
+    match agent_state::check_agent_binary(session.agent(), &program) {
+        Ok(None) => {}
+        Ok(Some(notice)) => eprintln!("note: {notice}"),
+        Err(e) => eprintln!("warning: the agent's executable could not be checked: {e:#}"),
+    }
     let hosts = egress.as_ref().map(|e| agent_network::describe(&e.scope));
     // Lives until the agent has ended.
     let (engaged, proxy) =
