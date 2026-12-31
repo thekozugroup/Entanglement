@@ -115,6 +115,7 @@
 //! (E0669 is `SessionError::NotActivated`.)
 
 use crate::adapters::McpServerSpec;
+use crate::control_files::printable;
 use crate::discovery::ServerSettings;
 use crate::headers_helper::HelperError;
 use crate::http_downstream::{HttpError, HttpTarget};
@@ -769,7 +770,8 @@ impl Drop for WriteSlot<'_> {
     fn drop(&mut self) {
         if self.failed || (self.started && !self.done) {
             *self.stdin = None;
-            tracing::warn!(server = %self.proc.name, "write to downstream cut short; killing it");
+            let server = printable(&self.proc.name);
+            tracing::warn!(%server, "write to downstream cut short; killing it");
             self.proc.start_kill();
         }
     }
@@ -950,7 +952,7 @@ impl StdioProc {
             let Some(p) = proc.upgrade() else { return };
             if overflowed {
                 tracing::warn!(
-                    server = %p.name,
+                    server = %printable(&p.name),
                     limit = max_message,
                     "downstream wrote a message over the size limit; killing it"
                 );
@@ -1733,7 +1735,9 @@ impl Downstream {
                 return Ok((p.clone(), None));
             }
         }
-        tracing::info!(server = %self.name, command = %command, "starting downstream MCP server");
+        // They come from files of the project, and a terminal shows this line.
+        let (server, command_shown) = (printable(&self.name), printable(command));
+        tracing::info!(%server, command = %command_shown, "starting downstream MCP server");
         let p = {
             // One lock for the check and the start: shutdown either sees the
             // new process or prevents it.

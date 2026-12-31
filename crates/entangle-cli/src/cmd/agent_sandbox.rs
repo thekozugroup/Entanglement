@@ -364,14 +364,12 @@ pub(crate) fn build_profile(
     own.extend(opts.write.iter().map(named));
     let roots = link_roots(&project, adapter, &own);
     if let Some((link, real)) = program_link(program, &roots) {
+        let [program, link, real] =
+            [program, &link, &real].map(|p| printable(&p.display().to_string()));
         bail!(
-            "ENTANGLE-E0682: the agent's executable {}: {} is a symbolic link in a directory that \
-             agents can write, and it leads out of that directory to {}. If this is your agent, \
-             name it with --bin {}",
-            program.display(),
-            link.display(),
-            real.display(),
-            real.display()
+            "ENTANGLE-E0682: the agent's executable {program}: {link} is a symbolic link in a \
+             directory that agents can write, and it leads out of that directory to {real}. If \
+             this is your agent, name it with --bin {real}"
         );
     }
     let mut implicit_read = |p: &mut AgentProfile, dir: PathBuf, why: &str| {
@@ -1109,6 +1107,12 @@ mod tests {
         assert!(err.contains("ENTANGLE-E0682"), "{err}");
         assert!(err.contains(&format!("--bin {}", tool.display())), "{err}");
         build(&tool, &[]).unwrap();
+        let forged = base.join("own/v2\nnote: forged");
+        std::fs::write(&forged, "").unwrap();
+        let link = base.join("proj/forged");
+        std::os::unix::fs::symlink(&forged, &link).unwrap();
+        let err = build(&link, &[]).unwrap_err().to_string();
+        assert!(err.contains(r"--bin ") && !err.contains('\n'), "{err}");
         // The user's own link, until an agent could have made it.
         let users = base.join("tools/agent");
         std::os::unix::fs::symlink(&tool, &users).unwrap();

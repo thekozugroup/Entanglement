@@ -155,6 +155,25 @@ fn agent_host_cleanup_removes_only_abandoned_sessions() {
     assert!(env.home.path().join(".claude/settings.json").exists());
 }
 
+/// The agent can write to the directories of some sessions.
+#[test]
+fn agent_host_cleanup_prints_text_of_a_session_record_on_one_line() {
+    let env = Env::new();
+    for (name, pid) in [("sess-0a", dead_pid()), ("sess-0b", std::process::id())] {
+        let session = env.session(name, Some(pid));
+        let record = serde_json::json!({
+            "pid": pid, "agent": "x\n\u{1b}[2Kremoved  forged", "started_unix": 0
+        });
+        std::fs::write(session.join(".entangle-session.json"), record.to_string()).unwrap();
+    }
+    env.cmd()
+        .args(["agent", "host", "cleanup"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r"x\n\u{1b}[2Kremoved  forged").count(2))
+        .stdout(predicate::str::contains('\u{1b}').not());
+}
+
 #[test]
 fn uninstall_cleans_up_and_reports_agent_configs_that_changed() {
     let env = Env::new();

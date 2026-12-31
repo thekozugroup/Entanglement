@@ -433,7 +433,8 @@ fn print_cleanup(root: &Path, outcomes: &[SessionOutcome]) {
         return;
     }
     for o in outcomes {
-        println!("{:<8} {}  ({})", o.action, o.path, o.reason);
+        let reason = entangle_agent_host::printable(&o.reason);
+        println!("{:<8} {}  ({reason})", o.action, o.path);
     }
     let removed = outcomes.iter().filter(|o| o.action == "removed").count();
     println!(

@@ -815,7 +815,7 @@ async fn launch(
             &agent_sandbox::written_by_others()?,
         )?;
         for w in warnings {
-            eprintln!("{w}");
+            eprintln!("{}", printable(&w));
         }
         // Before the agent can write there. The session directory is deleted at
         // the end.
@@ -826,8 +826,12 @@ async fn launch(
     };
     match agent_state::check_agent_binary(session.agent(), &program) {
         Ok(None) => {}
-        Ok(Some(notice)) => eprintln!("note: {notice}"),
-        Err(e) => eprintln!("warning: the agent's executable could not be checked: {e:#}"),
+        // An earlier session may have chosen the name of the file.
+        Ok(Some(notice)) => eprintln!("note: {}", printable(&notice)),
+        Err(e) => eprintln!(
+            "warning: the agent's executable could not be checked: {}",
+            printable(&format!("{e:#}"))
+        ),
     }
     let hosts = egress.as_ref().map(|e| agent_network::describe(&e.scope));
     // Lives until the agent has ended.

@@ -543,6 +543,47 @@ fn control_characters_in_server_names_are_escaped() {
     );
 }
 
+/// The same for the log line about the start of a server. On a terminal it shows
+/// its fields as they are.
+#[test]
+fn the_log_names_a_started_server_in_escaped_text() {
+    let f = Fixture::new();
+    if !curl_available() {
+        return;
+    }
+    let (name, program) = ("s\u{1b}[2J\nnote: forged", "none\nnote: forged");
+    let server = format!(
+        "[mcp_servers.{}]\ncommand = {}\n",
+        json!(name),
+        json!(program)
+    );
+    f.write("home/.codex/config.toml", &server);
+    let mut cmd = f.run("codex", &[]);
+    let err = stderr(cmd.env("CALL", "read").env_remove("RUST_LOG"), true);
+    let line = err.lines().find(|l| l.contains("starting downstream"));
+    let line: Value = serde_json::from_str(line.unwrap_or_else(|| panic!("{err}"))).unwrap();
+    assert_eq!(line["fields"]["server"], r"s\u{1b}[2J\nnote: forged");
+    assert_eq!(line["fields"]["command"], r"none\nnote: forged");
+}
+
+/// The same for the executable of the agent, whose name an earlier session may
+/// have chosen.
+#[test]
+fn the_name_of_a_new_executable_does_not_begin_a_line() {
+    let f = Fixture::new();
+    stderr(&mut f.run("claude-code", &[]), true);
+    let bin = f.path("v2\u{1b}[1A\nnote: forged");
+    fs::copy(f.path("agent.sh"), &bin).unwrap();
+    let mut cmd = f.entangle();
+    cmd.args(["agent", "run", "claude-code", "--no-sandbox", "--bin"]);
+    let err = stderr(cmd.arg(&bin), true);
+    assert!(
+        err.contains(r"/v2\u{1b}[1A\nnote: forged for the first time"),
+        "{err}"
+    );
+    assert!(!err.contains("\nnote: forged"), "{err}");
+}
+
 /// The same for the directory of the session, also when it is not UTF-8, and
 /// for a path of the command line.
 #[test]
