@@ -10,8 +10,11 @@ use tempfile::TempDir;
 mod cgroup;
 #[path = "../../../tests/support/fake_exe.rs"]
 mod fake_exe;
+#[path = "support/terminal.rs"]
+mod terminal;
 use cgroup::{eventually, Delegated};
 use fake_exe::write_executable;
+use terminal::Terminal;
 
 /// Runs `./script` of the project.
 const AGENT: &str = "#!/bin/sh\necho started > started\n. ./script\n";
@@ -302,6 +305,147 @@ fn a_group_limits_and_ends_the_whole_session() {
     let background = session.project.path().join("background");
     eventually("the background process is gone", || !runs(&background));
     assert_eq!(unit.groups(), ["cli"]);
+}
+
+impl Session {
+    /// Start the session on `terminal`, which is its controlling terminal, in a
+    /// unit as in `run_in`. `before` are the words before the command.
+    fn start_on(
+        &self,
+        terminal: &Terminal,
+        unit: &Delegated,
+        before: &[&str],
+        options: &[&str],
+    ) -> std::process::Child {
+        std::process::Command::new("setsid")
+            .args(["--ctty", "/bin/sh", "-c", &unit.as_service("cli"), "sh"])
+            .args(before)
+            .arg(assert_cmd::cargo::cargo_bin("entangle"))
+            .args(self.args(options))
+            .current_dir(self.project.path())
+            .env("HOME", self.home.path())
+            .env("ENTANGLE_SESSIONS_DIR", self.sessions())
+            .env_remove("ENTANGLE_AGENT_SANDBOX_PROBE")
+            .env_remove("RUST_LOG")
+            // One blocked write is enough to stop the runtime.
+            .env("TOKIO_WORKER_THREADS", "1")
+            .stdin(terminal.side())
+            .stdout(terminal.side())
+            .stderr(terminal.side())
+            .spawn()
+            .unwrap()
+    }
+
+    /// An MCP server, so that a call of `CALL_A_TOOL` writes a line to the log.
+    fn with_server(self) -> Self {
+        let servers = r#"{"mcpServers":{"s":{"command":"cat"}}}"#;
+        fs::write(self.project.path().join("mcp.json"), servers).unwrap();
+        self
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.project.path().join(name)
+    }
+}
+
+/// The exit status, waiting for it.
+fn code(child: &mut std::process::Child) -> Option<i32> {
+    let mut status = None;
+    eventually("the session ends", || {
+        status = child.try_wait().unwrap();
+        status.is_some()
+    });
+    status.unwrap().code()
+}
+
+const BACKGROUND: &str = "setsid sleep 300 &\necho $! > background\n";
+/// Suspend the output of the terminal, as Ctrl-S does.
+const SUSPEND: &str =
+    "perl -MPOSIX -e 'tcflow(1, TCOOFF) or exit 1' || exit 99\necho > suspended\n";
+/// Ask the gateway for a tool, which starts the server. `$1` and `$2` are the
+/// arguments of the agent, `--mcp-config <file>`.
+const CALL_A_TOOL: &str = r#"
+url=$(sed -n 's/.*"url": *"\([^"]*\)".*/\1/p' "$2" | head -n 1)
+curl -s -m 3 -H "Authorization: Bearer $ENTANGLE_SESSION_TOKEN" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "$url"
+echo $? > called
+"#;
+const LOG_LINE: &str = "starting downstream MCP server";
+/// Use CPU time, each process less than its own limit, and never end.
+const SPIN: &str = "(while :; do :; done) &\n(while :; do :; done) &\nexec sleep 300\n";
+
+/// The end of the session does not wait for the terminal.
+#[test]
+fn nothing_is_left_when_the_output_is_suspended() {
+    let Some(unit) = Delegated::new() else { return };
+    let session = Session::new(&format!("{BACKGROUND}{SUSPEND}exit 1\n"));
+    let terminal = Terminal::open();
+    let mut child = session.start_on(&terminal, &unit, &[], &["--sandbox-cgroup"]);
+    eventually("the output is suspended", || {
+        session.file("suspended").exists()
+    });
+    eventually("the background process is gone", || {
+        !runs(&session.file("background"))
+    });
+    // The note waits for the terminal, and nothing else does.
+    let note = "the agent exited with status 1";
+    eventually("the group is gone", || unit.groups() == ["cli"]);
+    assert!(!terminal.text().contains(note), "{}", terminal.text());
+    terminal.resume();
+    assert_eq!(code(&mut child), Some(1), "{}", terminal.text());
+    if entangle_sandbox::probe().landlock_abi.is_some() {
+        eventually("the note", || terminal.text().contains(note));
+    }
+}
+
+/// The CPU time is counted while a line of the log waits for the terminal.
+#[test]
+fn the_count_goes_on_while_the_output_is_suspended() {
+    let Some(unit) = Delegated::new() else { return };
+    let script = format!("{BACKGROUND}{SUSPEND}{CALL_A_TOOL}{SPIN}");
+    let session = Session::new(&script).with_server();
+    let terminal = Terminal::open();
+    let options = ["--sandbox-cgroup", "--sandbox-max-cpu-secs", "1"];
+    let mut child = session.start_on(&terminal, &unit, &[], &options);
+    eventually("the gateway was asked", || session.file("called").exists());
+    eventually("the background process is gone", || {
+        !runs(&session.file("background"))
+    });
+    assert!(!terminal.text().contains(LOG_LINE), "{}", terminal.text());
+    terminal.resume();
+    assert_eq!(code(&mut child), Some(137), "{}", terminal.text());
+    eventually("the reason", || terminal.text().contains("ENTANGLE-E0993"));
+    let text = terminal.text();
+    assert!(text.find(LOG_LINE) < text.find("ENTANGLE-E0993"), "{text}");
+    assert!(text.contains(LOG_LINE), "{text}");
+}
+
+/// The CPU time is counted while this program writes from the background to a
+/// terminal that stops such writers, and the agent does not inherit how.
+#[test]
+fn the_count_goes_on_in_the_background_of_the_terminal() {
+    let Some(unit) = Delegated::new() else { return };
+    let foreground = r#"grep SigIgn /proc/self/status > ignored
+stty tostop || exit 99
+exec perl -MPOSIX -e 'setpgid(0, 0) or die; $SIG{TTOU} = "IGNORE";
+  tcsetpgrp(0, $$) or die; $SIG{TTOU} = "DEFAULT"; exec @ARGV' sh ./rest "$@"
+"#;
+    let session = Session::new(foreground).with_server();
+    let rest = format!("{BACKGROUND}{CALL_A_TOOL}{SPIN}");
+    fs::write(session.file("rest"), rest).unwrap();
+    let terminal = Terminal::open();
+    let options = ["--sandbox-cgroup", "--sandbox-max-cpu-secs", "1"];
+    // As from an interactive shell, which has a process group for each job.
+    let shell = ["/bin/sh", "-mc", "\"$@\"; exit $?", "sh"];
+    let mut child = session.start_on(&terminal, &unit, &shell, &options);
+    assert_eq!(code(&mut child), Some(137), "{}", terminal.text());
+    eventually("the reason", || terminal.text().contains("ENTANGLE-E0993"));
+    assert!(terminal.text().contains(LOG_LINE), "{}", terminal.text());
+    assert!(!runs(&session.file("background")));
+    let ignored = fs::read_to_string(session.file("ignored")).unwrap();
+    let mask = ignored.trim().strip_prefix("SigIgn:").unwrap().trim();
+    let sigttou = 1 << (22 - 1);
+    assert_eq!(u64::from_str_radix(mask, 16).unwrap() & sigttou, 0);
 }
 
 /// Without a group the kernel ends the process at its limit, and the note names
