@@ -584,7 +584,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0949` | `plugins install --out <DIR>`: `DIR` exists and is not a plugin package directory (nor empty); installing would replace it. Nothing was written (§13). |
 | `ENTANGLE-E0947` | `plugins install oci://…`: the repository is pinned to another publisher (`~/.entangle/oci-publishers.toml`); `--publisher <FP>` re-pins it. Also: that file is unreadable or malformed (§13). |
 | `ENTANGLE-E0950` | `~/.entangle/revoked-publishers.toml` exists but cannot be read, or is damaged, too large or of an unknown version. Nothing says which keys are revoked, so no publisher, release or mirror key is accepted until it is repaired. Deleting the file lifts every revocation (§13). |
-| `ENTANGLE-E0951` | The publisher key is revoked on this node: a package, release, listing or metric it signed is refused, or a call on its plugin was stopped. `entangle trust revocations` shows by whom and why (§13). |
+| `ENTANGLE-E0951` | The publisher key is revoked on this node: a package, release, listing or metric it signed is refused, a call on its plugin was stopped, or a task for its plugin was not dispatched. `entangle trust revocations` shows by whom and why (§13). |
 | `ENTANGLE-E0952` | `revoked-publishers.toml` cannot be locked or written. It keeps its old content, so nothing was revoked or lifted (§13). |
 | `ENTANGLE-E0953` | A revocation record is malformed or its signature is wrong. Nothing was imported (§13). |
 | `ENTANGLE-E0954` | A revocation was not issued by a node whose revocations are accepted here: the issuer is not a trusted peer or not the one given with `--from`, is this node itself, or has a key that is revoked here. Nothing was imported (§13). |
