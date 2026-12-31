@@ -795,6 +795,47 @@ fn a_package_with_provenance_schema_1_still_verifies() {
     env.passes(&old, &project);
 }
 
+/// A plugin in a directory of the crate that it depends on: the digest of that
+/// crate covers the plugin, but not what cargo wrote for it.
+#[test]
+fn build_output_is_not_part_of_the_crate_around_a_plugin() {
+    let env = Env::new();
+    let repo = env.path("mylib");
+    write(&repo.join("Cargo.toml"), &package("mylib", ""));
+    write(
+        &repo.join("src/lib.rs"),
+        "pub fn three(x: u32) -> u32 { x.wrapping_mul(3) }\n",
+    );
+    let project = repo.join("plugin");
+    tiny(&project);
+    write(
+        &project.join("Cargo.toml"),
+        &package(
+            "tiny",
+            "\n[workspace]\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n\
+             [dependencies]\nmylib = { path = \"..\" }\n",
+        ),
+    );
+    write(
+        &project.join("Cargo.lock"),
+        &lock(
+            "\n[[package]]\nname = \"mylib\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"tiny\"\n\
+             version = \"0.1.0\"\ndependencies = [\n \"mylib\",\n]\n",
+        ),
+    );
+    write(
+        &project.join("src/lib.rs"),
+        "#[no_mangle]\npub extern \"C\" fn tiny(x: u32) -> u32 { mylib::three(x) }\n",
+    );
+    commit_all(&repo);
+    let package = env.path("package.tar.zst");
+    std::fs::copy(env.build(&project), &package).unwrap();
+    assert_eq!(provenance(&package)["git_dirty"], false);
+    git(env.root.path(), &["clone", "-q", "mylib", "other"]);
+    env.passes(&package, &env.path("other/plugin"));
+    env.passes(&package, &project);
+}
+
 /// Commit everything in `repo`, except build output, in a new repository.
 fn commit_all(repo: &Path) -> String {
     let ignore = repo.join(".gitignore");

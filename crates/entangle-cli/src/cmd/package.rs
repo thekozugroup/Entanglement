@@ -34,6 +34,7 @@
 //! [`render_dist_manifest`] is the single place that decides this string, and
 //! it is covered by unit tests below.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -786,12 +787,42 @@ const TARGET_SUBDIR: &str = "entangle-package";
 /// The target directory of a package build, created: its canonical spelling
 /// is remapped too, which needs it to exist.
 fn package_target_dir(info: &CrateInfo, settings: &BuildSettings<'_>) -> Result<PathBuf> {
-    let dir = settings
-        .target_dir
-        .unwrap_or(&info.target_dir)
-        .join(TARGET_SUBDIR);
+    let root = settings.target_dir.unwrap_or(&info.target_dir);
+    let dir = root.join(TARGET_SUBDIR);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    mark_as_build_output(&dir)?;
+    // Only while it holds nothing else: the configuration can name a directory
+    // that also has other files than build output.
+    let ours = |e: std::io::Result<std::fs::DirEntry>| e.is_ok_and(|e| e.path() == dir);
+    let entries = std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))?;
+    if entries.into_iter().all(ours) {
+        mark_as_build_output(root)?;
+    }
     Ok(dir)
+}
+
+/// Write the `CACHEDIR.TAG` that cargo writes into a target directory, unless
+/// there is one. cargo does it only for a directory that it creates itself.
+/// [`repro::source_digest`] recognises build output by this file.
+fn mark_as_build_output(dir: &Path) -> Result<()> {
+    let tag = dir.join("CACHEDIR.TAG");
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tag)
+        .and_then(|mut file| {
+            file.write_all(
+                b"Signature: 8a477f597d28d172789f06886806bc55\n\
+                  # This file is a cache directory tag created by entangle.\n\
+                  # For information about cache directory tags see https://bford.info/cachedir/\n",
+            )
+        });
+    match written {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            Err(e).with_context(|| format!("writing {}", tag.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Remove what an earlier build left at `artifact` (and its dependency file),

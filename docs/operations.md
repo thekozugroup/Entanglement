@@ -3203,7 +3203,8 @@ normalised and zstd uses fixed parameters.
   rustc through the `entangle` executable, which replaces the value by a hash of the package
   name and version, crate name, crate types, target and features. The same hash in the
   path of code that a build script generates (`OUT_DIR`) is remapped. `provenance.json` names the scheme (`"crate_ids": "entangle-crate-ids-1"`). The build
-  uses `entangle-package/` in cargo's target directory, apart from ordinary builds.
+  uses `entangle-package/` in cargo's target directory, apart from ordinary builds, and marks
+  it with a `CACHEDIR.TAG` as cargo does. Source digests leave directories with this file out.
   Not covered: code that stores `env!("OUT_DIR")` or `env!("CARGO_MANIFEST_DIR")` as text
   contains that path, and packages that `Cargo.lock` lists with one name and version from
   two sources keep cargo's value.
