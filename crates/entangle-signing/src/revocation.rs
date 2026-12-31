@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use entangle_fsutil::{read_state_file, resolve_symlink, write_private_atomically, FileLock};
+use entangle_fsutil::{
+    check_owner, read_state_file, resolve_symlink, write_private_atomically, FileLock,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -325,14 +327,20 @@ impl RevocationSet {
     /// Nothing is written when `change` fails or changes nothing. `change`
     /// runs with the lock held, so it must not wait for the user and must not
     /// take the lock of another file.
+    ///
+    /// Another user's file is refused ([`check_owner`]), whatever `change`
+    /// would do: its owner could not read the new file, and then accepts no
+    /// publisher key at all.
     pub fn edit<T, E: From<RevocationError>>(
         path: &Path,
         change: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
-        let _lock = FileLock::acquire(path).map_err(|source| RevocationError::Unwritable {
+        let unwritable = |source: io::Error| RevocationError::Unwritable {
             path: path.to_path_buf(),
             source,
-        })?;
+        };
+        check_owner(path).map_err(unwritable)?;
+        let _lock = FileLock::acquire(path).map_err(unwritable)?;
         let old = Self::load(path)?;
         let mut new = old.clone();
         let out = change(&mut new)?;

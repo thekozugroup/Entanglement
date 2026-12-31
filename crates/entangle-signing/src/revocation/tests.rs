@@ -183,6 +183,39 @@ fn an_edit_that_changes_nothing_creates_no_file() {
 }
 
 /// Without the lock some of the revocations are lost.
+/// The owner of the file could not read what another user wrote there, and
+/// would accept no publisher key at all.
+#[test]
+fn an_edit_of_another_users_set_is_refused_and_changes_nothing() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("revoked-publishers.toml");
+    set_with(vec![record(1, 2, 1)]).save(&path).unwrap();
+    // Only root can give a file away. Another user edits a file of root.
+    if std::os::unix::fs::chown(&path, Some(65534), None).is_err() {
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", &path).unwrap();
+    }
+    let before = std::fs::metadata(&path).unwrap();
+
+    let mut asked = false;
+    let err = RevocationSet::edit(&path, |_| {
+        asked = true;
+        Ok::<_, RevocationError>(())
+    })
+    .unwrap_err();
+    assert_eq!(code(&err), "ENTANGLE-E0952");
+    assert!(!asked, "the change must not start");
+    let owner = format!("sudo -u '#{}'", before.uid());
+    assert!(err.to_string().contains(&owner), "{err}");
+
+    let after = std::fs::metadata(&path).unwrap();
+    assert_eq!((after.uid(), after.ino()), (before.uid(), before.ino()));
+    // A lock file of this user would shut the owner out as well.
+    assert!(!entangle_fsutil::lock_path(&path).exists());
+}
+
 #[test]
 fn concurrent_edits_keep_every_revocation() {
     let dir = tempfile::tempdir().unwrap();

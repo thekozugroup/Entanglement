@@ -585,7 +585,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0947` | `plugins install oci://…`: the repository is pinned to another publisher (`~/.entangle/oci-publishers.toml`); `--publisher <FP>` re-pins it. Also: that file is unreadable or malformed (§13). |
 | `ENTANGLE-E0950` | `~/.entangle/revoked-publishers.toml` exists but cannot be read, or is damaged, too large or of an unknown version. Nothing says which keys are revoked, so no publisher, release or mirror key is accepted until it is repaired. Deleting the file lifts every revocation (§13). |
 | `ENTANGLE-E0951` | The publisher key is revoked on this node: a package, release, listing or metric it signed is refused, or a call on its plugin was stopped. `entangle trust revocations` shows by whom and why (§13). |
-| `ENTANGLE-E0952` | `revoked-publishers.toml` cannot be locked or written. It keeps its old content, so nothing was revoked or lifted (§13). |
+| `ENTANGLE-E0952` | `revoked-publishers.toml` cannot be locked or written, or it belongs to another user (for root: also a new file in another user's directory). It keeps its old content, so nothing was revoked or lifted. If the message names another owner, run the command as that user (§13). |
 | `ENTANGLE-E0953` | A revocation record is malformed or its signature is wrong. Nothing was imported (§13). |
 | `ENTANGLE-E0954` | A revocation was not issued by a node whose revocations are accepted here: the issuer is not a trusted peer or not the one given with `--from`, is this node itself, or has a key that is revoked here. Nothing was imported (§13). |
 | `ENTANGLE-E0955` | `entangle trust revoke` / `lift`: the argument names no key or several publishers, is not written in lower-case hex digits, or (`lift`) the key was never revoked. Nothing was changed (§13). |
@@ -1531,9 +1531,9 @@ is signed with `identity.key`, which is created if there is none.
 **Run it as the user of the daemon.** The command changes the
 `~/.entangle` of the user who runs it. For the packaged systemd service that
 is `sudo -u entangle env HOME=/var/lib/entangle entangle trust revoke …`.
-Without `sudo -u entangle`, root would leave files there that the daemon cannot read; it
-then refuses every load and does not start (`ENTANGLE-E0950`) until you
-`chown` them to its user.
+Without `sudo -u entangle` the command refuses to change the file of another user
+(`ENTANGLE-E0952`), and the key is not revoked: the daemon could not read a file of
+root, and would accept no plugin at all.
 
 **What the exit code says.** `0`: the key is saved, and the daemon has applied
 it or no daemon uses this home (the output says which). `1` with
