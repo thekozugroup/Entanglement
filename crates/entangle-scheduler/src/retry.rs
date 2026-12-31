@@ -107,7 +107,7 @@ impl std::fmt::Display for RetryCause {
 /// Off by default on purpose: a backup is a second execution of the task on
 /// another machine — more load on the mesh, and twice the work a
 /// non-idempotent plugin does — which an operator should opt into
-/// (`[scheduler] speculative`).
+/// (`[scheduler] speculation`).
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum SpeculationConfig {
     /// Never start backups.
