@@ -22,6 +22,9 @@ Mesh
 Daemon and configuration
 - An older build refuses a `config.toml` with sections or keys it does not know, such as `[node]`, `[logs]`, `[trust]`, `[runtime.inference]` or `[telemetry.trace_store]`. Remove them before you go back.
 - Update `entangle` and `entangled` together. Every RPC connection presents the token from `<socket>.token`, raw socket clients included. `security set-max-tier` and `config reload` do not change the tier ceiling of an older daemon (`ENTANGLE-E0877`).
+- A state file that is a symbolic link to a missing file counts as a file that cannot be read, not as an absent one. With such a `config.toml` the daemon does not start; such a trust file denies what it governs.
+- The daemon removes the access of the group and of others from its state directory when it starts, and logs that. If another user needs to read that directory, change this before you update.
+- `entangle keyring` commands do not change a keyring that belongs to another user, also not as root (`ENTANGLE-E0439`), because its owner could not read the new file. For a system service, run the command as the user of the service.
 
 Commands and scripts
 - `entangle plugins invoke` prints the output itself, without the `output: ` prefix.
@@ -37,6 +40,7 @@ Plugin authors
 - `entangle plugins build` needs a committed `Cargo.lock` (`ENTANGLE-E0830`). Earlier scaffolds listed `Cargo.lock` in the generated `.gitignore`: remove that line and commit the file.
 - `entangle plugins build` needs an exact toolchain pin in `rust-toolchain.toml` that is the compiler in use, exact WIT versions, and no `RUSTC` override or compiler wrapper (`ENTANGLE-E0942`, `E0943`). Cargo settings from outside the plugin are cleared or refused (`E0970`).
 - Provenance schema 2: the same source can give a different component, archive and digest than before. Packages with schema 1 are still rebuilt by the earlier rules; an older `entangle` cannot rebuild-check new packages.
+- `net.lan` no longer reaches 169.254.0.0/16, the address ranges in which cloud providers serve instance metadata, and the IPv6 range of Tailscale. `net.wan` reaches IPv6 addresses only in 2000::/3, without its special-purpose ranges, and a manifest names at most 512 hosts there.
 
 ### Added
 
@@ -93,7 +97,7 @@ Operations
 - `entangle logs` and `entangle trace task <id>`, with redaction (`[logs]`, `[telemetry.trace_store]`).
 - `compute dispatch --raw` and `--output-file` deliver the output bytes alone.
 - The daemon log file of the launchd and Homebrew services is rotated at 100 MiB; 5 archives are kept. An existing launchd service needs only the new binary. An existing Homebrew service needs the updated formula, which sets `ENTANGLED_LOG_FILE`, and then `brew services restart entangle`.
-- `[runtime.inference]`: settings and adapter for a local OpenAI-compatible server on loopback, off by default. Peers cannot use it yet.
+- `[runtime.inference]`: settings and adapter for a local OpenAI-compatible server on loopback, off by default. The adapter reports whether an answer is complete or was cut off at the token limit. On Linux it sends requests only to a server that is run by root, by the daemon's user or by `server_uid` (`ENTANGLE-E0594`). Peers cannot use it yet.
 
 Agents
 - MCP gateway over HTTP with bearer authentication, allow and deny policy, limits, and stdio and Streamable HTTP downstream servers. Legacy `type: "sse"` servers are refused.
@@ -123,8 +127,11 @@ Tokens
 - A transport that does not start is tried again, after 2 s at first and at most every 5 minutes.
 - Trusted peers stay in the worker pool, and `[scheduler] peers` enter it. A change of the online tailnet nodes starts a discovery round.
 - Unloading a plugin and lowering the tier ceiling stop calls that still run after the drain time (default 10 s, `--drain-timeout`; `ENTANGLE-E0874`). The daemon saves a new ceiling before it applies it.
-- A second daemon on the same socket or state directory is refused (`ENTANGLE-E0868`). `entangled status` gives up after 5 s (`E0873`).
+- A second daemon on the same socket or state directory is refused (`ENTANGLE-E0868`); the message names the process and the socket of the one that runs. `entangled status` gives up after 5 s (`E0873`).
 - RPC requests have a size limit per method (`ENTANGLE-E0604`; 64 KiB except for `plugins/invoke` and `compute/dispatch`). Error replies carry the error code in `error.data`.
+- A connection to the RPC socket has 10 s to present its token, and counts towards the limit of 128 clients only after that.
+- `security set-max-tier` and `config reload` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`).
+- When a peer is revoked or removed, its open iroh connection takes no new request, and is closed about 3 s after its running work has ended.
 - `entangle doctor` checks the whole `config.toml`, peer trust, the daemon's user and the agent sandbox. The daemon warns when it runs as root.
 - `entangle version` prints the exact Wasmtime version.
 - `scripts/verify-release.sh` fails when `cosign` or the signature bundle is missing, and pins the tag. `install.sh` replaces both programs in one transaction and checks the signature when `cosign` is installed; otherwise it checks only the checksum and says so.
@@ -140,6 +147,11 @@ Tokens
 - The daemon binds its RPC socket before other tasks start. `[runtime] bus_capacity = 0` is refused instead of causing a panic.
 - The container image is built and run on the same Debian release.
 - The OpenCode adapter writes the configuration that OpenCode reads.
+- The same metric component signed by another publisher, or packaged under another version, loads beside the first one.
+- A peer on the LAN that announces its hardware but has no open endpoint is no longer chosen for a task.
+- An open iroh endpoint stays open while `peers.toml` cannot be used, so work that is running goes on; no peer gets a new connection.
+- Proxy settings accept host names with `_` and with a final dot. An unencoded `/`, `?` or `#` in the password gives an error that says so.
+- `entangle doctor` names the daemon's user only while something listens on the socket.
 
 ### Security
 
@@ -150,11 +162,14 @@ Tokens
 - Incoming connections are limited on iroh, LAN and tailnet; over iroh and LAN, a peer that is not paired is closed after the handshake. The number of dialled mDNS addresses is limited.
 - Trust files are read again when they change. The publisher keyring is read for every load; a keyring that cannot be used refuses the load. Plugins that are already loaded keep running.
 - Tokens with unknown or malformed content are refused. `mesh.peer` tokens may hold no checks; in bridge tokens a check may only compare the time.
+- Error messages about refused tokens quote at most 160 bytes of token content, with control characters escaped, and name one failed check and the number of the others. Messages about a damaged trust file give the line and the column, not the text.
+- The byte count of a bridge token is kept until the token has expired by the wall clock and by the monotonic clock.
+- `entangle plugins verify` without `--rebuild` also checks that the signer is the publisher that the manifest names.
 - Package files have size limits and must be regular files (`ENTANGLE-E0440`).
 - OCI: registry credentials from the environment are used only for `ENTANGLE_OCI_REGISTRY`.
 - An oversized answer lowers the reputation of the peer that sent it. Streams cap the number of chunks.
 - Exported traces leave out plugin output and error text unless `[telemetry.otlp] include_plugin_output` is set.
-- An imported identity key file is private from the start.
+- An imported identity key file is private from the start. A new `identity.key` appears with its whole content or not at all.
 - Dependencies updated within their version requirements.
 
 ### Deferred
