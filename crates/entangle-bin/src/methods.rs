@@ -40,14 +40,14 @@
 
 mod envelope;
 
+use crate::compute_rpc;
 use crate::state::DaemonState;
 use entangle_rpc::methods::{
-    method, AffectedPlugin, ComputeDispatchParams, ComputeDispatchResult, ComputeIntegrity,
-    DiagMeshParams, ErrorData, MaxTierApplied, MaxTierApplyParams, MaxTierCancelParams,
-    MaxTierCancelled, MaxTierParams, MaxTierPlan, MeshStatusResult, MetricsExportResult,
-    PermsListParams, PermsRevokeParams, PermsRevokeResult, PluginDrain, PluginsInvokeParams,
-    PluginsInvokeResult, PluginsListResult, PluginsLoadParams, PluginsLoadResult,
-    PluginsUnloadParams,
+    method, AffectedPlugin, ComputeDispatchParams, ComputeIntegrity, DiagMeshParams, ErrorData,
+    MaxTierApplied, MaxTierApplyParams, MaxTierCancelParams, MaxTierCancelled, MaxTierParams,
+    MaxTierPlan, MeshStatusResult, MetricsExportResult, PermsListParams, PermsRevokeParams,
+    PermsRevokeResult, PluginDrain, PluginsInvokeParams, PluginsInvokeResult, PluginsListResult,
+    PluginsLoadParams, PluginsLoadResult, PluginsUnloadParams,
 };
 use entangle_runtime::MaxTierRefusal;
 use entangle_scheduler::{DispatchError, SubmitError};
@@ -758,7 +758,6 @@ async fn handle_compute_dispatch(
     use entangle_types::{
         peer_id::PeerId,
         plugin_id::PluginId,
-        resource::{GpuBackend, GpuRequirement, ResourceSpec},
         task::{IntegrityPolicy, OneShotTask},
     };
 
@@ -789,22 +788,6 @@ async fn handle_compute_dispatch(
     if !state.dispatcher.has_remote() && state.kernel.resolve(&plugin_id).is_none() {
         return error_resp(id, -32000, "plugin not loaded");
     }
-
-    // Build ResourceSpec from flat params.
-    let gpu = if p.gpu_required || p.gpu_vram_min_bytes > 0 {
-        Some(GpuRequirement {
-            vram_min_bytes: p.gpu_vram_min_bytes,
-            backend: GpuBackend::Any,
-        })
-    } else {
-        None
-    };
-    let resources = ResourceSpec {
-        cpu_cores: p.cpu_cores,
-        memory_bytes: p.memory_bytes,
-        gpu,
-        ..ResourceSpec::default()
-    };
 
     // Map ComputeIntegrity → IntegrityPolicy.
     //
@@ -857,8 +840,11 @@ async fn handle_compute_dispatch(
     };
 
     // Build the OneShotTask using the identity-derived local_peer_id.
-    let mut task = OneShotTask::with_defaults(plugin_id, p.input);
-    task.resources = resources;
+    let mut task = OneShotTask::with_defaults(plugin_id, vec![]);
+    if let Err(why) = compute_rpc::apply_params(&p, &mut task) {
+        return error_resp(id, -32602, why);
+    }
+    task.input = p.input;
     task.integrity = integrity;
     // Clamp the client-supplied timeout before it flows into the kernel.
     task.timeout_ms = p.timeout_ms.min(MAX_INVOKE_TIMEOUT_MS);
@@ -871,15 +857,13 @@ async fn handle_compute_dispatch(
         task.retry.max_attempts = n;
     }
 
-    task.assume_deterministic = p.assume_deterministic;
-
     // Use the shared Dispatcher — no ephemeral construction per call.
     let dispatcher = state.dispatcher.clone();
 
     let task_id = task.id;
     match dispatcher.dispatch_one_shot(task).await {
         Ok(result) => {
-            let mut wire = compute_result(result);
+            let mut wire = compute_rpc::compute_result(result);
             wire.task_id = Some(task_id.to_string());
             ok_resp(id, wire)
         }
@@ -930,61 +914,6 @@ async fn resolve_metric(
         ));
     }
     Ok(reference)
-}
-
-/// The scheduler's attempt records in RPC form.
-fn rpc_attempts(
-    attempts: &[entangle_scheduler::Attempt],
-) -> Vec<entangle_rpc::methods::ComputeAttempt> {
-    attempts
-        .iter()
-        .map(|a| entangle_rpc::methods::ComputeAttempt {
-            replica: a.replica,
-            peer: a.peer.to_hex(),
-            remote: a.remote,
-            kind: a.kind.label().to_owned(),
-            cause: match a.kind {
-                entangle_scheduler::AttemptKind::Retry(cause) => Some(cause.label().to_owned()),
-                _ => None,
-            },
-            outcome: a.outcome.label().to_owned(),
-            error: match &a.outcome {
-                entangle_scheduler::AttemptOutcome::Failed(why) => Some(why.clone()),
-                _ => None,
-            },
-            elapsed_ms: u64::try_from(a.elapsed.as_millis()).unwrap_or(u64::MAX),
-        })
-        .collect()
-}
-
-/// Render a dispatch result for the wire, including the integrity audit.
-pub(crate) fn compute_result(result: entangle_scheduler::DispatchResult) -> ComputeDispatchResult {
-    ComputeDispatchResult {
-        chosen_peer: result.chosen.peer_id.to_hex(),
-        score: result.chosen.score,
-        reason: result.chosen.reason,
-        output: result.output,
-        task_id: None,
-        policy_hash: Some(result.policy_hash.to_hex()),
-        replicas: result
-            .replicas
-            .iter()
-            .map(|r| entangle_rpc::methods::ComputeReplica {
-                peer: r.peer.to_hex(),
-                remote: r.remote,
-                status: r.status.label().to_owned(),
-                error: r.status.error().map(str::to_owned),
-                observed_policy_hash: r.observed_policy_hash.map(|h| h.to_hex()),
-                output_bytes: r.output_bytes,
-            })
-            .collect(),
-        pair_agreement: result.pair_agreement,
-        spot_check: Some(result.spot_check.label().to_owned()),
-        attempts: rpc_attempts(&result.attempts),
-        executed_component: result
-            .executed_component
-            .map(|d| d.iter().map(|b| format!("{b:02x}")).collect()),
-    }
 }
 
 // ── diag/mesh ─────────────────────────────────────────────────────────────────

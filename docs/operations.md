@@ -496,7 +496,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0594` | Inference request not sent: another local user runs the server at the configured endpoint, or the kernel does not show who does. If it is the right server, set `server_uid` in `[runtime.inference]`. See §33. |
 | `ENTANGLE-E0603` | The CLI got something that is not the response to its request (another JSON-RPC version or id, or both a result and an error). The CLI and the daemon are of different builds, or another program answers on the socket. |
 | `ENTANGLE-E0604` | A request on the daemon socket is longer than its method accepts: `compute/dispatch` and `plugins/invoke` (the methods that carry task input) take 64 MiB plus 64 KiB, `security/apply-max-tier` (which lists the confirmed plugins) 1 MiB, every other method 64 KiB. The CLI refuses to send it; the daemon answers `-32600`. |
-| `ENTANGLE-E0605` | A number that means nothing: `--cpu-cores` or `compute/dispatch`'s `cpu_cores` negative, infinite or not a number, or `--gpu-vram-min-mib` too large to express in bytes. |
+| `ENTANGLE-E0605` | A number that means nothing: `--cpu-cores` or `compute/dispatch`'s `cpu_cores` negative, infinite or not a number, or `--gpu-vram-min-mib` too large to express in bytes. Also a `--resource` that is not `<name>=<amount>` or is given twice, a `--component` that is no BLAKE3 digest, and a `--prefer` that is no peer id. |
 | `ENTANGLE-E0606` | The daemon reads at most 4 requests over 64 KiB at the same time, and no place became free within 60 s. Nothing was started. Try again. |
 | `ENTANGLE-E0620`–`E0624`, `E0660`–`E0671` | MCP gateway and agent sessions — see [agents.md](agents.md). E0620 is retired. |
 | `ENTANGLE-E0680`–`E0691` | Agent sessions, continued (range E0680–E0699) — see [agents.md](agents.md): `--require-sandbox` on a host that cannot engage every sandbox layer — Landlock ABI ≥ 3, seccomp, `no_new_privs` (E0680), the agent sandbox could not be prepared (E0681), an unusable sandbox path (E0682), a sandboxed session whose project directory would expose the home directory, credentials or `~/.entangle` (E0683), a new or changed user-level MCP server without consent — `--trust-new-servers` (E0684), the daemon cannot be reached for `--entangle-tools` (E0685), no such plugin tool or bad tool arguments (E0686), the built-in server name `entangle` is already used by a configured server (E0687), a plugin invocation through the gateway failed (E0688), an agent whose adapter is deferred — Aider, Cline, Continue (E0689), the audit file of the session cannot be created (E0691). E0690 and E0692–E0699 are unassigned. |
@@ -1004,12 +1004,14 @@ loaded.
 
 **Left out** is a node that
 
-* has fewer cores, less memory, no such GPU or NPU than the task asks for, or
-  whose memory is not known when the task asks for some. This holds for this
+* has fewer cores, less memory, less of a custom resource, no such GPU or NPU
+  than the task asks for, or whose memory is not known when the task asks for
+  some. This holds for this
   node too, in every case: without a worker, without a transport, and for the
   replicas that no worker takes. Network bandwidth never excludes a node,
   because nothing measures it;
-* does not have the plugin loaded, as far as is known;
+* does not have the plugin loaded, as far as is known, or has it as another
+  component than the task names (`--component`);
 * has a reputation for the integrity policy that is excluded, also when
   `--allow` names it;
 * is not on the allowlist of a `trusted-executor` task;
@@ -1021,18 +1023,35 @@ loaded.
 1. a worker that did not answer the last question for its report comes last;
 2. a node with a free task slot comes before a full one (`[scheduler]
    task_slots`, by default one per core);
-3. a node that has the plugin comes before one of which this is not known;
-4. among full nodes, the one with the lower load comes first;
-5. the higher score: measured round trip, share of the slots that is taken, and
+3. the nodes that the task prefers (`--prefer`), in the order it names them;
+4. a node that has the plugin comes before one of which this is not known;
+5. among full nodes, the one with the lower load comes first;
+6. the higher score: measured round trip, share of the slots that is taken, and
    `[scheduler] cost`;
-6. this node comes first, because nothing has to be sent;
-7. the lower peer id.
+7. this node comes first, because nothing has to be sent;
+8. the lower peer id.
 
 So a task whose plugin is loaded here runs here while the node is not busier
 than the others, and spreads over the workers when it is. To force a task to
 another node, name it: `--integrity trusted-executor` with its peer id. Each
 task counts on its node from the moment it is placed, so tasks that start
 together do not all go to the same one.
+
+**What a task can ask for.** `compute dispatch` and `compute stream` have the
+same flags:
+
+| Flag | Meaning |
+|---|---|
+| `--cpu-cores <n>`, `--memory-bytes <n>` | At least this much of the machine, not of what is free. |
+| `--gpu`, `--gpu-vram-min-mib <n>`, `--gpu-backend <b>` | A GPU, with this much memory, with this backend (`any`, `metal`, `cuda`, `vulkan` or `rocm`). Each of the three asks for a GPU. |
+| `--npu <vendor>` | An NPU of this vendor, or `any`. |
+| `--network-bps <n>` | Changes the score and excludes no node. It has no effect while no node reports a bandwidth. |
+| `--resource <name>=<n>` | At least this much of a custom resource (below). May be repeated. |
+| `--component <blake3>` | Exactly this build of the plugin. `Component:` in the output of an earlier task shows the digest. |
+| `--prefer <peer-id>` | `dispatch` only. This node before others that can run the task and have a free slot. Excludes no node; replicas and retries follow it too. May be repeated, up to 64. |
+
+`compute stream` runs on its `--peer`; there the flags only let that peer refuse
+the stream before it starts.
 
 **A node that lost the plugin** since its report answers `plugin-not-loaded`.
 In the same way a node that has the plugin as another component than the task
@@ -1259,8 +1278,11 @@ and restart the daemon:
 entangle config set compute.peers.trusted <peer-id>,<peer-id>
 ```
 
-A `trusted-executor` task that names no node (`--allow`) then uses this list.
-An `--allow` replaces the list for one task.
+A `trusted-executor` task that names no node then uses this list. Nodes that a
+command names, with `--allow <peer-id>` or
+`--integrity trusted-executor=<peer-id>,<peer-id>`, replace the list for one
+task. The daemon reads the list for `compute dispatch`; `compute stream` and
+`--allow-local` read the config file themselves.
 
 An entry counts only while the peer is also paired as `trusted` in `peers.toml`,
 because the list makes nobody trusted. An entry for a peer that is not paired,
@@ -1277,7 +1299,7 @@ dispatch` and `compute stream`; any explicit flag overrides the preset:
 
 | Workload | `compute dispatch` | `compute stream` |
 |---|---|---|
-| `a` — LLM offload to your own machine | `trusted-executor` over the `--allow` ids (`ENTANGLE-E0472` without), `max_output_bytes` 1 MiB | `trusted-executor` over `--allow` (else the `--peer`), `max_total_bytes` 64 MiB, credit window 32, partial output kept |
+| `a` — LLM offload to your own machine | `trusted-executor` over the `--allow` ids, else the config list (`ENTANGLE-E0219` without both), `max_output_bytes` 1 MiB | `trusted-executor` over `--allow`, else the config list, else the `--peer`, `max_total_bytes` 64 MiB, credit window 32, partial output kept |
 | `a-federated` — LLM work on machines that do not know each other | `semantic-equivalent`, 3 replicas, 2 agreeing pairs, distance below 0.15 under `metric-bleu-4` | refused (`E0473`) |
 | `b` — batch on a trusted home mesh | `deterministic`, 1 replica | refused (`E0473`) |
 | `b-federated` — batch on a federated mesh | `deterministic`, 3 replicas (quorum 2) | refused |
@@ -1335,6 +1357,24 @@ loaded as wasm, each replica says whether the worker ran the same build
 (`component_match`), and another build is logged as a warning. It is not
 refused: `entangle plugins install` builds a plugin on each machine, and two
 builds of one version can differ.
+
+With `--component <blake3>` a task names the component itself. A node that has
+the plugin as another component refuses the task before it runs anything
+(`ENTANGLE-E0214`), and the task moves on to another node. The output of an
+executor that reports another digest than the named one is discarded
+(`ENTANGLE-E0215`), and the executor loses reputation. A stream compares the
+digest before the first chunk.
+
+### `compute/dispatch` for other clients
+
+The parameters `assume_deterministic`, `component`, `gpu_backend`, `npu_vendor`,
+`network_bandwidth_bps`, `custom_resources`, `prefer` and `rerun_failed` are
+optional. A daemon of an earlier version ignores them and runs the task as if
+they were not there. A client that sends one of them therefore calls `version`
+first and checks that `features` contains `dispatch-policy`; the CLI does this
+and answers `ENTANGLE-E0224` otherwise, also for `--workload c`. An empty
+`allowlist` of `trusted-executor` means the config list; an earlier daemon
+refuses it.
 
 `require_attested_inputs` (spec §7.5) is **not implemented**: it needs
 attestation hardware.
@@ -2552,8 +2592,10 @@ entangle --allow-local compute stream <plugin-id> --input 'hello' --plugin-dir .
 entangle compute stream <plugin-id> --peer <peer-id> --json
 ```
 
-`--integrity` accepts only `none` and `trusted-executor` (`--allow <peer-id>`,
-repeatable; the executor must be one of them). `deterministic` and
+`--integrity` accepts only `none` and `trusted-executor`. The executor must be one
+of the nodes that `--allow <peer-id>` (repeatable) or
+`--integrity trusted-executor=<peer-id>` names, else one of `[compute.peers]
+trusted` (§11). `--component` and the resource flags are those of §11. `deterministic` and
 `semantic-equivalent` are refused at submit time with `ENTANGLE-E0350`: there
 is one executor and no second stream to compare against. `--partial keep`
 (default) prints chunks as they arrive and, if the stream is interrupted,

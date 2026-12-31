@@ -25,6 +25,37 @@ pub enum GpuBackend {
     Any,
 }
 
+impl GpuBackend {
+    /// Every backend.
+    pub const ALL: [Self; 5] = [Self::Metal, Self::Cuda, Self::Vulkan, Self::Rocm, Self::Any];
+
+    /// The name of the backend, as [`FromStr`](std::str::FromStr) reads it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Metal => "metal",
+            Self::Cuda => "cuda",
+            Self::Vulkan => "vulkan",
+            Self::Rocm => "rocm",
+            Self::Any => "any",
+        }
+    }
+}
+
+impl std::str::FromStr for GpuBackend {
+    type Err = ResourceSpecError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|b| b.as_str() == s)
+            .ok_or_else(|| {
+                ResourceSpecError(format!(
+                    "{s:?} is not a GPU backend (any, metal, cuda, vulkan or rocm)"
+                ))
+            })
+    }
+}
+
 /// Minimum GPU requirements for a task.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GpuRequirement {
@@ -148,6 +179,16 @@ mod tests {
         assert!(r.gpu.is_none());
         assert!(r.npu.is_none());
         assert_eq!(r.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_backend_is_read_by_its_serialized_name() {
+        for backend in GpuBackend::ALL {
+            assert_eq!(backend.as_str().parse(), Ok(backend));
+            let json = serde_json::to_string(&backend).unwrap();
+            assert_eq!(json, format!("{:?}", backend.as_str()));
+        }
+        assert!("CUDA".parse::<GpuBackend>().is_err());
     }
 
     #[test]

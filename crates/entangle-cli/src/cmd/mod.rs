@@ -40,6 +40,7 @@ pub mod quickstart;
 pub mod rcblock;
 pub mod release;
 pub mod repro;
+pub(crate) mod resource_args;
 pub mod routes;
 pub mod scaffold;
 pub mod security;

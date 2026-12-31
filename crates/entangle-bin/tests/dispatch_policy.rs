@@ -7,7 +7,7 @@ use entangle_bin::compute_config::TrustedExecutors;
 use entangle_bin::{methods, state::DaemonState};
 use entangle_peers::{PeerStore, TrustedPeer};
 use entangle_runtime::{Kernel, KernelConfig};
-use entangle_scheduler::{Dispatcher, WorkerPool};
+use entangle_scheduler::{Dispatcher, NodeCapabilities, WorkerInfo, WorkerPool};
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::peer_id::PeerId;
 use serde_json::{json, Value};
@@ -57,9 +57,24 @@ impl Daemon {
         let identity = IdentityKeyPair::generate();
         let me = PeerId::from_public_key_bytes(identity.public().as_bytes());
         let pool = WorkerPool::new();
+        let node = WorkerInfo {
+            peer_id: me,
+            display_name: "this node".into(),
+            cpu_cores: 4.0,
+            memory_bytes: 1 << 30,
+            gpu: None,
+            npu: None,
+            network_bandwidth_bps: 0,
+            rtt_ms: 0,
+            load: 0.0,
+            cost: 1.0,
+            custom: [("licence".to_owned(), 1.0)].into(),
+        };
+        let dispatcher = Dispatcher::new(pool.clone(), kernel.clone(), me)
+            .with_local(Arc::new(NodeCapabilities::new(kernel.clone(), node)));
         let state = DaemonState::new(
-            kernel.clone(),
-            Arc::new(Dispatcher::new(pool.clone(), kernel, me)),
+            kernel,
+            Arc::new(dispatcher),
             pool,
             PeerStore::open(dir.path().join("peers.toml")).unwrap(),
             identity,
@@ -117,6 +132,50 @@ async fn a_task_that_names_no_node_uses_the_trusted_nodes_of_the_config() {
     std::fs::write(daemon.dir.path().join("peers.toml"), "not TOML [").unwrap();
     let answer = daemon.dispatch(trusted_executor(&[])).await;
     assert!(error(&answer).contains("ENTANGLE-E0219"), "{answer}");
+}
+
+/// Every field changes what the daemon does. A field that it did not read
+/// would run the task as if it was not there.
+#[tokio::test]
+async fn the_daemon_acts_on_every_field() {
+    let daemon = Daemon::start(|_| vec![]).await;
+    let answer = daemon.dispatch(json!({})).await;
+    let digest = answer["result"]["executed_component"]
+        .as_str()
+        .expect("a digest")
+        .to_owned();
+    let answer = daemon.dispatch(json!({ "component": digest })).await;
+    let result = &answer["result"];
+    assert_eq!(result["output"], json!(b"Hello, x!"), "{answer}");
+    assert_eq!(result["executed_component"], json!(digest));
+    assert_eq!(result["replicas"][0]["component"], json!(digest));
+    assert_eq!(result.get("flaky"), None, "sent only when it is true");
+
+    let offered = json!({ "custom_resources": { "licence": 1.0 }, "network_bandwidth_bps": 9 });
+    let answer = daemon.dispatch(offered).await;
+    assert_eq!(answer["result"]["output"], json!(b"Hello, x!"), "{answer}");
+
+    let replicas = json!({ "kind": "deterministic", "replicas": 3 });
+    for (fields, text) in [
+        (json!({ "component": "00".repeat(32) }), "another component"),
+        (json!({ "component": "00" }), "ENTANGLE-E0605"),
+        (json!({ "gpu_backend": "cuda" }), "GPU"),
+        (json!({ "gpu_backend": "opencl" }), "ENTANGLE-E0218"),
+        (json!({ "npu_vendor": "nobody" }), "NPU"),
+        (json!({ "custom_resources": { "scanner": 1.0 } }), "scanner"),
+        (
+            json!({ "custom_resources": { "A B": 1.0 } }),
+            "ENTANGLE-E0218",
+        ),
+        (json!({ "prefer": ["desk"] }), "ENTANGLE-E0605"),
+        (
+            json!({ "rerun_failed": true, "integrity": replicas }),
+            "ENTANGLE-E0221",
+        ),
+    ] {
+        let answer = daemon.dispatch(fields.clone()).await;
+        assert!(error(&answer).contains(text), "{fields}: {answer}");
+    }
 }
 
 #[tokio::test]

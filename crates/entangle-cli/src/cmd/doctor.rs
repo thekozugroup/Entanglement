@@ -10,7 +10,6 @@ use crate::cmd::trusted_executors;
 use crate::config::{self, entangle_dir};
 use entangle_peers::{PeerStore, TrustLevel};
 use entangle_signing::{IdentityKeyPair, Keyring};
-use entangle_types::peer_id::PeerId;
 
 // ---------------------------------------------------------------------------
 // Result types
@@ -251,11 +250,7 @@ fn check_peers() -> CheckResult {
 /// list, or when another row says why the files cannot be read.
 fn check_trusted_executors() -> Option<CheckResult> {
     const NAME: &str = "trusted-executors";
-    let own = std::fs::read_to_string(config::identity_path())
-        .ok()
-        .and_then(|pem| IdentityKeyPair::from_pem(&pem).ok())
-        .map_or([0; 32], |key| *key.public().as_bytes());
-    let found = trusted_executors::usable(&PeerId::from_public_key_bytes(&own)).ok()?;
+    let found = trusted_executors::usable().ok()?;
     if found.ignored.is_empty() {
         return (!found.peers.is_empty()).then(|| {
             CheckResult::ok(

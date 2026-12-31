@@ -11,7 +11,20 @@ use tempfile::TempDir;
 const PLUGIN: &str = "0123456789abcdef0123456789abcdef/demo@0.1.0";
 
 /// One case for each option that an earlier daemon does not know.
-const NEW_FLAGS: &[&[&str]] = &[&["--assume-deterministic"]];
+const NEW_FLAGS: &[&[&str]] = &[
+    &["--assume-deterministic"],
+    &["--component", COMPONENT],
+    &["--gpu-backend", "cuda"],
+    &["--npu", "any"],
+    &["--network-bps", "1"],
+    &["--resource", "scanner=1"],
+    &["--prefer", PEER],
+    &["--rerun-failed"],
+    &["--workload", "c"],
+];
+
+const COMPONENT: &str = "0011223344556677889900112233445566778899001122334455667788990011";
+const PEER: &str = "00112233445566778899001122334455";
 
 /// The requests a played daemon got.
 #[derive(Clone, Default)]
@@ -122,6 +135,57 @@ fn an_option_reaches_a_daemon_that_knows_it() {
     let params = requests.dispatched();
     assert_eq!(params["assume_deterministic"], true);
     assert_eq!(params["integrity"]["kind"], "deterministic");
+}
+
+#[test]
+fn every_option_is_in_the_request() {
+    let home = TempDir::new().unwrap();
+    let requests = daemon(&home, Some(&["dispatch-policy"]));
+    let flags = "--cpu-cores 2 --memory-bytes 3 --gpu-vram-min-mib 1 --npu apple \
+                 --gpu-backend cuda --network-bps 5 --resource scanner=1 --resource x=0.5 \
+                 --rerun-failed";
+    let mut argv: Vec<&str> = flags.split_whitespace().collect();
+    argv.extend(["--component", COMPONENT, "--prefer", PEER]);
+    dispatch(&home, &argv).success();
+    let params = requests.dispatched();
+    for (name, value) in [
+        ("cpu_cores", serde_json::json!(2.0)),
+        ("memory_bytes", serde_json::json!(3)),
+        ("gpu_required", serde_json::json!(true)),
+        ("gpu_vram_min_bytes", serde_json::json!(1 << 20)),
+        ("gpu_backend", serde_json::json!("cuda")),
+        ("npu_vendor", serde_json::json!("apple")),
+        ("network_bandwidth_bps", serde_json::json!(5)),
+        (
+            "custom_resources",
+            serde_json::json!({ "scanner": 1.0, "x": 0.5 }),
+        ),
+        ("component", serde_json::json!(COMPONENT)),
+        ("prefer", serde_json::json!([PEER])),
+        ("rerun_failed", serde_json::json!(true)),
+    ] {
+        assert_eq!(params[name], value, "{name}: {params}");
+    }
+}
+
+/// The daemon has the config list, so the command sends no node.
+#[test]
+fn a_trusted_executor_task_without_a_node_is_left_to_the_daemon() {
+    let trusted = |argv: &[&str]| {
+        let home = TempDir::new().unwrap();
+        let requests = daemon(&home, None);
+        dispatch(&home, argv).success();
+        let integrity = requests.dispatched()["integrity"].clone();
+        assert_eq!(integrity["kind"], "trusted-executor");
+        integrity["allowlist"].clone()
+    };
+    let none = serde_json::json!([]);
+    assert_eq!(trusted(&["--workload", "a"]), none);
+    assert_eq!(trusted(&["--integrity", "trusted-executor"]), none);
+    let one = serde_json::json!([PEER]);
+    let policy = format!("trusted-executor={PEER}");
+    assert_eq!(trusted(&["--integrity", &policy]), one);
+    assert_eq!(trusted(&["--workload", "a", "--allow", PEER]), one);
 }
 
 #[test]
