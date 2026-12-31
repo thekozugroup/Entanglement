@@ -181,11 +181,7 @@ impl RevocationStore {
             }
             Backing::File(file) => file.path(),
         };
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
+        // Creates a missing directory with mode 0700.
         let _lock = FileLock::acquire(path)?;
         let mut entries = match read_state_file(path, MAX_FILE_BYTES)? {
             Some(contents) => parse(&contents.bytes)?.entries,

@@ -230,12 +230,8 @@ impl PeerStore {
             Backing::Memory(map) => return f(Arc::make_mut(&mut map.write())),
             Backing::File(file) => file.path(),
         };
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        // Serialize concurrent writers; released when `_lock` drops.
+        // Serialize concurrent writers; released when `_lock` drops. Creates
+        // a missing directory with mode 0700.
         let _lock = FileLock::acquire(path)?;
         let mut map = load(path)?.map;
         let result = f(&mut map)?;
@@ -307,11 +303,6 @@ pub(crate) fn from_toml<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<
 
 /// Serialize `map` to TOML and write it durably over `path`.
 fn save_map(path: &Path, map: &PeerMap) -> Result<(), PeerStoreError> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
     let mut peers: Vec<_> = map.values().cloned().collect();
     // Deterministic ordering for stable diffs.
     peers.sort_by_key(|p| p.peer_id.to_hex());
@@ -460,6 +451,26 @@ mod tests {
         let store = PeerStore::open(&path).unwrap();
         store.add(make_peer(40, "eve")).unwrap();
         assert!(path.exists());
+    }
+
+    #[test]
+    fn a_missing_state_directory_is_created_for_the_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        let peers = dir.path().join("a");
+        PeerStore::open(peers.join("peers.toml"))
+            .unwrap()
+            .add(make_peer(1, "a"))
+            .unwrap();
+        assert_eq!(mode(&peers), 0o700);
+
+        let revocations = dir.path().join("b");
+        crate::RevocationStore::at(revocations.join(crate::REVOCATIONS_FILE))
+            .revoke(&[vec![1]], &make_peer(1, "a").peer_id, "test")
+            .unwrap();
+        assert_eq!(mode(&revocations), 0o700);
     }
 
     #[test]
