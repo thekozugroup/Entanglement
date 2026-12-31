@@ -245,6 +245,50 @@ fn daemon_refreshes_plugins_disabled_from_config() {
     assert!(!kernel.is_plugin_disabled(&id));
 }
 
+/// Idle precompilation re-reads config.toml every minute, so a file that stays
+/// broken is reported once per cause.
+#[test]
+fn a_config_file_that_stays_broken_is_logged_once_per_cause() {
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let state = DaemonState::clone(&default_state()).with_config_path(path.clone());
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    // The number of reports after two more reads of a file with this text.
+    let reports_after = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        state.refresh_disabled_plugins();
+        state.refresh_disabled_plugins();
+        let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        log.matches("cannot re-read [plugins] disabled").count()
+    };
+    tracing::subscriber::with_default(subscriber, || {
+        assert_eq!(reports_after("[plugins]\ndisabled = ["), 1);
+        assert_eq!(reports_after("[plugins]\ndisabled = 5\n"), 2, "new cause");
+        assert_eq!(reports_after(""), 2);
+        assert_eq!(
+            reports_after("[plugins]\ndisabled = 5\n"),
+            3,
+            "broken again"
+        );
+    });
+}
+
 /// The mesh reports of a running daemon follow `peers.toml`, tell an observer
 /// from a trusted peer, and say when the file cannot be used.
 #[tokio::test]

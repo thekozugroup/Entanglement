@@ -2181,7 +2181,7 @@ too: the daemon refuses to load a listed metric id (`ENTANGLE-E0310` wrapping
 `ENTANGLE-E0759`) when a task names it with `--metric-dir`. The daemon
 re-reads the list from `config.toml` before every `plugins load` and every
 metric load, so the commands below take effect without a restart; an unreadable `config.toml` keeps the previous list (a broken edit
-never re-enables a plugin).
+never re-enables a plugin) and is logged once per cause.
 
 ```bash
 entangle plugins disable <id>   # add to [plugins] disabled (a loaded copy keeps running until `plugins unload`)
