@@ -373,7 +373,7 @@ pub struct ExecutorOptions {
 }
 
 /// What a peer is told when trust in it ends.
-const TRUST_ENDED_MESSAGE: &str = "no longer authorized";
+pub(super) const TRUST_ENDED_MESSAGE: &str = "no longer authorized";
 
 /// [`drive_executor_halves`] with [`ExecutorOptions`].
 pub async fn drive_executor_with<P>(

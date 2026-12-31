@@ -2103,6 +2103,53 @@ async fn a_peer_removed_from_the_allowlist_loses_its_running_stream() {
     assert!(detail.contains("allowlist"), "{detail}");
 }
 
+/// Admits a peer the first time it is asked, and never again.
+#[derive(Debug, Default)]
+struct Once(std::sync::atomic::AtomicBool);
+
+impl entangle_scheduler::PeerAllowlist for Once {
+    fn is_authorized(&self, _: &PeerId) -> bool {
+        !self.0.swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// A peer that loses its trust before its `Open` has arrived gets no stream,
+/// although its token is valid.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trust_that_ends_before_the_open_arrives_refuses_the_stream() {
+    let plugins = plugins().await;
+    let submitter = IdentityKeyPair::generate();
+    let executor = IdentityKeyPair::generate();
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let srv = StreamServer::new(
+        Arc::clone(&plugins.kernel),
+        Arc::new(Once::default()),
+        executor.clone(),
+    )
+    .with_events(events_tx);
+    let task = StreamingTask::with_defaults(plugins.stream_lines.clone(), b"a\nb\n".to_vec());
+    let (sub_io, exec_io) = duplex(&submitter, &executor);
+    let server = srv.clone();
+    let served = tokio::spawn(async move { server.handle(exec_io).await });
+    let mut handle = StreamHandle::start(sub_io, &task, paired(&executor, &submitter)).unwrap();
+    match deadline("the refusal", handle.next()).await {
+        ChunkPoll::Closed(StreamError::PeerAborted {
+            by: Side::Executor,
+            reason: Reason::NotAuthorized,
+            message,
+        }) => assert_eq!(message, "no longer authorized", "no detail for the peer"),
+        other => panic!("expected NotAuthorized, got {other:?}"),
+    }
+    let refused = deadline("executor", served).await.unwrap();
+    assert!(
+        matches!(&refused, Err(StreamError::TrustEnded { peer, .. })
+            if *peer == peer_of(&submitter)),
+        "{refused:?}"
+    );
+    assert_eq!(srv.in_flight_len(), 0);
+    assert!(events.try_recv().is_err(), "nothing ran");
+}
+
 /// So does revoking the token a stream was admitted with, and a revocation
 /// list that cannot be read any more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

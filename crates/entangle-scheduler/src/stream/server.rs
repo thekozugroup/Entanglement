@@ -17,7 +17,8 @@
 //!    late-arrival grace the received `Open`'s size earns) and unrevoked
 //!    ([`CapabilityGate`], see [`crate::capability`]); otherwise one `Error
 //!    { CapabilityRequired | CapabilityRejected }` frame, and the plugin is
-//!    never looked up.
+//!    never looked up. The peer had time to send its `Open`, so the live
+//!    allowlist is asked once more here.
 //! 4. **The envelope**: the policy hash
 //!    (INV-INT-1), the integrity policy (streams take only `TrustedExecutor`
 //!    — which must name this node — or `None`), the input size, and the
@@ -52,6 +53,7 @@ use tokio::sync::mpsc;
 
 use super::driver::{
     drive_executor_with, ExecutorOptions, ExecutorReport, StreamHandle, StreamOptions,
+    TRUST_ENDED_MESSAGE,
 };
 use super::error::{Reason, Side, StreamError};
 use super::executor::{ExecutorConfig, ExecutorMachine};
@@ -372,6 +374,15 @@ impl StreamServer {
         let mut trust = StreamTrust::new(peer, Arc::clone(&self.allowlist));
         if let Admission::Verified(verified) = admission {
             trust = trust.with_token(Arc::clone(gate), verified.revocation_ids);
+        }
+        // The answer of the allowlist above is as old as the peer took to
+        // send its `Open`, and the first check of the running stream is one
+        // interval away.
+        if let Err(ended) = trust.check() {
+            drop(open.input);
+            tracing::warn!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), "refused a stream: {ended}");
+            refuse(&mut send, Reason::NotAuthorized, TRUST_ENDED_MESSAGE).await;
+            return Err(ended);
         }
 
         // INV-INT-1: verify the policy envelope before any work happens.

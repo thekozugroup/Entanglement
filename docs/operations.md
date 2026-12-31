@@ -2310,16 +2310,16 @@ interrupted stream either way. Ctrl-C cancels the stream on the executor.
 | `E0372` | `not-authorized` | Trust in the other end ended while the stream ran (below). |
 | `E0361` | (the peer's reason) | The other end closed the stream and said why. |
 
-**Trust ends.** The executor asks at every heartbeat, and at least every 5 s,
-whether the submitter may still run work here and whether its capability token
-is still unrevoked. `entangle peers remove`, a lower trust level, and a peer or
-revocation file that cannot be read therefore end a running stream within
-seconds. Output that is still queued is not sent. The peer is told only
-`not-authorized`; the log of the executor names the failed check. An expiry
-date that passes while the stream runs does not end it. A submitter that opens
-its stream through a router with an allowlist checks the executor in the same
-way and keeps the chunks that it had verified. `entangle compute stream` checks
-its one peer when it starts, not again.
+**Trust ends.** The executor asks before it starts the plugin, then at every
+heartbeat and at least every 5 s, whether the submitter may still run work here
+and whether its capability token is still unrevoked. `entangle peers remove`, a
+lower trust level, and a peer or revocation file that cannot be read therefore
+end a running stream within seconds. Output that is still queued is not sent.
+The peer is told only `not-authorized`; the log of the executor names the
+failed check. An expiry date that passes while the stream runs does not end it.
+A submitter that opens its stream through a router with an allowlist checks the
+executor in the same way and keeps the chunks that it had verified. `entangle
+compute stream` checks its one peer when it starts, not again.
 
 When the plugin has finished, the executor sends the rest of the output for as
 long as it moves: it gives up when no frame was written for three heartbeats
