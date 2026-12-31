@@ -143,7 +143,7 @@ impl Config {
     /// anything (beyond those `toml::from_str` already makes): the OTLP
     /// exporter settings, the log buffer settings, the metrics listen address
     /// (when enabled), the inference server (when enabled), the transport
-    /// routing policy, and the `mesh.tailscale` settings.
+    /// routing policy, `[scheduler] bind`, and the `mesh.tailscale` settings.
     ///
     /// `entangle config set` runs this on the edited file before writing it,
     /// so it never writes a file the daemon would refuse at startup.
@@ -166,6 +166,7 @@ impl Config {
         self.mesh
             .route_policy()
             .context("[mesh] preferred / [mesh.overrides]")?;
+        self.scheduler.bind_addrs(false)?;
         crate::tailscale::build_config(&self.mesh, entangle_peers::PeerStore::new())?;
         Ok(())
     }
@@ -487,9 +488,9 @@ impl TelemetrySection {
 
 /// Cross-node scheduler settings (daemon-only).
 ///
-/// `bind`, `peers`, `relay` and `relay_urls` configure the QUIC endpoint of
-/// the `"local"` and `"iroh"` transports ([`crate::mesh_iroh`]). It serves
-/// work to peers in the allowlist and sends work to them. With only `"local"`
+/// `bind`, `peers`, `relay`, `relay_urls` and `port_mapping` configure the QUIC
+/// endpoint of the `"local"` and `"iroh"` transports ([`crate::mesh_iroh`]). It
+/// serves work to peers in the allowlist and sends work to them. With only `"local"`
 /// in `[mesh] transports`, all but `bind` have no effect: work goes to peers
 /// on the LAN, never through a relay.
 ///
@@ -512,9 +513,11 @@ impl TelemetrySection {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SchedulerConfig {
-    /// UDP socket for the QUIC endpoint. Port 0 picks a free port each time
-    /// the endpoint starts.
-    pub bind: String,
+    /// UDP address for the QUIC endpoint, or a list of one IPv4 and one IPv6
+    /// address. Port 0 picks a free port each time the endpoint starts. See
+    /// [`SchedulerConfig::bind_addrs`] for the default.
+    #[serde(skip_serializing_if = "BindAddrs::is_default")]
+    pub bind: BindAddrs,
     /// Long addresses (`<pubkey-hex>@host:port`, with `?relay=<url>` for a
     /// peer that is connected to a relay) of peers this node may dispatch
     /// work to.
@@ -533,6 +536,11 @@ pub struct SchedulerConfig {
     /// loaded.
     #[serde(deserialize_with = "de_relay_urls")]
     pub relay_urls: Vec<String>,
+    /// Whether to ask the router of the local network (UPnP, PCP, NAT-PMP) to
+    /// forward a public UDP port to the endpoint, so that peers elsewhere can
+    /// reach it directly. Used only while the `iroh` transport is active; a
+    /// node that uses the LAN only never asks. Default `true`.
+    pub port_mapping: bool,
     /// Layer-2 spot-checks (spec §7.5): the probability, in `[0, 1]`, that an
     /// accepted `Deterministic` or `SemanticEquivalent` task is re-run on an
     /// executor that produced none of its replicas and compared with the
@@ -571,6 +579,43 @@ pub struct SchedulerConfig {
 }
 
 impl SchedulerConfig {
+    /// The addresses in `bind`, IPv4 first. Without `bind`: every IPv4
+    /// address of the machine and, with `iroh` (that transport is active),
+    /// every IPv6 address on the same port, which is chosen when the endpoint
+    /// starts.
+    pub fn bind_addrs(&self, iroh: bool) -> anyhow::Result<Vec<std::net::SocketAddr>> {
+        use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+        let entries = match &self.bind {
+            BindAddrs::Default => {
+                let mut both = vec![(Ipv4Addr::UNSPECIFIED, 0).into()];
+                both.extend(iroh.then(|| SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))));
+                return Ok(both);
+            }
+            BindAddrs::One(entry) => std::slice::from_ref(entry),
+            BindAddrs::List(entries) => entries,
+        };
+        let mut addrs = entries
+            .iter()
+            .map(|entry| {
+                entry.parse::<SocketAddr>().map_err(|e| {
+                    anyhow::anyhow!(
+                        "[scheduler] bind = {entry:?} is not an IP address and a port, such as \
+                         \"0.0.0.0:41641\": {e}"
+                    )
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        addrs.sort_by_key(SocketAddr::is_ipv6);
+        match addrs.as_slice() {
+            [_] => Ok(addrs),
+            [first, second] if first.is_ipv4() && second.is_ipv6() => Ok(addrs),
+            _ => anyhow::bail!(
+                "[scheduler] bind = {entries:?}: a list has one IPv4 address, one IPv6 address, \
+                 or one of each"
+            ),
+        }
+    }
+
     /// `relay_urls`, parsed.
     pub fn relays(
         &self,
@@ -579,6 +624,32 @@ impl SchedulerConfig {
             .iter()
             .map(|u| entangle_mesh_iroh::parse_relay_url(u))
             .collect()
+    }
+}
+
+/// `[scheduler] bind` as it is written.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BindAddrs {
+    /// Not set.
+    #[default]
+    #[serde(skip_deserializing)]
+    Default,
+    /// One address.
+    One(String),
+    /// A list of addresses.
+    List(Vec<String>),
+}
+
+impl BindAddrs {
+    fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+}
+
+impl From<&str> for BindAddrs {
+    fn from(addr: &str) -> Self {
+        Self::One(addr.to_owned())
     }
 }
 
@@ -607,10 +678,11 @@ pub enum SpeculationMode {
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
-            bind: "0.0.0.0:0".to_owned(),
+            bind: BindAddrs::default(),
             peers: Vec::new(),
             relay: true,
             relay_urls: Vec::new(),
+            port_mapping: true,
             spot_check_probability: entangle_scheduler::spot_check::DEFAULT_PROBABILITY,
             spot_check_max_concurrent: entangle_scheduler::spot_check::DEFAULT_MAX_CONCURRENT,
             speculation: SpeculationMode::Off,
@@ -1400,6 +1472,35 @@ max_tier_allowed = 2
         for bad in ["\"relay.example\"", "\"ftp://relay.example\"", "\"\""] {
             let err = load(bad).unwrap_err().to_string();
             assert!(err.contains("[scheduler] relay_urls"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_endpoint_is_bound_to_one_address_or_one_of_each_family() {
+        let bound = |bind: &str, iroh| {
+            let cfg: Config = toml::from_str(&format!("[scheduler]\n{bind}\n")).unwrap();
+            let addrs = cfg.scheduler.bind_addrs(iroh)?;
+            cfg.validate()?;
+            let again: Config = toml::from_str(&toml::to_string(&cfg)?)?;
+            assert_eq!(again.scheduler.bind, cfg.scheduler.bind);
+            Ok::<_, anyhow::Error>(addrs.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        assert_eq!(bound("", false).unwrap(), ["0.0.0.0:0"]);
+        assert_eq!(bound("", true).unwrap(), ["0.0.0.0:0", "[::]:0"]);
+        for iroh in [false, true] {
+            let one = bound("bind = \"0.0.0.0:41641\"", iroh).unwrap();
+            assert_eq!(one, ["0.0.0.0:41641"], "one address means only that one");
+            let both = bound("bind = [\"[::]:41641\", \"192.0.2.1:7\"]", iroh).unwrap();
+            assert_eq!(both, ["192.0.2.1:7", "[::]:41641"]);
+        }
+        for bad in [
+            "bind = \"localhost:1\"",
+            "bind = []",
+            "bind = [\"0.0.0.0:1\", \"192.0.2.1:1\"]",
+            "bind = [\"0.0.0.0:1\", \"[::]:1\", \"[::1]:1\"]",
+        ] {
+            let err = bound(bad, true).unwrap_err().to_string();
+            assert!(err.contains("[scheduler] bind"), "{bad}: {err}");
         }
     }
 

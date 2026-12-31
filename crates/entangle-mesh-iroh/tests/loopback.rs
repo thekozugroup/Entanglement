@@ -683,3 +683,34 @@ async fn an_address_of_the_other_family_is_named_as_the_reason() {
     let answer = deadline("request", a.request(&both, b"hi")).await;
     assert_eq!(answer.expect("over IPv4"), b"hi");
 }
+
+/// An endpoint for both families has them on one port and serves and dials
+/// both. On a machine without IPv6 it uses IPv4.
+#[tokio::test]
+async fn an_endpoint_can_use_both_families() {
+    let config = MeshIrohConfig {
+        bind: "0.0.0.0:0".parse().unwrap(),
+        ..loopback_config()
+    }
+    .with_ipv6();
+    let start = || async {
+        let started = MeshIroh::start(config.clone(), &IdentityKeyPair::generate()).await;
+        Arc::new(started.expect("bind"))
+    };
+    let (a, b) = (start().await, start().await);
+    spawn_echo(Arc::clone(&b));
+    let mut ips = vec!["127.0.0.1"];
+    if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+        let bound = b.local_addrs();
+        assert_eq!(bound.len(), 2);
+        assert_eq!(bound[0].port(), bound[1].port());
+        assert!(bound[0].is_ipv4() && bound[1].is_ipv6(), "{bound:?}");
+        ips.push("::1");
+    }
+    for ip in ips {
+        let at = SocketAddr::new(ip.parse().unwrap(), b.local_addrs()[0].port());
+        let to = IrohPeer::new(b.local_public_key(), at);
+        let answer = deadline("request", a.request(&to, b"hi")).await;
+        assert_eq!(answer.expect("reached"), b"hi", "{ip}");
+    }
+}

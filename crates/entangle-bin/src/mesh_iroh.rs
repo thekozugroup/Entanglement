@@ -5,10 +5,10 @@
 //! over mDNS) and `iroh` (the addresses in `[scheduler] peers`, and relays).
 //! [`IrohServer`] runs it as follows:
 //!
-//! | `[mesh] transports` has | The endpoint runs | Relays |
-//! |---|---|---|
-//! | `"iroh"` | always, because its address is what the operator gives to a peer | `[scheduler] relay` |
-//! | `"local"` only | while at least one peer is trusted | never |
+//! | `[mesh] transports` has | The endpoint runs | Relays | A port of the router |
+//! |---|---|---|---|
+//! | `"iroh"` | always, because its address is what the operator gives to a peer | `[scheduler] relay` | `[scheduler] port_mapping` |
+//! | `"local"` only | while at least one peer is trusted | never | never |
 //!
 //! A node with only `"local"` therefore opens no port before it is paired.
 //!
@@ -16,7 +16,6 @@
 //! again with a growing pause ([`Backoff`]). The links appear in the router,
 //! and the address in the mDNS announcement, when it runs.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -115,42 +114,61 @@ impl PeerAdmission for StoreAdmission {
     }
 }
 
-/// Start the QUIC endpoint that carries scheduler traffic, for the peers
-/// `admission` lets connect.
+/// The daemon's QUIC endpoint for the peers `admission` lets connect. Only
+/// with `iroh` (that transport is active) may it use what lies outside the
+/// local network: relays, and a port of the router.
 ///
-/// Bound to `cfg.bind` and speaking [`ALPN_SCHEDULER`], plus
+/// Bound to [`SchedulerConfig::bind_addrs`] and speaking [`ALPN_SCHEDULER`], plus
 /// [`ALPN_STREAM`] for streaming tasks on the same socket, but never
 /// `ALPN_CONTROL`, so scheduler traffic cannot arrive on, or be confused
 /// with, the membership protocol. One port and one long address serve both.
+pub fn endpoint_config(
+    cfg: &SchedulerConfig,
+    admission: Option<Arc<dyn PeerAdmission>>,
+    iroh: bool,
+) -> anyhow::Result<MeshIrohConfig> {
+    let bind = cfg.bind_addrs(iroh)?;
+    Ok(MeshIrohConfig {
+        bind: bind[0],
+        also_bind: bind.get(1).copied(),
+        allow_derp_relay: iroh && cfg.relay,
+        relay_urls: cfg.relays()?,
+        // A forwarded port would lead to nothing on a loopback address.
+        port_mapping: iroh && cfg.port_mapping && !bind[0].ip().is_loopback(),
+        alpn: ALPN_SCHEDULER.to_vec(),
+        extra_alpns: vec![ALPN_STREAM.to_vec()],
+        admission,
+        ..MeshIrohConfig::default()
+    })
+}
+
+/// Start an endpoint like the daemon's, with `relay` in place of the relay
+/// setting of `cfg`, that never asks the router for a port.
 pub async fn start_endpoint(
     cfg: &SchedulerConfig,
     identity: &IdentityKeyPair,
     admission: Option<Arc<dyn PeerAdmission>>,
     relay: bool,
 ) -> anyhow::Result<Arc<MeshIroh>> {
-    let bind: SocketAddr = cfg
-        .bind
-        .parse()
-        .map_err(|e| anyhow::anyhow!("[scheduler] bind = {:?} is not host:port: {e}", cfg.bind))?;
+    let config = MeshIrohConfig {
+        allow_derp_relay: relay,
+        port_mapping: false,
+        ..endpoint_config(cfg, admission, true)?
+    };
+    start_with(config, identity).await
+}
 
-    let transport = MeshIroh::start(
-        MeshIrohConfig {
-            bind,
-            allow_derp_relay: relay,
-            relay_urls: cfg.relays()?,
-            alpn: ALPN_SCHEDULER.to_vec(),
-            extra_alpns: vec![ALPN_STREAM.to_vec()],
-            admission,
-            ..MeshIrohConfig::default()
-        },
-        identity,
-    )
-    .await?;
+async fn start_with(
+    config: MeshIrohConfig,
+    identity: &IdentityKeyPair,
+) -> anyhow::Result<Arc<MeshIroh>> {
+    let transport = MeshIroh::start(config, identity).await?;
 
     tracing::info!(
         peer_id = %transport.local_peer_id(),
         addrs = ?transport.local_addrs(),
-        relay,
+        relay = transport.config().allow_derp_relay,
+        port_mapping = transport.config().port_mapping,
         "mesh.iroh scheduler transport listening",
     );
     Ok(Arc::new(transport))
@@ -227,9 +245,12 @@ impl IrohServer {
 
     async fn start(&mut self) {
         let s = &self.setup;
-        let relay = s.iroh && s.scheduler.relay;
         let admission = Arc::new(StoreAdmission(s.store.clone()));
-        match start_endpoint(&s.scheduler, &s.identity, Some(admission), relay).await {
+        let started = async {
+            let config = endpoint_config(&s.scheduler, Some(admission), s.iroh)?;
+            start_with(config, &s.identity).await
+        };
+        match started.await {
             Ok(transport) => {
                 let loops = serve_on_iroh(&transport, &s.servers);
                 for link in iroh_links(&transport, s.book.clone(), s.sightings.clone()) {
@@ -286,7 +307,8 @@ impl IrohServer {
 }
 
 /// Keep the mDNS announcement in step with `endpoint`: its key and address
-/// while it runs, neither while it does not.
+/// while it runs, neither while it does not. Of an endpoint with a socket for
+/// each family, the IPv4 one is announced.
 pub async fn announce_endpoint(discovery: Arc<Discovery>, endpoint: Slot<Arc<MeshIroh>>) {
     let mut changes = endpoint.subscribe();
     loop {
@@ -306,6 +328,27 @@ pub async fn announce_endpoint(discovery: Arc<Discovery>, endpoint: Slot<Arc<Mes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With `"local"` only, nothing outside the network is contacted, whatever
+    /// `[scheduler]` says.
+    #[test]
+    fn only_the_iroh_transport_uses_relays_and_the_router() {
+        let mut cfg = SchedulerConfig::default();
+        let contacts = |cfg: &SchedulerConfig, iroh| {
+            let c = endpoint_config(cfg, None, iroh).unwrap();
+            (c.allow_derp_relay, c.port_mapping)
+        };
+        assert_eq!(contacts(&cfg, false), (false, false));
+        assert_eq!(contacts(&cfg, true), (true, true));
+        cfg.port_mapping = false;
+        assert_eq!(contacts(&cfg, true), (true, false));
+        cfg = SchedulerConfig {
+            relay: false,
+            bind: "127.0.0.1:0".into(),
+            ..SchedulerConfig::default()
+        };
+        assert_eq!(contacts(&cfg, true), (false, false), "bound to loopback");
+    }
 
     #[test]
     fn the_pause_between_attempts_grows_to_five_minutes() {

@@ -181,6 +181,8 @@ async fn status(json: bool) -> anyhow::Result<()> {
                     local_peer_id: "(none — daemon not running)".to_owned(),
                     local_display_name: "(none)".to_owned(),
                     transports_active: Vec::new(),
+                    endpoint: Vec::new(),
+                    port_mapping: false,
                     seen_peer_count: 0,
                     trusted_peer_count: 0,
                 }
@@ -205,6 +207,15 @@ async fn status(json: bool) -> anyhow::Result<()> {
     println!("local_peer_id:       {}", result.local_peer_id);
     println!("local_display_name:  {}", result.local_display_name);
     println!("transports_active:   {}", transports);
+    let endpoint = match result.endpoint.as_slice() {
+        [] => "not running".to_owned(),
+        bound => bound.join(", "),
+    };
+    println!("endpoint (UDP):      {endpoint}");
+    println!(
+        "port_mapping:        {}",
+        if result.port_mapping { "on" } else { "off" }
+    );
     println!("seen_peer_count:     {}", result.seen_peer_count);
     println!("trusted_peer_count:  {}", result.trusted_peer_count);
 

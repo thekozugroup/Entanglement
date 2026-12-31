@@ -8,13 +8,13 @@ use std::time::Duration;
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 use iroh::endpoint::{
-    ConnectError, ConnectingError, Connection, ConnectionError, PathId, QuicTransportConfig,
-    RecvStream, SendStream, TransportErrorCode,
+    ConnectError, ConnectingError, Connection, ConnectionError, PathId, PortmapperConfig,
+    QuicTransportConfig, RecvStream, SendStream, TransportErrorCode,
 };
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::admission::{refusal, Admitted, Gate, Slot, CLOSE_BUSY, CLOSE_IDLE};
 use crate::error::MeshIrohError;
@@ -31,9 +31,6 @@ use crate::{MeshIrohConfig, MeshTransport};
 /// this many, new connections on that ALPN are closed as busy.
 const ROUTED_QUEUE_DEPTH: usize = 64;
 
-/// A live `mesh.iroh` transport.
-///
-/// Cheap to clone-by-`Arc`; the underlying [`Endpoint`] is itself a handle.
 /// Streams a peer may have open at the same time on one connection. An
 /// exchange and a stream task use one each.
 const MAX_PEER_STREAMS: u32 = 4;
@@ -72,6 +69,9 @@ pub(crate) fn open_window(conn: &Connection) {
     conn.set_receive_window(CONNECTION_WINDOW.into());
 }
 
+/// A live `mesh.iroh` transport.
+///
+/// Cheap to clone-by-`Arc`; the underlying [`Endpoint`] is itself a handle.
 #[derive(Clone)]
 pub struct MeshIroh {
     config: MeshIrohConfig,
@@ -205,38 +205,14 @@ impl MeshIroh {
         let secret = SecretKey::from_bytes(seed);
         let public_key = *secret.public().as_bytes();
 
-        let relay_mode = if !config.allow_derp_relay {
-            RelayMode::Disabled
-        } else if config.relay_urls.is_empty() {
-            RelayMode::Default
-        } else {
-            RelayMode::custom(config.relay_urls.iter().cloned())
-        };
-
-        let builder = Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .secret_key(secret)
-            .alpns(config.accepted_alpns())
-            .relay_mode(relay_mode)
-            .transport_config(flow_control())
-            // Replace iroh's default `0.0.0.0` + `[::]` sockets with exactly
-            // the address the operator configured, so `bind` means bind.
-            .clear_ip_transports()
-            .bind_addr(config.bind)
-            .map_err(|e| MeshIrohError::Bind {
-                bind: config.bind,
-                reason: e.to_string(),
-            })?;
-
-        let endpoint = builder.bind().await.map_err(|e| MeshIrohError::Bind {
-            bind: config.bind,
-            reason: e.to_string(),
-        })?;
+        let endpoint = bind_endpoint(&config, secret).await?;
 
         let peer_id = PeerId::from_public_key_bytes(&public_key);
         debug!(
             peer_id = %peer_id,
-            bind = %config.bind,
+            bound = ?endpoint.bound_sockets(),
             relay = config.allow_derp_relay,
+            port_mapping = config.port_mapping,
             alpn = %String::from_utf8_lossy(&config.alpn),
             extra_alpns = config.extra_alpns.len(),
             "mesh.iroh endpoint bound"
@@ -277,7 +253,6 @@ impl MeshIroh {
                     }
                 }
             }
-        open_window(&conn.inner);
         };
         let conn = match timeout(self.config.connect_timeout, dialing).await {
             Ok(conn) => conn?,
@@ -298,6 +273,7 @@ impl MeshIroh {
                 conn.remote_peer_id()
             )));
         }
+        open_window(&conn.inner);
         Ok(conn)
     }
 
@@ -458,6 +434,98 @@ fn is_misplaced_token(e: &ConnectError) -> bool {
         if close.error_code == TransportErrorCode::INVALID_TOKEN)
 }
 
+/// Bind the iroh endpoint that `config` describes.
+async fn bind_endpoint(
+    config: &MeshIrohConfig,
+    secret: SecretKey,
+) -> Result<Endpoint, MeshIrohError> {
+    /// How often another port is tried when the one that was free for IPv4
+    /// is taken for IPv6.
+    const PORTS_TRIED: usize = 16;
+
+    let sockets = usable_sockets(config, has_ipv6());
+    let choose = sockets.len() > 1 && sockets.iter().all(|a| a.port() == 0);
+    let failed = |reason: String| MeshIrohError::Bind {
+        bind: sockets[0],
+        reason,
+    };
+    let mut tried = 1;
+    loop {
+        let mut sockets = sockets.clone();
+        if choose {
+            let port = std::net::UdpSocket::bind(sockets[0])
+                .and_then(|s| s.local_addr())
+                .map_err(|e| failed(e.to_string()))?
+                .port();
+            sockets.iter_mut().for_each(|a| a.set_port(port));
+        }
+        let builder = endpoint_builder(config, &sockets, secret.clone())?;
+        match builder.bind().await {
+            Ok(endpoint) => return Ok(endpoint),
+            Err(_) if choose && tried < PORTS_TRIED => tried += 1,
+            Err(e) => return Err(failed(e.to_string())),
+        }
+    }
+}
+
+/// The addresses to bind: those of `config`, without the IPv6 one if the
+/// machine has no IPv6 and there is an IPv4 one.
+fn usable_sockets(config: &MeshIrohConfig, ipv6: bool) -> Vec<SocketAddr> {
+    let mut sockets: Vec<_> = std::iter::once(config.bind)
+        .chain(config.also_bind)
+        .collect();
+    sockets.sort_by_key(SocketAddr::is_ipv6);
+    if !ipv6 && sockets[0].is_ipv4() {
+        sockets.retain(SocketAddr::is_ipv4);
+        if config.bind.is_ipv6() || config.also_bind.is_some() {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| info!("mesh.iroh: this machine has no IPv6, using IPv4 only"));
+        }
+    }
+    sockets
+}
+
+fn has_ipv6() -> bool {
+    std::net::UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, 0)).is_ok()
+}
+
+/// The iroh endpoint `config` describes, for `sockets`, not bound yet.
+fn endpoint_builder(
+    config: &MeshIrohConfig,
+    sockets: &[SocketAddr],
+    secret: SecretKey,
+) -> Result<iroh::endpoint::Builder, MeshIrohError> {
+    let relay_mode = if !config.allow_derp_relay {
+        RelayMode::Disabled
+    } else if config.relay_urls.is_empty() {
+        RelayMode::Default
+    } else {
+        RelayMode::custom(config.relay_urls.iter().cloned())
+    };
+    let port_mapping = if config.port_mapping {
+        // The default is on.
+        PortmapperConfig::default()
+    } else {
+        PortmapperConfig::Disabled
+    };
+    let mut builder = Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(secret)
+        .alpns(config.accepted_alpns())
+        .relay_mode(relay_mode)
+        .portmapper_config(port_mapping)
+        .transport_config(flow_control())
+        // Replace iroh's default `0.0.0.0` + `[::]` sockets with exactly
+        // the address the operator configured, so `bind` means bind.
+        .clear_ip_transports();
+    for addr in sockets {
+        builder = builder.bind_addr(*addr).map_err(|e| MeshIrohError::Bind {
+            bind: *addr,
+            reason: e.to_string(),
+        })?;
+    }
+    Ok(builder)
+}
+
 fn secret_seed(identity: &IdentityKeyPair) -> Result<[u8; 32], MeshIrohError> {
     // `IdentityKeyPair` deliberately does not expose its secret bytes; PKCS#8
     // PEM is the one serialization it does offer, so we round-trip through it
@@ -482,7 +550,9 @@ impl MeshTransport for MeshIroh {
     }
 
     fn local_addrs(&self) -> Vec<SocketAddr> {
-        self.endpoint.bound_sockets()
+        let mut bound = self.endpoint.bound_sockets();
+        bound.sort_by_key(SocketAddr::is_ipv6);
+        bound
     }
 
     async fn connect(&self, peer: &IrohPeer) -> Result<MeshConn, MeshIrohError> {
@@ -843,6 +913,17 @@ impl MeshConn {
     }
 }
 
+/// `closed` as the refusal of `peer`, if it is one.
+fn refused(peer: PeerId, closed: &ConnectionError) -> Option<MeshIrohError> {
+    refusal(closed).map(|reason| MeshIrohError::Refused { peer, reason })
+}
+
+/// `error`, or the refusal `peer` closed `conn` with before it read anything.
+pub(crate) fn or_refusal(conn: &Connection, peer: PeerId, error: MeshIrohError) -> MeshIrohError {
+    let closed = conn.close_reason();
+    closed.and_then(|c| refused(peer, &c)).unwrap_or(error)
+}
+
 fn is_clean_close(err: &iroh::endpoint::ConnectionError) -> bool {
     use iroh::endpoint::ConnectionError;
     matches!(
@@ -982,17 +1063,6 @@ fn expand_unspecified(addr: SocketAddr) -> Vec<SocketAddr> {
     if let Some(ip) = routable_local_ip(addr.is_ipv6()) {
         out.push(SocketAddr::new(ip, port));
     }
-/// `closed` as the refusal of `peer`, if it is one.
-fn refused(peer: PeerId, closed: &ConnectionError) -> Option<MeshIrohError> {
-    refusal(closed).map(|reason| MeshIrohError::Refused { peer, reason })
-}
-
-/// `error`, or the refusal `peer` closed `conn` with before it read anything.
-pub(crate) fn or_refusal(conn: &Connection, peer: PeerId, error: MeshIrohError) -> MeshIrohError {
-    let closed = conn.close_reason();
-    closed.and_then(|c| refused(peer, &c)).unwrap_or(error)
-}
-
     let loopback = if addr.is_ipv6() {
         std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
     } else {
@@ -1026,6 +1096,55 @@ fn routable_local_ip(want_v6: bool) -> Option<std::net::IpAddr> {
 #[cfg(test)]
 mod addr_tests {
     use super::*;
+
+    /// Whether the endpoint for `config` may ask the router for a port.
+    fn asks_the_router(config: &MeshIrohConfig) -> bool {
+        let secret = SecretKey::from_bytes(&[7; 32]);
+        let builder = endpoint_builder(config, &[config.bind], secret).unwrap();
+        let shown = format!("{builder:?}");
+        match shown
+            .split_once("portmapper_config: ")
+            .map(|(_, rest)| rest)
+        {
+            Some(rest) if rest.starts_with("Disabled") => false,
+            Some(rest) if rest.starts_with("Enabled") => true,
+            _ => panic!("the builder does not show its port mapping: {shown}"),
+        }
+    }
+
+    #[test]
+    fn the_router_is_asked_for_a_port_only_on_request() {
+        assert!(!asks_the_router(&MeshIrohConfig::default()));
+        assert!(!asks_the_router(&MeshIrohConfig::loopback()));
+        assert!(asks_the_router(&MeshIrohConfig {
+            port_mapping: true,
+            ..MeshIrohConfig::default()
+        }));
+    }
+
+    #[test]
+    fn a_missing_ipv6_leaves_out_only_the_second_address() {
+        let config = MeshIrohConfig {
+            bind: "[::]:7".parse().unwrap(),
+            also_bind: Some("0.0.0.0:7".parse().unwrap()),
+            ..MeshIrohConfig::default()
+        };
+        let shown = |config: &MeshIrohConfig, ipv6| {
+            let sockets = usable_sockets(config, ipv6);
+            sockets.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&config, true), ["0.0.0.0:7", "[::]:7"]);
+        assert_eq!(shown(&config, false), ["0.0.0.0:7"]);
+        let only_ipv6 = MeshIrohConfig {
+            also_bind: None,
+            ..config
+        };
+        assert_eq!(
+            shown(&only_ipv6, false),
+            ["[::]:7"],
+            "an error, not nothing"
+        );
+    }
 
     #[test]
     fn concrete_bind_passes_through_unchanged() {

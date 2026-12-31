@@ -487,7 +487,8 @@ async fn start_dialers(
             allow_derp_relay: routing.relay,
             relay_urls: routing.relay_urls.clone(),
             ..MeshIrohConfig::default()
-        };
+        }
+        .with_ipv6();
         match MeshIroh::start(config, identity).await {
             Ok(iroh) => dialers.iroh = Some(Arc::new(iroh)),
             Err(e) => dialers
@@ -1084,7 +1085,6 @@ mod tests {
         assert!(resolve_target("nonsense", &routing).is_err());
     }
 
-    #[test]
     /// The daemon dials every address of a peer, and so does this command.
     #[test]
     fn several_entries_of_a_peer_are_one_target_with_all_addresses() {
@@ -1107,6 +1107,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn routing_reads_and_validates_the_daemons_mesh_settings() {
         let a = PeerId::from_public_key_bytes(&[1; 32]);
         let b = PeerId::from_public_key_bytes(&[2; 32]);
