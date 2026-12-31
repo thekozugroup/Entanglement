@@ -85,7 +85,7 @@ cargo install cargo-deny cargo-audit
 cargo install cargo-vet --version 0.10.5 --locked
 cargo deny check          # bans / licenses / advisories / sources
 cargo audit               # RustSec database
-cargo vet --locked        # every dependency is audited or exempted
+cargo vet --locked        # every dependency in the root Cargo.lock is audited or exempted
 ```
 
 After a change of `Cargo.lock`, run `cargo vet regenerate exemptions` and commit
