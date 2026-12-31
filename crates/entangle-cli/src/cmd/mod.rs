@@ -1,6 +1,7 @@
 //! Command handlers for the `entangle` CLI.
 
 pub mod agent;
+pub mod agent_ca;
 pub mod agent_config_file;
 pub mod agent_consent;
 pub mod agent_network;

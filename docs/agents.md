@@ -332,6 +332,12 @@ What is enforced:
   the `config`, `ignore` and `attributes` files in `~/.config/git`, the session config directory, OpenCode's config directories
   (`~/.config/opencode`, `~/.opencode`, `$OPENCODE_CONFIG_DIR`), and anything you add with `--sandbox-read <path>` (repeatable).
   The terminal devices (`/dev/tty`, `/dev/ptmx`, `/dev/pts`) are usable.
+  A certificate file that the environment names (`SSL_CERT_FILE`,
+  `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`,
+  `GIT_SSL_CAINFO` and others, the list is `VARIABLES` in
+  `crates/entangle-cli/src/cmd/agent_ca.rs`) is readable as well, if it holds PEM
+  certificates and no private key and is not in one of the credential places. A
+  directory (`SSL_CERT_DIR`) is not; a warning names what is left out.
   An implicit grant (a `PATH` entry, the agent's install tree, the agent's
   own state when `CODEX_HOME` or `CLAUDE_CONFIG_DIR` moves it) that is or
   contains `/`, the home directory or one of the credential places above is

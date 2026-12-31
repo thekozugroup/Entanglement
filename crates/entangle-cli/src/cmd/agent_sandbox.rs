@@ -426,6 +426,17 @@ pub(crate) fn build_profile(
         }
     }
 
+    // After everything else, because it names only what is not readable yet.
+    let readable = [p.read_only.as_slice(), &p.read_write].concat();
+    let (certificates, unreadable) = super::agent_ca::grants(
+        |name| std::env::var_os(name).filter(|v| !v.is_empty()),
+        &readable,
+        &roots,
+        home.as_deref(),
+    );
+    p.read_only.extend(certificates);
+    warnings.extend(unreadable);
+
     if let Some(mb) = opts.max_memory_mb {
         p.limits.address_space_bytes = Some(mb.saturating_mul(1024 * 1024));
     }

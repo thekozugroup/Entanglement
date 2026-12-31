@@ -642,3 +642,33 @@ fn changed_settings_are_named_at_the_end() {
     );
     assert!(err.contains("review them"), "{err}");
 }
+
+/// Behind a proxy with its own certificate authority no TLS connection works
+/// without the file that the environment names. The files next to it stay
+/// closed.
+#[test]
+fn a_certificate_file_named_by_the_environment_is_readable() {
+    if !landlock() {
+        return;
+    }
+    let f = fixture();
+    let ca = f.outside.path().join("corp-ca.pem");
+    let certificate = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    fs::write(&ca, certificate).unwrap();
+    let notes = f.outside.path().join("notes.txt");
+    fs::write(&notes, "private notes").unwrap();
+    let script = "#!/bin/sh\ncat \"$NODE_EXTRA_CA_CERTS\"\ncat \"$OUTSIDE/notes.txt\"\n\
+                  (echo x >> \"$NODE_EXTRA_CA_CERTS\") 2>/dev/null && echo written\nexit 0\n";
+    fs::write(&f.agent, script).unwrap();
+    let run = |file: &Path| {
+        let mut cmd = f.run(&[]);
+        let out = cmd.env("NODE_EXTRA_CA_CERTS", file).output().unwrap();
+        let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+        (shown, stderr(&out))
+    };
+    let (shown, err) = run(&ca);
+    assert_eq!(shown, certificate, "{err}");
+    let (shown, err) = run(&notes);
+    assert_eq!(shown, "", "{err}");
+    assert!(err.contains("holds no certificate"), "{err}");
+}
