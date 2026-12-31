@@ -22,6 +22,11 @@ many are exempted.
 - `ed25519-dalek`, `biscuit-auth`, `blake3` and everything they depend on need
   `crypto-safe`, a review by the security lead. It is a criterion of this
   project, so no imported audit grants it.
+- That holds for the versions that this project's own crates use, and for what
+  those depend on. Another version of the same crate, which only third-party
+  dependencies use, needs `safe-to-deploy` only. At present this is the case for
+  the Ed25519 code that iroh uses: `ed25519-dalek` 3.0.0, `curve25519-dalek`
+  5.1.0, `ed25519` 3.0.0 and `signature` 3.0.0.
 - Other cryptographic crates, such as `ring`, `rustls`, `sha2`, `argon2` and
   `chacha20poly1305`, need `safe-to-deploy` only.
 - `cargo vet` covers the root `Cargo.lock`. The plugins, examples and test

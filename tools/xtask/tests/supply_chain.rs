@@ -273,6 +273,65 @@ fn every_user_of_a_crypto_crate_asks_for_a_crypto_review() {
     assert!(users > CRYPTO.len(), "{users}");
 }
 
+/// The crates of [`CRYPTO`] and the Ed25519 crates under them.
+const SIGNING_AND_HASHING: &[&str] = &[
+    "biscuit-auth",
+    "blake3",
+    "curve25519-dalek",
+    "ed25519",
+    "ed25519-dalek",
+    "signature",
+];
+
+/// A policy applies to what first-party crates depend on, so another version of
+/// the same crate can need less. The README names those versions.
+#[test]
+fn the_readme_names_the_crypto_versions_without_a_crypto_review() {
+    let config = table("supply-chain/config.toml");
+    let audits = table("supply-chain/audits.toml");
+    let asks_for_crypto_safe = |name: &str, version: &str| {
+        [&config["exemptions"], &audits["audits"]]
+            .into_iter()
+            .filter_map(|t| t.get(name)?.as_array())
+            .flatten()
+            .any(|entry| {
+                entry.get("version").and_then(|v| v.as_str()) == Some(version)
+                    && entry.get("criteria").and_then(|c| c.as_str()) == Some("crypto-safe")
+            })
+    };
+    let without: BTreeSet<(String, String)> = table("Cargo.lock")["package"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["name"].as_str().unwrap(), p["version"].as_str().unwrap()))
+        .filter(|(name, version)| {
+            SIGNING_AND_HASHING.contains(name) && !asks_for_crypto_safe(name, version)
+        })
+        .map(|(name, version)| (name.to_owned(), version.to_owned()))
+        .collect();
+
+    // Written as the name in backticks and then the version.
+    let readme = read("supply-chain/README.md");
+    let mut named = BTreeSet::new();
+    for name in SIGNING_AND_HASHING {
+        for (_, after) in readme
+            .match_indices(&format!("`{name}`"))
+            .map(|(at, found)| readme.split_at(at + found.len()))
+        {
+            let word = after.split_whitespace().next().unwrap_or_default();
+            let version = word
+                .trim_end_matches(|c: char| !c.is_ascii_digit())
+                .to_owned();
+            if after.starts_with(char::is_whitespace)
+                && version.starts_with(|c: char| c.is_ascii_digit())
+            {
+                named.insert(((*name).to_owned(), version));
+            }
+        }
+    }
+    assert_eq!(named, without, "supply-chain/README.md");
+}
+
 /// `cargo vet regenerate exemptions` reads Cargo.lock with `--locked`, so it
 /// stops after a changed pin until the lockfile has followed.
 #[test]
