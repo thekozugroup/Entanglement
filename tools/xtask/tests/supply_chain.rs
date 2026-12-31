@@ -273,39 +273,75 @@ fn every_user_of_a_crypto_crate_asks_for_a_crypto_review() {
     assert!(users > CRYPTO.len(), "{users}");
 }
 
-/// The crates of [`CRYPTO`] and the Ed25519 crates under them.
+/// The crates of [`CRYPTO`], the Ed25519 crates under them and the hash that
+/// Ed25519 uses.
 const SIGNING_AND_HASHING: &[&str] = &[
     "biscuit-auth",
     "blake3",
     "curve25519-dalek",
     "ed25519",
     "ed25519-dalek",
+    "sha2",
     "signature",
 ];
+
+/// The versions of a crate that the exemptions or this project's audits record
+/// as `crypto-safe`. No imported audit grants that criteria.
+fn crypto_safe_versions(name: &str) -> BTreeSet<String> {
+    let config = table("supply-chain/config.toml");
+    let audits = table("supply-chain/audits.toml");
+    [&config["exemptions"], &audits["audits"]]
+        .into_iter()
+        .filter_map(|t| t.get(name)?.as_array())
+        .flatten()
+        .filter(|entry| entry.get("criteria").and_then(|c| c.as_str()) == Some("crypto-safe"))
+        .filter_map(|entry| entry.get("version")?.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The README gives examples of crates that need no crypto review. That holds
+/// only for a crate of which no version needs one.
+#[test]
+fn the_readme_examples_without_a_crypto_review_have_no_crypto_review() {
+    let readme = read("supply-chain/README.md");
+    let (_, after) = readme
+        .split_once("Other cryptographic crates, such as")
+        .expect("supply-chain/README.md gives examples");
+    let (list, _) = after
+        .split_once("need `safe-to-deploy` only")
+        .expect("the examples need `safe-to-deploy` only");
+    // Every second piece is between backticks.
+    let examples: Vec<&str> = list.split('`').skip(1).step_by(2).collect();
+    assert!(!examples.is_empty(), "{list}");
+    let locked = table("Cargo.lock");
+    for name in examples {
+        assert!(
+            locked["package"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"].as_str() == Some(name)),
+            "{name} is not in Cargo.lock"
+        );
+        let reviewed = crypto_safe_versions(name);
+        assert!(
+            reviewed.is_empty(),
+            "supply-chain/README.md: {name} {reviewed:?} needs `crypto-safe`"
+        );
+    }
+}
 
 /// A policy applies to what first-party crates depend on, so another version of
 /// the same crate can need less. The README names those versions.
 #[test]
 fn the_readme_names_the_crypto_versions_without_a_crypto_review() {
-    let config = table("supply-chain/config.toml");
-    let audits = table("supply-chain/audits.toml");
-    let asks_for_crypto_safe = |name: &str, version: &str| {
-        [&config["exemptions"], &audits["audits"]]
-            .into_iter()
-            .filter_map(|t| t.get(name)?.as_array())
-            .flatten()
-            .any(|entry| {
-                entry.get("version").and_then(|v| v.as_str()) == Some(version)
-                    && entry.get("criteria").and_then(|c| c.as_str()) == Some("crypto-safe")
-            })
-    };
     let without: BTreeSet<(String, String)> = table("Cargo.lock")["package"]
         .as_array()
         .unwrap()
         .iter()
         .map(|p| (p["name"].as_str().unwrap(), p["version"].as_str().unwrap()))
         .filter(|(name, version)| {
-            SIGNING_AND_HASHING.contains(name) && !asks_for_crypto_safe(name, version)
+            SIGNING_AND_HASHING.contains(name) && !crypto_safe_versions(name).contains(*version)
         })
         .map(|(name, version)| (name.to_owned(), version.to_owned()))
         .collect();

@@ -25,9 +25,11 @@ many are exempted.
 - That holds for the versions that this project's own crates use, and for what
   those depend on. Another version of the same crate, which only third-party
   dependencies use, needs `safe-to-deploy` only. At present this is the case for
-  the Ed25519 code that iroh uses: `ed25519-dalek` 3.0.0, `curve25519-dalek`
-  5.1.0, `ed25519` 3.0.0 and `signature` 3.0.0.
-- Other cryptographic crates, such as `ring`, `rustls`, `sha2`, `argon2` and
+  the Ed25519 code that iroh uses, among it `ed25519-dalek` 3.0.0,
+  `curve25519-dalek` 5.1.0, `ed25519` 3.0.0, `signature` 3.0.0 and `sha2` 0.11.3.
+  The other versions of `sha2` are under `biscuit-auth` or the `ed25519-dalek`
+  of this project and need `crypto-safe`.
+- Other cryptographic crates, such as `ring`, `rustls`, `argon2` and
   `chacha20poly1305`, need `safe-to-deploy` only.
 - `cargo vet` covers the root `Cargo.lock`. The plugins, examples and test
   fixtures have lockfiles of their own, which it does not cover.
