@@ -1595,7 +1595,7 @@ In this design, the walkthrough would be end-to-end CI-tested on every commit: t
 
 ### 9.4 Daemon mode, config, telemetry
 
-Daemon: `entangled` runs as the `entangle` user, drops privileges. Systemd unit ships in the deb/rpm. Config (`config.toml`) per  §9.3, with rename and additions:
+Daemon: `entangled` runs as the `entangle` user, drops privileges. Systemd unit ships in the deb/rpm. Config (`config.toml`) per §9.2, with rename and additions:
 
 *Implementation note (deviation): the daemon does not drop privileges. The systemd unit and the container image start it as an unprivileged user (`entangle`). Started as root, it runs as root, logs a warning, and `entangle doctor` reports it (`daemon-user`).*
 

@@ -2644,7 +2644,7 @@ the time.
 
 ## 19. Reproducible packages, release verification and governance checks
 
-### 18.1 Building and verifying a reproducible package
+### 19.1 Building and verifying a reproducible package
 
 `entangle plugins build <dir>` writes, next to `plugin.wasm`, `entangle.toml`,
 `plugin.wasm.sig` and `provenance.json`, a deterministic archive
@@ -2766,7 +2766,7 @@ normalised and zstd uses fixed parameters.
   `.github/workflows/reproducibility.yml` (signing with the public test key
   `tests/fixtures/repro-ci-key.pem`).
 
-### 18.2 Verifying a release
+### 19.2 Verifying a release
 
 ```text
 entangle release key add <release-public-key-hex> --name release-2026   # release keyring
@@ -2799,7 +2799,7 @@ Actions. `.github/workflows/release.yml` signs only tag runs and leaves a draft;
 every archive (`docs/release/publishing.md`). The key ceremony (2-of-3 Shamir split with
 `entangle release key split|combine`) is in `docs/governance/key-ceremony.md`.
 
-### 18.3 Governance checks
+### 19.3 Governance checks
 
 `cargo xtask bus-factor` fails when any role in `docs/maintainers/roles.toml` has fewer than
 two active holders; the weekly workflow runs it and opens the P0 issue. A holder is active
