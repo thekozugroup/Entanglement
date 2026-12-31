@@ -265,19 +265,19 @@ async fn a_dial_that_must_prove_its_address_succeeds() {
     assert_eq!(answer.expect("validated"), b"hi");
 }
 
-/// The datagrams a peer sends, on their way to `server`: `pass` sees each one
-/// and sends it on, or does not. Answers go back if `back`. Returns the
-/// address to dial.
+/// Passes the datagrams of a peer on to `server`: `pass` sees each one and
+/// sends it on, or does not. Its argument chooses between two source
+/// addresses. Answers go back if `back`. Returns the address to dial.
 fn on_the_way(
     server: SocketAddr,
     back: bool,
-    mut pass: impl FnMut(&[u8], &dyn Fn()) + Send + 'static,
+    mut pass: impl FnMut(&[u8], &dyn Fn(usize)) + Send + 'static,
 ) -> SocketAddr {
-    let front = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("bind"));
-    let rear = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("bind"));
+    let bind = || Arc::new(UdpSocket::bind("127.0.0.1:0").expect("bind"));
+    let (front, rear) = (bind(), [bind(), bind()]);
     let address = front.local_addr().expect("address");
     let dialler: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
-    if back {
+    for rear in rear.iter().filter(|_| back) {
         let (front, rear, dialler) = (front.clone(), rear.clone(), dialler.clone());
         std::thread::spawn(move || {
             let mut buffer = vec![0u8; 65536];
@@ -293,8 +293,8 @@ fn on_the_way(
         while let Ok((n, from)) = front.recv_from(&mut buffer) {
             *dialler.lock().unwrap() = Some(from);
             let datagram = &buffer[..n];
-            pass(datagram, &|| {
-                let _ = rear.send_to(datagram, server);
+            pass(datagram, &|source| {
+                let _ = rear[source].send_to(datagram, server);
             });
         }
     });
@@ -330,7 +330,7 @@ async fn forged_packets_do_not_take_the_places_of_the_peer_at_that_address() {
     for _ in 0..8 {
         let (arrived, mut first) = (Arc::clone(&arrived), true);
         let via = on_the_way(server.local_addrs()[0], false, move |_, send| {
-            send();
+            send(0);
             if std::mem::take(&mut first) {
                 arrived.fetch_add(1, Ordering::SeqCst);
             }
@@ -349,11 +349,10 @@ async fn forged_packets_do_not_take_the_places_of_the_peer_at_that_address() {
     assert_eq!(answer.expect("let in"), b"hello");
 }
 
-/// A dial sends its packets to every address of the peer. Here the proof of
-/// address that belongs to one path arrives first over the other one, which
-/// ends that attempt, but not the dial.
+/// A peer with several addresses may send the proof of address from another
+/// one than the one it was made for. That ends the attempt, but not the dial.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_proof_that_arrives_over_another_path_does_not_fail_the_dial() {
+async fn a_proof_that_arrives_from_another_address_does_not_fail_the_dial() {
     let peer = client().await;
     // Every handshake needs the proof.
     let limits = ServerLimits {
@@ -362,28 +361,18 @@ async fn a_proof_that_arrives_over_another_path_does_not_fail_the_dial() {
     };
     let server = server(limits, &[&peer]).await;
     echo(&server);
-    let at = server.local_addrs()[0];
 
-    let crossed = Arc::new(AtomicUsize::new(0));
-    let seen = Arc::clone(&crossed);
-    let main = on_the_way(at, true, move |datagram, send| {
-        // Nothing with a proof passes here before it has passed on the other
-        // path.
-        if !has_token(datagram) || seen.load(Ordering::SeqCst) > 0 {
-            send();
-        }
+    let misplaced = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&misplaced);
+    let via = on_the_way(server.local_addrs()[0], true, move |datagram, send| {
+        let first_proof = has_token(datagram) && count.load(Ordering::SeqCst) == 0;
+        send(usize::from(first_proof));
+        count.fetch_add(usize::from(first_proof), Ordering::SeqCst);
     });
-    let count = Arc::clone(&crossed);
-    let other = on_the_way(at, true, move |datagram, send| {
-        if has_token(datagram) && count.load(Ordering::SeqCst) == 0 {
-            send();
-            count.store(1, Ordering::SeqCst);
-        }
-    });
-    let to = IrohPeer::new(server.local_public_key(), main).with_addr(other);
+    let to = IrohPeer::new(server.local_public_key(), via);
     let answer = deadline("request", peer.request(&to, b"hi")).await;
     assert_eq!(answer.expect("dialled again"), b"hi");
-    assert_eq!(crossed.load(Ordering::SeqCst), 1, "the paths were crossed");
+    assert_eq!(misplaced.load(Ordering::SeqCst), 1);
 }
 
 /// The same with the real addresses of this machine, from which packets go out

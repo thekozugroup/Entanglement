@@ -914,12 +914,12 @@ impl MeshConn {
 }
 
 /// `closed` as the refusal of `peer`, if it is one.
-fn refused(peer: PeerId, closed: &ConnectionError) -> Option<MeshIrohError> {
+pub(crate) fn refused(peer: PeerId, closed: &ConnectionError) -> Option<MeshIrohError> {
     refusal(closed).map(|reason| MeshIrohError::Refused { peer, reason })
 }
 
 /// `error`, or the refusal `peer` closed `conn` with before it read anything.
-pub(crate) fn or_refusal(conn: &Connection, peer: PeerId, error: MeshIrohError) -> MeshIrohError {
+fn or_refusal(conn: &Connection, peer: PeerId, error: MeshIrohError) -> MeshIrohError {
     let closed = conn.close_reason();
     closed.and_then(|c| refused(peer, &c)).unwrap_or(error)
 }

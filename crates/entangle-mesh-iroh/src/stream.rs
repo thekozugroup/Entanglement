@@ -94,9 +94,13 @@ struct Dialled {
 impl Dialled {
     fn explain(this: &Option<Self>, error: MeshIrohError) -> MeshIrohError {
         match this {
-            Some(d) => crate::transport::or_refusal(&d.conn, d.peer, error),
+            Some(d) => d.refusal().unwrap_or(error),
             None => error,
         }
+    }
+
+    fn refusal(&self) -> Option<MeshIrohError> {
+        crate::transport::refused(self.peer, &self.conn.close_reason()?)
     }
 }
 
@@ -156,7 +160,11 @@ impl FramedSend {
             Dialled::explain(&self.dialled, error)
         })?;
         self.finished = true;
-        Ok(())
+        // QUIC finishes a stream of a closed connection without an error.
+        self.dialled
+            .as_ref()
+            .and_then(Dialled::refusal)
+            .map_or(Ok(()), Err)
     }
 
     /// The largest payload [`FramedSend::send`] accepts.
