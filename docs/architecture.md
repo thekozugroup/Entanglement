@@ -456,6 +456,8 @@ An earlier draft answered this with a custom `entangle-mesh-https` WebSocket-ren
 | **B — `mesh.iroh`** | `entangle-mesh-iroh` | WAN-capable. QUIC over direct UDP, hole-punched UDP, DERP-relayed TCP. Implemented on `iroh = "1.0"` (the 0.34 pin predated iroh's 1.0 release; 0.95 is unbuildable — it hard-pins a prerelease `ed25519-dalek` that no longer compiles). *Implementation note: a relay is used only for a peer whose address in `[scheduler] peers` names it (`?relay=<url>`), and hole punching starts from such a relayed connection. Without it only direct addresses are dialled. The daemon asks the router for a public port (UPnP, PCP, NAT-PMP) unless `[scheduler] port_mapping = false`. `docs/operations.md` §20 says what a relay operator can see.* | Prosumer multi-site without a tailnet | 1 |
 | **C — `mesh.tailscale`** | `entangle-mesh-tailscale` | WAN-capable via the user's existing tailnet. Plain TCP/QUIC between MagicDNS hostnames; NAT/firewall handled by Tailscale. | Users already on Tailscale (most common in our target audience); locked-down corporate networks where UDP is dead | 2 |
 
+*Implementation note: the three transports are not plugins. They are ordinary crates that are linked into `entangled` and `entangle`. A transport is on when `[mesh] transports` lists it; `tailscale` also needs `[mesh.tailscale] enabled = true` (`entangle init --transport tailscale` sets both). They cannot be installed or replaced on their own.*
+
 **When a node uses which** (mermaid):
 
 ```mermaid
@@ -501,6 +503,8 @@ On transition `* → tailnet-active`, the plugin re-attaches by re-running the p
 
 - `[mesh.tailscale] acl-mode = "entangle-on-top"` (default, recommended): Entanglement enforces its own peer allowlist + biscuits regardless of what the tailnet ACL allows. We strongly recommend `entangle-on-top` unless the user controls the tailnet end-to-end. Documented in the install wizard.
 
+*Implementation note: there is no `[trust] entangle.peers` key, and the daemon refuses a file that contains it. The allowlist is the file `peers.toml`, which `entangle pair` and `entangle mesh trust` write. `acl-mode` decides only which tailnet nodes may open a connection. In both modes the task and stream servers require a trusted entry in `peers.toml` before they decode a request. They then check the token. A request without a token is refused, unless `[trust] require_capability_tokens = false` is set (the default is `true`). For `trust-tailnet` this is stricter than the text above.*
+
 ### 6.2 Discovery
 
 - **LAN-fast-path (`mesh.local`):** mDNS via `mdns-sd` on `_entangle._udp.local`.
@@ -523,6 +527,8 @@ Scan QR (terminal): ▮▮▮... ▮▮▮
 On device B: `entangle pair 734-291`
 
 1. Device B uses the short code as a discriminator on a rendezvous bucket (LAN mDNS first; pkarr or MagicDNS-tailnet lookup if the two devices are on different networks but share `mesh.iroh` or `mesh.tailscale`).
+
+   *Implementation note (deviation): the code does not select the device. `entangle pair` lists the devices in pairing mode that it finds over mDNS, takes the only one or asks which one, and `--peer` names a device directly. The code is only the proof in the exchange that follows. A value derived from a 6-digit code could be tried out offline by anybody who receives it, so none is announced (see `crates/entangle-pairing/src/net.rs`).*
 
 2. Both devices show each other's NodeId fingerprint and a human-readable label (hostname).
 
@@ -626,6 +632,8 @@ Entanglement commits to **chitchat layered on iroh-gossip** rather than plain SW
 
 `NodeId` = SHA-256(Ed25519 pubkey), stored at `$data_dir/identity.key`..:
 
+*Implementation note (deviation): the code calls it `PeerId`: the first 16 bytes of the BLAKE3 hash of the public key, written as 32 hex characters (`crates/entangle-types/src/peer_id.rs`). Publisher fingerprints are made in the same way. A SHA-256 of the public key exists only as an additional fingerprint that `entangle pair` shows. The file `identity.key` holds the private key and is always in `~/.entangle`.*
+
 - **Backup:** `entangle backup --to <path>` exports identity + trust keyring + paired-peer list, encrypted with a passphrase (Argon2id + XChaCha20-Poly1305).
 
 - **Restore:** `entangle restore --from <path>` imports on a new device. Existing biscuits remain valid.
@@ -641,6 +649,8 @@ Biscuits unchanged in semantics. Two additions:
 - **Revocation gossip** as above (§6.5).
 
 - **Datalog complexity mitigation:** Entanglement ships a curated set of biscuit *templates* (`mesh.peer`, `compute.gpu-job`, `agent.session`) in the SDK. Plugin authors compose templates rather than writing Datalog from scratch. Power-users can drop to raw Datalog. Acknowledged: this caps expressiveness in exchange for debuggability —. *Implementation note (deviation): raw Datalog in tokens is not accepted. The per-request verifier (`entangle_biscuits::templates`) accepts only the facts of the templates. The verifiers for direct grants and bridge tokens (`entangle_biscuits::verifier`, `::bridge`) refuse rules, unknown facts, `trusting` scopes and third-party blocks (`ENTANGLE-E0130`); they evaluate checks over `time`, the only fact this node states, and refuse checks over anything else.*
+
+*Implementation note (deviation): the three templates are in the host-side crate `entangle-biscuits` (`templates.rs`), not in the SDK. `entangle-sdk` has no token functions, and there is no interface through which a plugin creates or restricts a token.*
 
 ### 6.7 ALPN multiplexing
 
@@ -781,6 +791,8 @@ fn accept_result(env: ResultEnvelope, task: &OneShotTask) -> Result<RawOutput> {
 
 The metric (a Wasm component) is **never instantiated** for an oversized result. This bounds the verifier's worst-case memory at `N × max_output_bytes` regardless of worker behavior. *Implementation note: the submitter reads at most `max_output_bytes` + 64 KiB of an answer, checked against the declared length before anything is allocated. While it decodes an answer it holds both the frame and the output, so up to twice that for a moment. Over `mesh.iroh` a peer can in addition have about 5 MB per connection on the way that nobody has read yet; QUIC flow control stops it there.* **Tightening pass — parallel limit audit.** While addressing `A-N1-`,  audited every task-shaped surface for the parallel "missing limit" defect:
 
+  *Implementation note (deviation): a `ResultEnvelope` has no `truncated` flag. A worker whose output is larger than the limit returns the error `OutputTooLarge` and no output at all. The submitter treats that answer as a failed replica and does not lower the worker's reputation. The submitter also checks the size itself before it starts the metric. If a worker sends more bytes than allowed, the submitter lowers the reputation of that worker, and the complete task fails with `ENTANGLE-E0300`, even if the other replicas agree.*
+
 - **`max_input_bytes` (OneShotTask):** added (default 16 MiB). Without this, a malicious *submitter* could ask 100 honest workers to fetch 100-GiB blobs and consume their bandwidth — a reverse-direction DoS. Worker validates before fetching `InputRef` blobs from `iroh-blobs`.
 
 - **`max_total_bytes` (StreamingTask):** added (default 256 MiB). capped per-chunk size but had no lifetime cap — a worker could send 16 MiB chunks forever. Both ends track and tear down at the threshold.
@@ -796,6 +808,16 @@ Submitter -> Worker:    Credit { add: 32 }                # backpressure window 
 Worker    -> Submitter: Chunk { seq: 2, bytes: "!" }
 Worker    -> Submitter: StreamClosed { reason: EndOfGeneration, total_bytes: 4827, tokens: 1024 }
 ```
+
+*Implementation note (deviation): the frames are in `crates/entangle-scheduler/src/stream/frame.rs` and carry less than the examples here and below:*
+
+| Frame in the examples | Field in the example | What the code has |
+|---|---|---|
+| `StreamAccepted` | `first_token_eta_ms` | no estimate; the frame returns the policy hash, the channel limits, the input window and the timeout |
+| `StreamClosed` | `tokens` | no token count; the end frame has the number of chunks and bytes, the transcript hash and a signature |
+| `StreamClosed` | `reason` | not in the end frame, which exists only for a normal end; the error and cancel frames have a reason |
+| `Pong` | `rtt_estimate_ms` | not sent; the side that sent the `Ping` measures the round-trip time. `Pong` returns the sequence number and time of the `Ping` |
+| `Chunk` | `ts`, `executor_node_id` | neither; the executor is the peer that the transport authenticated |
 
 `Credit` flow control implements the `BackpressureMode::CreditBased { window: 32 }` channel spec. Backpressure is end-to-end: a slow-reading submitter does not OOM the worker. The `chunk` envelope carries a per-task biscuit (so a misbehaving submitter cannot inject extra turns into someone else's stream); biscuits are minted at task acceptance and attenuated for the stream lifetime. **Credit-exhaustion deadlock — explicit behavior.** When the producer (worker) saturates the credit window and the consumer (submitter) issues no further `Credit { add: N }` frame, the worker MUST NOT spin-wait or block forever. The runtime defines the following sequence:
 
@@ -869,6 +891,8 @@ Submitter accumulates the signed chain locally. On stall, disconnect, or `Cancel
 - The partial transcript is cryptographically attributable to the named executor — useful for **billing** (federated mesh: pay-per-token), **audit** (which peer produced the half-completed answer), and **blame** (a peer that consistently stalls after 50% completion is reputation-downranked separately from peers that fail-fast).
 
 - The chunk-signature transcript is also the input to the §11 #19 **false-attribution attack** mitigation: a submitter cannot fabricate "this peer gave me bad output" without forging a chain of valid signatures (which the threat model treats as equivalent to key compromise, handled by §6.5 revocation gossip). The chunk-signing overhead is amortized: signing happens on the executor at chunk-emission time (~50µs per chunk on commodity hardware); verification on the submitter is async and does not gate UI rendering for `accept_partial: true` workloads. Streams with `accept_partial: false` block on signature-chain validity before marking the result complete. **False-attribution closure.** §11 gains threat-model entry #19: "Submitter fabricates partial-output blame against an executor." Closed by chunk signing: the executor's pubkey is the only entity that can produce a valid `SignedChunk`; absent key compromise, attribution is provable.
+
+*Implementation note: the submitter checks the signature of every chunk before it delivers the chunk, also with `accept_partial: true`. The code is in `crates/entangle-scheduler/src/stream/submitter.rs`. The threat table in §11 ends at #18; the entry #19 named above is not in it.*
 
 ### 7.2 Resource advertising
 
@@ -977,6 +1001,8 @@ error: task uses StreamingTask + Integrity::Deterministic
              with --integrity trusted-executor=<nodeid>.
 ```
 
+*Implementation note: there is no configuration key `compute.peers.trusted`, and the daemon refuses a file that contains it. The allowed executors belong to the task: `--integrity trusted-executor --allow <peer-id>`. Other devices in the list must also be trusted in `peers.toml`.*
+
 The threat model (§11) names them separately. **SemanticEquivalent metric TCB — verifier-locality rule.** The  `SemanticEquivalent { metric, threshold }` policy referenced "plugin-supplied metrics" without nailing down trust. Left unconstrained, a malicious metric plugin could rubber-stamp poisoned outputs by always returning `distance < threshold`. **Rule 1 — Curated stdlib metrics signed by Entanglement's publisher key.** Entanglement ships a fixed, audited set of stdlib metrics signed by `ed25519:entangle-stdlib-metrics-2026` (the project's publisher key, distinct from any release key). These run in the broker's wasm sandbox at **tier 2** (no network, no fs):
 
 | Metric crate | Computes | When to use |
@@ -985,6 +1011,8 @@ The threat model (§11) names them separately. **SemanticEquivalent metric TCB �
 | `entangle-metric-embedding-cosine` | Cosine over a pinned sentence-embedding model | Semantic equivalence of free-text outputs. [Implementation: the pinned model is a self-contained feature-hashing embedding (words and character trigrams into 512 signed buckets), not a neural sentence-embedding model; numeric outputs are compared as embeddings directly.] |
 | `entangle-metric-numerical-l2-relative` | Relative L2 over numeric tensors | Numerical workloads (matrix multiply, simulation). |
 | `entangle-metric-image-ssim` | SSIM over images | Vision pipelines; fixed reference impl. [Implementation: `plugins/metric-image-ssim` compares PNG or JPEG outputs of equal size, decoded inside the component with size limits; the distance is `1 - SSIM`.] |
+
+*Implementation note (deviation): the project has no separate publisher key for metrics. The metrics are source packages (`plugins/metric-*`), and whoever builds one signs it with their own key. Rule 2 therefore applies to them as well.*
 
 The stdlib set is deliberately small and is curated by the `security-lead` role (§12.1). New entries require the same review as any L2 crate addition. **Rule 2 — Custom metrics MUST be signed by a key on the SUBMITTER's keyring (not the worker's).** A custom metric plugin (e.g. `acme-metric-domain-specific-similarity`) can be used iff:
 
@@ -1019,9 +1047,15 @@ The metric CID flows in the envelope so workers know **which** metric the submit
 
 > **INV-INT-2:** The verifier (metric runner on the submitter) MUST enforce `max_output_bytes` before instantiating the metric component. Oversized `ResultEnvelope` short-circuits to result rejection + reputation penalty without invoking `metric.compare(...)`. Equivalently: in the submitter's result-acceptance pipeline, `env.actual_bytes > task.max_output_bytes` is a terminal `Err(OutputSizeExceeded)` branch above the metric load site, and `OutputSizeExceededWarning { peer_id, declared, actual }` is emitted to telemetry on every trip. Enforced in `entangle-plugin-scheduler::integrity::semantic_equivalent::accept_result` and tested by `tests::integrity::oversized_output_short_circuits` (asserts via wasmtime trace that no metric component is instantiated when `actual_bytes > max_output_bytes`).
 
+*Implementation note (deviation): the policy envelope has no signature of its own. The worker checks SHA-256(policy) against `policy_hash` before it runs the task and computes the hash again for the result. What protects the envelope is the authenticated connection and the submitter's capability token, which covers the task id, the plugin id, the BLAKE3 hash of the input and `policy_hash`. A request without a token, possible only with `[trust] require_capability_tokens = false`, has no such binding; it relies on the connection and the list of trusted peers. The worker checks that the metric's publisher key matches its plugin id; whether that key is trusted is decided by the submitter, against its own keyring.*
+
+*Implementation note: the paths `entangle-plugin-scheduler::…` in this section and in §7.1 are design names. The code is in `crates/entangle-scheduler` (`work_unit.rs`, `integrity.rs`, `stream/heartbeat.rs`), the tests are `crates/entangle-scheduler/tests/integrity_atc.rs` and `stream_atc.rs`.*
+
 ### 7.6 Failure handling
 
 Crash → retry per policy. Partition → SWIM marks `dead` after `home`-profile timeout, in-flight tasks reassigned. Deadline miss → cancel. Speculative execution + stragglers are documented in §7.5.
+
+*Implementation note: §7.5 does not describe them. `[scheduler] speculation` (`off`, `fixed` or `median`; default `off`) controls the second copy of a slow one-shot task. Only an attempt that runs on a remote worker gets one, and only if another eligible worker exists; a task on the local kernel gets none. See "Failure handling" in docs/operations.md §11.*
 
 *Implementation note: there is no SWIM membership, so no peer is marked `dead`. A partition is noticed per one-shot task instead: the worker sends a "still running" frame on the task's exchange every twelfth of the task's timeout (at least 1.5 s, at most 5 s), and after four such intervals without any byte the submitter takes it for lost and retries under the task's policy. When the deadline passes, the submitter closes the exchange and sends a `Cancel` frame on a new connection. A worker stops a task whose submitter's connection has ended; behind a silent partition it notices after the QUIC idle timeout (30 s) over `mesh.iroh`, but over `mesh.tailscale` only when the operating system gives up the TCP connection, or at the task's own timeout.*
 
@@ -1050,6 +1084,8 @@ Why this is tier-5:            Claude Code is a Node.js application that
 
   [Y]es / [n]o / [c]ustomize caps / [l]earn more
 ```
+
+*Implementation note (deviation): an agent is not a plugin. `entangle agent run <agent>` starts the program that is already installed, behind the gateway and, on Linux, in the agent sandbox. On other systems there is no agent sandbox. If the Linux host lacks a layer of it, the agent starts with a warning; `--require-sandbox` refuses the start instead, and `--no-sandbox` turns the sandbox off. An agent has no package, manifest or tier, so there is no install prompt like the one above, and `max_tier_allowed` does not apply to it.*
 
 ### 8.2 Per-OS sandboxing of the Node.js subprocess
 
@@ -1143,7 +1179,7 @@ User runs: entangle agent run claude-code
 | Cline | `entangle-agent-host-cline` | VSCode workspace config | Phase 5 (stretch) |
 | Continue | `entangle-agent-host-continue` | `~/.continue/config.json` | Phase 5 (stretch) |
 
-Each adapter is its own crate and each ships its own snapshot/rewrite/cleanup logic. Adding a new agent host is a self-contained PR with a known shape. *Implementation note (deviation): the Aider, Cline and Continue adapters are deferred. Their MCP server formats and session-config mechanisms could not be confirmed from material available offline, and a guessed format would leave tool calls outside the gateway; `entangle agent run aider|cline|continue` refuses with `ENTANGLE-E0689` and the reason, and no wrapper shim is installed for them. OpenCode does not read `.opencode/config.json` (checked with 1.19.6); the adapter reads the files OpenCode merges, among them `.opencode/opencode.json(c)`, and passes the session config in `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT`. For Codex the session config is a `config.toml` in a session-scoped `CODEX_HOME`, with one `-c` argument for the servers of other files.*
+Each adapter is its own crate and each ships its own snapshot/rewrite/cleanup logic. Adding a new agent host is a self-contained PR with a known shape. *Implementation note (deviation): the adapters are modules of one crate, `crates/entangle-agent-host/src/adapters/` (`claude_code.rs`, `codex.rs`, `opencode.rs`), and share the snapshot and cleanup code in `session.rs`. Claude Code gets its session servers through `--mcp-config` with `--strict-mcp-config`, not through `CLAUDE_CONFIG_DIR`.* *Implementation note (deviation): the Aider, Cline and Continue adapters are deferred. Their MCP server formats and session-config mechanisms could not be confirmed from material available offline, and a guessed format would leave tool calls outside the gateway; `entangle agent run aider|cline|continue` refuses with `ENTANGLE-E0689` and the reason, and no wrapper shim is installed for them. OpenCode does not read `.opencode/config.json` (checked with 1.19.6); the adapter reads the files OpenCode merges, among them `.opencode/opencode.json(c)`, and passes the session config in `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT`. For Codex the session config is a `config.toml` in a session-scoped `CODEX_HOME`, with one `-c` argument for the servers of other files.*
 
 ### 8.4 Cross-device A2A
 
@@ -1151,7 +1187,7 @@ Same as: local agent → local MCP gateway → A2A over `entangle/agent/1` ALPN 
 
 ### 8.5 Threat-model entry
 
-§11 #10 explicitly: "Tier-5 agent escapes sandbox via Node.js native module exploit." Mitigations: pinned Node version, supply-chain-pinned plugin manifest, OS sandbox primitives, MCP gateway interposition. Acknowledged residual risk: a Node 0day + a Landlock bypass is fatal. Documented honestly. *Implementation note: neither the Node version nor the agent's version is pinned. `entangle agent run` records the SHA-256 of the agent's executable and prints a notice when it changed. The MCP servers the gateway starts run outside the sandbox. If the agent can write the program, script or package that the command of a server names, the change takes effect in every later session, and in the running one as long as the server was not started yet or is started again after it ended; see `docs/agents.md`.*
+§11 #10 explicitly: "Tier-5 agent escapes sandbox via Node.js native module exploit." Mitigations: pinned Node version, supply-chain-pinned plugin manifest, OS sandbox primitives, MCP gateway interposition. Acknowledged residual risk: a Node 0day + a Landlock bypass is fatal. Documented honestly. *Implementation note: neither the Node version nor the agent's version is pinned. `entangle agent run` records the SHA-256 of the agent's executable and prints a notice when it changed. The MCP servers the gateway starts run outside the sandbox. The gateway starts a stdio server at its first request, and again at the next request after it ended. A changed program, script or package of a server therefore takes effect in the running session too when the server is started for the first time or again, and in every later session. Keep these programs outside directories that the agent can write (the project, granted caches); see `docs/agents.md`.*
 
 ---
 
@@ -1178,6 +1214,8 @@ entangle init
 
 *Implementation note (deviation): `scripts/install.sh` puts both binaries in `$HOME/.local/bin` (or `--prefix`). It creates no user and installs no systemd unit; `docs/install.md` §4 has the manual steps. What it verifies is described in the note in §0.2.*
 
+*Implementation note: under the systemd unit the daemon runs as the user `entangle` and reads `/var/lib/entangle/.entangle`. `entangle init` run by the operator writes to the operator's own `~/.entangle`, which that daemon does not read. Initialise the daemon's files with `sudo -u entangle env HOME=/var/lib/entangle entangle init --non-interactive`, then restart the unit.*
+
 Or via package managers: `apt install entangle` (our PPA), `dnf install entangle` (our COPR), `pacman -S entangle` (AUR), as Phase-3 deliverables. **Docker:**
 ```
 docker run -d --name entangle \
@@ -1187,6 +1225,8 @@ docker run -d --name entangle \
   ghcr.io/thekozugroup/entanglement:1.x
 docker exec -it entangle entangle init
 ```
+
+*Implementation note (deviation): the image keeps configuration, identity and state in one place, `/var/lib/entangle/.entangle`. Nothing reads `/etc/entangle`, so the volume `entangle-config` has no use. The daemon reads what `init` wrote after `docker restart entangle`.*
 
 **Windows (WSL2):**
 ```
@@ -1221,7 +1261,19 @@ The Tailscale path is one command on the happy path and a careful ladder of erro
 | MagicDNS disabled on the tailnet | `error: MagicDNS is disabled on tailnet '<name>'. Entanglement uses MagicDNS for peer discovery.` (design; the transport dials tailnet IPs and works without MagicDNS, see §6.1.1) `Enable MagicDNS in your tailnet admin panel, or rerun with --transport iroh.` | `65` |
 | Detection succeeds, init completes, **but the user is on a tailnet they don't fully control** | `note: tailnet 'corp.ts.net' may be shared with other Entanglement users.` `Default: [mesh.tailscale] acl-mode = "entangle-on-top" — Entanglement enforces its own peer allowlist regardless of tailnet ACLs.` `Run 'entangle peers list' to see currently trusted peers (initially: only this node).` | `0` |
 
-**Post-pairing tailnet logout.** If the user runs `tailscale logout` *after* successfully pairing peers via `mesh.tailscale`, Entanglement's liveness loop (§6.1.1) detects the transition `tailnet-active → tailnet-installed-but-stopped` within ≤30s and degrades. Biscuit caps remain valid until expiry — they were minted by Entanglement's Ed25519 key, not Tailscale's WireGuard key, so the cryptographic trust survives the tailnet logout. Peers reachable only via `mesh.tailscale` go silent until a `* → tailnet-active` transition. The operator runbook (§9.6) calls this out and includes the recovery (`tailscale up` → wait ≤30s → `entangle diag mesh` to confirm re-attachment).
+*Implementation note: the errors have these codes:*
+
+| Condition | Code |
+|---|---|
+| binary not found, `NeedsLogin`, offline, `Stopped` | `ENTANGLE-E0889` |
+| several profiles | `ENTANGLE-E0884` |
+| `tailscale` too old | `ENTANGLE-E0891` |
+| version cannot be read | `ENTANGLE-E0893` |
+| MagicDNS disabled | none: not checked |
+
+*The message for a stopped tailnet also names the backend state and the way to skip Tailscale. It is used for every other state that is not running, with exit code 65.*
+
+**Post-pairing tailnet logout.** If the user runs `tailscale logout` *after* successfully pairing peers via `mesh.tailscale`, Entanglement's liveness loop (§6.1.1) detects the transition `tailnet-active → tailnet-installed-but-stopped` within ≤30s and degrades. Biscuit caps remain valid until expiry — they were minted by Entanglement's Ed25519 key, not Tailscale's WireGuard key, so the cryptographic trust survives the tailnet logout. Peers reachable only via `mesh.tailscale` go silent until a `* → tailnet-active` transition. The operator runbook (§9.6) calls this out and includes the recovery (`tailscale up` → wait ≤30s → `entangle diag mesh` to confirm re-attachment). *Implementation note (deviation): the daemon polls every 5 s and accepts a change after two equal polls. Leaving `tailnet-active` also waits for a grace time of 30 s from the first poll that saw the change, so this transition takes about 30 to 35 s plus the time of the CLI calls.*
 
 ### 9.2 `entangle init` wizard
 
@@ -1230,7 +1282,7 @@ Interactive. makes the single-node-vs-multi-node split explicit and resolves the
 
 1. Generates Ed25519 identity, writes `$data_dir/identity.key` (mode 0600). Prints the public fingerprint and asks the user to write it down for backup.
 
-2. Writes default `config.toml` to platform-appropriate path.
+2. Writes default `config.toml` to platform-appropriate path. *Implementation note: this is `~/.entangle/config.toml` on every platform.*
 
 3. Asks for an optional human label ("alice-laptop").
 
@@ -1265,31 +1317,28 @@ Or disable the transport: entangle config set mesh.tailscale.enabled false
 
 This closes the §9.2 / §11 #16 contradiction — the invariant holds at every layer (init wizard, config validation, daemon start). A non-interactive `entangle init --headless --single-node --identity-label X` exists for Docker/CI; multi-node headless init requires `--peer <fingerprint>` to seed the allowlist. *Implementation note (deviation): there is no `--peer` flag (a fingerprint alone cannot authenticate a peer); headless init with multi-node transports writes them with `multi_node = false` and prints the `entangle pair` commands. Step 8's `entangle install <ref>` is `entangle plugins install <NAME>`; `entangle install` is the first-run path of §8.3.*
 
+*Implementation note: `[trust] entangle.peers` stands for the file `peers.toml` everywhere in this section. A `config.toml` with such a key does not load (§9.4).*
+
 ### 9.3 Hello-world walkthrough
 
-**Phase-1 status.** The walkthrough immediately below is what actually ships
-today — `entangle-cli`, `tools/xtask`, and `examples/hello-world`. Everything
-from the horizontal rule onward (the `cargo-entangle` scaffolding/packaging
-tool, reproducible-packaging CI, and the `keys` / `trust` / `install` /
-`plugin start` / `logs` subcommands) is **Phase 2 / planned design** — it
-does not exist yet. *(Since then `entangle keys gen --label <label>` exists — it
-writes `~/.entangle/publishers/<label>.key` (mode 0600) and `.pub` instead of
-`~/.config/entangle/publishers/` (deviation), with `--trust` adding the key to
-the keyring — and `entangle install` exists as the first-run path of §8.3, not
-as a plugin installer.)* Today's real subcommands are `init`, `version`, `doctor`,
-`keyring`, `plugins`, `mesh`, `pair`, `compute`, `print-platform`, and
-`metrics` (see `crates/entangle-cli/src/main.rs`); today's real build tool is
-`cargo xtask` (`tools/xtask`), which builds, copies, and signs an example
-plugin but does not scaffold new projects, produce `.tar.zst` packages, or
-verify reproducible rebuilds.
+**Status.** The walkthrough immediately below uses what exists today. The text
+from the horizontal rule onward is the original design. Most of what it
+describes exists under other names; the table after the rule lists the commands.
+`entangle --help` lists every subcommand. `cargo xtask` (`tools/xtask`) builds a
+plugin by calling `entangle plugins build`. That command signs the plugin and
+also writes the `.tar.zst` package. `entangle plugins new` creates a project,
+and `entangle plugins verify --rebuild` checks a package against its source.
+Not present: the `cargo-entangle` crate, `entangle trust`, `entangle plugin
+start` and `entangle upgrade`.
 
 **Step 1 — Install `entangle` and generate an identity.** The target install
 path from §9.1 (`brew install thekozugroup/entanglement/entangle`, or the
-`get.entanglement.dev` script) is Phase 1.5 / planned. Today, build from
+`get.entanglement.dev` script) is not published yet. Today, build from
 source:
 
 ```
-cargo install --path crates/entangle-cli
+cargo install --path crates/entangle-cli --locked   # `entangle`
+cargo install --path crates/entangle-bin --locked   # `entangled`, the daemon
 entangle init --non-interactive
 # writes ~/.entangle/identity.key, config.toml, peers.toml, keyring.toml
 ```
@@ -1313,26 +1362,31 @@ to `examples/hello-world/dist/plugin.wasm`, signs it with your identity key
 into `dist/plugin.wasm.sig`, and writes `dist/entangle.toml` with your real
 publisher fingerprint substituted into `[plugin] id`.
 
-**Step 4 — Trust your own publisher key** (the public key, 64 hex characters;
-Step 3 printed it with the fingerprint):
+**Step 4 — Trust your own publisher key.** Step 3 prints this command with the
+key filled in. The argument is the public key (64 hex characters), not the
+32-character fingerprint, which is refused:
 
 ```
 entangle keyring add <public_key_hex> --name self
 ```
 
-**Step 5 — Load and invoke the plugin:**
+**Step 5 — Start the daemon, then load and invoke the plugin** from a second
+terminal:
 
 ```
-entangled run                                   # in a second terminal
-entangle plugins load examples/hello-world/dist
+entangled run
+```
+
+```
+entangle plugins load examples/hello-world/dist/
 entangle plugins invoke <fingerprint_hex>/hello-world --input world
 # → Hello, world!
 ```
 
-The CLI talks to the daemon over its Unix socket. With `--allow-local` a command
-uses a short-lived kernel in its own process when no daemon is running; a plugin
-loaded that way is gone when the command ends, so it cannot be invoked by the
-next one. See
+`load` and `invoke` need a running daemon. With `--allow-local`, and only when
+no daemon runs, each command starts its own in-process kernel, which ends with
+the command: a plugin loaded that way is not loaded for the next command. While
+a daemon runs, the flag has no effect on these commands. See
 `examples/hello-world/README.md` for the full walkthrough, including the
 end-to-end integration test
 (`cargo test -p entangle-runtime --test hello_world_e2e`), which builds the
@@ -1345,15 +1399,26 @@ build check, `cargo doc`, and `cargo-deny`. The end-to-end test above is part of
 the workspace tests; the typed steps of this walkthrough (install, daemon, log
 line) are not run as such. `reproducibility.yml` builds hello-world packages and
 compares them (§16.2), and `advisories.yml` audits every lockfile. Everything below
-this line is the **original Phase 2+ design intent** for a `cargo-entangle`
-scaffolding tool, byte-identical reproducible packaging, a third-party
-`cargo entangle verify --rebuild` path, and CI enforcement of the
-walkthrough — kept here for future implementers, not a description of
-current behavior.
+this line is the **original design intent**: a `cargo-entangle` tool and CI
+enforcement of the complete walkthrough, neither of which exists, and
+reproducible packages, which exist as described under "As implemented" below.
 
 ---
 
-*(Phase 2+ planned design below, not implemented in Phase 1)*
+*(Original design below. The commands are the design's; this table has the ones that exist.)*
+
+| Design | Today |
+|---|---|
+| `cargo entangle new <name>` | `entangle plugins new <name>` |
+| `cargo entangle build`, `package`, `sign --key <label>` | one command: `entangle plugins build <dir> [--key <file>]` |
+| `cargo entangle verify --rebuild` | `entangle plugins verify --rebuild` |
+| `entangle keys gen --label <label>` | the same; it writes to `~/.entangle/publishers/` |
+| `entangle trust add ed25519:… --label <label>` | `entangle keyring add <public_key_hex> --name <label>`, or `keys gen --trust` |
+| `entangle install <file>.tar.zst` | the same, or `entangle plugins install <file>.tar.zst` |
+| `entangle plugin start <name>` | none; a plugin runs when it is invoked (`entangle plugins invoke`) |
+| `entangle logs <name>` | the same |
+
+*The sample files below are the design's too. `entangle plugins new` writes other ones: its `entangle.toml` has `id = "<publisher>/<name>@<version>"` and `runtime = "wasm"` in `[plugin]`, but no `publisher`, no `implied_tier` and no `[runtime]` table. It writes no `wit/world.wit`, and `src/lib.rs` uses the macro of `entangle-sdk`.*
 
 **Step 1 — Install entangle** (per §9.1). Pick one (Linux example):
 
@@ -1482,7 +1547,7 @@ cargo entangle sign --key alice
 #         Detached Ed25519 signature over the SHA-256 of the.tar.zst.
 ```
 
-The `.tar.zst` exists after `package`; `sign` produces a sibling `.sig` file. Both are needed for `install`. the confusion ("where did the `.tar.zst` come from?") is fixed by promoting `package` to a first-class step. **Reproducible packaging.** `cargo entangle package` MUST produce a **byte-identical** `.tar.zst` from the same source on the same toolchain. This makes signature verification meaningful: a verifier (or a third-party rebuilder) can rebuild from source and confirm the bytes match what was signed. Implementation requirements:
+The `.tar.zst` exists after `package`; `sign` produces a sibling `.sig` file. Both are needed for `install`. *(Implementation note (deviation): the package contains a signature of the plugin, which every installation checks. The sibling `.sig` file is required for an `https://` source, not for a package file on disk.)* the confusion ("where did the `.tar.zst` come from?") is fixed by promoting `package` to a first-class step. **Reproducible packaging.** `cargo entangle package` MUST produce a **byte-identical** `.tar.zst` from the same source on the same toolchain. This makes signature verification meaningful: a verifier (or a third-party rebuilder) can rebuild from source and confirm the bytes match what was signed. Implementation requirements:
 
 | Determinism input | Mechanism |
 |---|---|
@@ -1494,9 +1559,9 @@ The `.tar.zst` exists after `package`; `sign` produces a sibling `.sig` file. Bo
 | Toolchain | `rust-toolchain.toml` MUST be present and pinned to a specific stable version (`channel = "1.83.0"` not `"stable"`). |
 | Filesystem locale | `LC_ALL=C` and `TZ=UTC` enforced in the package step. |
 
-**As implemented (deviations from the text above).** The shipped command is `entangle plugins build` (there is no `cargo-entangle` crate) and the rebuild check is `entangle plugins verify --rebuild <package> [--source <dir>]`. Differences: (a) timestamps use `--source-date-epoch`, else `SOURCE_DATE_EPOCH` (refused when it is not a number, `ENTANGLE-E0971`), else the fixed epoch 2024-01-01T00:00:00Z, not the last git commit time; the only timestamp in a package is `created_at` in the signature bundle, and the wasm is built with `--remap-path-prefix` for the project, path dependencies, the cargo target directory, `$CARGO_HOME`, `$RUSTUP_HOME` and the sysroot, and with crate identities (`-C metadata`) that `entangle` computes, because cargo's contain the absolute path of path dependencies; (b) the archive holds `entangle.toml`, `plugin.wasm`, `plugin.wasm.sig` and `provenance.json` (SHA-256 of the source tree, path dependencies and workspace files, git commit when available and whether the source was exactly that commit, toolchain, flags, crate-identity scheme, zstd version and threads) in that (alphabetical) order, written by `entangle-oci::pack`, not `tar-rs`; (c) `provenance.json` is not covered by the publisher signature, `verify --rebuild` is what checks it, every field, and it compares the bytes of the archive when the zstd versions are equal; (d) `--source` is a local directory; its git commit may be another one than the recorded, but its files must be those of the recorded commit, and `--clone` clones that directory's repository locally at the recorded commit (the package does not record where the source can be fetched from); (e) the packager validates both rules of the table before compiling: a `rust-toolchain.toml` must be present in the project or its cargo workspace root (a file further up does not count) with `channel` an exact `MAJOR.MINOR.PATCH` release, and `rustc -vV` in the project must report that release, so a `RUSTUP_TOOLCHAIN` or non-rustup override is refused too (`ENTANGLE-E0943`); `[build] wit_world` in `entangle.toml` and every `import`/`export`/`use`/`include` of another package's item in the `.wit` files of the project and of its path dependencies must name an exact `@x.y.z` (`ENTANGLE-E0942`, listing each as `file:line`). The check reads WIT source: the project's, its path dependencies', and the files their `wit_bindgen::generate!` names by `path:` (the SDK reads `crates/entangle-wit/wit` that way; it is not a cargo path dependency), with whitespace between tokens ignored; inline WIT in Rust macros and the component binary's import names are not inspected. A compiler wrapper or other `rustc` (`RUSTC`, `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC*`, `[build] rustc`/`rustc-wrapper` in `.cargo/config.toml` up to the workspace root) and a directory with both `rust-toolchain` and `rust-toolchain.toml` are refused (`ENTANGLE-E0943`). Outside the project, a wrapper in a cargo configuration file is overridden, `CARGO_PROFILE_*` variables are removed, and `[profile.release]`, `[patch]`, `paths` or a wasm `linker` are refused (`ENTANGLE-E0970`). These rules are hard errors for `plugins build`; catalog self-builds (`plugins install NAME`, `quickstart`) and the rebuild of `verify --rebuild` only warn. Pre-built artifacts (`--wasm`/`--bin`) skip them and `provenance.json` records `"prebuilt": true`; (f) native plugins (`plugin.bin`) are built with the same recipe and get the same archive (`entangle.toml`, `plugin.bin`, `plugin.bin.sig`, `provenance.json`, the last also recording the host triple). They reproduce byte for byte on the same kind of host (tested from two directories, and by `verify --rebuild`), but not across hosts: the executable is linked by the system linker against the system C runtime, which the packager does not pin, so native packages are outside ATC-PKG-2; (g) `--threads N` compresses the tar stream as N independent zstd frames on N threads (the bundled zstd is built without its multithreading), with the warning the table asks for; the output is stable for a given N and differs between values of N; (h) the build also writes `<name>-<version>.tar.zst.sig`, the detached signature of §3.6 path B: a TOML document (format version 2) with the publisher fingerprint, the plugin id, the archive's SHA-256 and an Ed25519 signature over a domain prefix, the plugin id, a NUL and that hash (not a bare 64-byte file).
+**As implemented (deviations from the text above).** The shipped command is `entangle plugins build` (there is no `cargo-entangle` crate) and the rebuild check is `entangle plugins verify --rebuild <package> [--source <dir>]`. Differences: (a) timestamps use `--source-date-epoch`, else `SOURCE_DATE_EPOCH` (refused when it is not a number, `ENTANGLE-E0971`), else the fixed epoch 2024-01-01T00:00:00Z, not the last git commit time; the only timestamp in a package is `created_at` in the signature bundle, and the wasm is built with `--remap-path-prefix` for the project, path dependencies, the cargo target directory, `$CARGO_HOME`, `$RUSTUP_HOME` and the sysroot, and with crate identities (`-C metadata`) that `entangle` computes, because cargo's contain the absolute path of path dependencies; (b) the archive holds `entangle.toml`, `plugin.wasm`, `plugin.wasm.sig` and `provenance.json` (SHA-256 of the source tree, path dependencies and workspace files, git commit when available and whether the source was exactly that commit, toolchain, flags, crate-identity scheme, zstd version and threads) in that (alphabetical) order, written by `entangle-oci::pack`, not `tar-rs`; (c) `provenance.json` is not covered by the publisher signature, `verify --rebuild` is what checks it, every field, and it compares the bytes of the archive when the zstd versions are equal; (d) `--source` is a local directory; its git commit may be another one than the recorded, but its files must be those of the recorded commit, and `--clone` clones that directory's repository locally at the recorded commit (the package does not record where the source can be fetched from); (e) the packager validates both rules of the table before compiling: a `rust-toolchain.toml` must be present in the project or its cargo workspace root (a file further up does not count) with `channel` an exact `MAJOR.MINOR.PATCH` release, and `rustc -vV` in the project must report that release, so a `RUSTUP_TOOLCHAIN` or non-rustup override is refused too (`ENTANGLE-E0943`); `[build] wit_world` in `entangle.toml` and every `import`/`export`/`use`/`include` of another package's item in the `.wit` files of the project and of its path dependencies must name an exact `@x.y.z` (`ENTANGLE-E0942`, listing each as `file:line`). The check reads WIT source: the project's, its path dependencies', and the files their `wit_bindgen::generate!` names by `path:` (the SDK reads `crates/entangle-wit/wit` that way; it is not a cargo path dependency), with whitespace between tokens ignored; inline WIT in Rust macros and the component binary's import names are not inspected. A compiler wrapper or other `rustc` (`RUSTC`, `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC*`, `[build] rustc`/`rustc-wrapper` in `.cargo/config.toml` up to the workspace root) and a directory with both `rust-toolchain` and `rust-toolchain.toml` are refused (`ENTANGLE-E0943`). Outside the project, a wrapper in a cargo configuration file is overridden, `CARGO_PROFILE_*` variables are removed, and `[profile.release]`, `[patch]`, `paths` or a wasm `linker` are refused (`ENTANGLE-E0970`). `ENTANGLE-E0943` and `ENTANGLE-E0970` are hard errors for `plugins build`; catalog self-builds (`plugins install NAME`, `quickstart`) and the rebuild of `verify --rebuild` only warn about them. `ENTANGLE-E0942` is a hard error in all of these. Pre-built artifacts (`--wasm`/`--bin`) skip the toolchain rules, `--wasm` still checks the WIT versions of the project directory, and `provenance.json` records `"prebuilt": true`; (f) native plugins (`plugin.bin`) are built with the same recipe and get the same archive (`entangle.toml`, `plugin.bin`, `plugin.bin.sig`, `provenance.json`, the last also recording the host triple). They reproduce byte for byte on the same kind of host (tested from two directories, and by `verify --rebuild`), but not across hosts: the executable is linked by the system linker against the system C runtime, which the packager does not pin, so native packages are outside ATC-PKG-2; (g) `--threads N` compresses the tar stream as N independent zstd frames on N threads (the bundled zstd is built without its multithreading), with the warning the table asks for; the output is stable for a given N and differs between values of N; (h) the build also writes `<name>-<version>.tar.zst.sig`, the detached signature of §3.6 path B: a TOML document (format version 2) with the publisher fingerprint, the plugin id, the archive's SHA-256 and an Ed25519 signature over a domain prefix, the plugin id, a NUL and that hash (not a bare 64-byte file).
 
-**CI verification.** `.github/workflows/reproducibility.yml` runs `cargo entangle package` twice in series in the same workspace and asserts `sha256` of the two `.tar.zst` outputs match. A separate matrix job runs the build on Ubuntu-22.04, Ubuntu-24.04, and macOS-14 with the pinned toolchain and asserts the hashes match across hosts (this catches non-deterministic dependency-tree resolution). *(Implementation note: the matrix uses macOS 15 instead of macOS 14, because GitHub retired the macOS 14 runner image on 2 November 2026.)* A regression that breaks reproducibility is a P0 release-blocker, documented in `docs/release/reproducibility-checklist.md`. **Third-party rebuild surface.** Any user can run `cargo entangle verify --rebuild./hello-world-0.1.0.tar.zst` to:
+**CI verification.** `.github/workflows/reproducibility.yml` runs `cargo entangle package` twice in series in the same workspace and asserts `sha256` of the two `.tar.zst` outputs match. A separate matrix job runs the build on Ubuntu-22.04, Ubuntu-24.04, and macOS-14 with the pinned toolchain and asserts the hashes match across hosts (this catches non-deterministic dependency-tree resolution). *(Implementation note: the matrix uses macOS 15 instead of macOS 14, because GitHub retired the macOS 14 runner image on 2 November 2026. The workflow runs `entangle plugins build`, and the two builds of the first job run in two different directories, so that a path left in the output is found too.)* A regression that breaks reproducibility is a P0 release-blocker, documented in `docs/release/reproducibility-checklist.md`. **Third-party rebuild surface.** Any user can run `cargo entangle verify --rebuild./hello-world-0.1.0.tar.zst` to:
 1. Extract the source manifest.
 
 2. Re-clone the source at the recorded commit.
@@ -1516,7 +1581,7 @@ entangle logs hello-world
 # → "hello from hello-world"
 ```
 
-In this planned design, the walkthrough would be end-to-end CI-tested on every commit: the CI invocation would run all of the above (Step 1 using a pre-installed daemon) and assert the final log line equals `hello from hello-world`, so that any regression breaking the walkthrough breaks CI. None of this is implemented today — see the Phase-1 status note at the top of §9.3 for what actually runs.
+In this design, the walkthrough would be end-to-end CI-tested on every commit: the CI invocation would run all of the above (Step 1 using a pre-installed daemon) and assert the final log line equals `hello from hello-world`, so that any regression breaking the walkthrough breaks CI. That CI job does not exist — see "What CI actually enforces today" above for what runs.
 
 ### 9.4 Daemon mode, config, telemetry
 
@@ -1530,48 +1595,50 @@ Daemon: `entangled` runs as the `entangle` user, drops privileges. Systemd unit 
 
 ```toml
 [node]
-data_dir   = "/var/lib/entangle"
-identity   = "/var/lib/entangle/identity.key"
-label      = "alice-laptop"
+label = "alice-laptop"
 
 [mesh]
-listen           = ["0.0.0.0:11431"]
-transports       = ["local", "tailscale", "iroh"]   # node participates in these; ordered preference
-preferred        = "local"                          # tie-breaker when multiple are reachable
-chitchat-profile = "home"
-
-[mesh.local]
-mdns             = true
-
-[mesh.iroh]
-pkarr            = true
-relay            = "default"
+transports = ["local", "tailscale", "iroh"]   # tried in this order
+preferred  = "local"                          # tried first when several reach a peer
+multi_node = true                             # the daemon starts only with a paired device in peers.toml
 
 [mesh.tailscale]
-enabled          = true                             # auto-detected on by `entangle init --transport tailscale`
-acl-mode         = "entangle-on-top"                  # or "tailscale-only"; default is entangle-on-top
-magicdns-suffix  = "auto"                           # parsed from `tailscale status --json`
+enabled  = true                               # set by `entangle init --transport tailscale`
+port     = 41643                              # TCP port on the tailnet
+acl-mode = "entangle-on-top"                  # or "trust-tailnet" (alias "tailscale-only")
 
-[plugins.builtin]
-mesh-local       = "enabled"
-mesh-iroh        = "enabled"
-mesh-tailscale   = "enabled"
-storage-local    = "enabled"
-observability    = "enabled"
+[scheduler]
+bind  = "0.0.0.0:11431"                       # UDP address of `local` and `iroh`; default: a random port
+relay = true                                  # `iroh`: use the public relays; `relay_urls` names others
 
 [trust]
-publishers   = ["ed25519:abc...", "ed25519:def..."]
-entangle.peers = ["ed25519:peer1...", "ed25519:peer2..."]   # mandatory for multi-node modes
+require_capability_tokens = true              # default; see §6.6
 
 [security]
 max_tier_allowed = 5         # ceiling on plugin tiers loadable on this daemon (1..=5)
-                              # default: 5 (no cap). Set 3 to forbid native plugins entirely.
-                              # See §9.4.1 for use cases.
+                             # default: 5 (no cap). Set 3 to forbid native plugins entirely.
+                             # See §9.4.1 for use cases.
 
-[telemetry]
-opt_in   = false
-endpoint = "https://telemetry.entanglement.dev"
+[telemetry.otlp]
+enabled  = false                              # default; trace export to a collector you run
+endpoint = "http://localhost:4318"
 ```
+
+*Implementation note (deviation): the daemon's parser and its checks of the values accept the example above (test `crates/entangle-bin/tests/spec_config_example.rs`). Because of `multi_node = true`, the daemon starts with it only after a device is paired (`ENTANGLE-E0050` otherwise), and `entangle config validate` refuses it until then (`ENTANGLE-E0882`). docs/operations.md §2 describes the keys. The design had further keys. The daemon refuses a file that contains one of them:*
+
+| Key of the design | What the program has |
+|---|---|
+| `[node] data_dir`, `identity` | not implemented, see the note above |
+| `[mesh] listen` | `[scheduler] bind` for `local` and `iroh`, `[mesh.tailscale] port` for the tailnet |
+| `[mesh] chitchat-profile` | nothing: there is no gossip membership (§6.4.1) |
+| `[mesh.local] mdns` | `"local"` in `[mesh] transports` |
+| `[mesh.iroh] pkarr` | nothing: pkarr is not used |
+| `[mesh.iroh] relay` | `[scheduler] relay` and `relay_urls` |
+| `[mesh.tailscale] magicdns-suffix` | nothing: the transport dials tailnet addresses |
+| `[plugins.builtin]` | nothing: these components are part of the daemon, not plugins; transports are chosen in `[mesh] transports`, and `tailscale` also needs `[mesh.tailscale] enabled = true` |
+| `[trust] publishers` | the file `keyring.toml` (`entangle keyring`) |
+| `[trust] entangle.peers` | the file `peers.toml` (`entangle pair`, `entangle mesh trust`) |
+| `[telemetry] opt_in`, `endpoint` | nothing is sent to the project; `[telemetry.otlp]` exports traces to your own collector |
 
 Telemetry: opt-in, anonymous, never plugin payloads or agent prompts.
 
@@ -1587,6 +1654,8 @@ Operators frequently need to forbid entire tiers globally — not just per-plugi
 
 - At install time: `entangle install` rejects any plugin whose declared tier > `max_tier_allowed`. The error names the policy: `error: plugin 'agent-host-claude-code' declares tier=5; this daemon caps at max_tier_allowed=3 (configured in /etc/entangle/config.toml). Edit the config to raise the ceiling, or install a lower-tier alternative.`
 - At runtime: a plugin whose tier was raised by an upgrade past the cap is **suspended** (not unloaded — handles preserved) until the cap is raised or the plugin is downgraded. The daemon emits a structured warning per occurrence.
+
+  *Implementation note (deviation): there is no suspended state. Loading a version whose tier is above the cap is refused with `ENTANGLE-E0043`, and the version that is loaded keeps running. The caller gets this error; the daemon writes no warning to its log. A plugin recorded from an earlier run whose tier is above the cap is not loaded at the start of the daemon, which logs a warning (`ENTANGLE-E0784`). It stays recorded and is tried again at the next start; raising the cap does not load it by itself.*
 
 - The cap can be **raised** by editing `config.toml` and running `entangle config reload` (which is itself a privileged, audited operation — only the `entangle` user can do it).
 
@@ -1644,7 +1713,7 @@ Human-readable strings in the Entanglement CLI fall into two categories that  tr
 {"level":"error","code":"ENTANGLE-E0042","plugin":"scheduler","message":"plugin declares tier=2 but uses capability 'mesh.peer' which requires tier >= 3","at":"entangle-manifest::validate"}
 ```
 
-**Accessibility — screen-reader testing for the init wizard.** The `init` wizard is the user's first interaction. The project commits to **at least one** screen-reader pass per minor release (VoiceOver on macOS, Orca on Linux) by a contributor familiar with the tool. The wizard avoids ANSI cursor games (no curses-style overwriting); each prompt is a discrete line; option lists are linear; the QR code (§6.3) is presented with an accompanying SHA-256 hex line so it is fully usable without the visual code. The CI pipeline includes a "no-color, no-unicode" run of the init wizard to catch regressions. A11y for the powerbox prompt is the highest-stakes case (security-critical UI). The powerbox is prompt deliberately minimal: question, capability, scope, rationale, [Y]es/[n]o/[c]ustomize/[l]earn-more. No tables, no animations. A future `gettext` catalog will be added to the `entangle-i18n` crate (reserved on crates.io); the build system already loads catalogues if present so adding a translation is purely additive.
+**Accessibility — screen-reader testing for the init wizard.** The `init` wizard is the user's first interaction. The project commits to **at least one** screen-reader pass per minor release (VoiceOver on macOS, Orca on Linux) by a contributor familiar with the tool. The wizard avoids ANSI cursor games (no curses-style overwriting); each prompt is a discrete line; option lists are linear; the QR code (§6.3) is presented with an accompanying SHA-256 hex line so it is fully usable without the visual code. The CI pipeline includes a "no-color, no-unicode" run of the init wizard to catch regressions. A11y for the powerbox prompt is the highest-stakes case (security-critical UI). The powerbox is prompt deliberately minimal: question, capability, scope, rationale, [Y]es/[n]o/[c]ustomize/[l]earn-more. No tables, no animations. A future `gettext` catalog will be added to the `entangle-i18n` crate (reserved on crates.io); the build system already loads catalogues if present so adding a translation is purely additive. *Implementation note: neither exists yet. There is no `entangle-i18n` crate in the workspace, and nothing loads catalogues.*
 
 ### 9.5 Maintenance plugin scope
 
@@ -1673,8 +1742,8 @@ optional `/metrics` endpoint and over the `metrics/export` RPC (which
 `entangle metrics` prints); the built-in OTLP/HTTP exporter; `entangle diag
 mesh`, a mesh reachability report backed by the `diag/mesh` RPC; and `entangle
 doctor`, which runs structured health checks (identity, config, keyring,
-peers, daemon reachability, OS sandbox, disk space, clock skew, and more; see
-`crates/entangle-cli/src/cmd/doctor.rs`).
+peers, daemon reachability, OS sandbox, disk space and clock skew, among
+others; see `crates/entangle-cli/src/cmd/doctor.rs`).
 
 `entangle logs` and `entangle trace task` also ship (see **As implemented**
 below); `entangle upgrade` is planned design and does not exist yet. Everything
@@ -1684,13 +1753,15 @@ the **Backup** paragraph below in one respect: plugin data directories are not
 archived and there is no include/exclude list (only `--include-config` for
 `config.toml`).
 
-**Logs:** structured JSON to stderr by default. systemd captures via journald; macOS via `os_log`; Docker via stdout. Per-plugin log streams visible via `entangle logs <plugin-id> [--follow]`. Rotation handled by the host's logger or by the maintenance plugin. **Metrics:** the daemon serves a Prometheus `/metrics` endpoint (`[metrics] enabled = true`; loopback only unless `allow_non_loopback = true`). It is built into `entangled`, not a separate `observability` plugin. Standard metrics: capability grants and denials, plugin uptime, mesh peer count, scheduler in-flight tasks (the dispatcher has no queue to measure), biscuit verification latency, and `entangle_mesh_tailscale_state{state}`; `entangle metrics` prints the same text over RPC. Full catalogue: `docs/operations.md` §14. **Tracing:** an OTLP/HTTP exporter with JSON encoding, built in and optional (`[telemetry.otlp]`; `http://` endpoints only). Span propagation across the mesh uses a W3C `traceparent` carried as an optional extension of the one-shot task request on the scheduler ALPN (`entangle/scheduler/1`), not on every `entangle/*` ALPN. `entangle trace task <id>` prints a task's span tree from the daemon's in-memory span store (see **As implemented** below). **Upgrade:** `entangle upgrade` updates the binary atomically (downloads to side path, swaps symlink, restarts via supervisor). Plugins re-instantiate. Mesh re-converges in <10s. Daemon downtime: typically 1–2s. **Backup:** `entangle backup --to <path>` packages identity + trust + paired peers (and optionally `config.toml`); plugin data dirs are not included (deviation, see Status above). Encrypted. `entangle restore --from` restores onto a fresh install. **Disaster recovery:** lost laptop → restore from backup on new device → mesh peers see the same NodeId via the restored identity; OR rotate identity (§6.5) and let peers migrate. `entangle diag mesh` checks reachability and prints a triage report.
+**Logs:** structured JSON to stderr by default. systemd captures via journald; macOS via `os_log`; Docker via stdout. Per-plugin log streams visible via `entangle logs <plugin-id> [--follow]`. Rotation handled by the host's logger or by the maintenance plugin. **Metrics:** the daemon serves a Prometheus `/metrics` endpoint (`[metrics] enabled = true`; loopback only unless `allow_non_loopback = true`). It is built into `entangled`, not a separate `observability` plugin. Standard metrics: capability grants and denials, plugin uptime, mesh peer count, scheduler in-flight tasks (the dispatcher has no queue to measure), biscuit verification latency, capability-token checks on requests from peers (`entangle_remote_capability_checks_total{path,outcome}`), and `entangle_mesh_tailscale_state{state}`; `entangle metrics` prints the same text over RPC. Full catalogue: `docs/operations.md` §14. **Tracing:** an OTLP/HTTP exporter with JSON encoding, built in and optional (`[telemetry.otlp]`; `http://` endpoints only). Span propagation across the mesh uses a W3C `traceparent` carried as an optional extension of the one-shot task request on the scheduler ALPN (`entangle/scheduler/1`), not on every `entangle/*` ALPN. `entangle trace task <id>` prints a task's span tree from the daemon's in-memory span store (see **As implemented** below). **Upgrade:** `entangle upgrade` updates the binary atomically (downloads to side path, swaps symlink, restarts via supervisor). Plugins re-instantiate. Mesh re-converges in <10s. Daemon downtime: typically 1–2s. **Backup:** `entangle backup --to <path>` packages identity + trust + paired peers (and optionally `config.toml`); plugin data dirs are not included (deviation, see Status above). Encrypted. `entangle restore --from` restores onto a fresh install. **Disaster recovery:** lost laptop → restore from backup on new device → mesh peers see the same NodeId via the restored identity; OR rotate identity (§6.5) and let peers migrate. `entangle diag mesh` checks reachability and prints a triage report.
+
+*Implementation note (deviation): nothing writes to `os_log`. On macOS the launchd agent writes the daemon's output to `~/Library/Logs/entangled.log`, and the Homebrew service writes it to `var/log/entangled.log` below the Homebrew prefix (docs/operations.md §34).*
 
 **As implemented (logs and traces).** `entangle logs <plugin-id|scheduler|mesh|gateway|daemon> [--follow] [--filter] [--level] [--since] [--json]` reads bounded in-memory ring buffers inside `entangled` (`[logs]`: 1000 lines per plugin and per subsystem by default), filled by a `tracing` layer and by captured plugin output (wasm stdout, stderr and `log` calls; native stderr), over the `logs/read` RPC with a cursor and a long-poll for `--follow`. Differences from the text above: the buffers are not persisted (they start empty at every daemon start; journald and the console remain the durable record), `--filter` matches an event name exactly or a substring of the message, target or fields, and secrets are redacted by pattern before they are stored. `entangle trace task <id>` reads a bounded in-memory span store (`[telemetry.trace_store]`) over the `trace/get` RPC, fed by the same span pipeline as the OTLP exporter and working without a collector; each node holds only its own spans, and the output says when part of a trace lives on a peer. `entangle compute dispatch` prints the task id to look up. `entangle logs gateway` reads the audit files of agent sessions instead, without the daemon: the gateway runs in `entangle agent run` (§8.3). Details and limits: `docs/operations.md` §14d and §14e.
 
 ### 9.7 License
 
-Apache-2.0 OR MIT (dual). Closes. ---
+Apache-2.0 OR MIT (dual). Closes. *Implementation note (deviation): `Cargo.toml` and `LICENSE` name only Apache-2.0. The MIT text is not in the repository.* ---
 
 ## 10. Crate Layout
 
