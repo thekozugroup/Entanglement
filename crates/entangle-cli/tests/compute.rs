@@ -620,6 +620,15 @@ fn compute_stream_leaves_the_relay_to_a_running_daemon() {
     assert!(relay.accept().is_err(), "connected to the relay");
 
     drop(daemon);
+    // Nor when it is not known whether a daemon runs.
+    let lock = dir.join("sock.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let err = stream();
+    assert!(err.contains("ENTANGLE-E0869"), "{err}");
+    assert!(relay.accept().is_err(), "connected to the relay");
+    std::fs::remove_dir(&lock).unwrap();
+
     let err = stream();
     assert!(!err.contains("only direct addresses"), "{err}");
     assert!(relay.accept().is_ok(), "the relay was not used: {err}");

@@ -134,6 +134,19 @@ async fn nothing_changes_while_a_daemon_cannot_be_asked() {
     assert_eq!(config(&home), "# mine\n");
 }
 
+/// A lock that cannot be taken does not show that no daemon runs.
+#[test]
+fn purge_deletes_nothing_when_the_lock_cannot_be_opened() {
+    let (home, socket) = home("# mine\n");
+    std::fs::create_dir(entangle_fsutil::lock_path(&socket)).unwrap();
+    let out = run(home.path(), &["uninstall", "--purge", "--yes"]);
+    assert!(!out.status.success());
+    for part in ["ENTANGLE-E0890", "ENTANGLE-E0869", "sock.lock"] {
+        assert!(text(&out).contains(part), "{part}: {}", text(&out));
+    }
+    assert_eq!(config(&home), "# mine\n");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn plugins_disable_waits_for_a_daemon_that_is_starting() {
     let (home, socket) = home("");

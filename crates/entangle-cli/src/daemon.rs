@@ -6,6 +6,7 @@
 //! ask the daemon's lock ([`DaemonLock`]) and not only the socket.
 
 use std::future::Future;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
@@ -60,14 +61,19 @@ where
     }
 }
 
-/// Whether a daemon uses the state directory now, or that cannot be found out.
-/// Creates nothing: where no daemon has ever run there is neither a lock file
-/// nor a socket.
-pub(crate) async fn is_in_use() -> bool {
+/// Whether a daemon uses the state directory now; an error if that cannot be
+/// found out. Creates nothing: where no daemon has ever run there is neither a
+/// lock file nor a socket.
+pub(crate) async fn is_in_use() -> Result<bool, OwnershipError> {
     let socket = RpcClient::default_socket();
-    (lock_path(&socket).exists() || socket.exists())
-        && matches!(
-            DaemonLock::for_socket(&socket).await,
-            Err(OwnershipError::InUse { .. } | OwnershipError::Probe { .. })
-        )
+    let is_missing = |path: &Path| matches!(path.try_exists(), Ok(false));
+    if is_missing(&lock_path(&socket)) && is_missing(&socket) {
+        return Ok(false);
+    }
+    match DaemonLock::for_socket(&socket).await {
+        // The daemon refuses to start with something else in place of its socket.
+        Ok(_) | Err(OwnershipError::NotASocket { .. }) => Ok(false),
+        Err(OwnershipError::InUse { .. }) => Ok(true),
+        Err(e @ (OwnershipError::Lock { .. } | OwnershipError::Probe { .. })) => Err(e),
+    }
 }
