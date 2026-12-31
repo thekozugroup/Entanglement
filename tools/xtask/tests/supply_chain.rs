@@ -1,0 +1,246 @@
+//! Spec §10.1: the direct dependencies of the trust layer are pinned, and the
+//! commands of CI use the committed lockfiles.
+//!
+//! The trust layer is the crate list of `docs/trust-footprint.toml` and the
+//! first-party crates that those depend on.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use toml::Table;
+
+/// Plugin workspaces build this crate with lockfiles of their own, so it states
+/// ranges. Other crates of the trust layer pin the same dependencies.
+const GUEST_FACING: &str = "entangle-types";
+
+/// Named as pinned by the mesh table of spec §10.1. Not in the trust layer.
+const PINNED_TRANSPORT: &[&str] = &["iroh", "mdns-sd"];
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read(path: &str) -> String {
+    let path = repo_root().join(path);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn table(path: &str) -> Table {
+    read(path)
+        .parse()
+        .unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+/// The manifests of the workspace members, by package name.
+fn members(root: &Table) -> BTreeMap<String, Table> {
+    root["workspace"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|dir| {
+            let manifest = table(&format!("{}/Cargo.toml", dir.as_str().unwrap()));
+            let name = manifest["package"]["name"].as_str().unwrap().to_owned();
+            (name, manifest)
+        })
+        .collect()
+}
+
+/// Every entry of the tables that end up in a build: `dependencies` and
+/// `build-dependencies`, for all targets. Test dependencies are left out.
+fn dependencies(manifest: &Table) -> Vec<(&str, &toml::Value)> {
+    let targets = manifest
+        .get("target")
+        .and_then(|t| t.as_table())
+        .into_iter()
+        .flat_map(|t| t.values().filter_map(|v| v.as_table()));
+    std::iter::once(manifest)
+        .chain(targets)
+        .flat_map(|t| {
+            ["dependencies", "build-dependencies"]
+                .into_iter()
+                .filter_map(|kind| t.get(kind)?.as_table())
+        })
+        .flat_map(|t| t.iter().map(|(name, spec)| (name.as_str(), spec)))
+        .collect()
+}
+
+/// The listed crates and every first-party crate they depend on.
+fn trust_layer(listed: &[String], members: &BTreeMap<String, Table>) -> BTreeSet<String> {
+    let mut todo = listed.to_vec();
+    let mut layer = BTreeSet::new();
+    while let Some(name) = todo.pop() {
+        let manifest = members
+            .get(&name)
+            .unwrap_or_else(|| panic!("{name} is not a workspace member"));
+        if !layer.insert(name) {
+            continue;
+        }
+        for (dependency, _) in dependencies(manifest) {
+            if members.contains_key(dependency) {
+                todo.push(dependency.to_owned());
+            }
+        }
+    }
+    layer
+}
+
+/// `=x.y.z`, with all three numbers.
+fn is_exact(requirement: &str) -> bool {
+    let Some(version) = requirement.strip_prefix('=') else {
+        return false;
+    };
+    let version = version.split(['-', '+']).next().unwrap_or_default();
+    let numbers: Vec<_> = version.split('.').collect();
+    numbers.len() == 3 && numbers.iter().all(|n| n.parse::<u64>().is_ok())
+}
+
+/// The requirement of an entry of `[workspace.dependencies]`.
+fn requirement(spec: &toml::Value) -> Option<&str> {
+    spec.as_str()
+        .or_else(|| spec.get("version").and_then(|v| v.as_str()))
+}
+
+/// What is not pinned, one line each.
+fn unpinned(
+    layer: &BTreeSet<String>,
+    members: &BTreeMap<String, Table>,
+    workspace: &Table,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut inherited = BTreeSet::new();
+    for name in layer.iter().filter(|n| *n != GUEST_FACING) {
+        for (dependency, spec) in dependencies(&members[name]) {
+            if members.contains_key(dependency) {
+                continue;
+            }
+            if spec.get("workspace").and_then(|w| w.as_bool()) == Some(true) {
+                inherited.insert(dependency);
+            } else {
+                problems.push(format!(
+                    "{name}: {dependency} does not inherit the workspace pin"
+                ));
+            }
+        }
+    }
+    let guest = layer
+        .contains(GUEST_FACING)
+        .then(|| dependencies(&members[GUEST_FACING]))
+        .unwrap_or_default();
+    for (dependency, _) in guest {
+        if !members.contains_key(dependency) && !inherited.contains(dependency) {
+            problems.push(format!(
+                "{GUEST_FACING}: no other crate of the trust layer pins {dependency}"
+            ));
+        }
+    }
+    for dependency in inherited {
+        let found = workspace.get(dependency).and_then(requirement);
+        if !found.is_some_and(is_exact) {
+            problems.push(format!("{dependency}: {found:?} is not `=x.y.z`"));
+        }
+    }
+    problems
+}
+
+#[test]
+fn direct_dependencies_of_the_trust_layer_are_pinned() {
+    let root = table("Cargo.toml");
+    let members = members(&root);
+    let listed: Vec<String> = table("docs/trust-footprint.toml")["crates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|path| {
+            let path = path.as_str().unwrap();
+            path.rsplit('/').next().unwrap().to_owned()
+        })
+        .collect();
+    let layer = trust_layer(&listed, &members);
+    assert!(layer.len() >= listed.len(), "{layer:?}");
+
+    let workspace = root["workspace"]["dependencies"].as_table().unwrap();
+    let problems = unpinned(&layer, &members, workspace);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+
+    for name in PINNED_TRANSPORT {
+        let found = workspace.get(*name).and_then(requirement);
+        assert!(found.is_some_and(is_exact), "{name}: {found:?}");
+    }
+}
+
+#[test]
+fn the_pin_check_reports_ranges_and_local_requirements() {
+    let parse = |text: &str| text.parse::<Table>().unwrap();
+    let members: BTreeMap<String, Table> = [
+        (
+            "kernel",
+            "[dependencies]\n\
+             ranged.workspace = true\n\
+             own = \"=1.0.0\"\n\
+             pinned.workspace = true\n\
+             [target.'cfg(unix)'.dependencies]\n\
+             unix.workspace = true\n\
+             [dev-dependencies]\n\
+             test-only = \"1\"\n\
+             [dependencies.helper]\n\
+             workspace = true\n",
+        ),
+        ("helper", "[build-dependencies]\nbuilder.workspace = true\n"),
+        (GUEST_FACING, "[dependencies]\nalone = \"1\"\n"),
+        ("outside", "[dependencies]\nloose = \"1\"\n"),
+    ]
+    .into_iter()
+    .map(|(name, text)| (name.to_owned(), parse(text)))
+    .collect();
+    let workspace = parse(
+        "ranged = \"1\"\n\
+         pinned = { version = \"=1.2.3\" }\n\
+         unix = \"~0.2\"\n\
+         builder = \"=2\"\n",
+    );
+
+    let layer = trust_layer(&["kernel".to_owned(), GUEST_FACING.to_owned()], &members);
+    assert!(layer.contains("helper") && !layer.contains("outside"));
+    assert_eq!(
+        unpinned(&layer, &members, &workspace),
+        [
+            "kernel: own does not inherit the workspace pin",
+            "entangle-types: no other crate of the trust layer pins alone",
+            "builder: Some(\"=2\") is not `=x.y.z`",
+            "ranged: Some(\"1\") is not `=x.y.z`",
+            "unix: Some(\"~0.2\") is not `=x.y.z`",
+        ]
+    );
+}
+
+/// `crates/entangle-cli/tests/workflows.rs` checks the commands written in the
+/// workflows. These are the ones they run through an alias or a script.
+#[test]
+fn the_xtask_alias_and_the_fixture_scripts_are_locked() {
+    let alias = table(".cargo/config.toml")["alias"]["xtask"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(alias.split_whitespace().any(|a| a == "--locked"), "{alias}");
+
+    let mut scripts = vec![repo_root().join("crates/entangle-scheduler/tests/fixtures/build.sh")];
+    let sources = repo_root().join("crates/entangle-host/fixtures-src");
+    for entry in std::fs::read_dir(sources).unwrap() {
+        let script = entry.unwrap().path().join("build.sh");
+        if script.is_file() {
+            scripts.push(script);
+        }
+    }
+    assert!(scripts.len() > 3, "{scripts:?}");
+    for script in scripts {
+        let text = std::fs::read_to_string(&script).unwrap();
+        let mut builds = 0;
+        for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            if line.contains("cargo build") {
+                builds += 1;
+                assert!(line.contains("--locked"), "{}: {line}", script.display());
+            }
+        }
+        assert!(builds > 0, "{} builds nothing", script.display());
+    }
+}

@@ -1694,6 +1694,8 @@ LOC count of first-party crates is half the story. The actual security-review su
 
 - **vendored**: source is committed to the monorepo as a git subtree (currently only `wasmtime`); patches are applied on our schedule. **Honest framing:** the *first-party* L1+L2 LOC budget (<25k) is small. The *real* trust footprint, including transitive deps, is dominated by Wasmtime (~hundreds of kLOC of Cranelift + WASI implementations). We don't pretend otherwise. The discipline is: minimize first-party trust, vendor and pin the largest transitive trust dep, and track upstream security disclosures for every dep in this table. The full audit list lives in `docs/supply-chain/` and is reviewed yearly. ---
 
+*Implementation note: the direct third-party dependencies of the trust layer (the crates of `docs/trust-footprint.toml` and the first-party crates that they depend on), and `iroh` and `mdns-sd`, are pinned with `=x.y.z` in the root `Cargo.toml`; `tools/xtask/tests/supply_chain.rs` checks this. `entangle-types` states ranges, and so does `entangle-sdk`, because plugin projects build both with lockfiles of their own. Dependencies that only crates outside the trust layer use have ranges. `Cargo.lock` fixes every other version, and the build and test commands of CI use `--locked`. wasmtime is not vendored. The tables above name some crates that are not used; `Cargo.toml` is the list.*
+
 ## 11. Threat Model
 
 | # | Threat | Mitigation |

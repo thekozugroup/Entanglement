@@ -7,7 +7,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
 rustup target add wasm32-wasip2 --toolchain 1.91 >/dev/null 2>&1 || true
-rustup run 1.91 cargo build --release --target wasm32-wasip2
+rustup run 1.91 cargo build --release --target wasm32-wasip2 --locked
 DEST="$HERE/../../tests/fixtures"
 mkdir -p "$DEST"
 cp target/wasm32-wasip2/release/hello_pong.wasm "$DEST/hello-pong.wasm"
