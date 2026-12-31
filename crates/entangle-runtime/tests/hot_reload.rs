@@ -1186,7 +1186,7 @@ async fn a_load_asks_again_after_the_compilation() {
     k.load_plugin_from_dir(&v1).await.unwrap();
     let e = k.load_plugin_if(&v2, opts, None, &disable(&id2)).await;
     assert!(matches!(e, Err(RuntimeError::PluginDisabled(_))), "{e:?}");
-    assert_eq!(k.list_plugins(), [id1.clone()]);
+    assert_eq!(k.list_plugins(), std::slice::from_ref(&id1));
     assert_eq!(k.broker().registered_tiers().len(), 1);
     let data = f.root.join("data/plugins").join(&id1.publisher);
     let migrated = data.join(&id1.name).join("migrated");
@@ -1201,5 +1201,5 @@ async fn a_load_asks_again_after_the_compilation() {
     };
     let done = k.load_plugin_if(&v2, opts, None, &disable_late).await;
     assert!(done.unwrap().replaced.unwrap().migrated);
-    assert_eq!(k.list_plugins(), [id2.clone()]);
+    assert_eq!(k.list_plugins(), std::slice::from_ref(&id2));
 }
