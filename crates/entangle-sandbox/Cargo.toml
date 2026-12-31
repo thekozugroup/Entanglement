@@ -35,6 +35,6 @@ tempfile = { workspace = true }
 # exec one. Never installed or shipped.
 [[bin]]
 name = "entangle-sandbox-testchild"
-path = "src/bin/testchild.rs"
+path = "tests/programs/testchild.rs"
 test = false
 doc = false
