@@ -32,6 +32,8 @@ pub struct PairNetwork {
     pub relays: PairingRelays,
     /// Why there are none (empty if there are some).
     no_relays: String,
+    /// `"iroh"` is in `[mesh] transports`.
+    iroh: bool,
     /// The tailnet, if the `mesh.tailscale` transport is on.
     pub tailnet: Option<Tailnet>,
     /// `[scheduler] bind`, if it fixes a port: where the daemon listens.
@@ -53,6 +55,7 @@ impl PairNetwork {
                 Self {
                     relays: PairingRelays::None,
                     no_relays: "config.toml cannot be used".into(),
+                    iroh: false,
                     tailnet: None,
                     daemon: None,
                 }
@@ -91,6 +94,7 @@ impl PairNetwork {
         Self {
             relays,
             no_relays,
+            iroh,
             tailnet,
             daemon: cfg
                 .scheduler
@@ -141,6 +145,17 @@ impl PairNetwork {
             self.describe_relays()
         );
         None
+    }
+
+    /// The command that allows relays, if none may be used.
+    pub fn relay_remedy(&self) -> Option<&'static str> {
+        if self.relays.is_on() {
+            None
+        } else if self.iroh {
+            Some("entangle config set scheduler.relay true")
+        } else {
+            Some("entangle config set mesh.iroh.enabled true")
+        }
     }
 
     /// Take a relay out of `peer` that this node may not use, and say so.
@@ -291,11 +306,18 @@ mod tests {
             assert_eq!(urls(&n), (false, Vec::new()), "{toml}");
             let text = n.describe_relays();
             assert!(text.starts_with("none") && text.contains(why), "{text}");
+            let fixed_by = if why.contains("relay = false") {
+                "scheduler.relay"
+            } else {
+                "mesh.iroh.enabled"
+            };
+            assert!(n.relay_remedy().unwrap().contains(fixed_by), "{toml}");
         }
 
         let public = network("[mesh]\ntransports = [\"iroh\"]\n");
         assert_eq!(urls(&public), (true, Vec::new()));
         assert!(public.describe_relays().contains("n0"));
+        assert_eq!(public.relay_remedy(), None);
 
         let own = network(
             "[mesh]\ntransports = [\"local\", \"iroh\"]\n\

@@ -490,6 +490,51 @@ fn a_rejected_pairing_stores_nothing_on_either_side() {
     }
 }
 
+/// Ctrl-C while the other device's user has not answered: that device is told
+/// at once, and nothing is stored.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_tells_the_other_device() {
+    use entangle_pairing::mesh::{
+        dial_and_pair, parse_node_addr, start_pairing_transport, PairingRelays,
+    };
+    let (home, work) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let peers = work.path().join("peers.toml");
+    let mut responder = start_responder(&home, &peers, &work.path().join("identity.key"));
+
+    let id = entangle_signing::IdentityKeyPair::generate();
+    let bind = "127.0.0.1:0".parse().unwrap();
+    let endpoint = start_pairing_transport(&id, bind, &PairingRelays::None)
+        .await
+        .unwrap();
+    let peer = parse_node_addr(&responder.node_addr).unwrap();
+    let code = responder.code.parse().unwrap();
+    let pairing = dial_and_pair(&endpoint, &peer, &id, "laptop", code)
+        .await
+        .unwrap();
+    let mut line = String::new();
+    while !line.contains("Waiting for the other device to confirm") {
+        line.clear();
+        assert!(responder.stderr.read_line(&mut line).unwrap() > 0, "ended");
+    }
+    let pid = responder.child.id().to_string();
+    let sent = StdCommand::new("kill").args(["-INT", &pid]).status();
+    assert!(sent.unwrap().success());
+    let never = std::future::pending::<bool>;
+    let told = pairing
+        .confirm(never(), std::future::pending(), Duration::from_secs(60))
+        .await
+        .expect_err("stopped there")
+        .to_string();
+    assert!(
+        told.contains("ENTANGLE-E0710") && told.contains("stopped on the other device"),
+        "{told}"
+    );
+    let (ok, text) = responder.finish();
+    assert!(!ok && text.contains("Nothing was stored"), "{text}");
+    assert!(!peers.exists());
+}
+
 /// A trust file that cannot be read ends the command before a code is shown
 /// or asked for, on either device.
 #[test]
@@ -698,6 +743,7 @@ fn a_manual_pairing_without_a_grant_revokes_the_sent_token() {
     m.carry("acc.blob", &mut initiator);
     wait_for_file(&m.path("fin.blob"));
     let _ = responder.kill();
+    let _ = responder.wait();
     let (ok, text) = ended(&mut initiator, i_err);
     assert!(!ok && text.contains("no GRANT blob"), "{text}");
 
@@ -789,6 +835,7 @@ fn a_manual_pairing_with_a_wrong_code_aborts() {
     let r_err = BufReader::new(responder.stderr.take().unwrap());
     let (ok, text) = ended(&mut responder, r_err);
     let _ = initiator.kill();
+    let _ = initiator.wait();
     assert!(!ok && text.contains("code does not match"), "{text}");
     assert!(!m.path("acc.blob").exists());
     assert!(!m.peers("r").exists());

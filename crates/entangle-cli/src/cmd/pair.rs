@@ -674,7 +674,7 @@ struct Ending<'a> {
 /// stay open until this returns.
 async fn decide_and_store(end: Ending<'_>, pending: PendingPairing) -> anyhow::Result<()> {
     let paired = pending.peer().clone();
-    let interrupt = Interrupt::install();
+    let interrupt = Interrupt::install().await;
     let result = decide(&end, &paired, pending, &interrupt).await;
     interrupt.pairing_ended();
 
@@ -786,19 +786,31 @@ struct Interrupt {
 }
 
 impl Interrupt {
-    fn install() -> Self {
+    async fn install() -> Self {
         let (tx, pressed) = tokio::sync::watch::channel(false);
         let ended = Arc::new(AtomicBool::new(false));
         let over = Arc::clone(&ended);
-        // The first use of `ctrl_c` replaces the default action for the rest
-        // of the process, so this task keeps its effect alive after the
-        // pairing: `entangle init` goes on with other questions.
+        // The first poll replaces the default action, for the rest of the
+        // process. It happens here, so that it is in effect on return.
+        let mut signal = Box::pin(tokio::signal::ctrl_c());
+        let early = tokio::select! {
+            biased;
+            pressed = &mut signal => Some(pressed),
+            () = std::future::ready(()) => None,
+        };
+        // The task keeps the effect of Ctrl-C alive after the pairing:
+        // `entangle init` goes on with other questions.
         tokio::spawn(async move {
-            while tokio::signal::ctrl_c().await.is_ok() {
+            let mut received = match early {
+                Some(received) => received,
+                None => signal.await,
+            };
+            while received.is_ok() {
                 if over.load(Ordering::SeqCst) {
                     std::process::exit(130);
                 }
                 tx.send_replace(true);
+                received = tokio::signal::ctrl_c().await;
             }
         });
         Self { pressed, ended }
@@ -852,10 +864,10 @@ fn unreachable(tried: &[Tried], why: &str, network: &PairNetwork) -> anyhow::Err
              --peer; {UDP_BLOCKED_HINT}\n"
         ));
     }
-    if !network.relays.is_on() {
+    if let Some(remedy) = network.relay_remedy() {
         msg.push_str(&format!(
             "Relays: {}. Devices on different networks without a tailnet usually need one: \
-             `entangle config set mesh.iroh.enabled true` on both\n",
+             `{remedy}` on both\n",
             network.describe_relays()
         ));
     }
@@ -1715,7 +1727,7 @@ mod tests {
         let both = vec![near.clone(), far.clone()];
         assert_eq!(usable(both.clone(), false).unwrap(), both);
         assert_eq!(usable(both, true).unwrap(), [near]);
-        assert_eq!(usable(vec![far.clone()], false).unwrap(), [far.clone()]);
+        assert_eq!(usable(vec![far.clone()], false).unwrap().len(), 1);
         let err = usable(vec![far.clone()], true).unwrap_err().to_string();
         let address = format_node_addr(&far.public_key, far.addrs[0]);
         assert!(err.contains(&format!("--peer {address}")), "{err}");

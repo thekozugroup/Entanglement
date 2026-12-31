@@ -32,7 +32,6 @@
 mod cache;
 /// Error types for peer store operations.
 pub mod errors;
-/// Recording a pairing before its token is sent.
 pub mod pairing;
 /// [`TrustedPeer`] and [`TrustLevel`] domain types.
 pub mod peer;

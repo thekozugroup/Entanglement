@@ -47,7 +47,6 @@
 
 /// 6-digit short-code generation, parsing, and display.
 pub mod code;
-/// The decisions of the two users, and what follows from two yes answers.
 pub mod confirm;
 /// Signed wire envelopes and commitment/payload helpers.
 pub mod envelope;
@@ -63,7 +62,6 @@ pub mod mesh;
 pub mod net;
 /// The record of the other device.
 pub mod session;
-/// Finding the device that shows the code over a tailnet.
 pub mod tailnet;
 
 pub use code::PairingCode;
