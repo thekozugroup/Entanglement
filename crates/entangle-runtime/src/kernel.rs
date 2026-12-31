@@ -1493,7 +1493,10 @@ impl Kernel {
         };
         let call = inflight.run(entangle_core::fault::contain(call));
         match self.revocation.run(plugin_id, call).await {
-            Err(revoked) => Err(revoked.into()),
+            Err(revoked) => {
+                inflight.stopped_by_caller();
+                Err(revoked.into())
+            }
             Ok(None) => Err(stopped()),
             Ok(Some(contained)) => contained.unwrap_or_else(|p| {
                 Err(RuntimeError::HostPanicked {
@@ -1747,7 +1750,8 @@ impl Kernel {
         let result = self
             .revocation
             .run(plugin_id, inflight.run(run))
-            .await?
+            .await
+            .inspect_err(|_| inflight.stopped_by_caller())?
             .ok_or_else(stopped)?
             .map_err(|p| RuntimeError::HostPanicked {
                 plugin: plugin_id.clone(),
@@ -2469,7 +2473,7 @@ fn log_drain(report: &DrainReport) {
     if *still_running > 0 {
         tracing::warn!(%plugin, finished, cancelled, still_running, "plugin unloaded while host code still runs for some of its calls; they end when that code returns");
     } else if *cancelled > 0 {
-        tracing::warn!(%plugin, finished, cancelled, "calls stopped at the drain deadline");
+        tracing::warn!(%plugin, finished, cancelled, "calls stopped: the drain time was over or the publisher was revoked");
     }
 }
 

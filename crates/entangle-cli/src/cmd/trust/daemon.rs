@@ -19,7 +19,10 @@ pub(super) enum Answer {
     Applied {
         /// The plugins it unloaded for it.
         unloaded: Vec<String>,
-        /// How long calls that still run on them may go on.
+        /// The plugins that were unloaded or replaced before and still have
+        /// running calls.
+        draining: Vec<String>,
+        /// How long calls that still run on all of these may go on, at most.
         grace: Duration,
     },
     /// No daemon uses this home.
@@ -42,11 +45,17 @@ const PATIENCE: Patience = Patience {
 
 /// Have the daemon of this home read the set in `path` again, and check that
 /// each key of `expected` is revoked there, or not, as it says.
+///
+/// `socket` is the `--socket` of that daemon, if the operator named one. Call
+/// this directly after the change is saved, before anything is printed: a
+/// write to a closed pipe ends the process.
 pub(super) async fn tell_daemon(
     path: &Path,
+    socket: Option<&Path>,
     expected: &[(Fingerprint, bool)],
 ) -> Result<Answer, TrustError> {
-    tell(&Client::default_socket(), expected, &PATIENCE)
+    let home = Client::default_socket();
+    tell(socket.unwrap_or(&home), &home, expected, &PATIENCE)
         .await
         .map_err(|reason| TrustError::Daemon {
             path: path.to_path_buf(),
@@ -54,12 +63,20 @@ pub(super) async fn tell_daemon(
         })
 }
 
-/// The plugins loaded in the daemon, none if no daemon listens.
-pub(super) async fn loaded_plugins() -> Result<Vec<String>, String> {
-    let client = Client::new(Client::default_socket());
+/// The plugins loaded in the daemon, none if no daemon uses this home.
+pub(super) async fn loaded_plugins(socket: Option<&Path>) -> Result<Vec<String>, String> {
+    let home = Client::default_socket();
+    let socket = socket.unwrap_or(&home);
+    let client = Client::new(socket);
     match tokio::time::timeout(PATIENCE.answer, client.plugins_list()).await {
         Ok(Ok(list)) => Ok(list.plugins),
-        Ok(Err(e)) if nobody_listens(&e) => Ok(Vec::new()),
+        Ok(Err(e)) if nobody_listens(&e) => match DaemonLock::for_socket(&home).await {
+            Ok(_lock) => Ok(Vec::new()),
+            Err(_) => Err(format!(
+                "a process uses this home and does not listen on {}",
+                socket.display()
+            )),
+        },
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err("it does not answer".into()),
     }
@@ -74,9 +91,13 @@ fn nobody_listens(error: &RpcError) -> bool {
     }
 }
 
+/// Tell the daemon on `socket`. The lock of `home`, the default socket, says
+/// whether a daemon uses this home at all, whatever it listens on.
+///
 /// The error text says what the daemon does now and what helps.
 async fn tell(
     socket: &Path,
+    home: &Path,
     expected: &[(Fingerprint, bool)],
     patience: &Patience,
 ) -> Result<Answer, String> {
@@ -105,6 +126,7 @@ async fn tell(
                 }
                 return Ok(Answer::Applied {
                     unloaded: applied.unloaded,
+                    draining: applied.draining,
                     grace: Duration::from_millis(applied.grace_ms),
                 });
             }
@@ -123,18 +145,28 @@ async fn tell(
             }
             other => return Err(format!("the daemon did not apply it: {other}. {REPEAT}")),
         }
-        // Nobody listens. Whoever gets the lock of the socket knows that no
-        // daemon uses this home; it is released at once.
-        match DaemonLock::for_socket(socket).await {
+        // Nobody listens. Whoever gets the lock of the default socket knows
+        // that no daemon uses this home; it is released at once.
+        match DaemonLock::for_socket(home).await {
             Ok(_lock) => return Ok(Answer::NoDaemon),
             Err(OwnershipError::InUse { .. }) if started.elapsed() < patience.lock => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
+            Err(OwnershipError::InUse { pid: Some(_), .. }) => {
+                return Err(format!(
+                    "the daemon of this home listens on {}, not on {}. Repeat the command \
+                     without --socket",
+                    home.display(),
+                    socket.display()
+                ))
+            }
             Err(OwnershipError::InUse { .. }) => {
                 return Err(format!(
-                    "a process uses this home and does not listen on {}: a daemon that serves \
-                     another --socket, a daemon that is still starting, or another entangle \
-                     command that waits for an answer. {REPEAT}",
+                    "a process uses this home and does not listen on {}. If it is a daemon that \
+                     serves another --socket, name it here too: `--socket <PATH>`. Restarting \
+                     that daemon with this version also puts the change in force, but this \
+                     command cannot confirm it without the right --socket. If it is a daemon \
+                     that is still starting, or another entangle command, repeat this command",
                     socket.display()
                 ))
             }
@@ -209,14 +241,17 @@ mod tests {
                 r#""result":{"revoked":["abababababababababababababababab"],"unloaded":["p"],"grace_ms":1500}"#,
             ),
         );
-        let applied = tell(&socket, &[(KEY, true)], &PATIENT).await.unwrap();
+        let applied = tell(&socket, &socket, &[(KEY, true)], &PATIENT)
+            .await
+            .unwrap();
         let expected = Answer::Applied {
             unloaded: vec!["p".into()],
+            draining: vec![],
             grace: Duration::from_millis(1500),
         };
         assert_eq!(applied, expected);
         for wrong in [(KEY, false), ([1; 16], true)] {
-            let err = tell(&socket, &[(KEY, true), wrong], &PATIENT).await;
+            let err = tell(&socket, &socket, &[(KEY, true), wrong], &PATIENT).await;
             assert!(err.unwrap_err().contains("another home directory"));
         }
     }
@@ -237,30 +272,53 @@ mod tests {
             let (_dir, socket) = socket();
             serve(&socket, body);
             let patience = if body.is_some() { &PATIENT } else { &IMPATIENT };
-            let err = tell(&socket, &[(KEY, true)], patience).await.unwrap_err();
+            let err = tell(&socket, &socket, &[(KEY, true)], patience)
+                .await
+                .unwrap_err();
             assert!(err.contains(text), "{err}");
         }
+    }
+
+    /// Nobody listens on the named socket, but the daemon of the home does on
+    /// the default one.
+    #[tokio::test]
+    async fn a_wrong_socket_does_not_hide_the_daemon() {
+        let (_dir, home) = socket();
+        serve(&home, None);
+        let wrong = home.with_file_name("typo");
+        let err = tell(&wrong, &home, &[], &IMPATIENT).await.unwrap_err();
+        assert!(err.contains("without --socket"), "{err}");
     }
 
     #[tokio::test]
     async fn no_daemon_is_not_concluded_while_the_lock_is_held() {
         let (_dir, socket) = socket();
         // Nothing there, and a socket that a dead daemon left.
-        assert_eq!(tell(&socket, &[], &PATIENT).await, Ok(Answer::NoDaemon));
+        assert_eq!(
+            tell(&socket, &socket, &[], &PATIENT).await,
+            Ok(Answer::NoDaemon)
+        );
         drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
-        assert_eq!(tell(&socket, &[], &PATIENT).await, Ok(Answer::NoDaemon));
+        assert_eq!(
+            tell(&socket, &socket, &[], &PATIENT).await,
+            Ok(Answer::NoDaemon)
+        );
 
         // A daemon with another --socket.
         let lock = FileLock::try_acquire(&socket).unwrap().unwrap();
-        let err = tell(&socket, &[], &IMPATIENT).await.unwrap_err();
+        let err = tell(&socket, &socket, &[], &IMPATIENT).await.unwrap_err();
         assert!(err.contains("another --socket"), "{err}");
+
+        // The operator named a socket where nobody listens.
+        let err = tell(&socket.with_file_name("typo"), &socket, &[], &IMPATIENT).await;
+        assert!(err.unwrap_err().contains("another --socket"));
 
         // Another command that held it for a moment: no error, no repeat.
         let waiting = async {
             tokio::time::sleep(Duration::from_millis(300)).await;
             drop(lock);
         };
-        let (answer, ()) = tokio::join!(tell(&socket, &[], &PATIENT), waiting);
+        let (answer, ()) = tokio::join!(tell(&socket, &socket, &[], &PATIENT), waiting);
         assert_eq!(answer, Ok(Answer::NoDaemon));
     }
 }

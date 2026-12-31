@@ -37,7 +37,14 @@ pub(super) fn export() -> anyhow::Result<()> {
 }
 
 /// Add the records in `file`, after the operator agreed or with `yes`.
-pub(super) async fn import(file: &Path, from: Option<&str>, yes: bool) -> anyhow::Result<()> {
+///
+/// `socket`: as for [`tell_daemon`].
+pub(super) async fn import(
+    file: &Path,
+    from: Option<&str>,
+    yes: bool,
+    socket: Option<&Path>,
+) -> anyhow::Result<()> {
     let from = from.map(crate::cmd::peers::parse_peer_id).transpose()?;
     let files = Files::of_home();
     // Read once: what is shown is what is applied.
@@ -46,25 +53,33 @@ pub(super) async fn import(file: &Path, from: Option<&str>, yes: bool) -> anyhow
 
     let set = RevocationSet::load(&files.set)?;
     let new = files.accept(&mut set.clone(), records, from.as_ref())?;
-    if new.is_empty() {
-        println!("nothing new: this node knows every record in the file already");
+    let done = if new.is_empty() {
+        "nothing new: this node knows every record in the file already".to_owned()
     } else {
-        preview(&new, &set).await;
-        if !yes && !confirm()? {
-            bail!("nothing was changed");
+        let shown = std::io::stdout().write_all(preview(&new, &set, socket).await.as_bytes());
+        if !yes {
+            shown.context("nothing was changed: the revocations cannot be shown")?;
+            if !confirm()? {
+                bail!("nothing was changed");
+            }
         }
+        // With --yes nobody has to read the list, so output that cannot be
+        // written does not keep the revocations from being applied.
+        //
         // The peers and the set may have changed while the question was open.
         let added = RevocationSet::edit(&files.set, |set| files.accept(set, new, from.as_ref()))?;
-        println!(
+        format!(
             "imported {} record(s) into {}",
             added.len(),
             files.set.display()
-        );
-    }
+        )
+    };
 
     let set = RevocationSet::load(&files.set)?;
     let expected: Vec<_> = keys.into_iter().map(|k| (k, set.is_revoked(&k))).collect();
-    report(tell_daemon(&files.set, &expected).await?);
+    let answer = tell_daemon(&files.set, socket, &expected).await;
+    println!("{done}");
+    report(answer?);
     Ok(())
 }
 
@@ -145,20 +160,27 @@ impl Files {
     }
 }
 
-/// Show what `new` would do: first the keys with loaded plugins, then the other
-/// keys that this node knows, then the rest.
-async fn preview(new: &[RevocationRecord], set: &RevocationSet) {
+/// What `new` would do: first the keys with loaded plugins, then the other
+/// keys that this node knows, then the rest, and last a line that counts each
+/// group.
+async fn preview(new: &[RevocationRecord], set: &RevocationSet, socket: Option<&Path>) -> String {
     let names = Names::load();
     names.warn_unreadable();
     let mut plugins: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    match loaded_plugins().await {
+    let in_daemon = loaded_plugins(socket).await;
+    match &in_daemon {
         Ok(loaded) => {
             for id in loaded {
                 let publisher = id.split('/').next().unwrap_or_default().to_owned();
-                plugins.entry(publisher).or_default().push(id);
+                plugins.entry(publisher).or_default().push(id.clone());
             }
         }
-        Err(e) => eprintln!("warning: the plugins loaded in the daemon are not known: {e}"),
+        Err(e) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "warning: the plugins loaded in the daemon are not known: {e}"
+            );
+        }
     }
     let loaded = |r: &RevocationRecord| plugins.get(&hex::encode(r.key));
 
@@ -168,34 +190,48 @@ async fn preview(new: &[RevocationRecord], set: &RevocationSet) {
             names.publishers.contains_key(&r.key) || !names.node_key_notes(&r.key).is_empty();
         (loaded(r).is_none(), !known, r.key)
     });
-    println!("{} new revocation(s):", new.len());
+    let mut lines = vec![format!("{} new revocation(s):", new.len())];
     for record in &sorted {
-        println!("\n{}{}", hex::encode(record.key), names.quoted(&record.key));
+        lines.push(format!(
+            "\n{}{}",
+            hex::encode(record.key),
+            names.quoted(&record.key)
+        ));
         for plugin in loaded(record).into_iter().flatten() {
-            println!("  loaded:  {}", clean_text(plugin));
+            lines.push(format!("  loaded:  {}", clean_text(plugin)));
         }
-        println!("  issuer:  {}", names.issuer(&record.issuer));
-        println!("  date:    {}", date(record.revoked_at));
+        lines.push(format!("  issuer:  {}", names.issuer(&record.issuer)));
+        lines.push(format!("  date:    {}", date(record.revoked_at)));
         if !record.reason.is_empty() {
-            println!("  reason:  {}", clean_text(&record.reason));
+            lines.push(format!("  reason:  {}", clean_text(&record.reason)));
         }
         if set.is_known(&record.key) && !set.is_revoked(&record.key) {
-            println!("  note:    you lifted an earlier revocation of this key");
+            lines.push("  note:    you lifted an earlier revocation of this key".into());
         }
         for note in names.node_key_notes(&record.key) {
-            println!("  note:    {note}");
+            lines.push(format!("  note:    {note}"));
         }
     }
     let count = |test: &dyn Fn(&RevocationRecord) -> bool| {
         let keys: BTreeSet<_> = new.iter().filter(|r| test(r)).map(|r| r.key).collect();
         keys.len()
     };
-    println!(
-        "\n{} key(s) in all: {} with loaded plugins, {} in a keyring of this node",
+    let with_plugins = match in_daemon {
+        Ok(_) => format!("{} with loaded plugins", count(&|r| loaded(r).is_some())),
+        Err(_) => "loaded plugins unknown".into(),
+    };
+    lines.push(format!(
+        "\n{} key(s) in all: {with_plugins}, {} in a keyring of this node, {} of paired peers{}\n",
         count(&|_| true),
-        count(&|r| loaded(r).is_some()),
         count(&|r| names.publishers.contains_key(&r.key)),
-    );
+        count(&|r| names.is_peer(&r.key)),
+        if new.iter().any(|r| names.own == Some(r.key)) {
+            "; this node's own key is among them"
+        } else {
+            ""
+        },
+    ));
+    lines.join("\n")
 }
 
 /// Ask at the terminal. Without one nobody can agree, and `--yes` is needed.

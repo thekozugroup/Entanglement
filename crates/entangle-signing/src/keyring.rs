@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use entangle_fsutil::{
     check_owner, read_state_file, resolve_symlink, write_private_atomically, FileLock,
 };
+use entangle_types::text::clean_text;
 use thiserror::Error;
 
 use crate::keypair::IdentityPublicKey;
@@ -280,12 +281,24 @@ impl TrustEntry {
 
 /// The parser's message with its line number. Its own `Display` quotes the
 /// source over several lines, which does not fit a log line or an RPC error.
+///
+/// The message quotes names and values of the file, which may come from
+/// somebody else: it is cleaned for a terminal and cut to
+/// [`MAX_MESSAGE_CHARS`].
 pub(crate) fn one_line(raw: &str, e: &toml::de::Error) -> String {
+    let mut message = clean_text(e.message());
+    if let Some((end, _)) = message.char_indices().nth(MAX_MESSAGE_CHARS) {
+        message.truncate(end);
+        message.push_str("...");
+    }
     match e.span().and_then(|s| raw.get(..s.start)) {
-        Some(before) => format!("line {}: {}", before.matches('\n').count() + 1, e.message()),
-        None => e.message().to_owned(),
+        Some(before) => format!("line {}: {message}", before.matches('\n').count() + 1),
+        None => message,
     }
 }
+
+/// The most characters of a parser's message that [`one_line`] repeats.
+const MAX_MESSAGE_CHARS: usize = 200;
 
 // ---------------------------------------------------------------------------
 // Serde helpers: fixed-size byte arrays as hex strings

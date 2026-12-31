@@ -17,6 +17,7 @@ pub async fn apply_revocations(
     let AppliedRevocations {
         revoked,
         unloaded,
+        draining,
         grace,
     } = state.kernel.apply_revocations().await?;
     if !unloaded.is_empty() {
@@ -25,6 +26,7 @@ pub async fn apply_revocations(
     Ok(TrustApplyRevocationsResult {
         revoked: revoked.iter().map(hex::encode).collect(),
         unloaded: unloaded.iter().map(ToString::to_string).collect(),
+        draining: draining.iter().map(ToString::to_string).collect(),
         grace_ms: u64::try_from(grace.as_millis()).unwrap_or(u64::MAX),
     })
 }

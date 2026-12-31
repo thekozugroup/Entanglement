@@ -23,7 +23,8 @@ use entangle_signing::revocation::{issuer_fingerprint, parse_lower_hex, Lifted};
 use entangle_signing::{IdentityKeyPair, IdentityPublicKey, Keyring, RevocationSet};
 use entangle_types::text::clean_text;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 type Fingerprint = [u8; 16];
 
@@ -55,6 +56,8 @@ pub enum TrustCmd {
         /// carries it to other nodes.
         #[arg(long, default_value = "")]
         reason: String,
+        #[command(flatten)]
+        daemon: DaemonArgs,
     },
     /// List the revocations this node knows, active and lifted.
     Revocations {
@@ -69,6 +72,8 @@ pub enum TrustCmd {
     Lift {
         /// The key, as for `entangle trust revoke`.
         key: String,
+        #[command(flatten)]
+        daemon: DaemonArgs,
     },
     /// Print the active revocations of this node, for import on other nodes.
     ///
@@ -91,7 +96,18 @@ pub enum TrustCmd {
         /// peer whose files it imports.
         #[arg(long)]
         yes: bool,
+        #[command(flatten)]
+        daemon: DaemonArgs,
     },
+}
+
+/// Which daemon a command tells about its change.
+#[derive(Args)]
+pub struct DaemonArgs {
+    /// The socket of the daemon of this home, if it was started with
+    /// `entangled run --socket`.
+    #[arg(long, value_name = "PATH")]
+    socket: Option<PathBuf>,
 }
 
 /// Errors of `entangle trust` that the set of revocations does not have
@@ -115,13 +131,20 @@ pub enum TrustError {
 /// Run `entangle trust`.
 pub async fn run(args: TrustArgs) -> anyhow::Result<()> {
     match args.cmd {
-        TrustCmd::Revoke { key, reason } => revoke(&key, &reason).await,
+        TrustCmd::Revoke {
+            key,
+            reason,
+            daemon,
+        } => revoke(&key, &reason, daemon.socket.as_deref()).await,
         TrustCmd::Revocations { json } => revocations(json),
-        TrustCmd::Lift { key } => lift(&key).await,
+        TrustCmd::Lift { key, daemon } => lift(&key, daemon.socket.as_deref()).await,
         TrustCmd::ExportRevocations => transfer::export(),
-        TrustCmd::ImportRevocations { file, from, yes } => {
-            transfer::import(&file, from.as_deref(), yes).await
-        }
+        TrustCmd::ImportRevocations {
+            file,
+            from,
+            yes,
+            daemon,
+        } => transfer::import(&file, from.as_deref(), yes, daemon.socket.as_deref()).await,
     }
 }
 
@@ -236,9 +259,14 @@ impl Names {
         }
     }
 
+    /// Not with `eprintln!`: a closed stderr must not end an import that has
+    /// still to be applied.
     fn warn_unreadable(&self) {
         for file in &self.unreadable {
-            eprintln!("warning: names and warnings may be missing: {file}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "warning: names and warnings may be missing: {file}"
+            );
         }
     }
 
@@ -260,8 +288,21 @@ impl Names {
                     hex::encode(key)
                 ));
             }
+            if *trust == TrustLevel::Trusted {
+                notes.push(
+                    "revocations that this peer issues are refused on this node from then on"
+                        .into(),
+                );
+            }
         }
         notes
+    }
+
+    /// Whether `key` is the key of a paired peer that may connect.
+    fn is_peer(&self, key: &Fingerprint) -> bool {
+        self.peers
+            .get(key)
+            .is_some_and(|(_, trust)| trust.may_connect())
     }
 
     /// Who issued a record.
@@ -299,23 +340,22 @@ fn date(unix_seconds: u64) -> String {
 // revoke / lift
 // ---------------------------------------------------------------------------
 
-async fn revoke(text: &str, reason: &str) -> anyhow::Result<()> {
+async fn revoke(text: &str, reason: &str, socket: Option<&Path>) -> anyhow::Result<()> {
     let key = parse_key(text)?;
     let fingerprint = hex::encode(key);
     let path = config::publisher_revocations_path();
-    let new = RevocationSet::edit(&path, |set| {
+    let saved = RevocationSet::edit(&path, |set| {
         // Under the lock, so that a change of the identity cannot come between
         // reading it and saving the record it signs.
         let own = ensure_identity(&config::identity_path())
             .with_context(|| format!("{}", config::identity_path().display()))?;
         Ok::<_, anyhow::Error>(set.revoke(key, reason, now(), &own)?)
-    })
-    .with_context(|| {
-        format!(
-            "the key {fingerprint} is NOT revoked and nothing was saved. Until this is repaired \
-             `entangle plugins unload`, or stopping the daemon, stops the plugins of the key"
-        )
-    })?;
+    });
+    let new = match saved {
+        Ok(new) => new,
+        Err(e) => return Err(not_saved(e, &key, &path, socket).await),
+    };
+    let answer = tell_daemon(&path, socket, &[(key, true)]).await;
 
     let names = Names::load();
     let name = names.quoted(&key);
@@ -327,8 +367,47 @@ async fn revoke(text: &str, reason: &str) -> anyhow::Result<()> {
     println!("saved in {}", path.display());
     warn_about(&key, &names);
 
-    report(tell_daemon(&path, &[(key, true)]).await?);
+    report(answer?);
     Ok(())
+}
+
+/// The error of a `trust revoke` that saved nothing because of `error`. The
+/// key can be revoked all the same, by an earlier record of this node or of
+/// another one. Then the daemon is told again, which is what a repeated
+/// command is for.
+async fn not_saved(
+    error: anyhow::Error,
+    key: &Fingerprint,
+    path: &Path,
+    socket: Option<&Path>,
+) -> anyhow::Error {
+    const STOP: &str = "Until this is repaired `entangle plugins unload`, or stopping the daemon, \
+                        stops the plugins of the key";
+    let fingerprint = hex::encode(key);
+    match RevocationSet::load(path) {
+        Ok(set) if set.is_revoked(key) => {
+            let daemon = match tell_daemon(path, socket, &[(*key, true)]).await {
+                Ok(answer) => {
+                    report(answer);
+                    String::new()
+                }
+                Err(TrustError::Daemon { reason, .. }) => {
+                    format!(". ENTANGLE-E0956: it is not certain that the daemon enforces it: {reason}")
+                }
+                Err(other) => format!(". {other}"),
+            };
+            error.context(format!(
+                "the key {fingerprint} was revoked before and stays revoked; only the new record \
+                 was not saved{daemon}"
+            ))
+        }
+        Ok(_) => error.context(format!(
+            "the key {fingerprint} is NOT revoked and nothing was saved. {STOP}"
+        )),
+        Err(_) => error.context(format!(
+            "nothing was saved, and it is not known whether the key {fingerprint} is revoked. {STOP}"
+        )),
+    }
 }
 
 /// What the operator should know about the key he revoked.
@@ -345,7 +424,7 @@ fn warn_about(key: &Fingerprint, names: &Names) {
     }
 }
 
-async fn lift(text: &str) -> anyhow::Result<()> {
+async fn lift(text: &str, socket: Option<&Path>) -> anyhow::Result<()> {
     let key = parse_key(text)?;
     let fingerprint = hex::encode(key);
     let path = config::publisher_revocations_path();
@@ -356,6 +435,7 @@ async fn lift(text: &str) -> anyhow::Result<()> {
         )))),
         done => Ok(done),
     })?;
+    let answer = tell_daemon(&path, socket, &[(key, false)]).await;
 
     let names = Names::load();
     let name = names.quoted(&key);
@@ -374,7 +454,7 @@ async fn lift(text: &str) -> anyhow::Result<()> {
         None => println!("the key is in no keyring; `entangle keyring add` trusts it again"),
     }
 
-    if let Answer::Applied { .. } = tell_daemon(&path, &[(key, false)]).await? {
+    if let Answer::Applied { .. } = answer? {
         println!("the daemon accepts the key again; it loads no plugin by itself");
     }
     Ok(())
@@ -383,17 +463,29 @@ async fn lift(text: &str) -> anyhow::Result<()> {
 /// Say what a change did to the plugins in the daemon.
 fn report(answer: Answer) {
     match answer {
-        Answer::Applied { unloaded, .. } if unloaded.is_empty() => {
-            println!("the daemon enforces the change; no loaded plugin was affected");
-        }
-        Answer::Applied { unloaded, grace } => {
-            for plugin in unloaded {
-                println!("unloaded {}", clean_text(&plugin));
+        Answer::Applied {
+            unloaded,
+            draining,
+            grace,
+        } => {
+            let grace = grace.as_secs_f64();
+            if unloaded.is_empty() {
+                println!("the daemon enforces the change; no loaded plugin was affected");
+            } else {
+                for plugin in unloaded {
+                    println!("unloaded {}", clean_text(&plugin));
+                }
+                println!("calls still running on these plugins are stopped after {grace} seconds");
             }
-            println!(
-                "calls still running on these plugins are stopped after {} seconds",
-                grace.as_secs_f64()
-            );
+            // Out of the list of loaded plugins before this command, but the
+            // code of the publisher still runs.
+            for plugin in draining {
+                println!(
+                    "calls still running on {}, which was unloaded or replaced before, are \
+                     stopped after at most {grace} seconds",
+                    clean_text(&plugin)
+                );
+            }
         }
         Answer::NoDaemon => println!(
             "no daemon uses {}; the change counts from its next start. If entangled runs as \

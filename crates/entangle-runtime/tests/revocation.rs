@@ -197,8 +197,8 @@ async fn the_plugins_of_a_revoked_key_are_gone_when_the_apply_returns() {
 }
 
 /// After the grace time no code of the publisher runs: not a computing guest,
-/// not a waiting stream, and not a stream on a version that a hot reload had
-/// already replaced.
+/// not a waiting stream, and neither of them on a version that a hot reload
+/// had already replaced. No drain deadline ends the calls on such a version.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn calls_that_outlast_the_grace_time_are_stopped() {
     let node = Node::new(Duration::from_millis(200));
@@ -230,9 +230,15 @@ async fn calls_that_outlast_the_grace_time_are_stopped() {
     let (plugin, call, new_driver) = stream(new.clone());
     let on_new = node.running(&plugin, call).await;
 
+    let first = node.load(1, "worker", "0.1.0", PROBE).await.unwrap();
+    let spinning_on_old = node.spinning(&first, CALL_TIMEOUT_MS).await;
+    let second = node.load(1, "worker", "0.2.0", PROBE).await.unwrap();
+
     let applied = node.revoke(1).await;
-    assert_eq!(applied.unloaded, vec![spinner, new]);
+    assert_eq!(applied.unloaded, vec![spinner, new, second]);
+    assert_eq!(applied.draining, vec![plugin_of(1, "streamer"), first]);
     stopped(spinning).await;
+    stopped(spinning_on_old).await;
     stopped(on_old).await;
     stopped(on_new).await;
     let end = new_driver.input.send(StreamInput::End).await;
@@ -242,6 +248,67 @@ async fn calls_that_outlast_the_grace_time_are_stopped() {
         .unwrap()
         .expect("another publisher");
     node.registered(1).await;
+}
+
+fn plugin_of(seed: u8, name: &str) -> PluginId {
+    id(seed, name, "0.1.0")
+}
+
+/// An unload that still waits for its calls has taken the plugin out of the
+/// list. The revocation names it all the same and ends its calls, one-shot and
+/// streaming, and the unload reports them as stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revocation_reaches_the_calls_of_a_plugin_that_is_being_unloaded() {
+    let node = Node::new(Duration::from_millis(200));
+    let spinner = node.load(1, "spinner", "0.1.0", PROBE).await.unwrap();
+    let streamer = node
+        .load(1, "streamer", "0.1.0", STREAM_PROBE)
+        .await
+        .unwrap();
+    // Nothing runs on it, so its unload is over at once.
+    let idle = node.load(1, "idle", "0.1.0", PROBE).await.unwrap();
+    let other = node.load(2, "other", "0.1.0", PROBE).await.unwrap();
+    node.kernel.unload(&idle).await.unwrap();
+
+    let one_shot = node.spinning(&spinner, CALL_TIMEOUT_MS).await;
+    let unaffected = node.spinning(&other, 1_000).await;
+    let (port, _driver) = stream_port(1);
+    let (kernel, id) = (node.kernel.clone(), streamer.clone());
+    let stream = node
+        .running(&streamer, async move {
+            let call = kernel.invoke_stream(&id, b"", port, CALL_TIMEOUT_MS);
+            call.await.map(drop)
+        })
+        .await;
+    let unloads: Vec<_> = [&spinner, &streamer, &other]
+        .map(|plugin| {
+            let (kernel, id) = (node.kernel.clone(), plugin.clone());
+            let drain = Duration::from_millis(CALL_TIMEOUT_MS);
+            tokio::spawn(async move { kernel.unload_within(&id, drain).await })
+        })
+        .into();
+    within(async {
+        while !node.kernel.list_plugins().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+
+    let applied = node.revoke(1).await;
+    assert_eq!(applied.unloaded, vec![]);
+    assert_eq!(applied.draining, vec![spinner, streamer]);
+    stopped(one_shot).await;
+    stopped(stream).await;
+    within(unaffected)
+        .await
+        .unwrap()
+        .expect("another publisher");
+    let mut counts = Vec::new();
+    for unload in unloads {
+        let report = within(unload).await.unwrap().unwrap();
+        counts.push((report.finished, report.cancelled, report.still_running));
+    }
+    assert_eq!(counts, [(0, 1, 0), (0, 1, 0), (1, 0, 0)]);
 }
 
 /// Lifted, the publisher is as good as before, also after a grace time that

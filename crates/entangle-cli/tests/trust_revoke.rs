@@ -5,8 +5,8 @@
 use entangle_bin::plugin_state::{PluginStateFile, PluginStateStore, STATE_FILE};
 use entangle_bin::{config as daemon_config, server, state::DaemonState};
 use entangle_fsutil::FileLock;
-use entangle_peers::{PeerStore, TrustedPeer};
-use entangle_runtime::{Kernel, KeyringSource};
+use entangle_peers::{PeerStore, TrustLevel, TrustedPeer};
+use entangle_runtime::{Kernel, KeyringSource, LifecyclePhase};
 use entangle_scheduler::{Dispatcher, WorkerPool};
 use entangle_signing::revocation::PUBLISHER_REVOCATIONS_FILE;
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, RevocationSet, TrustEntry};
@@ -18,6 +18,8 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 const HELLO: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
+/// Computes for N ms on the input `spin:N`.
+const PROBE: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/lifecycle-probe.wasm");
 
 struct Home(TempDir);
 
@@ -59,6 +61,32 @@ impl Home {
         )
     }
 
+    /// Run a command whose output nobody reads: stdout and stderr are pipes
+    /// that are closed already.
+    fn run_unread(&self, args: &[&str]) {
+        let closed = || {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            writer
+        };
+        Command::new(env!("CARGO_BIN_EXE_entangle"))
+            .args(args)
+            .env("HOME", self.0.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(closed())
+            .stderr(closed())
+            .status()
+            .unwrap();
+    }
+
+    /// Revoke `key` in the file only, with a record of another node.
+    fn revoke_in_the_file(&self, key: &IdentityKeyPair) {
+        RevocationSet::edit(&self.path(PUBLISHER_REVOCATIONS_FILE), |set| {
+            set.revoke(key.fingerprint(), "", 1, &kp(200))
+        })
+        .unwrap();
+    }
+
     /// Run a command that must succeed.
     fn ok(&self, args: &[&str]) -> (String, String) {
         let (exit, out, err) = self.run(args);
@@ -84,14 +112,18 @@ impl Home {
 
     /// A signed package `<name>@0.1.0`: its directory and id.
     fn package(&self, key: &IdentityKeyPair, name: &str) -> (PathBuf, String) {
+        self.package_of(HELLO, key, name)
+    }
+
+    fn package_of(&self, wasm: &[u8], key: &IdentityKeyPair, name: &str) -> (PathBuf, String) {
         let dir = self.0.path().join(name);
         std::fs::create_dir_all(&dir).unwrap();
         let id = format!("{}/{name}@0.1.0", key.fingerprint_hex());
         let manifest =
             format!("[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n");
-        let bundle = sign_artifact(HELLO, manifest.as_bytes(), key);
+        let bundle = sign_artifact(wasm, manifest.as_bytes(), key);
         std::fs::write(dir.join("entangle.toml"), manifest).unwrap();
-        std::fs::write(dir.join("plugin.wasm"), HELLO).unwrap();
+        std::fs::write(dir.join("plugin.wasm"), wasm).unwrap();
         std::fs::write(
             dir.join("plugin.wasm.sig"),
             toml::to_string(&bundle).unwrap(),
@@ -103,6 +135,11 @@ impl Home {
     /// A daemon of this home inside the test, which reads the files of the
     /// home like the real one. Ends with the test's runtime.
     async fn daemon(&self) -> Arc<Kernel> {
+        self.daemon_on("sock").await
+    }
+
+    /// The same with `--socket ~/.entangle/<socket>`.
+    async fn daemon_on(&self, socket: &str) -> Arc<Kernel> {
         let dir = self.path("");
         let config = daemon_config::load_config(&self.path("config.toml")).unwrap();
         let keys = KeyringSource::file(
@@ -123,7 +160,7 @@ impl Home {
             "test".into(),
         )
         .with_plugin_state(Arc::new(PluginStateStore::new(self.path(STATE_FILE))));
-        let socket = self.path("sock");
+        let socket = self.path(socket);
         tokio::spawn(server::serve(socket.clone(), Arc::new(state)));
         for _ in 0..6000 {
             if socket.exists() {
@@ -331,5 +368,137 @@ async fn a_running_daemon_enforces_a_revocation_and_a_lift() {
         assert_eq!(loaded(), [&*two_id]);
         home.ok(&["plugins", "load", one]);
         assert_eq!(loaded().len(), 2);
+    });
+}
+
+/// The key is revoked, also by the record of another node, and a repeated
+/// command cannot sign a new one. It must not say that the key is not
+/// revoked, and it still tells the daemon.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_repetition_says_that_the_key_stays_revoked_and_tells_the_daemon() {
+    let (key, other) = (kp(1), kp(2));
+    let home = Home::new(&[("acme", &key), ("other", &other)]);
+    let (one, one_id) = home.package(&key, "one");
+    let (two, two_id) = home.package(&other, "two");
+    let kernel = home.daemon().await;
+    tokio::task::block_in_place(|| {
+        home.ok(&["plugins", "load", one.to_str().unwrap()]);
+        home.ok(&["plugins", "load", two.to_str().unwrap()]);
+        // The daemon does not know of these revocations yet.
+        home.revoke_in_the_file(&key);
+        let long = "x".repeat(201);
+        let revoke = ["trust", "revoke", "acme", "--reason", &long];
+        let (exit, out, err) = home.run(&revoke);
+        assert_eq!(exit, 1, "{err}");
+        assert!(err.contains("stays revoked"), "{err}");
+        assert!(err.contains("ENTANGLE-E0957"), "{err}");
+        assert!(!err.contains("NOT revoked"), "{err}");
+        assert!(out.contains(&format!("unloaded {one_id}")), "{out}");
+        assert_eq!(kernel.list_plugins().len(), 1);
+
+        home.revoke_in_the_file(&other);
+        std::fs::write(home.path("identity.key"), "damaged").unwrap();
+        let (exit, out, err) = home.run(&["trust", "revoke", "other"]);
+        assert_eq!(exit, 1, "{err}");
+        assert!(err.contains("stays revoked"), "{err}");
+        assert!(err.contains("identity.key"), "{err}");
+        assert!(out.contains(&format!("unloaded {two_id}")), "{out}");
+        assert!(kernel.list_plugins().is_empty());
+    });
+}
+
+/// `| grep -q` and `| head -1` close the pipe early. The daemon has been told
+/// by then, and an import with `--yes` does not need a reader either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn output_that_nobody_reads_does_not_keep_the_daemon_from_being_told() {
+    let (key, imported, peer) = (kp(1), kp(2), kp(3));
+    let home = Home::new(&[("acme", &key), ("other", &imported)]);
+    let public = peer.public();
+    let mut entry = TrustedPeer::new(
+        PeerId::from_public_key_bytes(public.as_bytes()),
+        hex::encode(public.as_bytes()),
+        "peer".into(),
+    );
+    entry.trust = TrustLevel::Trusted;
+    let peers = PeerStore::open(home.path("peers.toml")).unwrap();
+    peers.add(entry).unwrap();
+    let mut theirs = RevocationSet::new();
+    theirs.revoke(imported.fingerprint(), "", 1, &peer).unwrap();
+    let file = home.0.path().join("export.toml");
+    std::fs::write(&file, theirs.export(public.as_bytes()).unwrap()).unwrap();
+    let file = file.to_str().unwrap();
+
+    let (one, _) = home.package(&key, "one");
+    let (two, two_id) = home.package(&imported, "two");
+    let kernel = home.daemon().await;
+    let loaded = || -> Vec<String> {
+        let ids = kernel.list_plugins();
+        ids.iter().map(ToString::to_string).collect()
+    };
+    tokio::task::block_in_place(|| {
+        home.ok(&["plugins", "load", one.to_str().unwrap()]);
+        home.ok(&["plugins", "load", two.to_str().unwrap()]);
+        home.run_unread(&["trust", "revoke", "acme"]);
+        assert_eq!(loaded(), [&*two_id]);
+        // A damaged file of names gives a warning before the import.
+        std::fs::write(home.path("release-keyring.toml"), "damaged").unwrap();
+        home.run_unread(&["trust", "import-revocations", file, "--yes"]);
+        assert!(loaded().is_empty());
+        home.run_unread(&["trust", "lift", "acme"]);
+        home.ok(&["plugins", "load", one.to_str().unwrap()]);
+    });
+}
+
+/// The lock of the default socket says that a daemon uses this home,
+/// `--socket` says where it listens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_daemon_on_another_socket_is_told_with_the_option() {
+    let key = kp(1);
+    let home = Home::new(&[("acme", &key)]);
+    let (one, one_id) = home.package(&key, "one");
+    let _lock = FileLock::try_acquire(&home.path("sock")).unwrap().unwrap();
+    let kernel = home.daemon_on("other").await;
+    kernel.load_plugin_from_dir(&one).await.unwrap();
+    tokio::task::block_in_place(|| {
+        let err = home.fails(&["trust", "revoke", "acme"], "ENTANGLE-E0956");
+        assert!(err.contains("--socket <PATH>"), "{err}");
+        assert_eq!(kernel.list_plugins().len(), 1);
+
+        let socket = home.path("other");
+        let socket = ["--socket", socket.to_str().unwrap()];
+        let (out, _) = home.ok(&[&["trust", "revoke", "acme"], &socket[..]].concat());
+        assert!(out.contains(&format!("unloaded {one_id}")), "{out}");
+        assert!(kernel.list_plugins().is_empty());
+        let (out, _) = home.ok(&[&["trust", "lift", "acme"], &socket[..]].concat());
+        assert!(out.contains("the daemon accepts the key again"), "{out}");
+    });
+    kernel.load_plugin_from_dir(&one).await.unwrap();
+}
+
+/// The plugin is not in the list any more, but its code still runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_on_a_plugin_that_is_being_unloaded_are_named() {
+    let key = kp(1);
+    let home = Home::new(&[("acme", &key)]);
+    let (dir, _) = home.package_of(PROBE, &key, "worker");
+    let kernel = home.daemon().await;
+    let id = kernel.load_plugin_from_dir(&dir).await.unwrap();
+    let mut events = kernel.bus().subscribe();
+    let (k, plugin) = (kernel.clone(), id.clone());
+    tokio::spawn(async move { k.invoke(&plugin, b"spin:600000", 600_000).await });
+    while events.recv().await.unwrap().payload.phase != LifecyclePhase::Activated {}
+    let (k, plugin) = (kernel.clone(), id.clone());
+    let drain = Duration::from_secs(600);
+    tokio::spawn(async move { k.unload_within(&plugin, drain).await });
+    while !kernel.list_plugins().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::task::block_in_place(|| {
+        let (out, _) = home.ok(&["trust", "revoke", "acme"]);
+        assert!(
+            out.contains(&format!("calls still running on {id}")),
+            "{out}"
+        );
+        assert!(out.contains("after at most 10 seconds"), "{out}");
     });
 }
