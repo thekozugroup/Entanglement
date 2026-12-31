@@ -1786,7 +1786,7 @@ The threat model now distinguishes:
 
 - **Connectivity trust:** "this peer can talk to me." Granted at pairing. Wide.
 
-- **Correctness trust:** "this peer's compute results are believed without replication." Per-publisher and per-peer, narrow by default. The scheduler's `compute.peers` allowlist is separate from the mesh's paired-peers list. *Implementation note: a `compute.peers` list does not exist. The integrity policy of each task decides (§7.5). With `TrustedExecutor` (`--integrity trusted-executor`, `--workload a`) only the peers named for the task are used (`--allow`). The default of `entangle compute dispatch` is the policy `none`: the one result of any trusted peer is accepted, without replication and without such a list. `Deterministic` with one replica, as in the presets `b` and `c`, compares nothing either.*
+- **Correctness trust:** "this peer's compute results are believed without replication." Per-publisher and per-peer, narrow by default. The scheduler's `compute.peers` allowlist is separate from the mesh's paired-peers list. *Implementation note: the integrity policy of each task decides (§7.5). With `TrustedExecutor` (`--integrity trusted-executor`, `--workload a`) only the peers named for the task are used (`--allow`), and for a task that names none the list `compute.peers.trusted`. An entry of the list counts only while `peers.toml` has the peer as `trusted`. The default of `entangle compute dispatch` is the policy `none`: the one result of any trusted peer is accepted, without replication and without that list. `Deterministic` with one replica, as in the presets `b` and `c`, compares nothing either.*
 
 - **Code trust:** "I trust plugins signed by this publisher." Per-publisher. Independent of who runs them. ---
 
