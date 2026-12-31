@@ -11,7 +11,7 @@ use entangle_rpc::{Client as RpcClient, RpcError};
 const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What `rustc --version` printed for the compiler of this build (build.rs).
-const TOOLCHAIN: &str = env!("ENTANGLE_RUSTC_VERSION");
+pub(crate) const TOOLCHAIN: &str = env!("ENTANGLE_RUSTC_VERSION");
 
 pub async fn run() -> anyhow::Result<()> {
     let profile = if cfg!(debug_assertions) {
