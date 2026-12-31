@@ -217,7 +217,7 @@ impl PeerStore {
                 if let Some(entry) = map.get_mut(peer_id) {
                     let due = entry
                         .last_seen_at
-                        .map_or(true, |old| *at >= old.saturating_add(LAST_SEEN_STEP_SECS));
+                        .is_none_or(|old| *at >= old.saturating_add(LAST_SEEN_STEP_SECS));
                     if due {
                         entry.last_seen_at = Some(*at);
                         changed += 1;
