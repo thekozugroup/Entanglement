@@ -40,8 +40,8 @@
 //! pass for completion. Dropping a [`SealedSend`] unfinished therefore looks
 //! like a reset to the peer, as on a QUIC stream.
 //!
-//! In `entangle-on-top` mode the server side re-checks its allowlist for
-//! every frame it receives, so a revoked peer's stream stops at its next
+//! The server side asks for every frame it receives whether the peer may
+//! still be connected (see [`crate::AclMode`]), so a revoked peer's stream stops at its next
 //! frame.
 
 use std::sync::Arc;
@@ -52,7 +52,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::error::MeshTailscaleError;
 use crate::framing::{read_sealed, read_sealed_opt, write_sealed, Opener, Sealer};
-use crate::transport::{ConnSlot, PeerAllowlist};
+use crate::transport::{AdmitRule, ConnSlot};
 
 /// Most payload bytes one record of a stream frame carries.
 pub const FRAGMENT_BYTES: usize = 64 * 1024;
@@ -174,7 +174,7 @@ pub struct SealedRecv {
     peer: PeerId,
     /// Server side, `entangle-on-top`: consulted before each frame is
     /// handed out.
-    allowlist: Option<Arc<dyn PeerAllowlist>>,
+    admission: Option<AdmitRule>,
     /// The peer sent its finish record.
     ended: bool,
     /// An earlier receive failed part-way; the byte stream is out of step.
@@ -267,8 +267,8 @@ impl SealedRecv {
             }
             Err(e) => return Err(e),
         };
-        if let Some(list) = &self.allowlist {
-            if !list.is_allowed(&self.peer) {
+        if let Some(admission) = &self.admission {
+            if !admission.admits(&self.peer) {
                 return Err(MeshTailscaleError::PeerNotAllowed(self.peer));
             }
         }
@@ -365,7 +365,7 @@ impl SealedStream {
         opener: Opener,
         remote_public_key: [u8; 32],
         remote_peer_id: PeerId,
-        allowlist: Option<Arc<dyn PeerAllowlist>>,
+        admission: Option<AdmitRule>,
         slot: Option<ConnSlot>,
         max_frame_bytes: usize,
     ) -> Self {
@@ -384,7 +384,7 @@ impl SealedStream {
                 opener,
                 max_frame_bytes,
                 peer: remote_peer_id,
-                allowlist,
+                admission,
                 ended: false,
                 failed: false,
                 _slot: slot,

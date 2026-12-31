@@ -135,12 +135,41 @@ impl Drop for SourceSlot {
     }
 }
 
-/// Authorization source for [`AclMode::EntangleOnTop`].
+/// What the operator decided about each peer.
 ///
-/// Implementations must fail closed.
+/// Implementations must fail closed in both answers.
 pub trait PeerAllowlist: std::fmt::Debug + Send + Sync {
-    /// `true` only if `peer` is explicitly trusted.
+    /// `true` only if `peer` is explicitly trusted. Asked in
+    /// [`AclMode::EntangleOnTop`].
     fn is_allowed(&self, peer: &PeerId) -> bool;
+
+    /// `true` if the operator revoked `peer`, and also while that cannot be
+    /// determined. Asked in [`AclMode::TrustTailnet`], where a peer that is
+    /// not listed at all may connect.
+    fn is_revoked(&self, peer: &PeerId) -> bool;
+}
+
+/// Who may connect, and stay connected, to this node.
+#[derive(Clone, Debug)]
+pub(crate) struct AdmitRule {
+    mode: AclMode,
+    list: Option<Arc<dyn PeerAllowlist>>,
+}
+
+impl AdmitRule {
+    fn new(config: &MeshTailscaleConfig) -> Self {
+        Self {
+            mode: config.acl_mode,
+            list: config.allowlist.clone(),
+        }
+    }
+
+    pub(crate) fn admits(&self, peer: &PeerId) -> bool {
+        match (self.mode, &self.list) {
+            (AclMode::EntangleOnTop, list) => list.as_ref().is_some_and(|l| l.is_allowed(peer)),
+            (AclMode::TrustTailnet, list) => !list.as_ref().is_some_and(|l| l.is_revoked(peer)),
+        }
+    }
 }
 
 /// A fixed set of allowed peers.
@@ -157,6 +186,11 @@ impl StaticAllowlist {
 impl PeerAllowlist for StaticAllowlist {
     fn is_allowed(&self, peer: &PeerId) -> bool {
         self.0.contains(peer)
+    }
+
+    /// This list names only allowed peers, so it knows of no revocation.
+    fn is_revoked(&self, _peer: &PeerId) -> bool {
+        false
     }
 }
 
@@ -714,16 +748,14 @@ async fn accept_loop(
         let established = Arc::clone(&established);
         tokio::spawn(async move {
             let _permit = (permit, source_slot);
-            let acl = config.acl_mode;
-            let allow = config.allowlist.clone();
+            let admission = AdmitRule::new(&config);
+            // Asked again for every request, so a revocation also ends
+            // service on connections the peer already has.
+            let recheck = admission.clone();
             let (max_total, max_per_peer) =
                 (config.max_connections, config.max_connections_per_peer);
             let admit = move |p: &PeerId| {
-                let allowed = match acl {
-                    AclMode::TrustTailnet => true,
-                    AclMode::EntangleOnTop => allow.as_ref().is_some_and(|a| a.is_allowed(p)),
-                };
-                if !allowed {
+                if !admission.admits(p) {
                     return Err(Refusal::NotAllowed);
                 }
                 established
@@ -732,14 +764,8 @@ async fn accept_loop(
             };
             match server_handshake(&mut stream, &identity, config.handshake_timeout, admit).await {
                 Ok((remote, session, slot)) => {
-                    // entangle-on-top keeps consulting the allowlist for
-                    // every request, so a revocation also ends service on
-                    // connections the peer already has.
-                    let recheck = match config.acl_mode {
-                        AclMode::EntangleOnTop => config.allowlist.clone(),
-                        AclMode::TrustTailnet => None,
-                    };
-                    let conn = MeshConn::new(stream, remote, session, Some(slot), recheck, &config);
+                    let conn =
+                        MeshConn::new(stream, remote, session, Some(slot), Some(recheck), &config);
                     // A full queue means nobody is accepting; drop.
                     if tx.try_send(conn).is_err() {
                         debug!(%from, "mesh.tailscale: accept queue full, dropping connection");
@@ -783,9 +809,8 @@ pub struct MeshConn {
     /// Set while an operation is in flight and left set if it does not
     /// complete; see the type docs.
     poisoned: bool,
-    /// Server side, entangle-on-top: re-checked before each request is
-    /// handed out.
-    allowlist: Option<Arc<dyn PeerAllowlist>>,
+    /// Server side: asked again before each request is handed out.
+    admission: Option<AdmitRule>,
     max_frame_bytes: usize,
     request_timeout: Duration,
     idle_timeout: Duration,
@@ -797,7 +822,7 @@ impl MeshConn {
         remote: Remote,
         session: Session,
         slot: Option<ConnSlot>,
-        allowlist: Option<Arc<dyn PeerAllowlist>>,
+        admission: Option<AdmitRule>,
         cfg: &MeshTailscaleConfig,
     ) -> Self {
         Self {
@@ -809,10 +834,19 @@ impl MeshConn {
             protocol: None,
             setup_timeout: cfg.handshake_timeout,
             poisoned: false,
-            allowlist,
+            admission,
             max_frame_bytes: cfg.max_frame_bytes,
             request_timeout: cfg.request_timeout,
             idle_timeout: cfg.idle_timeout,
+        }
+    }
+
+    /// `ENTANGLE-E0648` once the peer may no longer be connected.
+    fn still_admitted(&self) -> Result<(), MeshTailscaleError> {
+        let peer = self.remote.peer_id;
+        match &self.admission {
+            Some(a) if !a.admits(&peer) => Err(MeshTailscaleError::PeerNotAllowed(peer)),
+            _ => Ok(()),
         }
     }
 
@@ -887,9 +921,8 @@ impl MeshConn {
     /// names one of `served`, returning the name.
     ///
     /// The selection is read under a small fixed cap (checked against the
-    /// declared length before allocation) and the handshake timeout. In
-    /// `entangle-on-top` mode the allowlist is consulted before the record
-    /// is parsed. On any failure the connection stays unusable: the caller
+    /// declared length before allocation) and the handshake timeout. Whether
+    /// the peer may still be connected is asked before the record is parsed. On any failure the connection stays unusable: the caller
     /// drops it. An unserved protocol is answered "not served" first, so
     /// the client can tell that apart from a network failure.
     pub async fn accept_protocol(
@@ -918,11 +951,7 @@ impl MeshConn {
             }
             Ok(Ok(Some(record))) => record,
         };
-        if let Some(list) = &self.allowlist {
-            if !list.is_allowed(&self.remote.peer_id) {
-                return Err(MeshTailscaleError::PeerNotAllowed(self.remote.peer_id));
-            }
-        }
+        self.still_admitted()?;
         let max = self.max_frame_bytes;
         let Some(name) = decode_select(&record) else {
             // A client from before protocol selection (its diag probe):
@@ -1003,7 +1032,7 @@ impl MeshConn {
             self.opener,
             self.remote.public_key,
             self.remote.peer_id,
-            self.allowlist,
+            self.admission,
             self.slot,
             self.max_frame_bytes,
         ))
@@ -1079,9 +1108,9 @@ impl MeshConn {
     /// The connection stays poisoned until the returned request is answered
     /// with [`MeshRequest::respond`].
     ///
-    /// On a server-side connection in [`AclMode::EntangleOnTop`] the peer
-    /// allowlist is consulted again for every request: once the peer is no
-    /// longer allowed, its request is not returned and this fails with
+    /// On a server-side connection the peer allowlist is consulted again for
+    /// every request, by the rule of the [`AclMode`]: once the peer may no
+    /// longer connect, its request is not returned and this fails with
     /// `ENTANGLE-E0648` (the connection stays poisoned, so it ends).
     pub async fn accept_request(&mut self) -> Result<Option<MeshRequest<'_>>, MeshTailscaleError> {
         self.begin()?;
@@ -1097,11 +1126,7 @@ impl MeshConn {
             Ok(Err(e)) => Err(e),
             Ok(Ok(None)) => Ok(None),
             Ok(Ok(Some(payload))) => {
-                if let Some(list) = &self.allowlist {
-                    if !list.is_allowed(&self.remote.peer_id) {
-                        return Err(MeshTailscaleError::PeerNotAllowed(self.remote.peer_id));
-                    }
-                }
+                self.still_admitted()?;
                 Ok(Some(MeshRequest {
                     payload,
                     conn: self,

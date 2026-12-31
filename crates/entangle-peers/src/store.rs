@@ -118,6 +118,14 @@ impl PeerStore {
             .is_some_and(|p| p.trust.may_connect())
     }
 
+    /// Whether `peer_id` is listed as revoked. `true` also while the file is
+    /// unusable, because it could name the peer; `false` for an unknown peer.
+    pub fn is_revoked(&self, peer_id: &PeerId) -> bool {
+        self.current().map_or(true, |map| {
+            map.get(peer_id).is_some_and(|p| !p.trust.may_connect())
+        })
+    }
+
     /// The record of `peer_id` if it may run work, else the reason why not
     /// ([`PeerStoreError::NotTrusted`], [`PeerStoreError::Unusable`]).
     pub fn require_executor(&self, peer_id: &PeerId) -> Result<TrustedPeer, PeerStoreError> {
@@ -626,9 +634,11 @@ mod tests {
         cli.revoke(&id).unwrap();
         assert_eq!(daemon.get(&id).unwrap().trust, TrustLevel::Revoked);
         assert!(!daemon.may_execute(&id) && !daemon.may_connect(&id));
+        assert!(daemon.is_revoked(&id));
 
         cli.remove(&id).unwrap();
         assert!(daemon.get(&id).is_none() && clone.is_empty());
+        assert!(!daemon.is_revoked(&id), "an unknown peer is not revoked");
     }
 
     #[test]
@@ -644,6 +654,7 @@ mod tests {
 
         std::fs::write(&path, "[[peer]\nnot toml").unwrap();
         assert!(!store.may_execute(&id) && !store.may_connect(&id));
+        assert!(store.is_revoked(&id) && store.is_revoked(&make_peer(9, "x").peer_id));
         assert!(store.get(&id).is_none() && store.list().is_empty());
         assert_eq!((store.len(), store.trusted_count()), (0, 0));
         for e in [
@@ -742,6 +753,7 @@ mod tests {
             let id = peer.peer_id;
             store.add(peer.clone()).unwrap();
             assert_eq!(store.may_connect(&id), connect, "{trust:?}");
+            assert_eq!(store.is_revoked(&id), !connect, "{trust:?}");
             assert_eq!(store.may_execute(&id), execute, "{trust:?}");
             assert_eq!(store.require_executor(&id).is_ok(), execute, "{trust:?}");
             assert_eq!(

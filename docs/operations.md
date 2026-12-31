@@ -866,8 +866,12 @@ tailscale-cli = ""             # empty = `tailscale` on $PATH
   peer that is not in `peers.toml`, or is revoked there, before reading a request, and re-checks
   the allowlist for every request, so after `entangle peers remove` nothing
   more is served on that peer's open connections. A task that was already
-  running is finished and answered (§21, "Revoking"). `trust-tailnet` skips
-  the allowlist but still authenticates identity.
+  running is finished and answered (§21, "Revoking"). `trust-tailnet` also
+  admits authenticated peers that are not in `peers.toml`. A peer that is
+  revoked there is refused, and served nothing more on its open connections,
+  as in the other mode; while `peers.toml` cannot be used, every peer is. A
+  peer that was removed with `entangle peers remove` is unknown, so it may
+  connect again; `entangle mesh revoke` keeps it out.
 * Liveness (`active` / `stopped(reason)` / `uninstalled`) is polled every 5 s
   (5 min once uninstalled); a change must persist for two polls and leaving
   `active` needs 30 s of grace. One log line per transition, target
@@ -886,7 +890,8 @@ that sends anything else. Two gates apply, in order:
 
 1. the transport's: the handshake authenticates the peer's `PeerId`, and in
    `entangle-on-top` the peer must be in `peers.toml` before it can even
-   select a protocol (re-checked for every request and stream frame);
+   select a protocol, in `trust-tailnet` it must not be revoked there
+   (both re-checked for every request and stream frame);
 2. the scheduler's: the peer must be trusted in `peers.toml` (not an
    observer, not revoked; §21a) before any frame it sends is decoded, or it gets
    `not-authorized`.
