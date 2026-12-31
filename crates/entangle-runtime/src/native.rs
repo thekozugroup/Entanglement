@@ -28,7 +28,7 @@
 //! | `storage.share.<n> { mode = "rw" }` | rw `<data>/shares/<n>` |
 //! | `storage.share.<n> { mode = "rw-scoped" }` | rw `<data>/shares/<n>/<publisher>/<name>` |
 //! | `net.lan`, `net.wan` | IP networking allowed (no finer host allowlist yet — unlike wasm plugins, whose `net.lan` / `net.wan { hosts }` are enforced per address; see `entangle_host::net`) |
-//! | `host.docker-socket` | rw `/var/run/docker.sock` (when it exists) + `AF_UNIX` sockets |
+//! | `host.docker-socket` | rw `/var/run/docker.sock` (looked up at each invocation, when it exists) + `AF_UNIX` sockets |
 //! | `compute.gpu` | read, write and ioctl on the GPU device nodes present (`/dev/dri`, `/dev/nvidia*`, `/dev/kfd`) |
 //! | `compute.cpu`, `compute.npu`, `mesh.peer`, `agent.invoke`, `custom.*` | none at the OS level |
 //!
@@ -426,7 +426,9 @@ pub fn profile_for(
             }
             CapabilityKind::NetLan | CapabilityKind::NetWan { .. } => p = p.allow_network(true),
             CapabilityKind::HostDockerSocket => {
-                p = p.read_write(docker_socket()).allow_unix_sockets(true);
+                // The socket itself is granted at each invocation, see
+                // `grant_docker_socket`.
+                p = p.allow_unix_sockets(true);
             }
             CapabilityKind::ComputeGpu => {
                 // Device grants carry ioctl rights; GPU drivers work through
@@ -449,19 +451,26 @@ pub fn profile_for(
     Ok((p, dirs))
 }
 
-/// The path granted for `host.docker-socket`.
-fn docker_socket() -> PathBuf {
-    resolve_trusted(Path::new("/var/run/docker.sock"))
-}
+/// The socket that `host.docker-socket` names.
+#[cfg_attr(not(unix), allow(dead_code))]
+const DOCKER_SOCKET: &str = "/var/run/docker.sock";
 
-/// Take `path` out of the read-write grants when nothing exists there: the
-/// sandbox refuses to start with a grant it cannot open. The Docker socket
-/// comes and goes with the Docker daemon, and a plugin that finds no socket
-/// can say so, or use the one of a rootless daemon.
-fn drop_missing_grant(profile: &mut SandboxProfile, path: &Path) {
-    if !path.exists() {
-        profile.read_write.retain(|p| p != path);
+/// Grant the Docker socket that `link` leads to now, if there is one.
+///
+/// This is done for each invocation and not at load: the socket comes and
+/// goes with the Docker daemon, `link` can lead to another socket later, and
+/// the sandbox refuses to start with a grant it cannot open. A plugin that
+/// finds no socket can say so, or use the one of a rootless daemon.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn grant_docker_socket(profile: &mut SandboxProfile, link: &Path) {
+    let socket = resolve_trusted(link);
+    if !socket.exists() {
+        return;
     }
+    if socket != link {
+        profile.aliases.push((socket.clone(), link.to_path_buf()));
+    }
+    profile.read_write.push(socket);
 }
 
 /// GPU device nodes present on this host.
@@ -487,6 +496,9 @@ fn gpu_device_nodes() -> Vec<PathBuf> {
 pub struct NativePlugin {
     plugin_id: PluginId,
     profile: SandboxProfile,
+    /// `host.docker-socket` was granted.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    docker_socket: bool,
     plan: Plan,
     max_input_bytes: usize,
     max_output_bytes: usize,
@@ -574,6 +586,9 @@ impl NativePlugin {
         Ok(Self {
             plugin_id: plugin_id.clone(),
             profile,
+            docker_socket: grants
+                .iter()
+                .any(|g| matches!(g.kind, CapabilityKind::HostDockerSocket)),
             plan,
             max_input_bytes: config.max_input_bytes,
             max_output_bytes: config.max_output_bytes,
@@ -586,7 +601,8 @@ impl NativePlugin {
         &self.plan
     }
 
-    /// The sandbox profile (without the per-invocation CPU limit).
+    /// The sandbox profile (without what is set per invocation: the CPU
+    /// limit and the Docker socket).
     pub fn profile(&self) -> &SandboxProfile {
         &self.profile
     }
@@ -603,7 +619,9 @@ impl NativePlugin {
         #[cfg(unix)]
         {
             let mut profile = self.profile.clone();
-            drop_missing_grant(&mut profile, &docker_socket());
+            if self.docker_socket {
+                grant_docker_socket(&mut profile, Path::new(DOCKER_SOCKET));
+            }
             // CPU seconds track the wall-clock deadline (plus one second of
             // slack); the deadline itself is enforced by the supervisor.
             profile.limits.cpu_time_secs = Some(timeout_ms.div_ceil(1000).saturating_add(1));
@@ -702,20 +720,46 @@ mod tests {
         assert!(p.env.iter().any(|(k, _)| k == "ENTANGLE_SHARE_PHOTOS"));
     }
 
+    /// The grant follows the socket as it is at the call: a link whose
+    /// target appears, moves and disappears after the profile was made.
+    #[cfg(unix)]
     #[test]
-    fn a_missing_docker_socket_is_not_granted() {
+    fn the_docker_socket_is_granted_where_it_is_now() {
         let dir = tempfile::tempdir().unwrap();
-        let (socket, other) = (dir.path().join("docker.sock"), dir.path().join("gone"));
-        let mut p = SandboxProfile::new("/x")
-            .read_write(&socket)
-            .read_write(&other);
-        std::fs::write(&socket, "").unwrap();
-        drop_missing_grant(&mut p, &socket);
-        assert_eq!(p.read_write, [socket.clone(), other.clone()]);
-        std::fs::remove_file(&socket).unwrap();
-        drop_missing_grant(&mut p, &socket);
-        // Any other missing path still fails the start.
-        assert_eq!(p.read_write, [other]);
+        let root = dir.path().canonicalize().unwrap();
+        let (link, a, b) = (
+            root.join("docker.sock"),
+            root.join("a.sock"),
+            root.join("b.sock"),
+        );
+        let granted = || {
+            let mut p = SandboxProfile::new("/x").read_write("/scope");
+            grant_docker_socket(&mut p, &link);
+            assert_eq!(p.read_write.remove(0), Path::new("/scope"));
+            (p.read_write, p.aliases)
+        };
+        let nothing = (Vec::new(), Vec::new());
+        assert_eq!(granted(), nothing, "no socket");
+        let point_to = |target: &Path| std::os::unix::fs::symlink(target, &link).unwrap();
+        point_to(&a);
+        assert_eq!(granted(), nothing, "a link to nothing");
+        std::fs::write(&a, "").unwrap();
+        assert_eq!(
+            granted(),
+            (vec![a.clone()], vec![(a.clone(), link.clone())])
+        );
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&b, "").unwrap();
+        point_to(&b);
+        assert_eq!(
+            granted(),
+            (vec![b.clone()], vec![(b.clone(), link.clone())])
+        );
+        std::fs::remove_file(&b).unwrap();
+        assert_eq!(granted(), nothing, "the target is gone");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, "").unwrap();
+        assert_eq!(granted(), (vec![link.clone()], Vec::new()), "not a link");
     }
 
     #[test]
@@ -735,11 +779,8 @@ mod tests {
         )
         .unwrap();
         assert!(p.allow_unix_sockets);
-        // `/var/run` is a link to `/run` on most hosts; the grant names the
-        // resolved socket (scopes are granted without following links).
-        assert!(p
-            .read_write
-            .contains(&resolve_trusted(Path::new("/var/run/docker.sock"))));
+        // Granted per invocation, see `grant_docker_socket`.
+        assert!(p.read_write.is_empty());
         assert!(!p.allow_network);
     }
 
