@@ -277,7 +277,7 @@ async fn a_running_daemon_follows_peers_toml() {
 async fn a_configured_peer_is_given_work_while_it_is_trusted() {
     use entangle_bin::mesh::{build_router, RouterInputs};
     use entangle_bin::worker_feed::WorkerFeed;
-    use entangle_scheduler::{DispatchError, Dispatcher, RemoteDispatch, WorkerPool};
+    use entangle_scheduler::{DispatchError, Dispatcher, RemoteDispatch};
 
     let (id_a, id_b) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
     let a = start_node(loopback_scheduler_config(), &id_a).await;
@@ -302,8 +302,8 @@ async fn a_configured_peer_is_given_work_while_it_is_trusted() {
         ..SchedulerConfig::default()
     };
     let directory = directory_from_config(&cfg, &store, a.local_peer_id());
-    let executors = Arc::new(PeerStoreAllowlist::new(store.clone()));
-    let pool = WorkerPool::new().with_allowlist(executors.clone());
+    // The gates of the daemon itself.
+    let (pool, outbound) = entangle_bin::remote::outbound(&store);
     let feed = WorkerFeed::new(pool.clone(), store.clone(), a.local_peer_id());
     feed.set_configured(directory.clone());
     let router = build_router(
@@ -311,14 +311,13 @@ async fn a_configured_peer_is_given_work_while_it_is_trusted() {
         RouterInputs {
             iroh: Some(a.clone()),
             iroh_directory: Some(directory),
-            capability_tokens: Some(Arc::new(PeerStoreTokens::new(store))),
-            allowlist: Some(executors),
-            ..Default::default()
+            ..outbound
         },
     )
+    .map(Arc::new)
     .expect("iroh is running");
-    let dispatcher = Dispatcher::new(pool, empty_kernel(), a.local_peer_id())
-        .with_remote(Arc::new(RemoteDispatch::with_router(Arc::new(router))));
+    let dispatcher = Dispatcher::new(pool.clone(), empty_kernel(), a.local_peer_id())
+        .with_remote(Arc::new(RemoteDispatch::with_router(Arc::clone(&router))));
     // Nothing is loaded anywhere, so the error tells who was asked.
     let run = || async {
         let task = OneShotTask::with_defaults(demo_plugin(), b"world".to_vec());
@@ -341,8 +340,15 @@ async fn a_configured_peer_is_given_work_while_it_is_trusted() {
         "B was asked and has no such plugin: {e}"
     );
 
+    assert_eq!(pool.live(Duration::MAX).len(), 1);
+    assert_eq!(router.plan(&b.local_peer_id()).candidates.len(), 1);
+
     cli.revoke(&b.local_peer_id()).unwrap();
     local(run().await);
+    assert!(pool.live(Duration::MAX).is_empty(), "not offered");
+    let plan = router.plan(&b.local_peer_id());
+    assert!(plan.candidates.is_empty(), "not dialled: {plan:?}");
+    assert!(plan.skipped[0].reason.contains("not trusted"), "{plan:?}");
 }
 
 /// The allowlist adapter itself, unit-checked against the three states a peer

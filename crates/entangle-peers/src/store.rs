@@ -139,10 +139,14 @@ impl PeerStore {
     /// Number of peers that may run work. Observers and revoked peers do not
     /// count, and an unusable file has none.
     pub fn trusted_count(&self) -> usize {
-        self.current_or_deny()
-            .values()
-            .filter(|p| p.trust.may_execute())
-            .count()
+        self.try_trusted_count().unwrap_or(0)
+    }
+
+    /// [`PeerStore::trusted_count`], or [`PeerStoreError::Unusable`]: for a
+    /// caller that must tell "nobody is trusted" from "nobody can be".
+    pub fn try_trusted_count(&self) -> Result<usize, PeerStoreError> {
+        let peers = self.current()?;
+        Ok(peers.values().filter(|p| p.trust.may_execute()).count())
     }
 
     /// Add or replace a peer (last-write-wins on `peer_id` collision).
@@ -267,7 +271,7 @@ fn load(path: &Path) -> Result<Loaded, PeerStoreError> {
 /// whole load, so a single corrupt entry denies only the peer it names.
 /// Malformed TOML is [`PeerStoreError::Parse`].
 fn parse(bytes: &[u8]) -> Result<Loaded, PeerStoreError> {
-    let parsed: DiskFormat = toml::from_str(utf8(bytes)?)?;
+    let parsed: DiskFormat = from_toml(bytes)?;
     let mut loaded = Loaded::default();
     for peer in parsed.peers {
         match peer.validate() {
@@ -283,10 +287,22 @@ fn parse(bytes: &[u8]) -> Result<Loaded, PeerStoreError> {
     Ok(loaded)
 }
 
-/// `bytes` as text; TOML files are UTF-8.
-pub(crate) fn utf8(bytes: &[u8]) -> Result<&str, PeerStoreError> {
-    std::str::from_utf8(bytes)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e).into())
+/// Parse a trust file. The error names the line and column but not the text
+/// there (see [`PeerStoreError::Parse`]).
+pub(crate) fn from_toml<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, PeerStoreError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    toml::from_str(text).map_err(|e| {
+        let place = match e.span().and_then(|s| text.get(..s.start)) {
+            Some(before) => {
+                let line = before.matches('\n').count() + 1;
+                let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+                format!("line {line}, column {column}: ")
+            }
+            None => String::new(),
+        };
+        PeerStoreError::Parse(format!("{place}{}", e.message()))
+    })
 }
 
 /// Serialize `map` to TOML and write it durably over `path`.
@@ -616,6 +632,10 @@ mod tests {
         ] {
             assert!(matches!(e, PeerStoreError::Unusable { .. }), "{e}");
         }
+        assert!(matches!(
+            store.try_trusted_count(),
+            Err(PeerStoreError::Unusable { .. })
+        ));
         // A write must not replace the damaged file with a new one.
         assert!(store.add(make_peer(2, "b")).is_err());
         assert!(PeerStore::open(&path).is_err());
@@ -623,11 +643,56 @@ mod tests {
         std::fs::write(&path, good).unwrap();
         store.check().unwrap();
         assert!(store.may_execute(&id));
+        assert_eq!(store.try_trusted_count().unwrap(), 1);
 
         // Only a missing file means that there are no peers.
         std::fs::remove_file(&path).unwrap();
         store.check().unwrap();
         assert!(store.is_empty());
+    }
+
+    /// The reason goes to logs, `diag/mesh` and bug reports.
+    #[test]
+    fn the_reason_names_the_place_but_not_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let token = "5ec2e7".repeat(40);
+        let mut peer = make_peer(1, "a");
+        peer.capability_token = Some(token.clone());
+        PeerStore::open(&path).unwrap().add(peer).unwrap();
+        let good = std::fs::read_to_string(&path).unwrap();
+        let entry = format!("capability_token = \"{token}\"");
+        assert!(good.contains(&entry));
+        let line = 1 + good.lines().position(|l| l == entry).unwrap();
+
+        for damaged in [
+            format!("capability_token = \"{token}"),
+            format!("capability_token = {token}\""),
+            format!("capability_token = {token}"),
+            format!("capability_token = \"{token}\" x"),
+            format!("capability_token \"{token}\""),
+            format!("capability_token = [\"{token}\"]"),
+            format!("{entry}\n{entry}"),
+        ] {
+            std::fs::write(&path, good.replace(&entry, &damaged)).unwrap();
+            // Both what the daemon logs and shows, and what the CLI prints.
+            for e in [
+                PeerStore::open(&path).err().unwrap(),
+                PeerStore {
+                    backing: Arc::new(Backing::File(FileCache::new(&path, |b| {
+                        parse(b).map(|l| l.map)
+                    }))),
+                }
+                .check()
+                .unwrap_err(),
+            ] {
+                let text = format!("{e} {e:?}");
+                assert!(!text.contains("5ec2e7"), "{damaged}: {text}");
+                let near = (line..=line + 1).any(|l| text.contains(&format!("line {l}, column ")));
+                assert!(near, "{damaged}: {text}");
+                assert!(std::error::Error::source(&e).is_none());
+            }
+        }
     }
 
     #[test]

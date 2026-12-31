@@ -11,6 +11,9 @@
 //! | `"local"` only | while at least one peer is trusted | never |
 //!
 //! A node with only `"local"` therefore opens no port before it is paired.
+//! While `peers.toml` cannot be used nobody is trusted, but an endpoint that
+//! runs is kept: it admits nobody ([`StoreAdmission`]), and closing it would
+//! end the work that runs on it because of a typing error in the file.
 //!
 //! An endpoint that does not start (its port is taken, for example) is tried
 //! again with a growing pause ([`Backoff`]). The links appear in the router,
@@ -96,8 +99,9 @@ impl Backoff {
 }
 
 /// Peers of the store that are not revoked may connect; everybody else is
-/// closed right after the handshake. What a connected peer may do is decided
-/// for each request by the servers.
+/// closed right after the handshake, and a peer that is revoked or removed
+/// later when its connection has nothing running. What a connected peer may
+/// do is decided for each request by the servers.
 #[derive(Clone)]
 pub struct StoreAdmission(pub PeerStore);
 
@@ -210,7 +214,12 @@ impl IrohServer {
     /// Start or stop the endpoint if that is due. A failed start is logged
     /// and tried again by a later call.
     pub async fn update(&mut self) {
-        let wanted = self.setup.iroh || self.setup.store.trusted_count() > 0;
+        let trusted = self.setup.store.try_trusted_count();
+        let wanted = self.setup.iroh
+            || match &trusted {
+                Ok(peers) => *peers > 0,
+                Err(_) => self.running.is_some(),
+            };
         if !wanted {
             self.retry_at = None;
             self.backoff = Backoff::default();
@@ -219,7 +228,10 @@ impl IrohServer {
                 self.endpoint.set(None);
                 running.transport.shutdown().await;
             }
-            self.no_links("not listening: no peer is trusted yet (`entangle pair`)");
+            match trusted {
+                Ok(_) => self.no_links("not listening: no peer is trusted yet (`entangle pair`)"),
+                Err(e) => self.no_links(&format!("not listening: {e}")),
+            }
         } else if self.running.is_none() && self.retry_at.is_none_or(|at| at <= Instant::now()) {
             self.start().await;
         }

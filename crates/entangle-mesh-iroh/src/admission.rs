@@ -17,6 +17,12 @@
 //!    either, the connection is closed with [`CLOSE_BUSY`]. Only admitted
 //!    peers reach this step, so nobody else can use the budget up.
 //!
+//! [`PeerAdmission`] is asked again for each stream the peer opens, before
+//! anything on it is read, and every [`ServerLimits::admission_recheck`]
+//! while the server waits for a stream or for the rest of a request. A
+//! connection whose peer is not admitted any more is closed. Work that was
+//! accepted before goes on, and the check comes after it.
+//!
 //! Not covered: hosts that complete handshakes from many different addresses
 //! can still keep all handshake slots busy, which delays new connections of
 //! admitted peers. It does not affect connections that are already up.
@@ -43,11 +49,17 @@ pub const CLOSE_BUSY: u32 = 2;
 pub const CLOSE_NOT_ALLOWED: u32 = 3;
 /// QUIC close code: no request within the opening or idle timeout.
 pub const CLOSE_IDLE: u32 = 4;
+/// QUIC close code: the peer lost its place on the allowlist while its
+/// connection, which was used before, was idle. Unlike with
+/// [`CLOSE_NOT_ALLOWED`], earlier requests on it were read, and an answer
+/// may still have been on its way.
+pub const CLOSE_NO_LONGER_ALLOWED: u32 = 5;
 
 /// Decides which authenticated peers may hold a connection.
 ///
-/// Asked once per inbound connection, right after the handshake. A server
-/// must still check each request: a peer can lose its place while connected.
+/// Asked right after the handshake and again while the connection is open
+/// (see the module docs of `admission`), so an answer must be cheap. A server
+/// must still check what each request may do.
 pub trait PeerAdmission: std::fmt::Debug + Send + Sync {
     /// Whether `peer` may stay connected. Must be `false` for unknown and
     /// revoked peers and when the answer cannot be determined.
@@ -74,6 +86,9 @@ pub struct ServerLimits {
     pub opening_timeout: Duration,
     /// How long a connection may stay without a request after its first one.
     pub idle_timeout: Duration,
+    /// How often [`PeerAdmission`] is asked again while a connection waits
+    /// for its next request or for the rest of one.
+    pub admission_recheck: Duration,
 }
 
 impl Default for ServerLimits {
@@ -86,6 +101,7 @@ impl Default for ServerLimits {
             handshake_timeout: Duration::from_secs(10),
             opening_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(300),
+            admission_recheck: Duration::from_secs(3),
         }
     }
 }

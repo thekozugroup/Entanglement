@@ -2731,7 +2731,7 @@ peer describes it:
 
 | Source | Hardware | Round trip until measured |
 |---|---|---|
-| an mDNS sighting that advertises hardware | as advertised | 5 ms |
+| an mDNS sighting that advertises hardware and an endpoint to dial | as advertised | 5 ms |
 | the tailnet (last discovery round) | the default: one core, no memory, GPU or NPU | 20 ms |
 | `[scheduler] peers` | the default | 50 ms |
 
@@ -2739,10 +2739,12 @@ With the default, a peer fits tasks that state no resources or at most one
 core; a task that states memory or an accelerator is not placed on it. The
 pool is refreshed every 3 s, so a peer stays in it although nothing about it
 changes. A peer paired while the daemon runs enters at the next refresh; one
-that loses its trust is not chosen from that moment on. Peers in `[scheduler]
-peers` stay in the pool while they are switched off: a task placed on one is
-retried on another worker, and fails with `ENTANGLE-E0402` if there is none.
-Remove the entry of a peer that is off for long.
+that loses its trust is not chosen from that moment on. A peer on the LAN that
+trusts nobody (any more) has no open endpoint, so the LAN does not put it into
+the pool. Peers in `[scheduler] peers` stay in the pool while they are switched
+off: a task placed on one is retried on another worker, and fails with
+`ENTANGLE-E0402` if there is none. Remove the entry of a peer that is off for
+long.
 
 **One endpoint for `local` and `iroh`.** Both use the same QUIC endpoint, on
 the UDP port `[scheduler] bind` (default `0.0.0.0:0`: a random port on every
@@ -2753,7 +2755,9 @@ interface).
 * With `"local"` only (what `entangle init` writes) it runs while at least one
   peer in `peers.toml` is `trusted`. A node that was never paired listens on
   no port. Pairing opens it and revoking the last peer closes it, each within
-  a few seconds and without a restart. Relays are never used then, and
+  a few seconds and without a restart. Closing it also ends the work that
+  still runs on it, in both directions. A `peers.toml` that cannot be read or
+  parsed does not close it (§21a). Relays are never used then, and
   `[scheduler] relay`, `relay_urls` and `peers` have no effect.
 
 **Peer addresses.** An entry of `[scheduler] peers` is `<public key>@<host>:<port>`,
@@ -2933,8 +2937,11 @@ transport that carried the frame (`iroh` covers LAN dialling).
 
 **What a connection to the iroh endpoint can hold.** A peer that is not in
 `peers.toml`, or is revoked there, is closed right after the QUIC handshake:
-nothing it sends is read, and it takes none of the places below. The numbers
-are fixed:
+nothing it sends is read, and it takes none of the places below. The daemon
+asks again for each request before it reads it, and every 3 s while a
+connection is idle or a request is arriving: a peer that is revoked or removed
+loses its open connections then. An observer may stay connected, but a task or
+stream it submits is refused before it is read. The numbers are fixed:
 
 | Limit | Value | Past it |
 |---|---|---|
@@ -2966,6 +2973,7 @@ the task or stream server.
 | `ENTANGLE-E0430 ... tailscale: tailnet stopped (NeedsLogin)` | The tailnet is down and the peer is known only there. `tailscale up`, or give it a `[scheduler] peers` address. |
 | `... tailscale: not a tailnet discovery candidate` | The peer is not online in the tailnet, does not run `entangled` with `mesh.tailscale`, or uses another `[mesh.tailscale] port`. Discovery runs every 60 s and when a node comes online; `entangle diag mesh` shows the candidate count. |
 | `... local: no mDNS sighting with a dialable address` | The peer is not on the LAN, mDNS is blocked, or it trusts no peer yet and so does not listen (pairing must be complete on both devices). |
+| `... local: not listening: ENTANGLE-E0107 ...` | `peers.toml` cannot be read or parsed (§21a). Fix the place that the message names. |
 | `... local: not listening: no peer is trusted yet` | This node was not paired, or its last peer was revoked. Run `entangle pair`. |
 | `... the endpoint failed to start: ...` | The reason is in the text, usually a `[scheduler] bind` port that another program uses. The daemon goes on trying. |
 | `... iroh: ...` times out and the peer is behind another router | Its address needs a relay: copy it again from `entangle diag mesh` on the peer, with the `?relay=` part. |
@@ -3114,15 +3122,22 @@ placement decision, whether `peers.toml` changed and reads it again if so.
 Pairing, `mesh trust`, `mesh revoke`, `peers remove` and a direct edit thus
 take effect on the next request, without a restart. A task or stream that is
 already running on an iroh connection when its submitter loses its trust runs
-to its end. `revoked-tokens.toml` is followed in the same way.
+to its end; the connection is closed about 3 s after that, so a large result
+on a slow link can be cut off. Exception: with `"local"` as the only entry of
+`[mesh] transports` that uses the iroh endpoint, losing the **last** trusted
+peer closes the endpoint and ends everything that runs on it (§20).
+`revoked-tokens.toml` is followed in the same way.
 
 A missing `peers.toml` means that no peer is paired. A file that exists but
 cannot be read or parsed denies **every** peer until it is fixed, and so does
 a symbolic link to a file that is not there (for example on a volume that is
-not mounted): the daemon keeps running and serves local work. It logs
+not mounted): the daemon keeps running and serves local work. Work of peers
+that is already running goes on, and an iroh endpoint that is open stays open,
+but no peer gets a new connection or a new request through. The daemon logs
 `ENTANGLE-E0107` once per change of the file, and `entangle doctor` (`peers`,
-`revoked-tokens`) and `entangle diag mesh` show the reason. A daemon that is
-started with such a file does not start.
+`revoked-tokens`) and `entangle diag mesh` show the reason: the line and column
+and what is wrong there, not the text of the line, which may be a capability
+token. A daemon that is started with such a file does not start.
 
 ---
 

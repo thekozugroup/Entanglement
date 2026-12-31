@@ -93,6 +93,7 @@ use entangle_types::task::OneShotTask;
 
 pub use crate::admission::{
     PeerAdmission, RefusalReason, ServerLimits, CLOSE_BUSY, CLOSE_IDLE, CLOSE_NOT_ALLOWED,
+    CLOSE_NO_LONGER_ALLOWED,
 };
 pub use crate::error::{MeshIrohError, REFUSED_CODE};
 pub use crate::exchange::{ExchangeLimits, Progress};
@@ -100,7 +101,7 @@ pub use crate::peer::{format_node_addr, parse_node_addr, parse_relay_url, HostAd
 pub use crate::stream::{
     duplex_pair, FramedRecv, FramedSend, FramedStream, DEFAULT_DUPLEX_BUFFER, STREAM_ABANDONED,
 };
-pub use crate::transport::{serve, serve_with_progress, MeshConn, MeshIroh, MeshRequest};
+pub use crate::transport::{serve, serve_with_progress, MeshConn, MeshIroh, MeshRequest, Refuse};
 pub use iroh::RelayUrl;
 
 /// ALPN for mesh membership / control traffic (spec §6.7). The default.

@@ -137,8 +137,8 @@ pub fn track_sighting(
     }
 }
 
-/// Rebuild `sightings` from a discovery snapshot (after the event stream
-/// lagged).
+/// Rebuild `sightings` from `snapshot`, the current sightings of at least the
+/// peers in `store`.
 pub fn resync_sightings(
     sightings: &PeerDirectory,
     snapshot: &[PeerSeen],

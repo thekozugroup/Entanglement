@@ -11,7 +11,9 @@ use entangle_bin::mesh_iroh::{start_endpoint, IrohServer, IrohSetup, StoreAdmiss
 use entangle_bin::remote::capability_gate;
 use entangle_bin::state::{DaemonState, MeshDiagSources};
 use entangle_biscuits::templates::mint_mesh_peer;
-use entangle_mesh_iroh::{parse_node_addr, IrohPeer, MeshIroh, MeshTransport};
+use entangle_mesh_iroh::{
+    parse_node_addr, IrohPeer, MeshIroh, MeshIrohError, MeshTransport, RefusalReason,
+};
 use entangle_peers::{PeerStore, RevocationStore, TrustLevel, TrustedPeer};
 use entangle_runtime::{Kernel, KernelConfig};
 use entangle_scheduler::{
@@ -116,8 +118,11 @@ struct Node {
 
 impl Node {
     fn new(bind: &str) -> Self {
+        Self::with_store(bind, PeerStore::new())
+    }
+
+    fn with_store(bind: &str, store: PeerStore) -> Self {
         let identity = IdentityKeyPair::generate();
-        let store = PeerStore::new();
         let kernel = Arc::new(Kernel::new(KernelConfig::default(), Keyring::new()).unwrap());
         let gate = capability_gate(
             &identity,
@@ -277,4 +282,92 @@ async fn two_lan_nodes_exchange_a_request() {
     }
     let route = a.router.last_route(&b_id).expect("b was reached");
     assert_eq!(route.transport, TransportKind::Local);
+}
+
+fn assert_not_allowed(answer: Result<Vec<u8>, MeshIrohError>) {
+    let refused = matches!(
+        answer,
+        Err(MeshIrohError::Refused {
+            reason: RefusalReason::NotAllowed,
+            ..
+        })
+    );
+    assert!(refused, "{answer:?}");
+}
+
+async fn client() -> Arc<MeshIroh> {
+    start_endpoint(&loopback(), &IdentityKeyPair::generate(), None, false)
+        .await
+        .unwrap()
+}
+
+/// The endpoint the daemon runs asks the peer store who may connect, also
+/// about the connections that are open already.
+#[tokio::test]
+async fn the_running_server_admits_only_peers_of_its_store() {
+    let mut node = Node::new("127.0.0.1:0");
+    let (first, second) = (client().await, client().await);
+    node.store.add(entry(&first, "first")).unwrap();
+    node.store.add(entry(&second, "second")).unwrap();
+    node.server.update().await;
+    let at = address(&node.server.endpoint().get().unwrap());
+    let store = node.store.clone();
+    tokio::spawn(node.server.run());
+
+    assert_not_allowed(client().await.request(&at, b"let me in").await);
+
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let conn = first.connect(&at).await.unwrap();
+        conn.request(b"no task").await.expect("answered");
+        held.push(conn);
+    }
+    store.revoke(&first.local_peer_id()).unwrap();
+    // One gets no answer any more, the other one ends by itself.
+    assert!(held[0].request(b"no task").await.is_err());
+    tokio::time::timeout(Duration::from_secs(60), held[1].closed())
+        .await
+        .expect("the idle connection of a revoked peer ends");
+    assert_not_allowed(first.request(&at, b"again").await);
+    second.request(&at, b"no task").await.expect("still served");
+}
+
+/// A typing error in `peers.toml` lets nobody in, but it does not close the
+/// endpoint that the running work of all peers depends on.
+#[tokio::test]
+async fn an_unusable_peers_file_does_not_close_the_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("peers.toml");
+    let mut node = Node::with_store("127.0.0.1:0", PeerStore::open(&path).unwrap());
+    let endpoint = node.server.endpoint();
+
+    // One that does not run is not started, and the reason is the file.
+    std::fs::write(&path, "[[peer]").unwrap();
+    node.server.update().await;
+    assert!(endpoint.get().is_none());
+    let why = node.why_no_local(&PeerId::from_public_key_bytes(&[1; 32]));
+    assert!(why.contains("ENTANGLE-E0107"), "{why}");
+
+    std::fs::remove_file(&path).unwrap();
+    let peer = client().await;
+    node.store.add(entry(&peer, "peer")).unwrap();
+    node.server.update().await;
+    let running = endpoint.get().expect("started");
+    let at = address(&running);
+
+    let good = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, good.replace("\"trusted\"", "\"trusted")).unwrap();
+    assert!(node.store.check().is_err());
+    node.server.update().await;
+    let still = endpoint.get().expect("still running");
+    assert!(Arc::ptr_eq(&running, &still));
+    assert_not_allowed(peer.request(&at, b"no task").await);
+
+    std::fs::write(&path, good).unwrap();
+    node.server.update().await;
+    peer.request(&at, b"no task").await.expect("served again");
+
+    node.store.revoke(&peer.local_peer_id()).unwrap();
+    node.server.update().await;
+    assert!(endpoint.get().is_none(), "nobody is trusted");
 }

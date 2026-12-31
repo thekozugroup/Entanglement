@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use crate::cache::{FileCache, MAX_FILE_BYTES};
 use crate::errors::PeerStoreError;
 use crate::peer::{TrustLevel, TrustedPeer};
-use crate::store::{utf8, PeerStore};
+use crate::store::{from_toml, PeerStore};
 
 /// File name of the revocation set inside `~/.entangle/`.
 pub const REVOCATIONS_FILE: &str = "revoked-tokens.toml";
@@ -235,7 +235,7 @@ impl Revoked {
 }
 
 fn parse(bytes: &[u8]) -> Result<Revoked, PeerStoreError> {
-    Revoked::new(toml::from_str::<DiskFormat>(utf8(bytes)?)?.entries)
+    Revoked::new(from_toml::<DiskFormat>(bytes)?.entries)
 }
 
 impl PeerStore {
