@@ -68,6 +68,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-observability/src/error.rs",
     // Daemon ownership of its socket and state directory (E0868-E0871).
     "../entangle-bin/src/ownership.rs",
+    // A task for a plugin that this node has not loaded (E0293).
+    "../entangle-bin/src/methods.rs",
     // The reputation file (E0406, E0409).
     "../entangle-bin/src/reputation_file.rs",
     // `entangle image` (E0560–E0572).

@@ -793,6 +793,15 @@ fn handle_perms_revoke(
 
 // ── compute/dispatch ──────────────────────────────────────────────────────────
 
+/// `ENTANGLE-E0293`: the plugin of a task is not loaded on this node, and
+/// there is no other node to ask.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "ENTANGLE-E0293: plugin not loaded on this node: {0}, and this node has no transport to \
+     another one. Load it here with `entangle plugins load <directory>`."
+)]
+struct NotLoadedHere(entangle_types::plugin_id::PluginId);
+
 /// Handle `compute/dispatch`.
 ///
 /// Uses the shared `Dispatcher` from `DaemonState` rather than building an
@@ -835,11 +844,7 @@ async fn handle_compute_dispatch(
     // Without, say at once that it is not loaded (an id replaced by a hot
     // reload counts: its calls run on the version that replaced it).
     if !state.dispatcher.has_remote() && state.kernel.resolve(&plugin_id).is_none() {
-        let message = format!(
-            "plugin not loaded on this node: {plugin_id}, and this node has no transport to \
-             another one. Load it here with `entangle plugins load <directory>`."
-        );
-        return error_resp(id, -32000, message);
+        return error_resp(id, -32000, NotLoadedHere(plugin_id).to_string());
     }
 
     // Build ResourceSpec from flat params.

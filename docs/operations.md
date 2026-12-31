@@ -472,6 +472,7 @@ canonical range table, maintained in
 | E0200–E0203 | Manifest / plugin id validation; malformed (E0202) or unknown (E0203) capability parameters |
 | E0230–E0239 | Cosign requirement for plugins (`[trust] require_cosign`, §21): the program is missing, cannot run or does not finish in 60 s (E0230); the plugin has no cosign signature (E0231); cosign refused it, or the identity or issuer does not match (E0232); the settings name no identity or issuer, or are not valid (E0233). Each refuses the plugin. E0234–E0239 are reserved |
 | E0250–E0259 | The Docker plugin ([`plugins/docker`](../plugins/docker/README.md)): unusable `docker.toml` (E0250), malformed request (E0251), image not in the allowlist (E0252), container of another creator (E0253), mount refused (E0254), Docker unreachable (E0255), refused by Docker (E0256), unusable answer (E0257), too many containers (E0258), forbidden by the configuration (E0259) |
+| E0290–E0293 | Requests that the daemon refuses (`entangle-bin`): a task for a plugin that is not loaded (E0293) |
 | E0300–E0301 | Task execution (output-size limit, timeout) |
 | E0302–E0305 | Integrity policy enforcement (`entangle-runtime`) |
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
@@ -517,6 +518,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0050` | Multi-node mode with no trusted peer in `peers.toml` — daemon refuses to start (§5). |
 | `ENTANGLE-E0107` | `peers.toml` or `revoked-tokens.toml` exists but cannot be read or parsed. Until it is fixed, every peer (or every remote request) is refused (§21a). |
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
+| `ENTANGLE-E0293` | `compute/dispatch`: the plugin is not loaded on this node, and this node has no transport to another one that could run the task. Nothing was run. Load it with `entangle plugins load <directory>`. |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
 | `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. (When an earlier attempt was sent and lost, the error is `ENTANGLE-E0402` with the reason of that attempt, because the task may have run; the nodes and what they lack are named at its end.) |
@@ -1635,7 +1637,7 @@ stays refused until you lift the revocation:
 - A running daemon unloads all plugins of the key at once, one
   `ENTANGLE-W0950` in its log for each. New calls fail from then on. A new
   `entangle compute dispatch` of such a plugin fails too (`ENTANGLE-E0951`,
-  or `plugin not loaded` when this node has no transport to a peer), also when
+  or `ENTANGLE-E0293` when this node has no transport to a peer), also when
   a peer has the plugin loaded, and a task that was sent does not go on to
   another node. Calls and
   streams that are running have 10 seconds to finish, all at the same time;
@@ -2433,11 +2435,11 @@ line (`seq`, `unix_ms`, `level`, `target`, `event`, `message`, `fields`).
 more than 30 s, until a matching line arrives). Ctrl-C ends it with status 0.
 If lines were evicted before they were read, a notice is printed on stderr.
 
-Bounds and limits:
-
 When the reader of the output goes away (`entangle logs scheduler | head -1`),
 `entangle logs` ends with status 0. Other `entangle` commands end without a
 message too, but with status 141, as a program does that SIGPIPE ended.
+
+Bounds and limits:
 
 ```toml
 [logs]
