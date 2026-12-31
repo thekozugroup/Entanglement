@@ -127,6 +127,7 @@ jobs:
             plugins/metric-image-ssim
             plugins/metric-logprob-kl
             plugins/docker
+            plugins/image-dehaze
             crates/entangle-host/fixtures-src/caps-probe
             crates/entangle-host/fixtures-src/stream-caps-probe
       - name: Native math tests
@@ -137,6 +138,12 @@ jobs:
       # Also a stand-alone crate. Uses a fake Docker server, not the runner's.
       - name: Docker plugin tests
         run: cd plugins/docker && cargo test --locked
+      # Compares tiles with the whole image. `entangle image` depends on that.
+      # Its prebuilt component is not compared here, because it contains paths
+      # of the machine that built it. A test of `entangle image` checks that it
+      # was built from these sources.
+      - name: Image plugin tests
+        run: cd plugins/image-dehaze && cargo test --locked
       - name: Rebuild fixtures and compare with the committed blobs
         run: |
           crates/entangle-scheduler/tests/fixtures/build.sh

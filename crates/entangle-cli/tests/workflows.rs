@@ -606,3 +606,14 @@ fn ci_tests_every_release_platform() {
         ]
     );
 }
+
+/// The image plugin is not in the workspace, so its tests need a step.
+#[test]
+fn ci_runs_the_tests_of_the_image_plugin() {
+    let doc = workflow("ci.yml");
+    let tests = step(&doc["jobs"]["metric-plugins"], "Image plugin tests");
+    assert!(
+        tests.contains("cd plugins/image-dehaze && cargo test --locked"),
+        "{tests}"
+    );
+}
