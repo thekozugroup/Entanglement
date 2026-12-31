@@ -33,7 +33,7 @@ Daemon and configuration
 Commands and scripts
 - `entangle plugins invoke` prints the output itself, without the `output: ` prefix.
 - `ENTANGLE_ALLOW_LOCAL` turns the local fallback on only for `1`, `true`, `yes` or `on`.
-- `entangle agent run --config <file>` fails if the file does not exist, for every agent. A named pipe, a device or another special file is refused in a directory that agents can write, also in `/tmp` (`ENTANGLE-E0684`); `--config <(command)` and `/dev/stdin` work as before.
+- `entangle agent run` refuses a `config.toml` with a section or key it does not know. `--config <file>` fails if the file does not exist, for every agent. A named pipe, a device or another special file is refused in a directory that agents can write, also in `/tmp` (`ENTANGLE-E0684`); `--config <(command)` and `/dev/stdin` work as before.
 - A build from before publisher-key revocation ignores `~/.entangle/revoked-publishers.toml`. Before you go back to one, remove the revoked keys from `keyring.toml` (`entangle keyring remove`), `release-keyring.toml` and `mirror-keys.toml`.
 - Installing or loading an older version of a plugin needs `--allow-downgrade`. A hot reload that adds capabilities or raises the tier needs consent (`--accept-new-capabilities`).
 
@@ -154,7 +154,7 @@ Tokens
 - Unloading a plugin and lowering the tier ceiling stop calls that still run after the drain time (default 10 s, `--drain-timeout`; `ENTANGLE-E0874`), also calls on versions that a reload has replaced. The daemon saves a new ceiling before it applies it, and records it in `~/.entangle/audit.log` before it waits for calls. A ceiling that was edited in the file is recorded when a daemon starts with it.
 - A second daemon on the same socket or state directory is refused (`ENTANGLE-E0868`); the message names the process and the socket of the one that runs. `entangled status` gives up after 5 s (`E0873`).
 - RPC requests have a size limit per method (`ENTANGLE-E0604`): about 64 MiB for `plugins/invoke` and `compute/dispatch`, 1 MiB for `security/apply-max-tier`, 64 KiB for the others. The daemon holds at most 4 requests over 64 KiB at a time (`ENTANGLE-E0606`). A request id that is a string may have at most 1024 bytes. Error replies carry the error code in `error.data`.
-- `entangle` waits up to 2 s for a place when many processes connect to the daemon's RPC socket at once. A connection to that socket has 10 s to present its token, and counts towards the limit of 128 clients only after that. The daemon closes a connection whose client takes no byte of its reply for 60 s.
+- `entangle` and `entangled status` wait some seconds for a place when many processes connect to the daemon's RPC socket at once. A connection to that socket has 10 s to present its token, and counts towards the limit of 128 clients only after that. The daemon closes a connection whose client takes no byte of its reply for 60 s.
 - The daemon loads the plugins of its last run again before it accepts connections from peers. If it cannot open its RPC socket, it ends with status 1 and the reason.
 - A node runs at most 16 streams of one peer; the next one is refused as busy. `max_total_bytes` of a stream counts input chunks and output together. When the plugin has finished, the rest of the output is sent for as long as it moves.
 - `entangle compute stream --peer <peer id>` uses the addresses in `[scheduler] peers` together with the one that the peer sent while pairing. While a daemon with the same identity runs, it uses only direct addresses, because a relay serves one connection per node.
@@ -163,7 +163,9 @@ Tokens
 - An `entangle` command whose output is no longer read (`entangle ... | head -1`) ends without a message, with status 141.
 - `security set-max-tier`, `config reload` and `plugins disable` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`). While `set-max-tier` works without a daemon, no daemon starts. `entangle uninstall --purge` refuses while a daemon uses `~/.entangle` (`E0890`).
 - When a peer is revoked or removed, its open iroh connection takes no new request, and is closed about 3 s after its running work has ended.
-- `entangle doctor` checks the whole `config.toml`, peer trust, the daemon's user and the agent sandbox. The daemon warns when it runs as root.
+- `entangle doctor` checks the whole `config.toml`, the limits in `[agent]`, peer trust, the daemon's user, the agent sandbox, and the `wasm32-wasip2` target of the Rust release that a new plugin would pin. The daemon warns when it runs as root.
+- In the audit log, the events of a grant and of its release name the capability by its manifest key, for example `net.wan`. Hosts and other parameters are in the field `scope` of the grant.
+- `entangle plugins build --cosign` stops when `config.toml` exists but cannot be read.
 - `entangle version` prints the exact Wasmtime version and the compiler that built it, and `entangle doctor` names the same compiler.
 - `mesh.tailscale` repeats a discovery round every 10 s, up to six times after a change, while an online node does not answer.
 - A worker on Linux stops the task of a submitter that disappeared from the tailnet without a word after about 35 s.
@@ -197,7 +199,8 @@ Tokens
 - A peer on the LAN that announces its hardware but has no open endpoint is no longer chosen for a task.
 - An open iroh endpoint stays open while `peers.toml` cannot be used, so work that is running goes on; no peer gets a new connection.
 - Proxy settings accept host names with `_` and with a final dot. An unencoded `/`, `?` or `#` in the password gives an error that says so.
-- `entangle doctor` names the daemon's user only while something listens on the socket.
+- `entangle doctor` names the daemon's user only while something listens on the socket, and says so when the socket refuses the current user.
+- `entangle peers list` works with a damaged `revoked-tokens.toml`. It warns, and shows `unknown` for the token that this node issued.
 - A stop of the daemon right after its start removes the socket and the token file, like every other stop.
 - A stream to a peer that refuses this node fails with the reason (`ENTANGLE-E0320`) or goes over the next transport.
 - When a peer gets another address while this node connects to it, for example because its daemon started again on another port, the node connects to the new address at once.
@@ -208,7 +211,7 @@ Tokens
 ### Security
 
 - MCP gateway: a `tools/call` without an id is denied and audited; connections, header read time and audit size are limited.
-- Agent and native sandboxes: the child drops all capabilities and cannot create namespaces. A native plugin also leaves the parent's keyrings. `bwrap` is taken only from system directories, `sandbox-exec` only from `/usr/bin`. A `cosign` without a path is looked for only in absolute directories of `PATH`, and refused if every user can replace it, a link or a directory on the way to it.
+- Agent and native sandboxes: the child drops all capabilities, and cannot create namespaces or change the resource limits of another process. A native plugin also leaves the parent's keyrings. `bwrap` is taken only from system directories, `sandbox-exec` only from `/usr/bin`. A `cosign` without a path is looked for only in absolute directories of `PATH`, and refused if every user can replace it, a link or a directory on the way to it.
 - On Linux with user namespaces, Landlock and seccomp, native plugins and agents reach only hosts that they were granted, and their proxy refuses loopback, link-local and cloud metadata addresses. `--net open` and `--no-sandbox` turn this off for an agent, and `[security] allow_unsandboxed_native = true` lets a native plugin run without it on a host that cannot enforce it.
 - The RPC socket requires a per-start token.
 - MCP servers of project files need consent, remote servers included. So do user-level servers that are added or changed after the first session of an agent, in whichever file. The prompt names the variables of your environment whose values a remote server gets.
