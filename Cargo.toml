@@ -65,6 +65,8 @@ serde_yaml = "0.9"
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
+# TCP options that tokio does not offer. Already in the graph via tokio.
+socket2 = { version = "0.6", features = ["all"] }
 
 # Tracing
 tracing = "0.1"

@@ -982,9 +982,11 @@ back up:
 * **A submitter that is gone stops the work** — a worker stops a task when
   the submitter's connection closes; its `entangle_remote_serve_total` counts
   it as `abandoned`. When the network silently drops everything, the
-  worker notices after about 30 s over iroh. Over the tailnet it notices only
-  when the operating system gives the connection up, which can take many
-  minutes; until then the task runs on, at most to its own timeout.
+  worker notices after about 30 s over iroh. Over the tailnet a worker on
+  Linux notices when a frame it sent has not been acknowledged for 30 s; it
+  sends one every 5 s, so after about 35 s. A worker on macOS relies on TCP
+  keep-alive probes instead, set to about the same time; that was not
+  measured. Until then the task runs on, at most to its own timeout.
 * **The lost copy is cancelled first** — after a failure lost after send,
   the dispatcher sends that attempt's worker a `Cancel` control frame and
   waits for its answer (at most 2 s) before the retry starts: only the
