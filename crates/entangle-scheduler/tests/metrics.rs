@@ -82,6 +82,7 @@ async fn oversized_outputs_and_reputation_tiers_are_exposed() {
         rtt_ms: 1,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     });
     let d = dispatcher(&registry, pool);
 

@@ -77,6 +77,7 @@ fn pair_with(task: &StreamingTask, ceilings: StreamCeilings) -> Pair {
             request: request_digest(&open),
             limits,
             local_peer: PeerId::from_public_key_bytes(key.public().as_bytes()),
+            component: [0xCD; 32],
         },
         ChunkSigner::new(key, open.task_id, env.hash(), request_digest(&open)),
         t0,
@@ -879,6 +880,7 @@ fn accepted_under_another_policy_hash_is_refused() {
                 channel: (&task.channel).into(),
                 input_window: 4,
                 timeout_ms: 1,
+                component: [0xCD; 32],
             }),
             Instant::now(),
         )
@@ -902,6 +904,7 @@ fn an_executor_that_raises_a_limit_gains_nothing() {
             channel: greedy,
             input_window: 4,
             timeout_ms: 1,
+            component: [0xCD; 32],
         }),
         Instant::now(),
     )
@@ -1354,6 +1357,7 @@ async fn heartbeats_are_answered_while_the_plugin_computes() {
             request,
             limits,
             local_peer: PeerId::from_public_key_bytes(exec.public().as_bytes()),
+            component: [0xCD; 32],
         },
         ChunkSigner::new(exec, open.task_id, env.hash(), request),
         Instant::now(),
@@ -1424,6 +1428,7 @@ async fn driven_pair(
             request,
             limits,
             local_peer: PeerId::from_public_key_bytes(exec.public().as_bytes()),
+            component: [0xCD; 32],
         },
         ChunkSigner::new(exec, open.task_id, env.hash(), request),
         Instant::now(),
@@ -1552,6 +1557,7 @@ fn executor_with(limits: StreamLimits) -> ExecutorMachine {
             request: [0; 32],
             limits,
             local_peer: PeerId::from_public_key_bytes(exec_key().public().as_bytes()),
+            component: [0xCD; 32],
         },
         ChunkSigner::new(exec_key(), *task_id.as_bytes(), env.hash(), [0; 32]),
         Instant::now(),
@@ -1812,6 +1818,7 @@ async fn collect_after_the_writer_broke(
         channel: open.channel,
         input_window: 4,
         timeout_ms: open.timeout_ms,
+        component: [0xCD; 32],
     })];
     let mut transcript = transcript_start(&open.task_id, &open.policy_hash, &digest);
     for (seq, bytes) in chunks.iter().enumerate() {
@@ -2888,6 +2895,7 @@ async fn queued_input_does_not_leave_after_trust_ended() {
             channel: open.channel,
             input_window: 8,
             timeout_ms: open.timeout_ms,
+            component: [0xCD; 32],
         });
         let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
         let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));

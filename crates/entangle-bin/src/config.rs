@@ -32,6 +32,9 @@ pub struct Config {
     /// written by an older CLI — which omits this section entirely — leaves
     /// the daemon single-machine, exactly as before.
     pub scheduler: SchedulerConfig,
+    /// `[compute]` — trusted executors, refused metrics and custom resources
+    /// (daemon-only section).
+    pub compute: crate::compute_config::ComputeSection,
     /// `[wrappers]` — written by `entangle wrapper enable|disable`; the
     /// daemon ignores it (it is the shell shim's opt-in record).
     pub wrappers: WrappersSection,
@@ -149,8 +152,8 @@ impl Config {
     /// anything (beyond those `toml::from_str` already makes): the OTLP
     /// exporter settings, the log buffer settings, the metrics listen address
     /// (when enabled), the limits of native plugins, the inference server
-    /// (when enabled), the transport routing policy, the addresses in
-    /// `[scheduler]`, and the `mesh.tailscale` settings.
+    /// (when enabled), the transport routing policy, the `[compute]` values,
+    /// the addresses in `[scheduler]`, and the `mesh.tailscale` settings.
     ///
     /// `entangle config set`, `config validate`, `doctor` and the daemon's own
     /// start all run this, so they accept the same files.
@@ -174,6 +177,7 @@ impl Config {
         self.mesh
             .route_policy()
             .context("[mesh] preferred / [mesh.overrides]")?;
+        self.compute.policy()?;
         self.scheduler.bind_addrs(false)?;
         for entry in &self.scheduler.peers {
             entangle_mesh_iroh::parse_node_addr(entry)

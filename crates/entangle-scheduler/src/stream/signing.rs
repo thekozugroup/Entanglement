@@ -44,7 +44,7 @@ pub const END_DOMAIN: &[u8] = b"entangle/stream/end/v1";
 /// Domain separator of the transcript hash chain.
 pub const TRANSCRIPT_DOMAIN: &[u8] = b"entangle/stream/transcript/v1";
 /// Domain separator of [`request_digest`].
-pub const REQUEST_DOMAIN: &[u8] = b"entangle/stream/request/v1";
+pub const REQUEST_DOMAIN: &[u8] = b"entangle/stream/request/v2";
 
 /// Length of a chunk signing message.
 pub const CHUNK_MESSAGE_LEN: usize = CHUNK_DOMAIN.len() + 1 + 16 + 32 + 32 + 8 + 32;
@@ -53,43 +53,71 @@ pub const END_MESSAGE_LEN: usize = END_DOMAIN.len() + 1 + 16 + 32 + 32 + 8 + 8 +
 
 /// The digest of what a stream's `Open` frame asks for, which every chunk
 /// and `End` signature commits to: the plugin, `BLAKE3(input)`, the input
-/// ceiling, the timeout, every requested channel limit and the
-/// partial-result policy. (The task id and the policy are signed
+/// ceiling, the timeout, every requested channel limit, the partial-result
+/// policy, the component and the resources. (The task id and the policy are signed
 /// separately, as `task_id` and `policy_hash`.)
 ///
 /// ```text
-/// BLAKE3("entangle/stream/request/v1" || 0x00
+/// BLAKE3("entangle/stream/request/v2" || 0x00
 ///     || u32 BE len(plugin) || plugin || BLAKE3(input)
 ///     || max_input_bytes || timeout_ms                      (u64 BE)
 ///     || max_chunk_bytes || max_total_bytes                 (u64 BE)
 ///     || credit_window || heartbeat_ms                      (u32 BE)
 ///     || credit_exhaustion_timeout_ms                       (u64 BE)
-///     || partial_result                                     (u8: 0 discard, 1 keep, 2 keep-signed))
+///     || partial_result                                     (u8: 0 discard, 1 keep, 2 keep-signed)
+///     || component                                          (0, or 1 || digest)
+///     || u32 BE len(resources) || resources                 (WireResources::canonical))
 /// ```
 ///
 /// Both ends compute it from the `Open` frame itself: the submitter from
 /// the one it sends, the executor from the one it received.
 pub fn request_digest(open: &OpenFrame) -> [u8; 32] {
+    // Without `..`: a field that is added to the frame does not compile until
+    // somebody decides here whether it is covered.
+    let OpenFrame {
+        // Signed and bound separately.
+        task_id: _,
+        policy: _,
+        policy_hash: _,
+        plugin,
+        input,
+        max_input_bytes,
+        timeout_ms,
+        channel,
+        partial_result,
+        component,
+        resources,
+        // What is bound to this digest.
+        capability: _,
+    } = open;
     let mut h = blake3::Hasher::new();
     h.update(REQUEST_DOMAIN);
     h.update(&[0]);
     // A plugin id is far below 4 GiB; saturate rather than wrap regardless.
-    let plugin_len = u32::try_from(open.plugin.len()).unwrap_or(u32::MAX);
+    let plugin_len = u32::try_from(plugin.len()).unwrap_or(u32::MAX);
     h.update(&plugin_len.to_be_bytes());
-    h.update(open.plugin.as_bytes());
-    h.update(blake3::hash(&open.input).as_bytes());
-    h.update(&open.max_input_bytes.to_be_bytes());
-    h.update(&open.timeout_ms.to_be_bytes());
-    h.update(&open.channel.max_chunk_bytes.to_be_bytes());
-    h.update(&open.channel.max_total_bytes.to_be_bytes());
-    h.update(&open.channel.credit_window.to_be_bytes());
-    h.update(&open.channel.heartbeat_ms.to_be_bytes());
-    h.update(&open.channel.credit_exhaustion_timeout_ms.to_be_bytes());
-    h.update(&[match open.partial_result {
+    h.update(plugin.as_bytes());
+    h.update(blake3::hash(input).as_bytes());
+    h.update(&max_input_bytes.to_be_bytes());
+    h.update(&timeout_ms.to_be_bytes());
+    h.update(&channel.max_chunk_bytes.to_be_bytes());
+    h.update(&channel.max_total_bytes.to_be_bytes());
+    h.update(&channel.credit_window.to_be_bytes());
+    h.update(&channel.heartbeat_ms.to_be_bytes());
+    h.update(&channel.credit_exhaustion_timeout_ms.to_be_bytes());
+    h.update(&[match partial_result {
         WirePartial::Discard => 0,
         WirePartial::Keep => 1,
         WirePartial::KeepSigned => 2,
     }]);
+    match component {
+        None => h.update(&[0]),
+        Some(digest) => h.update(&[1]).update(digest),
+    };
+    let resources = resources.canonical();
+    let resources_len = u32::try_from(resources.len()).unwrap_or(u32::MAX);
+    h.update(&resources_len.to_be_bytes());
+    h.update(&resources);
     *h.finalize().as_bytes()
 }
 
@@ -380,6 +408,42 @@ mod tests {
         let signer = ChunkSigner::new(key, [1; 16], PolicyHash([2; 32]), REQ);
         let verifier = ChunkVerifier::new(signer.public_key(), [1; 16], PolicyHash([2; 32]), REQ);
         (signer, verifier)
+    }
+
+    #[test]
+    fn the_request_digest_covers_the_component_and_the_resources() {
+        use crate::stream::frame::WireChannel;
+        use entangle_types::resource::ResourceSpec;
+        let base = OpenFrame {
+            task_id: [1; 16],
+            plugin: "p".into(),
+            input: vec![],
+            max_input_bytes: 1,
+            timeout_ms: 1,
+            channel: WireChannel::from(&entangle_types::task::ChannelSpec::default()),
+            partial_result: WirePartial::Keep,
+            policy: vec![],
+            policy_hash: PolicyHash([2; 32]),
+            component: None,
+            resources: Default::default(),
+            capability: None,
+        };
+        let pinned = OpenFrame {
+            component: Some([0; 32]),
+            ..base.clone()
+        };
+        let asking = OpenFrame {
+            resources: (&ResourceSpec {
+                memory_bytes: 1,
+                ..ResourceSpec::default()
+            })
+                .into(),
+            ..base.clone()
+        };
+        let digests = [&base, &pinned, &asking].map(request_digest);
+        assert_ne!(digests[0], digests[1]);
+        assert_ne!(digests[0], digests[2]);
+        assert_ne!(digests[1], digests[2]);
     }
 
     #[test]

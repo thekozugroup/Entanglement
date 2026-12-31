@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The `data` of a JSON-RPC error object: what a caller can branch on
 /// without reading the message. Absent when the error carries neither field,
@@ -24,7 +25,17 @@ pub struct VersionResult {
     pub runtime: String,
     /// `entangle-types` crate version string.
     pub types: String,
+    /// What the daemon knows besides the methods and fields of the first
+    /// version ([`FEATURE_DISPATCH_POLICY`]). Empty for a daemon that
+    /// predates the field. A daemon ignores fields it does not know, so a
+    /// client asks here before it sends one that must not be ignored.
+    #[serde(default)]
+    pub features: Vec<String>,
 }
+
+/// The daemon knows the fields for which
+/// [`ComputeDispatchParams::needs_dispatch_policy`] is true.
+pub const FEATURE_DISPATCH_POLICY: &str = "dispatch-policy";
 
 /// Result of the `time` RPC method (used by `entangle doctor` for clock-skew).
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -190,10 +201,11 @@ pub struct MeshStatusResult {
 /// Integrity mode for a compute dispatch request.
 ///
 /// Serialised as a tagged union with `kind` discriminant (kebab-case).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ComputeIntegrity {
     /// No integrity checking; accept the first response.
+    #[default]
     None,
     /// Run N identical replicas; a strict majority must return byte-for-byte
     /// identical output.
@@ -203,7 +215,9 @@ pub enum ComputeIntegrity {
     },
     /// Accept output only from explicitly allow-listed peers (hex peer ids).
     TrustedExecutor {
-        /// Hex-encoded peer ids whose outputs are trusted without further verification.
+        /// Hex-encoded peer ids whose outputs are trusted without further
+        /// verification. Empty: the nodes of `[compute.peers] trusted` in the
+        /// config of the daemon that the daemon also trusts to run work.
         allowlist: Vec<String>,
     },
     /// Replicate on distinct peers and compare the outputs pairwise with a
@@ -227,7 +241,12 @@ pub enum ComputeIntegrity {
 }
 
 /// Parameters for the `compute/dispatch` RPC method.
-#[derive(Debug, Serialize, Deserialize)]
+///
+/// The fields for which [`ComputeDispatchParams::needs_dispatch_policy`] is
+/// true are unknown to an earlier daemon, which ignores them and runs the task
+/// without them. A client that uses one first checks `features` in the result
+/// of `version`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ComputeDispatchParams {
     /// Id of the plugin to invoke.
     pub plugin_id: String,
@@ -253,6 +272,56 @@ pub struct ComputeDispatchParams {
     /// default of 3, `1` never retries).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_attempts: Option<u8>,
+    /// Run a `deterministic` task although the component of the plugin
+    /// imports functions whose results can differ (spec §7.5). It does not
+    /// override what the manifest declares.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assume_deterministic: bool,
+    /// Hex BLAKE3 of the component that must run (spec §7.1). A node that
+    /// has the plugin as another component does not run the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
+    /// The GPU backend the task needs: `any`, `metal`, `cuda`, `vulkan` or
+    /// `rocm`. Asks for a GPU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_backend: Option<String>,
+    /// The vendor of the NPU the task needs, or `any`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npu_vendor: Option<String>,
+    /// Network bandwidth the task wants, in bits per second. It changes the
+    /// order of the nodes and excludes none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub network_bandwidth_bps: u64,
+    /// Custom resources: how much of each a node must offer.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_resources: BTreeMap<String, f32>,
+    /// Hex ids of the nodes to use before others that can run the task, the
+    /// best first; at most 64.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefer: Vec<String>,
+    /// Run the task once more if the plugin fails, and report a success of
+    /// the second run as `flaky` (spec §7.5, workload C).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rerun_failed: bool,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl ComputeDispatchParams {
+    /// Whether these parameters use a field that a daemon without
+    /// [`FEATURE_DISPATCH_POLICY`] would ignore.
+    pub fn needs_dispatch_policy(&self) -> bool {
+        self.assume_deterministic
+            || self.component.is_some()
+            || self.gpu_backend.is_some()
+            || self.npu_vendor.is_some()
+            || self.network_bandwidth_bps > 0
+            || !self.custom_resources.is_empty()
+            || !self.prefer.is_empty()
+            || self.rerun_failed
+    }
 }
 
 /// Result of the `compute/dispatch` RPC method.
@@ -297,6 +366,10 @@ pub struct ComputeDispatchResult {
     /// (spec §7.5 `TrustedExecutor`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executed_component: Option<String>,
+    /// The plugin failed at first, and the output is that of a second run
+    /// (see [`ComputeDispatchParams::rerun_failed`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flaky: bool,
 }
 
 /// One attempt of a `compute/dispatch` task (see
@@ -309,7 +382,7 @@ pub struct ComputeAttempt {
     pub peer: String,
     /// `false` when it ran on the daemon's own kernel.
     pub remote: bool,
-    /// `first`, `retry` or `speculative`.
+    /// `first`, `retry`, `speculative` or `rerun`.
     pub kind: String,
     /// For a retry: why (`lost_after_send`, `unreachable`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -342,6 +415,14 @@ pub struct ComputeReplica {
     /// Size of its output in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_bytes: Option<u64>,
+    /// Hex BLAKE3 of the component that it ran, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
+    /// Whether another node ran the component that the daemon has loaded for
+    /// the plugin. Absent if the task names its component or the daemon does
+    /// not have the plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component_match: Option<bool>,
 }
 
 // ── metrics/export + diag/mesh types ─────────────────────────────────────────

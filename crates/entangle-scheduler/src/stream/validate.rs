@@ -14,10 +14,10 @@ use super::error::StreamError;
 use super::frame::{WireChannel, CHUNK_FRAME_OVERHEAD};
 use crate::work_unit::PolicyEnvelope;
 
-/// The hint every integrity refusal carries: what to use instead.
+/// The hint every integrity refusal carries: what to use instead. It is the
+/// text of spec §7.5.
 pub const TRUSTED_EXECUTOR_HINT: &str = "use Integrity::TrustedExecutor: declare your own \
-     NodeIds in compute.peers.trusted, then submit with --integrity trusted-executor \
-     --allow <nodeid> (or Integrity::None to opt out of verification)";
+     NodeIds in compute.peers.trusted, then submit with --integrity trusted-executor=<nodeid>";
 
 /// Refuse an integrity policy a stream cannot honour (spec §7.5, ATC-INT-4).
 ///
@@ -113,6 +113,12 @@ pub fn validate_submit(task: &StreamingTask) -> Result<PolicyEnvelope, StreamErr
         return Err(StreamError::InvalidTask {
             field: "timeout_ms",
             reason: "must be greater than 0".into(),
+        });
+    }
+    if let Err(e) = task.resources.validate() {
+        return Err(StreamError::InvalidTask {
+            field: "resources",
+            reason: e.to_string(),
         });
     }
     let actual = task.input.len() as u64;

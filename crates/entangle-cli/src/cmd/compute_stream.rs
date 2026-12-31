@@ -67,12 +67,14 @@ use std::time::Duration;
 use anyhow::Context as _;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use clap::Args;
+use entangle_bin::compute_rpc::parse_component;
 use entangle_mesh_iroh::{
     parse_node_addr, parse_relay_url, IrohPeer, MeshIroh, MeshIrohConfig, RelayUrl, ALPN_STREAM,
 };
 use entangle_mesh_tailscale::{
     LivenessSnapshot, MeshTailscale, MeshTailscaleConfig, StaticAllowlist as TailnetAllowlist,
 };
+use entangle_peers::correctness::Usable;
 use entangle_peers::{PeerStore, TrustedPeer};
 use entangle_runtime::Kernel;
 use entangle_scheduler::stream::{
@@ -80,8 +82,8 @@ use entangle_scheduler::stream::{
 };
 use entangle_scheduler::transport::{build_router, RouterInputs};
 use entangle_scheduler::{
-    HeldToken, PeerDirectory, RoutePolicy, StaticAllowlist, StaticTokens, TransportKind,
-    TransportRouter, Workload,
+    HeldToken, Offer, PeerDirectory, RoutePolicy, StaticAllowlist, StaticTokens, SubmitError,
+    TransportKind, TransportRouter, Workload,
 };
 use entangle_signing::IdentityKeyPair;
 use entangle_types::{
@@ -93,6 +95,8 @@ use tokio::sync::watch;
 
 use crate::cmd::logs::escape_controls;
 use crate::cmd::plugins::allow_local;
+use crate::cmd::resource_args::ResourceArgs;
+use crate::cmd::{this_node, trusted_executors};
 use crate::config;
 
 /// `entangle compute stream` flags.
@@ -118,15 +122,24 @@ pub struct StreamArgs {
     #[arg(long)]
     pub peer: Option<String>,
 
-    /// Integrity policy: none | trusted-executor. Streams cannot be
-    /// replicated, so deterministic and semantic-equivalent are refused.
-    /// Default: the --workload preset's, else none.
+    #[command(flatten)]
+    pub needs: ResourceArgs,
+
+    /// Run exactly this component: its BLAKE3 digest in hex. An executor with
+    /// another build of the plugin refuses the stream.
+    #[arg(long, value_name = "BLAKE3", value_parser = parse_component)]
+    pub component: Option<[u8; 32]>,
+
+    /// Integrity policy: `none` or `trusted-executor[=<peer-id>,...]`. Streams
+    /// cannot be replicated, so deterministic and semantic-equivalent are
+    /// refused. Default: the --workload preset's, else none. trusted-executor
+    /// without a node uses compute.peers.trusted of the config.
     #[arg(long)]
     pub integrity: Option<String>,
 
     /// Reference-workload preset (spec §7.0). Only `a` streams (LLM offload
     /// to your own machine): trusted-executor over the --allow ids (else
-    /// the --peer), 64 MiB max-total-bytes, a 32-chunk credit window,
+    /// compute.peers.trusted, else the --peer), 64 MiB max-total-bytes, a 32-chunk credit window,
     /// partial output kept. Explicit flags override it.
     #[arg(long)]
     pub workload: Option<String>,
@@ -136,7 +149,8 @@ pub struct StreamArgs {
     #[arg(long)]
     pub max_total_bytes: Option<u64>,
 
-    /// trusted-executor: peer ids the executor must be one of. May be repeated.
+    /// trusted-executor: peer ids the executor must be one of. They replace
+    /// compute.peers.trusted of the config. May be repeated.
     #[arg(long = "allow")]
     pub allow: Vec<String>,
 
@@ -177,28 +191,47 @@ fn parse_partial(s: &str) -> anyhow::Result<PartialResultPolicy> {
     }
 }
 
-fn parse_integrity(a: &StreamArgs) -> anyhow::Result<IntegrityPolicy> {
-    match a.integrity.as_deref().unwrap_or("none") {
+/// The executors that a trusted-executor stream accepts: those that the
+/// command names, else those of the config, else for a preset the `--peer`.
+fn trusted_nodes(
+    a: &StreamArgs,
+    config: impl FnOnce() -> anyhow::Result<Usable>,
+) -> anyhow::Result<Vec<PeerId>> {
+    let named = trusted_executors::named(a.integrity.as_deref(), &a.allow)?;
+    if !named.is_empty() {
+        return Ok(named);
+    }
+    let listed = config()?;
+    if !listed.peers.is_empty() {
+        return Ok(listed.peers);
+    }
+    // A list of which no entry counts is not replaced by the --peer.
+    match &a.peer {
+        Some(spec) if a.workload.is_some() && listed.ignored.is_empty() => {
+            Ok(vec![resolve_target(spec, &Routing::default())?.0])
+        }
+        None if a.workload.is_some() && listed.ignored.is_empty() => {
+            Err(SubmitError::PresetNeedsExecutors.into())
+        }
+        _ => Err(SubmitError::NoTrustedExecutors.into()),
+    }
+}
+
+fn parse_integrity(
+    a: &StreamArgs,
+    config: impl FnOnce() -> anyhow::Result<Usable>,
+) -> anyhow::Result<IntegrityPolicy> {
+    let integrity = a.integrity.as_deref().unwrap_or("none");
+    match trusted_executors::split_policy(integrity).0 {
         "none" => {
             if !a.allow.is_empty() {
                 anyhow::bail!("--allow only applies with --integrity trusted-executor");
             }
             Ok(IntegrityPolicy::None)
         }
-        "trusted-executor" => {
-            let allowlist = a
-                .allow
-                .iter()
-                .map(|h| {
-                    PeerId::from_hex(h)
-                        .map_err(|e| anyhow::anyhow!("invalid --allow peer id '{h}': {e}"))
-                })
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            if allowlist.is_empty() {
-                anyhow::bail!("--integrity trusted-executor needs at least one --allow <peer-id>");
-            }
-            Ok(IntegrityPolicy::TrustedExecutor { allowlist })
-        }
+        trusted_executors::POLICY => Ok(IntegrityPolicy::TrustedExecutor {
+            allowlist: trusted_nodes(a, config)?,
+        }),
         // Let the scheduler's own submit-time check explain the refusal
         // (ENTANGLE-E0350, ATC-INT-4), so the CLI says exactly what the
         // library would.
@@ -697,7 +730,7 @@ pub async fn run(a: StreamArgs) -> anyhow::Result<()> {
     let plugin =
         PluginId::from_str(&a.plugin_id).map_err(|e| anyhow::anyhow!("invalid plugin id: {e}"))?;
     let mut task = StreamingTask::with_defaults(plugin.clone(), read_input(&a)?);
-    apply_flags(&a, &mut task)?;
+    apply_flags(&a, &mut task, trusted_executors::usable)?;
     // Text mode prints raw bytes, which carry no signatures: `keep-signed`
     // would keep nothing `keep` does not. The signatures are in `--json`.
     if task.partial_result == PartialResultPolicy::KeepSigned && !a.json {
@@ -721,32 +754,31 @@ pub async fn run(a: StreamArgs) -> anyhow::Result<()> {
 }
 
 /// The `--workload` preset first, then every explicit flag over it.
-fn apply_flags(a: &StreamArgs, task: &mut StreamingTask) -> anyhow::Result<()> {
+fn apply_flags(
+    a: &StreamArgs,
+    task: &mut StreamingTask,
+    mut config: impl FnMut() -> anyhow::Result<Usable>,
+) -> anyhow::Result<()> {
     let workload = a
         .workload
         .as_deref()
         .map(|w| w.parse::<Workload>())
         .transpose()?;
     if let Some(w) = workload {
-        // The executors to trust: --allow, else the --peer.
-        let mut executors = a
-            .allow
-            .iter()
-            .map(|h| {
-                PeerId::from_hex(h)
-                    .map_err(|e| anyhow::anyhow!("invalid --allow peer id '{h}': {e}"))
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        if executors.is_empty() {
-            if let Some(spec) = &a.peer {
-                executors.push(resolve_target(spec, &Routing::default())?.0);
-            }
-        }
+        let executors = if w == Workload::A && a.integrity.is_none() {
+            trusted_nodes(a, &mut config)?
+        } else {
+            // Not used: `--integrity` replaces the policy below, and a
+            // workload other than `a` is refused.
+            vec![trusted_executors::own_id()]
+        };
         w.apply_stream(task, &executors)?;
     }
     if a.integrity.is_some() || workload.is_none() {
-        task.integrity = parse_integrity(a)?;
+        task.integrity = parse_integrity(a, &mut config)?;
     }
+    task.resources = a.needs.spec()?;
+    task.component = a.component;
     if let Some(p) = &a.partial {
         task.partial_result = parse_partial(p)?;
     }
@@ -908,13 +940,15 @@ async fn run_local(a: &StreamArgs, task: &StreamingTask, plugin: &PluginId) -> a
     // The executor is this node (its identity signs the chunks); the
     // submitter end is a throwaway key the in-process executor admits.
     let executor = node_identity()?.unwrap_or_else(IdentityKeyPair::generate);
+    let node = this_node::describe(PeerId::from_public_key_bytes(executor.public().as_bytes()))?;
     let submitter = IdentityKeyPair::generate();
     let submitter_id = PeerId::from_public_key_bytes(submitter.public().as_bytes());
     let server = StreamServer::new(
         kernel,
         Arc::new(StaticAllowlist::new().allow(submitter_id)),
         executor.clone(),
-    );
+    )
+    .with_offer(Offer::new(node));
     let (sub_io, exec_io) = entangle_mesh_iroh::duplex_pair(
         *submitter.public().as_bytes(),
         *executor.public().as_bytes(),
@@ -995,6 +1029,11 @@ async fn consume(
         }
     };
     let report = handle.finish().await;
+    let component = report.component.map(hex::encode);
+    if let (false, Some(component)) = (json, &component) {
+        // Stdout has only the output of the plugin.
+        eprintln!("Component: {component}");
+    }
     match terminal {
         ChunkPoll::Ended(end) => {
             for line in held {
@@ -1007,6 +1046,7 @@ async fn consume(
                         "status": "complete",
                         "executor": executor.to_hex(),
                         "transport": transport,
+                        "executed_component": component,
                         "chunks": end.chunks,
                         "bytes": end.bytes,
                         "transcript": hex::encode(end.transcript),
@@ -1025,6 +1065,7 @@ async fn consume(
                         "status": "interrupted",
                         "executor": executor.to_hex(),
                         "transport": transport,
+                        "executed_component": component,
                         "reason": error.reason().as_str(),
                         "error": error.to_string(),
                         "chunks": report.context.received_chunks,
@@ -1067,6 +1108,8 @@ mod tests {
             input: None,
             input_file: None,
             peer: None,
+            needs: ResourceArgs::default(),
+            component: None,
             integrity: None,
             workload: None,
             max_total_bytes: None,
@@ -1104,7 +1147,7 @@ mod tests {
         a.workload = Some("a".into());
         a.peer = Some(me.to_hex());
         let mut task = StreamingTask::with_defaults(plugin.clone(), vec![]);
-        apply_flags(&a, &mut task).unwrap();
+        apply_flags(&a, &mut task, no_list).unwrap();
         assert_eq!(
             task.integrity,
             IntegrityPolicy::TrustedExecutor {
@@ -1119,26 +1162,93 @@ mod tests {
         a.max_total_bytes = Some(1_000);
         a.partial = Some("discard".into());
         let mut task = StreamingTask::with_defaults(plugin.clone(), vec![]);
-        apply_flags(&a, &mut task).unwrap();
+        apply_flags(&a, &mut task, no_list).unwrap();
         assert_eq!(task.channel.credit_window, 8);
         assert_eq!(task.channel.max_total_bytes, 1_000);
         assert_eq!(task.partial_result, PartialResultPolicy::Discard);
 
         a.workload = Some("b".into());
-        let err = apply_flags(&a, &mut task).unwrap_err().to_string();
+        let err = apply_flags(&a, &mut task, no_list).unwrap_err().to_string();
         assert!(err.contains("ENTANGLE-E0473"), "{err}");
         let mut a = args();
         a.workload = Some("a".into());
-        let err = apply_flags(&a, &mut task).unwrap_err().to_string();
+        let err = apply_flags(&a, &mut task, no_list).unwrap_err().to_string();
         assert!(err.contains("ENTANGLE-E0472"), "{err}");
+        a.integrity = Some("none".into());
+        apply_flags(&a, &mut task, no_list).unwrap();
+        assert_eq!(task.integrity, IntegrityPolicy::None);
+    }
+
+    fn no_list() -> anyhow::Result<Usable> {
+        Ok(Usable::default())
+    }
+
+    #[test]
+    fn a_stream_uses_the_named_nodes_then_the_config_then_the_peer() {
+        use entangle_peers::correctness::Ignored;
+        let id = |n: u8| PeerId::from_public_key_bytes(&[n; 32]);
+        let listed = || {
+            Ok(Usable {
+                peers: vec![id(1)],
+                ignored: vec![],
+            })
+        };
+        let nothing_counts = || {
+            Ok(Usable {
+                peers: vec![],
+                ignored: vec![(id(1), Ignored::NotPaired)],
+            })
+        };
+        let plugin: PluginId = "0123456789abcdef0123456789abcdef/s@0.1.0".parse().unwrap();
+        type Nodes = Result<Vec<PeerId>, String>;
+        let nodes = |a: &StreamArgs, list: &dyn Fn() -> anyhow::Result<Usable>| -> Nodes {
+            let mut task = StreamingTask::with_defaults(plugin.clone(), vec![]);
+            apply_flags(a, &mut task, list).map_err(|e| e.to_string())?;
+            match task.integrity {
+                IntegrityPolicy::TrustedExecutor { allowlist } => Ok(allowlist),
+                other => panic!("{other:?}"),
+            }
+        };
+        let mut preset = args();
+        preset.workload = Some("a".into());
+        preset.peer = Some(id(2).to_hex());
+        let mut plain = args();
+        plain.integrity = Some("trusted-executor".into());
+        plain.peer = preset.peer.clone();
+        for a in [&mut preset, &mut plain] {
+            assert_eq!(nodes(a, &listed).unwrap(), [id(1)]);
+            let err = nodes(a, &nothing_counts).unwrap_err();
+            assert!(err.contains("ENTANGLE-E0219"), "{err}");
+            a.allow = vec![id(3).to_hex()];
+            assert_eq!(nodes(a, &listed).unwrap(), [id(3)]);
+            a.allow.clear();
+        }
+        assert_eq!(nodes(&preset, &no_list).unwrap(), [id(2)]);
+        let err = nodes(&plain, &no_list).unwrap_err();
+        assert!(err.contains("ENTANGLE-E0219"), "{err}");
+        plain.integrity = Some(format!("trusted-executor={}", id(4).to_hex()));
+        assert_eq!(nodes(&plain, &listed).unwrap(), [id(4)]);
+    }
+
+    #[test]
+    fn what_a_stream_needs_reaches_its_task() {
+        let mut a = args();
+        a.component = Some([7; 32]);
+        a.needs.gpu = true;
+        let plugin: PluginId = "0123456789abcdef0123456789abcdef/s@0.1.0".parse().unwrap();
+        let mut task = StreamingTask::with_defaults(plugin, vec![]);
+        apply_flags(&a, &mut task, no_list).unwrap();
+        assert_eq!(task.component, Some([7; 32]));
+        assert!(task.resources.gpu.is_some());
     }
 
     #[test]
     fn integrity_flags_map_onto_stream_policies() {
+        let parse_integrity = |a: &StreamArgs| parse_integrity(a, no_list);
         assert_eq!(parse_integrity(&args()).unwrap(), IntegrityPolicy::None);
         let mut a = args();
         a.integrity = Some("trusted-executor".into());
-        assert!(parse_integrity(&a).is_err(), "needs --allow");
+        assert!(parse_integrity(&a).is_err(), "names no node");
         a.allow = vec![PeerId::from_public_key_bytes(&[1; 32]).to_hex()];
         assert!(matches!(
             parse_integrity(&a).unwrap(),

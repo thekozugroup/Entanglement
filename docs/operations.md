@@ -182,6 +182,12 @@ install = false            # written by `entangle wrapper enable|disable` (§15)
 [plugins]
 disabled = []              # written by a `max_tier_allowed` lowering (§16)
 
+[compute]                  # daemon-only; see §11
+refuse_metrics = []        # e.g. ["<publisher>/<name>"]
+[compute.peers]
+trusted = []               # peer ids of your own nodes
+[compute.resources]        # custom resources, e.g. scanner = 1
+
 [native]                   # limits of native plugins, see §12
 memory_mb = 2048           # default: 2048
 max_processes = 512        # default: 512
@@ -222,6 +228,9 @@ service_name = "entangled"
 | `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the order of `transports` (§20). Anything else fails the load (`ENTANGLE-E0434`). |
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
 | `[mesh]` | `multi_node` | bool | `false` | When `true`, the daemon requires at least one trusted peer in `peers.toml` **before it will start**. See §5 for the exact failure. |
+| `[compute.peers]` | `trusted` | array of strings | `[]` | Daemon-only. Peer ids of the nodes whose results you trust, at most 256: a `trusted-executor` task that names no node uses them (§11, "Nodes trusted for correct results"). A value that is no peer id stops the daemon (`ENTANGLE-E0223`). |
+| `[compute]` | `refuse_metrics` | array of strings | `[]` | Daemon-only. This node refuses the `semantic-equivalent` tasks of its peers that are compared with one of these metrics (`ENTANGLE-E0217`): `<publisher>/<name>` for every version or `<publisher>/<name>@<version>` for one, at most 256. |
+| `[compute.resources]` | `<name>` | number of at least 0 | none | Daemon-only. How much of a custom resource this node offers to tasks (§11, "Which node runs a task"): at most 16 names of 1 to 64 characters of `a-z 0-9 . _ -`. A daemon of an earlier version refuses a file with a `[compute]` section. |
 | `[scheduler]` | `port_mapping` | bool | `true` | Daemon-only. Ask the router of the local network (UPnP, PCP, NAT-PMP) to forward a public UDP port to the daemon's iroh endpoint (§20, *The router*). No effect without `"iroh"` in `[mesh] transports`. |
 | `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, one address or a list of two, `peers`, `relay`, `relay_urls` and `port_mapping` configure the QUIC endpoint of `local` and `iroh`, §20.) |
 | `[scheduler]` | `speculation`, `speculation_delay_ms`, `speculation_factor`, `speculation_min_samples`, `speculation_floor_ms` | `"off"`/`"fixed"`/`"median"`, integer ≥ 1, float > 1, integer, integer | `"off"`, `10000`, `3.0`, `5`, `1000` | Daemon-only (settable with `entangle config set scheduler.<key>`). Speculative backup copies of slow remote attempts (§11, *Failure handling*): `fixed` starts a backup once an attempt has run `speculation_delay_ms`; `median` once it has run `speculation_factor` × the median of that plugin's last 32 successful attempts on this node (after `speculation_min_samples`, never before `speculation_floor_ms`). **Off by default**: a backup is a second execution on another machine. |
@@ -260,7 +269,7 @@ Notes:
     `u8` (default `5`), while the daemon deserializes it into the `Tier` enum,
     which gets range validation for free — the wire representation (an
     integer 1–5) is identical either way.
-- `[runtime]`, `[metrics]` and `[telemetry]` are daemon-only; the CLI never
+- `[runtime]`, `[compute]`, `[metrics]` and `[telemetry]` are daemon-only; the CLI never
   writes them and ignores them when it reads the file. So are the `[mesh]`
   keys `preferred`, `[mesh.overrides]` and `[mesh.tailscale]`: the CLI's
   `[mesh]` models only `transports` and `multi_node`, ignores the rest when
@@ -380,6 +389,9 @@ privileges, so run it as a user of its own. It is skipped when nothing listens
 on the socket. If this user may not connect to the socket, the row names its
 owner and says that it is not known whether a daemon runs. The daemon logs the same warning
 at start. The systemd unit and the container image set a user.
+`trusted-executors` appears when `[compute.peers] trusted` has entries and
+**warns** about those that do not count, with the reason (§11).
+
 `daemon-transports` compares the transports that the daemon runs with to `[mesh]
 transports` in `config.toml` and **warns** if they differ: the daemon reads them
 only when it starts. It is skipped when the daemon is not reachable.
@@ -470,6 +482,7 @@ canonical range table, maintained in
 | E0123–E0127 | Capability broker: duplicate registration (E0123), operator `deny_capabilities` refusal (E0124), revoked capability (E0125), invalid `deny_capabilities` pattern (E0126), tier ceiling on a grant (E0127) — see §18 |
 | E0128–E0140 | Bridge tokens and the content of capability tokens (`entangle_biscuits::bridge::BridgeError`, `entangle_biscuits::ContentError`; E0128–E0136 in use) |
 | E0200–E0203 | Manifest / plugin id validation; malformed (E0202) or unknown (E0203) capability parameters |
+| E0214–E0229 | What a task asks for and what a node offers (§11): the single codes are in the table below |
 | E0230–E0239 | Cosign requirement for plugins (`[trust] require_cosign`, §21): the program is missing, cannot run or does not finish in 60 s (E0230); the plugin has no cosign signature (E0231); cosign refused it, or the identity or issuer does not match (E0232); the settings name no identity or issuer, or are not valid (E0233). Each refuses the plugin. E0234–E0239 are reserved |
 | E0250–E0259 | The Docker plugin ([`plugins/docker`](../plugins/docker/README.md)): unusable `docker.toml` (E0250), malformed request (E0251), image not in the allowlist (E0252), container of another creator (E0253), mount refused (E0254), Docker unreachable (E0255), refused by Docker (E0256), unusable answer (E0257), too many containers (E0258), forbidden by the configuration (E0259) |
 | E0300–E0301 | Task execution (output-size limit, timeout) |
@@ -517,6 +530,17 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0050` | Multi-node mode with no trusted peer in `peers.toml` — daemon refuses to start (§5). |
 | `ENTANGLE-E0107` | `peers.toml` or `revoked-tokens.toml` exists but cannot be read or parsed. Until it is fixed, every peer (or every remote request) is refused (§21a). |
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
+| `ENTANGLE-E0214` | The artifact that this node has loaded under the plugin's id is not the component that the task names. Nothing ran. Load the same build on both nodes, or do not name a component. |
+| `ENTANGLE-E0215` | A peer that ran a task, or accepted a stream, reports another component than the one the task names. The output was discarded and the peer loses reputation. |
+| `ENTANGLE-E0216` | The worker does not have a resource that the task asks for (`resources-unavailable`). Nothing ran; the task moves on to another node. The message names what is missing. |
+| `ENTANGLE-E0217` | The operator of the worker refuses tasks that are verified with this metric (`metric-refused`). Nothing ran there. |
+| `ENTANGLE-E0218` | A task or a node states its resources wrongly (a number that is negative or not finite, more than 16 custom resources, a name that is not 1 to 64 characters of `a-z 0-9 . _ -`), or a task names more than 64 preferred nodes. |
+| `ENTANGLE-E0219` | A `trusted-executor` task names no node, and `[compute.peers] trusted` has no entry that counts. `entangle doctor` shows why entries do not count. |
+| `ENTANGLE-E0220` | A `deterministic` task for a plugin whose component imports functions with results that can differ, such as a clock. Nothing was run. If the output does not depend on them, use `--assume-deterministic` (§11, "Submit-time determinism check"). |
+| `ENTANGLE-E0221` | `--rerun-failed` for a task with several replicas. Use one replica, or leave the option out. |
+| `ENTANGLE-E0222` | `--workload a-federated` without a metric. Install `metric-bleu-4`, or name one with `--metric`. |
+| `ENTANGLE-E0223` | A value in the `[compute]` section of `config.toml` cannot be used. The message names the key. The daemon does not start. |
+| `ENTANGLE-E0224` | The running daemon is older than the command and would ignore one of its options, so the task was not sent. Restart the daemon. |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
 | `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. (When an earlier attempt was sent and lost, the error is `ENTANGLE-E0402` with the reason of that attempt, because the task may have run; the nodes and what they lack are named at its end.) |
@@ -541,7 +565,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0594` | Inference request not sent: another local user runs the server at the configured endpoint, or the kernel does not show who does. If it is the right server, set `server_uid` in `[runtime.inference]`. See §33. |
 | `ENTANGLE-E0603` | The CLI got something that is not the response to its request (another JSON-RPC version or id, or both a result and an error). The CLI and the daemon are of different builds, or another program answers on the socket. |
 | `ENTANGLE-E0604` | A request on the daemon socket is longer than its method accepts: `compute/dispatch` and `plugins/invoke` (the methods that carry task input) take 64 MiB plus 64 KiB, `security/apply-max-tier` (which lists the confirmed plugins) 1 MiB, every other method 64 KiB. The CLI refuses to send it; the daemon answers `-32600`. |
-| `ENTANGLE-E0605` | A number that means nothing: `--cpu-cores` or `compute/dispatch`'s `cpu_cores` negative, infinite or not a number, or `--gpu-vram-min-mib` too large to express in bytes. |
+| `ENTANGLE-E0605` | A number that means nothing: `--cpu-cores` or `compute/dispatch`'s `cpu_cores` negative, infinite or not a number, or `--gpu-vram-min-mib` too large to express in bytes. Also a `--resource` that is not `<name>=<amount>` or is given twice, a `--component` that is no BLAKE3 digest, and a `--prefer` that is no peer id. |
 | `ENTANGLE-E0606` | The daemon reads at most 4 requests over 64 KiB at the same time, and no place became free within 60 s. Nothing was started. Try again. |
 | `ENTANGLE-E0620`–`E0624`, `E0660`–`E0671` | MCP gateway and agent sessions — see [agents.md](agents.md). E0620 is retired. |
 | `ENTANGLE-E0672` | A native plugin was granted `net.lan` or `net.wan`, and this host cannot limit it to the granted destinations. The text names what is missing — see §12 |
@@ -1078,10 +1102,14 @@ Known limitations:
   check from a colluder. Nothing in the code changes this; mitigate with more
   replicas.
 
-Scheduler wire version: v3 (a worker sends "still running" frames while it
-works; v2 added the policy and its hash). Two nodes with different versions
+Scheduler wire version: v4 (a task names its component and carries its
+resources, and its token is bound to them; v3 added the "still running" frames
+of a worker, v2 the policy and its hash). Two nodes with different versions
 refuse each other's tasks at once with `ENTANGLE-E0330` (`unsupported scheduler
-wire version`); upgrade both ends.
+wire version`); upgrade both ends. Nothing is sent again in an older format,
+because an older worker could not check what the task asks for. If another
+worker can run the task, it moves on to that one. The wire version of streams
+is 2 (`ENTANGLE-E0360` between different versions).
 
 ---
 
@@ -1093,12 +1121,14 @@ loaded.
 
 **Left out** is a node that
 
-* has fewer cores, less memory, no such GPU or NPU than the task asks for, or
-  whose memory is not known when the task asks for some. This holds for this
+* has fewer cores, less memory, less of a custom resource, no such GPU or NPU
+  than the task asks for, or whose memory is not known when the task asks for
+  some. This holds for this
   node too, in every case: without a worker, without a transport, and for the
   replicas that no worker takes. Network bandwidth never excludes a node,
   because nothing measures it;
-* does not have the plugin loaded, as far as is known. A peer whose plugin
+* does not have the plugin loaded, as far as is known, or has it as another
+  component than the task names (`--component`). A peer whose plugin
   holds `host.docker-socket` counts as such a node, because it runs that plugin
   only for callers of its own (§21a);
 * has a reputation for the integrity policy that is excluded, also when
@@ -1112,12 +1142,13 @@ loaded.
 1. a worker that did not answer the last question for its report comes last;
 2. a node with a free task slot comes before a full one (`[scheduler]
    task_slots`, by default one per core);
-3. a node that has the plugin comes before one of which this is not known;
-4. among full nodes, the one with the lower load comes first;
-5. the higher score: measured round trip, share of the slots that is taken, and
+3. the nodes that the task prefers (`--prefer`), in the order it names them;
+4. a node that has the plugin comes before one of which this is not known;
+5. among full nodes, the one with the lower load comes first;
+6. the higher score: measured round trip, share of the slots that is taken, and
    `[scheduler] cost`;
-6. this node comes first, because nothing has to be sent;
-7. the lower peer id.
+7. this node comes first, because nothing has to be sent;
+8. the lower peer id.
 
 So a task whose plugin is loaded here runs here while the node is not busier
 than the others, and spreads over the workers when it is. To force a task to
@@ -1125,12 +1156,45 @@ another node, name it: `--integrity trusted-executor` with its peer id. Each
 task counts on its node from the moment it is placed, so tasks that start
 together do not all go to the same one.
 
+**What a task can ask for.** `compute dispatch` and `compute stream` have the
+same flags:
+
+| Flag | Meaning |
+|---|---|
+| `--cpu-cores <n>`, `--memory-bytes <n>` | At least this much of the machine, not of what is free. |
+| `--gpu`, `--gpu-vram-min-mib <n>`, `--gpu-backend <b>` | A GPU, with this much memory, with this backend (`any`, `metal`, `cuda`, `vulkan` or `rocm`). Each of the three asks for a GPU. |
+| `--npu <vendor>` | An NPU of this vendor, or `any`. |
+| `--network-bps <n>` | Changes the score and excludes no node. It has no effect while no node reports a bandwidth. |
+| `--resource <name>=<n>` | At least this much of a custom resource (below). May be repeated. |
+| `--component <blake3>` | Exactly this build of the plugin. `Component:` in the output of an earlier task or stream shows the digest. |
+| `--prefer <peer-id>` | `dispatch` only. This node before others that can run the task and have a free slot. Excludes no node; replicas and retries follow it too. The id of this node counts as well: without it, replicas go to other nodes first and here only if there are too few. May be repeated, up to 64. |
+
+`compute stream` runs on its `--peer`; there the flags only let that peer refuse
+the stream before it starts. Without a daemon, `--allow-local` compares the
+flags with the hardware of this machine and with `[compute.resources]` of its
+config file.
+
 **A node that lost the plugin** since its report answers `plugin-not-loaded`.
-Nothing ran there, so the task moves on at once and this uses up none of its
-attempts. It asks each node once and stops after 8 moves, because each one
-sends the input again. The node is not asked for this plugin again for 60 s,
-unless a new report lists it. A replica of a replicated task that no other node
-is left for runs on this node, if this node can run it.
+In the same way a node that has the plugin as another component than the task
+names answers `component-mismatch`, one that lacks a resource
+`resources-unavailable`, and one that does not accept the metric of the task
+`metric-refused`. Nothing ran there, so the task moves on at once and this uses
+up none of its attempts. It asks each node once and stops after 8 moves, because each one
+sends the input again. After `plugin-not-loaded` the node is not asked for this
+plugin again for 60 s, unless a new report lists it. A replica of a replicated
+task that no other node is left for runs on this node, if this node can run it.
+
+**The worker decides by itself** whether it has what a task asks for: it
+compares the resources in the request with its own hardware record, the same
+one that it gives to its peers (`ENTANGLE-E0216`). This is a check before the
+task runs. It limits no memory and gives a wasm plugin no GPU.
+
+**Custom resources** are for what the hardware record does not know, such as a
+scanner or a licence. The operator of a node declares them:
+`entangle config set compute.resources.scanner 1`, then restart the daemon. A
+task that asks for `scanner=1` runs only on nodes that declare at least 1.
+Entanglement does not check the declaration, and the tasks that run do not
+reduce the amount.
 
 **When nobody is left** this node asks the workers for new reports, waits at
 most 2 s and at most half of the task's `timeout_ms`, and then refuses the
@@ -1151,7 +1215,8 @@ of a task with a mistyped plugin id can therefore reach such a peer; use
 
 Spec §7.5. For each peer and each integrity policy this node keeps a score from
 0 to 1, which starts at 1. A result that is accepted raises it, a fault lowers
-it: an output over `max_output_bytes`, a wrong policy hash, disagreement with
+it: an output over `max_output_bytes`, a wrong policy hash, an output of
+another component than the task names (`ENTANGLE-E0215`), disagreement with
 the majority, an output that a spot-check did not reproduce, a broken stream
 protocol. Below 0.80 the peer is excluded for that policy and gets no task, not
 even a first try. Three faults in a row are enough.
@@ -1171,8 +1236,8 @@ even a first try. Three faults in a row are enough.
 ### Capability reports
 
 Spec §7.2. Every node asks its workers what they have and how busy they are:
-CPU cores, memory, GPU, NPU, cost, task slots, running tasks, free places for
-streams, and the loaded plugins with their digest (at most 256 plugins and
+CPU cores, memory, GPU, NPU, custom resources, cost, task slots, running tasks,
+free places for streams, and the loaded plugins with their digest (at most 256 plugins and
 48 KiB; the report says how many ids did not fit). Plugins that hold
 `host.docker-socket` are left out, because they run for no peer (§21a). A worker is asked
 
@@ -1282,7 +1347,9 @@ back up:
   worker, which stops the run at its next await point (for a computing wasm
   guest within about 50 ms) and frees its slot. For a
   replicated policy the backup only ever **replaces** the slow replica — the
-  result still has exactly `N` replicas. `won` / `lost` are counted only
+  result still has exactly `N` replicas. If the plugin fails in one copy and
+  the other one gives no valid result, that failure is the result and nothing
+  is retried. `won` / `lost` are counted only
   when a backup was actually launched (with no other eligible worker, no
   backup starts and nothing is counted). A `median` threshold too large to
   represent (a huge `speculation_factor`) never fires.
@@ -1320,10 +1387,62 @@ verified bytes at load; editing or deleting `entangle.toml` afterwards
 changes nothing until a reload); an executor checks its own copy again
 before running a `deterministic` replica and answers `nondeterministic`
 (with the same E0470 text) — so a submitter without the plugin is refused
-too. Both keys are optional; without them nothing is assumed. A key of the
+too. A node checks what it has loaded directly before it runs the task, also
+when it is the submitter itself, and runs exactly that build. A node that has
+another component than the task names is not asked for its manifest: it answers
+`component-mismatch`. Both keys are optional; without them nothing is assumed. A key of the
 wrong type (`nondeterministic = "entropy"` instead of a list) does not stop
 the plugin from loading, but fails closed: `deterministic` is refused with
 E0470 naming the unreadable declaration.
+
+The functions that the component of the plugin imports count too. A
+`deterministic` task is refused with `ENTANGLE-E0220`, which names them, when
+the component imports a function that is not on a fixed list: the functions of
+`wasi:io`, `wasi:cli` and `wasi:filesystem`, `wasi:random/insecure-seed`,
+`entangle:plugin/logging` and `entangle:plugin/stream`, and `fetch`, `release`
+and `drop` of `entangle:plugin/capability`. So clocks, random numbers, sockets,
+`entangle:plugin/host-info` and every function that is added later refuse the
+policy. The submitter checks its own copy of the plugin, if it has one loaded.
+The presets `b`, `b-federated` and `c` are `deterministic` and refuse such a
+plugin too.
+
+If the output of a plugin does not depend on such a function (it measures its
+own speed, for example), run the task with `--assume-deterministic`. This
+overrides the imports for one task. It does not override what the manifest
+declares.
+
+Not detected: differences that come through files in the plugin's storage or
+their times, and a `capability.fetch` whose answer depends on the grants of the
+node. A native plugin has no imports; only its manifest counts.
+
+The hash maps of a plugin are not a source of differences: in a
+`deterministic` task `wasi:random/insecure-seed` returns a number that is
+computed from the input of the task, so a `HashMap` has the same order in
+every replica. In every other task the number is random.
+
+### Nodes trusted for correct results
+
+`--integrity trusted-executor` accepts the output of the nodes you name, without
+a comparison. To keep the list in one place, put your own nodes in the config
+and restart the daemon:
+
+```bash
+entangle config set compute.peers.trusted <peer-id>,<peer-id>
+```
+
+A `trusted-executor` task that names no node then uses this list. Nodes that a
+command names, with `--allow <peer-id>` or
+`--integrity trusted-executor=<peer-id>,<peer-id>`, replace the list for one
+task. The daemon reads the list for `compute dispatch`; `compute stream` and
+`--allow-local` read the config file themselves.
+
+An entry counts only while the peer is also paired as `trusted` in `peers.toml`,
+because the list makes nobody trusted. An entry for a peer that is not paired,
+an observer or a revoked peer is ignored; the daemon logs it and `entangle
+doctor` shows it. Each task looks at `peers.toml` again, so a revoked peer gets
+no further task. The id of this node counts as well; without it no such task
+runs here. While `peers.toml` cannot be read no entry counts. If none is left
+the task is refused with `ENTANGLE-E0219`.
 
 ### Workload presets
 
@@ -1332,34 +1451,92 @@ dispatch` and `compute stream`; any explicit flag overrides the preset:
 
 | Workload | `compute dispatch` | `compute stream` |
 |---|---|---|
-| `a` — LLM offload to your own machine | `trusted-executor` over the `--allow` ids (`ENTANGLE-E0472` without), `max_output_bytes` 1 MiB | `trusted-executor` over `--allow` (else the `--peer`), `max_total_bytes` 64 MiB, credit window 32, partial output kept |
+| `a` — LLM offload to your own machine | `trusted-executor` over the `--allow` ids, else the config list (`ENTANGLE-E0219` without both), `max_output_bytes` 1 MiB | `trusted-executor` over `--allow`, else the config list, else the `--peer`, `max_total_bytes` 64 MiB, credit window 32, partial output kept |
+| `a-federated` — LLM work on machines that do not know each other | `semantic-equivalent`, 3 replicas, 2 agreeing pairs, distance below 0.15 under `metric-bleu-4` | refused (`E0473`) |
 | `b` — batch on a trusted home mesh | `deterministic`, 1 replica | refused (`E0473`) |
 | `b-federated` — batch on a federated mesh | `deterministic`, 3 replicas (quorum 2) | refused |
-| `c` — test-suite runs | `deterministic`, 1 replica, 3 attempts (see below) | refused |
+| `c` — test-suite runs | `deterministic`, 1 replica, 3 attempts, a failed test runs once more (see below) | refused |
 
 `--replicas` alone overrides a preset's replica count (`--workload
 b-federated --replicas 5` runs 5 replicas); it is ignored for workload `a`,
 whose policy is `trusted-executor`.
 
+Workload `a-federated` needs a metric: `--metric`, or the package in
+`~/.entangle/plugins/metric-bleu-4` (`ENTANGLE-E0222` without either). Its
+publisher must be in the keyring. `--threshold`, `--quorum`, `--replicas` and
+`--metric` each replace one value of the preset. The threshold is a
+**distance**: lower is stricter, and two outputs agree when their distance is
+below it. 0.15 stands for the similarity 0.85 of the specification; outputs
+with a BLEU score of exactly 0.85 do not agree. The quorum counts pairs that
+agree, not replicas: if one replica of three differs from the others, one pair
+is left and the task fails.
+
 Workload `c`'s "3 attempts" is the ordinary retry policy (a worker that
-crashes or is lost mid-task, §7.6 above), which is also the default. A
-**flaky test is not re-run**: a test that fails is a plugin error or a
-failing output, and neither is ever retried. The spec's "rerun on flake"
-for workload C is not implemented (see the implementation note in
-`docs/architecture.md` §7.5).
+crashes or is lost mid-task, §7.6 above), which is also the default.
+
+**Flaky tests.** With workload `c`, or `--rerun-failed`, a task whose plugin
+returns an error or traps runs once more, on another node that can run it if
+there is one, else on the same one, and with the time that is left of its
+`--timeout-ms`. If the other node refuses the task or cannot be reached, it runs
+on the node where it failed. The side effects of the plugin then happen twice.
+
+* If the second run succeeds, its output is the result, marked as flaky
+  (`"flaky": true` in `--json`, `Result: flaky` in text mode). The exit code is
+  0. Both runs are listed as attempts, the first one with its error.
+* If it fails too, or runs out of time, the task fails with the second error,
+  and the text has both.
+* If there is no second result, because no node takes the task again, no time is
+  left, or the connection is lost, the task fails with the first error. The text
+  says why there is none.
+* With `[scheduler] speculation`, a backup copy counts as the second run: the
+  task is flaky if the plugin fails in one copy and succeeds in the other, and
+  has failed twice if it fails in both.
+* Timeouts, refusals and lost workers do not count as a failed test, and a
+  failed test costs the worker no reputation.
+* A test that reports its failure inside a successful output is not seen,
+  because the scheduler does not read outputs.
+* With several replicas the option is refused (`ENTANGLE-E0221`), because the
+  replicas already show a difference. `--workload c --replicas N` with N > 1
+  switches it off.
 
 The library equivalent is `entangle_scheduler::Workload::apply_one_shot` /
 `apply_stream`.
 
-### `TrustedExecutor`: the executed component
+### The executed component
 
-A `trusted-executor` task records the BLAKE3 digest of the component that
-produced its output (`executed_component` in `--json`, `Component:` in text
-mode): this node's own loaded artifact when it ran the task, otherwise the
-digest the executor reports (the task frame asks for it with an optional
-extension; an executor that predates it gets the frame again without, and
-no digest is recorded). It is the executor's claim, attributable to it
-through the authenticated transport, not independently verified.
+Every task records the BLAKE3 digest of the component that produced its output
+(`executed_component` in `--json`, `Component:` in text mode; for `compute
+stream` in the last JSON object, and on stderr in text mode): this node's own
+loaded artifact when it ran the task, otherwise the digest the executor
+reports. It is the executor's claim, attributable to it through the
+authenticated transport, not independently verified: a dishonest executor can
+report one component and run another. Replicas, spot-checks and
+`trusted-executor` help against that, the digest does not.
+
+If the task does not name a component and this node has the same plugin id
+loaded as wasm, each replica says whether the worker ran the same build
+(`component_match`), and another build is logged as a warning. It is not
+refused: `entangle plugins install` builds a plugin on each machine, and two
+builds of one version can differ.
+
+With `--component <blake3>` a task names the component itself. A node that has
+the plugin as another component refuses the task before it runs anything
+(`ENTANGLE-E0214`), and the task moves on to another node. The output of an
+executor that reports another digest than the named one is discarded
+(`ENTANGLE-E0215`), and the executor loses reputation. A stream compares the
+digest before the first chunk.
+
+### `compute/dispatch` for other clients
+
+The parameters `assume_deterministic`, `component`, `gpu_backend`, `npu_vendor`,
+`network_bandwidth_bps`, `custom_resources`, `prefer` and `rerun_failed` are
+optional. A daemon of an earlier version ignores them and runs the task as if
+they were not there. A client that sends one of them therefore calls `version`
+first and checks that `features` contains `dispatch-policy`; the CLI does this
+and answers `ENTANGLE-E0224` otherwise, also for `--workload c`. An empty
+`allowlist` of `trusted-executor` means the config list; an earlier daemon
+refuses it.
+
 `require_attested_inputs` (spec §7.5) is **not implemented**: it needs
 attestation hardware.
 
@@ -2176,7 +2353,7 @@ scrape_configs:
 | `entangle_biscuit_verification_seconds` | histogram | `outcome` (`ok`/`denied`) | Latency of cross-node biscuit verification. |
 | `entangle_rpc_requests_total` | counter | `method`, `outcome` (`ok`/`error`) | RPC requests. |
 | `entangle_rpc_request_duration_seconds` | histogram | `method` | RPC handling time. |
-| `entangle_remote_dispatch_total` | counter | `outcome`, `transport` | Tasks this node sent to a peer: `ok`, `transport_error`, `output_too_large`, `error`, or `rejected_<code>` for a peer's refusal (`rejected_not_authorized`, `rejected_plugin_not_loaded`, ...). `transport` is the one that carried it (or was being tried when it failed): `local`, `tailscale`, `iroh`, or `none` when no transport had a route. |
+| `entangle_remote_dispatch_total` | counter | `outcome`, `transport` | Tasks this node sent to a peer: `ok`, `transport_error`, `output_too_large`, `component_mismatch`, `error`, or `rejected_<code>` for a peer's refusal (`rejected_not_authorized`, `rejected_plugin_not_loaded`, ...). `transport` is the one that carried it (or was being tried when it failed): `local`, `tailscale`, `iroh`, or `none` when no transport had a route. |
 | `entangle_remote_serve_total` | counter | `outcome`, `transport` | Frames this node answered for peers: `ok`, `ack`, `report` (a capability report), or the refusal code (`not-authorized`, `plugin-not-loaded`, ...), and `abandoned` for a request whose sender was gone before it was answered. `transport` is the one the frame arrived on: `iroh` (which includes LAN dialling, `local` on the sender's side) or `tailscale`. |
 | `entangle_remote_stream_opens_total` | counter | `outcome` (`ok`, `transport_error`, `no_route`), `transport` | Streams this node opened to peers through the transport router (§20). |
 | `entangle_integrity_verdicts_total` | counter | `policy`, `outcome` | One per `compute/dispatch`: `policy` is `none`, `deterministic`, `semantic-equivalent`, `trusted-executor` or `attested`; `outcome` is `accepted`, `rejected` (integrity refusal), `output_size_exceeded` or `failed` (placement/transport/execution). |
@@ -2897,8 +3074,10 @@ entangle --allow-local compute stream <plugin-id> --input 'hello' --plugin-dir .
 entangle compute stream <plugin-id> --peer <peer-id> --json
 ```
 
-`--integrity` accepts only `none` and `trusted-executor` (`--allow <peer-id>`,
-repeatable; the executor must be one of them). `deterministic` and
+`--integrity` accepts only `none` and `trusted-executor`. The executor must be one
+of the nodes that `--allow <peer-id>` (repeatable) or
+`--integrity trusted-executor=<peer-id>` names, else one of `[compute.peers]
+trusted` (§11). `--component` and the resource flags are those of §11. `deterministic` and
 `semantic-equivalent` are refused at submit time with `ENTANGLE-E0350`: there
 is one executor and no second stream to compare against. `--partial keep`
 (default) prints chunks as they arrive and, if the stream is interrupted,
@@ -3762,12 +3941,21 @@ rooted at *this* node's identity key naming it as holder, and this node holds
 one rooted at the peer's key. Both are stored in `~/.entangle/peers.toml`
 (the token this node presents, and the revocation ids of the token it
 issued). Per request the submitter attenuates its token: expiry at most 60 s
-ahead, a fresh nonce, and a binding to the exact frame. The worker checks
+ahead, a fresh nonce, and a binding to everything in the request that the
+worker acts on: the plugin, the component, the input, the policy, the
+resources, the limits and the deadline. The worker checks
 root, holder, `mesh.peer` grant, expiry, binding, nonce (replays are refused),
 and the revocation set, and counts the outcome in
 `entangle_remote_capability_checks_total{path,outcome}` (§14a; `path` is
 `task` or `stream`, `outcome` a fixed set of labels, including
 `tokenless_accepted` while the gate is off).
+
+**GPU work.** A task or stream that asks for a GPU needs a token with the
+restriction `compute.gpu-job`; without it the worker refuses the request
+(`ENTANGLE-E0462`). The submitter adds the restriction to its `mesh.peer` token
+by itself. It narrows the token and grants nothing: every trusted peer can ask
+for GPU work. A token that already has it works for GPU requests and for
+nothing else.
 
 **When the token is attenuated, and late arrival.** The submitter
 attenuates its token per attempt, once that attempt's transport has

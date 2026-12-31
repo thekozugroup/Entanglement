@@ -102,6 +102,8 @@ pub struct ExecutorConfig {
     pub limits: StreamLimits,
     /// This executor's peer id (for `StalledEvent`).
     pub local_peer: PeerId,
+    /// BLAKE3 of what runs, for the `Accepted` frame.
+    pub component: [u8; 32],
 }
 
 #[derive(Debug, Default)]
@@ -184,6 +186,7 @@ impl ExecutorMachine {
             channel: limits.wire_channel(),
             input_window: limits.input_window,
             timeout_ms: u64::try_from(limits.timeout.as_millis()).unwrap_or(u64::MAX),
+            component: config.component,
         }));
         machine.on_timeout(now);
         machine

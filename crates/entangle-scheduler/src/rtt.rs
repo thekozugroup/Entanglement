@@ -233,6 +233,7 @@ mod tests {
             rtt_ms,
             load: 0.0,
             cost: 1.0,
+            custom: Default::default(),
         }
     }
 

@@ -278,6 +278,92 @@ fn allow_local_dispatch_loads_and_runs_the_task_plugin() {
         .stderr(predicate::str::contains("holds"));
 }
 
+/// Without the daemon the command itself applies the pinned component and the
+/// trusted list of the config.
+#[test]
+fn allow_local_dispatch_checks_the_component_and_the_trusted_list() {
+    let tmp = TempDir::new().unwrap();
+    let pkg = tmp.path().join("pkg");
+    let id = install_hello(&tmp, &pkg);
+    let run = |flags: &[&str]| {
+        let mut cmd = entangle(&tmp);
+        cmd.args(["--allow-local", "compute", "dispatch", &id, "--json"])
+            .args(["--input", "world", "--plugin-dir"])
+            .arg(&pkg)
+            .args(flags);
+        cmd.assert()
+    };
+    let out = run(&[]).success().get_output().stdout.clone();
+    let result: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let digest = result["executed_component"].as_str().expect("a digest");
+    assert_eq!(result["flaky"], false);
+    run(&["--component", digest]).success();
+    run(&["--component", &"00".repeat(32)])
+        .failure()
+        .stderr(predicate::str::contains("ENTANGLE-E0214"));
+
+    let trusted = ["--integrity", "trusted-executor"];
+    run(&trusted)
+        .failure()
+        .stderr(predicate::str::contains("ENTANGLE-E0219"));
+    let identity = entangle_signing::IdentityKeyPair::generate();
+    let own = entangle_types::peer_id::PeerId::from_public_key_bytes(identity.public().as_bytes());
+    let dir = tmp.path().join(".entangle");
+    std::fs::write(dir.join("identity.key"), identity.to_pem()).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        format!("[compute.peers]\ntrusted = [\"{}\"]\n", own.to_hex()),
+    )
+    .unwrap();
+    let out = run(&trusted).success().get_output().stdout.clone();
+    let result: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(result["chosen_peer"], own.to_hex());
+}
+
+/// Without the daemon a task that asks for resources runs if this machine has
+/// them, and is refused otherwise.
+#[test]
+fn allow_local_dispatch_compares_the_resources_with_this_machine() {
+    let tmp = TempDir::new().unwrap();
+    let pkg = tmp.path().join("pkg");
+    let id = install_hello(&tmp, &pkg);
+    let run = |flags: &[&str]| {
+        let mut cmd = entangle(&tmp);
+        cmd.args(["--allow-local", "compute", "dispatch", &id])
+            .args(["--input", "world", "--plugin-dir"])
+            .arg(&pkg)
+            .args(flags);
+        cmd.assert()
+    };
+    run(&["--cpu-cores", "0.5"])
+        .success()
+        .stdout(predicate::str::contains("Hello, world!"));
+    run(&["--cpu-cores", "1000000"])
+        .failure()
+        .stderr(predicate::str::contains("CPU cores, 1000000 asked"));
+
+    let licence = ["--resource", "licence=1"];
+    run(&licence)
+        .failure()
+        .stderr(predicate::str::contains("0 licence, 1 asked"));
+    std::fs::write(
+        tmp.path().join(".entangle/config.toml"),
+        "[compute.resources]\nlicence = 1\n",
+    )
+    .unwrap();
+    run(&licence).success();
+    // The replicas of a replicated task run here as well.
+    run(&[
+        "--resource",
+        "licence=1",
+        "--integrity",
+        "deterministic",
+        "--replicas",
+        "2",
+    ])
+    .success();
+}
+
 /// `--raw` and `--output-file` deliver the output bytes alone; the report
 /// moves to stderr.
 #[test]
@@ -426,6 +512,8 @@ fn compute_stream_prints_chunks_as_they_arrive() {
     let tmp = TempDir::new().unwrap();
     let pkg = tmp.path().join("pkg");
     let id = install_stream_lines(&tmp, &pkg);
+    let wasm = std::fs::read(pkg.join("plugin.wasm")).unwrap();
+    let component = blake3::hash(&wasm).to_hex().to_string();
     entangle(&tmp)
         .args(["--allow-local", "compute", "stream", &id])
         .args([
@@ -438,7 +526,8 @@ fn compute_stream_prints_chunks_as_they_arrive() {
         .arg(&pkg)
         .assert()
         .success()
-        .stdout("alpha\nbeta\ngamma");
+        .stdout("alpha\nbeta\ngamma")
+        .stderr(predicate::str::contains(format!("Component: {component}")));
 
     let out = entangle(&tmp)
         .args(["--allow-local", "compute", "stream", &id, "--json"])
@@ -467,6 +556,54 @@ fn compute_stream_prints_chunks_as_they_arrive() {
     assert_eq!(lines[1]["seq"], 1);
     assert_eq!(lines[2]["status"], "complete");
     assert_eq!(lines[2]["chunks"], 2);
+    assert_eq!(lines[2]["executed_component"], component);
+
+    // An interrupted stream was run by something too.
+    let out = entangle(&tmp)
+        .args(["--allow-local", "compute", "stream", &id, "--json"])
+        .args(["--input", "one\ntwo\n", "--max-total-bytes", "5"])
+        .arg("--plugin-dir")
+        .arg(&pkg)
+        .assert()
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    let last: serde_json::Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    assert_eq!(last["status"], "interrupted", "{last}");
+    assert_eq!(last["executed_component"], component);
+}
+
+/// The executor in this process checks the component and the resources like
+/// another node.
+#[test]
+fn compute_stream_sends_the_component_and_the_resources() {
+    let tmp = TempDir::new().unwrap();
+    let pkg = tmp.path().join("pkg");
+    let id = install_stream_lines(&tmp, &pkg);
+    let run = |flags: &[&str]| {
+        let mut cmd = entangle(&tmp);
+        cmd.args(["--allow-local", "compute", "stream", &id])
+            .args(["--input", "alpha", "--plugin-dir"])
+            .arg(&pkg)
+            .args(flags);
+        cmd.assert()
+    };
+    run(&["--component", &"00".repeat(32)])
+        .failure()
+        .stderr(predicate::str::contains("component"));
+    run(&["--resource", "scanner=1"])
+        .failure()
+        .stderr(predicate::str::contains("scanner"));
+    std::fs::write(
+        tmp.path().join(".entangle/config.toml"),
+        "[compute.resources]\nscanner = 1\n",
+    )
+    .unwrap();
+    run(&["--resource", "scanner=1", "--memory-bytes", "1"])
+        .success()
+        .stdout("alpha");
 }
 
 /// A stream with a Deterministic policy is refused at submit time with the

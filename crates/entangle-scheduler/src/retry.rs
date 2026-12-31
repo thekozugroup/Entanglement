@@ -19,9 +19,11 @@
 //!   knows an address for it any more ([`RouteError::NoRoute`], `E0430`).
 //!   Nothing was delivered.
 //!
-//! A worker that does not have the plugin loaded any more did no work
-//! ([`RetryCause::Refused`]). The task moves on at once to another node that
-//! may have it, without a backoff and without using up an attempt, asks each
+//! A worker that refuses the task because of what the worker is did no work
+//! ([`RetryCause::Refused`]): it does not have the plugin loaded any more,
+//! has another build of it than the task asks for, lacks a resource, does not
+//! run the metric, or uses another wire version. The task moves on at once to
+//! another node that may run it, without a backoff and without using up an attempt, asks each
 //! node at most once, and stops after
 //! [`MAX_REFUSALS`](crate::dispatcher::MAX_REFUSALS) moves. If no node is
 //! left, a replica of a replicated task runs on this node when this node can
@@ -41,7 +43,9 @@
 //! refusal uses up an attempt. One-shot dispatch does not use them.
 //!
 //! Everything else is final and is never retried: an answer from the worker
-//! — a plugin error (`Execution`), a policy refusal (`PolicyHashMismatch`, `PolicyMutation`), a capability-token
+//! — a plugin error (`PluginFailed`; `OneShotTask`'s `rerun_failed`
+//! runs such a task once more, which is not a retry), a timeout or another
+//! error of the run (`Execution`), a policy refusal (`PolicyHashMismatch`, `PolicyMutation`), a capability-token
 //! refusal (`CapabilityRequired`, `CapabilityRejected`), `NotAuthorized`,
 //! `DuplicateTask`, `Internal` —, an integrity failure on the submitter
 //! (oversized output, policy-hash mismatch), an answer that could not be
@@ -80,7 +84,9 @@
 //! has a free task slot. An attempt on this node gets no backup copy. The first
 //! **valid** result wins and the other copy is cancelled with a `Cancel`
 //! control frame. For a replicated policy a backup only ever
-//! replaces the slow replica — it never adds a vote.
+//! replaces the slow replica — it never adds a vote. A failure of the plugin
+//! in one copy is final once the other one has ended without a valid result,
+//! however that one ended: nothing is retried after it.
 //!
 //! [`RouteError::Failed`]: crate::transport::RouteError::Failed
 //! [`RouteError::Unreachable`]: crate::transport::RouteError::Unreachable

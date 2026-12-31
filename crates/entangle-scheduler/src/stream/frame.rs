@@ -29,11 +29,13 @@
 use serde::{Deserialize, Serialize};
 
 use super::error::{Reason, Side, StreamError};
+use crate::wire_resources::WireResources;
 use crate::work_unit::{PolicyHash, MAX_POLICY_BYTES};
 
 /// Current stream wire version. Bump on any change to the layout of
-/// [`StreamFrame`].
-pub const STREAM_WIRE_VERSION: u16 = 1;
+/// [`StreamFrame`]. Version 2 added the component and the resources to `Open`
+/// and the component to `Accepted`.
+pub const STREAM_WIRE_VERSION: u16 = 2;
 
 /// Longest `message` an `Error` frame may carry; longer text is truncated by
 /// the sender and refused by the receiver.
@@ -48,9 +50,10 @@ pub const CHUNK_FRAME_OVERHEAD: usize = 128;
 pub const CONTROL_FRAME_MAX: usize = 2 * 1024;
 
 /// Upper bound on what an `Open` frame carries besides the task input: the
-/// policy, the envelope fields, and the capability-token block.
+/// policy, the envelope fields (the resources among them), and the
+/// capability-token block.
 pub const OPEN_FRAME_OVERHEAD: usize =
-    MAX_POLICY_BYTES + 4 * 1024 + crate::capability::MAX_TOKEN_BYTES + 8;
+    MAX_POLICY_BYTES + 6 * 1024 + crate::capability::MAX_TOKEN_BYTES + 8;
 
 /// First byte of the capability-token block after an `Open` frame (the same
 /// tag as the task frame's block, `crate::wire::CAPABILITY_EXTENSION_TAG`).
@@ -202,6 +205,10 @@ pub struct OpenFrame {
     pub policy: Vec<u8>,
     /// `SHA-256(policy)` as sealed by the submitter (INV-INT-1).
     pub policy_hash: PolicyHash,
+    /// BLAKE3 of the artifact that must run; `None`: any with this id.
+    pub component: Option<[u8; 32]>,
+    /// What the executor must have.
+    pub resources: WireResources,
     /// The per-request capability token, bound to this `Open`
     /// ([`crate::capability::stream_binding`]).
     ///
@@ -228,6 +235,8 @@ pub struct AcceptedFrame {
     pub input_window: u32,
     /// Effective wall-clock timeout, in milliseconds.
     pub timeout_ms: u64,
+    /// BLAKE3 of what runs. It is a claim of the executor.
+    pub component: [u8; 32],
 }
 
 /// One signed output chunk, executor → submitter.
@@ -267,6 +276,9 @@ pub struct EndFrame {
 
 /// The frame bodies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+// Only the first frame of a task is large; the frames after it are chunks, whose
+// size is on the heap.
+#[allow(clippy::large_enum_variant)]
 pub enum Frame {
     /// Submitter → executor, first frame: the task.
     Open(OpenFrame),
@@ -472,6 +484,78 @@ mod tests {
         WireChannel::from(&entangle_types::task::ChannelSpec::default())
     }
 
+    /// The resource specification with the longest encoding.
+    fn largest_resources() -> WireResources {
+        use entangle_types::resource::{GpuBackend, GpuRequirement, NpuRequirement, ResourceSpec};
+        WireResources::from(&ResourceSpec {
+            cpu_cores: f32::MAX,
+            memory_bytes: u64::MAX,
+            network_bandwidth_bps: u64::MAX,
+            gpu: Some(GpuRequirement {
+                vram_min_bytes: u64::MAX,
+                backend: GpuBackend::Rocm,
+            }),
+            npu: Some(NpuRequirement {
+                vendor: "v".repeat(64),
+            }),
+            custom: (0..16).map(|i| (format!("{i:064}"), f32::MAX)).collect(),
+        })
+    }
+
+    /// The bytes of the two frames that open a stream. A change here needs a
+    /// new `STREAM_WIRE_VERSION`.
+    #[test]
+    fn the_opening_frames_keep_their_bytes() {
+        let channel = WireChannel {
+            max_chunk_bytes: 1,
+            max_total_bytes: 2,
+            credit_window: 3,
+            heartbeat_ms: 4,
+            credit_exhaustion_timeout_ms: 5,
+        };
+        let open = Frame::Open(OpenFrame {
+            task_id: [0x11; 16],
+            plugin: "x".into(),
+            input: vec![0xAA],
+            max_input_bytes: 6,
+            timeout_ms: 7,
+            channel,
+            partial_result: WirePartial::Keep,
+            policy: vec![0xBB],
+            policy_hash: PolicyHash([0x22; 32]),
+            component: Some([0x33; 32]),
+            resources: WireResources::default(),
+            capability: None,
+        });
+        let accepted = Frame::Accepted(AcceptedFrame {
+            observed_policy_hash: PolicyHash([0x22; 32]),
+            channel,
+            input_window: 8,
+            timeout_ms: 9,
+            component: [0x33; 32],
+        });
+        let of = |byte: &str, n| byte.repeat(n);
+        for (frame, expected) in [
+            (
+                open,
+                format!(
+                    "0200{}017801aa060701020304050101bb{}01{}000000000000",
+                    of("11", 16),
+                    of("22", 32),
+                    of("33", 32)
+                ),
+            ),
+            (
+                accepted,
+                format!("0201{}01020304050809{}", of("22", 32), of("33", 32)),
+            ),
+        ] {
+            let bytes = encode_frame(&frame).unwrap();
+            assert_eq!(hex::encode(&bytes), expected);
+            assert_eq!(decode_frame(&bytes, Side::Executor).unwrap(), frame);
+        }
+    }
+
     fn samples() -> Vec<Frame> {
         vec![
             Frame::Open(OpenFrame {
@@ -484,6 +568,8 @@ mod tests {
                 partial_result: WirePartial::KeepSigned,
                 policy: vec![1, 2, 3],
                 policy_hash: PolicyHash([9; 32]),
+                component: Some([8; 32]),
+                resources: largest_resources(),
                 capability: Some(vec![0xcd; crate::capability::MAX_TOKEN_BYTES]),
             }),
             Frame::Accepted(AcceptedFrame {
@@ -491,6 +577,7 @@ mod tests {
                 channel: channel(),
                 input_window: 4,
                 timeout_ms: 5,
+                component: [8; 32],
             }),
             Frame::Chunk(ChunkFrame {
                 seq: u64::MAX,
@@ -559,7 +646,7 @@ mod tests {
             );
         }
         assert!(!is_data_frame_prefix(&[1]), "a truncated prefix");
-        assert!(!is_data_frame_prefix(&[2, CHUNK_KIND]), "another version");
+        assert!(!is_data_frame_prefix(&[1, CHUNK_KIND]), "another version");
     }
 
     #[test]

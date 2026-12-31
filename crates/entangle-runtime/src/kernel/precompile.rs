@@ -183,7 +183,7 @@ mod tests {
         assert!(kernel.is_idle(), "loaded, not running");
 
         // What a call or stream holds while it runs.
-        let call = kernel.record(&id).unwrap();
+        let call = kernel.record(&id, None).unwrap();
         assert!(!kernel.is_idle());
         // And while the plugin is unloaded under it.
         let unload = kernel.unload(&id);

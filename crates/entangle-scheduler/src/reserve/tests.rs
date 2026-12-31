@@ -28,6 +28,7 @@ fn worker(b: u8, cores: f32) -> WorkerInfo {
         rtt_ms: 1,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     }
 }
 
@@ -52,6 +53,7 @@ fn report(slots: u32, running: u32, plugins: &[&str]) -> WorkerReport {
             })
             .collect(),
         plugins_omitted: 0,
+        custom: vec![],
     }
 }
 
@@ -62,6 +64,8 @@ struct Setup {
     resources: ResourceSpec,
     reputation: ReputationStore,
     exclude: HashSet<PeerId>,
+    prefer: Vec<PeerId>,
+    component: Option<[u8; 32]>,
 }
 
 impl Setup {
@@ -76,6 +80,8 @@ impl Setup {
             resources: ResourceSpec::default(),
             reputation: ReputationStore::new(),
             exclude: HashSet::new(),
+            prefer: Vec::new(),
+            component: None,
         }
     }
 
@@ -86,6 +92,8 @@ impl Setup {
             resources: &self.resources,
             kind: PolicyKind::None,
             allowlist: None,
+            prefer: &self.prefer,
+            component: self.component.as_ref(),
             exclude: &self.exclude,
             needs_free_slot: false,
         }
@@ -325,7 +333,7 @@ fn every_requirement_has_its_reason() {
         .set_report_status(&peer(1), ReportStatus::OtherVersion(2));
     assert!(s
         .refusal()
-        .ends_with("speaks scheduler protocol 2, this node 3"));
+        .ends_with("speaks scheduler protocol 2, this node 4"));
     s.pool
         .set_report_status(&peer(1), ReportStatus::NotAuthorized);
     assert!(s.refusal().ends_with("does not accept work from this node"));
@@ -551,4 +559,85 @@ fn this_node_is_a_candidate_like_the_others() {
         err.contains("this node: plugin not loaded, 8.0 GiB memory, 9.0 GiB asked"),
         "{err}"
     );
+}
+
+#[test]
+fn a_custom_resource_is_a_requirement() {
+    let mut s = Setup::new(2, 4.0);
+    s.pool.upsert(WorkerInfo {
+        cost: 9.0,
+        custom: [("scanner".to_owned(), 1.0)].into(),
+        ..worker(3, 4.0)
+    });
+    s.resources.custom.insert("scanner".into(), 1.0);
+    assert_eq!(s.best(), peer(3), "the only node that has one");
+    s.resources.custom.insert("scanner".into(), 2.0);
+    let text = s.refusal();
+    assert!(text.contains("1 scanner, 2 asked"), "{text}");
+    assert!(text.contains("0 scanner, 2 asked"), "{text}");
+}
+
+#[test]
+fn a_preference_orders_the_nodes_that_can_run_the_task_and_nothing_else() {
+    let mut s = Setup::new(2, 1.0);
+    let far = WorkerInfo {
+        rtt_ms: 150,
+        cost: 5.0,
+        ..worker(3, 1.0)
+    };
+    s.pool.upsert(far.clone());
+    assert_ne!(s.best(), peer(3));
+    s.prefer = vec![peer(3)];
+    assert_eq!(s.best(), peer(3), "it wins over a better score");
+    // The order counts, and an unknown node in it does no harm.
+    s.prefer = vec![peer(9), peer(2), peer(3)];
+    assert_eq!(s.best(), peer(2));
+    s.prefer = vec![peer(3), peer(2)];
+
+    // A free slot goes first.
+    let full = s.reserve();
+    assert_eq!(full.peer(), peer(3));
+    assert_eq!(s.best(), peer(2));
+    drop(full);
+
+    // Replicas and the nodes after an excluded one follow it too.
+    let (chosen, _) = s.pool.reserve_many(2, &s.request(), &s.view());
+    let order: Vec<PeerId> = chosen.iter().map(|(c, _)| c.peer_id).collect();
+    assert_eq!(order, [peer(3), peer(2)]);
+    drop(chosen);
+    s.exclude.insert(peer(3));
+    assert_eq!(s.best(), peer(2));
+    s.exclude.clear();
+
+    // It makes no node eligible.
+    s.resources.memory_bytes = 4 * GIB;
+    s.pool.upsert(WorkerInfo {
+        memory_bytes: GIB,
+        ..far
+    });
+    assert_eq!(s.best(), peer(2));
+}
+
+#[test]
+fn a_node_that_reports_another_component_is_left_out() {
+    let mut s = Setup::new(3, 4.0);
+    let with = |digest: u8| {
+        let mut r = report(4, 0, &[PLUGIN]);
+        r.plugins[0].digest = [digest; 32];
+        r
+    };
+    s.pool.set_report(&peer(1), with(1));
+    s.pool.set_report(&peer(2), with(2));
+    s.component = Some([2; 32]);
+    let (chosen, refusal) = s.pool.reserve_many(3, &s.request(), &s.view());
+    let mut peers: Vec<PeerId> = chosen.iter().map(|(c, _)| c.peer_id).collect();
+    assert_eq!(peers.remove(0), peer(2));
+    assert_eq!(peers, [peer(3)], "it gave no report, so it is asked");
+    assert!(
+        refusal.to_string().contains("another component"),
+        "{refusal}"
+    );
+    drop(chosen);
+    s.component = None;
+    assert_eq!(s.pool.candidates(&s.request(), &s.view()).len(), 3);
 }

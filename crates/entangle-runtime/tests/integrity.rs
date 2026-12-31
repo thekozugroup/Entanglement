@@ -98,7 +98,8 @@ async fn deterministic_n2_hash_match_succeeds() {
     let output = kernel
         .invoke_with_integrity(&task, local_peer)
         .await
-        .expect("deterministic N=2 should succeed when plugin is deterministic");
+        .expect("deterministic N=2 should succeed when plugin is deterministic")
+        .output;
 
     assert_eq!(
         output, b"Hello, world!",

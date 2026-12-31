@@ -266,7 +266,7 @@ async fn a_daemon_with_every_loop_runs_and_stops_normally() {
 /// is excluded gets no task, and the refusal says so.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_exclusion_survives_a_restart() {
-    use entangle_rpc::methods::{ComputeDispatchParams, ComputeIntegrity};
+    use entangle_rpc::methods::ComputeDispatchParams;
 
     let tmp = tempfile::tempdir().unwrap();
     enable_iroh(tmp.path());
@@ -308,13 +308,7 @@ async fn an_exclusion_survives_a_restart() {
                     plugin_id: format!("{}/x@1.0.0", "ab".repeat(16)),
                     input: vec![],
                     timeout_ms: 1000,
-                    cpu_cores: 0.0,
-                    memory_bytes: 0,
-                    gpu_required: false,
-                    gpu_vram_min_bytes: 0,
-                    integrity: ComputeIntegrity::None,
-                    max_output_bytes: None,
-                    max_attempts: None,
+                    ..Default::default()
                 })
                 .await
                 .expect_err("nobody has it")

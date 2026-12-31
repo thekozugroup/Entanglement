@@ -5,6 +5,7 @@
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use entangle_bin::compute_config::TrustedExecutors;
 use entangle_bin::reputation_file::{self, ReputationFile};
 use entangle_bin::status::{version_line, STATUS_TIMEOUT};
 use entangle_bin::worker_feed::{self, LanSource, WorkerFeed};
@@ -21,7 +22,7 @@ use entangle_mesh_local::{DiscoveryConfig, HardwareAdvert, LocalPeer};
 use entangle_peers::PeerStore;
 use entangle_runtime::{Kernel, KeyringSource};
 use entangle_scheduler::{
-    Dispatcher, NodeCapabilities, PeerDirectory, RemoteDispatch, ReportPoller, WorkerInfo,
+    Dispatcher, NodeCapabilities, Offer, PeerDirectory, RemoteDispatch, ReportPoller, WorkerInfo,
 };
 use entangle_signing::IdentityKeyPair;
 use std::path::{Path, PathBuf};
@@ -121,6 +122,10 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         .with_context(|| format!("loading config from {}", config_path.display()))?;
     cfg.validate()
         .with_context(|| format!("checking {}", config_path.display()))?;
+    let compute = cfg
+        .compute
+        .policy()
+        .with_context(|| format!("loading config from {}", config_path.display()))?;
     let otel_cfg = cfg
         .telemetry
         .otel_config()
@@ -255,38 +260,41 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let iroh_on = remote::scheduler_transport_enabled(&cfg.mesh.transports);
     let local_on = cfg.mesh.transports.iter().any(|t| t == "local");
     let tailscale_on = entangle_bin::tailscale::enabled(&cfg.mesh);
-    let servers = if iroh_on || local_on || tailscale_on {
-        let revocations = Arc::new(entangle_peers::RevocationStore::at(
-            config_dir.join(entangle_peers::REVOCATIONS_FILE),
-        ));
-        let gate = remote::capability_gate(
-            &identity,
-            cfg.trust.require_capability_tokens,
-            revocations,
-            &peer_store,
-            Some(registry.clone()),
-        )?;
-        Some(entangle_bin::mesh::scheduler_servers(
-            kernel.clone(),
-            peer_store.clone(),
-            identity.clone(),
-            Some(registry.clone()),
-            gate,
-        ))
-    } else {
-        None
-    };
-    // This node as a place for tasks: told to peers, and a candidate for the
-    // tasks that start here.
+    // This node as a place for tasks: told to peers, checked when they send a
+    // task, and a candidate for the tasks that start here.
     let hardware = detect_hardware();
-    let mut node = NodeCapabilities::new(
-        kernel.clone(),
-        WorkerInfo {
-            cost: cfg.scheduler.cost,
-            ..capabilities::describe(local_peer_id, "this node", &hardware)
-        },
-    )
-    .with_task_slots(cfg.scheduler.task_slots);
+    let this_node = WorkerInfo {
+        cost: cfg.scheduler.cost,
+        custom: compute.custom,
+        ..capabilities::describe(local_peer_id, "this node", &hardware)
+    };
+    let servers =
+        if iroh_on || local_on || tailscale_on {
+            let revocations = Arc::new(entangle_peers::RevocationStore::at(
+                config_dir.join(entangle_peers::REVOCATIONS_FILE),
+            ));
+            let gate = remote::capability_gate(
+                &identity,
+                cfg.trust.require_capability_tokens,
+                revocations,
+                &peer_store,
+                Some(registry.clone()),
+            )?;
+            let servers = entangle_bin::mesh::scheduler_servers(
+                kernel.clone(),
+                peer_store.clone(),
+                identity.clone(),
+                Some(registry.clone()),
+                gate,
+            );
+            Some(servers.with_offer(
+                Offer::new(this_node.clone()).refusing_metrics(compute.refused_metrics),
+            ))
+        } else {
+            None
+        };
+    let mut node =
+        NodeCapabilities::new(kernel.clone(), this_node).with_task_slots(cfg.scheduler.task_slots);
     if let Some(servers) = &servers {
         node = node.with_streams(Arc::clone(&servers.streams));
     }
@@ -462,6 +470,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         identity,
         display_name,
     )
+    .with_trusted_executors(TrustedExecutors::new(compute.trusted))
     .with_metrics(registry.clone());
     daemon_state.register_collectors();
 

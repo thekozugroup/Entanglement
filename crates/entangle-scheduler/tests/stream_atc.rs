@@ -293,6 +293,7 @@ impl Sim {
                 request: request_digest(&open),
                 limits,
                 local_peer: peer_of(&key),
+                component: [0xCD; 32],
             },
             ChunkSigner::new(key, open.task_id, env.hash(), request_digest(&open)),
             t0,
@@ -637,6 +638,7 @@ impl RawPeer {
             channel: open.channel,
             input_window: 4,
             timeout_ms: open.timeout_ms,
+            component: [0xCD; 32],
         }))
         .await;
         let signer = ChunkSigner::new(
@@ -2330,7 +2332,9 @@ impl StreamExecutor for Adapter {
         input: Vec<u8>,
         mut port: entangle_host::StreamPort,
         _: u64,
+        component: [u8; 32],
     ) -> Result<(), String> {
+        assert_eq!(component, [7; 32], "what the peer was told");
         let _guard = OnDrop(self.dropped.clone());
         let hang = input == b"hang";
         port.yield_chunk(entangle_host::OUTPUT_HANDLE, input)

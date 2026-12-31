@@ -233,6 +233,10 @@ pub struct ReplicaReport {
     /// BLAKE3 of the component that produced it, when known (see
     /// [`ReplicaBytes::component`]).
     pub component: Option<[u8; 32]>,
+    /// Whether another node ran the component that this node has loaded for
+    /// the plugin. `None`: the task names its component, this node does not
+    /// have the plugin, or nothing is to be compared.
+    pub component_match: Option<bool>,
     /// What became of it.
     pub status: ReplicaStatus,
 }
@@ -456,6 +460,15 @@ impl IntegrityVerifier {
         }
         if let Some(err) = mismatch {
             return Err(err.into());
+        }
+
+        // A peer that ran another component than the task names: its output is
+        // already discarded, and it counts as a failed replica.
+        for r in &replicas {
+            if r.remote && matches!(r.outcome, Err(DispatchError::ComponentMismatch { .. })) {
+                self.reputation
+                    .penalize(&r.peer, kind, ReputationReason::ComponentMismatch);
+            }
         }
 
         // ── 3. Policy-specific acceptance.
@@ -898,6 +911,7 @@ fn report_for(r: &ReplicaResult) -> ReplicaReport {
             output_bytes: Some(out.bytes.len() as u64),
             output_blake3: Some(*blake3::hash(&out.bytes).as_bytes()),
             component: out.component,
+            component_match: None,
             status: ReplicaStatus::Disagreed,
         },
         Err(e) => ReplicaReport {
@@ -907,6 +921,7 @@ fn report_for(r: &ReplicaResult) -> ReplicaReport {
             output_bytes: None,
             output_blake3: None,
             component: None,
+            component_match: None,
             status: ReplicaStatus::Failed(e.to_string()),
         },
     }

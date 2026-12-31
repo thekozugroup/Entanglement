@@ -18,14 +18,15 @@ use crate::report::{NodeCapabilities, PluginState};
 use crate::report_poll::ReportPoller;
 use crate::reserve::{PlacementRequest, PlacementView};
 use crate::retry::RetryCause;
+use crate::wire::RemoteErrorCode;
 use crate::worker::Reservation;
 
 /// How long a task that nobody seems to be able to run waits for new reports,
 /// at most; never longer than half of its own time.
 const MAX_REFRESH_WAIT: Duration = Duration::from_secs(2);
 
-/// How often a task moves on because a node does not have its plugin loaded.
-/// Each move sends the input again.
+/// How often a task moves on because a node did no work, for example because
+/// the plugin is not loaded there. Each move sends the input again.
 pub const MAX_REFUSALS: usize = 8;
 
 /// A node chosen for an attempt, with the attempt counted on it.
@@ -33,9 +34,10 @@ pub(super) type Placed = (PlacementChoice, Reservation);
 
 /// The nodes of a replicated task.
 pub(super) struct Replicas {
-    /// Distinct workers, best first.
-    pub remote: Vec<Placed>,
-    /// Why this node cannot run the replicas for which there is no worker.
+    /// Distinct nodes, best first. This node is among them only if the task
+    /// prefers it.
+    pub nodes: Vec<Placed>,
+    /// Why this node cannot run the replicas for which there is no node.
     pub local_gap: Option<PlacementError>,
 }
 
@@ -53,13 +55,44 @@ pub(super) fn request_of<'a>(
             IntegrityPolicy::TrustedExecutor { allowlist } => Some(allowlist),
             _ => None,
         },
+        prefer: &task.affinity.prefer,
+        component: task.component.as_ref(),
         exclude,
         needs_free_slot: false,
     }
 }
 
 fn asks_for_nothing(spec: &ResourceSpec) -> bool {
-    spec.cpu_cores == 0.0 && spec.memory_bytes == 0 && spec.gpu.is_none() && spec.npu.is_none()
+    spec.cpu_cores == 0.0
+        && spec.memory_bytes == 0
+        && spec.gpu.is_none()
+        && spec.npu.is_none()
+        && spec.custom.values().all(|need| *need == 0.0)
+}
+
+/// A refusal with `why`, as a reason not to choose the node.
+const fn refusal(why: RemoteErrorCode) -> Exclusion {
+    match why {
+        RemoteErrorCode::PluginNotLoaded => Exclusion::PluginRefused,
+        other => Exclusion::Refused(other),
+    }
+}
+
+/// Say of the nodes that answered and did no work what they answered, instead
+/// of only that they were asked already.
+fn name_refusals(
+    mut error: PlacementError,
+    refused: &[(PeerId, RemoteErrorCode)],
+) -> PlacementError {
+    if let PlacementError::NoMatch(no_match) = &mut error {
+        for node in &mut no_match.nodes {
+            let answer = refused.iter().find(|(peer, _)| *peer == node.peer_id);
+            if let (Some((_, why)), [Exclusion::Used]) = (answer, node.reasons.as_slice()) {
+                node.reasons = vec![refusal(*why)];
+            }
+        }
+    }
+    error
 }
 
 /// The replicas without which `policy` accepts nothing.
@@ -97,7 +130,7 @@ impl Dispatcher {
         self
     }
 
-    fn view(&self) -> PlacementView<'_> {
+    pub(super) fn view(&self) -> PlacementView<'_> {
         PlacementView {
             ttl: self.worker_ttl,
             reputation: self.verifier.reputation(),
@@ -170,53 +203,61 @@ impl Dispatcher {
     }
 
     /// The nodes for the `n` replicas of `task`: distinct workers first, and
-    /// this node for the rest. Fails when this node cannot run the rest and
-    /// the workers alone cannot reach the quorum.
+    /// this node for the rest. A task that prefers this node gets it for one
+    /// replica by the order that holds for every node. Fails when this node
+    /// cannot run the rest and the others alone cannot reach the quorum.
     pub(super) async fn place_replicas(
         &self,
         n: usize,
         task: &mut OneShotTask,
     ) -> Result<Replicas, DispatchError> {
-        let me = HashSet::from([self.local_peer_id]);
+        let me = self.local_peer_id;
+        let here = self
+            .view()
+            .local
+            .filter(|_| task.affinity.prefer.contains(&me));
+        let exclude: HashSet<PeerId> = here.is_none().then_some(me).into_iter().collect();
         let view = PlacementView {
-            local: None,
+            local: here,
             remote: self.connected_remote().is_some() || self.strict_remote,
             ..self.view()
         };
         let least = least_replicas(&task.integrity);
-        let (mut remote, mut refusal) = self.workers.reserve_many(n, &request_of(task, &me), &view);
-        if remote.len() < least && self.local_gaps(task).is_some() && self.refresh_for(task).await {
+        let (mut nodes, mut refusal) =
+            self.workers
+                .reserve_many(n, &request_of(task, &exclude), &view);
+        if nodes.len() < least && self.local_gaps(task).is_some() && self.refresh_for(task).await {
             // Give the places back before others are taken.
-            remote.clear();
-            (remote, refusal) = self.workers.reserve_many(n, &request_of(task, &me), &view);
+            nodes.clear();
+            (nodes, refusal) = self
+                .workers
+                .reserve_many(n, &request_of(task, &exclude), &view);
         }
-        let local_gap = self
-            .local_gaps(task)
-            .filter(|_| remote.len() < n)
-            .map(|reasons| {
-                let mut nodes = match refusal {
-                    PlacementError::NoMatch(refusal) => refusal.nodes,
-                    PlacementError::NoWorkers => Vec::new(),
-                };
-                nodes.retain(|n| n.peer_id != self.local_peer_id);
-                nodes.insert(
-                    0,
-                    ExcludedNode {
-                        peer_id: self.local_peer_id,
-                        name: None,
-                        reasons,
-                    },
-                );
-                PlacementError::NoMatch(Box::new(NoMatch {
-                    plugin: Some(task.plugin.clone()),
-                    found: remote.len(),
-                    needed: least,
-                    nodes,
-                }))
-            });
+        let found = nodes.len();
+        let local_gap = self.local_gaps(task).filter(|_| found < n).map(|reasons| {
+            let mut nodes = match refusal {
+                PlacementError::NoMatch(refusal) => refusal.nodes,
+                PlacementError::NoWorkers => Vec::new(),
+            };
+            nodes.retain(|n| n.peer_id != self.local_peer_id);
+            nodes.insert(
+                0,
+                ExcludedNode {
+                    peer_id: self.local_peer_id,
+                    name: None,
+                    reasons,
+                },
+            );
+            PlacementError::NoMatch(Box::new(NoMatch {
+                plugin: Some(task.plugin.clone()),
+                found,
+                needed: least,
+                nodes,
+            }))
+        });
         match local_gap {
-            Some(gap) if remote.len() < least => Err(gap.into()),
-            local_gap => Ok(Replicas { remote, local_gap }),
+            Some(gap) if found < least => Err(gap.into()),
+            local_gap => Ok(Replicas { nodes, local_gap }),
         }
     }
 
@@ -231,6 +272,11 @@ impl Dispatcher {
             PluginState::Loaded | PluginState::Unknown => {}
             PluginState::OtherKind => gaps.push(Exclusion::PluginKind { stream: false }),
             PluginState::Missing => gaps.push(Exclusion::PluginMissing),
+        }
+        if let Some(asked) = task.component {
+            if node.component(&task.plugin).is_some_and(|c| c != asked) {
+                gaps.push(Exclusion::OtherComponent);
+            }
         }
         (!gaps.is_empty()).then_some(gaps)
     }
@@ -310,20 +356,21 @@ impl Dispatcher {
         }
     }
 
-    /// The next node after `refused` nodes, the last one just now, did not
-    /// have the plugin loaded. The error names them. A replica for which no
-    /// other worker is left runs here, also next to others of the same task,
-    /// as in [`Dispatcher::place_replicas`].
+    /// The next node after `refused` nodes, the last one just now, did no
+    /// work. The error names them and what they answered. A replica for which
+    /// no other worker is left runs here, also next to others of the same
+    /// task, as in [`Dispatcher::place_replicas`].
     pub(super) async fn after_refusal(
         &self,
         ctx: &SlotCtx,
         tried: &HashSet<PeerId>,
-        refused: &[PeerId],
+        refused: &[(PeerId, RemoteErrorCode)],
     ) -> Result<Reservation, PlacementError> {
         let here = || {
             let me = self.local_peer_id;
-            let can =
-                ctx.replicated && !refused.contains(&me) && self.local_gaps(&ctx.task).is_none();
+            let can = ctx.replicated
+                && !refused.iter().any(|(peer, _)| *peer == me)
+                && self.local_gaps(&ctx.task).is_none();
             can.then(|| {
                 ctx.holders.lock().insert(me);
                 self.workers.hold(me)
@@ -338,20 +385,20 @@ impl Dispatcher {
                 plugin: Some(ctx.task.plugin.clone()),
                 nodes: refused
                     .iter()
-                    .map(|peer| ExcludedNode {
+                    .map(|(peer, why)| ExcludedNode {
                         peer_id: *peer,
                         name: Some(
                             names
                                 .get(peer)
                                 .map_or_else(String::new, |w| w.info.display_name.clone()),
                         ),
-                        reasons: vec![Exclusion::PluginRefused],
+                        reasons: vec![refusal(*why)],
                     })
                     .collect(),
                 ..NoMatch::default()
             })));
         }
-        let refusal = match self.claim(ctx, tried, false) {
+        let nobody = match self.claim(ctx, tried, false) {
             Ok(place) => return Ok(place),
             Err(e) => e,
         };
@@ -360,9 +407,11 @@ impl Dispatcher {
         }
         let left = ctx.deadline.saturating_duration_since(Instant::now());
         if self.refresh_reports(left).await && Instant::now() < ctx.deadline {
-            return self.claim(ctx, tried, false);
+            return self
+                .claim(ctx, tried, false)
+                .map_err(|e| name_refusals(e, refused));
         }
-        Err(refusal)
+        Err(name_refusals(nobody, refused))
     }
 
     /// One attempt on this node's kernel.
@@ -372,30 +421,30 @@ impl Dispatcher {
         } else {
             // Enforce the task's policy on the local kernel (TrustedExecutor
             // allowlist, Deterministic { 0 | 1 } as a single invocation).
-            let component = self.local_component(&task.plugin);
-            let outcome = self
-                .kernel
-                .invoke_with_integrity(task, self.local_peer_id)
-                .await
-                .map(|bytes| ReplicaBytes {
-                    bytes,
-                    observed_policy_hash: ctx.envelope.recompute_hash(),
-                    component,
-                })
-                .map_err(DispatchError::from);
+            let run = async {
+                let task = self.checked_here(task)?;
+                let run = self.kernel.invoke_with_integrity(&task, self.local_peer_id);
+                run.await.map_err(DispatchError::from)
+            };
+            let outcome = run.await.map(|out| ReplicaBytes {
+                bytes: out.output,
+                observed_policy_hash: ctx.envelope.recompute_hash(),
+                component: Some(out.component),
+            });
             ReplicaResult {
                 peer: self.local_peer_id,
                 remote: false,
                 outcome,
             }
         };
-        // Unloaded since it was chosen. If a revocation did that, no other
+        // Unloaded or replaced since it was chosen. If a revocation did that, no other
         // node gets the task. Without a description of this node it was not
         // chosen for the plugin, and the error of the kernel stands.
         let not_loaded = matches!(
             &replica.outcome,
             Err(DispatchError::Runtime(
                 entangle_runtime::RuntimeError::NotLoaded(_)
+                    | entangle_runtime::RuntimeError::ComponentMismatch { .. }
             ))
         );
         let revoked = match self.kernel.check_publisher(&task.plugin) {
@@ -446,6 +495,7 @@ mod tests {
             rtt_ms: 0,
             load: 0.0,
             cost: 1.0,
+            custom: Default::default(),
         };
         let node = Arc::new(NodeCapabilities::new(Arc::clone(&kernel), info));
         let d = Dispatcher::new(WorkerPool::new(), kernel, me).with_local(node);

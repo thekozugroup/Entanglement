@@ -84,6 +84,7 @@ pub(crate) async fn run(
         ResourceLimits::default(),
         &grants,
         caps.cloned(),
+        None,
     )?;
     let mut store = guest_store(engine.engine(), state);
     // The hook yields to the executor at every epoch tick, as a stream guest

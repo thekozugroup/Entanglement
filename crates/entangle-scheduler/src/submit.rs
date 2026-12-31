@@ -9,18 +9,19 @@
 //!   pointing at `SemanticEquivalent`. The submitter checks the manifest of
 //!   the plugin its own kernel has loaded; an executor checks its own copy
 //!   again before it runs a `Deterministic` replica, so a submitter that
-//!   does not have the plugin is refused too.
+//!   does not have the plugin is refused too. The functions that the
+//!   component imports are checked as well ([`crate::determinism`]).
 //! * **Workload presets** — [`Workload`]: the spec's reference workloads
 //!   (§7.0) with their default integrity policy (§7.5 table) and limits
 //!   (§7.1), applied to a task before the caller's explicit settings.
 
 use std::str::FromStr;
 
-use entangle_runtime::Kernel;
+use entangle_runtime::{Kernel, PluginSource};
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
 use entangle_types::task::{
-    IntegrityPolicy, OneShotTask, PartialResultPolicy, RetryPolicy, StreamingTask,
+    IntegrityPolicy, MetricRef, OneShotTask, PartialResultPolicy, RetryPolicy, StreamingTask,
 };
 
 /// A task refused at submit time by a check of this module
@@ -44,19 +45,62 @@ pub enum SubmitError {
         /// What its manifest declares, joined with `; `.
         reasons: String,
     },
-    /// `ENTANGLE-E0471` — a workload name that is not `a`, `b`,
-    /// `b-federated` or `c`.
+    /// `ENTANGLE-E0220` — a `Deterministic` task for a plugin whose
+    /// component imports functions with results that can differ. Nothing was
+    /// placed or sent.
     #[error(
-        "ENTANGLE-E0471: unknown workload {0:?} (expected a, b, b-federated or c — the spec \
-         §7.0 reference workloads)"
+        "ENTANGLE-E0220: task uses Integrity::Deterministic but the component of plugin \
+         {plugin} imports functions whose results can differ between two runs: {functions}. \
+         hint: if its output does not depend on them, run the task with \
+         --assume-deterministic; otherwise use --integrity semantic-equivalent or \
+         trusted-executor"
+    )]
+    NondeterministicImports {
+        /// The plugin.
+        plugin: String,
+        /// The functions, joined with `, `.
+        functions: String,
+    },
+    /// `ENTANGLE-E0221` — a task that shall run again after a failure, with a
+    /// policy that has several replicas.
+    #[error(
+        "ENTANGLE-E0221: a task with several replicas cannot be run again after a failure \
+         (--rerun-failed): the replicas already show a difference. Use one replica, or leave \
+         the option out"
+    )]
+    RerunWithReplicas,
+    /// `ENTANGLE-E0222` — workload `a-federated` compares outputs with a
+    /// metric, and none was given.
+    #[error(
+        "ENTANGLE-E0222: workload a-federated compares the outputs with a metric: install \
+         metric-bleu-4, or name a metric with --metric"
+    )]
+    PresetNeedsMetric,
+    /// `ENTANGLE-E0218` — the task states its resources or preferred nodes
+    /// wrongly.
+    #[error(transparent)]
+    Resources(#[from] entangle_types::resource::ResourceSpecError),
+    /// `ENTANGLE-E0471` — a workload name that is not `a`, `a-federated`,
+    /// `b`, `b-federated` or `c`.
+    #[error(
+        "ENTANGLE-E0471: unknown workload {0:?} (expected a, a-federated, b, b-federated or c \
+         — the workloads of spec §7.0 and §7.5)"
     )]
     UnknownWorkload(String),
+    /// `ENTANGLE-E0219` — a `TrustedExecutor` task names no node, and the
+    /// config lists none that may run work.
+    #[error(
+        "ENTANGLE-E0219: no node is trusted for correct results: name one with --allow \
+         <peer-id>, or list your own nodes in compute.peers.trusted (`entangle doctor` shows \
+         the entries that do not count)"
+    )]
+    NoTrustedExecutors,
     /// `ENTANGLE-E0472` — workload A's `TrustedExecutor` preset needs the
     /// executors to trust and none were given.
     #[error(
         "ENTANGLE-E0472: workload a (LLM offload to your own machine) dispatches with \
-         Integrity::TrustedExecutor and needs the node ids you trust as executors: pass \
-         --allow <your-own-node-id> (or --peer for a stream)"
+         Integrity::TrustedExecutor and needs the node ids you trust as executors: list them \
+         in compute.peers.trusted, or pass --allow <your-own-node-id> (or --peer for a stream)"
     )]
     PresetNeedsExecutors,
     /// `ENTANGLE-E0473` — a one-shot-only workload preset used for a
@@ -68,35 +112,36 @@ pub enum SubmitError {
     PresetNotForStreams(&'static str),
 }
 
-/// Why `plugin`'s manifest says its runs may differ, if `kernel` has it
-/// loaded: what the manifest **verified at load** declares (the kernel
-/// records it from the verified bytes; the file in the package directory
-/// is not read again, so editing or deleting it later changes nothing).
-/// `None` when the plugin is not loaded here; `Some(Err(_))` when its
-/// declaration keys have the wrong type and cannot be read.
-pub fn declared_nondeterminism(
-    kernel: &Kernel,
-    plugin: &PluginId,
-) -> Option<Result<Vec<String>, String>> {
-    let resolved = kernel.resolve(plugin)?;
-    Some(kernel.loaded_source(&resolved)?.nondeterminism)
-}
-
 /// Refuse a `Deterministic` policy for `plugin` when `kernel`'s copy of it
 /// declares non-determinism — or declares it in a form that cannot be read
-/// (fail closed). Any other policy, and a plugin not loaded here, pass.
+/// (fail closed). Any other policy, a plugin not loaded here, and one that is
+/// loaded as another component than the task names pass.
 pub fn check_determinism(
     kernel: &Kernel,
     plugin: &PluginId,
     policy: &IntegrityPolicy,
+    component: Option<&[u8; 32]>,
 ) -> Result<(), SubmitError> {
     if !matches!(policy, IntegrityPolicy::Deterministic { .. }) {
         return Ok(());
     }
-    let reasons = match declared_nondeterminism(kernel, plugin) {
-        None => return Ok(()),
-        Some(Ok(reasons)) => reasons,
-        Some(Err(why)) => vec![format!(
+    match crate::determinism::judged_here(kernel, plugin, component) {
+        Some(source) => check_declaration(plugin, &source),
+        None => Ok(()),
+    }
+}
+
+/// [`check_determinism`] for what was loaded as `source`: what the manifest
+/// **verified at load** declares (the kernel records it from the verified
+/// bytes; the file in the package directory is not read again, so editing or
+/// deleting it later changes nothing).
+pub(crate) fn check_declaration(
+    plugin: &PluginId,
+    source: &PluginSource,
+) -> Result<(), SubmitError> {
+    let reasons = match &source.nondeterminism {
+        Ok(reasons) => reasons.clone(),
+        Err(why) => vec![format!(
             "its manifest's `pure` / `nondeterministic` declaration cannot be read ({}), \
              so it cannot be taken as deterministic",
             why.trim()
@@ -124,6 +169,11 @@ pub enum Workload {
     /// at 64 MiB (`max_total_bytes`) with a 32-chunk credit window and
     /// partial results kept.
     A,
+    /// A on a federated mesh, where the workers do not know each other
+    /// (spec §7.5, "Federated public LLM eval"): `SemanticEquivalent` with
+    /// three replicas, two agreeing pairs and a distance below 0.15 under the
+    /// metric of the caller ([`Workload::a_federated`]). One-shot only.
+    AFederated,
     /// B — batch image processing across a trusted home cluster:
     /// `Deterministic { replicas: 1 }`. One-shot only.
     B,
@@ -132,9 +182,9 @@ pub enum Workload {
     BFederated,
     /// C — test-suite parallelisation: `Deterministic { replicas: 1 }`
     /// and the standard retry policy (three attempts: a crashed or lost
-    /// worker is retried). A failing test — a plugin error or a failing
-    /// output — is **not** re-run: the spec's "rerun on flake" is not
-    /// implemented. One-shot only.
+    /// worker is retried). A test that fails, because the plugin returns an
+    /// error or traps, runs once more, and a success of the second run is
+    /// reported as flaky ([`OneShotTask::rerun_failed`]). One-shot only.
     C,
 }
 
@@ -146,10 +196,38 @@ impl Workload {
     /// Workload A's credit window (32 chunks, spec §7.0).
     pub const A_CREDIT_WINDOW: u32 = 32;
 
-    /// The CLI spelling: `a`, `b`, `b-federated`, `c`.
+    /// Workload A-federated's replicas.
+    pub const A_FEDERATED_REPLICAS: u8 = 3;
+    /// Workload A-federated's quorum: pairs of replicas that agree.
+    pub const A_FEDERATED_QUORUM: u8 = 2;
+    /// Workload A-federated's threshold. It is a distance, 1 − BLEU, and a
+    /// pair agrees below it: the specification's similarity of 0.85.
+    pub const A_FEDERATED_THRESHOLD: f64 = 0.15;
+
+    /// Every preset.
+    pub const ALL: [Self; 5] = [
+        Self::A,
+        Self::AFederated,
+        Self::B,
+        Self::BFederated,
+        Self::C,
+    ];
+
+    /// Workload A-federated's policy with `metric`, normally `metric-bleu-4`.
+    pub const fn a_federated(metric: MetricRef) -> IntegrityPolicy {
+        IntegrityPolicy::SemanticEquivalent {
+            replicas: Self::A_FEDERATED_REPLICAS,
+            quorum: Self::A_FEDERATED_QUORUM,
+            metric,
+            threshold: Self::A_FEDERATED_THRESHOLD,
+        }
+    }
+
+    /// The CLI spelling: `a`, `a-federated`, `b`, `b-federated`, `c`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::A => "a",
+            Self::AFederated => "a-federated",
             Self::B => "b",
             Self::BFederated => "b-federated",
             Self::C => "c",
@@ -157,7 +235,8 @@ impl Workload {
     }
 
     /// The preset's integrity policy, given the executors to trust (used
-    /// by workload A only).
+    /// by workload A only). Workload A-federated needs a metric
+    /// ([`Workload::a_federated`]) and is refused here.
     pub fn integrity(self, executors: &[PeerId]) -> Result<IntegrityPolicy, SubmitError> {
         Ok(match self {
             Self::A => {
@@ -168,13 +247,14 @@ impl Workload {
                     allowlist: executors.to_vec(),
                 }
             }
+            Self::AFederated => return Err(SubmitError::PresetNeedsMetric),
             Self::B | Self::C => IntegrityPolicy::Deterministic { replicas: 1 },
             Self::BFederated => IntegrityPolicy::Deterministic { replicas: 3 },
         })
     }
 
     /// Apply the preset to a one-shot task: integrity, `max_output_bytes`
-    /// (A) and the retry policy (C).
+    /// (A), and the retry policy and the rerun of a failed test (C).
     pub fn apply_one_shot(
         self,
         task: &mut OneShotTask,
@@ -187,9 +267,10 @@ impl Workload {
                 task.retry = RetryPolicy {
                     max_attempts: 3,
                     ..RetryPolicy::default()
-                }
+                };
+                task.rerun_failed = true;
             }
-            Self::B | Self::BFederated => {}
+            Self::AFederated | Self::B | Self::BFederated => {}
         }
         Ok(())
     }
@@ -221,6 +302,7 @@ impl FromStr for Workload {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_ascii_lowercase().as_str() {
             "a" => Ok(Self::A),
+            "a-federated" => Ok(Self::AFederated),
             "b" => Ok(Self::B),
             "b-federated" => Ok(Self::BFederated),
             "c" => Ok(Self::C),
@@ -279,16 +361,51 @@ mod tests {
         Workload::C.apply_one_shot(&mut t, &[]).unwrap();
         assert_eq!(t.integrity, IntegrityPolicy::Deterministic { replicas: 1 });
         assert_eq!(t.retry.attempts(), 3);
+        assert!(t.rerun_failed);
         let mut s = StreamingTask::with_defaults(plugin(), vec![]);
-        for w in [Workload::B, Workload::BFederated, Workload::C] {
+        for w in [
+            Workload::AFederated,
+            Workload::B,
+            Workload::BFederated,
+            Workload::C,
+        ] {
             let err = w.apply_stream(&mut s, &[]).unwrap_err();
             assert!(err.to_string().starts_with("ENTANGLE-E0473"), "{err}");
         }
     }
 
+    /// The specification writes the threshold as a similarity (0.85), the
+    /// policy compares distances.
+    #[test]
+    fn workload_a_federated_compares_a_distance() {
+        let metric = MetricRef {
+            plugin: plugin(),
+            publisher_key: [1; 32],
+            artifact_blake3: [2; 32],
+        };
+        let IntegrityPolicy::SemanticEquivalent {
+            replicas,
+            quorum,
+            threshold,
+            metric: used,
+        } = Workload::a_federated(metric.clone())
+        else {
+            panic!("another policy")
+        };
+        assert_eq!((replicas, quorum, threshold), (3, 2, 0.15));
+        assert_eq!(used, metric);
+        let mut t = OneShotTask::with_defaults(plugin(), vec![]);
+        let err = Workload::AFederated
+            .apply_one_shot(&mut t, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("ENTANGLE-E0222"), "{err}");
+        assert_eq!(t.integrity, IntegrityPolicy::None, "nothing was changed");
+    }
+
     #[test]
     fn workload_names_parse_and_codes_prefix_messages() {
-        for w in [Workload::A, Workload::B, Workload::BFederated, Workload::C] {
+        for w in Workload::ALL {
             assert_eq!(w.as_str().parse::<Workload>(), Ok(w));
         }
         assert_eq!("A".parse::<Workload>(), Ok(Workload::A));

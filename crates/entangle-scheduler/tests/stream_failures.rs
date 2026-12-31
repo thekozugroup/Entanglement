@@ -236,6 +236,7 @@ async fn scripted(
         channel: open.channel,
         input_window: 4,
         timeout_ms: open.timeout_ms,
+        component: [0xCD; 32],
     });
     let _ = io.send(&encode_frame(&accepted).unwrap()).await;
     let signer = ChunkSigner::new(key, open.task_id, open.policy_hash, request_digest(&open));

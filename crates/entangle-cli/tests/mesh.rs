@@ -304,7 +304,14 @@ mod tokens {
                 present_for_request(&self.issued.bytes, self.w.public().as_bytes(), [9; 32], now)
                     .unwrap();
             verifier
-                .verify(&request, self.p_id, [9; 32], Operation::Stream)
+                .verify(
+                    &request,
+                    self.p_id,
+                    [9; 32],
+                    Operation::Stream {
+                        requests_gpu: false,
+                    },
+                )
                 .map(|_| ())
         }
 

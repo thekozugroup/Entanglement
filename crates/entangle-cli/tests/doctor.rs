@@ -366,6 +366,44 @@ fn doctor_counts_only_trusted_peers() {
     assert!(peers.contains("[ok]"), "{peers}");
 }
 
+/// The trusted list of `[compute.peers]` cannot make a node trusted that is
+/// not paired for work, and the owner is told about the entry.
+#[test]
+fn doctor_names_the_trusted_executors_that_do_not_count() {
+    use entangle_peers::{PeerStore, TrustLevel, TrustedPeer};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("peers.toml");
+    let store = PeerStore::open(&path).unwrap();
+    let id = |seed: u8| entangle_types::peer_id::PeerId::from_public_key_bytes(&[seed; 32]);
+    for (seed, trust) in [(1, TrustLevel::Trusted), (2, TrustLevel::Revoked)] {
+        let mut peer = TrustedPeer::new(id(seed), hex::encode([seed; 32]), "p".into());
+        peer.trust = trust;
+        store.add(peer).unwrap();
+    }
+    let peers = fs::read_to_string(&path).unwrap();
+    let rows = |ids: &[u8]| {
+        let listed: Vec<String> = ids
+            .iter()
+            .map(|n| format!("{:?}", id(*n).to_hex()))
+            .collect();
+        let config = format!("[compute.peers]\ntrusted = [{}]\n", listed.join(", "));
+        rows_with(&[("config.toml", &config), ("peers.toml", &peers)]).0
+    };
+    let lines = rows(&[1, 2, 3]);
+    let found = row(&lines, "trusted-executors");
+    assert!(found.contains("[warn]"), "{found}");
+    assert!(!found.contains(&id(1).to_hex()), "{found}");
+    assert!(
+        found.contains(&format!("{} (revoked)", id(2).to_hex()))
+            && found.contains(&format!("{} (not paired)", id(3).to_hex())),
+        "{found}"
+    );
+    let lines = rows(&[1]);
+    assert!(row(&lines, "trusted-executors").contains("[ok]"));
+    let without = rows_with(&[]).0;
+    assert!(!without.iter().any(|l| l.contains("trusted-executors")));
+}
+
 // ---------------------------------------------------------------------------
 // The daemon's user: the owner of the socket. Root is a warning.
 // ---------------------------------------------------------------------------
