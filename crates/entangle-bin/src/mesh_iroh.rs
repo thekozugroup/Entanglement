@@ -140,6 +140,7 @@ pub async fn start_endpoint(
             bind,
             allow_derp_relay: relay,
             relay_urls: cfg.relays()?,
+            port_mapping: true,
             alpn: ALPN_SCHEDULER.to_vec(),
             extra_alpns: vec![ALPN_STREAM.to_vec()],
             admission,

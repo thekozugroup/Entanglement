@@ -43,6 +43,8 @@ fn the_endpoint_config_has_the_given_relays_and_no_others() {
     let off = pairing_transport_config(bind, &PairingRelays::None);
     assert!(!off.allow_derp_relay && off.relay_urls.is_empty());
     let public = pairing_transport_config(bind, &PairingRelays::Public);
+    // A mapping in the router would outlive the command.
+    assert!(!off.port_mapping && !public.port_mapping);
     assert!(public.allow_derp_relay && public.relay_urls.is_empty());
     let mine: Vec<RelayUrl> = vec!["https://a.example".parse().unwrap()];
     let own = pairing_transport_config(bind, &PairingRelays::Only(mine.clone()));

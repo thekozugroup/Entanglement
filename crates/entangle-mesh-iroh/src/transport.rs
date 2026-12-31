@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
-use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream};
+use iroh::endpoint::{Connection, PortmapperConfig, QuicTransportConfig, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -176,6 +176,11 @@ impl MeshIroh {
             .secret_key(secret)
             .alpns(config.accepted_alpns())
             .relay_mode(relay_mode)
+            .portmapper_config(if config.port_mapping {
+                PortmapperConfig::default()
+            } else {
+                PortmapperConfig::Disabled
+            })
             // Replace iroh's default `0.0.0.0` + `[::]` sockets with exactly
             // the address the operator configured, so `bind` means bind.
             .clear_ip_transports()

@@ -162,6 +162,10 @@ pub struct MeshIrohConfig {
     /// The relays the endpoint chooses its own from. Empty (the default):
     /// the public relays of n0, the company behind iroh.
     pub relay_urls: Vec<RelayUrl>,
+    /// Whether the endpoint asks the router to forward a port to it (UPnP,
+    /// PCP, NAT-PMP). Off by default: a mapping stays in the router after the
+    /// endpoint is gone, so only a long-running node should ask for one.
+    pub port_mapping: bool,
     /// ALPN this transport speaks. One of the `ALPN_*` constants.
     pub alpn: Vec<u8>,
     /// Further ALPNs the endpoint accepts on the same socket, each taken
@@ -197,6 +201,7 @@ impl Default for MeshIrohConfig {
             bind: "0.0.0.0:0".parse().expect("default bind parses"),
             allow_derp_relay: true,
             relay_urls: Vec::new(),
+            port_mapping: false,
             alpn: ALPN_CONTROL.to_vec(),
             extra_alpns: Vec::new(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
@@ -344,6 +349,7 @@ mod tests {
         let c = MeshIrohConfig::default();
         assert_eq!(c.bind.port(), 0);
         assert!(c.allow_derp_relay);
+        assert!(!c.port_mapping, "only on request");
         assert_eq!(c.alpn, ALPN_CONTROL);
     }
 
