@@ -150,8 +150,19 @@ pub enum Exclusion {
     },
     /// No NPU, or one of another vendor.
     Npu,
+    /// Not enough of a custom resource.
+    Custom {
+        /// Its name.
+        name: String,
+        /// What the node has.
+        have: f32,
+        /// What the task asks for.
+        need: f32,
+    },
     /// The plugin is not loaded there.
     PluginMissing,
+    /// The plugin is loaded there from another artifact than the task names.
+    OtherComponent,
     /// The plugin is loaded but of the other kind; whether a stream plugin
     /// was asked for.
     PluginKind {
@@ -212,6 +223,8 @@ impl std::fmt::Display for Exclusion {
             ),
             Self::GpuBackend { have, need } => write!(f, "GPU is {have:?}, {need:?} asked"),
             Self::Npu => f.write_str("no such NPU"),
+            Self::Custom { name, have, need } => write!(f, "{have} {name}, {need} asked"),
+            Self::OtherComponent => f.write_str("the plugin is loaded there as another component"),
             Self::PluginMissing => f.write_str("plugin not loaded"),
             Self::PluginKind { stream: true } => f.write_str("the plugin is not a stream plugin"),
             Self::PluginKind { stream: false } => f.write_str("the plugin is a stream plugin"),
@@ -400,6 +413,20 @@ pub fn resource_gaps(w: &WorkerInfo, spec: &ResourceSpec) -> Vec<Exclusion> {
             gaps.push(Exclusion::Npu);
         }
     }
+    for (name, &need) in &spec.custom {
+        let have = w.custom.get(name).copied().unwrap_or(0.0);
+        // Not `have < need`: a NaN never satisfies.
+        if !matches!(
+            have.partial_cmp(&need),
+            Some(Ordering::Greater | Ordering::Equal)
+        ) {
+            gaps.push(Exclusion::Custom {
+                name: name.clone(),
+                have,
+                need,
+            });
+        }
+    }
     gaps
 }
 
@@ -440,6 +467,7 @@ mod tests {
             rtt_ms,
             load,
             cost,
+            custom: Default::default(),
         }
     }
 

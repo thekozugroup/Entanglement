@@ -229,6 +229,16 @@ impl WorkerReport {
         }
     }
 
+    /// The component of `plugin` there (see [`WorkerReport::knows`]).
+    pub(crate) fn component(&self, plugin: &str, stream: bool) -> Option<[u8; 32]> {
+        self.plugins
+            .iter()
+            .find(|p| {
+                p.stream == stream && (p.id == plugin || p.replaces.iter().any(|r| r == plugin))
+            })
+            .map(|p| p.digest)
+    }
+
     /// Write the hardware and the cost into `info`.
     pub(crate) fn describe(&self, info: &mut WorkerInfo) {
         info.cpu_cores = self.cpu_cores;
@@ -382,6 +392,15 @@ impl NodeCapabilities {
         } else {
             PluginState::Missing
         }
+    }
+
+    /// BLAKE3 of the component that answers for `plugin` here.
+    pub fn component(&self, plugin: &PluginId) -> Option<[u8; 32]> {
+        let added = self.streams.as_ref().and_then(|s| {
+            let mut added = s.added_plugins().into_iter();
+            added.find(|(id, _)| id == plugin).map(|(_, digest)| digest)
+        });
+        added.or_else(|| self.kernel.component(plugin))
     }
 
     /// The report as of now.

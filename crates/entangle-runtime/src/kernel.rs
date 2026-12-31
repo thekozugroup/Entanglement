@@ -1874,6 +1874,14 @@ impl Kernel {
             .map(|record| record.source.clone())
     }
 
+    /// BLAKE3 of the artifact that answers calls of `plugin`
+    /// ([`Kernel::resolve`]); `None` when nothing answers.
+    pub fn component(&self, plugin: &PluginId) -> Option<[u8; 32]> {
+        let plugins = self.plugins.read();
+        let id = self.resolve_in(&plugins, plugin)?;
+        plugins.get(&id)?.source.component()
+    }
+
     /// Why a loaded plugin may not start a call now, if so.
     fn check_startable(&self, id: &PluginId, record: &LoadedRecord) -> Result<(), RuntimeError> {
         // Above a ceiling lowered since it loaded (it is waiting to be

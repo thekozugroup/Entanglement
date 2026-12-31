@@ -634,6 +634,7 @@ async fn a_task_on_a_frozen_worker_is_retried_on_another(via: Via) {
             rtt_ms,
             load: 0.0,
             cost,
+            custom: Default::default(),
         });
     }
     let client = match via {

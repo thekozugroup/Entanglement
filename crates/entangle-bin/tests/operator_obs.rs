@@ -592,6 +592,7 @@ async fn a_remote_dispatch_trace_has_dispatch_transport_and_invoke_in_one_tree()
         rtt_ms: 1,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     });
     let directory = PeerDirectory::new();
     let addr = tb
@@ -904,6 +905,7 @@ async fn a_failed_remote_task_shows_error_on_each_span_of_its_tree() {
         rtt_ms: 1,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     });
     let directory = PeerDirectory::new();
     let addr = tb

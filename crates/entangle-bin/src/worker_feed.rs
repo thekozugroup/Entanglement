@@ -248,6 +248,7 @@ fn default_worker(peer_id: PeerId, display_name: &str, rtt_ms: u32) -> WorkerInf
         rtt_ms,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     }
 }
 

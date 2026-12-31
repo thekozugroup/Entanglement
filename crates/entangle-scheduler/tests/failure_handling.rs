@@ -298,6 +298,7 @@ impl Cluster {
                 rtt_ms: 1,
                 load: i as f32 / 10.0,
                 cost: 1.0,
+                custom: Default::default(),
             });
         }
         let router = TransportRouter::new(self.submitter)

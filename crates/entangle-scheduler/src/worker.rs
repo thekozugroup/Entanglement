@@ -6,7 +6,7 @@ use entangle_types::{
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,6 +43,10 @@ pub struct WorkerInfo {
     pub load: f32,
     /// Wall-clock cost factor (e.g., 1.0 = local desktop, 5.0 = metered cell).
     pub cost: f32,
+    /// Custom resources that the operator of the node declares
+    /// (`[compute.resources]`).
+    #[serde(default)]
+    pub custom: BTreeMap<String, f32>,
 }
 
 /// Reasons a [`WorkerInfo`] advertisement fails validation.
@@ -62,6 +66,9 @@ pub enum WorkerValidationError {
     /// `load` was not a finite number.
     #[error("load must be finite, got {0}")]
     Load(f32),
+    /// The custom resources are out of range.
+    #[error(transparent)]
+    Custom(#[from] entangle_types::resource::ResourceSpecError),
 }
 
 impl WorkerInfo {
@@ -81,6 +88,7 @@ impl WorkerInfo {
         if !self.load.is_finite() {
             return Err(WorkerValidationError::Load(self.load));
         }
+        entangle_types::resource::validate_custom(&self.custom)?;
         Ok(())
     }
 }
@@ -260,6 +268,12 @@ impl Entry {
             Some(held) => held.report.knows(name, stream),
             None => PluginState::Unknown,
         })
+    }
+
+    /// The component the worker reports for the plugin `name`, if its report
+    /// is recent and lists the plugin.
+    pub(crate) fn component(&self, name: &str, stream: bool) -> Option<[u8; 32]> {
+        self.fresh()?.report.component(name, stream)
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -678,6 +692,7 @@ mod tests {
             rtt_ms: 1,
             load: 0.1,
             cost: 1.0,
+            custom: Default::default(),
         }
     }
 
@@ -859,6 +874,7 @@ mod tests {
             rtt_ms: 12,
             load: 0.42,
             cost: 1.5,
+            custom: Default::default(),
         };
         let json = serde_json::to_string(&original).expect("serialise");
         let parsed: WorkerInfo = serde_json::from_str(&json).expect("deserialise");

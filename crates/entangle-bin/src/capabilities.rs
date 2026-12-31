@@ -32,6 +32,7 @@ pub fn describe(peer_id: PeerId, name: &str, hardware: &HardwareAdvert) -> Worke
         rtt_ms: 0,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     }
 }
 

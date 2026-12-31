@@ -198,6 +198,7 @@ fn dispatcher_with(local: &Node, remote: &Node, paired: bool) -> Dispatcher {
         rtt_ms: 1,
         load: 0.0,
         cost: 1.0,
+        custom: Default::default(),
     });
     let directory = PeerDirectory::new();
     directory.insert(remote.address());
@@ -463,6 +464,7 @@ async fn a_spot_check_frame_is_not_linked_to_the_task_it_checks() {
             rtt_ms: 1,
             load,
             cost: 1.0,
+            custom: Default::default(),
         });
         directory.insert(node.address());
     }

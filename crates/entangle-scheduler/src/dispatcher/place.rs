@@ -53,13 +53,19 @@ pub(super) fn request_of<'a>(
             IntegrityPolicy::TrustedExecutor { allowlist } => Some(allowlist),
             _ => None,
         },
+        prefer: &task.affinity.prefer,
+        component: task.component.as_ref(),
         exclude,
         needs_free_slot: false,
     }
 }
 
 fn asks_for_nothing(spec: &ResourceSpec) -> bool {
-    spec.cpu_cores == 0.0 && spec.memory_bytes == 0 && spec.gpu.is_none() && spec.npu.is_none()
+    spec.cpu_cores == 0.0
+        && spec.memory_bytes == 0
+        && spec.gpu.is_none()
+        && spec.npu.is_none()
+        && spec.custom.values().all(|need| *need == 0.0)
 }
 
 /// The replicas without which `policy` accepts nothing.
@@ -231,6 +237,11 @@ impl Dispatcher {
             PluginState::Loaded | PluginState::Unknown => {}
             PluginState::OtherKind => gaps.push(Exclusion::PluginKind { stream: false }),
             PluginState::Missing => gaps.push(Exclusion::PluginMissing),
+        }
+        if let Some(asked) = task.component {
+            if node.component(&task.plugin).is_some_and(|c| c != asked) {
+                gaps.push(Exclusion::OtherComponent);
+            }
         }
         (!gaps.is_empty()).then_some(gaps)
     }
