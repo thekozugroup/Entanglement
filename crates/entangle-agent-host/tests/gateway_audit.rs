@@ -1,12 +1,14 @@
 //! The audit file of a session (`entangle_agent_host::audit`) fed by a real
 //! gateway: tool calls, denied calls and every kind of refused request.
 
-use entangle_agent_host::audit::{read_from, AuditEvent, AuditFile, AuditOptions};
+use entangle_agent_host::audit::{read_from, AuditEvent, AuditFile, AuditLimits, AuditOptions};
 use entangle_agent_host::builtin::{BoxFuture, BuiltinServer};
 use entangle_agent_host::{
-    generate_bearer_token, AuditDecision, Gateway, GatewayConfig, GatewayHandle, Policy,
+    generate_bearer_token, AuditDecision, Gateway, GatewayConfig, GatewayHandle, McpServerSpec,
+    Policy,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -132,4 +134,100 @@ async fn calls_and_refused_requests_reach_the_audit_file() {
     let text = std::fs::read_to_string(audit.path()).unwrap();
     assert!(!text.contains("private-argument"), "{text}");
     assert!(!text.contains(&token), "the session token is never written");
+}
+
+/// Once the file has no room, a call would run without a record.
+#[tokio::test]
+async fn no_tool_runs_when_the_audit_file_is_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = AuditOptions {
+        limits: AuditLimits {
+            max_session_bytes: 16 * 1024,
+            ..AuditLimits::default()
+        },
+        ..AuditOptions::default()
+    };
+    let audit = Arc::new(AuditFile::create(dir.path(), "sess-1", "codex", options).unwrap());
+    let token = generate_bearer_token();
+    let gw = Gateway::new(GatewayConfig {
+        bearer_token: token.clone(),
+        ..GatewayConfig::default()
+    })
+    .with_builtin_server("echo", Arc::new(Echo))
+    .with_audit_sink(audit.clone())
+    .start()
+    .await
+    .unwrap();
+    // One batch: calls that have an id and calls without one, which are
+    // denied. The latter get only a part of the file.
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "t"}});
+    let mut dropped = call.clone();
+    dropped.as_object_mut().unwrap().remove("id");
+    let mut batch = vec![dropped; 200];
+    batch.extend(vec![call; 200]);
+    let body = Value::Array(batch).to_string();
+    assert_eq!(send(&gw, "POST", "/mcp/echo", &token, &body).await, 200);
+
+    let log = gw.audit_log();
+    let ran = log.iter().filter(|r| r.decision == AuditDecision::Allow);
+    let ran = ran.count();
+    assert!(ran > 0 && ran < 200, "{ran}");
+    let reason = format!("{:?}", log.last().unwrap().outcome);
+    assert!(
+        reason.contains("audit file of this session is full"),
+        "{reason}"
+    );
+    gw.shutdown().await;
+    audit.ended();
+    let mut events = Vec::new();
+    read_from(audit.path(), 0, |l| events.push(l.event)).unwrap();
+    let written = events.iter().filter(|e| {
+        matches!(
+            e,
+            AuditEvent::ToolCall {
+                decision: AuditDecision::Allow,
+                ..
+            }
+        )
+    });
+    assert_eq!(written.count(), ran, "every call that ran has a record");
+    assert!(events.iter().any(|e| e.name() == "limit_reached"));
+}
+
+/// The text of an error that a server sent can hold anything, also when it
+/// refuses the gateway's handshake.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_reason_of_a_refused_handshake_is_not_in_the_audit_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = AuditFile::create(dir.path(), "sess-2", "codex", AuditOptions::default()).unwrap();
+    let audit = Arc::new(audit);
+    let token = generate_bearer_token();
+    let server = McpServerSpec::Stdio {
+        command: "sh".into(),
+        args: vec![
+            "-c".into(),
+            r#"read -r l; id=$(printf %s "$l" | sed 's/.*"id":\([0-9]*\).*/\1/')
+               echo '{"jsonrpc":"2.0","id":'"$id"',"error":{"code":-1,"message":"bad key s3cret"}}'
+               read -r l"#
+                .into(),
+        ],
+        env: BTreeMap::new(),
+    };
+    let gw = Gateway::new(GatewayConfig {
+        bearer_token: token.clone(),
+        ..GatewayConfig::default()
+    })
+    .with_servers(BTreeMap::from([("s".to_owned(), server)]))
+    .with_audit_sink(audit.clone())
+    .start()
+    .await
+    .unwrap();
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "t"}});
+    let status = send(&gw, "POST", "/mcp/s", &token, &call.to_string()).await;
+    assert_eq!(status, 200);
+    gw.shutdown().await;
+    let text = std::fs::read_to_string(audit.path()).unwrap();
+    assert!(text.contains("initialize was refused"), "{text}");
+    assert!(!text.contains("s3cret"), "{text}");
 }
