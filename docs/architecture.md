@@ -1500,45 +1500,50 @@ Daemon: `entangled` runs as the `entangle` user, drops privileges. Systemd unit 
 
 ```toml
 [node]
-data_dir   = "/var/lib/entangle"
-identity   = "/var/lib/entangle/identity.key"
-label      = "alice-laptop"
+label = "alice-laptop"
 
 [mesh]
-listen           = ["0.0.0.0:11431"]
-transports       = ["local", "tailscale", "iroh"]   # node participates in these; ordered preference
-preferred        = "local"                          # tie-breaker when multiple are reachable
-chitchat-profile = "home"
-
-[mesh.local]
-mdns             = true
-
-[mesh.iroh]
-pkarr            = true
-relay            = "default"
+transports = ["local", "tailscale", "iroh"]   # tried in this order
+preferred  = "local"                          # tried first when several reach a peer
+multi_node = true                             # the daemon starts only with a paired device in peers.toml
 
 [mesh.tailscale]
-enabled          = true                             # auto-detected on by `entangle init --transport tailscale`
-acl-mode         = "entangle-on-top"                  # or "tailscale-only"; default is entangle-on-top
-magicdns-suffix  = "auto"                           # parsed from `tailscale status --json`
+enabled  = true                               # set by `entangle init --transport tailscale`
+port     = 41643                              # TCP port on the tailnet
+acl-mode = "entangle-on-top"                  # or "trust-tailnet" (alias "tailscale-only")
 
-[plugins.builtin]
-mesh-local       = "enabled"
-mesh-iroh        = "enabled"
-mesh-tailscale   = "enabled"
-storage-local    = "enabled"
-observability    = "enabled"
+[scheduler]
+bind  = "0.0.0.0:11431"                       # UDP address of `local` and `iroh`; default: a random port
+relay = true                                  # `iroh`: use the public relays; `relay_urls` names others
 
 [trust]
-publishers   = ["ed25519:abc...", "ed25519:def..."]
-entangle.peers = ["ed25519:peer1...", "ed25519:peer2..."]   # mandatory for multi-node modes
+require_capability_tokens = true              # default; see §6.6
 
 [security]
 max_tier_allowed = 5         # ceiling on plugin tiers loadable on this daemon (1..=5)
-                              # default: 5 (no cap). Set 3 to forbid native plugins entirely. # See §9.4.1 for use cases. [telemetry]
-opt_in   = false
-endpoint = "https://telemetry.entanglement.dev"
+                             # default: 5 (no cap). Set 3 to forbid native plugins entirely.
+                             # See §9.4.1 for use cases.
+
+[telemetry.otlp]
+enabled  = false                              # default; trace export to a collector you run
+endpoint = "http://localhost:4318"
 ```
+
+*Implementation note (deviation): the example above loads as it stands (test `crates/entangle-bin/tests/spec_config_example.rs`); docs/operations.md §2 describes the keys. The design had further keys. The daemon refuses a file that contains one of them:*
+
+| Key of the design | What the program has |
+|---|---|
+| `[node] data_dir`, `identity` | not implemented, see the note above |
+| `[mesh] listen` | `[scheduler] bind` for `local` and `iroh`, `[mesh.tailscale] port` for the tailnet |
+| `[mesh] chitchat-profile` | nothing: there is no gossip membership (§6.4.1) |
+| `[mesh.local] mdns` | `"local"` in `[mesh] transports` |
+| `[mesh.iroh] pkarr` | nothing: pkarr is not used |
+| `[mesh.iroh] relay` | `[scheduler] relay` and `relay_urls` |
+| `[mesh.tailscale] magicdns-suffix` | nothing: the transport dials tailnet addresses |
+| `[plugins.builtin]` | nothing: these components are part of the daemon, not plugins; transports are chosen in `[mesh] transports` |
+| `[trust] publishers` | the file `keyring.toml` (`entangle keyring`) |
+| `[trust] entangle.peers` | the file `peers.toml` (`entangle pair`, `entangle mesh trust`) |
+| `[telemetry] opt_in`, `endpoint` | nothing is sent to the project; `[telemetry.otlp]` exports traces to your own collector |
 
 Telemetry: opt-in, anonymous, never plugin payloads or agent prompts.
 
