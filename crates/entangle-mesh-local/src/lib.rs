@@ -7,10 +7,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod announce;
 mod cgroup;
 pub mod discovery;
 pub mod errors;
 pub mod hardware;
+mod nets;
 pub mod peer;
 
 pub use discovery::{

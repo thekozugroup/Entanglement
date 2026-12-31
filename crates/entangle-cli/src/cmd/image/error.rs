@@ -1,20 +1,32 @@
 //! Errors of `entangle image` (`ENTANGLE-E0560` to `ENTANGLE-E0579`).
+//!
+//! The texts hold names of files that strangers chose, and messages of other
+//! programs and machines. They are printed on a terminal, so control
+//! characters in them are escaped here, for every place that prints one.
 
+use std::fmt::Display;
 use std::path::PathBuf;
+
+use crate::cmd::logs::escape_controls;
+
+/// `text` without control characters.
+fn plain(text: impl Display) -> String {
+    escape_controls(&text.to_string()).into_owned()
+}
 
 /// Why an image job, or one photo of it, failed.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ImageError {
     /// ENTANGLE-E0560: the arguments name nothing that can be processed.
-    #[error("ENTANGLE-E0560: {0}")]
+    #[error("ENTANGLE-E0560: {}", plain(.0))]
     Input(String),
 
     /// ENTANGLE-E0561: the place for the results cannot be used.
-    #[error("ENTANGLE-E0561: {0}")]
+    #[error("ENTANGLE-E0561: {}", plain(.0))]
     Output(String),
 
     /// ENTANGLE-E0562: the file is not an image this command can read.
-    #[error("ENTANGLE-E0562: cannot read this image: {0}")]
+    #[error("ENTANGLE-E0562: cannot read this image: {}", plain(.0))]
     Decode(String),
 
     /// ENTANGLE-E0563: the image is over the size limits.
@@ -34,7 +46,7 @@ pub(super) enum ImageError {
     },
 
     /// ENTANGLE-E0564: a file is already where the result belongs.
-    #[error("ENTANGLE-E0564: {path} {reason}")]
+    #[error("ENTANGLE-E0564: {} {}", plain(.path.display()), plain(.reason))]
     OutputExists {
         /// The file in the way.
         path: PathBuf,
@@ -52,7 +64,7 @@ pub(super) enum ImageError {
     NoRawConverter,
 
     /// ENTANGLE-E0566: the RAW converter could not be run or did not deliver.
-    #[error("ENTANGLE-E0566: RAW converter {converter}: {reason}")]
+    #[error("ENTANGLE-E0566: RAW converter {}: {}", plain(.converter.display()), plain(.reason))]
     RawConverter {
         /// The program.
         converter: PathBuf,
@@ -61,11 +73,11 @@ pub(super) enum ImageError {
     },
 
     /// ENTANGLE-E0567: which plugin to run is not clear.
-    #[error("ENTANGLE-E0567: {0}")]
+    #[error("ENTANGLE-E0567: {}", plain(.0))]
     Plugin(String),
 
     /// ENTANGLE-E0568: no machine produced this tile.
-    #[error("ENTANGLE-E0568: no machine could process the tile at ({x}, {y}): {reason}")]
+    #[error("ENTANGLE-E0568: no machine could process the tile at ({x}, {y}): {}", plain(.reason))]
     Tile {
         /// Left edge of the tile.
         x: u32,
@@ -77,11 +89,11 @@ pub(super) enum ImageError {
 
     /// ENTANGLE-E0569: a machine answered with something that is not the
     /// tile it was asked for.
-    #[error("ENTANGLE-E0569: the result is not the requested tile: {0}")]
+    #[error("ENTANGLE-E0569: the result is not the requested tile: {}", plain(.0))]
     BadTile(String),
 
     /// ENTANGLE-E0570: another run is writing to the same directory.
-    #[error("ENTANGLE-E0570: another `entangle image` is writing to {0}")]
+    #[error("ENTANGLE-E0570: another `entangle image` is writing to {}", plain(.0.display()))]
     Busy(PathBuf),
 
     /// ENTANGLE-E0571: the job is over, and photos are missing.
@@ -94,7 +106,7 @@ pub(super) enum ImageError {
     },
 
     /// ENTANGLE-E0572: a file could not be read or written.
-    #[error("ENTANGLE-E0572: {path}: {source}")]
+    #[error("ENTANGLE-E0572: {}: {}", plain(.path.display()), plain(.source))]
     Io {
         /// The file.
         path: PathBuf,

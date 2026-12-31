@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use biscuit_auth::{
     builder::{Algorithm, BiscuitBuilder, BlockBuilder},
     datalog::SymbolTable,
-    KeyPair, PrivateKey,
+    PrivateKey,
 };
 use entangle_biscuits::{
     templates::root_public_key, verify_bridge_cap, BridgeError, BridgeVerifyContext, MESH_RELAY,
@@ -35,11 +35,11 @@ fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/bridge-vectors")
 }
 
-fn seeded(seed: [u8; 32]) -> KeyPair {
-    KeyPair::from(&PrivateKey::from_bytes(&seed, Algorithm::Ed25519).unwrap())
+fn seeded(seed: [u8; 32]) -> PrivateKey {
+    PrivateKey::from_bytes(&seed, Algorithm::Ed25519).unwrap()
 }
 
-fn endpoint_a() -> KeyPair {
+fn endpoint_a() -> PrivateKey {
     let mut seed = [0u8; 32];
     hex::decode_to_slice(TEST_KEY_BRIDGE_VECTORS, &mut seed).unwrap();
     seeded(seed)
@@ -59,13 +59,13 @@ fn elsewhere() -> PeerId {
 
 /// A token of an authority block and one appended block, both given as
 /// Datalog, so that a vector can hold what the library does not mint.
-fn token(root: &KeyPair, authority: &str, block: &str) -> Vec<u8> {
+fn token(root: &PrivateKey, authority: &str, block: &str) -> Vec<u8> {
     let authority = BiscuitBuilder::new().code(authority).unwrap();
     let block = BlockBuilder::new().code(block).unwrap();
     authority
         .build_with_key_pair(root, SymbolTable::new(), &seeded([1; 32]))
         .unwrap()
-        .append_with_keypair(&seeded([2; 32]), block)
+        .append_with_key(&seeded([2; 32]), block)
         .unwrap()
         .to_vec()
         .unwrap()
@@ -213,7 +213,7 @@ fn code(e: &BridgeError) -> String {
     rest[..5].to_owned()
 }
 
-fn public_key_bytes(key: &KeyPair) -> [u8; 32] {
+fn public_key_bytes(key: &PrivateKey) -> [u8; 32] {
     key.public().to_bytes().try_into().unwrap()
 }
 

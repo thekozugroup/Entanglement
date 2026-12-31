@@ -16,10 +16,16 @@
 //!    deadline (killing the process group), an output cap, and logging the
 //!    child's stderr through `tracing`.
 //!
-//! 5. [`agent`] is the separate profile `entangle agent run` engages on an
+//! 5. [`cgroup`] makes a group of control group v2 for each invocation, where
+//!    systemd delegated one to this service. It limits the processes, the
+//!    memory and the CPU time of all processes of the invocation together, and
+//!    ends all of them.
+//! 6. [`egress`] is the proxy through which a child reaches the network
+//!    destinations it was granted. It runs outside the sandbox.
+//! 7. [`agent`] is the separate profile `entangle agent run` engages on an
 //!    agent subprocess (spec §8.2): the same Landlock, capability and
 //!    seccomp primitives, but an interactive program keeps its environment,
-//!    terminal, process group and network. Nothing below about native
+//!    terminal and process group. Nothing below about native
 //!    plugins applies to it; see that module's docs.
 //!
 //! # Linux enforcement layers
@@ -35,7 +41,10 @@
 //!   daemon. Below ABI 6 it can (same uid, no
 //!   PID namespace), and the plan reports itself as degraded.
 //! - **A fresh user + network namespace** (when unprivileged user namespaces
-//!   work): the child sees only a downed loopback interface. Its uid/gid are
+//!   work): the child sees only a downed loopback interface. With
+//!   [`Network::Scoped`] it brings that interface up and opens a listener on
+//!   it, which it hands to the egress proxy before it executes the program;
+//!   connections to that listener are the only way out. Its uid/gid are
 //!   mapped to themselves so files it creates in its storage scope keep the
 //!   daemon's ownership.
 //! - **A seccomp-bpf filter**: `socket()` and `socketpair()` are refused for
@@ -55,8 +64,10 @@
 //! - **No capabilities**: the ambient, bounding, effective, permitted and
 //!   inheritable sets are emptied, so a plugin of a daemon run as root holds
 //!   none (no raw sockets, no module loading, no netlink administration).
-//! - `PR_SET_NO_NEW_PRIVS`, `RLIMIT_CORE = 0`, address-space / CPU / fd
-//!   rlimits, every inherited descriptor above stderr marked close-on-exec,
+//! - `PR_SET_NO_NEW_PRIVS`, `RLIMIT_CORE = 0`, address-space / CPU / fd /
+//!   file-size rlimits with the soft limit equal to the hard one, a limit on
+//!   processes and threads (`RLIMIT_NPROC`) where the kernel counts them for
+//!   each namespace ([`Plan::nproc`]), every inherited descriptor above stderr marked close-on-exec,
 //!   an empty environment plus what the profile sets, its own process group
 //!   so a timeout (or a dropped invocation) can kill everything it forked,
 //!   and `PR_SET_PDEATHSIG(SIGKILL)` so it dies with the thread that
@@ -66,7 +77,9 @@
 //! hosts that restrict them (Ubuntu ≥ 23.10 with
 //! `kernel.apparmor_restrict_unprivileged_userns=1`) the seccomp filter and
 //! Landlock's TCP rules still apply. If only Landlock TCP rules remain the
-//! plan reports [`NetworkIsolation::TcpOnly`] instead of pretending.
+//! plan reports [`NetworkIsolation::TcpOnly`] instead of pretending. A
+//! network limited to some destinations does need the namespace: see
+//! [`EgressEnforcement`].
 //!
 //! # Why `pre_exec` with raw syscalls, not a re-exec trampoline
 //! The daemon and CLI are multi-threaded tokio processes. Between `fork` and
@@ -83,7 +96,9 @@
 //! across `fork`), the seccomp program is assembled there, the uid/gid map
 //! lines are formatted there. What is left for the child is a fixed sequence
 //! of raw syscalls on pre-built data — `setrlimit`, `close_range`/`fcntl`,
-//! `unshare`, `open`/`write`/`close` on `/proc/self/*_map`, `prctl`,
+//! `unshare`, `open`/`write`/`close` on `/proc/self/*_map`, `ioctl` on the
+//! loopback interface, `socket`/`bind`/`listen`/`sendmsg` for the listener of
+//! the egress proxy, `prctl`,
 //! `landlock_restrict_self` — none of which allocates or locks. That is the
 //! approach implemented here; [`std::io::Error::from_raw_os_error`] and
 //! [`std::io::Error::last_os_error`] are allocation-free, so even the error
@@ -109,20 +124,25 @@
 //!   survive the timeout kill (they stay sandboxed). With seccomp `setsid`
 //!   and `setpgid` are refused. The child dies with the thread that spawned
 //!   it (`PR_SET_PDEATHSIG`), but its own descendants are only reached
-//!   through the group kill. PID namespaces or cgroups would close this;
-//!   neither is used yet.
-//! - No cgroup memory/CPU accounting: limits are per-process rlimits, and
-//!   there is no process-count (`RLIMIT_NPROC`) or file-size
-//!   (`RLIMIT_FSIZE`) limit yet — a plugin can fork, or fill its writable
-//!   scopes, until its deadline.
+//!   through the group kill. A group of [`cgroup`] reaches all of them.
+//! - Without a group the limits on memory and CPU time are for each process,
+//!   not for all processes of a plugin together, and the number of processes is
+//!   limited only with [`Plan::nproc`], never for root.
+//! - Without a filesystem sandbox a child of the user that owns the groups can
+//!   lift the limits of its own.
+//! - `RLIMIT_FSIZE` limits each file, not their sum: a plugin can still fill
+//!   its writable scopes with many files.
 
 #![warn(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod agent;
 pub mod bwrap;
+pub mod cgroup;
+pub mod egress;
 pub mod error;
 pub mod frame;
+pub mod net;
 pub mod plan;
 pub mod probe;
 pub mod profile;
@@ -136,13 +156,16 @@ mod linux;
 mod unix;
 
 #[cfg(unix)]
-pub use unix::sandboxed_command;
+pub use unix::{sandboxed_command, sandboxed_command_with};
 
 pub use agent::{
-    agent_plan, confine_agent_command, AgentFilesystem, AgentPlan, AgentProfile, AgentSandboxError,
+    agent_plan, confine_agent_command, seatbelt_agent_plan, AgentAccess, AgentFilesystem,
+    AgentPlan, AgentProfile, AgentSandboxError,
 };
+pub use cgroup::{CgroupState, Controllers, GroupEntry, GroupLimits, GroupParent, InvocationGroup};
+pub use egress::{EgressChild, EgressEnforcement, EgressMode, EgressProxy, EgressScope};
 pub use error::{SandboxError, SupervisorError};
 pub use plan::{plan, Mechanism, NetworkIsolation, Plan, Policy};
 pub use probe::{probe, HostSupport, Platform};
-pub use profile::{ResourceLimits, SandboxProfile};
+pub use profile::{Network, ResourceLimits, SandboxProfile};
 pub use supervisor::{InvokeLimits, Supervisor};

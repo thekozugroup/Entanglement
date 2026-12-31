@@ -19,7 +19,7 @@ use entangle_oci::{
     verify_package, ClientConfig, Credential, ListOptions, ListingState, ListingVerification,
     MirrorKeyring, OciClient, Reference, Selector,
 };
-use entangle_signing::{IdentityKeyPair, Keyring};
+use entangle_signing::IdentityKeyPair;
 use entangle_types::plugin_id::PluginId;
 
 use crate::cmd::dist;
@@ -338,8 +338,8 @@ struct Accepted {
 pub async fn install(opts: InstallOptions) -> Result<()> {
     let reference = Reference::parse(&opts.reference)?;
     let sources = sources_for(&reference, opts.insecure_registry)?;
-    let keyring = Keyring::load(&config::keyring_path())?;
-    let mirror_keys = MirrorKeyring::load(&mirror_keys_path())?;
+    let keyring = config::load_keyring(&config::keyring_path())?;
+    let mirror_keys = MirrorKeyring::load(&mirror_keys_path(), &config::load_revocations()?)?;
     let pins = PublisherPins::at(publisher_pins_path());
     let pin_key = format!("{}/{}", reference.registry, reference.repository);
     let explicit = match &opts.publisher {
@@ -370,13 +370,8 @@ pub async fn install(opts: InstallOptions) -> Result<()> {
                 pulled.package.len()
             );
             println!("[2/4] verifying the publisher signature against your keyring");
-            let verified = verify_package(&pulled.package, &keyring).with_context(|| {
-                format!(
-                    "{reference} was NOT installed. Only plugins signed by a publisher in your \
-                     keyring are accepted, whichever registry served them; trust a publisher \
-                     with `entangle keyring add <PUBLIC_KEY_HEX> --name <NAME>`"
-                )
-            })?;
+            let verified = verify_package(&pulled.package, &keyring)
+                .map_err(|e| dist::not_installed(e, format!("{reference} was NOT installed")))?;
             println!(
                 "      {} signed by trusted key {}",
                 verified.plugin_id, verified.signer_fingerprint
@@ -454,13 +449,16 @@ pub async fn publish(package: &Path, reference: &str, insecure: bool) -> Result<
     unpack(&bytes).with_context(|| format!("{} is not a plugin package", package.display()))?;
 
     // Advisory only: tell the publisher if their own keyring would reject it.
-    if let Ok(keyring) = Keyring::load(&config::keyring_path()) {
-        if let Err(e) = verify_package(&bytes, &keyring) {
-            eprintln!(
-                "warning: this package does not verify against your own keyring ({e}); \
-                 consumers need the signing key in theirs"
-            );
+    match config::load_keyring(&config::keyring_path()) {
+        Ok(keyring) => {
+            if let Err(e) = verify_package(&bytes, &keyring) {
+                eprintln!(
+                    "warning: this package does not verify against your own keyring ({e}); \
+                     consumers need the signing key in theirs"
+                );
+            }
         }
+        Err(e) => eprintln!("warning: the package was not checked against your own keyring: {e}"),
     }
 
     let client = client_for(&reference, insecure)?;
@@ -483,14 +481,20 @@ pub async fn tags(
 ) -> Result<()> {
     let reference = Reference::parse(reference)?;
     let sources = sources_for(&reference, insecure)?;
-    let keys = MirrorKeyring::load(&mirror_keys.unwrap_or_else(mirror_keys_path))?;
-    if let Ok(publishers) = Keyring::load(&config::keyring_path()) {
-        for fp in keys.overlap_with(&publishers) {
-            eprintln!(
-                "warning: key {fp} is trusted both as a publisher and as a mirror; \
-                 keep the two roles on separate keys"
-            );
+    let keys = MirrorKeyring::load(
+        &mirror_keys.unwrap_or_else(mirror_keys_path),
+        &config::load_revocations()?,
+    )?;
+    match config::load_keyring(&config::keyring_path()) {
+        Ok(publishers) => {
+            for fp in keys.overlap_with(&publishers) {
+                eprintln!(
+                    "warning: key {fp} is trusted both as a publisher and as a mirror; \
+                     keep the two roles on separate keys"
+                );
+            }
         }
+        Err(e) => eprintln!("warning: mirror keys were not compared with publisher keys: {e}"),
     }
     // Newest listing seen per repository: an older one is refused even when
     // its signature and expiry are fine (rollback protection).
@@ -618,14 +622,17 @@ pub async fn mirror_sign(reference: &str, key: &Path, ttl_days: u64, insecure: b
     let pem = std::fs::read_to_string(key).with_context(|| format!("reading {}", key.display()))?;
     let kp =
         IdentityKeyPair::from_pem(&pem).map_err(|e| anyhow::anyhow!("{}: {e}", key.display()))?;
-    if let Ok(publishers) = Keyring::load(&config::keyring_path()) {
-        if publishers.lookup(&kp.fingerprint()).is_some() {
-            bail!(
-                "key {} is trusted as a publisher in your keyring; sign listings with a \
-                 dedicated mirror key (generate one with `entangle init` on another account)",
-                kp.fingerprint_hex()
-            );
-        }
+    // The entries, not `lookup`: a revoked publisher key is no mirror key either.
+    let publishers = config::load_keyring(&config::keyring_path())?;
+    if publishers
+        .entries()
+        .any(|e| e.fingerprint == kp.fingerprint())
+    {
+        bail!(
+            "key {} is trusted as a publisher in your keyring; sign listings with a \
+             dedicated mirror key (generate one with `entangle init` on another account)",
+            kp.fingerprint_hex()
+        );
     }
     let client = client_for(&reference, insecure)?;
     let listing = build_listing(&client, &reference, ttl_days.saturating_mul(86_400), None).await?;

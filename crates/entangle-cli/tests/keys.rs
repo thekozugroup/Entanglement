@@ -65,7 +65,11 @@ fn gen_with_trust_adds_the_key_to_the_keyring() {
         .stdout(predicate::str::contains("trusted in"));
     let public =
         std::fs::read_to_string(home.path().join(".entangle/publishers/ci-signer.pub")).unwrap();
-    let kr = entangle_signing::Keyring::load(&home.path().join(".entangle/keyring.toml")).unwrap();
+    let kr = entangle_signing::Keyring::load(
+        &home.path().join(".entangle/keyring.toml"),
+        &entangle_signing::RevocationSet::new(),
+    )
+    .unwrap();
     let entry = kr.entries().next().expect("one trusted key");
     assert_eq!(hex::encode(entry.public_key), public.trim());
     assert_eq!(entry.publisher_name, "ci-signer");

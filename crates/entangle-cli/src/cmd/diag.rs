@@ -16,6 +16,7 @@ use entangle_rpc::methods::{DiagMeshParams, DiagMeshResult, DiagWorker};
 use entangle_rpc::{Client as RpcClient, RpcError};
 use std::fmt::Write as _;
 
+use crate::cmd::logs::escape_controls;
 use crate::daemon_not_running_error;
 
 /// Arguments for the `diag` top-level subcommand.
@@ -125,6 +126,14 @@ pub fn render_text(r: &DiagMeshResult) -> String {
         }
     }
 
+    if r.mdns_name_contested {
+        let _ = writeln!(
+            out,
+            "  ! another host on the LAN answers for this node's mDNS name, so peers do not find \
+             this node over mesh.local; the daemon tries to take the name back"
+        );
+    }
+
     let _ = writeln!(out, "\nLocal endpoints");
     if r.endpoints.is_empty() {
         let _ = writeln!(out, "  (none)");
@@ -135,8 +144,17 @@ pub fn render_text(r: &DiagMeshResult) -> String {
 
     if let Some(ts) = &r.tailscale {
         let _ = write!(out, "\nTailscale\n  state: {}", ts.state);
-        if let Some(reason) = &ts.reason {
-            let _ = write!(out, " ({reason})");
+        let since = ts.since_unix_secs.map(|s| {
+            let at = crate::cmd::logs::format_timestamp(s.saturating_mul(1000));
+            format!("since: {}", at.replace(".000Z", "Z"))
+        });
+        let reason = ts.reason.as_ref().map(|reason| match since {
+            Some(_) => format!("reason: {reason}"),
+            None => reason.clone(),
+        });
+        let detail: Vec<String> = [since, reason].into_iter().flatten().collect();
+        if !detail.is_empty() {
+            let _ = write!(out, " ({})", detail.join(", "));
         }
         if let Some(secs) = ts.since_secs {
             let _ = write!(out, ", for {secs}s");
@@ -165,7 +183,9 @@ pub fn render_text(r: &DiagMeshResult) -> String {
     } else if r.peers.is_empty() {
         let _ = writeln!(out, "  (none) — pair a device with `entangle pair`");
     }
-    for p in &r.peers {
+    // The rule of `mesh routes`: a path alone does not make a peer reachable.
+    let routes = crate::cmd::routes::from_diag(r, &Default::default());
+    for (p, row) in r.peers.iter().zip(&routes.peers) {
         let name = if p.display_name.is_empty() {
             "(unnamed)"
         } else {
@@ -179,6 +199,10 @@ pub fn render_text(r: &DiagMeshResult) -> String {
             );
             let _ = writeln!(out, "    {}", hint_for_unreachable(r));
         }
+        if !p.paths.is_empty() {
+            let reach = crate::cmd::routes::reach_summary(row);
+            let _ = writeln!(out, "    reachability: {reach}");
+        }
         for path in &p.paths {
             let addr = path.address.as_deref().unwrap_or("-");
             let _ = write!(
@@ -186,15 +210,16 @@ pub fn render_text(r: &DiagMeshResult) -> String {
                 "    {:<9}  {addr:<24}  {}",
                 path.transport, path.detail
             );
+            // The error can quote the words with which the peer hung up.
             match (path.rtt_ms, &path.probe_error) {
                 (Some(ms), None) => {
                     let _ = write!(out, "  rtt {ms:.1} ms");
                 }
                 (Some(ms), Some(why)) => {
-                    let _ = write!(out, "  rtt {ms:.1} ms, but: {why}");
+                    let _ = write!(out, "  rtt {ms:.1} ms, but: {}", escape_controls(why));
                 }
                 (None, Some(why)) => {
-                    let _ = write!(out, "  probe failed: {why}");
+                    let _ = write!(out, "  probe failed: {}", escape_controls(why));
                 }
                 (None, None) => {}
             }
@@ -339,6 +364,7 @@ mod tests {
                 state: "stopped".into(),
                 reason: Some("NeedsLogin".into()),
                 since_secs: Some(12),
+                since_unix_secs: Some(1_793_807_794),
                 transitions: 2,
                 candidates: 0,
             }),
@@ -359,11 +385,13 @@ mod tests {
                         skipped: vec!["tailscale: tailnet stopped (NeedsLogin)".into()],
                         last_used: Some("iroh".into()),
                         last_used_secs: Some(3),
+                        unanswered: Vec::new(),
                         overridden: false,
                     }),
                     worker: Some(DiagWorker {
                         source: "report".into(),
                         report: "current".into(),
+                        question_age_secs: Some(12),
                         report_age_secs: Some(12),
                         cpu_cores: 8.0,
                         memory_bytes: 16 << 30,
@@ -389,7 +417,30 @@ mod tests {
             untrusted_sightings: 1,
             probed: true,
             peer_store_error: None,
+            mdns_name_contested: false,
             local_worker: None,
+        }
+    }
+
+    #[test]
+    fn a_contested_mdns_name_is_reported() {
+        let mut report = sample();
+        assert!(!render_text(&report).contains("mDNS name"));
+        report.mdns_name_contested = true;
+        assert!(render_text(&report).contains("answers for this node's mDNS name"));
+    }
+
+    #[test]
+    fn the_words_of_a_peer_cannot_control_the_terminal() {
+        let mut report = sample();
+        let why = "closed by peer: bye\n  desk2  [trusted]\u{1b}[2J";
+        for rtt_ms in [None, Some(4.25)] {
+            report.peers[0].paths[0].rtt_ms = rtt_ms;
+            report.peers[0].paths[0].probe_error = Some(why.into());
+            let text = render_text(&report);
+            let shown = r"closed by peer: bye\n  desk2  [trusted]\u{1b}[2J";
+            assert!(text.contains(shown), "{text}");
+            assert!(!text.contains('\u{1b}'), "{text}");
         }
     }
 
@@ -402,10 +453,11 @@ mod tests {
             "running:    local, iroh",
             "! tailscale is configured but not running",
             "10.0.0.2:41641",
-            "state: stopped (NeedsLogin), for 12s",
+            "state: stopped (since: 2026-11-04T15:56:34Z, reason: NeedsLogin), for 12s",
             "the tailnet is not active",
             "Trusted peers (2)",
             "desk  bb22  [trusted]",
+            "reachability: iroh",
             "rtt 4.2 ms",
             "(unnamed)  cc33  [observer]",
             "no path: no transport currently knows",
@@ -420,6 +472,15 @@ mod tests {
         ] {
             assert!(t.contains(needle), "missing {needle:?} in:\n{t}");
         }
+    }
+
+    /// A daemon that does not say when a state began.
+    #[test]
+    fn a_state_without_a_start_time_shows_its_reason() {
+        let mut r = sample();
+        r.tailscale.as_mut().unwrap().since_unix_secs = None;
+        let t = render_text(&r);
+        assert!(t.contains("state: stopped (NeedsLogin), for 12s"), "{t}");
     }
 
     /// The result of a daemon that knows nothing about workers, and a peer

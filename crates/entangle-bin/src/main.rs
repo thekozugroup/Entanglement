@@ -10,19 +10,21 @@ use entangle_bin::reputation_file::{self, ReputationFile};
 use entangle_bin::status::{version_line, STATUS_TIMEOUT};
 use entangle_bin::worker_feed::{self, LanSource, WorkerFeed};
 use entangle_bin::{
-    capabilities, config, maintenance::MaintenanceLoop, ownership::DaemonLock, remote, server,
+    capabilities, config,
+    maintenance::MaintenanceLoop,
+    ownership::{restrict_state_dir, DaemonLock},
+    remote, server,
     state::DaemonState,
 };
 use entangle_broker::BrokerPolicy;
 use entangle_mesh_iroh::MeshTransport;
-use entangle_mesh_local::{Discovery, DiscoveryConfig, HardwareAdvert, LocalPeer};
+use entangle_mesh_local::{DiscoveryConfig, HardwareAdvert, LocalPeer};
 use entangle_peers::PeerStore;
 use entangle_runtime::{Kernel, KeyringSource};
 use entangle_scheduler::{
     Dispatcher, NodeCapabilities, Offer, PeerDirectory, RemoteDispatch, ReportPoller, WorkerInfo,
-    WorkerPool,
 };
-use entangle_signing::{IdentityKeyPair, Keyring};
+use entangle_signing::IdentityKeyPair;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -87,9 +89,12 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         Some(path) => path,
         None => config::default_socket_path().context("resolving default socket path")?,
     };
+    config::check_socket_path(&socket_path)?;
     let config_dir = config::default_config_dir().context("resolving config directory")?;
     let config_path = config_dir.join("config.toml");
     let keyring_path = config_dir.join("keyring.toml");
+    let revocations_path =
+        config_dir.join(entangle_signing::revocation::PUBLISHER_REVOCATIONS_FILE);
 
     // ── 0. Own the socket and the state directory ─────────────────────────────
     // Before anything is read or changed, so that a second daemon ends here
@@ -97,10 +102,17 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // outlast every task of this process, and the kernel releases them when
     // the process ends.
     let socket_lock: &DaemonLock = Box::leak(Box::new(DaemonLock::for_socket(&socket_path).await?));
-    if let Ok(default_socket) = config::default_socket_path() {
-        Box::leak(Box::new(
+    let home_lock: Option<&DaemonLock> = match config::default_socket_path() {
+        Ok(default_socket) => Box::leak(Box::new(
             DaemonLock::for_home(&default_socket, socket_lock).await?,
-        ));
+        ))
+        .as_ref(),
+        Err(_) => None,
+    };
+    for lock in [Some(socket_lock), home_lock].into_iter().flatten() {
+        // Only the message of a second daemon needs it, so a failure is no
+        // reason to stop.
+        let _ = lock.announce(&socket_path);
     }
 
     // ── 1. Config, then tracing ──────────────────────────────────────────────
@@ -108,6 +120,8 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // layers the global subscriber gets.
     let cfg = config::load_config(&config_path)
         .with_context(|| format!("loading config from {}", config_path.display()))?;
+    cfg.validate()
+        .with_context(|| format!("checking {}", config_path.display()))?;
     let compute = cfg
         .compute
         .policy()
@@ -116,6 +130,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         .telemetry
         .otel_config()
         .context("[telemetry.otlp] is invalid")?;
+    cfg.native.check()?;
     // The buffers behind `entangle logs` / `entangle trace task` exist from
     // the first log line on, and are fed whether or not OTLP export is on.
     let log_hub = entangle_observability::logs::LogHub::new(
@@ -152,6 +167,14 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         pid = std::process::id(),
         "entangled starting",
     );
+    if !config_path.exists() {
+        tracing::info!(path = %config_path.display(), "no config file; using the defaults");
+    }
+    if let Some(note) = restrict_state_dir(&config_dir)
+        .with_context(|| format!("checking the mode of {}", config_dir.display()))?
+    {
+        tracing::warn!("{note}");
+    }
 
     if cfg
         .runtime
@@ -165,11 +188,18 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         );
     }
 
+    // A ceiling edited in the file takes effect now: audited like any other
+    // change of it (spec §9.4.1).
+    entangle_bin::audit_trail::daemon_started(&config_dir, cfg.security.max_tier_allowed);
+
     // ── 2. Load keyring ───────────────────────────────────────────────────────
-    // Read here only to refuse a damaged file at start. The kernel gets the
-    // path and reads the file again for each plugin or metric load, so
-    // `entangle keyring add` and `remove` need no restart.
-    let publishers = Keyring::load(&keyring_path)
+    // Read here only to refuse a damaged file at start: the keyring, or the
+    // set of revoked publishers. The kernel gets the paths and reads both
+    // files again for each plugin or metric load, so `entangle keyring add`
+    // and `remove` need no restart.
+    let keyring = KeyringSource::file(&keyring_path, &revocations_path);
+    let publishers = keyring
+        .load()
         .context("loading the publisher keyring")?
         .entries()
         .count();
@@ -196,22 +226,30 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         .context("startup policy check failed (spec §11 #16)")?;
 
     // ── 3. Build kernel ───────────────────────────────────────────────────────
-    let kernel_cfg = config::kernel_config(&cfg, &config_dir);
+    let mut kernel_cfg = config::kernel_config(&cfg, &config_dir);
+    // Tries a group in a child process, once. This daemon owns its state
+    // directory by now, so the groups of a dead one can be removed.
+    kernel_cfg.native.groups = entangle_runtime::os_sandbox::cgroup::discover();
     if cfg.security.allow_unsandboxed_native {
         tracing::warn!(
-            "[security] allow_unsandboxed_native = true: native plugins will run WITHOUT an \
-             OS sandbox on hosts that have none"
+            "[security] allow_unsandboxed_native = true: native plugins run with less isolation \
+             than they need, or WITHOUT an OS sandbox, where this host cannot do better"
         );
     }
     let kernel = Arc::new(
-        Kernel::new(kernel_cfg, KeyringSource::file(&keyring_path))
+        Kernel::new(kernel_cfg, keyring)
             .context("initializing runtime kernel")?
             .with_metrics(registry.clone()),
     );
 
+    // Before anything is loaded or served.
+    kernel
+        .apply_revocations()
+        .await
+        .context("applying the revoked publishers")?;
+
     // ── 3b. Worker pool + Dispatcher ─────────────────────────────────────────
-    let executors = Arc::new(remote::PeerStoreAllowlist::new(peer_store.clone()));
-    let worker_pool = WorkerPool::new().with_allowlist(executors.clone());
+    let (worker_pool, outbound) = remote::outbound(&peer_store);
     let local_peer_id =
         entangle_types::peer_id::PeerId::from_public_key_bytes(identity.public().as_bytes());
 
@@ -293,13 +331,26 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         entangle_bin::mesh::RouterInputs {
             policy: route_policy,
             metrics: Some(registry.clone()),
-            capability_tokens: Some(Arc::new(remote::PeerStoreTokens::new(peer_store.clone()))),
-            allowlist: Some(executors),
             await_links: servers.is_some(),
-            ..Default::default()
+            ..outbound
         },
     )
     .map(Arc::new);
+
+    // ── 3a'. Plugin state (spec §2.1): reload what was loaded before the
+    // daemon stopped, through the normal load path. Before the transports
+    // start: a peer that asks meanwhile finds no endpoint and may go to another
+    // worker. If it heard that a plugin is missing, it would leave this node
+    // out for that plugin for up to a minute, and the task would fail if no
+    // other node has it.
+    let plugin_state = Arc::new(entangle_bin::plugin_state::PluginStateStore::new(
+        config_dir.join(entangle_bin::plugin_state::STATE_FILE),
+    ));
+    tracing::info!(
+        "loading the plugins that were loaded before; the mesh transports and the RPC socket \
+         open after that"
+    );
+    entangle_bin::plugin_state::restore(&kernel, &plugin_state, Some(&registry)).await;
 
     // ── 3b'. The transports ──────────────────────────────────────────────────
     // Started before the shared state, so `diag/mesh` can see them. They all
@@ -324,6 +375,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             supervisor.watch("scheduler-server", tokio::spawn(server.run()));
         }
         if tailscale_on {
+            tracing::info!("starting mesh.tailscale; the start waits for the tailscale program");
             tailscale =
                 entangle_bin::mesh_tailnet::start(entangle_bin::mesh_tailnet::TailnetSetup {
                     mesh: cfg.mesh.clone(),
@@ -386,6 +438,13 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             supervisor.spawn_guarded("rtt-prober", prober.run(every));
         }
     }
+    // `last_seen_at` of the peers, for `entangle mesh routes` after a restart.
+    if let Some(remote) = dispatcher.remote() {
+        supervisor.spawn_guarded(
+            "last-seen",
+            entangle_bin::last_seen::run(Arc::clone(remote.router()), peer_store.clone()),
+        );
+    }
     let dispatcher = Arc::new(dispatcher);
 
     // What earlier runs observed about the peers, before any task is placed.
@@ -433,9 +492,9 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             announce_interval_secs: 30,
             channel_capacity: 256,
         };
-        match Discovery::new(discovery_cfg) {
+        match entangle_bin::mesh::lan_discovery(discovery_cfg, &daemon_state.peer_store) {
             Ok(d) => {
-                if let Err(e) = d.start_announcing() {
+                if let Err(e) = entangle_bin::mesh_iroh::start_announcing(&d, &iroh_endpoint) {
                     tracing::warn!(error = %e, "mDNS announce failed — discovery disabled");
                 } else {
                     match d.spawn_browser() {
@@ -485,13 +544,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         supervisor.spawn_guarded("metrics-server", server.ended());
     }
 
-    // ── 3e'. Plugin state (spec §2.1): reload what was loaded before the
-    // daemon stopped, through the normal load path, before serving RPC.
-    let plugin_state = Arc::new(entangle_bin::plugin_state::PluginStateStore::new(
-        config_dir.join(entangle_bin::plugin_state::STATE_FILE),
-    ));
-    entangle_bin::plugin_state::restore(&kernel, &plugin_state, Some(&registry)).await;
-    daemon_state = daemon_state.with_plugin_state(plugin_state);
+    daemon_state = daemon_state.with_plugin_state(plugin_state.clone());
     daemon_state = daemon_state.with_observability(log_hub, trace_store);
 
     daemon_state = daemon_state.with_config_path(config_path.clone());
@@ -514,33 +567,36 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // ── 4. Shutdown channel (shared with maintenance loop) ────────────────────
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
+    // An ordered stop removes the files that step 5 creates, so the signals
+    // are handled before the first of them exists. Until here a signal ends the
+    // process at once, also while it waits for a plugin or a program.
+    let stop = StopSignals::register().context("registering the stop signals")?;
+
     // ── 5. Bind the socket and register it for removal on a fault exit
     // BEFORE any supervised task runs: a core task that faults early must
     // find the socket already on disk and registered, never create-after-
     // removal (a stale socket after a real fault). Only the files created here
     // are removed, by device and inode.
-    // A bind failure still ends the daemon as a core fault (status 70) through
-    // the rpc-server task below, as before.
-    let bound = server::bind(socket_lock)
-        .map_err(|e| tracing::error!(error = %e, "RPC server fatal error"))
-        .ok();
-    if bound.as_ref().is_some_and(|b| b.owner_uid() == 0) {
+    // A failure here is an error of the start (status 1), not a core fault.
+    let bound = server::bind(socket_lock).context("opening the RPC socket")?;
+    if bound.owner_uid() == 0 {
         tracing::warn!(
             "entangled runs as root and does not drop privileges; run it as a user of its own, \
              as packaging/entangled.service does"
         );
     }
-    let owned_files = bound.as_ref().map_or(Vec::new(), |b| b.files().to_vec());
+    let owned_files = bound.files().to_vec();
     for file in &owned_files {
         entangle_core::fault::remove_on_fault_exit(file.clone());
     }
 
     // ── 6. Spawn maintenance loop and the RPC accept loop ─────────────────────
     let precompiler = cfg.runtime.precompile_idle.then(|| {
-        entangle_bin::precompile::Precompiler::new(
-            state.kernel.clone(),
+        entangle_bin::precompile::Precompiler::for_daemon(
+            state.clone(),
             config_dir.join("plugins"),
             keyring_path.clone(),
+            revocations_path.clone(),
         )
     });
     let maint = MaintenanceLoop::new(Default::default())
@@ -550,15 +606,26 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     supervisor.spawn("maintenance", maint.run(shutdown_rx.clone()));
     let state_clone = state.clone();
     supervisor.spawn("rpc-server", async move {
-        let Some(bound) = bound else { return };
         if let Err(e) = server::serve_listener(bound, state_clone).await {
             tracing::error!(error = %e, "RPC server fatal error");
         }
     });
+    if kernel.cosign_policy().is_some() {
+        let (kernel, registry) = (kernel.clone(), registry.clone());
+        tokio::spawn(async move {
+            entangle_bin::plugin_state::retry_unchecked(
+                &kernel,
+                &plugin_state,
+                Some(&registry),
+                entangle_bin::plugin_state::RETRY_FIRST,
+            )
+            .await;
+        });
+    }
 
     // ── 7. Block on shutdown signal (or a core task ending) ──────────────────
     tokio::select! {
-        () = wait_for_shutdown() => {}
+        () = stop.received() => {}
         // Exits with status 70, removing the socket and the token (registered
         // above; the next start would replace stale ones anyway).
         ended = supervisor.next_ended() => ended.exit(),
@@ -568,6 +635,11 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
 
     // Signal the maintenance loop (and any other watchers) to stop.
     shutdown_tx.send(true).ok();
+    // The end of the process waits for blocking work, and a cosign check can
+    // take a minute.
+    if let Some(policy) = kernel.cosign_policy() {
+        policy.stop.stop();
+    }
 
     // Stop the core tasks: the accept loop is aborted (in-flight client
     // tasks finish naturally), the maintenance loop has been told to stop.
@@ -616,20 +688,31 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Wait for SIGTERM or Ctrl-C (SIGINT).
+/// The signals that stop the daemon in order: SIGTERM, and SIGINT (Ctrl-C).
 #[cfg(unix)]
-async fn wait_for_shutdown() {
-    use tokio::signal::unix::{signal, SignalKind};
+struct StopSignals {
+    terminate: tokio::signal::unix::Signal,
+    interrupt: tokio::signal::unix::Signal,
+}
 
-    let mut sigterm = signal(SignalKind::terminate()).expect("failed to register SIGTERM handler");
+#[cfg(unix)]
+impl StopSignals {
+    /// From now on the signals do not end the process by themselves. One that
+    /// arrives before [`Self::received`] is called is kept.
+    fn register() -> std::io::Result<Self> {
+        use tokio::signal::unix::{signal, SignalKind};
+        Ok(Self {
+            terminate: signal(SignalKind::terminate())?,
+            interrupt: signal(SignalKind::interrupt())?,
+        })
+    }
 
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {
-            tracing::info!("received SIGINT");
-        }
-        _ = sigterm.recv() => {
-            tracing::info!("received SIGTERM");
-        }
+    async fn received(mut self) {
+        let name = tokio::select! {
+            _ = self.terminate.recv() => "SIGTERM",
+            _ = self.interrupt.recv() => "SIGINT",
+        };
+        tracing::info!("received {name}");
     }
 }
 
@@ -658,11 +741,10 @@ fn detect_hardware() -> HardwareAdvert {
 
 /// Load the identity keypair from `path`, or generate and persist a new one.
 ///
-/// The file is created with `O_CREAT | O_EXCL` and mode `0600` in a single
-/// `open(2)` call, so the private key is never world-readable — not even for
-/// the instant between `write` and a follow-up `chmod` — and a concurrent
-/// daemon racing us fails loudly instead of clobbering the key. All I/O
-/// errors propagate; nothing about key persistence is best-effort.
+/// A new key file has mode `0600` and its whole content from the moment it
+/// exists, and never replaces another one (see
+/// [`entangle_fsutil::create_private_file`]). All I/O errors propagate; nothing
+/// about key persistence is best-effort.
 fn ensure_identity(path: &Path) -> anyhow::Result<IdentityKeyPair> {
     if path.exists() {
         let pem = std::fs::read_to_string(path).context("read identity.key")?;
@@ -671,27 +753,8 @@ fn ensure_identity(path: &Path) -> anyhow::Result<IdentityKeyPair> {
     }
 
     let kp = IdentityKeyPair::generate();
-    let pem = kp.to_pem();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating directory {}", parent.display()))?;
-    }
-
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts
-        .open(path)
-        .with_context(|| format!("creating {} (mode 0600, exclusive)", path.display()))?;
-
-    use std::io::Write as _;
-    file.write_all(pem.as_bytes())
-        .context("write identity.key")?;
-    file.sync_all().context("sync identity.key")?;
+    entangle_fsutil::create_private_file(path, kp.to_pem().as_bytes())
+        .with_context(|| format!("creating {}", path.display()))?;
     Ok(kp)
 }
 

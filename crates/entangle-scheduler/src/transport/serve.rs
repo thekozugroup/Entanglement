@@ -24,9 +24,9 @@ impl RequestHandler for Tasks {
             .await
     }
 
-    fn progress(&self) -> Option<Progress> {
+    fn progress(&self, peer: PeerId, payload: &[u8]) -> Option<Progress> {
         Some(Progress {
-            every: self.0.running_interval(),
+            every: self.0.interval_for(&peer, payload)?,
             frame: running_frame(),
         })
     }

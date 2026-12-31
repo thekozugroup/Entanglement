@@ -81,6 +81,7 @@ mod admission;
 mod error;
 mod exchange;
 mod framing;
+mod interfaces;
 mod peer;
 mod stream;
 mod transport;
@@ -93,14 +94,18 @@ use entangle_types::task::OneShotTask;
 
 pub use crate::admission::{
     PeerAdmission, RefusalReason, ServerLimits, CLOSE_BUSY, CLOSE_IDLE, CLOSE_NOT_ALLOWED,
+    CLOSE_NO_LONGER_ALLOWED,
 };
 pub use crate::error::{MeshIrohError, REFUSED_CODE};
-pub use crate::exchange::{ExchangeLimits, Progress};
-pub use crate::peer::{format_node_addr, parse_node_addr, parse_relay_url, HostAddr, IrohPeer};
+pub use crate::exchange::{ExchangeLimits, Progress, ProgressFor};
+pub use crate::peer::{
+    format_node_addr, parse_node_addr, parse_relay_url, public_relays, relay_allowed, HostAddr,
+    IrohPeer,
+};
 pub use crate::stream::{
     duplex_pair, FramedRecv, FramedSend, FramedStream, DEFAULT_DUPLEX_BUFFER, STREAM_ABANDONED,
 };
-pub use crate::transport::{serve, serve_with_progress, MeshConn, MeshIroh, MeshRequest};
+pub use crate::transport::{serve, serve_with_progress, MeshConn, MeshIroh, MeshRequest, Refuse};
 pub use iroh::RelayUrl;
 
 /// ALPN for mesh membership / control traffic (spec §6.7). The default.
@@ -149,8 +154,15 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Configuration for the `mesh.iroh` transport.
 #[derive(Clone, Debug)]
 pub struct MeshIrohConfig {
-    /// Local endpoint to bind. `0` selects an ephemeral port.
+    /// Local endpoint to bind. `0` selects an ephemeral port. An IPv4
+    /// address carries IPv4 only and an IPv6 address, also `[::]`, IPv6 only.
     pub bind: SocketAddr,
+    /// A second address, of the other family, for an endpoint that uses both.
+    /// Of the two, the IPv6 one is left out on a machine without IPv6. If
+    /// both ports are `0`, one free port is chosen for both. `None` (the
+    /// default): the endpoint uses the family of [`MeshIrohConfig::bind`]
+    /// only.
+    pub also_bind: Option<SocketAddr>,
     /// Whether relay servers may be used. The endpoint then keeps a
     /// connection to one relay, which carries the traffic of peers whose
     /// address names it ([`IrohPeer::relay`]) until a direct path is found,
@@ -162,6 +174,12 @@ pub struct MeshIrohConfig {
     /// The relays the endpoint chooses its own from. Empty (the default):
     /// the public relays of n0, the company behind iroh.
     pub relay_urls: Vec<RelayUrl>,
+    /// Whether to ask the router of the local network (UPnP, PCP, NAT-PMP)
+    /// to forward a public UDP port to this endpoint, which makes it
+    /// reachable from the internet. The router keeps the forwarding for up
+    /// to two hours after the endpoint is gone. Off (the default): no such
+    /// request, and no search for a router, is sent.
+    pub port_mapping: bool,
     /// ALPN this transport speaks. One of the `ALPN_*` constants.
     pub alpn: Vec<u8>,
     /// Further ALPNs the endpoint accepts on the same socket, each taken
@@ -171,11 +189,18 @@ pub struct MeshIrohConfig {
     /// Deadline for [`MeshTransport::connect`].
     pub connect_timeout: Duration,
     /// Deadline for one [`MeshConn::request`] round-trip. Requests with their
-    /// own limits ([`MeshConn::request_within`]) do not use it.
+    /// own limits ([`MeshConn::request_within`]) do not use it. Also how long
+    /// a requester may take no byte of an answer ([`MeshRequest::respond`]).
     pub request_timeout: Duration,
     /// Per-frame payload cap. Clamped to [`MAX_FRAME_BYTES`]; a smaller value
     /// is honoured, a larger one is not.
     pub max_frame_bytes: usize,
+    /// How many bytes one connection may have in flight to this endpoint or
+    /// buffered here unread, on all its streams together, if that is to be
+    /// less than the 5 MB (64 KiB before the peer is admitted) of every
+    /// endpoint. For an endpoint that serves strangers and expects small
+    /// messages.
+    pub receive_window: Option<u32>,
     /// What inbound connections can hold: numbers and timeouts.
     pub limits: ServerLimits,
     /// Which peers may connect, asked right after the handshake and before
@@ -189,13 +214,16 @@ impl Default for MeshIrohConfig {
     fn default() -> Self {
         Self {
             bind: "0.0.0.0:0".parse().expect("default bind parses"),
+            also_bind: None,
             allow_derp_relay: true,
             relay_urls: Vec::new(),
+            port_mapping: false,
             alpn: ALPN_CONTROL.to_vec(),
             extra_alpns: Vec::new(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_frame_bytes: MAX_FRAME_BYTES,
+            receive_window: None,
             limits: ServerLimits::default(),
             admission: None,
         }
@@ -214,6 +242,16 @@ impl MeshIrohConfig {
             allow_derp_relay: false,
             ..Self::default()
         }
+    }
+
+    /// This config for both address families, if it is bound to every IPv4
+    /// address: also to every IPv6 address, on the same port.
+    #[must_use]
+    pub fn with_ipv6(mut self) -> Self {
+        if self.bind.ip() == std::net::Ipv4Addr::UNSPECIFIED {
+            self.also_bind = Some((std::net::Ipv6Addr::UNSPECIFIED, self.bind.port()).into());
+        }
+        self
     }
 
     /// Return a copy with out-of-range values clamped into range.
@@ -337,6 +375,7 @@ mod tests {
         let c = MeshIrohConfig::default();
         assert_eq!(c.bind.port(), 0);
         assert!(c.allow_derp_relay);
+        assert!(!c.port_mapping, "only on request");
         assert_eq!(c.alpn, ALPN_CONTROL);
     }
 
@@ -344,6 +383,11 @@ mod tests {
     fn loopback_config_is_offline() {
         let c = MeshIrohConfig::loopback();
         assert!(c.bind.ip().is_loopback());
+        assert_eq!(
+            c.clone().with_ipv6().also_bind,
+            None,
+            "loopback stays loopback"
+        );
         assert!(!c.allow_derp_relay, "loopback must not dial relays");
     }
 

@@ -53,7 +53,6 @@ use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use clap::Args;
 use entangle_signing::IdentityKeyPair;
-use rand_core::RngCore as _;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -278,8 +277,8 @@ pub fn seal(contents: &Contents, passphrase: &str, kdf: KdfParams) -> Result<Vec
     let plain = plaintext(contents)?;
     let mut salt = [0u8; SALT_LEN];
     let mut nonce = [0u8; NONCE_LEN];
-    rand_core::OsRng.fill_bytes(&mut salt);
-    rand_core::OsRng.fill_bytes(&mut nonce);
+    getrandom::fill(&mut salt).expect("the operating system supplies random bytes");
+    getrandom::fill(&mut nonce).expect("the operating system supplies random bytes");
 
     let mut out = Vec::with_capacity(HEADER_LEN + plain.len() + TAG_LEN);
     out.extend_from_slice(MAGIC);
@@ -499,7 +498,7 @@ fn stage_private(
         .unwrap_or_else(|| Path::new("."));
     create_private_dir(parent)?;
     let mut nonce = [0u8; 6];
-    rand_core::OsRng.fill_bytes(&mut nonce);
+    getrandom::fill(&mut nonce).expect("the operating system supplies random bytes");
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -877,6 +876,23 @@ mod tests {
         let back = open(&ar, "correct horse").unwrap();
         assert_eq!(back.peer_id, c.peer_id);
         assert_eq!(back.files, c.files);
+    }
+
+    /// Salt and nonce are random for every archive, each on its own.
+    #[test]
+    fn every_archive_has_its_own_salt_and_nonce() {
+        let t = tempfile::tempdir().unwrap();
+        let c = sample(t.path());
+        let a = seal(&c, "correct horse", CHEAP).unwrap();
+        let b = seal(&c, "correct horse", CHEAP).unwrap();
+        let salt = HEADER_LEN - NONCE_LEN - SALT_LEN..HEADER_LEN - NONCE_LEN;
+        let nonce = HEADER_LEN - NONCE_LEN..HEADER_LEN;
+        for (what, field) in [("salt", salt), ("nonce", nonce)] {
+            assert_ne!(a[field.clone()], b[field.clone()], "{what}");
+            for archive in [&a, &b] {
+                assert!(archive[field.clone()].iter().any(|x| *x != 0), "{what}");
+            }
+        }
     }
 
     #[test]

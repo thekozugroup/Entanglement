@@ -25,6 +25,13 @@ use entangle_types::peer_id::PeerId;
 use serde_json::{json, Value};
 use support::FakeDocker;
 
+/// A `--config` file without servers. The file has to exist.
+fn no_servers(dir: &Path) -> PathBuf {
+    let path = dir.join("no-servers.json");
+    std::fs::write(&path, "{}").unwrap();
+    path
+}
+
 /// The agent side: a no-op in a normal test run. Started by the CLI
 /// (`FAKE_AGENT_RESULT` set), it makes the tool calls of `FAKE_AGENT_CALLS`
 /// at the `entangle` route of its session config and records the results.
@@ -95,7 +102,11 @@ fn success(cmd: &mut std::process::Command) -> String {
 async fn daemon(home: &Path) -> entangle_rpc::Client {
     let dir = home.join(".entangle");
     let cfg = config::load_config(&dir.join("config.toml")).unwrap();
-    let keyring = Keyring::load(&dir.join("keyring.toml")).unwrap();
+    let keyring = Keyring::load(
+        &dir.join("keyring.toml"),
+        &entangle_signing::RevocationSet::new(),
+    )
+    .unwrap();
     let kernel = Arc::new(Kernel::new(config::kernel_config(&cfg, &dir), keyring).unwrap());
     let pool = WorkerPool::new();
     let identity = IdentityKeyPair::generate();
@@ -148,7 +159,7 @@ fn agent(tmp: &Path, home: &Path, calls: &[Value]) -> Vec<Value> {
             .env("FAKE_AGENT_CALLS", Value::from(calls).to_string())
             .args(["agent", "run", "claude-code", "--entangle-tools"])
             .arg("--config")
-            .arg(project.join("none.json"))
+            .arg(no_servers(&project))
             .arg("--bin")
             .arg(&script)
             // The agent is this test binary: let the sandbox run it.
@@ -207,7 +218,7 @@ async fn an_agent_manages_containers_through_the_gateway() {
     std::fs::write(
         data.join("docker.toml"),
         format!(
-            "images = [\"app:1\"]\nsocket = {socket:?}\n\
+            "images = [\"app:1\"]\nlogs = \"all\"\nsocket = {socket:?}\n\
              [[mounts]]\nname = \"work\"\nsource = {work:?}\ntarget = \"/work\"\n\
              [[mounts]]\nname = \"sock\"\nsource = {:?}\ntarget = \"/sock\"\n",
             socket.parent().unwrap()

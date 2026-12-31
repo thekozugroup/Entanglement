@@ -5,17 +5,31 @@
 //! 1. **Handshake slots.** At most [`ServerLimits::max_handshakes`] run at
 //!    once, and at most [`ServerLimits::max_handshakes_per_source`] for one
 //!    source, each for at most [`ServerLimits::handshake_timeout`]. Past
-//!    that the packet is refused before any handshake work. Once half the
-//!    slots are taken, a source must first prove that it receives packets at
-//!    its address (a QUIC retry), so forged source addresses take no slots.
+//!    that the packet is refused before any handshake work.
+//!
+//!    The first packet of a handshake does not prove where it comes from. A
+//!    source gets one slot on such a packet. While that slot is in use, or
+//!    half of all slots are taken, further packets are not refused but
+//!    answered with a request to prove that the sender receives packets at
+//!    its address (a QUIC retry), which costs no slot. Handshakes with this
+//!    proof are counted on their own. So packets with a forged source address
+//!    take at most one slot of that address and half of all slots, and never
+//!    those of a peer that proves the same address.
 //! 2. **The allowlist.** Straight after the handshake, which authenticates
 //!    the peer's key, [`PeerAdmission`] is asked. A peer it does not admit is
-//!    closed with [`CLOSE_NOT_ALLOWED`]; no byte it sent is read.
+//!    closed with [`CLOSE_NOT_ALLOWED`]. Until then the endpoint takes at most
+//!    64 KiB from it, and none of that is read by anything here.
 //! 3. **Connection slots.** Each ALPN has its own budget of
 //!    [`ServerLimits::max_connections`] connections, and
 //!    [`ServerLimits::max_connections_per_peer`] of them for one peer. Past
 //!    either, the connection is closed with [`CLOSE_BUSY`]. Only admitted
 //!    peers reach this step, so nobody else can use the budget up.
+//!
+//! [`PeerAdmission`] is asked again for each stream the peer opens, before
+//! anything on it is read, and every [`ServerLimits::admission_recheck`]
+//! while the server waits for a stream or for the rest of a request. A
+//! connection whose peer is not admitted any more is closed. Work that was
+//! accepted before goes on, and the check comes after it.
 //!
 //! Not covered: hosts that complete handshakes from many different addresses
 //! can still keep all handshake slots busy, which delays new connections of
@@ -43,11 +57,17 @@ pub const CLOSE_BUSY: u32 = 2;
 pub const CLOSE_NOT_ALLOWED: u32 = 3;
 /// QUIC close code: no request within the opening or idle timeout.
 pub const CLOSE_IDLE: u32 = 4;
+/// QUIC close code: the peer lost its place on the allowlist while its
+/// connection, which was used before, was idle. Unlike with
+/// [`CLOSE_NOT_ALLOWED`], earlier requests on it were read, and an answer
+/// may still have been on its way.
+pub const CLOSE_NO_LONGER_ALLOWED: u32 = 5;
 
 /// Decides which authenticated peers may hold a connection.
 ///
-/// Asked once per inbound connection, right after the handshake. A server
-/// must still check each request: a peer can lose its place while connected.
+/// Asked right after the handshake and again while the connection is open
+/// (see the module docs of `admission`), so an answer must be cheap. A server
+/// must still check what each request may do.
 pub trait PeerAdmission: std::fmt::Debug + Send + Sync {
     /// Whether `peer` may stay connected. Must be `false` for unknown and
     /// revoked peers and when the answer cannot be determined.
@@ -64,8 +84,9 @@ pub struct ServerLimits {
     pub max_connections_per_peer: usize,
     /// Handshakes in flight.
     pub max_handshakes: usize,
-    /// Handshakes in flight from one source: one IPv4 address, one IPv6 /64
-    /// network, or one endpoint id behind a relay.
+    /// Handshakes in flight from one source that has proved its address: one
+    /// IPv4 address, one IPv6 /64 network, or one endpoint id behind a relay.
+    /// Without the proof it is one.
     pub max_handshakes_per_source: usize,
     /// How long one handshake may take.
     pub handshake_timeout: Duration,
@@ -74,6 +95,9 @@ pub struct ServerLimits {
     pub opening_timeout: Duration,
     /// How long a connection may stay without a request after its first one.
     pub idle_timeout: Duration,
+    /// How often [`PeerAdmission`] is asked again while a connection waits
+    /// for its next request or for the rest of one.
+    pub admission_recheck: Duration,
 }
 
 impl Default for ServerLimits {
@@ -86,6 +110,7 @@ impl Default for ServerLimits {
             handshake_timeout: Duration::from_secs(10),
             opening_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(300),
+            admission_recheck: Duration::from_secs(3),
         }
     }
 }
@@ -145,10 +170,6 @@ impl<K: Copy + Eq + std::hash::Hash> Counts<K> {
     fn lock(&self) -> std::sync::MutexGuard<'_, CountsInner<K>> {
         // Every critical section leaves the counts consistent.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn total(&self) -> usize {
-        self.lock().total
     }
 
     fn try_take(self: &Arc<Self>, key: K, max_total: usize, max_per_key: usize) -> Option<Slot<K>> {
@@ -218,10 +239,20 @@ impl Source {
     }
 }
 
+/// Handshakes that one source may run without having proved its address.
+const UNVALIDATED_PER_SOURCE: usize = 1;
+
+/// A source, and whether it has proved that it receives packets there.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Claim {
+    source: Source,
+    validated: bool,
+}
+
 /// An inbound connection whose handshake may run.
 pub(crate) struct Opening {
     incoming: Incoming,
-    slot: Slot<Source>,
+    slot: Slot<Claim>,
 }
 
 /// A connection that passed every check. Its slot is freed when the last
@@ -235,7 +266,9 @@ pub(crate) struct Admitted {
 pub(crate) struct Gate {
     limits: ServerLimits,
     admission: Option<Arc<dyn PeerAdmission>>,
-    handshakes: Arc<Counts<Source>>,
+    /// [`MeshIrohConfig::receive_window`].
+    receive_window: Option<u32>,
+    handshakes: Arc<Counts<Claim>>,
     established: Vec<(Vec<u8>, Arc<Counts<PeerId>>)>,
 }
 
@@ -244,6 +277,7 @@ impl Gate {
         Self {
             limits: config.limits,
             admission: config.admission.clone(),
+            receive_window: config.receive_window,
             handshakes: Arc::default(),
             established: config
                 .accepted_alpns()
@@ -268,24 +302,31 @@ impl Gate {
                 return None;
             }
         }
-        let busy = self.handshakes.total() >= self.limits.max_handshakes / 2;
-        if busy && !incoming.remote_addr_validated() {
-            debug!(
-                ?from,
-                "mesh.iroh: many handshakes pending, asking for address validation"
-            );
-            // Fails only for an address that is validated already.
-            let _ = incoming.retry();
-            return None;
-        }
-        let slot = self.handshakes.try_take(
-            Source::of(&from),
-            self.limits.max_handshakes,
-            self.limits.max_handshakes_per_source,
-        );
-        let Some(slot) = slot else {
-            debug!(?from, "mesh.iroh: too many pending handshakes, refusing");
-            incoming.refuse();
+        let validated = incoming.remote_addr_validated();
+        let (max_total, max_per_claim) = if validated {
+            (
+                self.limits.max_handshakes,
+                self.limits.max_handshakes_per_source,
+            )
+        } else {
+            (self.limits.max_handshakes / 2, UNVALIDATED_PER_SOURCE)
+        };
+        let claim = Claim {
+            source: Source::of(&from),
+            validated,
+        };
+        let Some(slot) = self.handshakes.try_take(claim, max_total, max_per_claim) else {
+            if validated {
+                debug!(?from, "mesh.iroh: too many pending handshakes, refusing");
+                incoming.refuse();
+            } else {
+                debug!(
+                    ?from,
+                    "mesh.iroh: handshakes pending, asking for address validation"
+                );
+                // Fails only for an address that is validated already.
+                let _ = incoming.retry();
+            }
             return None;
         };
         Some(Opening { incoming, slot })
@@ -333,6 +374,7 @@ impl Gate {
             conn.close(CLOSE_BUSY.into(), b"entangle: busy");
             return None;
         };
+        crate::transport::open_window(&conn, self.receive_window);
         Some(Admitted { conn, slot })
     }
 }
@@ -350,7 +392,7 @@ mod tests {
         let _other = counts.try_take(2, 3, 2).expect("another key");
         assert!(counts.try_take(3, 3, 2).is_none(), "total limit");
         drop(first);
-        assert_eq!(counts.total(), 2);
+        assert_eq!(counts.lock().total, 2);
         assert!(counts.try_take(3, 3, 2).is_some(), "a freed slot is usable");
     }
 

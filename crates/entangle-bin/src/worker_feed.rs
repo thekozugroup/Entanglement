@@ -12,31 +12,37 @@
 //!
 //! | Source | Entry |
 //! |---|---|
-//! | mDNS sightings that advertise hardware | the advertised hardware, 5 ms |
+//! | mDNS sightings that advertise hardware and can be dialled | the advertised hardware, 5 ms |
 //! | peers found on the tailnet | the default entry, 20 ms |
 //! | `[scheduler] peers` | the default entry, 50 ms |
 //!
-//! The first source in this order that knows a peer describes it. The round
+//! The first source in this order that knows a peer describes it. Its name
+//! comes from the peer store if one is set there. The round
 //! trip is an estimate that the RTT prober replaces with its measurement.
 //!
 //! The default entry (`default_worker`) is one core and no memory, GPU or
 //! NPU, because nothing told this node what the peer has. Tasks that state
 //! no resources, or at most one core, can be placed on such a peer; a task
-//! that needs memory or an accelerator cannot. Once the peer has given a
-//! capability report ([`entangle_scheduler::report_poll`]), the pool
-//! describes it by that report and none of these entries.
+//! that needs memory or an accelerator cannot, and the refusal says that the
+//! hardware is not known. Once the peer has given a capability report
+//! ([`entangle_scheduler::report_poll`]), the pool describes it by that
+//! report and none of these entries, also after the peer was gone from all
+//! sources for a while.
 //!
 //! # Trust
 //!
 //! A sighting proves nothing, and neither does an address in `config.toml`.
 //! Only peers that may run work ([`PeerStore::may_execute`]) enter the pool.
 //! Trust is read on every refresh: a peer paired since the last one enters,
-//! and one that lost its trust is removed. The pool's own allowlist
+//! and one that lost its trust is removed, with what it said about itself.
+//! The pool's own allowlist
 //! ([`WorkerPool::with_allowlist`]) covers the time in between.
 //!
-//! Whether a peer is reachable is not checked here. A configured peer that is
-//! switched off stays in the pool, and a task placed on it fails over to
-//! another worker, if there is one, when the connection fails.
+//! A sighting without a key and a mesh port is ignored: the peer has no open
+//! endpoint, so the `local` link has no route to it, and a task placed on it
+//! could only fail. Otherwise reachability is not checked here. A configured
+//! peer that is switched off stays in the pool, and a task placed on it fails
+//! over to another worker, if there is one, when the connection fails.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -72,6 +78,14 @@ pub struct WorkerFeed {
     sources: Mutex<Sources>,
 }
 
+/// The entry of a peer, and where its hardware comes from.
+enum Described {
+    /// The peer's mDNS record.
+    Advertised(WorkerInfo),
+    /// Nowhere: [`default_worker`].
+    Assumed(WorkerInfo),
+}
+
 /// What each source last reported.
 #[derive(Default)]
 struct Sources {
@@ -99,7 +113,8 @@ impl WorkerFeed {
         self.update(|s| s.configured = directory);
     }
 
-    /// Everything mDNS currently sights, trusted or not.
+    /// What mDNS currently sights. Peers that may not run work are ignored,
+    /// so the caller may leave them out.
     pub fn set_lan(&self, sightings: Vec<PeerSeen>) {
         self.update(|s| s.lan = sightings);
     }
@@ -119,18 +134,6 @@ impl WorkerFeed {
     fn update(&self, change: impl FnOnce(&mut Sources)) {
         let mut sources = self.sources.lock();
         change(&mut sources);
-        let workers = self.workers(&sources);
-        for gone in sources.fed.iter().filter(|p| !workers.contains_key(p)) {
-            self.pool.remove(gone);
-        }
-        sources.fed = workers
-            .into_iter()
-            .filter_map(|(peer, info)| self.pool.upsert(info).then_some(peer))
-            .collect();
-    }
-
-    /// The entries the sources give now.
-    fn workers(&self, sources: &Sources) -> HashMap<PeerId, WorkerInfo> {
         let names: HashMap<PeerId, String> = self
             .store
             .list()
@@ -138,11 +141,31 @@ impl WorkerFeed {
             .filter(|p| p.trust.may_execute() && p.peer_id != self.local_peer)
             .map(|p| (p.peer_id, p.display_name))
             .collect();
+        let workers = Self::workers(&names, &sources);
+        for gone in sources.fed.iter().filter(|p| !workers.contains_key(p)) {
+            self.pool.remove(gone);
+        }
+        self.pool.forget_reports(|p| names.contains_key(p));
+        sources.fed = workers
+            .into_iter()
+            .filter_map(|(peer, entry)| {
+                let fed = match entry {
+                    Described::Advertised(info) => self.pool.upsert(info),
+                    Described::Assumed(info) => self.pool.upsert_unknown(info),
+                };
+                fed.then_some(peer)
+            })
+            .collect();
+    }
+
+    /// The entries the sources give now for the peers in `names`.
+    fn workers(names: &HashMap<PeerId, String>, sources: &Sources) -> HashMap<PeerId, Described> {
         let mut workers = HashMap::new();
+        let assumed = |peer, name: &str, rtt| Described::Assumed(default_worker(peer, name, rtt));
         // The source that knows least first: the later ones replace it.
         for peer in sources.configured.peers() {
             if let Some(name) = names.get(&peer) {
-                workers.insert(peer, default_worker(peer, name, CONFIGURED_RTT_MS));
+                workers.insert(peer, assumed(peer, name, CONFIGURED_RTT_MS));
             }
         }
         for candidate in &sources.tailnet {
@@ -153,13 +176,13 @@ impl WorkerFeed {
                 } else {
                     name
                 };
-                workers.insert(peer, default_worker(peer, name, TAILNET_RTT_MS));
+                workers.insert(peer, assumed(peer, name, TAILNET_RTT_MS));
             }
         }
         for seen in &sources.lan {
-            if names.contains_key(&seen.peer_id) {
-                if let Some(info) = worker_info_from_sighting(seen) {
-                    workers.insert(seen.peer_id, info);
+            if let Some(name) = names.get(&seen.peer_id) {
+                if let Some(info) = worker_info_of_dialable(seen, name) {
+                    workers.insert(seen.peer_id, Described::Advertised(info));
                 }
             }
         }
@@ -184,8 +207,12 @@ impl WorkerFeed {
             }
             match &lan {
                 Some(lan) => {
-                    let sightings = lan.discovery.snapshot_peers().await;
-                    lan.publish(&sightings, &self.store, self.local_peer);
+                    // Only paired peers matter below, and anybody on the LAN
+                    // can announce any number of others.
+                    let peers = self.store.list().into_iter();
+                    let paired = peers.map(|p| p.peer_id).collect();
+                    let sightings = lan.discovery.sightings_of(&paired);
+                    lan.publish(&sightings, &self.store, self.local_peer).await;
                     self.set_lan(sightings);
                 }
                 None => self.refresh(),
@@ -222,7 +249,8 @@ pub struct LanSource {
 }
 
 impl LanSource {
-    fn publish(&self, sightings: &[PeerSeen], store: &PeerStore, local_peer: PeerId) {
+    /// `sightings` are those of the peers in `store`.
+    async fn publish(&self, sightings: &[PeerSeen], store: &PeerStore, local_peer: PeerId) {
         if let Some(routes) = &self.routes {
             crate::mesh::resync_sightings(routes, sightings, store, local_peer);
         }
@@ -230,7 +258,7 @@ impl LanSource {
             entangle_observability::catalog::names::MESH_PEERS,
             "Mesh peers by state (trusted, observer and revoked come from the peer store, sighted from mDNS)",
             &[("state", "sighted")],
-            sightings.len() as f64,
+            self.discovery.peer_count().await as f64,
         );
     }
 }
@@ -252,13 +280,26 @@ fn default_worker(peer_id: PeerId, display_name: &str, rtt_ms: u32) -> WorkerInf
     }
 }
 
+/// [`worker_info_from_sighting`], or `None` also when the sighting gives no
+/// address and key to dial.
+pub(crate) fn worker_info_of_dialable(p: &PeerSeen, name: &str) -> Option<WorkerInfo> {
+    crate::mesh::sighting_route(p)?;
+    worker_info_from_sighting(p, name)
+}
+
 /// Convert an mDNS sighting into a [`WorkerInfo`], or `None` when it
-/// advertises no hardware, or numbers that make no sense.
-pub(crate) fn worker_info_from_sighting(p: &PeerSeen) -> Option<WorkerInfo> {
+/// advertises no hardware, or numbers that make no sense. `name` is the one in
+/// the peer store.
+fn worker_info_from_sighting(p: &PeerSeen, name: &str) -> Option<WorkerInfo> {
     let hw = p.hardware.as_ref()?;
+    let name = if name.is_empty() {
+        &p.display_name
+    } else {
+        name
+    };
     let info = WorkerInfo {
         rtt_ms: LAN_RTT_MS,
-        ..crate::capabilities::describe(p.peer_id, &p.display_name, hw)
+        ..crate::capabilities::describe(p.peer_id, name, hw)
     };
     info.validate().is_ok().then_some(info)
 }
@@ -291,8 +332,8 @@ mod tests {
         PeerSeen {
             peer_id: id(seed),
             display_name: "desk".into(),
-            addresses: vec![],
-            port: 0,
+            addresses: vec!["10.0.0.9".parse().unwrap()],
+            port: 41641,
             version: "0".into(),
             hardware: Some(HardwareAdvert {
                 cpu_cores,
@@ -302,8 +343,8 @@ mod tests {
                 network_bandwidth_bps: 0,
                 npu_vendor: Some("apple".into()),
             }),
-            public_key: None,
-            mesh_port: None,
+            public_key: Some(key(seed)),
+            mesh_port: Some(41641),
             last_seen: std::time::SystemTime::now(),
         }
     }
@@ -422,6 +463,8 @@ mod tests {
         assert_eq!(entry(), Some((1.0, TAILNET_RTT_MS)));
         feed.set_lan(vec![sighting(1, 8.0)]);
         assert_eq!(entry(), Some((8.0, LAN_RTT_MS)), "the advertised hardware");
+        // The record says "desk".
+        assert_eq!(pool.live(TTL)[0].display_name, "peer-1");
         feed.refresh();
         assert_eq!(entry(), Some((8.0, LAN_RTT_MS)));
 
@@ -432,6 +475,144 @@ mod tests {
         assert_eq!(entry(), Some((1.0, CONFIGURED_RTT_MS)));
         feed.set_configured(PeerDirectory::new());
         assert!(pool.is_empty(), "no source knows it any more");
+    }
+
+    /// A peer whose endpoint is closed still announces its hardware.
+    #[test]
+    fn a_sighting_that_cannot_be_dialled_is_no_worker() {
+        let store = PeerStore::new();
+        pair(&store, 1, TrustLevel::Trusted);
+        let (pool, feed) = feed(&store);
+        let closed = PeerSeen {
+            public_key: None,
+            mesh_port: None,
+            ..sighting(1, 8.0)
+        };
+        feed.set_lan(vec![closed.clone()]);
+        assert!(pool.is_empty());
+
+        // Another source that has a route describes the peer instead.
+        feed.set_configured(directory(&[1]));
+        assert_eq!(pool.live(TTL)[0].rtt_ms, CONFIGURED_RTT_MS);
+        feed.set_lan(vec![sighting(1, 8.0)]);
+        assert_eq!(pool.live(TTL)[0].rtt_ms, LAN_RTT_MS);
+        feed.set_lan(vec![closed]);
+        assert_eq!(pool.live(TTL)[0].rtt_ms, CONFIGURED_RTT_MS);
+    }
+
+    /// Anybody on the LAN can announce peers: only those that are paired
+    /// cost the feed anything. Needs an interface with multicast, like
+    /// `tests/lan_dispatch.rs`.
+    #[tokio::test]
+    async fn sightings_of_strangers_are_only_counted() {
+        use entangle_mesh_local::{DiscoveryConfig, LocalPeer};
+        use entangle_observability::catalog::names::MESH_PEERS;
+
+        let discovery = |seed: u8| {
+            let hardware = sighting(seed, 8.0).hardware;
+            Discovery::new(DiscoveryConfig {
+                local: LocalPeer {
+                    peer_id: id(seed),
+                    display_name: format!("peer-{seed}"),
+                    port: 0,
+                    version: "0".into(),
+                    hardware,
+                },
+                announce_interval_secs: 30,
+                channel_capacity: 16,
+            })
+            .unwrap()
+            .with_service_type("_ent-t-feed._udp.local.")
+            .unwrap()
+        };
+        async fn until(what: &str, mut done: impl FnMut() -> bool) {
+            let start = std::time::Instant::now();
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        let store = PeerStore::new();
+        let (pool, feed) = feed(&store);
+        let routes = PeerDirectory::new();
+        let registry = entangle_observability::Registry::new();
+        let browser = Arc::new(discovery(200));
+        browser.spawn_browser().unwrap();
+        let lan = LanSource {
+            discovery: Arc::clone(&browser),
+            routes: Some(routes.clone()),
+            registry: registry.clone(),
+        };
+        let task = tokio::spawn(Arc::clone(&feed).run(Some(lan), Duration::from_millis(100)));
+        let announcer =
+            discovery(1).with_bound_transport(key(1), vec!["0.0.0.0:41641".parse().unwrap()]);
+        announcer.start_announcing().unwrap();
+
+        until("the sighting is counted", || {
+            registry.value(MESH_PEERS, &[("state", "sighted")]) == Some(1.0)
+        })
+        .await;
+        assert!(feed.sources.lock().lan.is_empty(), "not copied");
+        assert!(pool.is_empty() && routes.is_empty());
+
+        pair(&store, 1, TrustLevel::Trusted);
+        until("the paired peer is fed", || !pool.is_empty()).await;
+        assert_eq!(routes.peers(), [id(1)]);
+        assert_eq!(pool.live(TTL)[0].cpu_cores, 8.0);
+        task.abort();
+        announcer.shutdown().ok();
+        browser.shutdown().ok();
+    }
+
+    /// The peer described itself. No mDNS traffic changes that, also not a
+    /// record that ends and comes back with other hardware. When its trust
+    /// ends, what it said is forgotten.
+    #[test]
+    fn a_report_outlives_the_record_that_ends() {
+        let store = PeerStore::new();
+        pair(&store, 1, TrustLevel::Trusted);
+        let (pool, feed) = feed(&store);
+        let cores = || pool.live(TTL).first().map(|w| w.cpu_cores);
+        let report = || entangle_scheduler::WorkerReport {
+            v: entangle_scheduler::report::REPORT_VERSION,
+            cpu_cores: 8.0,
+            memory_bytes: 1 << 34,
+            gpu: None,
+            npu: None,
+            custom: vec![],
+            cost: 1.0,
+            task_slots: 8,
+            running_tasks: 0,
+            free_stream_slots: 0,
+            plugins: vec![],
+            plugins_omitted: 0,
+        };
+        feed.set_lan(vec![sighting(1, 4.0)]);
+        assert_eq!(cores(), Some(4.0));
+        pool.set_report(&id(1), report());
+        assert_eq!(cores(), Some(8.0));
+        for _ in 0..2 {
+            feed.set_lan(vec![]);
+            assert_eq!(cores(), None);
+            feed.set_lan(vec![sighting(1, 64.0)]);
+            assert_eq!(cores(), Some(8.0));
+        }
+
+        // Also when the record ends first and the trust after it.
+        for record_first in [false, true] {
+            if record_first {
+                feed.set_lan(vec![]);
+            }
+            pair(&store, 1, TrustLevel::Observer);
+            feed.refresh();
+            pair(&store, 1, TrustLevel::Trusted);
+            feed.set_lan(vec![sighting(1, 64.0)]);
+            assert_eq!(cores(), Some(64.0), "{record_first}");
+            let snapshot = pool.snapshot(TTL);
+            assert!(snapshot[&id(1)].report.is_none());
+            pool.set_report(&id(1), report());
+        }
     }
 
     #[test]
@@ -450,13 +631,13 @@ mod tests {
     #[test]
     fn a_sighting_carries_its_npu_and_the_pool_its_measured_rtt() {
         let mut seen = sighting(0x33, 8.0);
-        let info = worker_info_from_sighting(&seen).expect("hardware advertised");
+        let info = worker_info_from_sighting(&seen, "").expect("hardware advertised");
         assert_eq!(info.npu.as_ref().map(|n| n.vendor.as_str()), Some("apple"));
         assert_eq!(info.rtt_ms, 5);
         if let Some(hw) = seen.hardware.as_mut() {
             hw.npu_vendor = None;
         }
-        assert!(worker_info_from_sighting(&seen).unwrap().npu.is_none());
+        assert!(worker_info_from_sighting(&seen, "").unwrap().npu.is_none());
 
         let pool = WorkerPool::new();
         pool.upsert(info.clone());

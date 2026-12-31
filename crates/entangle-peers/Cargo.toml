@@ -24,5 +24,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+entangle-biscuits = { workspace = true }
+entangle-signing = { workspace = true }
 serde_json = { workspace = true }
 tracing-subscriber = { workspace = true }

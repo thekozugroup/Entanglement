@@ -4,7 +4,6 @@ use ed25519_dalek::{
     pkcs8::{spki::der::pem::LineEnding, DecodePrivateKey, EncodePrivateKey},
     SigningKey, VerifyingKey,
 };
-use rand_core::OsRng;
 use thiserror::Error;
 
 use crate::signature::{Signature, SignatureError};
@@ -39,8 +38,9 @@ impl std::fmt::Debug for IdentityKeyPair {
 impl IdentityKeyPair {
     /// Generate a new keypair using the OS random number generator.
     pub fn generate() -> Self {
-        let signing = SigningKey::generate(&mut OsRng);
-        Self { signing }
+        let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *seed).expect("the operating system supplies random bytes");
+        Self::from_seed(&seed)
     }
 
     /// Construct from a 32-byte seed (deterministic).

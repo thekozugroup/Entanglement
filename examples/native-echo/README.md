@@ -7,6 +7,7 @@ directory (`$ENTANGLE_DATA_DIR/requests`).
 
 ```sh
 entangle init                         # once — creates your publisher key
+entangled run                         # in a second terminal; leave it running
 entangle plugins build examples/native-echo
 entangle keyring add <YOUR_PUBLIC_KEY_HEX> --name self
 entangle plugins load examples/native-echo/dist

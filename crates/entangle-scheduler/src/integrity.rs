@@ -1068,6 +1068,48 @@ mod tests {
         (v, metric)
     }
 
+    /// The kernel's `[trust] require_cosign` holds for metric packages.
+    #[test]
+    fn metrics_of_a_kernel_that_requires_cosign_need_the_signature() {
+        let kp = IdentityKeyPair::generate();
+        let mut kr = Keyring::new();
+        kr.add(entangle_signing::TrustEntry {
+            fingerprint: kp.fingerprint(),
+            public_key: *kp.public().as_bytes(),
+            publisher_name: "metric-publisher".into(),
+            added_at: 0,
+            note: String::new(),
+        });
+        let wasm = first_byte_metric();
+        let manifest = format!(
+            "[plugin]\nid = \"{}/first-byte@0.1.0\"\nversion = \"0.1.0\"\ntier = 2\n\
+             runtime = \"wasm\"\n",
+            kp.fingerprint_hex()
+        );
+        let bundle = entangle_signing::sign_artifact(&wasm, manifest.as_bytes(), &kp);
+        let pkg = tempfile::tempdir().unwrap();
+        std::fs::write(pkg.path().join("plugin.wasm"), &wasm).unwrap();
+        std::fs::write(pkg.path().join("entangle.toml"), &manifest).unwrap();
+        std::fs::write(
+            pkg.path().join("plugin.wasm.sig"),
+            toml::to_string(&bundle).unwrap(),
+        )
+        .unwrap();
+        let load = |cosign| {
+            let config = entangle_runtime::KernelConfig {
+                cosign,
+                ..entangle_runtime::KernelConfig::default()
+            };
+            let kernel = entangle_runtime::Kernel::new(config, kr.clone()).unwrap();
+            IntegrityVerifier::for_kernel(&kernel, peer(0))
+                .metrics()
+                .load_from_dir(pkg.path())
+        };
+        load(None).expect("a signed metric loads");
+        let e = load(Some(entangle_signing::CosignPolicy::new("id", "issuer"))).unwrap_err();
+        assert!(e.to_string().contains("ENTANGLE-E0231"), "{e}");
+    }
+
     fn sem_policy(metric: &MetricRef, replicas: u8, quorum: u8, threshold: f64) -> IntegrityPolicy {
         IntegrityPolicy::SemanticEquivalent {
             replicas,

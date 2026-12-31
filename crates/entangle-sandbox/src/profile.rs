@@ -25,11 +25,18 @@ pub struct ResourceLimits {
     /// memory); runtimes that reserve large virtual regions up front (V8's
     /// pointer cage) need a generous value or `None`.
     pub address_space_bytes: Option<u64>,
-    /// `RLIMIT_CPU`: CPU seconds. The soft limit delivers `SIGXCPU`, the hard
-    /// limit (one second later) `SIGKILL`.
+    /// `RLIMIT_CPU`: CPU seconds of one process. The kernel ends the process
+    /// with `SIGKILL`; a child starts with a count of its own.
     pub cpu_time_secs: Option<u64>,
     /// `RLIMIT_NOFILE`: maximum number of open file descriptors.
     pub open_files: Option<u64>,
+    /// `RLIMIT_NPROC`: maximum number of processes and threads. Set only
+    /// where the kernel counts those of the child alone
+    /// ([`Plan::nproc`](crate::Plan::nproc)).
+    pub max_processes: Option<u64>,
+    /// `RLIMIT_FSIZE`: maximum size of each file that the child writes, in
+    /// bytes. This does not limit how many files it writes.
+    pub max_file_bytes: Option<u64>,
 }
 
 impl Default for ResourceLimits {
@@ -38,8 +45,27 @@ impl Default for ResourceLimits {
             address_space_bytes: Some(2 * 1024 * 1024 * 1024),
             cpu_time_secs: Some(60),
             open_files: Some(256),
+            // More than the threads that a program starts for the cores of a
+            // large machine.
+            max_processes: Some(512),
+            // Stops a log that grows without end, and leaves room for the
+            // files of a model.
+            max_file_bytes: Some(4 << 30),
         }
     }
+}
+
+/// Access to IP networks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Network {
+    /// None at all.
+    #[default]
+    None,
+    /// The destinations of an [`crate::egress::EgressScope`], through its
+    /// proxy.
+    Scoped,
+    /// Everything this host reaches, without a proxy.
+    Open,
 }
 
 /// What a sandboxed child may do. Build with [`SandboxProfile::new`] and the
@@ -60,12 +86,17 @@ pub struct SandboxProfile {
     pub read_only: Vec<PathBuf>,
     /// Trees or files the child may read and write (its storage scopes).
     pub read_write: Vec<PathBuf>,
+    /// Second names of `read_write` paths, as `(granted path, link)`: the
+    /// link is where the child looks for the path. Only bubblewrap needs
+    /// them, because the links of the host do not exist in its mount
+    /// namespace. They grant nothing by themselves.
+    pub aliases: Vec<(PathBuf, PathBuf)>,
     /// Device nodes (or directories of them, e.g. `/dev/dri`) the child may
     /// open read-write *and issue ioctls on* — GPU drivers work almost
     /// entirely through ioctls. Ordinary scopes never get device ioctls.
     pub devices: Vec<PathBuf>,
-    /// Whether outbound/inbound IP networking is allowed.
-    pub allow_network: bool,
+    /// IP networking.
+    pub network: Network,
     /// Whether the child may create `AF_UNIX` sockets (e.g. to reach a
     /// granted Docker socket). Off by default: a path-addressed Unix socket is
     /// not covered by filesystem rules, so this is how the daemon's own RPC
@@ -77,6 +108,10 @@ pub struct SandboxProfile {
     pub system_paths: bool,
     /// Resource limits applied before `exec`.
     pub limits: ResourceLimits,
+    /// The paths were resolved: a symbolic link in one of them was put there
+    /// since, and the profile is refused.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) resolved: bool,
 }
 
 impl SandboxProfile {
@@ -90,12 +125,30 @@ impl SandboxProfile {
             read_exec: Vec::new(),
             read_only: Vec::new(),
             read_write: Vec::new(),
+            aliases: Vec::new(),
             devices: Vec::new(),
-            allow_network: false,
+            network: Network::None,
             allow_unix_sockets: false,
             system_paths: true,
             limits: ResourceLimits::default(),
+            resolved: false,
         }
+    }
+
+    /// The first path of the profile through which a control group file system
+    /// of this host could be reached (see [`crate::cgroup::overlaps_mount`]):
+    /// with it a child could lift its own limits.
+    pub fn cgroup_grant(&self) -> Option<&Path> {
+        [
+            &self.read_exec,
+            &self.read_only,
+            &self.read_write,
+            &self.devices,
+        ]
+        .into_iter()
+        .flatten()
+        .map(PathBuf::as_path)
+        .find(|p| crate::cgroup::overlaps_mount(p))
     }
 
     /// Append a program argument.
@@ -134,16 +187,28 @@ impl SandboxProfile {
         self
     }
 
+    /// Make the granted read+write path `granted` reachable as `link` too
+    /// (see [`SandboxProfile::aliases`]).
+    pub fn alias(mut self, granted: impl Into<PathBuf>, link: impl Into<PathBuf>) -> Self {
+        self.aliases.push((granted.into(), link.into()));
+        self
+    }
+
     /// Grant read+write+ioctl on a device node or a directory of them.
     pub fn device(mut self, p: impl Into<PathBuf>) -> Self {
         self.devices.push(p.into());
         self
     }
 
-    /// Allow or deny IP networking.
-    pub fn allow_network(mut self, yes: bool) -> Self {
-        self.allow_network = yes;
+    /// Set the access to IP networks.
+    pub fn network(mut self, network: Network) -> Self {
+        self.network = network;
         self
+    }
+
+    /// Allow all IP networking, or none.
+    pub fn allow_network(self, yes: bool) -> Self {
+        self.network(if yes { Network::Open } else { Network::None })
     }
 
     /// Allow or deny creating `AF_UNIX` sockets.
@@ -165,6 +230,11 @@ impl SandboxProfile {
             .chain(self.read_exec.iter())
             .chain(self.read_only.iter())
             .chain(self.read_write.iter())
+            .chain(
+                self.aliases
+                    .iter()
+                    .flat_map(|(granted, link)| [granted, link]),
+            )
             .chain(self.devices.iter());
         for p in all {
             check_path(p)?;
@@ -258,7 +328,7 @@ mod tests {
     #[test]
     fn new_profile_denies_everything_but_the_program() {
         let p = SandboxProfile::new("/opt/plugin/bin");
-        assert!(!p.allow_network);
+        assert_eq!(p.network, Network::None);
         assert!(!p.allow_unix_sockets);
         assert!(p.read_write.is_empty() && p.read_only.is_empty() && p.read_exec.is_empty());
         assert!(p.env.is_empty());

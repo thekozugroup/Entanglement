@@ -59,6 +59,7 @@ fn sample_report() -> DiagMeshResult {
             state: "stopped".into(),
             reason: Some("NeedsLogin".into()),
             since_secs: Some(5),
+            since_unix_secs: None,
             transitions: 1,
             candidates: 0,
         }),
@@ -89,6 +90,7 @@ fn sample_report() -> DiagMeshResult {
         untrusted_sightings: 0,
         probed: true,
         peer_store_error: None,
+        mdns_name_contested: false,
         local_worker: None,
     }
 }
@@ -180,4 +182,19 @@ fn diag_mesh_without_a_daemon_fails_with_a_clear_error() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("daemon not running"));
+}
+
+#[test]
+fn operations_md_gives_the_default_log_filter_of_the_cli() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let doc = std::fs::read_to_string(root.join("../../docs/operations.md")).unwrap();
+    let (_, entry) = doc
+        .split_once("- **`entangle` (CLI) default:**")
+        .expect("section 8 names the default filter of the CLI");
+    let filter = entry.split('`').nth(1).expect("the filter is in backticks");
+    let source = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    assert!(
+        source.contains(&format!("\"{filter}\"")),
+        "docs/operations.md gives the filter {filter:?}, which src/main.rs does not set"
+    );
 }

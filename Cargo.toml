@@ -61,10 +61,12 @@ serde_json = "1"
 toml = "0.8"
 # Format-preserving TOML editing (comments, ordering, unknown sections survive).
 toml_edit = "0.22"
-serde_yaml = "0.9"
+yaml_serde = "0.10"
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
+# TCP options that tokio does not offer. Already in the graph via tokio.
+socket2 = { version = "0.6", features = ["all"] }
 
 # Tracing
 tracing = "0.1"
@@ -85,13 +87,17 @@ libc = "0.2"
 is-terminal = "0.4"
 
 # Cryptography
-ed25519-dalek = { version = "2", features = ["serde", "pkcs8", "pem", "rand_core"] }
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 blake3 = "1"
 # SHA-256 for the integrity-policy envelope hash (spec §7.5 INV-INT-1).
 sha2 = "0.10"
-biscuit-auth = "6"
-biscuit-quote = "0.3"
-rand_core = "0.6"
+# `unsafe-protobuf-access` is the only typed view of the blocks of a token
+# (entangle-biscuits/src/content.rs). It exports the message types and turns no
+# check off. The Datalog macros and PEM keys are not used.
+biscuit-auth = { version = "7.1", default-features = false, features = ["unsafe-protobuf-access"] }
+# Decodes the snapshot that biscuit-auth encodes; the version biscuit-auth uses.
+prost = "0.14"
+getrandom = "0.4"
 # X25519 / HKDF / ChaCha20-Poly1305 for the mesh.tailscale session layer;
 # already in the tree via rustls, same (default) features.
 ring = "0.17"
@@ -120,11 +126,20 @@ parking_lot = "0.12"
 num_cpus = "1"
 
 # WebAssembly
-wasmtime = { version = "43.0.2", features = ["component-model"] }
-wasmtime-wasi = "43.0.2"
+# The 36 LTS line, which gets security fixes and builds with the toolchain of
+# this workspace. Only the features the host uses: without `gc` and `threads` a
+# component that uses `externref`, shared memory or atomics is refused at load.
+wasmtime = { version = "36.0.25", default-features = false, features = [
+    "async", "component-model", "cranelift", "parallel-compilation", "runtime",
+    "std",
+] }
+wasmtime-wasi = { version = "36.0.25", default-features = false }
 wit-parser = "0.245"
 
 # Networking
+# The version mdns-sd uses. For the networks of the interfaces that an mDNS record can come
+# from, and for the addresses at which a device can be dialled.
+if-addrs = "0.15"
 mdns-sd = "0.19"
 # HTTP server for the MCP gateway (entangle-agent-host). Already in Cargo.lock.
 hyper = { version = "1", features = ["server", "client", "http1"] }
@@ -160,7 +175,7 @@ iroh = { version = "1.0", default-features = false, features = [
 ] }
 
 # OCI distribution client (entangle-oci): TLS, URL handling, zstd package layer.
-# All already in Cargo.lock (rustls/ring via iroh+reqwest; zstd via wasmtime).
+# rustls and ring are in the tree anyway, through iroh and reqwest.
 url = "2"
 zstd = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -173,7 +188,6 @@ rustls-native-certs = "0.8"
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
 
 # CLI extras
-directories = "5"
 base64 = "0.22"
 assert_cmd = "2"
 predicates = "3"

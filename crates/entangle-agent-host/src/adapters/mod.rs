@@ -2,7 +2,8 @@
 //! knows where the agent stores its MCP server list and how to splice in a
 //! Strata-managed entry without disturbing the user's existing config.
 
-use crate::discovery::{Discovery, FoundServer, Original, Scope, ServerSettings};
+use crate::control_files::{ControlFile, Original};
+use crate::discovery::{Discovery, FoundServer, NamedFile, Scope, ServerSettings};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::Value;
@@ -22,7 +23,7 @@ pub trait Adapter: Send + Sync {
     /// Canonical path to the agent's MCP config file.
     fn config_path(&self) -> Result<Utf8PathBuf, AdapterError>;
 
-    /// Snapshot the existing config to memory.
+    /// Snapshot the existing config, a regular file, to memory.
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError>;
 
     /// Splice in a new MCP server entry pointing at the gateway URL.
@@ -50,10 +51,10 @@ pub trait Adapter: Send + Sync {
     /// Every MCP server the agent would load, from every file it reads, and
     /// what the session does with each (see [`crate::discovery`]). `source`
     /// is a config file the user named: then only its servers are served.
-    /// Default: the servers of the one file.
-    fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
+    /// Default: the servers of the one file, which must be a regular one.
+    fn discover(&self, source: Option<NamedFile<'_>>) -> Result<Discovery, AdapterError> {
         let file = match source {
-            Some(s) => s.to_owned(),
+            Some(s) => s.path.to_owned(),
             None => self.config_path()?,
         };
         let snapshot = self.snapshot(&file)?;
@@ -68,6 +69,7 @@ pub trait Adapter: Send + Sync {
                     scope: Scope::User,
                     file: file.clone(),
                     section: None,
+                    sends_env: BTreeSet::new(),
                 };
                 (name, server)
             })
@@ -76,13 +78,11 @@ pub trait Adapter: Send + Sync {
             servers,
             unmediated: self.unmediated_servers(&snapshot)?,
             notes: Vec::new(),
-            originals: vec![Original {
-                path: file,
-                bytes: snapshot.original_bytes.clone(),
-                mcp_only: false,
-            }],
+            originals: vec![Original::of(file, snapshot.original_bytes.clone())],
             session_source: snapshot,
+            copied: None,
             dormant: BTreeSet::new(),
+            disabled: BTreeMap::new(),
         })
     }
 
@@ -115,6 +115,23 @@ pub trait Adapter: Send + Sync {
     fn sandbox_paths(&self) -> SandboxPaths {
         SandboxPaths::default()
     }
+
+    /// The files that say which commands the agent runs by itself and what it
+    /// may do without asking, in the user's directories and the project's,
+    /// whether or not they exist. A session compares them (see
+    /// [`ControlFile`]), and lists them again at its end to find new ones.
+    /// `source` is the file named with `--config`. Best effort: the code that
+    /// these files name is not listed. Default: none.
+    fn control_files(&self, source: Option<&Utf8Path>) -> Vec<ControlFile> {
+        let _ = source;
+        Vec::new()
+    }
+
+    /// The hosts (`host:port`) the agent needs to work: its model API and its
+    /// sign-in. `entangle agent run` lets a sandboxed agent reach these and
+    /// the gateway; the user can add more. Telemetry, updates and services
+    /// that lead around the gateway are left out.
+    fn api_hosts(&self) -> &'static [&'static str];
 
     /// The durable config file a user edits to add an MCP server for this
     /// agent, as shown in messages (spec §8.3: a tool call to a server that

@@ -29,7 +29,7 @@ use entangle_oci::{
     verify_archive_signature, verify_package, FetchOptions, OciError, VerifiedPackage,
     MAX_ARCHIVE_SIGNATURE_BYTES, MAX_PACK_BYTES,
 };
-use entangle_signing::{Keyring, TrustEntry, VerificationError};
+use entangle_signing::{CosignPolicy, Keyring, RevokedKey, TrustEntry, VerificationError};
 use entangle_types::plugin_id::PluginId;
 
 use crate::cmd::plugins::Session;
@@ -42,6 +42,17 @@ pub const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const TRUST_HINT: &str = "Only plugins signed by a publisher in your keyring are accepted, \
      wherever the bytes came from; trust a publisher with \
      `entangle keyring add <PUBLIC_KEY_HEX> --name <NAME>`";
+
+/// `what`, with [`TRUST_HINT`] unless the publisher is revoked: adding a
+/// revoked key to the keyring is refused, so that advice would be wrong.
+pub(crate) fn not_installed(e: OciError, what: String) -> anyhow::Error {
+    let revoked = matches!(&e, OciError::Verification(VerificationError::Revoked(_)));
+    anyhow::Error::from(e).context(if revoked {
+        what
+    } else {
+        format!("{what}. {TRUST_HINT}")
+    })
+}
 
 // ---------------------------------------------------------------------------
 // Shared steps
@@ -58,17 +69,22 @@ pub(crate) struct Cleared {
 }
 
 /// The policy checks every install path applies to a verified package before
-/// anything is written. `max_tier` and `disabled` come from config.toml.
+/// anything is written. `max_tier`, `disabled` and `cosign` (`None`: no
+/// cosign signature required) come from config.toml.
 pub(crate) fn check_policy_with(
     verified: VerifiedPackage,
     max_tier: u8,
     disabled: &[String],
+    cosign: Option<&CosignPolicy>,
 ) -> Result<Cleared> {
     let text =
         std::str::from_utf8(&verified.files.manifest).context("entangle.toml is not UTF-8")?;
     let parsed: entangle_manifest::Manifest =
         toml::from_str(text).context("parsing entangle.toml from the package")?;
     let validated = entangle_manifest::validate::validate(parsed)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+        .context("the package's entangle.toml is not a valid plugin manifest")?;
+    entangle_manifest::limits::parse(text, validated.runtime)
         .map_err(|e| anyhow::anyhow!("{e}"))
         .context("the package's entangle.toml is not a valid plugin manifest")?;
     let tier = validated.effective_tier as u8;
@@ -102,20 +118,20 @@ pub(crate) fn check_policy_with(
     entangle_host::check_runtime_kind(declared, &verified.files.wasm)
         .map_err(|e| anyhow::anyhow!("{e}"))
         .with_context(|| format!("{id} was NOT installed"))?;
+    // Last: it runs a program, which may use the network.
+    crate::cmd::cosign::require(&verified, cosign)?;
     Ok(Cleared { verified, id, tier })
 }
 
-/// [`check_policy_with`] using this machine's `~/.entangle/config.toml`,
-/// and its cosign requirement (`[trust] require_cosign`).
+/// [`check_policy_with`] using this machine's `~/.entangle/config.toml`.
 pub(crate) fn check_policy(verified: VerifiedPackage) -> Result<Cleared> {
     let cfg = config::load(&config::config_path())?;
-    let cleared = check_policy_with(
+    check_policy_with(
         verified,
         cfg.security.max_tier_allowed,
         &cfg.plugins.disabled,
-    )?;
-    crate::cmd::cosign::require(&cleared.verified)?;
-    Ok(cleared)
+        config::cosign_policy()?.as_ref(),
+    )
 }
 
 /// The default install directory is keyed on the plugin name only; do not let
@@ -547,16 +563,13 @@ pub async fn install_url(opts: UrlInstallOptions) -> Result<()> {
         .transpose()?;
 
     println!("[2/5] checking the detached signature against your keyring (the archive is not opened yet)");
-    let keyring = Keyring::load(&config::keyring_path())?;
-    let detached = verify_archive_signature(&archive, &sig, &keyring)
-        .map_err(anyhow::Error::from)
-        .with_context(|| match archive_signature_signer(&sig) {
-            Some(fp) => format!(
-                "{url} was NOT installed (its detached signature names publisher key {fp}). \
-                 {TRUST_HINT}"
-            ),
-            None => format!("{url} was NOT installed. {TRUST_HINT}"),
-        })?;
+    let keyring = config::load_keyring(&config::keyring_path())?;
+    let detached = verify_archive_signature(&archive, &sig, &keyring).map_err(|e| {
+        let signer = archive_signature_signer(&sig).map_or(String::new(), |fp| {
+            format!(" (its detached signature names publisher key {fp})")
+        });
+        not_installed(e, format!("{url} was NOT installed{signer}"))
+    })?;
     let detached_signer = detached.signer.clone();
     let signed_id = PluginId::from_str(&detached.plugin_id).map_err(|e| {
         OciError::DetachedSignature(format!(
@@ -576,7 +589,7 @@ pub async fn install_url(opts: UrlInstallOptions) -> Result<()> {
 
     println!("[3/5] verifying the package (publisher signature over artifact and manifest)");
     let verified = verify_package(&archive, &keyring)
-        .with_context(|| format!("{url} was NOT installed. {TRUST_HINT}"))?;
+        .map_err(|e| not_installed(e, format!("{url} was NOT installed")))?;
     if verified.signer_fingerprint != detached_signer {
         return Err(OciError::DetachedSignature(format!(
             "the detached signature is by {detached_signer}, but the package inside is {} \
@@ -619,9 +632,9 @@ pub async fn install_archive_file(
     println!("[1/4] reading {}", path.display());
     let archive = read_capped(path, MAX_ARCHIVE_BYTES, "package archive")?;
     println!("[2/4] verifying the publisher signature against your keyring");
-    let keyring = Keyring::load(&config::keyring_path())?;
+    let keyring = config::load_keyring(&config::keyring_path())?;
     let verified = verify_package(&archive, &keyring)
-        .with_context(|| format!("{} was NOT installed. {TRUST_HINT}", path.display()))?;
+        .map_err(|e| not_installed(e, format!("{} was NOT installed", path.display())))?;
     let cleared = check_policy(verified)?;
     println!(
         "      {} signed by trusted key {} (effective tier {})",
@@ -685,7 +698,7 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
 
     println!("[2/4] verifying every package against your keyring (offline)");
     let keyring_path = config::keyring_path();
-    let mut keyring = Keyring::load(&keyring_path)?;
+    let mut keyring = config::load_keyring(&keyring_path)?;
 
     // Publisher keys the pack needs that the user has not trusted.
     let mut unknown: Vec<(&entangle_oci::PackKey, Vec<&str>)> = Vec::new();
@@ -694,6 +707,14 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
             .ok()
             .and_then(|b| <[u8; 16]>::try_from(b).ok())
             .with_context(|| format!("malformed key fingerprint {:?}", key.fingerprint))?;
+        // Before the list of unknown keys, which advises to add them.
+        if keyring.is_revoked(&fp) {
+            return Err(anyhow::Error::from(RevokedKey::new(&fp)).context(format!(
+                "{} was NOT installed: it holds a package of a revoked publisher. Nothing was \
+                 installed and the keyring is unchanged",
+                path.display()
+            )));
+        }
         if keyring.lookup(&fp).is_some() {
             continue;
         }
@@ -802,6 +823,7 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
 
     // Everything is verified and cleared before anything is written.
     let cfg = config::load(&config::config_path())?;
+    let cosign = config::cosign_policy()?;
     let mut cleared = Vec::with_capacity(pack.packages.len());
     for p in &pack.packages {
         let verified = verify_package(&p.bytes, &keyring).map_err(|e| {
@@ -837,6 +859,7 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
             verified,
             cfg.security.max_tier_allowed,
             &cfg.plugins.disabled,
+            cosign.as_ref(),
         )
         .context("nothing from the pack was installed")?;
         println!(
@@ -917,7 +940,7 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
 mod tests {
     use super::*;
     use entangle_oci::{pack, PackageFiles};
-    use entangle_signing::{sign_artifact, IdentityKeyPair};
+    use entangle_signing::{sign_artifact, IdentityKeyPair, RevocationSet};
 
     /// A pack install adds its keys to what is in the file at that moment.
     #[test]
@@ -942,7 +965,7 @@ mod tests {
         now.save(&path).unwrap();
 
         add_missing_keys(&path, &[entry(2, "pack-2"), entry(3, "pack-3")]).unwrap();
-        let saved = Keyring::load(&path).unwrap();
+        let saved = Keyring::load(&path, &RevocationSet::new()).unwrap();
         for (seed, name) in [(1, "other"), (2, "chosen by the user"), (3, "pack-3")] {
             assert_eq!(
                 saved.lookup(&entry(seed, "").fingerprint),
@@ -952,9 +975,19 @@ mod tests {
     }
 
     fn package(k: &IdentityKeyPair, tier: u8, runtime: &str, artifact: &[u8]) -> VerifiedPackage {
+        package_with(k, tier, runtime, artifact, "")
+    }
+
+    fn package_with(
+        k: &IdentityKeyPair,
+        tier: u8,
+        runtime: &str,
+        artifact: &[u8],
+        extra: &str,
+    ) -> VerifiedPackage {
         let manifest = format!(
             "[plugin]\nid = \"{}/tool@0.1.0\"\nversion = \"0.1.0\"\ntier = {tier}\n\
-             runtime = \"{runtime}\"\ndescription = \"t\"\n\n[capabilities]\n",
+             runtime = \"{runtime}\"\ndescription = \"t\"\n\n[capabilities]\n{extra}",
             k.fingerprint_hex()
         );
         let bundle = sign_artifact(artifact, manifest.as_bytes(), k);
@@ -962,6 +995,7 @@ mod tests {
             manifest: manifest.into_bytes(),
             wasm: artifact.to_vec(),
             signature: toml::to_string(&bundle).unwrap().into_bytes(),
+            native: runtime == "native",
             ..PackageFiles::default()
         })
         .unwrap();
@@ -1078,23 +1112,33 @@ mod tests {
         let k = IdentityKeyPair::from_seed(&[4; 32]);
         let id = format!("{}/tool@0.1.0", k.fingerprint_hex());
 
-        let ok = check_policy_with(package(&k, 1, "wasm", WASM), 5, &[]).unwrap();
+        let ok = check_policy_with(package(&k, 1, "wasm", WASM), 5, &[], None).unwrap();
         assert_eq!((ok.tier, ok.id.to_string()), (1, id.clone()));
         // Equal to the ceiling is allowed.
-        assert!(check_policy_with(package(&k, 1, "wasm", WASM), 1, &[]).is_ok());
+        assert!(check_policy_with(package(&k, 1, "wasm", WASM), 1, &[], None).is_ok());
 
-        let e = check_policy_with(package(&k, 3, "wasm", WASM), 2, &[])
+        let e = check_policy_with(package(&k, 3, "wasm", WASM), 2, &[], None)
             .err()
             .unwrap();
         assert!(format!("{e:#}").contains("ENTANGLE-E0043"), "{e:#}");
 
-        let e = check_policy_with(package(&k, 1, "wasm", WASM), 5, &[id])
+        let e = check_policy_with(package(&k, 1, "wasm", WASM), 5, &[id], None)
             .err()
             .unwrap();
         assert!(format!("{e:#}").contains("ENTANGLE-E0759"), "{e:#}");
 
+        // A `[limits]` table that no node would load.
+        for (table, ok) in [("max-processes = 4", true), ("max-processes = 0", false)] {
+            let table = format!("\n[limits]\n{table}\n");
+            let r = check_policy_with(package_with(&k, 5, "native", ELF, &table), 5, &[], None);
+            assert_eq!(r.is_ok(), ok, "{table}");
+            if let Err(e) = r {
+                assert!(format!("{e:#}").contains("ENTANGLE-E0967"), "{e:#}");
+            }
+        }
+
         // A native executable shipped as a wasm plugin.
-        let e = check_policy_with(package(&k, 1, "wasm", ELF), 5, &[])
+        let e = check_policy_with(package(&k, 1, "wasm", ELF), 5, &[], None)
             .err()
             .unwrap();
         assert!(format!("{e:#}").contains("ENTANGLE-E0507"), "{e:#}");

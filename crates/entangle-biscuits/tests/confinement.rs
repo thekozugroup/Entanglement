@@ -7,7 +7,7 @@
 //! let the earliest `expires` win, and must refuse a second value for a bridge
 //! fact, so an appended block can only narrow the grant.
 
-use biscuit_auth::KeyPair;
+use biscuit_auth::PrivateKey;
 use entangle_biscuits::{
     attenuate_biscuit, claims::ClaimSet, make_bridge_attenuation, mint, parse, verify,
     verify_bridge_cap, BiscuitError, BridgeVerifyContext, ContentError, VerifyContext,
@@ -31,7 +31,7 @@ fn ctx(local: PeerId) -> VerifyContext {
 
 #[test]
 fn appended_capability_is_not_granted() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let pubkey = kp.public();
 
     // Authority grants only compute.cpu to peer A.
@@ -74,7 +74,7 @@ fn appended_capability_is_not_granted() {
 
 #[test]
 fn appended_peer_cannot_rebind() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let pubkey = kp.public();
 
     // Authority binds the token to peer A.
@@ -115,7 +115,7 @@ fn appended_peer_cannot_rebind() {
 /// token, for a higher value, a lower one and another destination alike.
 #[test]
 fn appended_bridge_facts_reject_the_token() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let pubkey = kp.public();
     let dest = peer(0x01);
     let other_dest = peer(0x02);
@@ -164,7 +164,7 @@ fn appended_bridge_facts_reject_the_token() {
 
 #[test]
 fn appended_expires_keeps_tighter_authority_expiry() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let pubkey = kp.public();
 
     // Authority expires in 100s.

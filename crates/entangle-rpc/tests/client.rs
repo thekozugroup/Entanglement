@@ -26,7 +26,7 @@ async fn test_version_happy_path() {
 
     fake_server(
         sock.clone(),
-        r#"{"jsonrpc":"2.0","id":1,"result":{"entangled":"0.1.0","runtime":"wasmtime-43","types":"0.1.0"}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"entangled":"0.1.0","runtime":"wasmtime-36","types":"0.1.0"}}"#,
     )
     .await;
 
@@ -36,7 +36,7 @@ async fn test_version_happy_path() {
     let client = Client::new(&sock);
     let v = client.version().await.expect("version call");
     assert_eq!(v.entangled, "0.1.0");
-    assert_eq!(v.runtime, "wasmtime-43");
+    assert_eq!(v.runtime, "wasmtime-36");
     assert_eq!(v.types, "0.1.0");
 }
 
@@ -207,4 +207,50 @@ async fn an_oversized_request_is_refused_before_it_is_sent() {
         "{err}"
     );
     assert!(err.to_string().starts_with("ENTANGLE-E0604: "), "{err}");
+}
+
+/// A daemon that is behind with accepting connections: a call waits for a
+/// place in the queue, and only for the connect timeout.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_full_queue_of_connections_is_waited_for() {
+    use std::io::ErrorKind;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("busy.sock");
+    let listener = tokio::net::UnixSocket::new_stream().unwrap();
+    listener.bind(&sock).unwrap();
+    let listener = listener.listen(1).unwrap();
+    let mut waiting = Vec::new();
+    loop {
+        match tokio::net::UnixStream::connect(&sock).await {
+            Ok(stream) => waiting.push(stream),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    let hasty = Client::new(&sock).with_connect_timeout(Duration::from_millis(50));
+    let err = hasty.version().await.unwrap_err();
+    assert!(matches!(err, RpcError::ConnectTimeout { .. }), "{err}");
+
+    // The first poll of the call finds the queue full; only then are the
+    // connections accepted.
+    let client = Client::new(&sock).with_connect_timeout(Duration::from_secs(60));
+    let serve = async {
+        for _ in 0..waiting.len() {
+            drop(listener.accept().await.unwrap());
+        }
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let answer = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"plugins\":[]}}\n";
+        stream.write_all(answer).await.unwrap();
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        biased;
+        answer = client.plugins_list() => {
+            answer.unwrap();
+        }
+        () = serve => {}
+    }
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use entangle_mesh_iroh::{DynMeshTransport, MeshIroh, MeshIrohError, ALPN_SCHEDULER, ALPN_STREAM};
 use entangle_mesh_tailscale::{
-    LivenessSnapshot, MeshConn, MeshTailscale, MeshTailscaleError, TailnetState,
+    LivenessSnapshot, MeshConn, MeshTailscale, MeshTailscaleError, TailnetState, TailscalePeer,
 };
 use entangle_types::peer_id::PeerId;
 use parking_lot::Mutex;
@@ -22,19 +22,23 @@ use crate::remote::PeerAddressBook;
 /// Classify an iroh error: failures while dialling or authenticating
 /// delivered nothing, and neither did a connection the peer closed as not
 /// allowed or busy, which it does before it reads anything.
-fn iroh_error(e: MeshIrohError) -> LinkError {
+pub(crate) fn iroh_error(e: MeshIrohError) -> LinkError {
     match e {
         MeshIrohError::Connect { .. }
         | MeshIrohError::ConnectTimeout { .. }
         | MeshIrohError::Identity(_)
-        | MeshIrohError::Refused { .. }
         | MeshIrohError::BadNodeAddr(_) => LinkError::Connect(e.to_string()),
+        MeshIrohError::Refused { reason, .. } => LinkError::Refused {
+            reason,
+            why: e.to_string(),
+        },
         MeshIrohError::FrameTooLarge { declared, max } => {
             LinkError::FrameTooLarge { declared, max }
         }
         // The request was sent and the endpoint's `request_timeout` ran
         // out: a slow answer, not a lost peer.
         MeshIrohError::RequestTimeout(_) => LinkError::TimedOut(e.to_string()),
+        MeshIrohError::PeerSilent(_) => LinkError::Silent(e.to_string()),
         other => LinkError::Transport(other.to_string()),
     }
 }
@@ -61,10 +65,13 @@ pub struct IrohLink {
 /// The connections this node holds to each peer's iroh endpoint. A peer
 /// counts them however they were dialled, so links that share an endpoint
 /// share one of these ([`IrohLink::with_slots`]). Tasks and streams have
-/// separate places, as they have at the peer.
+/// separate places, as they have at the peer. Control frames, which are
+/// answered at once, have a few of their own: a `Cancel` that waited behind
+/// the tasks it is about would come too late.
 #[derive(Clone, Debug)]
 pub struct IrohSlots {
     tasks: SlotTable,
+    control: SlotTable,
     streams: SlotTable,
 }
 
@@ -77,13 +84,39 @@ impl Default for IrohSlots {
         let open = entangle_mesh_iroh::ServerLimits::default().max_connections_per_peer * 3 / 4;
         Self {
             tasks: SlotTable::new(open),
+            control: SlotTable::new(CONTROL_PLACES),
             streams: SlotTable::new(open),
         }
     }
 }
 
-/// How long a request over iroh waits for one of its peer's places.
-const IROH_SLOT_WAIT: Duration = entangle_mesh_iroh::DEFAULT_REQUEST_TIMEOUT;
+/// Connections kept for control frames to each peer. With three quarters of
+/// the peer's limit for tasks this stays below that limit.
+const CONTROL_PLACES: usize = 2;
+
+/// How long to wait for a place where the request has no limits of its own,
+/// and for the connection setups before it, which end soon unless the peer
+/// does not answer.
+const DEFAULT_SLOT_WAIT: Duration = entangle_mesh_iroh::DEFAULT_REQUEST_TIMEOUT;
+
+/// Take a place for `outbound` from the table for tasks or the one for
+/// control frames. The wait is as long as the request may take in all: the
+/// places are held by requests that this node made itself, so waiting is not
+/// a sign of trouble.
+async fn place_for(
+    outbound: &Outbound<'_>,
+    peer: PeerId,
+    tasks: &SlotTable,
+    control: &SlotTable,
+) -> Result<Place, LinkError> {
+    let table = if outbound.is_task() { tasks } else { control };
+    let wait = outbound.limits().map_or(DEFAULT_SLOT_WAIT, |l| l.total);
+    outbound.waiting_for_place(true);
+    let open = table.open(peer, wait).await?;
+    outbound.waiting_for_place(false);
+    let setup = table.setup(peer).await?;
+    Ok(Place { setup, open })
+}
 
 impl std::fmt::Debug for IrohLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -152,7 +185,13 @@ impl Link for IrohLink {
         let DialTarget::Iroh(peer) = target else {
             return Err(LinkError::Connect("not an iroh dial target".into()));
         };
-        let place = self.slots.tasks.take(peer.peer_id, IROH_SLOT_WAIT).await?;
+        let place = place_for(
+            outbound,
+            peer.peer_id,
+            &self.slots.tasks,
+            &self.slots.control,
+        )
+        .await?;
         let setup = Mutex::new(Some(place.setup));
         // The transport asks for the frame once its QUIC connection is up.
         let frame = || {
@@ -176,17 +215,18 @@ impl Link for IrohLink {
                 "this iroh link carries no streams".into(),
             ));
         };
-        let place = self
-            .slots
-            .streams
-            .take(peer.peer_id, IROH_SLOT_WAIT)
-            .await?;
+        let place = self.slots.streams.take(peer.peer_id).await?;
         let conn = endpoint
             .connect_alpn(peer, ALPN_STREAM)
             .await
             .map_err(iroh_error)?;
         drop(place.setup);
         let open = Arc::new(place.open);
+        // A stream has no reply to its opening that would show a refusal, and
+        // once it is handed out no other transport is tried.
+        if let Some(refused) = conn.refused_early().await {
+            return Err(iroh_error(refused));
+        }
         match conn.open_stream().await {
             // Nothing has been sent yet: the peer learns of a QUIC stream
             // with its first frame.
@@ -209,10 +249,11 @@ impl Link for IrohLink {
     }
 }
 
-/// Connection setups (dial, handshake, protocol selection) one node runs at
-/// once to one peer: half the listeners' per-source cap of 8, which leaves
-/// room for handshakes the listener has not finished counting down.
-const MAX_SETUPS_PER_PEER: usize = 4;
+/// Connection setups (dial, handshake, protocol selection) one table lets
+/// one node run at once to one peer. Tasks, streams and the
+/// [`CONTROL_PLACES`] together stay within the listeners' cap of 8 for one
+/// source.
+const MAX_SETUPS_PER_PEER: usize = 3;
 
 /// Places for connections to each peer, so that a burst of work waits here
 /// instead of being refused by the peer's listener.
@@ -256,26 +297,36 @@ impl SlotTable {
         }))
     }
 
-    /// Take a place, waiting for at most `wait` for each of its two parts.
-    async fn take(&self, peer: PeerId, wait: Duration) -> Result<Place, LinkError> {
-        let slots = self.of(peer);
-        let acquire = |semaphore: &Arc<Semaphore>| {
-            let permit = Arc::clone(semaphore).acquire_owned();
-            async move {
-                // The semaphores are never closed, so this fails only on
-                // timeout.
-                match tokio::time::timeout(wait, permit).await {
-                    Ok(Ok(permit)) => Ok(permit),
-                    _ => Err(LinkError::Connect(format!(
-                        "every connection this node may hold to peer {peer} is in use, and none \
-                         was freed within {}ms",
-                        wait.as_millis()
-                    ))),
-                }
-            }
-        };
-        let open = acquire(&slots.open).await?;
-        let setup = acquire(&slots.setups).await?;
+    /// The part of a place that lasts as long as the connection, waited for
+    /// at most `wait`.
+    async fn open(&self, peer: PeerId, wait: Duration) -> Result<OwnedSemaphorePermit, LinkError> {
+        let permit = Arc::clone(&self.of(peer).open).acquire_owned();
+        // The semaphores are never closed, so this fails only on timeout.
+        match tokio::time::timeout(wait, permit).await {
+            Ok(Ok(permit)) => Ok(permit),
+            _ => Err(LinkError::NoPlace(wait)),
+        }
+    }
+
+    /// The part of a place that lasts until the connection is set up. Only
+    /// connections that are being set up hold one, so a long wait means that
+    /// the peer does not answer.
+    async fn setup(&self, peer: PeerId) -> Result<OwnedSemaphorePermit, LinkError> {
+        let permit = Arc::clone(&self.of(peer).setups).acquire_owned();
+        match tokio::time::timeout(DEFAULT_SLOT_WAIT, permit).await {
+            Ok(Ok(permit)) => Ok(permit),
+            _ => Err(LinkError::Connect(format!(
+                "{MAX_SETUPS_PER_PEER} connections to peer {peer} are being set up, and none was \
+                 finished within {}ms",
+                DEFAULT_SLOT_WAIT.as_millis()
+            ))),
+        }
+    }
+
+    /// Both parts of a place for a stream.
+    async fn take(&self, peer: PeerId) -> Result<Place, LinkError> {
+        let open = self.open(peer, DEFAULT_SLOT_WAIT).await?;
+        let setup = self.setup(peer).await?;
         Ok(Place { setup, open })
     }
 }
@@ -293,25 +344,29 @@ impl SlotTable {
 /// `max_connections_per_peer` established connections (more are refused
 /// as `connection limit`). Since every request holds a connection until
 /// its answer, and every stream for its life, a burst of concurrent work
-/// to one peer would run into both. So the link keeps under them itself,
-/// per peer: at most 4 connection setups at a time,
-/// and at most this node's own `max_connections_per_peer` (the default is
-/// the same on every node) connections open. Work beyond that waits for a
-/// slot — up to the transport's request timeout; a running task can hold one
-/// for longer — as connection setup, so the router's connect deadline
-/// applies to the wait too.
+/// to one peer would run into both. So the link keeps under them itself, as
+/// the iroh link does ([`IrohSlots`]), per peer: at most 3 connection setups
+/// at a time, and connections open for at most three quarters of this node's
+/// own `max_connections_per_peer` (the default is the same on every node).
+/// Tasks and streams share these places; control frames have 2 of their own.
+/// Work beyond that waits for a place, a task until its own deadline. The
+/// wait is part of the connection setup, so the router tries the next
+/// transport when its connect deadline passes.
 #[derive(Debug, Clone)]
 pub struct TailscaleLink {
     transport: MeshTailscale,
     liveness: watch::Receiver<LivenessSnapshot>,
+    /// Tasks and streams.
     slots: SlotTable,
+    control: SlotTable,
 }
 
 impl TailscaleLink {
     /// A link over `transport`, gated on `liveness`.
     pub fn new(transport: MeshTailscale, liveness: watch::Receiver<LivenessSnapshot>) -> Self {
         Self {
-            slots: SlotTable::new(transport.config().max_connections_per_peer),
+            slots: SlotTable::new(transport.config().max_connections_per_peer * 3 / 4),
+            control: SlotTable::new(CONTROL_PLACES),
             transport,
             liveness,
         }
@@ -322,21 +377,14 @@ impl TailscaleLink {
         &self.transport
     }
 
-    /// Take one of the peer's connection slots, then connect and select
-    /// `protocol`. The connection holds the returned slot until both are
-    /// dropped (connection first).
+    /// Connect and select `protocol`. The connection holds the returned part
+    /// of `place` until both are dropped (connection first).
     async fn connect(
         &self,
-        target: &DialTarget,
+        peer: &TailscalePeer,
         protocol: &[u8],
+        place: Place,
     ) -> Result<(MeshConn, OwnedSemaphorePermit), LinkError> {
-        let DialTarget::Tailscale(peer) = target else {
-            return Err(LinkError::Connect("not a tailnet dial target".into()));
-        };
-        let place = self
-            .slots
-            .take(peer.peer_id, self.transport.config().request_timeout)
-            .await?;
         // Every error before the selection is answered happens before any
         // application data is sent.
         let conn = self
@@ -391,6 +439,13 @@ impl<T: FrameRecv> FrameRecv for Held<T> {
     }
 }
 
+fn tailnet_peer(target: &DialTarget) -> Result<&TailscalePeer, LinkError> {
+    match target {
+        DialTarget::Tailscale(peer) => Ok(peer),
+        DialTarget::Iroh(_) => Err(LinkError::Connect("not a tailnet dial target".into())),
+    }
+}
+
 /// Classify a tailnet error on an established connection (connection
 /// setup errors are [`LinkError::Connect`] in [`TailscaleLink::connect`]).
 fn tailscale_error(e: MeshTailscaleError) -> LinkError {
@@ -401,6 +456,7 @@ fn tailscale_error(e: MeshTailscaleError) -> LinkError {
         // The request was sent and the connection's `request_timeout` ran
         // out: a slow answer, not a lost peer.
         other if other.is_request_timeout() => LinkError::TimedOut(other.to_string()),
+        MeshTailscaleError::PeerSilent(_) => LinkError::Silent(e.to_string()),
         other => LinkError::Transport(other.to_string()),
     }
 }
@@ -433,7 +489,9 @@ impl Link for TailscaleLink {
         target: &DialTarget,
         outbound: &Outbound<'_>,
     ) -> Result<Vec<u8>, LinkError> {
-        let (mut conn, slot) = self.connect(target, ALPN_SCHEDULER).await?;
+        let peer = tailnet_peer(target)?;
+        let place = place_for(outbound, peer.peer_id, &self.slots, &self.control).await?;
+        let (mut conn, slot) = self.connect(peer, ALPN_SCHEDULER, place).await?;
         // Handshake done and protocol selected: build the frame now.
         let frame = outbound.frame();
         let answer = match outbound.limits() {
@@ -456,7 +514,9 @@ impl Link for TailscaleLink {
     }
 
     async fn open_stream(&self, target: &DialTarget) -> Result<StreamIo, LinkError> {
-        let (conn, slot) = self.connect(target, ALPN_STREAM).await?;
+        let peer = tailnet_peer(target)?;
+        let place = self.slots.take(peer.peer_id).await?;
+        let (conn, slot) = self.connect(peer, ALPN_STREAM, place).await?;
         let io = conn
             .into_stream()
             .map_err(|e| LinkError::Connect(e.to_string()))?;

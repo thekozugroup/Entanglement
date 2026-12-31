@@ -4,10 +4,11 @@ use crate::capability::{CapTable, CapabilityContext, NetLiveness, WasiGrants};
 use crate::errors::HostError;
 use crate::lookup::NameLookup;
 use crate::net::Via;
+use crate::socket_create::OpenSockets;
 use crate::udp_inbound::InboundRules;
 use entangle_types::{plugin_id::PluginId, tier::Tier};
 use wasmtime::component::ResourceTable;
-use wasmtime::{StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Engine, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{DirPerms, FilePerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 /// Default cap on the size a single guest linear memory may grow to (256 MiB).
@@ -20,6 +21,13 @@ pub const DEFAULT_INSTANCES_LIMIT: usize = 64;
 pub const DEFAULT_TABLES_LIMIT: usize = 64;
 /// Default cap on the number of linear memories a store may create.
 pub const DEFAULT_MEMORIES_LIMIT: usize = 16;
+
+/// Most bytes one host call may allocate on the host to take over values from
+/// the guest (128 MiB). wasmtime 36 would allow 2 GiB.
+pub const MAX_HOSTCALL_BYTES: usize = 128 * 1024 * 1024;
+/// Most random bytes a guest may ask for in one call (64 MiB). wasmtime-wasi 36
+/// would allow 2 GiB.
+pub const MAX_RANDOM_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Maximum number of log lines retained per invocation (excluding the
 /// truncation marker).
@@ -79,7 +87,17 @@ impl ResourceLimits {
     }
 }
 
-/// Per-plugin host state stored inside a Wasmtime [`Store`][wasmtime::Store].
+/// A store for one instance, with the caps of `state` on what the guest
+/// allocates (instantiation-time memories included) and
+/// [`MAX_HOSTCALL_BYTES`] on what its host calls allocate.
+pub(crate) fn guest_store(engine: &Engine, state: HostState) -> Store<HostState> {
+    let mut store = Store::new(engine, state);
+    store.limiter(|s| &mut s.limits);
+    store.set_hostcall_fuel(MAX_HOSTCALL_BYTES);
+    store
+}
+
+/// Per-plugin host state stored inside a Wasmtime [`Store`].
 ///
 /// Implements [`WasiView`] so that `wasmtime_wasi::p2::add_to_linker_async`
 /// can wire up the WASI 0.2 host implementations.
@@ -112,8 +130,11 @@ pub struct HostState {
     /// How the guest's name lookups are answered (see `crate::lookup`).
     pub(crate) lookup: NameLookup,
     /// Which sources its UDP sockets may receive from (see
-    /// `crate::udp_inbound`); `None` (no network grant): none.
+    /// `crate::udp_inbound`); `None` (no network grant): none, and it may
+    /// not open a socket either (see `crate::socket_create`).
     pub(crate) inbound: Option<InboundRules>,
+    /// The sockets it has open.
+    pub(crate) sockets: OpenSockets,
     /// The chunk channels of a streaming invocation (`stream-plugin` world);
     /// `None` for a one-shot call.
     pub(crate) stream: Option<crate::stream::StreamPort>,
@@ -138,12 +159,15 @@ impl HostState {
     /// `capability.fetch` is refused.
     pub fn with_limits(plugin_id: PluginId, effective_tier: Tier, limits: ResourceLimits) -> Self {
         let mut builder = WasiCtxBuilder::new();
+        builder.max_random_size(MAX_RANDOM_BYTES);
         // Plugin stdout/stderr become log events for this plugin (see
         // `crate::output`), visible with `entangle logs <plugin-id>`.
         let (out, err) = crate::output::CapturedOutput::pair(&plugin_id);
         builder.stdout(out).stderr(err);
         // No network: no TCP, no UDP, no DNS (addresses are denied by
-        // default too; this makes the refusal explicit).
+        // default too; this makes the refusal explicit). wasmtime-wasi 36
+        // asks these switches when a socket is used; that none is opened is
+        // decided in `crate::socket_create`.
         builder
             .allow_tcp(false)
             .allow_udp(false)
@@ -177,6 +201,7 @@ impl HostState {
         hash_seed: Option<u128>,
     ) -> Result<Self, HostError> {
         let mut builder = WasiCtxBuilder::new();
+        builder.max_random_size(MAX_RANDOM_BYTES);
         if let Some(seed) = hash_seed {
             builder.insecure_random_seed(seed);
         }
@@ -260,6 +285,7 @@ impl HostState {
             caps: CapTable::new(ctx, plugin_id.clone()),
             lookup,
             inbound,
+            sockets: OpenSockets::default(),
             plugin_id,
             effective_tier,
             log_buffer: Vec::new(),
@@ -301,8 +327,6 @@ impl HostState {
     }
 }
 
-// wasmtime-wasi 43: WasiView has a single `ctx(&mut self) -> WasiCtxView<'_>`
-// method. `ResourceTable` is now embedded inside WasiCtxView alongside WasiCtx.
 impl WasiView for HostState {
     fn ctx(&mut self) -> WasiCtxView<'_> {
         WasiCtxView {
@@ -407,6 +431,26 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn one_request_for_random_bytes_is_bounded() {
+        use wasmtime_wasi::p2::bindings::random::{insecure, random};
+        let mut with_grants = HostState::with_capabilities(
+            test_state().plugin_id,
+            Tier::Pure,
+            ResourceLimits::default(),
+            &WasiGrants::default(),
+            None,
+            None,
+        )
+        .unwrap();
+        for state in [&mut test_state(), &mut with_grants] {
+            let rng = state.ctx().ctx.random();
+            assert_eq!(random::Host::get_random_bytes(rng, 32).unwrap().len(), 32);
+            assert!(random::Host::get_random_bytes(rng, MAX_RANDOM_BYTES + 1).is_err());
+            assert!(insecure::Host::get_insecure_random_bytes(rng, MAX_RANDOM_BYTES + 1).is_err());
+        }
     }
 
     #[test]

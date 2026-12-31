@@ -21,6 +21,7 @@
 /crates/entangle-sdk/                @thekozugroup
 /crates/entangle-aot/                @thekozugroup
 /crates/entangle-fsutil/             @thekozugroup
+/crates/entangle-inference/          @thekozugroup
 /crates/entangle-observability/      @thekozugroup
 
 # role: mesh-lead

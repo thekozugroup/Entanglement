@@ -13,8 +13,8 @@ use std::{
 
 use bytes::Bytes;
 use entangle_agent_host::{
-    generate_bearer_token, AuditOutcome, Gateway, GatewayConfig, GatewayHandle, McpServerSpec,
-    Policy,
+    generate_bearer_token, AuditOutcome, Gateway, GatewayConfig, GatewayHandle, HeadersHelper,
+    HelperEnvironment, McpServerSpec, Policy, ServerSettings,
 };
 use http_body_util::{BodyExt, Full};
 use hyper::{
@@ -54,6 +54,11 @@ enum Mode {
     Redirect,
     /// 500.
     Broken,
+    /// 401 unless the request has the header `x-key` with this value.
+    Key(&'static str),
+    /// As `Key`; with the right key, 403 unless the session was opened with
+    /// that key too.
+    BoundKey(&'static str),
     /// A stream that ends without the answer.
     SseNoAnswer,
     /// `initialize` is accepted but never answered.
@@ -180,8 +185,11 @@ async fn handle(
     }
     let rpc_method = body["method"].as_str().unwrap_or("");
     let id = body.get("id").cloned();
-    // Everything after the handshake must carry the session.
-    let has_session = headers.get("mcp-session-id").map(String::as_str) == Some("sess-1");
+    // Everything after the handshake must carry the session, whose id holds
+    // the key it was opened with.
+    let key = headers.get("x-key").map_or("", String::as_str);
+    let session = headers.get("mcp-session-id").map(String::as_str);
+    let has_session = session.is_some_and(|s| s.starts_with("sess-1"));
     if rpc_method != "initialize" && id.is_some() && !has_session && body.get("method").is_some() {
         return Ok(full(400, None, None, "missing session"));
     }
@@ -202,7 +210,10 @@ async fn handle(
                 json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
                        "serverInfo": {"name": "mock", "version": "1"}}),
             ),
-            Some("sess-1"),
+            Some(&match &*mode.lock() {
+                Mode::BoundKey(_) => format!("sess-1-{key}"),
+                _ => "sess-1".to_owned(),
+            }),
         ),
         "tools/list" => json_resp(&ok(json!({"tools": [{"name": "echo"}]})), None),
         "tools/call" => {
@@ -225,6 +236,17 @@ async fn handle(
                     .body(http_body_util::Either::Left(Full::new(Bytes::new())))
                     .unwrap(),
                 Mode::Broken => full(500, None, None, "boom"),
+                Mode::Key(key) if headers.get("x-key").is_some_and(|k| k == key) => {
+                    json_resp(&answer, None)
+                }
+                Mode::BoundKey(k) if key == k => {
+                    if session.is_some_and(|s| s.ends_with(k)) {
+                        json_resp(&answer, None)
+                    } else {
+                        full(403, None, None, "not your session")
+                    }
+                }
+                Mode::Key(_) | Mode::BoundKey(_) => full(401, None, None, "who are you"),
                 Mode::Sse | Mode::SseNoAnswer => {
                     let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(16);
                     let events = [
@@ -997,4 +1019,231 @@ async fn the_session_delete_carries_the_protocol_version() {
     );
     // Configured headers go with it, the gateway token does not.
     assert_eq!(delete.headers["authorization"], "Bearer downstream-secret");
+}
+
+// ------------------------------------------------------------ headers helper
+
+/// A gateway for the mock whose server has the headers helper `command`, run
+/// in `dir`, and two configured headers. `codex`: with Codex's rules
+/// (`keep_authorization`, and no `new_session`) instead of Claude Code's.
+#[cfg(unix)]
+async fn fixture_with_helper(command: &str, dir: &std::path::Path, codex: bool) -> Fixture {
+    let mock = Mock::start().await;
+    let token = generate_bearer_token();
+    let configured = [("Authorization", "configured"), ("X-Key", "configured")];
+    let spec = McpServerSpec::Http {
+        url: mock.url(),
+        headers: configured.map(|(k, v)| (k.into(), v.into())).into(),
+    };
+    let settings = ServerSettings {
+        headers_helper: Some(HeadersHelper {
+            command: command.into(),
+            direct: false,
+            cwd: Some(dir.to_str().unwrap().into()),
+            environment: HelperEnvironment::Inherited,
+            variables: BTreeMap::new(),
+            keep_authorization: codex,
+            new_session: !codex,
+        }),
+        ..ServerSettings::default()
+    };
+    let gw = Gateway::new(GatewayConfig {
+        bearer_token: token.clone(),
+        ..GatewayConfig::default()
+    })
+    .with_servers(BTreeMap::from([("remote".to_owned(), spec)]))
+    .with_server_settings(BTreeMap::from([("remote".to_owned(), settings)]))
+    .start()
+    .await
+    .unwrap();
+    Fixture { gw, token, mock }
+}
+
+/// Prints the content of the file `key` as `X-Key`, notes the run in `runs`,
+/// and fails when there is no such file.
+#[cfg(unix)]
+const PRINT_KEY: &str = r#"echo run >> runs; k=$(cat key) || exit 1
+printf '{"X-Key": "%s", "Authorization": "helper"}' "$k""#;
+
+#[cfg(unix)]
+fn runs(dir: &std::path::Path) -> usize {
+    std::fs::read_to_string(dir.join("runs"))
+        .unwrap()
+        .lines()
+        .count()
+}
+
+/// One run serves the whole session; its headers replace configured ones of
+/// the same name.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_headers_of_a_helper_are_sent_with_every_request() {
+    for (codex, authorization) in [(false, "helper"), (true, "configured")] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("key"), "k1").unwrap();
+        let f = fixture_with_helper(PRINT_KEY, dir.path(), codex).await;
+        f.mock.set(Mode::Key("k1"));
+        post(&f, &init()).await;
+        for id in 2..4 {
+            let r = post(&f, &call(id, "hello")).await;
+            assert_eq!(text_of(&r), "hello", "{:?}", r.body);
+        }
+        f.gw.shutdown().await;
+        let seen = f.mock.seen.lock().clone();
+        assert_eq!(seen.last().unwrap().method, "DELETE");
+        for request in seen {
+            assert_eq!(request.headers["x-key"], "k1");
+            assert_eq!(request.headers["authorization"], authorization);
+        }
+        assert_eq!(runs(dir.path()), 1);
+    }
+}
+
+/// After a 401 the helper runs again; the request is repeated once, and only
+/// with other headers.
+#[cfg(unix)]
+#[tokio::test]
+async fn refused_headers_are_renewed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("key");
+    std::fs::write(&key, "k1").unwrap();
+    let f = fixture_with_helper(PRINT_KEY, dir.path(), false).await;
+    post(&f, &init()).await;
+    let calls = |f: &Fixture| downstream_call_ids(f).len();
+
+    f.mock.set(Mode::Key("k2"));
+    std::fs::write(&key, "k2").unwrap();
+    let r = post(&f, &call(2, "renewed")).await;
+    assert_eq!(text_of(&r), "renewed", "{:?}", r.body);
+    assert_eq!((runs(dir.path()), calls(&f)), (2, 2));
+
+    // The helper has nothing new: the refusal is the answer.
+    f.mock.set(Mode::Key("k3"));
+    let r = post(&f, &call(3, "x")).await;
+    let msg = r.body["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("ENTANGLE-E0671") && msg.contains("401"),
+        "{msg}"
+    );
+    assert_eq!((runs(dir.path()), calls(&f)), (3, 3));
+
+    // New headers that are refused too are not tried again.
+    std::fs::write(&key, "wrong").unwrap();
+    let r = post(&f, &call(4, "x")).await;
+    assert!(r.body["error"]["message"].as_str().unwrap().contains("401"));
+    assert_eq!((runs(dir.path()), calls(&f)), (4, 5));
+    f.gw.shutdown().await;
+}
+
+/// The server never sees a request without the headers, and the agent sees
+/// neither the command nor its output.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_helper_stops_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture_with_helper("echo S3CRET; cat key", dir.path(), false).await;
+    for (id, msg) in [(1, init()), (2, call(2, "x"))] {
+        let r = post(&f, &msg).await;
+        assert_eq!(r.body["id"], id);
+        let msg = r.body["error"]["message"].as_str().unwrap();
+        assert!(
+            msg.starts_with("ENTANGLE-E0746") && msg.contains("'remote'"),
+            "{msg}"
+        );
+        assert!(!msg.contains("S3CRET"), "{msg}");
+    }
+    assert!(f.mock.seen.lock().is_empty());
+    // It works once the helper does.
+    std::fs::write(dir.path().join("key"), "").unwrap();
+    let r = post(&f, &init()).await;
+    let msg = r.body["error"]["message"].as_str().unwrap();
+    assert!(msg.starts_with("ENTANGLE-E0747"), "{msg}");
+    f.gw.shutdown().await;
+}
+
+/// A server that accepts a session only with the key that opened it. For
+/// Claude Code the renewal opens a new session at once. For Codex it stays in
+/// the old one, and the next request opens a new one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_bound_to_its_headers_is_opened_again() {
+    for codex in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        std::fs::write(&key, "k1").unwrap();
+        let f = fixture_with_helper(PRINT_KEY, dir.path(), codex).await;
+        f.mock.set(Mode::BoundKey("k1"));
+        let r = post(&f, &call(1, "first")).await;
+        assert_eq!(text_of(&r), "first", "{:?}", r.body);
+
+        f.mock.set(Mode::BoundKey("k2"));
+        std::fs::write(&key, "k2").unwrap();
+        let r = post(&f, &call(2, "renewed")).await;
+        if codex {
+            let msg = r.body["error"]["message"].as_str().unwrap();
+            assert!(msg.contains("E0671") && msg.contains("403"), "{msg}");
+        } else {
+            assert_eq!(text_of(&r), "renewed", "{:?}", r.body);
+            assert_eq!(runs(dir.path()), 2);
+        }
+        for id in 3..5 {
+            let r = post(&f, &call(id, "again")).await;
+            assert_eq!(text_of(&r), "again", "{codex}: {:?}", r.body);
+        }
+        let opened: Vec<String> = (f.mock.posts().iter())
+            .filter(|s| s.body["method"] == "initialize")
+            .map(|s| s.headers["x-key"].clone())
+            .collect();
+        assert_eq!(opened, ["k1", "k2"], "{codex}");
+        f.gw.shutdown().await;
+    }
+}
+
+/// Requests refused at the same time share one run of the helper, whatever
+/// comes out of it, and a request the server allows does not wait for it.
+#[cfg(unix)]
+#[tokio::test]
+async fn refused_requests_share_one_run_and_hold_up_no_other() {
+    // The helper waits at the second run until the test lets it go on.
+    const WAIT: &str = r#"echo run >> runs; [ ! -e hold ] || cat hold > /dev/null
+k=$(cat key) || exit 1; printf '{"X-Key": "%s"}' "$k""#;
+    for (printed, answer) in [
+        (Some("k1"), "401"),
+        (None, "ENTANGLE-E0746"),
+        (Some("k2"), "together"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, hold) = (dir.path().join("key"), dir.path().join("hold"));
+        std::fs::write(&key, "k1").unwrap();
+        let f = Arc::new(fixture_with_helper(WAIT, dir.path(), false).await);
+        post(&f, &init()).await;
+        let made = std::process::Command::new("mkfifo").arg(&hold).status();
+        assert!(made.unwrap().success());
+        f.mock.set(Mode::Key("k2"));
+        match printed {
+            Some(k) => std::fs::write(&key, k).unwrap(),
+            None => std::fs::remove_file(&key).unwrap(),
+        }
+        let refused: Vec<_> = (1..7)
+            .map(|id| {
+                let f = f.clone();
+                tokio::spawn(async move { post(&f, &call(id, "together")).await })
+            })
+            .collect();
+        wait_for_calls(&f, 6).await;
+        // The helper runs now and cannot end, so this one overtakes it.
+        let list = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/list"});
+        let r = post(&f, &list).await;
+        assert!(r.body["result"]["tools"].is_array(), "{:?}", r.body);
+        assert!(refused.iter().all(|r| !r.is_finished()));
+
+        let release = tokio::task::spawn_blocking(move || std::fs::write(hold, ""));
+        for r in refused {
+            let r = r.await.unwrap();
+            assert!(r.body.to_string().contains(answer), "{:?}", r.body);
+        }
+        release.await.unwrap().unwrap();
+        assert_eq!(runs(dir.path()), 2, "{answer}");
+        Arc::into_inner(f).unwrap().gw.shutdown().await;
+    }
 }

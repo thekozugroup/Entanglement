@@ -30,7 +30,6 @@ use entangle_rpc::{
 };
 use entangle_runtime::Kernel;
 use entangle_scheduler::{Dispatcher, NodeCapabilities, SubmitError, WorkerPool, Workload};
-use entangle_signing::Keyring;
 use entangle_types::{
     peer_id::PeerId,
     plugin_id::PluginId,
@@ -216,7 +215,7 @@ fn rpc_client() -> RpcClient {
 
 pub(super) fn build_kernel() -> anyhow::Result<Kernel> {
     let kr_path = config::keyring_path();
-    let keyring = Keyring::load(&kr_path)?;
+    let keyring = config::load_keyring(&kr_path)?;
     Kernel::new(config::kernel_config()?, keyring)
         .map_err(|e| anyhow::anyhow!("failed to build kernel: {e}"))
 }
@@ -491,7 +490,8 @@ fn print_dispatch_output(r: &ComputeDispatchResult, a: &DispatchArgs) -> anyhow:
     }
 }
 
-/// The text report of a result, with or without its `Output:` line.
+/// The text report of a result, with or without its `Output:` line. An error
+/// is text that another node chose, so its control characters are escaped.
 fn write_report(
     w: &mut dyn std::io::Write,
     r: &ComputeDispatchResult,
@@ -755,6 +755,7 @@ async fn dispatch_local(a: &DispatchArgs, params: ComputeDispatchParams) -> anyh
 #[cfg(test)]
 mod tests {
     use super::*;
+    use entangle_rpc::methods::{ComputeAttempt, ComputeReplica};
 
     #[derive(clap::Parser)]
     struct Cli {
@@ -767,6 +768,58 @@ mod tests {
         let mut full = vec!["dispatch", "0123456789abcdef0123456789abcdef/demo@0.1.0"];
         full.extend_from_slice(argv);
         Cli::try_parse_from(full).expect("args").a
+    }
+
+    /// An error of a remote worker or plugin stays one line of the report and
+    /// controls nothing.
+    #[test]
+    fn errors_in_the_report_cannot_control_the_terminal() {
+        let error = Some("bad\x1b[2K\rAttempt: forged\nReplica: forged".to_owned());
+        let attempt = |attempt_error: Option<String>| ComputeAttempt {
+            replica: 0,
+            peer: "aa".into(),
+            remote: true,
+            kind: "first".into(),
+            cause: None,
+            outcome: "failed".into(),
+            error: attempt_error,
+            elapsed_ms: 5,
+        };
+        let replica = |replica_error: Option<String>| ComputeReplica {
+            peer: "aa".into(),
+            remote: true,
+            status: "failed".into(),
+            error: replica_error,
+            observed_policy_hash: None,
+            output_bytes: None,
+            component: None,
+            component_match: None,
+        };
+        let result = ComputeDispatchResult {
+            chosen_peer: "aa".into(),
+            score: 1.0,
+            reason: "best".into(),
+            output: b"out".to_vec(),
+            task_id: None,
+            policy_hash: None,
+            replicas: vec![replica(error.clone()), replica(None)],
+            pair_agreement: None,
+            spot_check: None,
+            attempts: vec![attempt(error), attempt(None), attempt(None)],
+            executed_component: None,
+            flaky: false,
+        };
+        let mut report = Vec::new();
+        write_report(&mut report, &result, true).expect("write");
+        let report = String::from_utf8(report).expect("text");
+        let escaped = "bad\\u{1b}[2K\\rAttempt: forged\\nReplica: forged";
+        for line in [
+            format!("Attempt: replica 0 first on aa (remote) failed after 5ms: {escaped}"),
+            format!("Replica: aa (remote) failed: {escaped}"),
+        ] {
+            assert!(report.lines().any(|l| l == line), "{report}");
+        }
+        assert!(!report.contains(['\x1b', '\r']), "{report}");
     }
 
     #[test]

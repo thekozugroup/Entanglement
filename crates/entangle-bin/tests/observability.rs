@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use entangle_bin::config::MetricsSection;
 use entangle_bin::metrics_server::{MetricsServer, CONTENT_TYPE_PROMETHEUS, MAX_CONNECTIONS};
@@ -21,7 +21,8 @@ use entangle_peers::{PeerStore, TrustedPeer};
 use entangle_rpc::methods::{ComputeDispatchParams, DiagMeshParams};
 use entangle_runtime::{Kernel, KernelConfig};
 use entangle_scheduler::{
-    Dispatcher, PeerDirectory, RemoteDispatch, RemoteTaskServer, StaticAllowlist, WorkerPool,
+    Dispatcher, PeerDirectory, RemoteDispatch, RemoteTaskServer, ReportStatus, StaticAllowlist,
+    WorkerInfo, WorkerPool,
 };
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::capability::CapabilityKind;
@@ -727,6 +728,51 @@ fn trusted(id: PeerId, key: [u8; 32], name: &str) -> TrustedPeer {
     TrustedPeer::new(id, hex::encode(key), name.into())
 }
 
+/// `diag/mesh` says when another host holds this node's mDNS name.
+#[tokio::test]
+async fn diag_mesh_reports_a_contested_mdns_name() {
+    use entangle_mesh_local::{Discovery, DiscoveryConfig};
+    // Two hosts with one identity that announce different ports.
+    let announce = |port: u16| {
+        let discovery = Discovery::new(DiscoveryConfig::default())
+            .and_then(|d| d.with_service_type("_ent-t-diag._udp.local."))
+            .ok()?
+            .with_bound_transport([0; 32], vec![SocketAddr::from(([0, 0, 0, 0], port))]);
+        Some(Arc::new(discovery))
+    };
+    // Sandboxed CI may not allow the mDNS daemon to start.
+    let (Some(holder), Some(copy)) = (announce(7), announce(8)) else {
+        return;
+    };
+    let mut state = DaemonState::clone(&make_state(
+        Keyring::new(),
+        &Registry::new(),
+        PeerStore::new(),
+    ));
+    state.set_discovery(copy.clone());
+    let report = diag::mesh_report(&state, false, Duration::ZERO).await;
+    assert!(!report.mdns_name_contested);
+
+    holder.start_announcing().unwrap();
+    // The library asks for the name for up to one second.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    copy.start_announcing().unwrap();
+    for _ in 0..200 {
+        if copy.name_contested() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if copy.name_contested() {
+        let report = diag::mesh_report(&state, false, Duration::ZERO).await;
+        assert!(report.mdns_name_contested);
+    } else {
+        eprintln!("no multicast on this host; the contested case is not tested");
+    }
+    copy.shutdown().unwrap();
+    holder.shutdown().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn diag_mesh_reports_paths_and_probes_round_trips() {
     // Two real endpoints: A is "us", B serves tasks and trusts A, C trusts
@@ -825,12 +871,31 @@ async fn diag_mesh_reports_paths_and_probes_round_trips() {
     )
     .await
     .unwrap();
-    let (_live_tx, live_rx) = watch::channel(snapshot(
+    let stopped = snapshot(
         Some(TailnetState::Stopped {
             reason: "NeedsLogin".into(),
         }),
         2,
-    ));
+    );
+    let (_live_tx, live_rx) = watch::channel(LivenessSnapshot {
+        since: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+        ..stopped
+    });
+    // What the last question for a report of B came to.
+    pool.upsert(WorkerInfo {
+        peer_id: b.local_peer_id(),
+        display_name: "node-b".into(),
+        cpu_cores: 1.0,
+        memory_bytes: 0,
+        gpu: None,
+        npu: None,
+        network_bandwidth_bps: 0,
+        rtt_ms: 1,
+        load: 0.0,
+        cost: 1.0,
+        custom: Default::default(),
+    });
+    pool.set_report_status(&b.local_peer_id(), ReportStatus::Failed);
     let state = Arc::new(
         DaemonState::new(
             kernel_a,
@@ -889,8 +954,13 @@ async fn diag_mesh_reports_paths_and_probes_round_trips() {
         (tail.state.as_str(), tail.reason.as_deref()),
         ("stopped", Some("NeedsLogin"))
     );
+    assert_eq!(tail.since_unix_secs, Some(1_700_000_000));
+    assert!(tail.since_secs.is_some_and(|s| s > 0), "{tail:?}");
     assert_eq!(plain.peers.len(), 4);
     let by_name = |name: &str| plain.peers.iter().find(|p| p.display_name == name).unwrap();
+    let asked = by_name("node-b").worker.as_ref().expect("a worker");
+    assert_eq!(asked.report, "failed");
+    assert!(asked.question_age_secs.is_some(), "{asked:?}");
     assert!(by_name("node-b").paths.iter().any(|p| p.transport == "iroh"
         && p.address.as_deref() == Some(&loopback_peer(&b).addr.to_string())));
     assert!(
@@ -1194,8 +1264,23 @@ async fn diag_mesh_shows_the_chosen_transport_and_probes_the_tailnet_path() {
         Some(2.0),
         "the request and the probe both arrived over the tailnet"
     );
-    a_ts.shutdown().await;
+    assert!(b.route.as_ref().is_some_and(|r| r.unanswered.is_empty()));
+
+    // B is gone: the next routed request gets no answer, and the report names
+    // the transport it was tried on.
     b_ts.shutdown().await;
+    let frame = ControlFrame {
+        task_id: [2; 16],
+        action: ControlAction::Cancel,
+    };
+    let answer = remote
+        .send_control(peer(&id_b), frame, Duration::from_secs(2))
+        .await;
+    assert!(answer.is_err(), "{answer:?}");
+    let report = diag::mesh_report(&state, false, Duration::ZERO).await;
+    let route = report.peers[0].route.as_ref().expect("a route section");
+    assert_eq!(route.unanswered, ["tailscale"]);
+    a_ts.shutdown().await;
 }
 
 /// The daemon's own stream server counts the stalls of the streams it runs in
@@ -1278,4 +1363,25 @@ async fn a_stalled_stream_shows_in_the_daemon_metrics() {
     .await
     .expect("the stall is counted");
     assert_eq!(stalled(), Some(1.0));
+}
+
+/// `mesh/peers` says how long ago a paired peer that no sighting knows last
+/// answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn mesh_peers_shows_when_a_peer_last_answered() {
+    let store = PeerStore::new();
+    let key = [1u8; 32];
+    let id = PeerId::from_public_key_bytes(&key);
+    store.add(trusted(id, key, "desk")).unwrap();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    store.record_last_seen(&[(id, now - 3_600)]).unwrap();
+    let state = make_state(Keyring::new(), &Registry::new(), store);
+    let request = r#"{"jsonrpc":"2.0","id":1,"method":"mesh/peers"}"#;
+    let reply = entangle_bin::methods::dispatch(request, &state).await;
+    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    let ago = reply["result"]["peers"][0]["last_seen_secs_ago"].as_u64();
+    assert!(ago.is_some_and(|s| (3_600..4_000).contains(&s)), "{reply}");
 }

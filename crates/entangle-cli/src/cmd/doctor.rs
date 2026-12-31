@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::cmd::trusted_executors;
 use crate::config::{self, entangle_dir};
 use entangle_peers::{PeerStore, TrustLevel};
-use entangle_signing::{IdentityKeyPair, Keyring};
+use entangle_signing::{IdentityKeyPair, Keyring, RevocationSet};
 
 // ---------------------------------------------------------------------------
 // Result types
@@ -144,9 +144,9 @@ fn check_identity_perms() -> CheckResult {
 /// loads it. The multi-node start-up rule is left to the peers check.
 fn check_config() -> CheckResult {
     let path = config::config_path();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    let text = match entangle_bin::config::read_config_text(&path) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
             return CheckResult::warn(
                 "config",
                 "not present (using defaults)",
@@ -157,9 +157,20 @@ fn check_config() -> CheckResult {
     };
     let checked = toml::from_str::<entangle_bin::config::Config>(&text)
         .map_err(|e| e.to_string().trim_end().to_owned())
-        .and_then(|cfg| cfg.validate().map_err(|e| format!("{e:#}")));
+        .and_then(|cfg| match cfg.validate() {
+            Ok(()) => Ok(cfg.agent),
+            Err(e) => Err(format!("{e:#}")),
+        });
     match checked {
-        Ok(()) => CheckResult::ok("config", path.display().to_string()),
+        Ok(agent) => match crate::cmd::agent_limits::SessionLimits::check(&agent) {
+            Ok(()) => CheckResult::ok("config", path.display().to_string()),
+            // The daemon ignores these values.
+            Err(e) => CheckResult::fail(
+                "config",
+                "`entangle agent run` would refuse this file",
+                format!("{}: {e:#}", path.display()),
+            ),
+        },
         Err(e) => CheckResult::fail(
             "config",
             "ENTANGLE-E0882: the daemon would refuse this file",
@@ -174,7 +185,8 @@ fn check_config() -> CheckResult {
 
 fn check_keyring() -> CheckResult {
     let path = config::keyring_path();
-    match Keyring::load(&path) {
+    // Only counts the entries; `check_revoked_publishers` reports the revoked keys.
+    match Keyring::load(&path, &RevocationSet::new()) {
         Err(e) => CheckResult::fail(
             "keyring",
             "unusable: no plugin can be loaded, and the daemon does not start",
@@ -191,6 +203,18 @@ fn check_keyring() -> CheckResult {
     }
 }
 
+fn check_revoked_publishers() -> CheckResult {
+    let name = "revoked-publishers";
+    match config::load_revocations() {
+        Err(e) => CheckResult::fail(
+            name,
+            "unusable: no plugin can be loaded, and the daemon does not start",
+            e.to_string(),
+        ),
+        Ok(set) => CheckResult::ok(name, format!("{} revoked key(s)", set.revoked_keys().len())),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Check 5 — peers
 // ---------------------------------------------------------------------------
@@ -201,23 +225,24 @@ fn check_peers() -> CheckResult {
 
     let multi_node = cfg.mesh.multi_node;
 
-    if !peers_path.exists() {
-        if multi_node {
-            return CheckResult::warn(
-                "peers",
-                "multi_node enabled but peers.toml absent",
-                "daemon will refuse to start — run `entangle pair` to add peers",
-            );
-        }
-        return CheckResult::ok("peers", "absent (single-node mode)");
-    }
-
+    // Opened first: `exists()` is also false for a link whose target is
+    // missing, and that is a file that cannot be used, not an absent one.
     match PeerStore::open(&peers_path) {
         Err(e) => CheckResult::fail(
             "peers",
             "peers.toml cannot be used: every peer is refused",
             format!("fix {}: {}", peers_path.display(), one_line(&e)),
         ),
+        Ok(_) if !peers_path.exists() => {
+            if multi_node {
+                return CheckResult::warn(
+                    "peers",
+                    "multi_node enabled but peers.toml absent",
+                    "daemon will refuse to start — run `entangle pair` to add peers",
+                );
+            }
+            CheckResult::ok("peers", "absent (single-node mode)")
+        }
         Ok(store) => {
             let trusted = store.trusted_count();
             let all = store.list();
@@ -343,48 +368,49 @@ fn check_dir_perms() -> CheckResult {
 // ---------------------------------------------------------------------------
 
 fn check_rust_toolchain() -> CheckResult {
-    // RUSTC_VERSION may be injected by a build script; fall back to shelling out.
-    let v = option_env!("RUSTC_VERSION")
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            std::process::Command::new("rustc")
-                .arg("--version")
-                .output()
-                .ok()
-                .and_then(|o| String::from_utf8(o.stdout).ok())
-                .unwrap_or_else(|| "unknown".into())
-                .trim()
-                .to_string()
-        });
-    CheckResult::ok("rust-toolchain", v)
+    CheckResult::ok("rust-toolchain", super::version::TOOLCHAIN)
 }
 
 // ---------------------------------------------------------------------------
 // Check 8 — wasm32-wasip2
 // ---------------------------------------------------------------------------
 
+/// A plugin project pins an exact release, and for rustup that is another
+/// toolchain than an installed `stable`, with targets of its own.
 fn check_wasm_target() -> CheckResult {
-    let out = std::process::Command::new("rustup")
+    use super::{package::DEFAULT_TARGET, repro, scaffold};
+    const NAME: &str = "wasm32-wasip2";
+    let release = repro::installed_exact_release();
+    let mut rustup = std::process::Command::new("rustup");
+    rustup
         .args(["target", "list", "--installed"])
-        .output();
-    match out {
-        Err(_) => CheckResult::warn(
-            "wasm32-wasip2",
+        .env("RUSTUP_AUTO_INSTALL", "0");
+    if let Some(release) = &release {
+        rustup.args(["--toolchain", release]);
+    }
+    let Ok(out) = rustup.output() else {
+        return CheckResult::warn(
+            NAME,
             "rustup not found",
             "install rustup to build Wasm plugins",
-        ),
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            if stdout.contains("wasm32-wasip2") {
-                CheckResult::ok("wasm32-wasip2", "installed")
-            } else {
-                CheckResult::warn(
-                    "wasm32-wasip2",
-                    "not installed",
-                    "run: rustup target add wasm32-wasip2",
-                )
-            }
-        }
+        );
+    };
+    let of = release.as_ref().map_or_else(
+        || "the active toolchain".to_owned(),
+        |release| format!("Rust {release}"),
+    );
+    let installed = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|line| line.trim() == DEFAULT_TARGET);
+    if installed {
+        CheckResult::ok(NAME, format!("installed for {of}"))
+    } else {
+        let command = scaffold::toolchain_command(release.as_deref(), true).unwrap_or_default();
+        CheckResult::warn(
+            NAME,
+            format!("not installed for {of}"),
+            format!("run: {command}"),
+        )
     }
 }
 
@@ -392,19 +418,35 @@ fn check_wasm_target() -> CheckResult {
 // Checks 9 & 10 — daemon-reachable + daemon-version-match
 // ---------------------------------------------------------------------------
 
-async fn check_daemon() -> (CheckResult, CheckResult) {
+/// The two rows, and whether somebody listens on the socket (`None`: not known).
+async fn check_daemon() -> (CheckResult, CheckResult, Option<bool>) {
     let socket = entangle_rpc::Client::default_socket();
     let client = entangle_rpc::Client::new(&socket);
     let cli_version = env!("CARGO_PKG_VERSION");
 
     let version_result = client.version().await;
-    match version_result {
-        Err(ref e) if !socket.exists() => {
-            let _ = e; // suppress unused-var warning
+    // The kernel can check the permission before it looks for a listener, so a
+    // refusal for want of permission does not tell whether there is one.
+    let denied = matches!(
+        &version_result,
+        Err(entangle_rpc::RpcError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied
+    );
+    // Any other failure (no answer) needs a listener.
+    let listens = !matches!(
+        &version_result,
+        Err(entangle_rpc::RpcError::DaemonNotRunning(_))
+    );
+    let (reachable, vm) = match version_result {
+        Err(entangle_rpc::RpcError::DaemonNotRunning(_)) => {
+            let detail = if socket.exists() {
+                format!("nothing listens on {}", socket.display())
+            } else {
+                format!("socket {} absent", socket.display())
+            };
             let reachable = CheckResult::warn(
                 "daemon-reachable",
                 "not running (start with `entangled run`)",
-                format!("socket {} absent", socket.display()),
+                detail,
             );
             let vm = CheckResult::skip("daemon-version-match", "skipped (daemon not reachable)");
             (reachable, vm)
@@ -428,20 +470,85 @@ async fn check_daemon() -> (CheckResult, CheckResult) {
             };
             (reachable, vm)
         }
+    };
+    (reachable, vm, (!denied).then_some(listens))
+}
+
+/// Whether the daemon runs with the `[mesh] transports` of `config.toml`. It
+/// reads them once, at its start: after `entangle init` or `entangle config
+/// set` a daemon that was already running still uses the earlier ones.
+async fn check_daemon_transports(daemon_reachable: bool) -> CheckResult {
+    const NAME: &str = "daemon-transports";
+    if !daemon_reachable {
+        return CheckResult::skip(NAME, "skipped (daemon not reachable)");
+    }
+    let Ok(config) = config::load(&config::config_path()) else {
+        return CheckResult::skip(NAME, "skipped (see the config check)");
+    };
+    let client = entangle_rpc::Client::new(entangle_rpc::Client::default_socket());
+    match client.diag_mesh(Default::default()).await {
+        Ok(mesh) => daemon_transports(&mesh.transports_configured, &config.mesh.transports),
+        Err(e) => CheckResult::warn(NAME, "the daemon did not report them", e.to_string()),
     }
 }
 
-/// The user that the daemon runs as: the owner of the socket, which the daemon
-/// creates. This also works when the socket refuses this user.
-fn check_daemon_user() -> CheckResult {
-    use std::os::unix::fs::MetadataExt as _;
-    let socket = entangle_rpc::Client::default_socket();
-    daemon_user(std::fs::symlink_metadata(socket).ok().map(|m| m.uid()))
+fn daemon_transports(running: &[String], file: &[String]) -> CheckResult {
+    const NAME: &str = "daemon-transports";
+    let set = |names: &[String]| {
+        names
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let list = |names: std::collections::BTreeSet<String>| {
+        if names.is_empty() {
+            "no transport".to_owned()
+        } else {
+            names.into_iter().collect::<Vec<_>>().join(", ")
+        }
+    };
+    let (running, file) = (set(running), set(file));
+    if running == file {
+        return CheckResult::ok(NAME, format!("{}, as in config.toml", list(running)));
+    }
+    CheckResult::warn(
+        NAME,
+        format!(
+            "the daemon runs with {}, config.toml names {}",
+            list(running),
+            list(file)
+        ),
+        "restart the daemon to apply config.toml",
+    )
 }
 
-fn daemon_user(socket_owner: Option<u32>) -> CheckResult {
+/// The user that the daemon runs as: the owner of the socket, which the daemon
+/// creates. A socket that nobody listens on tells only about a daemon that has
+/// ended.
+fn check_daemon_user(listens: Option<bool>) -> CheckResult {
+    use std::os::unix::fs::MetadataExt as _;
+    if listens == Some(false) {
+        return CheckResult::skip("daemon-user", "no daemon listens on the socket");
+    }
+    let socket = entangle_rpc::Client::default_socket();
+    let owner = std::fs::symlink_metadata(socket).ok().map(|m| m.uid());
+    daemon_user(owner, listens.is_some())
+}
+
+fn daemon_user(socket_owner: Option<u32>, running: bool) -> CheckResult {
     match socket_owner {
         None => CheckResult::skip("daemon-user", "no daemon socket"),
+        Some(uid) if !running => {
+            let owner = match uid {
+                0 => "root".to_owned(),
+                uid => format!("uid {uid}"),
+            };
+            CheckResult::warn(
+                "daemon-user",
+                format!("the socket belongs to {owner}; not known whether a daemon runs"),
+                format!("run `entangle doctor` as {owner} to find out"),
+            )
+        }
         Some(0) => CheckResult::warn(
             "daemon-user",
             "the daemon runs as root and does not drop privileges",
@@ -485,6 +592,32 @@ fn check_os_sandbox(policy: entangle_runtime::os_sandbox::Policy) -> CheckResult
     }
 }
 
+/// Whether a tier-5 plugin that was granted some network destinations is
+/// limited to them here (spec §4.5).
+fn check_plugin_network(policy: entangle_runtime::os_sandbox::Policy) -> CheckResult {
+    use entangle_runtime::os_sandbox;
+    plugin_network_result(os_sandbox::plan_for(true, policy))
+}
+
+fn plugin_network_result(
+    plan: std::result::Result<entangle_sandbox::Plan, entangle_sandbox::SandboxError>,
+) -> CheckResult {
+    const NAME: &str = "plugin network";
+    match plan {
+        Ok(plan) if plan.is_degraded() => CheckResult::warn(
+            NAME,
+            "native plugins with network access run with reduced isolation",
+            plan.describe(),
+        ),
+        Ok(plan) => CheckResult::ok(NAME, plan.describe()),
+        Err(e) => CheckResult::warn(
+            NAME,
+            "native plugins with net.lan or net.wan will be refused on this host",
+            e.to_string(),
+        ),
+    }
+}
+
 /// Engage the sandbox for real on two trivial children.
 fn check_sandbox_trial(policy: entangle_runtime::os_sandbox::Policy) -> CheckResult {
     use entangle_runtime::os_sandbox::{self, TrialOutcome};
@@ -524,10 +657,13 @@ fn check_sandbox_trial(policy: entangle_runtime::os_sandbox::Policy) -> CheckRes
 
 /// What `entangle agent run` would engage on the agent subprocess here
 /// (spec §8.2). A different profile from the native-plugin one above: an
-/// agent keeps the network, the terminal and the user's environment.
+/// agent keeps the terminal and the user's environment.
 fn check_agent_sandbox() -> CheckResult {
     const NAME: &str = "agent sandbox";
-    agent_sandbox_result(NAME, &super::agent_sandbox::host_plan())
+    agent_sandbox_result(
+        NAME,
+        &super::agent_sandbox::host_plan(entangle_sandbox::AgentAccess::default()),
+    )
 }
 
 fn agent_sandbox_result(name: &'static str, plan: &entangle_sandbox::AgentPlan) -> CheckResult {
@@ -1082,6 +1218,7 @@ pub async fn run() -> anyhow::Result<()> {
         check_identity_perms(),
         check_config(),
         check_keyring(),
+        check_revoked_publishers(),
         check_peers(),
         check_revoked_tokens(),
         check_dir_perms(),
@@ -1090,14 +1227,16 @@ pub async fn run() -> anyhow::Result<()> {
     ];
     results.extend(check_trusted_executors());
 
-    let (daemon_reach, daemon_ver) = check_daemon().await;
+    let (daemon_reach, daemon_ver, listens) = check_daemon().await;
     let daemon_reachable = matches!(daemon_reach.status, Status::Ok);
     results.push(daemon_reach);
     results.push(daemon_ver);
-    results.push(check_daemon_user());
+    results.push(check_daemon_user(listens));
+    results.push(check_daemon_transports(daemon_reachable).await);
 
     let policy = sandbox_policy();
     results.push(check_os_sandbox(policy));
+    results.push(check_plugin_network(policy));
     results.push(check_sandbox_trial(policy));
     results.push(check_agent_sandbox());
     results.push(check_disk_space());
@@ -1147,9 +1286,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_network_of_native_plugins_is_reported() {
+        use entangle_sandbox::{Network, Platform, Policy, SandboxProfile};
+        let host = |net_namespace| entangle_sandbox::HostSupport {
+            platform: Platform::Linux,
+            landlock_abi: Some(7),
+            user_namespaces: net_namespace,
+            net_namespace,
+            nproc_per_namespace: net_namespace,
+            seccomp: true,
+            bubblewrap: None,
+            bubblewrap_runs: None,
+            sandbox_exec: None,
+        };
+        let result = |net_namespace, allow_unsandboxed| {
+            let profile = SandboxProfile::new("/p").network(Network::Scoped);
+            let policy = Policy { allow_unsandboxed };
+            plugin_network_result(entangle_sandbox::plan(
+                &profile,
+                &host(net_namespace),
+                policy,
+            ))
+        };
+        assert!(matches!(result(true, false).status, Status::Ok));
+        for (opt_out, text) in [(false, "will be refused"), (true, "reduced isolation")] {
+            let r = result(false, opt_out);
+            assert!(
+                matches!(&r.status, Status::Warn(m) if m.contains(text)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn only_a_root_daemon_is_a_warning() {
-        assert!(matches!(daemon_user(Some(0)).status, Status::Warn(_)));
-        assert!(matches!(daemon_user(Some(1000)).status, Status::Ok));
-        assert!(matches!(daemon_user(None).status, Status::Skip(_)));
+        assert!(matches!(daemon_user(Some(0), true).status, Status::Warn(_)));
+        assert!(matches!(daemon_user(Some(1000), true).status, Status::Ok));
+        assert!(matches!(daemon_user(None, true).status, Status::Skip(_)));
     }
 }

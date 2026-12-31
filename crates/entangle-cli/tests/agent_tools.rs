@@ -10,7 +10,7 @@
 #![cfg(unix)]
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use entangle_bin::{config, server, state::DaemonState};
@@ -24,6 +24,13 @@ use serde_json::{json, Value};
 #[path = "../../../tests/support/fake_exe.rs"]
 mod fake_exe;
 use fake_exe::write_executable;
+
+/// A `--config` file without servers. The file has to exist.
+fn no_servers(dir: &Path) -> PathBuf {
+    let path = dir.join("no-servers.json");
+    std::fs::write(&path, "{}").unwrap();
+    path
+}
 
 const HELLO: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
 
@@ -215,7 +222,7 @@ async fn agent_run(d: &Daemon, extra: &[&str], envs: &[(&str, &str)]) -> Run {
         .env("FAKE_AGENT_RESULT", &result)
         .env_remove("ENTANGLE_AGENT_SANDBOX_PROBE")
         .args(["agent", "run", "claude-code", "--config"])
-        .arg(project.join("none.json"))
+        .arg(no_servers(&project))
         .arg("--bin")
         .arg(&script)
         // The agent is this test binary: let the sandbox read and run it.

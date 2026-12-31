@@ -14,6 +14,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 entangle-types = { path = "../entangle-types" }
+entangle-fsutil = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 toml = { workspace = true }
@@ -21,7 +22,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 parking_lot = { workspace = true }
 camino = { workspace = true }
-rand_core = { workspace = true, features = ["getrandom"] }
+sha2 = { workspace = true }
+getrandom = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "process", "io-util", "sync", "time", "macros"] }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

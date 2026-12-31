@@ -11,6 +11,24 @@ use tokio::net::{unix::OwnedReadHalf, UnixStream};
 /// long enough to tolerate a daemon that's just started up.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long to wait before the next attempt to connect to a socket whose queue
+/// is full.
+const QUEUE_FULL_PAUSE: Duration = Duration::from_millis(10);
+
+/// Connect to `socket`. While the queue of connections that the daemon has not
+/// accepted yet is full, Linux refuses a non-blocking connect with `EAGAIN`:
+/// try again until there is a place. The caller limits the time.
+pub async fn connect_when_free(socket: &Path) -> std::io::Result<UnixStream> {
+    loop {
+        match UnixStream::connect(socket).await {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                tokio::time::sleep(QUEUE_FULL_PAUSE).await;
+            }
+            done => return done,
+        }
+    }
+}
+
 /// A typed JSON-RPC 2.0 client that connects to the `entangled` daemon over
 /// its Unix-domain socket.
 ///
@@ -55,12 +73,13 @@ impl Client {
         self.connect_timeout
     }
 
-    /// Return the default socket path: `$HOME/.entangle/sock`.
+    /// Return the default socket path, `~/.entangle/sock`
+    /// ([`entangle_fsutil::state_dir`]). It is empty if the home directory is
+    /// not known; every call then fails with the reason.
     pub fn default_socket() -> PathBuf {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
+        entangle_fsutil::state_dir()
+            .map(|dir| dir.join("sock"))
             .unwrap_or_default()
-            .join(".entangle/sock")
     }
 
     /// Low-level call: serialise `params`, send over UDS, deserialise result.
@@ -69,6 +88,9 @@ impl Client {
         method: &str,
         params: P,
     ) -> Result<R, RpcError> {
+        if self.socket_path.as_os_str().is_empty() {
+            entangle_fsutil::state_dir()?;
+        }
         if !self.socket_path.exists() {
             return Err(RpcError::DaemonNotRunning(self.socket_path.clone()));
         }
@@ -90,12 +112,19 @@ impl Client {
         }
 
         let stream =
-            tokio::time::timeout(self.connect_timeout, UnixStream::connect(&self.socket_path))
+            tokio::time::timeout(self.connect_timeout, connect_when_free(&self.socket_path))
                 .await
                 .map_err(|_| RpcError::ConnectTimeout {
                     socket: self.socket_path.clone(),
                     timeout: self.connect_timeout,
-                })??;
+                })?
+                .map_err(|e| match e.kind() {
+                    // A daemon that was killed leaves its socket file behind.
+                    ErrorKind::ConnectionRefused | ErrorKind::NotFound => {
+                        RpcError::DaemonNotRunning(self.socket_path.clone())
+                    }
+                    _ => e.into(),
+                })?;
         let (rd, mut wr) = stream.into_split();
 
         // Authenticate the connection first (see [`crate::auth`]). Without a
@@ -270,6 +299,14 @@ impl Client {
         self.call(method::PERMS_REVOKE, p).await
     }
 
+    /// `trust/apply-revocations` — have the daemon read its set of revoked
+    /// publisher keys again. When this returns no new call to one of their
+    /// plugins starts.
+    pub async fn trust_apply_revocations(&self) -> Result<TrustApplyRevocationsResult, RpcError> {
+        self.call(method::TRUST_APPLY_REVOCATIONS, serde_json::Value::Null)
+            .await
+    }
+
     /// `mesh/peers` — list peers seen on the mesh.
     pub async fn mesh_peers(&self) -> Result<MeshPeersResult, RpcError> {
         self.call(method::MESH_PEERS, serde_json::Value::Null).await
@@ -392,5 +429,22 @@ mod tests {
             }
             other => panic!("expected DaemonNotRunning, got: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_nobody_listens_on_yields_daemon_not_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists());
+        let err = Client::new(&socket).version().await.unwrap_err();
+        assert!(matches!(err, RpcError::DaemonNotRunning(p) if p == socket));
+
+        // A listener that does not answer is not a missing daemon.
+        std::fs::remove_file(&socket).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || listener.accept().map(drop));
+        let err = Client::new(&socket).version().await.unwrap_err();
+        assert!(!matches!(err, RpcError::DaemonNotRunning(_)), "{err:?}");
     }
 }

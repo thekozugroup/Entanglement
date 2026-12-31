@@ -344,8 +344,11 @@ fn concurrent_keyring_commands_lose_no_change() {
     second.extend((0..3).map(|i| run(&["keyring", "remove", &keys[i].fingerprint_hex()])));
     finish(second);
 
-    let ring =
-        entangle_signing::Keyring::load(&home.path().join(".entangle/keyring.toml")).unwrap();
+    let ring = entangle_signing::Keyring::load(
+        &home.path().join(".entangle/keyring.toml"),
+        &entangle_signing::RevocationSet::new(),
+    )
+    .unwrap();
     for (i, key) in keys.iter().enumerate() {
         assert_eq!(
             ring.lookup(&key.fingerprint()).is_some(),

@@ -26,6 +26,7 @@ use entangle_types::plugin_id::PluginId;
 use entangle_types::resource::{GpuRequirement, NpuRequirement};
 use serde::{Deserialize, Serialize};
 
+use crate::host_only::host_only_capability;
 use crate::stream::StreamServer;
 use crate::wire_resources::{backend_number, wire_custom, BACKENDS};
 use crate::worker::WorkerInfo;
@@ -405,13 +406,16 @@ impl NodeCapabilities {
         added.or_else(|| self.kernel.component(plugin))
     }
 
-    /// The report as of now.
+    /// The report as of now. It leaves out the plugins that never run for a
+    /// peer ([`crate::host_only`]); [`NodeCapabilities::knows`], which this
+    /// node uses for its own tasks, has them.
     pub fn report(&self) -> WorkerReport {
         let hw = &self.hardware;
         let mut plugins: Vec<ReportedPlugin> = self
             .kernel
             .inventory()
             .into_iter()
+            .filter(|p| host_only_capability(&self.kernel, &p.id).is_none())
             .map(|p| ReportedPlugin {
                 id: p.id.to_string(),
                 digest: p.digest,
@@ -542,7 +546,18 @@ mod tests {
         trailing.push(0);
         assert!(WorkerReport::decode(&trailing).is_err());
         assert!(WorkerReport::decode(&[]).is_err());
-        assert!(WorkerReport::decode(&vec![1; MAX_REPORT_BYTES + 1]).is_err());
+
+        // Nothing is wrong with this one but its size.
+        let mut big = report();
+        big.plugins = (0..256)
+            .map(|i| plugin(&format!("{PUBLISHER}/x@1.0.0-{i:03}{}", "a".repeat(170))))
+            .collect();
+        big.check().unwrap();
+        let bytes = postcard::to_allocvec(&big).unwrap();
+        assert!(bytes.len() > MAX_REPORT_BYTES);
+        let why = WorkerReport::decode(&bytes).unwrap_err().to_string();
+        assert!(why.contains("bytes, at most"), "{why}");
+        assert!(big.encode().is_err());
 
         type Spoil = fn(&mut WorkerReport);
         let cases: [(&str, Spoil); 14] = [

@@ -23,6 +23,7 @@
 //! * **Bounds**: one overall timeout for connect, TLS, send and reading the
 //!   reply; JSON bodies, SSE events and header blocks over the size cap fail.
 
+use crate::headers_helper::Headers;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -61,7 +62,7 @@ const RESERVED_HEADERS: &[&str] = &[
 /// (`Mcp-Session-Id`, `MCP-Protocol-Version`).
 const RESERVED_PREFIXES: &[&str] = &["content-", "mcp-"];
 
-fn is_reserved(name: &HeaderName) -> bool {
+pub(crate) fn is_reserved(name: &HeaderName) -> bool {
     let n = name.as_str();
     RESERVED_HEADERS.contains(&n) || RESERVED_PREFIXES.iter().any(|p| n.starts_with(p))
 }
@@ -73,6 +74,8 @@ pub(crate) enum HttpError {
     Refused(String),
     /// Transport, status or protocol failure.
     Failed(String),
+    /// 401 or 403: the headers are missing or no longer valid.
+    Denied(StatusCode),
     /// 404 for a request that carried a session id: the session is gone.
     SessionExpired,
     /// The overall deadline passed.
@@ -92,11 +95,12 @@ pub(crate) struct Reply {
     pub message: Option<Value>,
 }
 
-/// A validated HTTP downstream endpoint plus its configured headers.
+/// A validated HTTP downstream endpoint plus the headers to send.
+#[derive(Clone)]
 pub(crate) struct HttpTarget {
     url: Url,
     plain: bool,
-    headers: Vec<(HeaderName, HeaderValue)>,
+    headers: Headers,
     tls: std::sync::OnceLock<Result<Arc<rustls::ClientConfig>, String>>,
 }
 
@@ -190,6 +194,28 @@ impl HttpTarget {
             headers: out,
             tls: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The same endpoint with the headers in `more` as well. They replace
+    /// configured headers of the same name, except for `Authorization` when
+    /// `keep_authorization` is set.
+    pub(crate) fn with_headers(&self, more: Headers, keep_authorization: bool) -> Self {
+        let mut target = self.clone();
+        for (name, value) in more {
+            let configured = target.headers.iter().any(|(n, _)| *n == name);
+            if configured && keep_authorization && name == hyper::header::AUTHORIZATION {
+                continue;
+            }
+            target.headers.retain(|(n, _)| *n != name);
+            target.headers.push((name, value));
+        }
+        target
+    }
+
+    /// Whether both send the same headers.
+    pub(crate) fn same_headers(&self, other: &Self) -> bool {
+        let covers = |a: &Self, b: &Self| a.headers.iter().all(|h| b.headers.contains(h));
+        covers(self, other) && covers(other, self)
     }
 
     /// POST one JSON-RPC message and read the reply.
@@ -360,6 +386,9 @@ impl HttpTarget {
         if status == StatusCode::NOT_FOUND && session.is_some() {
             return Err(HttpError::SessionExpired);
         }
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            return Err(HttpError::Denied(status));
+        }
         if !status.is_success() {
             // Redirects land here too: they are never followed.
             return Err(HttpError::Failed(format!("HTTP status {status}")));
@@ -405,8 +434,11 @@ impl HttpTarget {
                 }
                 None
             } else if !ctype.starts_with("application/json") {
-                return Err(HttpError::Failed(format!(
-                    "unexpected content-type {ctype:?} (expected application/json or text/event-stream)"
+                // The header itself is text of the server: not part of an
+                // error, which the audit file records.
+                tracing::debug!(content_type = ?ctype, "unexpected content-type");
+                return Err(HttpError::Failed(String::from(
+                    "unexpected content-type (expected application/json or text/event-stream)",
                 )));
             } else {
                 let v: Value = serde_json::from_slice(&bytes)

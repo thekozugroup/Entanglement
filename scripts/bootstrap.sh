@@ -111,8 +111,8 @@ Examples:
 
 Why this script exists:
   The advertised \`curl … | sh\` path (scripts/install.sh) downloads a release
-  tarball, and ${REPO} has no published release yet. Until a v0.1.0 tag is
-  cut, building from source is the install path that actually works. See
+  tarball, and ${REPO} has no published release yet. Until v0.1.0 is
+  published, building from source is the install path that actually works. See
   docs/install.md.
 EOF
 }

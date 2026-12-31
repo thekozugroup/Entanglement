@@ -2,7 +2,7 @@
 
 /// Errors produced by the Wasmtime host during plugin lifecycle.
 ///
-/// Wasmtime 43 returns `wasmtime::Error` (an alias for `anyhow::Error`) from
+/// Wasmtime returns `wasmtime::Error` (an alias for `anyhow::Error`) from
 /// its APIs. We store that directly so callers can inspect the root cause via
 /// standard `anyhow` chaining.
 ///

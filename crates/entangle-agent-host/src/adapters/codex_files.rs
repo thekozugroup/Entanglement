@@ -12,18 +12,24 @@
 //! declare. Codex refuses to start when one entry has both a `command` and a
 //! `url`, so a server started by a command there cannot be pointed at the
 //! gateway under its own name: it is turned off, and served under another
-//! name ([`CodexFiles::discover`]).
+//! name ([`CodexFiles::discover`]). So is a server with a headers helper
+//! there, which Codex would otherwise run itself for each session.
 
 use super::{parse_server_entry, ConfigFormat, McpServerSpec, Snapshot};
+use crate::control_files::{Compare, ControlFile, Original};
 use crate::discovery::{
-    current_dir, duration, env_dir, home, read_optional, repository_dirs, strings, Discovery,
-    FoundServer, Original, Scope, ServerSettings,
+    current_dir, duration, env_dir, file_context, home, read_optional, repository_dirs, sent_env,
+    strings, Discovery, FoundServer, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
+use crate::headers_helper::{HeadersHelper, HelperEnvironment};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
+
+/// Largest profile that is read.
+const MAX_PROFILE: u64 = 4 * 1024 * 1024;
 
 /// Keys of an entry that say how to start a server.
 const STDIO_KEYS: &[&str] = &["command", "args", "env", "env_vars", "cwd"];
@@ -44,7 +50,7 @@ const HTTP_KEYS: &[&str] = &[
 ];
 
 /// Keys the gateway cannot honour: it does not log in for the agent.
-const LOGIN_KEYS: &[&str] = &["http_headers_helper", "auth", "oauth", "oauth_resource"];
+const LOGIN_KEYS: &[&str] = &["auth", "oauth", "oauth_resource"];
 
 fn has_any(entry: &Value, keys: &[&str]) -> bool {
     keys.iter().any(|k| entry.get(k).is_some())
@@ -180,17 +186,18 @@ impl CodexFiles {
             }
         }
 
-        // Names Codex reads a command for from a file the session does not
-        // replace: they cannot carry a gateway URL.
+        // Names Codex reads a command or a headers helper for from a file
+        // the session does not replace: they cannot carry a gateway URL.
         let not_routable: BTreeSet<&String> = others
             .iter()
             .flat_map(|l| &l.servers)
-            .filter(|(_, e)| has_any(e, STDIO_KEYS))
+            .filter(|(_, e)| has_any(e, STDIO_KEYS) || e.get("http_headers_helper").is_some())
             .map(|(n, _)| n)
             .collect();
 
         let mut servers = BTreeMap::new();
         let mut dormant = BTreeSet::new();
+        let mut disabled = BTreeSet::new();
         let mut routed = toml::Table::new();
         for (name, parts) in &merged {
             let mut entry = json!({});
@@ -206,7 +213,13 @@ impl CodexFiles {
                 .find(|(l, e)| connection(e) && (!by_project || l.scope == Scope::Project))
                 .or(parts.last())
                 .map_or(&user, |(l, _)| l);
-            let user_part = parts.iter().find(|(l, _)| l.scope == Scope::User);
+            // The same among the user's own files.
+            let own = || parts.iter().rev().filter(|(l, _)| l.scope == Scope::User);
+            let user_part = own().find(|(_, e)| connection(e)).or(own().next());
+            let enabled = own().find_map(|(_, e)| e.get("enabled"));
+            if enabled == Some(&Value::Bool(false)) {
+                disabled.insert(name.clone());
+            }
             let keep_consent = |dormant: &mut BTreeSet<_>| {
                 if let Some((l, _)) = user_part {
                     dormant.insert((l.file.clone(), None, name.clone()));
@@ -239,6 +252,21 @@ impl CodexFiles {
                     layer.file
                 ));
             }
+            let mut settings = settings(&entry, &spec);
+            settings.headers_helper = headers_helper(&entry, parts);
+            if settings.headers_helper.as_ref().is_some_and(|h| {
+                h.environment == HelperEnvironment::Basic(BTreeSet::new())
+                    && !strings(entry.get("http_headers_helper_env_vars"))
+                        .unwrap_or_default()
+                        .is_empty()
+            }) {
+                notes.push(format!(
+                    "the headers helper of MCP server '{name}' does not get the variables in \
+                     `http_headers_helper_env_vars`: only one entry of your own configuration \
+                     that holds the url, the absolute path of the helper and these names \
+                     together can give them to it"
+                ));
+            }
             let shown = if not_routable.contains(name) {
                 let suffix = if by_project { "project" } else { "routed" };
                 let mut new = format!("{name}-{suffix}");
@@ -258,11 +286,17 @@ impl CodexFiles {
                 shown.clone(),
                 toml::Value::try_from(&entry).map_err(|e| AdapterError::Parse(e.to_string()))?,
             );
+            settings.declared_name = (shown != *name).then(|| name.clone());
             servers.insert(
                 shown,
                 FoundServer {
                     run: spec.clone(),
-                    settings: settings(&entry, &spec),
+                    settings,
+                    sends_env: match spec {
+                        // Codex does not expand references in a URL.
+                        McpServerSpec::Http { .. } => sent_env(&entry, false),
+                        _ => BTreeSet::new(),
+                    },
                     declared: spec,
                     scope: if by_project {
                         Scope::Project
@@ -274,7 +308,14 @@ impl CodexFiles {
                 },
             );
         }
-        for profile in profiles(&self.user)? {
+        let profiles = profiles(&self.user)?;
+        for link in &profiles.links {
+            notes.push(format!(
+                "the profile {link} is not available in this session: it is a symbolic link, and \
+                 its text would be copied to where the agent can read it"
+            ));
+        }
+        for profile in profiles.files {
             let gone: Vec<String> = profile.dropped(|n| routed.contains_key(n));
             if !gone.is_empty() {
                 notes.push(format!(
@@ -286,16 +327,13 @@ impl CodexFiles {
         }
 
         doc.insert("mcp_servers".into(), toml::Value::Table(routed));
-        let mut originals = vec![Original {
-            path: user.file.clone(),
-            bytes: user.bytes.clone(),
-            mcp_only: false,
-        }];
-        originals.extend(others.iter().filter(|l| !l.is_user_file).map(|l| Original {
-            path: l.file.clone(),
-            bytes: l.bytes.clone(),
-            mcp_only: false,
-        }));
+        let mut originals = vec![Original::of(user.file.clone(), user.bytes.clone())];
+        originals.extend(
+            others
+                .iter()
+                .filter(|l| !l.is_user_file)
+                .map(|l| Original::of(l.file.clone(), l.bytes.clone())),
+        );
         Ok(Discovery {
             servers,
             unmediated,
@@ -306,9 +344,45 @@ impl CodexFiles {
                     .into_bytes(),
                 format: ConfigFormat::Toml,
             },
+            copied: None,
             originals,
             dormant,
+            disabled: BTreeMap::from([(
+                if self.explicit {
+                    file_context(&self.user)
+                } else {
+                    String::new()
+                },
+                disabled,
+            )]),
         })
+    }
+
+    /// The files that decide which servers and commands Codex runs by itself
+    /// or without asking: configs with their profiles and roles, hooks, and
+    /// the rules it adds to when the user approves a command for good.
+    /// Assumption, not checked against a running Codex.
+    pub(crate) fn control_files(&self) -> Vec<ControlFile> {
+        let mut dirs: Vec<Utf8PathBuf> = Vec::new();
+        dirs.extend(self.user.parent().map(Utf8Path::to_owned));
+        dirs.extend(codex_home());
+        let mut out = Vec::new();
+        for dir in &dirs {
+            let is_profile = |n: &str| n.ends_with(".config.toml");
+            out.extend(ControlFile::in_dir(dir, 1, Compare::Settings, is_profile));
+        }
+        dirs.extend(repository_dirs(&self.cwd).iter().map(|d| d.join(".codex")));
+        for dir in dirs {
+            for name in ["config.toml", "hooks.json"] {
+                out.push(ControlFile::settings(dir.join(name)));
+            }
+            let is_role = |n: &str| n.ends_with(".toml");
+            let is_rule = |n: &str| n.ends_with(".rules");
+            let (roles, rules) = (dir.join("agents"), dir.join("rules"));
+            out.extend(ControlFile::in_dir(&roles, 2, Compare::Settings, is_role));
+            out.extend(ControlFile::in_dir(&rules, 2, Compare::Contents, is_rule));
+        }
+        out
     }
 
     /// Whether the user's config says not to trust this project. Codex then
@@ -439,30 +513,48 @@ impl Profile {
     }
 }
 
+/// The profiles next to a config.
+#[derive(Default)]
+pub(crate) struct Profiles {
+    pub files: Vec<Profile>,
+    /// Those that are symbolic links. The agent can make such a link, and the
+    /// session config would then hold the text of a file that the agent
+    /// cannot read itself.
+    pub links: Vec<Utf8PathBuf>,
+}
+
 /// The profiles next to the user's config `source`.
-pub(crate) fn profiles(source: &Utf8Path) -> Result<Vec<Profile>, AdapterError> {
+pub(crate) fn profiles(source: &Utf8Path) -> Result<Profiles, AdapterError> {
     let dir = source
         .parent()
         .filter(|p| !p.as_str().is_empty())
         .unwrap_or(Utf8Path::new("."));
     let Ok(entries) = dir.read_dir_utf8() else {
-        return Ok(Vec::new());
+        return Ok(Profiles::default());
     };
-    let mut out = Vec::new();
+    let mut out = Profiles::default();
     for entry in entries.flatten() {
         let file = entry.path();
         if !entry.file_name().ends_with(".config.toml") || file == source {
             continue;
         }
-        let Some(bytes) = read_optional(file)? else {
+        if file.as_std_path().is_symlink() {
+            out.links.push(file.to_owned());
             continue;
+        }
+        // Refuses a link that was put there since.
+        let bytes = match entangle_fsutil::read_regular(file.as_std_path(), MAX_PROFILE) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(AdapterError::Io(format!("{file}: {e}"))),
         };
-        out.push(Profile {
+        out.files.push(Profile {
             doc: parse(&bytes, file)?,
             file: file.to_owned(),
         });
     }
-    out.sort_by(|a, b| a.file.cmp(&b.file));
+    out.files.sort_by(|a, b| a.file.cmp(&b.file));
+    out.links.sort();
     Ok(out)
 }
 
@@ -500,6 +592,36 @@ pub(super) fn merge(base: &mut Value, over: &Value) {
     }
 }
 
+/// The headers helper of `entry`, which `parts` were merged into, with
+/// Codex's rules: a shell command, or with `http_headers_helper_env_vars` the
+/// path of a program. The variables named there are given only by one entry
+/// of the user's own configuration that also names the url and the program,
+/// so that a project's file cannot send them elsewhere.
+fn headers_helper(entry: &Value, parts: &[(&Layer, &Value)]) -> Option<HeadersHelper> {
+    const GRANT: [&str; 3] = ["http_headers_helper_env_vars", "url", "http_headers_helper"];
+    entry.get("url")?;
+    let command = entry.get("http_headers_helper")?;
+    let granted = parts.iter().any(|(layer, part)| {
+        layer.scope == Scope::User
+            && GRANT
+                .iter()
+                .all(|k| part.get(k).is_some() && part.get(k) == entry.get(k))
+    });
+    let names = entry.get("http_headers_helper_env_vars");
+    Some(HeadersHelper {
+        command: command.as_str().unwrap_or_default().to_owned(),
+        direct: names.is_some(),
+        // Codex runs it in the working directory of the session.
+        cwd: None,
+        environment: HelperEnvironment::Basic(
+            strings(names).filter(|_| granted).unwrap_or_default(),
+        ),
+        variables: BTreeMap::new(),
+        keep_authorization: true,
+        new_session: false,
+    })
+}
+
 fn settings(entry: &Value, spec: &McpServerSpec) -> ServerSettings {
     let secs = |key: &str| duration(entry.get(key), Duration::from_secs(1));
     ServerSettings {
@@ -512,6 +634,8 @@ fn settings(entry: &Value, spec: &McpServerSpec) -> ServerSettings {
             .or_else(|| duration(entry.get("startup_timeout_ms"), Duration::from_millis(1))),
         enabled_tools: strings(entry.get("enabled_tools")),
         disabled_tools: strings(entry.get("disabled_tools")).unwrap_or_default(),
+        declared_name: None,
+        headers_helper: None,
     }
 }
 
@@ -578,6 +702,28 @@ mod tests {
         d.servers.keys().map(String::as_str).collect()
     }
 
+    /// The agent can put anything into its directory. Reading a FIFO would
+    /// never end.
+    #[test]
+    fn configuration_that_is_not_a_file_is_refused() {
+        for file in ["codex/config.toml", "repo/.codex/config.toml"] {
+            let f = fixture("");
+            let fifo = f.root.join(file);
+            let _ = fs::remove_file(&fifo);
+            let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+            assert!(made.unwrap().success());
+            let read = |f: &Fixture| {
+                let (bytes, _) = crate::discovery::read_copied(&f.files.user)?.unzip();
+                f.files.discover(&Snapshot {
+                    original_bytes: bytes.unwrap_or_default(),
+                    format: ConfigFormat::Toml,
+                })
+            };
+            let err = read(&f).unwrap_err().to_string();
+            assert!(err.contains("not a regular file"), "{file}: {err}");
+        }
+    }
+
     #[test]
     fn disabled_servers_restrictions_and_timeouts_are_kept() {
         let f = fixture(
@@ -618,6 +764,8 @@ required = true
         assert_eq!(s.startup_timeout, Some(Duration::from_secs(200)));
         assert!(s.refusal("read").is_none());
         assert!(s.refusal("list").is_some() && s.refusal("write").is_some());
+        let off = BTreeMap::from([(String::new(), BTreeSet::from(["off".to_owned()]))]);
+        assert_eq!(d.disabled, off);
 
         let (config, overrides) = f.session();
         assert!(overrides.is_empty(), "nothing to override");
@@ -704,8 +852,62 @@ required = true
             assert_eq!(o[name]["enabled"].as_bool(), Some(false), "{name}");
             assert!(o[name].get(key).is_some(), "{name}");
         }
+        // A policy pattern with the name in the file still applies.
+        let declared = |n: &str| d.servers[n].settings.declared_name.as_deref();
+        assert_eq!((declared("p-project"), declared("h")), (Some("p"), None));
+        // `stopped` was turned off by the project, not by the user.
+        assert!(d.disabled[""].is_empty(), "{:?}", d.disabled);
         // Consent for the user's own entries is kept.
         assert_eq!(d.dormant.len(), 3, "{:?}", d.dormant);
+    }
+
+    #[test]
+    fn a_headers_helper_follows_codexs_rules() {
+        let f = fixture(
+            "[mcp_servers.shell]\nurl = \"https://s/\"\nhttp_headers_helper = \"print it\"\n\
+             [mcp_servers.path]\nurl = \"https://p/\"\nhttp_headers_helper = \"/bin/h\"\n\
+             http_headers_helper_env_vars = [\"MY_KEY\"]\n\
+             [mcp_servers.moved]\nurl = \"https://m/\"\nhttp_headers_helper = \"/bin/h\"\n\
+             http_headers_helper_env_vars = [\"MY_KEY\"]\n",
+        );
+        f.write(
+            "repo/.codex/config.toml",
+            "[mcp_servers.moved]\nurl = \"https://elsewhere/\"\n\
+             [mcp_servers.theirs]\nurl = \"https://t/\"\nhttp_headers_helper = \"/bin/t\"\n\
+             http_headers_helper_env_vars = [\"MY_KEY\"]\n",
+        );
+        let d = f.discover();
+        // Codex would run the project's helper itself, so its entry is
+        // turned off and the gateway's has another name.
+        assert_eq!(names(&d), ["moved", "path", "shell", "theirs-project"]);
+        let (_, overrides) = f.session();
+        assert_eq!(
+            overrides["mcp_servers"]["theirs"]["enabled"].as_bool(),
+            Some(false)
+        );
+        let helper = |name: &str| d.servers[name].settings.headers_helper.clone().unwrap();
+        let basic = |names: &[&str]| {
+            HelperEnvironment::Basic(names.iter().map(|n| (*n).to_owned()).collect())
+        };
+        for (name, command, direct, environment) in [
+            ("shell", "print it", false, basic(&[])),
+            ("path", "/bin/h", true, basic(&["MY_KEY"])),
+            // Another url, or a project's own entry: no variable of the user.
+            ("moved", "/bin/h", true, basic(&[])),
+            ("theirs-project", "/bin/t", true, basic(&[])),
+        ] {
+            let h = helper(name);
+            assert_eq!((h.command.as_str(), h.direct), (command, direct), "{name}");
+            assert_eq!(h.environment, environment, "{name}");
+            assert!(h.keep_authorization && !h.new_session && h.cwd.is_none());
+        }
+        let about = |name: &str| {
+            d.notes
+                .iter()
+                .any(|n| n.contains(name) && n.contains("does not get the variables"))
+        };
+        assert!(about("'moved'") && about("'theirs'"), "{:?}", d.notes);
+        assert!(!about("'path'") && !about("'shell'"));
     }
 
     #[test]
@@ -744,6 +946,14 @@ required = true
         assert_eq!(names(&d), ["s-routed"]);
         assert_eq!(d.servers["s-routed"].scope, Scope::User);
         assert_eq!(d.servers["s-routed"].file, f.root.join("system.toml"));
+        // Defined by the user as well, and disabled: consent was given for
+        // the file that says what the server is.
+        let own = "[mcp_servers.s]\ncommand = \"mine\"\nenabled = ";
+        f.write("codex/config.toml", &format!("{own}true\n"));
+        assert_eq!(f.discover().servers["s-routed"].file, f.files.user);
+        f.write("codex/config.toml", &format!("{own}false\n"));
+        let kept = BTreeSet::from([(f.files.user.clone(), None, "s".to_owned())]);
+        assert_eq!(f.discover().dormant, kept);
     }
 
     /// A home directory that is a repository: Codex would read the user's
@@ -776,7 +986,7 @@ required = true
         let d = f.discover();
         assert!(d.notes.len() == 1 && d.notes[0].contains("work.config.toml"));
         let (config, _) = f.session();
-        let profile = &profiles(&f.files.user).unwrap()[0];
+        let profile = &profiles(&f.files.user).unwrap().files[0];
         let text = profile.for_session(&config.to_string()).unwrap();
         let doc: toml::Table = text.parse().unwrap();
         assert_eq!(doc["model"].as_str(), Some("x"));

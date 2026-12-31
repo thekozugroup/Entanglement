@@ -31,6 +31,17 @@ my-plugin/
   src/lib.rs     a working `run`, wired up by entangle_plugin!
   README.md      the build/sign/load/invoke commands for this plugin
   .gitignore     target/, dist/
+  rust-toolchain.toml   the exact Rust release you are using now
+  Cargo.lock     the resolved dependencies (needs access to the SDK source)
+```
+
+`rust-toolchain.toml` names an exact release, for example `1.91.1`. rustup keeps
+that release apart from `stable`, even when both are the same version. If you
+have it only as `stable`, install it by its number, or the build stops with
+`ENTANGLE-E0943` (the message gives the complete command):
+
+```sh
+rustup toolchain install <release> --target wasm32-wasip2
 ```
 
 Useful flags (`entangle plugins new --help`):
@@ -38,10 +49,12 @@ Useful flags (`entangle plugins new --help`):
 | Flag | Meaning |
 |------|---------|
 | `--path <DIR>` | create in `<DIR>` instead of `./<name>` |
-| `--tier <1..3>` | declared tier ceiling (default `1`) |
+| `--tier <N>` | declared tier ceiling: 1–3 (default `1`), or 4–5 with `--native` (default `5`) |
+| `--native` | a native plugin, see [Native plugins](#native-tier-45-plugins) |
 | `--description <TEXT>` | manifest description |
 | `--sdk <SPEC>` | where to get `entangle-sdk` from (see below) |
 | `--force` | overwrite existing files |
+| `--no-lockfile` | do not create `Cargo.lock`; the build needs one (`cargo generate-lockfile`) |
 
 The name must match `^[a-z][a-z0-9-]{0,62}$` — the same rule the kernel applies
 to plugin ids. It is also the cargo crate name.
@@ -191,13 +204,14 @@ Each capability is a table; every key in it is checked. A key a capability
 does not take is refused (`ENTANGLE-E0203`), so a typo such as `host = …`
 for `hosts = …` can never silently drop a restriction; a malformed value is
 `ENTANGLE-E0202`. Every capability also accepts `rationale = "…"`, a string
-shown to the operator.
+that says why the plugin needs it. It is checked and kept in the signed
+manifest, but no command shows it to the operator yet.
 
 | Capability | Parameters |
 |---|---|
 | `storage.local` | `scope` = `"plugin"` (default; `"$plugin_data"` is an alias) or `"shared"`; `mode` = `"rw"` (default) or `"ro"` |
 | `storage.share.<name>` | `mode` = `"ro"` (default), `"rw"` or `"rw-scoped"` |
-| `net.wan` | `hosts` = non-empty list of `"host[:port]"`: a DNS name, an IPv4 address, or a bracketed IPv6 address (`"[2001:db8::1]:443"`). No port = every port of that host. `"*"` and `"*.domain"` are wildcards (tier 4). Omitting `hosts` means any host (tier 4). |
+| `net.wan` | `hosts` = list of 1 to 512 `"host[:port]"`: a DNS name, an IPv4 address, or a bracketed IPv6 address (`"[2001:db8::1]:443"`). No port = every port of that host. `"*"` and `"*.domain"` are wildcards (tier 4). Omitting `hosts` means any host (tier 4). |
 | everything else | none |
 
 ```toml
@@ -251,12 +265,14 @@ let cached = std::fs::read("/data/state.json").ok();  // works with ro too
 a `net.*` grant there is no TCP, no UDP and no DNS at all.
 
 - `net.lan` — connect (TCP) or send (UDP) to LAN addresses only: RFC 1918
-  (`10/8`, `172.16/12`, `192.168/16`), link-local (`169.254/16`,
-  `fe80::/10`) and unique-local IPv6 (`fc00::/7`). **The daemon's own host
+  (`10/8`, `172.16/12`, `192.168/16`), and link-local (`fe80::/10`) and
+  unique-local (`fc00::/7`) IPv6. **The daemon's own host
   is never reachable** — neither loopback (`127.0.0.0/8` / `::1`) nor any
   address assigned to one of the host's interfaces, through any grant — and
-  neither are cloud instance-metadata endpoints (`169.254.169.254`,
-  `fd00:ec2::254` and their AWS siblings).
+  neither are the ranges in which clouds serve instance metadata. These
+  include all of IPv4 link-local (`169.254/16`), so a device that has only
+  such an address is not reachable. Tailscale addresses are not LAN either.
+  `docs/operations.md` §18 lists the ranges.
 - `net.wan` — connect to exactly the listed `host[:port]` entries. Host
   names are resolved **by the daemon when each invocation starts**, and the
   invocation may connect to exactly the addresses they resolved to (on the
@@ -390,11 +406,13 @@ wrapper in `~/.cargo/config.toml` is not used. Commit before you build a release
 `provenance.json` names the git commit and says whether the source was exactly
 that commit, and `plugins verify --rebuild` checks both.
 
-These pin rules are hard errors for `entangle plugins build` only. When the
-CLI builds a catalog plugin for you (`plugins install NAME`, `quickstart`) or
-rebuilds a package for `plugins verify --rebuild`, a pin problem is printed
-as a warning and the build goes on; `verify --rebuild` still reports a
-toolchain different from the recorded one as its verdict.
+The compiler and cargo rules (`ENTANGLE-E0943`, `ENTANGLE-E0970`) are hard errors
+for `entangle plugins build` only. When the CLI builds a catalog plugin for you
+(`plugins install NAME`, `quickstart`) or rebuilds a package for `plugins verify
+--rebuild`, such a problem is printed as a warning and the build goes on; `verify
+--rebuild` still reports a toolchain different from the recorded one as its
+verdict. A missing `Cargo.lock` or, in a wasm plugin, a floating WIT version stops
+every build.
 
 Because the signature covers the manifest as well as the wasm, editing
 `dist/entangle.toml` after signing (raising the tier, adding a capability)
@@ -407,7 +425,8 @@ Flags (`entangle plugins build --help`):
 | `<DIR>` | project directory (default `.`) |
 | `--key <PEM>` | signing key (default `~/.entangle/identity.key`) |
 | `--out <DIR>` | output directory (default `<DIR>/dist`) |
-| `--wasm <FILE>` | package a pre-built artifact instead of running cargo: the lockfile, toolchain-pin and WIT-import rules are not applied (only `[build] wit_world` is checked), and `provenance.json` records `"prebuilt": true` |
+| `--wasm <FILE>` | package a pre-built artifact instead of running cargo: the lockfile and toolchain-pin rules are not applied, and of the WIT rule only `[build] wit_world` and the project's own `.wit` files are checked. `provenance.json` records `"prebuilt": true` |
+| `--bin <FILE>` | the same for a pre-built host executable of a native plugin |
 | `--target <TRIPLE>` | build target (default `wasm32-wasip2`) |
 | `--source-date-epoch <SECONDS>` | time in the signature, and `SOURCE_DATE_EPOCH` for the build. Overrides that variable; the default is 2024-01-01 |
 | `--threads <N>` | compress the archive with N threads (default 1). Prints a warning: with N > 1 the archive is **not bit-stable across thread counts**, so its sha256 and `.sig` differ from the default archive's. Contents are identical, except the thread count in `provenance.json` |
@@ -634,10 +653,42 @@ to (`docs/operations.md` §12): with no capabilities, only its own binary and
 the system libraries, no network, no Unix sockets, an empty environment apart
 from `ENTANGLE_PLUGIN_ID`. `storage.local { scope = "plugin" }` adds a private
 directory at `$ENTANGLE_DATA_DIR` — the same host directory a wasm plugin sees
-as `/data`, read-write or read-only per `mode`. For native plugins `net.lan`
-and `net.wan` currently grant IP networking as a whole; the per-address rules
-above apply to wasm plugins. For the same reason an operator who denies either
-one (`[security] deny_capabilities`) denies a native plugin both.
+as `/data`, read-write or read-only per `mode`. With `net.lan` or `net.wan` a
+native plugin reaches the granted destinations through a proxy that the host
+starts for each call. `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (and their
+lower-case forms) name it; it accepts HTTP `CONNECT`, plain HTTP requests with
+an absolute URI, and SOCKS5 `CONNECT` on the same port. Most HTTP clients use
+these variables by themselves. A program that ignores them has no network, and
+there is no UDP and no DNS: the proxy resolves names. A destination that was not
+granted gets status 403 with `ENTANGLE-E0676`, or SOCKS5 reply 2. An operator
+who denies `net.lan` or `net.wan` (`[security] deny_capabilities`) denies a
+native plugin both.
+
+**Limits.** Every call has limits on memory, processes and the size of each file
+it writes, which the operator sets (`docs/operations.md` §12, "Resource limits"),
+and on CPU time: the deadline of the call plus one second. A manifest can say that
+the plugin needs less:
+
+```toml
+[limits]
+memory-mb = 512        # 1 to 1048576, MiB
+cpu-time-secs = 20     # 1 to 86400, for each call
+max-processes = 32     # 1 to 65536, threads count
+max-file-mb = 100      # 1 to 1048576, each file, MiB
+```
+
+Each key is optional, and the lower of this value and the node's holds. A value
+above the node's limit is allowed and has no effect. The table is for native
+plugins: a wasm plugin that has it is refused, because this version does not
+apply it there. An unknown key or a value out of range is refused by `plugins
+build`, `plugins verify`, at install and at load (`ENTANGLE-E0967`). A node that is
+older than the table ignores it and applies its own limits.
+
+On a host with a control group for the daemon the memory and the CPU time are
+those of all processes of a call together, so test a plugin that starts helpers
+with that in mind. `RLIMIT_AS` counts reserved address space, not used memory:
+a runtime that reserves a lot at its start needs a higher `memory-mb` than its
+memory use suggests.
 
 Native plugins are refused on hosts with no sandbox primitive, and operators
 can disable them entirely with `[security] max_tier_allowed = 3` (or tier 5
@@ -671,6 +722,9 @@ alone with `= 4`).
 | `identity key not found at ~/.entangle/identity.key` | `entangle init` |
 | `ENTANGLE-E0814: package verification failed` on `install oci://` | the signer is not in your keyring (`ENTANGLE-E0101`) or the package was altered; the registry is irrelevant |
 | `ENTANGLE-E0507: runtime kind mismatch` | the artifact is not what `runtime` says (an executable shipped as wasm, or the reverse); rebuild with `entangle plugins build` |
+| `ENTANGLE-E0967: invalid [limits]` | fix the key or the value; for a wasm plugin remove the table (see [Native plugins](#native-tier-45-plugins)) |
+| `ENTANGLE-E0968` when invoking a native plugin | all its processes together used up the CPU time of the call; raise or remove `cpu-time-secs` in `[limits]`, or call it with a longer deadline. No key in config.toml changes this limit |
+| `ENTANGLE-E0991` when invoking a native plugin | all its processes together used up their memory; raise `memory-mb` in `[limits]`, or ask the operator (`[native] memory_mb` in config.toml) |
 | `ENTANGLE-E0700` / `E0701` when loading a native plugin | the host has no OS sandbox (or cannot take the network away); see `entangle doctor` and `docs/operations.md` §12 |
 
 ## Reference

@@ -369,6 +369,98 @@ fn every_requirement_has_its_reason() {
     assert_eq!(s.best(), peer(1));
 }
 
+/// What is assumed of a node of which nothing is known decides where a task
+/// goes, but it is not told to the operator as a fact.
+#[test]
+fn assumed_hardware_is_not_stated_as_a_fact() {
+    let mut s = Setup::new(0, 1.0);
+    let assumed = WorkerInfo {
+        memory_bytes: 0,
+        ..worker(1, 1.0)
+    };
+    s.pool.upsert_unknown(assumed.clone());
+    assert_eq!(s.best(), peer(1), "a task that asks for nothing special");
+    let asks: [fn(&mut ResourceSpec); 4] = [
+        |r| r.cpu_cores = 4.0,
+        |r| r.memory_bytes = GIB,
+        |r| {
+            r.gpu = Some(GpuRequirement {
+                vram_min_bytes: 0,
+                backend: GpuBackend::Any,
+            })
+        },
+        |r| {
+            r.npu = Some(NpuRequirement {
+                vendor: String::new(),
+            })
+        },
+    ];
+    for ask in asks {
+        s.resources = ResourceSpec::default();
+        ask(&mut s.resources);
+        assert!(
+            s.refusal().ends_with("): hardware not known"),
+            "{}",
+            s.refusal()
+        );
+    }
+    // A source that knows it, and then the worker itself.
+    s.resources = ResourceSpec::default();
+    s.resources.cpu_cores = 4.0;
+    s.pool.upsert(assumed.clone());
+    assert!(s.refusal().ends_with("1 CPU cores, 4 asked"));
+    s.pool.upsert_unknown(assumed);
+    assert!(s.refusal().ends_with("hardware not known"));
+    s.pool.set_report(&peer(1), report(2, 0, &[PLUGIN]));
+    assert!(s.refusal().ends_with("2 CPU cores, 4 asked"));
+}
+
+/// Trust that can be taken away.
+#[derive(Debug, Default)]
+struct Trust(parking_lot::Mutex<HashSet<PeerId>>);
+
+impl crate::remote::PeerAllowlist for Trust {
+    fn is_authorized(&self, p: &PeerId) -> bool {
+        self.0.lock().contains(p)
+    }
+}
+
+/// A worker that lost its trust is chosen in none of the ways there are, from
+/// that moment on, although it is still in the pool and the best of all.
+#[test]
+fn a_worker_without_trust_is_not_chosen() {
+    let mut s = Setup::new(3, 1.0);
+    let trust = Arc::new(Trust::default());
+    trust.0.lock().extend([peer(1), peer(2), peer(3)]);
+    s.pool = s.pool.clone().with_allowlist(trust.clone());
+    s.pool.set_report(&peer(1), report(8, 0, &[PLUGIN]));
+    let all = |s: &Setup| -> HashSet<PeerId> {
+        let (chosen, _) = s.pool.reserve_many(9, &s.request(), &s.view());
+        chosen.iter().map(|(choice, _)| choice.peer_id).collect()
+    };
+    let candidates = |s: &Setup| -> HashSet<PeerId> {
+        s.pool
+            .candidates(&s.request(), &s.view())
+            .into_iter()
+            .collect()
+    };
+    let everybody = HashSet::from([peer(1), peer(2), peer(3)]);
+    assert_eq!(s.best(), peer(1));
+    assert_eq!((all(&s), candidates(&s)), (everybody.clone(), everybody));
+
+    trust.0.lock().remove(&peer(1));
+    let rest = HashSet::from([peer(2), peer(3)]);
+    assert_ne!(s.best(), peer(1));
+    assert_eq!((all(&s), candidates(&s)), (rest.clone(), rest));
+    let only = [peer(1)];
+    let named = PlacementRequest {
+        allowlist: Some(&only),
+        ..s.request()
+    };
+    let err = s.pool.reserve(&named, &s.view()).unwrap_err().to_string();
+    assert!(err.contains("not known or not trusted"), "{err}");
+}
+
 #[test]
 fn a_long_refusal_is_cut_and_names_are_made_harmless() {
     let s = Setup::new(20, 1.0);

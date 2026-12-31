@@ -12,10 +12,13 @@ error codes, backup/restore, troubleshooting), see
 Run from the **repository root** (the build context must include `crates/` and `Cargo.lock`):
 
 ```bash
-docker build -f docker/Dockerfile -t entangledev/entangle .
+docker build -f docker/Dockerfile -t localhost/entangle:dev .
 ```
 
-The builder stage (`rust:1.91.1-slim-trixie`) and the runtime stage
+The name starts with `localhost/` so that Docker never looks for it in a public
+registry.
+
+Both base images are pinned by digest. The builder stage (`rust:1.91.1-slim-trixie`) and the runtime stage
 (`debian:trixie-slim`) must stay on the same Debian release: a binary linked
 against a newer glibc than the runtime has does not start. The build ends by
 running `entangle --version` and `entangled --version` as the runtime user, so
@@ -23,11 +26,26 @@ such a mismatch fails the build.
 
 ## Run the daemon
 
+On a new volume, write the identity, the keyring and `config.toml` first. The
+daemon reads its configuration when it starts, and without a `config.toml` it
+runs without a mesh transport:
+
+```bash
+docker run --rm \
+  --pull=never \
+  -v ent:/var/lib/entangle \
+  --entrypoint entangle \
+  localhost/entangle:dev init --non-interactive
+```
+
+Then start the daemon:
+
 ```bash
 docker run -d \
   --name entangled \
+  --pull=never \
   -v ent:/var/lib/entangle \
-  entangledev/entangle
+  localhost/entangle:dev
 ```
 
 The daemon resolves its socket from `$HOME/.entangle/sock` (no config-dir flag;
@@ -44,7 +62,10 @@ the full config schema and file layout.
 ## docker-compose (local dev)
 
 ```bash
-docker compose -f docker/docker-compose.yml up --build
+docker compose -f docker/docker-compose.yml build
+# Before the first start: identity, keyring and config.toml in the volume
+docker compose -f docker/docker-compose.yml run --rm --entrypoint entangle entangled init --non-interactive
+docker compose -f docker/docker-compose.yml up
 ```
 
 ## mDNS / network_mode: host

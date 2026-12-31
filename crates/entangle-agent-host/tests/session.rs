@@ -2,8 +2,9 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use entangle_agent_host::{
-    adapters::{claude_code::ClaudeCodeAdapter, opencode::OpenCodeAdapter},
-    Adapter, AdapterError, AgentSession, LaunchPlan, McpServerSpec, SessionError, Snapshot,
+    adapters::{claude_code::ClaudeCodeAdapter, codex::CodexAdapter, opencode::OpenCodeAdapter},
+    Adapter, AdapterError, AgentSession, LaunchPlan, McpServerSpec, NamedFile, SessionError,
+    Snapshot,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -246,6 +247,9 @@ fn opencode_session_sets_opencode_config_env() {
 struct FailingLaunch;
 
 impl Adapter for FailingLaunch {
+    fn api_hosts(&self) -> &'static [&'static str] {
+        &[]
+    }
     fn name(&self) -> &'static str {
         "failing-launch"
     }
@@ -387,9 +391,13 @@ fn opencode_servers_read_the_documented_mcp_schema() {
     let src = dir.path().join("opencode.json");
     fs::write(&src, OPENCODE_SOURCE).unwrap();
     let s = AgentSession::with_adapter(isolated_opencode(dir.path()), Some(&utf8(&src))).unwrap();
+    // The gateway runs them with the references to the environment expanded;
+    // as declared, they keep them.
+    let servers = s.gateway_servers();
+    assert!(format!("{:?}", s.servers()["fs"]).contains("{env:PATH}"));
     let path = std::env::var("PATH").unwrap();
     assert_eq!(
-        s.servers().get("fs"),
+        servers.get("fs"),
         Some(&McpServerSpec::Stdio {
             command: "npx".into(),
             args: vec![
@@ -399,11 +407,10 @@ fn opencode_servers_read_the_documented_mcp_schema() {
             ],
             env: [("FS_TOKEN".to_string(), "secret-value".to_string())].into(),
         }),
-        "{:?}",
-        s.servers()
+        "{servers:?}"
     );
     assert_eq!(
-        s.servers().get("search"),
+        servers.get("search"),
         Some(&McpServerSpec::Http {
             url: "https://search.example/mcp".into(),
             headers: [(
@@ -414,10 +421,10 @@ fn opencode_servers_read_the_documented_mcp_schema() {
         })
     );
     assert!(
-        !s.servers().contains_key("off"),
+        !servers.contains_key("off"),
         "a disabled server is not started"
     );
-    assert_eq!(s.servers().len(), 2);
+    assert_eq!(servers.len(), 2);
 }
 
 #[test]
@@ -622,6 +629,52 @@ fn cleanup_ignores_the_schema_opencode_adds() {
             .unwrap();
         fs::write(&src, after).unwrap();
         assert_eq!(s.cleanup().is_err(), reported, "{after}");
+    }
+}
+
+/// `--config <(command)`: what a pipe held is used, and it is not compared at
+/// the end, because it is empty once it was read.
+#[cfg(unix)]
+#[test]
+fn a_config_from_a_pipe_is_read_once() {
+    let dir = TempDir::new().unwrap();
+    let opencode = isolated_opencode(dir.path());
+    let agents: [(Box<dyn Adapter>, &str, &str); 3] = [
+        (
+            Box::new(ClaudeCodeAdapter),
+            ".mcp.json",
+            r#"{"mcpServers":{"x":{"command":"y"}}}"#,
+        ),
+        (
+            Box::new(CodexAdapter),
+            "config.toml",
+            "[mcp_servers.x]\ncommand = \"y\"\n",
+        ),
+        (
+            opencode,
+            "opencode.json",
+            r#"{"mcp":{"x":{"type":"local","command":["y"]}}}"#,
+        ),
+    ];
+    for (adapter, name, text) in agents {
+        let fifo = dir.path().join(name);
+        let path = &utf8(&fifo);
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        // Nobody writes to it yet: not even the opening may wait.
+        let err = AgentSession::prepare(adapter.name(), Some(path)).err();
+        let err = err.unwrap().to_string();
+        assert!(err.contains("is not a regular file"), "{name}: {err}");
+        let writer = std::thread::spawn(move || fs::write(fifo, text).unwrap());
+        let special = true;
+        let source = Some(NamedFile { path, special });
+        let mut s = AgentSession::with_source(adapter, source).unwrap();
+        writer.join().unwrap();
+        assert!(s.servers().contains_key("x"), "{name}");
+        s.activate(&utf8(&dir.path().join("sess")), BASE, "T")
+            .unwrap();
+        s.cleanup()
+            .unwrap_or_else(|e| panic!("{name}: nothing changed: {e}"));
     }
 }
 

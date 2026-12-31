@@ -34,7 +34,8 @@ All code in this repository is in scope. That includes:
   `entangle-host` (Wasmtime), `entangle-broker`, `entangle-manifest`, and the OS
   sandbox for native plugins (`entangle-sandbox`).
 - Signing, packaging and distribution: publisher keys and the keyring, plugin
-  packages, OCI, mirror, plain HTTPS and offline installs, `entangle release
+  packages, OCI, mirror, plain HTTPS and offline installs, the cosign
+  requirement for plugins (`[trust] require_cosign`), `entangle release
   verify`, and the install and verification scripts.
 - The mesh: pairing, discovery, the `local`, `iroh` and `tailscale` transports,
   capability tokens for remote work, and the distributed scheduler including
@@ -54,27 +55,44 @@ The full threat model is in `docs/architecture.md` §11. Operator details are in
 `docs/operations.md`.
 
 - **Plugins.** A plugin loads only if its Ed25519 signature verifies against a
-  publisher key in the operator's keyring. Sigstore is not checked when a plugin
-  is loaded or installed. A registry or mirror is not a trust root.
+  publisher key in the operator's keyring. With `[trust] require_cosign = true`
+  (default `false`) it also needs a cosign signature by the configured identity
+  and OIDC issuer, at install, verify and every load
+  (`docs/operations.md` §21). Without that setting no Sigstore signature is
+  required. A registry or mirror is not a trust root.
 - **Release archives.** `entangle release verify` requires both an Ed25519
   signature by a key in the separate release keyring and a cosign bundle from
   the release workflow of this repository for the expected tag. No release key
   has been generated yet (`docs/governance/key-ceremony.md`).
+- **Revoked publisher keys.** `entangle trust revoke` stops a publisher key on this
+  node: its plugins are unloaded and nothing signed with it is accepted until
+  `entangle trust lift`. Other nodes are not told; `export-revocations` writes a
+  signed file that the operator of a paired node imports and confirms. Whoever
+  holds the identity key of a node can sign revocations that its peers accept as
+  proposals, and whoever can write `~/.entangle/revoked-publishers.toml` can lift
+  one. `entangle keyring remove` only forgets a key; it does not stop loaded
+  plugins (`docs/operations.md` §13).
 - **Tier ceiling.** `[security] max_tier_allowed` in `config.toml` limits which
   plugins load. `4` refuses every tier-5 plugin.
 - **WebAssembly plugins** run under Wasmtime and get only what the capability
   broker granted.
 - **Native plugins** run as subprocesses in an OS sandbox (Landlock and seccomp
   on Linux, Seatbelt on macOS). `docs/operations.md` §12 lists the layers and
-  where the isolation is reduced. A host with no sandbox primitive refuses
-  native plugins unless `[security] allow_unsandboxed_native = true`.
+  where the isolation is reduced, and the limits on memory, processes, file size
+  and CPU time of a call. A plugin with a network grant reaches only the
+  destinations it was granted, through a proxy of the daemon. A host with no
+  sandbox primitive refuses native plugins, and a host that cannot enforce a
+  network grant refuses the plugins that have one, unless `[security]
+  allow_unsandboxed_native = true`.
 - **Daemon RPC.** The Unix socket has mode `0600`, the daemon checks the peer's
   user id, and each connection must present a token from a `0600` file that the
   daemon writes at start.
 - **Multi-node startup.** With `[mesh] multi_node = true` the daemon refuses to
-  start while the peer allowlist is empty. Single-node mode needs no allowlist.
-- **Remote work** needs an allowlisted peer that is not revoked and a capability
-  token (below).
+  start while the peer allowlist holds no peer with the trust level `Trusted`.
+  Single-node mode needs no allowlist.
+- **Remote work** needs an allowlisted peer with the trust level `Trusted` and a
+  capability token (below). An `Observer` may connect and be queried, but may
+  not submit work and is not given any.
 - **Replicated results.** `Deterministic` and `SemanticEquivalent` replication
   and `TrustedExecutor` are enforced by the submitting node
   (`docs/operations.md` §11).
@@ -102,7 +120,9 @@ is refused.
 
 A token proves *this key was paired with this node and has not been revoked
 here*. It does not prove the peer is well behaved, and it limits nothing the
-plugin capabilities do not already limit. The pairing tokens themselves have no
+plugin capabilities do not already limit: a trusted peer can run every loaded
+plugin, except one that holds `host.docker-socket`, which runs only for callers on
+this node. The pairing tokens themselves have no
 expiry: they stay valid until revoked, and revocation is local to the issuing
 node (no gossip), so a revoked peer keeps any access other nodes granted it.
 Whoever can read `peers.toml` holds the tokens this node presents (the file is
@@ -124,8 +144,9 @@ It does **not** defend against:
   plugin is still limited to its grants.
 - A peer overloading this node. The daemon does not rate-limit peers.
 - An agent that you run with `entangle agent run` and do not trust. That sandbox
-  is defence in depth, not a containment boundary: local Unix sockets stay
-  reachable, network egress is not restricted, and macOS has no agent sandbox
+  is defence in depth, not a containment boundary: MCP servers run outside it,
+  allowed hosts can be used to carry data out, hosts without network namespaces
+  enforce less, and the macOS profile can be gone around
   (`docs/agents.md`, "What the sandbox does not contain").
 - Colluding replicas that outvote the submitter's own kernel. They are penalised
   only on sampled tasks (never at spot-check probability 0). The sealed policy
@@ -136,8 +157,11 @@ It does **not** defend against:
   stands (`docs/operations.md` §11).
 
 The metrics endpoint has no authentication. It is off by default and refuses a
-non-loopback address unless `[metrics] allow_non_loopback = true`. The `iroh`
-transport may use third-party relay servers unless `[scheduler] relay = false`.
+non-loopback address unless `[metrics] allow_non_loopback = true`. With the
+`iroh` transport the daemon may use third-party relay servers unless
+`[scheduler] relay = false`, and asks the router to forward a public port to it
+unless `[scheduler] port_mapping = false`. `entangle pair` uses the relays that
+the daemon may use, and never asks the router.
 
 ## Not implemented
 
@@ -145,7 +169,6 @@ transport may use third-party relay servers unless `[scheduler] relay = false`.
   bridge tokens exists (`entangle_biscuits::verify_bridge_cap`), but no daemon
   relays traffic.
 - Remote attestation (`Attested`, TEE).
-- Restricting the network egress of an agent run by `entangle agent run`.
 - A project-run plugin mirror.
 
 ## If the project stops

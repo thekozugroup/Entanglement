@@ -53,14 +53,21 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-mesh-tailscale/src/error.rs",
     // Submit-time refusals and workload presets (E0470–E0473).
     "../entangle-scheduler/src/submit.rs",
+    // Commands that print the headers of a remote MCP server (E0744-E0747).
+    "../entangle-agent-host/src/headers_helper.rs",
     // Keyring files (E0436–E0439).
     "../entangle-signing/src/keyring.rs",
+    // Revoked publisher keys (E0950-E0954, E0957).
+    "../entangle-signing/src/revocation.rs",
     // Files of a package directory (E0440, E0441).
     "../entangle-signing/src/package_io.rs",
     "../entangle-oci/src/error.rs",
     // The cosign requirement for plugins (E0230-E0233).
     "../entangle-signing/src/cosign.rs",
     "../entangle-sandbox/src/error.rs",
+    // The network scope of sandboxed processes (E0673-E0677; E0672 is in
+    // error.rs).
+    "../entangle-sandbox/src/egress.rs",
     // The agent-session sandbox (E0681, E0682).
     "../entangle-sandbox/src/agent.rs",
     "../entangle-runtime/src/native.rs",
@@ -71,7 +78,11 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-bin/src/reputation_file.rs",
     // `entangle image` (E0560–E0572).
     "../entangle-cli/src/cmd/image/error.rs",
+    // `entangle trust` (E0955, E0956).
+    "../entangle-cli/src/cmd/trust.rs",
     "../entangle-inference/src/error.rs",
+    // Pairing, after both devices proved the code (E0707–E0712).
+    "../entangle-pairing/src/confirm.rs",
     // The local RPC client (E0603–E0609).
     "../entangle-rpc/src/errors.rs",
     // The Docker plugin (E0250–E0259); its text reaches the caller unchanged.

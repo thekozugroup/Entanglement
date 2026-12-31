@@ -310,6 +310,39 @@ async fn client_rejects_a_server_that_signs_with_the_client_role_label() {
     assert_eq!(err.code(), "ENTANGLE-E0644");
 }
 
+/// The nonces of both sides are random for every handshake.
+#[tokio::test]
+async fn every_handshake_has_fresh_nonces() {
+    let (server, _) = node(AclMode::TrustTailnet, None).await;
+    let client_pk = *IdentityKeyPair::generate().public().as_bytes();
+    let mut server_nonces = Vec::new();
+    for _ in 0..2 {
+        let mut s = TcpStream::connect(server.local_addr()).await.unwrap();
+        let (t, _) = raw_hello(&mut s, &client_pk).await;
+        server_nonces.push(t.server_nonce);
+    }
+
+    let listener = TcpListener::bind((LO, 0)).await.unwrap();
+    let peer = TailscalePeer::new(client_pk, listener.local_addr().unwrap());
+    let mut client_nonces = Vec::new();
+    for _ in 0..2 {
+        // The listener closes after the hello, so each dial fails.
+        let (dial, nonce) = tokio::join!(server.connect(&peer), async {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut hello = [0u8; CLIENT_HELLO_LEN];
+            s.read_exact(&mut hello).await.unwrap();
+            arr32(&hello[37..])
+        });
+        assert!(dial.is_err());
+        client_nonces.push(nonce);
+    }
+
+    for (side, n) in [("server", server_nonces), ("client", client_nonces)] {
+        assert_ne!(n[0], n[1], "{side}");
+        assert!(n.iter().all(|n| *n != [0; 32]), "{side}");
+    }
+}
+
 #[tokio::test]
 async fn client_rejects_a_replayed_server_signature_over_a_stale_nonce() {
     let skp = IdentityKeyPair::generate();
@@ -1343,4 +1376,35 @@ async fn concurrent_inbound_connections_are_served_independently() {
     .await
     .expect("all eight served while another connection idles");
     assert_eq!(handler.0.load(Ordering::SeqCst), 8);
+}
+
+/// Answering a requester that never reads fails after `request_timeout`, and
+/// not only when the peer is gone.
+#[tokio::test]
+async fn a_requester_that_does_not_read_its_answer_is_given_up() {
+    let mut sc = cfg(AclMode::TrustTailnet, None);
+    sc.request_timeout = Duration::from_secs(1);
+    sc.max_frame_bytes = crate::MAX_FRAME_BYTES;
+    let b = MeshTailscale::start(&IdentityKeyPair::generate(), sc)
+        .await
+        .unwrap();
+    let (a, _) = node(AclMode::TrustTailnet, None).await;
+    let mut conn = a.connect(&peer_of(&b)).await.unwrap();
+    let mut served = accept_soon(&b).await.expect("connection");
+
+    // The requester sends its request and then does nothing more: its future
+    // is not polled again.
+    let mut asking = Box::pin(conn.request(b"ask"));
+    let request = tokio::select! {
+        _ = &mut asking => panic!("nobody has answered"),
+        request = served.accept_request() => request.unwrap().expect("a request"),
+    };
+    // More than the socket buffers of both sides hold.
+    let answer = vec![7u8; 48 * 1024 * 1024];
+    let err = timeout(Duration::from_secs(30), request.respond(&answer))
+        .await
+        .expect("the requester is given up")
+        .unwrap_err();
+    assert!(err.to_string().contains("timed out after 1000ms"), "{err}");
+    drop(asking);
 }

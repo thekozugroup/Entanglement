@@ -8,10 +8,13 @@
 //! Pairing goes directly to peers.toml (no daemon RPC).
 
 use clap::{CommandFactory, Parser, Subcommand};
+use std::io::Write as _;
 
 mod cmd;
 mod config;
+mod daemon;
 mod identity;
+mod output;
 
 use entangle_bin::configedit;
 
@@ -100,6 +103,10 @@ is downloaded — the starter plugin is built from source in a local catalog (se
     /// Author plugins (new, build) and manage loaded ones (list, load, unload, invoke).
     #[command(subcommand_required = true)]
     Plugins(PluginsArgs),
+    /// Revoke publisher keys on this node: `revoke`, `lift`, `revocations`,
+    /// `export-revocations`, `import-revocations`.
+    #[command(subcommand_required = true)]
+    Trust(cmd::trust::TrustArgs),
     /// Bundle signed plugin packages into a `.entanglepack` for offline install.
     #[command(long_about = "\
 Bundle signed plugin packages into one .entanglepack file for a machine that
@@ -193,8 +200,12 @@ are stored. Fails if the daemon is not running.")]
     },
 }
 
+fn main() -> std::process::ExitCode {
+    output::exit_quietly_when_closed(start)
+}
+
 #[tokio::main]
-async fn main() -> std::process::ExitCode {
+async fn start() -> std::process::ExitCode {
     // cargo runs this program around rustc during a package build.
     if let Some(code) = cmd::crate_ids::run_as_rustc_wrapper() {
         std::process::exit(code);
@@ -206,22 +217,51 @@ async fn main() -> std::process::ExitCode {
     // which the user can act on — relays are a WAN fallback, and LAN pairing
     // works without them. Silenced to `error` so genuine relay failures still
     // surface; `RUST_LOG` overrides this whole string when debugging.
-    entangle_observability::init_with_filter("warn,entangle=info,iroh::net_report=error");
+    //
+    // The audit events of an agent session go to its audit file. On the terminal
+    // that the agent uses, any local process could print lines with them by
+    // sending requests that the gateway refuses.
+    entangle_observability::init_with_filter(default_log_filter(std::env::args_os().skip(1)));
 
     match run().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) if output::is_closed(&e) => output::CLOSED.into(),
         Err(e) => {
             // Print a clean, single-line error plus its cause chain. We
             // deliberately format with `Display` (not `Debug`) so an ambient
             // `RUST_BACKTRACE=1` never dumps a stack trace on routine errors.
-            // The text can quote a plugin or another node, which must not send
-            // control sequences to the terminal.
-            let printable = cmd::logs::escape_controls_in_lines;
-            eprintln!("error: {}", printable(&e.to_string()));
-            for cause in e.chain().skip(1) {
-                eprintln!("  caused by: {}", printable(&cause.to_string()));
-            }
+            eprintln!("{}", error_report(&e));
             std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// `e` and its causes. The text can come from another node (what a remote
+/// worker or plugin says about a failed task), so control characters are
+/// shown and not sent to the terminal.
+fn error_report(e: &anyhow::Error) -> String {
+    let mut out = format!("error: {e}");
+    for cause in e.chain().skip(1) {
+        out.push_str(&format!("\n  caused by: {cause}"));
+    }
+    cmd::logs::escape_controls_in_lines(&out)
+}
+
+/// What is logged to stderr if `RUST_LOG` does not say it.
+///
+/// The commands that open a pairing endpoint talk with a person, and report
+/// every failure themselves. There the libraries stay silent: they log errors
+/// for normal events, such as the end of an endpoint without a relay.
+fn default_log_filter(args: impl Iterator<Item = std::ffi::OsString>) -> &'static str {
+    let command = args
+        .filter_map(|a| a.into_string().ok())
+        .find(|a| !a.starts_with('-'));
+    match command.as_deref() {
+        Some("pair" | "init" | "diag") => "off,entangle=info,entangle::audit=off",
+        // `compute stream` has a scheduler of its own. With `--json` the final
+        // status names the transport that its router chose.
+        _ => {
+            "warn,entangle=info,entangle_scheduler=warn,entangle::audit=off,iroh::net_report=error"
         }
     }
 }
@@ -251,6 +291,7 @@ async fn run() -> anyhow::Result<()> {
         Cmd::Keyring(a) => cmd::keyring::run(a).await,
         Cmd::Keys(a) => cmd::keys::run(a).await,
         Cmd::Plugins(a) => cmd::plugins::run(a).await,
+        Cmd::Trust(a) => cmd::trust::run(a).await,
         Cmd::Pack(a) => cmd::pack::run(a).await,
         Cmd::Mirror(a) => cmd::mirror::run(a).await,
         Cmd::Release(a) => cmd::release::run(a).await,
@@ -305,7 +346,10 @@ pub(crate) fn daemon_not_running_error() -> anyhow::Error {
 fn generate_completions(shell: clap_complete::Shell) -> anyhow::Result<()> {
     let mut cmd = Cli::command();
     let bin_name = cmd.get_name().to_string();
-    clap_complete::generate(shell, &mut cmd, bin_name, &mut std::io::stdout());
+    // Generated in memory: `generate` panics when it cannot write.
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut cmd, bin_name, &mut script);
+    std::io::stdout().write_all(&script)?;
     Ok(())
 }
 
@@ -343,4 +387,38 @@ fn print_platform() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{default_log_filter, error_report};
+
+    #[test]
+    fn a_stream_logs_only_warnings_of_the_scheduler() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let args = ["compute", "stream"].map(std::ffi::OsString::from);
+        let filter = tracing_subscriber::EnvFilter::new(default_log_filter(args.into_iter()));
+        let subscriber = tracing_subscriber::registry().with(filter);
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(
+                !tracing::enabled!(target: "entangle_scheduler::transport", tracing::Level::INFO)
+            );
+            assert!(
+                tracing::enabled!(target: "entangle_scheduler::transport", tracing::Level::WARN)
+            );
+            assert!(tracing::enabled!(target: "entangle_cli", tracing::Level::INFO));
+        });
+    }
+
+    #[test]
+    fn an_error_cannot_control_the_terminal() {
+        let e = anyhow::anyhow!("remote says \x1b]52;c;aGk=\x07\u{9b}2J\rdone")
+            .context("dispatch failed\n  hint:\ttry again");
+        assert_eq!(
+            error_report(&e),
+            "error: dispatch failed\n  hint:\ttry again\n  caused by: remote says \
+             \\u{1b}]52;c;aGk=\\u{7}\\u{9b}2J\\rdone"
+        );
+    }
 }

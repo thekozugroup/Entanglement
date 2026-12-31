@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use entangle_bin::{config as dcfg, server, state::DaemonState};
 use entangle_mesh_iroh::{IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, ALPN_SCHEDULER};
-use entangle_peers::{PeerStore, TrustedPeer};
+use entangle_peers::{PeerStore, TrustLevel, TrustedPeer};
 use entangle_runtime::{Kernel, KernelConfig};
 use entangle_scheduler::capability::{CapabilityGate, StaticTokens};
 use entangle_scheduler::{
@@ -95,6 +95,8 @@ struct Mesh {
     local: String,
     worker: String,
     offline: String,
+    /// Paired, but only to look: it must not get work.
+    observer: String,
     _worker_endpoint: Arc<MeshIroh>,
 }
 
@@ -107,7 +109,8 @@ impl Mesh {
         let publisher = IdentityKeyPair::generate();
         let package_dir = tmp.path().join("package");
         package(&package_dir, &publisher);
-        let (a, b, c) = (
+        let (a, b, c, d) = (
+            IdentityKeyPair::generate(),
             IdentityKeyPair::generate(),
             IdentityKeyPair::generate(),
             IdentityKeyPair::generate(),
@@ -157,7 +160,14 @@ impl Mesh {
         let peers = PeerStore::new();
         trust(&peers, &b, "worker");
         trust(&peers, &c, "offline");
-        let ids = (peer(&a).to_hex(), peer(&b).to_hex(), peer(&c).to_hex());
+        let mut observer = TrustedPeer::new(
+            peer(&d),
+            hex::encode(d.public().as_bytes()),
+            "observer".into(),
+        );
+        observer.trust = TrustLevel::Observer;
+        peers.add(observer).unwrap();
+        let ids = [&a, &b, &c, &d].map(|key| peer(key).to_hex());
         let state = Arc::new(DaemonState::new(
             kernel,
             Arc::new(dispatcher),
@@ -177,9 +187,10 @@ impl Mesh {
         assert!(socket.exists(), "the daemon did not start");
         Self {
             tmp,
-            local: ids.0,
-            worker: ids.1,
-            offline: ids.2,
+            local: ids[0].clone(),
+            worker: ids[1].clone(),
+            offline: ids[2].clone(),
+            observer: ids[3].clone(),
             _worker_endpoint: endpoint_b,
         }
     }
@@ -288,6 +299,35 @@ fn difference(a: &[u8], b: &[u8]) -> u64 {
         .sum()
 }
 
+/// These tests run a prebuilt component. It must come from the plugin's present
+/// sources, or they say nothing about the plugin that users build.
+#[test]
+fn the_prebuilt_plugin_belongs_to_its_sources() {
+    use sha2::Digest as _;
+    let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/image-dehaze");
+    let mut files: Vec<String> = std::fs::read_dir(plugin.join("src"))
+        .unwrap()
+        .map(|e| format!("src/{}", e.unwrap().file_name().to_str().unwrap()))
+        .collect();
+    files.extend(["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"].map(String::from));
+    files.sort();
+    let present: Vec<String> = files
+        .iter()
+        .map(|name| {
+            let hash = sha2::Sha256::digest(std::fs::read(plugin.join(name)).unwrap());
+            format!("{}  {name}", hex::encode(hash))
+        })
+        .collect();
+    let mut built: Vec<&str> = include_str!("fixtures/image-dehaze.sha256")
+        .lines()
+        .collect();
+    built.sort_by_key(|line| line.split_once("  ").map(|(_, name)| name));
+    assert_eq!(
+        built, present,
+        "the plugin has changed: run crates/entangle-cli/tests/fixtures/build.sh and commit"
+    );
+}
+
 /// One command, no options about machines: the tiles are divided over this
 /// machine and the reachable peer, the peer that is switched off holds
 /// nothing up, and the haze is gone. The machines do not change the result.
@@ -331,6 +371,22 @@ async fn one_command_dehazes_a_photo_on_the_mesh() {
         .await;
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(read_png(&mesh.path("both.png")), result);
+
+    // There are only two. One of them working twice is not a third.
+    let out = mesh
+        .dehaze(&["photo.png", "-o", "three.png", "--replicas", "3"])
+        .await;
+    assert!(!out.status.success(), "{}", text(&out));
+    let error = rows(&out)[0]["error"].as_str().unwrap().to_owned();
+    assert!(
+        error.contains("E0568") && error.contains("and 2 took part"),
+        "{error}"
+    );
+    assert!(!mesh.path("three.png").exists());
+    let out = mesh
+        .dehaze(&["photo.png", "-o", "three.png", "--replicas", "17"])
+        .await;
+    assert!(text(&out).contains("2..=16"), "{}", text(&out));
 }
 
 /// If no allowed machine can do the work, the command says why, fails, and
@@ -344,6 +400,11 @@ async fn a_job_without_a_usable_machine_fails_and_writes_nothing() {
         .dehaze(&["-r", "photos", "--output-dir", "out", "--jobs", "1"])
         .await;
     assert!(out.status.success(), "{}", text(&out));
+    // One tile at a time goes to the machine that did the fewest, so one that
+    // cannot work is asked until it gets a pause. The observer is not asked.
+    let warnings = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(warnings.contains(&mesh.offline[..8]), "{warnings}");
+    assert!(!warnings.contains(&mesh.observer[..8]), "{warnings}");
     let out = mesh
         .dehaze(&[
             "-r",
@@ -372,6 +433,31 @@ async fn a_job_without_a_usable_machine_fails_and_writes_nothing() {
         .dehaze(&["photos/a.png", "-o", "x.png", "--plugin", id])
         .await;
     assert!(text(&out).contains("ENTANGLE-E0567"), "{}", text(&out));
+}
+
+/// `--json | head`: no message when the reader of the output is gone. A row
+/// that is longer than the output buffer fails in another place than a short
+/// one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_output_ends_the_job_quietly() {
+    let mesh = Mesh::start().await;
+    write_png(&mesh.path("photo.png"), &hazy_scene());
+    let long = format!("{}broken.png", format!("{}/", "d".repeat(200)).repeat(6));
+    std::fs::create_dir_all(mesh.path(&long).parent().unwrap()).unwrap();
+    std::fs::write(mesh.path(&long), "not a PNG").unwrap();
+    for (photo, output) in [("photo.png", "clear.png"), (&long, "none.png")] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = entangle(mesh.tmp.path());
+        command
+            .args(["image", "dehaze", "--json", photo, "-o", output])
+            .stdout(writer);
+        let run = tokio::task::spawn_blocking(move || command.output().unwrap());
+        let out = run.await.unwrap();
+        assert_eq!(out.status.code(), Some(141), "{output}: {}", text(&out));
+        assert_eq!(out.stderr, b"", "{output}: {}", text(&out));
+    }
+    assert!(mesh.path("clear.png").exists());
 }
 
 /// `--resume` keeps what is finished, does what is missing or outdated, and
@@ -422,6 +508,83 @@ async fn a_batch_can_be_resumed() {
     assert_eq!(summary(&out)["failed"], 4);
 }
 
+/// Names that a stranger chose are escaped, both for a photo that fails and
+/// when the search for photos does.
+#[tokio::test(flavor = "multi_thread")]
+async fn control_characters_in_file_names_do_not_reach_the_terminal() {
+    let mesh = Mesh::start().await;
+    let name = "x\u{1b}]0;title\u{7}";
+    let photos = mesh.path("photos");
+    std::fs::create_dir_all(photos.join(name)).unwrap();
+    std::fs::write(photos.join(name).join("a.png"), "not a PNG").unwrap();
+    let inside = format!("photos/{name}");
+    let runs = [
+        vec!["-r", "photos", "--output-dir", "out"],
+        // A directory without --recursive.
+        vec![&inside, "--output-dir", "out"],
+    ];
+    for args in runs {
+        let mut command = entangle(mesh.tmp.path());
+        command.args(["image", "dehaze"]).args(&args);
+        let out = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap();
+        assert!(!out.status.success(), "{}", text(&out));
+        let printed = [&out.stdout[..], &out.stderr[..]].concat();
+        let printed = String::from_utf8(printed).unwrap();
+        assert!(printed.contains("title"), "{printed}");
+        let control = |c: char| c.is_control() && c != '\n';
+        assert!(!printed.contains(control), "{printed:?}");
+    }
+}
+
+/// The plugin and its publisher as `--allow-local` finds them in `dir`.
+fn install(dir: &Path) {
+    let publisher = IdentityKeyPair::generate();
+    package(&dir.join("home/.entangle/plugins/image-dehaze"), &publisher);
+    keyring(&publisher)
+        .save(&dir.join("home/.entangle/keyring.toml"))
+        .unwrap();
+}
+
+/// A result shows what its source shows, so it is not readable for more people,
+/// and the umask applies.
+#[test]
+fn a_result_is_as_private_as_its_source() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().unwrap();
+    install(tmp.path());
+    let photo = tmp.path().join("photo.png");
+    write_png(&photo, &hazy_scene());
+    for (mode, umask, expected) in [
+        (0o600, 0o022, 0o600),
+        (0o644, 0o022, 0o644),
+        (0o644, 0o077, 0o600),
+    ] {
+        std::fs::set_permissions(&photo, std::fs::Permissions::from_mode(mode)).unwrap();
+        let mut command = std::process::Command::new("sh");
+        command
+            .current_dir(tmp.path())
+            .env("HOME", tmp.path().join("home"))
+            .args(["-c", "umask $0; exec \"$@\"", &format!("{umask:03o}")])
+            .arg(env!("CARGO_BIN_EXE_entangle"))
+            .args([
+                "--allow-local",
+                "image",
+                "dehaze",
+                "photo.png",
+                "-o",
+                "out.png",
+            ]);
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let result = tmp.path().join("out.png");
+        let got = std::fs::metadata(&result).unwrap().permissions().mode() & 0o777;
+        assert_eq!(got, expected, "{got:o} from {mode:o} with umask {umask:o}");
+        std::fs::remove_file(result).unwrap();
+    }
+}
+
 /// Without a daemon the command runs in its own process if asked to, and a
 /// camera RAW file goes through the converter in the sandbox.
 #[test]
@@ -429,11 +592,7 @@ fn a_raw_photo_is_developed_and_processed_without_a_daemon() {
     use std::os::unix::fs::PermissionsExt as _;
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let publisher = IdentityKeyPair::generate();
-    package(&dir.join("home/.entangle/plugins/image-dehaze"), &publisher);
-    keyring(&publisher)
-        .save(&dir.join("home/.entangle/keyring.toml"))
-        .unwrap();
+    install(dir);
     std::fs::write(dir.join("photo.CR2"), "sensor data").unwrap();
     let converter = dir.join("dcraw_emu");
     std::fs::write(

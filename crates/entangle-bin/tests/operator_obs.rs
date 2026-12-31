@@ -6,7 +6,7 @@
 //! threads), so this test binary installs it once and every test uses its
 //! own plugin ids and task ids.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -342,7 +342,7 @@ async fn an_unknown_plugin_is_a_clear_error() {
 // ── native plugin stderr end to end ──────────────────────────────────────────
 
 #[cfg(target_os = "linux")]
-fn build_native_echo() -> PathBuf {
+fn build_native_echo() -> std::path::PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -504,6 +504,7 @@ fn assert_attr(s: &SpanWire, key: &str, want: &str) {
     );
 }
 
+#[cfg(target_os = "linux")]
 fn is_descendant(spans: &[SpanWire], child: &SpanWire, ancestor: &SpanWire) -> bool {
     let mut cur = child;
     while let Some(p) = &cur.parent_span_id {

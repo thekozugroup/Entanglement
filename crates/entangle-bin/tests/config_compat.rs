@@ -40,6 +40,8 @@ use entangle_types::tier::Tier;
 /// tracks it in the same commit. The [`source_of_truth`] tests below verify
 /// this mirror against the real CLI source file on every run.
 mod cli_mirror {
+    /// The CLI uses the daemon's own type.
+    use entangle_bin::native_limits::NativeSection;
     use serde::{Deserialize, Serialize};
 
     /// Mirrors `entangle_cli::config::Config`.
@@ -55,6 +57,10 @@ mod cli_mirror {
         pub wrappers: WrappersConfig,
         #[serde(default, skip_serializing_if = "PluginsConfig::is_default")]
         pub plugins: PluginsConfig,
+        #[serde(default, skip_serializing_if = "AgentConfig::is_default")]
+        pub agent: AgentConfig,
+        #[serde(default, skip_serializing_if = "NativeSection::is_default")]
+        pub native: NativeSection,
     }
 
     /// Mirrors `entangle_cli::config::NodeConfig`.
@@ -91,6 +97,25 @@ mod cli_mirror {
     }
 
     impl PluginsConfig {
+        fn is_default(&self) -> bool {
+            *self == Self::default()
+        }
+    }
+
+    /// Mirrors `entangle_cli::config::AgentConfig`.
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AgentConfig {
+        #[serde(default)]
+        pub allow_hosts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub max_cpu_time_secs: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub max_processes: Option<i64>,
+        #[serde(default)]
+        pub cgroup: bool,
+    }
+
+    impl AgentConfig {
         fn is_default(&self) -> bool {
             *self == Self::default()
         }
@@ -199,6 +224,38 @@ fn daemon_parses_the_wrapper_and_disabled_plugin_sections_the_cli_writes() {
         daemon.plugins.disabled,
         vec!["ab/agent-host@0.1.0".to_owned()]
     );
+}
+
+#[test]
+fn daemon_parses_the_agent_section_the_cli_writes() {
+    let cli_cfg = cli_mirror::Config {
+        agent: cli_mirror::AgentConfig {
+            allow_hosts: vec!["registry.npmjs.org:443".to_owned()],
+            // The CLI checks the range, so the daemon starts all the same.
+            max_cpu_time_secs: Some(-1),
+            max_processes: Some(64),
+            cgroup: true,
+        },
+        ..Default::default()
+    };
+    let daemon = daemon_parses_cli_output(&cli_cfg);
+    assert_eq!(daemon.agent.allow_hosts, ["registry.npmjs.org:443"]);
+    assert_eq!(daemon.agent.max_cpu_time_secs, Some(-1));
+    assert_eq!(daemon.agent.max_processes, Some(64));
+    assert!(daemon.agent.cgroup);
+}
+
+#[test]
+fn daemon_parses_the_native_section_the_cli_writes() {
+    let native = entangle_bin::native_limits::NativeSection {
+        max_processes: 64,
+        ..Default::default()
+    };
+    let daemon = daemon_parses_cli_output(&cli_mirror::Config {
+        native: native.clone(),
+        ..Default::default()
+    });
+    assert_eq!(daemon.native, native);
 }
 
 #[test]
@@ -357,7 +414,9 @@ mod source_of_truth {
                 "mesh: MeshConfig",
                 "security: SecurityConfig",
                 "wrappers: WrappersConfig",
-                "plugins: PluginsConfig"
+                "plugins: PluginsConfig",
+                "agent: AgentConfig",
+                "native: NativeSection"
             ],
             "entangle-cli's top-level Config changed"
         );
@@ -375,6 +434,16 @@ mod source_of_truth {
             struct_fields(&src, "PluginsConfig"),
             vec!["disabled: Vec<String>"],
             "entangle-cli's [plugins] section changed"
+        );
+        assert_eq!(
+            struct_fields(&src, "AgentConfig"),
+            vec![
+                "allow_hosts: Vec<String>",
+                "max_cpu_time_secs: Option<i64>",
+                "max_processes: Option<i64>",
+                "cgroup: bool"
+            ],
+            "entangle-cli's [agent] section changed"
         );
         assert_eq!(
             struct_fields(&src, "MeshConfig"),

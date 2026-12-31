@@ -455,7 +455,12 @@ impl VerifiedPackage {
 ///
 /// Deliberately takes only bytes and a keyring: see the module docs.
 pub fn verify_package(bytes: &[u8], keyring: &Keyring) -> Result<VerifiedPackage> {
-    let files = unpack(bytes)?;
+    verify_files(unpack(bytes)?, keyring)
+}
+
+/// [`verify_package`] for a package that is already read, for example from a
+/// directory ([`PackageFiles::read_dir`]).
+pub fn verify_files(files: PackageFiles, keyring: &Keyring) -> Result<VerifiedPackage> {
     let sig_text = std::str::from_utf8(&files.signature)
         .map_err(|_| OciError::InvalidPackage("signature bundle is not UTF-8".into()))?;
     let bundle: SignatureBundle = toml::from_str(sig_text)

@@ -7,11 +7,14 @@
 //! [`AuditOptions::include_payloads`] is set; the text of a server's error is
 //! part of its result and is left out too.
 //!
-//! Bounds: a file stops growing at [`AuditLimits::max_session_bytes`] (a
-//! `limit_reached` line says so, and the last line counts what was not
-//! written), at most [`MAX_REFUSED_LINES`] refused requests are written one
-//! by one, and [`prune`] deletes files that are too old or too many. The file
-//! of a running session is locked and never deleted.
+//! Bounds: a file stops growing at [`AuditLimits::max_session_bytes`]. Before
+//! that, a `limit_reached` line is written and the gateway denies all further
+//! tool calls, so none runs without a record; the last line counts what was
+//! not written. What an agent can cause without a tool running has a smaller
+//! share: at most [`MAX_REFUSED_LINES`] refused requests are written one by
+//! one, and denied calls up to a quarter of the file. Payloads are written
+//! only in the first half. [`prune`] deletes files that are too old or too
+//! many; the file of a running session is locked and never deleted.
 
 use crate::gateway::{AuditDecision, AuditOutcome, AuditRecord, AuditSink, RefusedRequest};
 use parking_lot::Mutex;
@@ -32,6 +35,9 @@ const PAYLOAD_CAP: usize = 64 * 1024;
 
 /// Room kept for the `limit_reached` and `session_ended` lines.
 const CLOSING_RESERVE: u64 = 4 * 1024;
+
+/// Largest room kept for the calls that run when the file becomes full.
+const RUNNING_RESERVE: u64 = 256 * 1024;
 
 /// How much audit data is kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +140,8 @@ pub enum AuditEvent {
         /// Why.
         reason: String,
     },
-    /// The file reached its size limit; later events are counted only.
+    /// The file is full. Tool calls that were running are still written;
+    /// later ones are denied and, like all other events, counted only.
     LimitReached {
         /// The limit in bytes.
         max_bytes: u64,
@@ -174,6 +181,11 @@ struct Inner {
     denied: u64,
     refused: u64,
     not_written: u64,
+    /// The bytes of the lines about denied calls.
+    denied_bytes: u64,
+    /// Denied calls are no longer written.
+    denied_full: bool,
+    /// The `limit_reached` line is written.
     limit_reached: bool,
     failure: Option<String>,
 }
@@ -227,6 +239,8 @@ impl AuditFile {
                 denied: 0,
                 refused: 0,
                 not_written: 0,
+                denied_bytes: 0,
+                denied_full: false,
                 limit_reached: false,
                 failure: None,
             }),
@@ -241,6 +255,12 @@ impl AuditFile {
     /// The first write that failed, if any.
     pub fn failure(&self) -> Option<String> {
         self.inner.lock().failure.clone()
+    }
+
+    /// How many events were only counted, see
+    /// [`AuditEvent::SessionEnded::not_written`].
+    pub fn not_written(&self) -> u64 {
+        self.inner.lock().not_written
     }
 
     /// Write the `session_started` line.
@@ -282,25 +302,36 @@ impl AuditFile {
 
     fn append(&self, inner: &mut Inner, event: AuditEvent) {
         let last = matches!(event, AuditEvent::SessionEnded { .. });
+        let allowed_call = matches!(
+            event,
+            AuditEvent::ToolCall {
+                decision: AuditDecision::Allow,
+                ..
+            }
+        );
         let max = self.options.limits.max_session_bytes;
         let line = self.line(inner.seq, event);
-        if !last
-            && (inner.limit_reached
-                || inner.written + line.len() as u64 + CLOSING_RESERVE > max.max(CLOSING_RESERVE))
-        {
-            inner.not_written += 1;
-            if !inner.limit_reached {
-                inner.limit_reached = true;
-                tracing::warn!(
-                    file = %self.path.display(),
-                    max_bytes = max,
-                    "the audit file of this session is full; later events are only counted"
-                );
-                let line = self.line(inner.seq, AuditEvent::LimitReached { max_bytes: max });
-                self.write(inner, &line);
-            }
+        let fits = inner.written + line.len() as u64 + CLOSING_RESERVE <= max;
+        if last || (fits && (allowed_call || !inner.limit_reached)) {
+            self.write(inner, &line);
             return;
         }
+        inner.not_written += 1;
+        self.limit_reached(inner);
+    }
+
+    /// Say once that the file is full.
+    fn limit_reached(&self, inner: &mut Inner) {
+        if std::mem::replace(&mut inner.limit_reached, true) {
+            return;
+        }
+        let max = self.options.limits.max_session_bytes;
+        tracing::warn!(
+            file = %self.path.display(),
+            max_bytes = max,
+            "the audit file of this session is full; further tool calls are denied"
+        );
+        let line = self.line(inner.seq, AuditEvent::LimitReached { max_bytes: max });
         self.write(inner, &line);
     }
 
@@ -335,11 +366,9 @@ impl AuditSink for AuditFile {
                 ("transport_error", None, Some(message.clone()))
             }
         };
-        let payload = |v: &Value| {
-            self.options
-                .include_payloads
-                .then(|| crate::gateway::clip(v.to_string(), PAYLOAD_CAP))
-        };
+        let max = self.options.limits.max_session_bytes;
+        let include = self.options.include_payloads && self.inner.lock().written < max / 2;
+        let payload = |v: &Value| include.then(|| crate::gateway::clip(v.to_string(), PAYLOAD_CAP));
         let event = AuditEvent::ToolCall {
             server: record.server.clone(),
             tool: record.tool.clone(),
@@ -355,10 +384,35 @@ impl AuditSink for AuditFile {
         };
         let mut inner = self.inner.lock();
         inner.tool_calls += 1;
-        if record.decision == AuditDecision::Deny {
-            inner.denied += 1;
+        if record.decision == AuditDecision::Allow {
+            self.append(&mut inner, event);
+            return;
         }
+        inner.denied += 1;
+        if inner.denied_full || inner.denied_bytes >= max / 4 {
+            inner.not_written += 1;
+            if !std::mem::replace(&mut inner.denied_full, true) {
+                tracing::warn!(
+                    file = %self.path.display(),
+                    "the agent made very many calls that were denied; further ones are only \
+                     counted in the audit file"
+                );
+            }
+            return;
+        }
+        let before = inner.written;
         self.append(&mut inner, event);
+        inner.denied_bytes += inner.written - before;
+    }
+
+    fn full(&self) -> bool {
+        let max = self.options.limits.max_session_bytes;
+        let mut inner = self.inner.lock();
+        let kept = CLOSING_RESERVE + RUNNING_RESERVE.min(max / 8);
+        if !inner.limit_reached && inner.written + kept > max {
+            self.limit_reached(&mut inner);
+        }
+        inner.limit_reached
     }
 
     fn refused(&self, request: &RefusedRequest) {
@@ -648,6 +702,75 @@ mod tests {
                 not_written: 200 - written
             }
         );
+    }
+
+    /// An agent can cause denied calls at will; they must not use up the
+    /// room for the calls that run.
+    #[test]
+    fn a_flood_of_denied_calls_leaves_room_for_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let max = 256 * 1024;
+        let f = AuditFile::create(dir.path(), "sess-6", "codex", with_limit(max)).unwrap();
+        let mut denied = record(AuditOutcome::Denied {
+            reason: "x".repeat(500),
+        });
+        denied.decision = AuditDecision::Deny;
+        for _ in 0..2_000 {
+            f.tool_call(&denied, &Value::Null, None);
+        }
+        assert!(!f.full());
+        f.tool_call(&record(AuditOutcome::Ok), &Value::Null, None);
+        f.ended();
+        let all = lines(f.path());
+        assert!(std::fs::metadata(f.path()).unwrap().len() < max / 2);
+        let AuditEvent::ToolCall { result, .. } = &all[all.len() - 2].event else {
+            panic!("{all:?}")
+        };
+        assert_eq!(result, "ok");
+        let written = all.len() as u64 - 1;
+        assert_eq!(f.not_written(), 2_001 - written);
+        assert!(matches!(
+            all[all.len() - 1].event,
+            AuditEvent::SessionEnded { tool_calls: 2_001, denied: 2_000, not_written, .. }
+                if not_written == f.not_written()
+        ));
+    }
+
+    /// `full` comes early enough that the calls running then are recorded.
+    #[test]
+    fn running_calls_are_written_after_the_limit_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let max = 64 * 1024;
+        let options = AuditOptions {
+            include_payloads: true,
+            ..with_limit(max)
+        };
+        let f = AuditFile::create(dir.path(), "sess-7", "codex", options).unwrap();
+        let big = serde_json::json!("y".repeat(2_000));
+        let mut calls = 0;
+        while !f.full() {
+            f.tool_call(&record(AuditOutcome::Ok), &big, None);
+            calls += 1;
+            assert!(calls < 1_000);
+        }
+        f.tool_call(&record(AuditOutcome::Ok), &big, None);
+        f.ended();
+        let all = lines(f.path());
+        let tail: Vec<&str> = all.iter().rev().take(3).map(|l| l.event.name()).collect();
+        assert_eq!(tail, ["session_ended", "tool_call", "limit_reached"]);
+        assert_eq!((all.len(), f.not_written()), (calls + 3, 0));
+        // Payloads stop at half of the file.
+        let with = |l: &&AuditLine| {
+            matches!(
+                &l.event,
+                AuditEvent::ToolCall {
+                    arguments: Some(_),
+                    ..
+                }
+            )
+        };
+        let payloads = all.iter().filter(with).count();
+        assert!(payloads > 10 && payloads < 20, "{payloads} of {calls}");
     }
 
     /// Refused requests need no token: a flood of them must not fill the

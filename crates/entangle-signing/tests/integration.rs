@@ -4,6 +4,7 @@ use entangle_signing::{
     artifact::{sign_artifact, verify_artifact, VerificationError},
     keypair::IdentityKeyPair,
     keyring::{Keyring, TrustEntry},
+    revocation::RevocationSet,
 };
 
 fn make_entry(kp: &IdentityKeyPair, name: &str) -> TrustEntry {
@@ -53,6 +54,28 @@ fn test_wrong_key_unknown_publisher() {
     );
 }
 
+/// A revoked key is reported as revoked, not as unknown, with and without a
+/// keyring entry. The answer comes before the signature is judged.
+#[test]
+fn a_revoked_publisher_is_refused_with_a_keyring_entry() {
+    let kp = IdentityKeyPair::generate();
+    let mut bundle = sign_artifact(b"artifact", MANIFEST, &kp);
+    let mut set = RevocationSet::new();
+    set.revoke(kp.fingerprint(), "", 0, &IdentityKeyPair::generate())
+        .unwrap();
+    for mut kr in [keyring_with(&kp), Keyring::new()] {
+        kr.apply_revocations(&set);
+        for broken in [false, true] {
+            bundle.signature[0] ^= u8::from(broken);
+            let err = verify_artifact(b"artifact", MANIFEST, &bundle, &kr).unwrap_err();
+            assert!(matches!(err, VerificationError::Revoked(_)), "{err}");
+            let text = err.to_string();
+            assert!(text.starts_with("ENTANGLE-E0951"), "{text}");
+            assert!(text.contains(&kp.fingerprint_hex()), "{text}");
+        }
+    }
+}
+
 // Test 3: tampered artifact bytes → ArtifactHashMismatch.
 #[test]
 fn test_tampered_artifact_hash_mismatch() {
@@ -98,7 +121,7 @@ fn test_keyring_round_trip() {
     let path = dir.path().join("keyring.toml");
     kr.save(&path).expect("save must succeed");
 
-    let loaded = Keyring::load(&path).expect("load must succeed");
+    let loaded = Keyring::load(&path, &RevocationSet::new()).expect("load must succeed");
 
     for kp in &kps {
         let fp = kp.fingerprint();
@@ -209,4 +232,21 @@ fn test_swapped_manifest_hash_bad_signature() {
         matches!(err, VerificationError::BadSignature),
         "expected BadSignature, got {err}"
     );
+}
+
+/// `Keyring::load` refuses an entry whose key has another fingerprint. A
+/// keyring built in memory does not go through it, so the check is made at the
+/// lookup too: otherwise one publisher's key signs as another publisher.
+#[test]
+fn a_key_under_another_publishers_fingerprint_verifies_nothing() {
+    let (victim, signer) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+    let mut kr = Keyring::new();
+    kr.add(TrustEntry {
+        public_key: *signer.public().as_bytes(),
+        ..make_entry(&victim, "victim")
+    });
+    let mut bundle = sign_artifact(b"artifact", MANIFEST, &signer);
+    bundle.publisher_fingerprint = victim.fingerprint();
+    let err = verify_artifact(b"artifact", MANIFEST, &bundle, &kr).unwrap_err();
+    assert!(matches!(err, VerificationError::UnknownPublisher), "{err}");
 }

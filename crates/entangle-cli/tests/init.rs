@@ -64,6 +64,40 @@ fn init_idempotent_second_run_does_not_regenerate_identity() {
     assert_eq!(id1, id2, "identity.key was regenerated on second init");
 }
 
+/// A link to a file that does not exist is not a missing file: init stops
+/// before it writes anything, through the link or next to it.
+#[cfg(unix)]
+#[test]
+fn init_stops_at_a_link_whose_target_is_missing_and_writes_nothing() {
+    for name in ["identity.key", "config.toml", "peers.toml", "keyring.toml"] {
+        let tmp = TempDir::new().unwrap();
+        let dir = entangle_dir(&tmp);
+        // The mount point is there, the volume is not.
+        let mount = tmp.path().join("volume");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir(&mount).unwrap();
+        let link = dir.join(name);
+        std::os::unix::fs::symlink(mount.join(name), &link).unwrap();
+
+        entangle(&tmp)
+            .args(["init", "--non-interactive"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(link.to_str().unwrap()))
+            .stderr(predicate::str::contains("symbolic link"));
+
+        let left = |dir: &std::path::Path| -> Vec<_> {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect()
+        };
+        assert_eq!(left(&dir), [name], "{name}");
+        assert!(left(&mount).is_empty(), "{name}");
+        assert_eq!(std::fs::read_link(&link).unwrap(), mount.join(name));
+    }
+}
+
 /// If config.toml already exists, a second `--non-interactive` run preserves it.
 #[test]
 fn init_with_no_overwrite_default_preserves_existing_config() {
@@ -280,6 +314,41 @@ fn tailscale_failure_modes_exit_with_the_spec_codes_and_write_nothing() {
         .code(64)
         .stderr(predicate::str::contains("tailscale binary not found"))
         .stderr(predicate::str::contains("--transport local,iroh"));
+}
+
+/// Files that root creates in another user's `~/.entangle` shut that user
+/// out: `init` as root ends before it writes any, whichever file is missing.
+#[test]
+fn root_does_not_set_up_the_directory_of_another_user() {
+    use std::os::unix::fs::chown;
+
+    for present in [None, Some("keyring.toml")] {
+        let tmp = TempDir::new().unwrap();
+        let dir = entangle_dir(&tmp);
+        std::fs::create_dir(&dir).unwrap();
+        if let Some(name) = present {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        // Only root can give a directory away, and only root is refused here.
+        if chown(&dir, Some(65534), None).is_err() {
+            eprintln!("skipping: this test needs root");
+            return;
+        }
+
+        entangle(&tmp)
+            .args(["init", "--headless"])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("ENTANGLE-E0439"))
+            .stderr(predicate::str::contains("sudo -u '#65534'"));
+
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let expected: Vec<std::ffi::OsString> = present.into_iter().map(Into::into).collect();
+        assert_eq!(names, expected, "init wrote files as root");
+    }
 }
 
 /// Spec §11 #17: the 1.62.0 floor holds when `tailscale version` cannot

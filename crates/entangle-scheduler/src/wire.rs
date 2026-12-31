@@ -30,11 +30,13 @@
 //!   executor observed. v1 peers are refused with
 //!   [`WireError::UnsupportedVersion`] / [`RemoteErrorCode::UnsupportedVersion`].
 //! * **v3** — while a request is being answered the executor sends a
-//!   [`running_frame`] every 5 s, and the submitter takes an executor that
-//!   sent nothing for 20 s for lost. A v2 submitter would take the first such
-//!   frame for the answer, and a v2 executor never sends one, so the two
-//!   refuse each other as v1 and v2 do: at once, with an error that names
-//!   both versions.
+//!   [`running_frame`] every [`running_interval`](crate::remote::running_interval)
+//!   (1.5 s to 5 s), and the submitter takes an executor that sent nothing for
+//!   [`worker_silence`](crate::remote::worker_silence) (6 s to 20 s) for lost.
+//!   Both follow from the task's `timeout_ms`. A v2 submitter would take the
+//!   first such frame for the answer, and a v2 executor never sends one, so
+//!   the two refuse each other as v1 and v2 do: at once, with an error that
+//!   names both versions.
 //! * **v4** — a task frame carries the component that must run, the resource
 //!   specification ([`WireResources`]) and the override of the import check,
 //!   and the token binding covers them and the limits
@@ -487,7 +489,8 @@ pub enum RemoteOutcome {
 #[non_exhaustive]
 pub enum RemoteErrorCode {
     /// The caller is not in the executor's trusted peer allowlist, or its
-    /// trust has been revoked. **No work was done.**
+    /// trust has been revoked, or the plugin runs only for callers on the
+    /// executor itself ([`crate::host_only`]). **No work was done.**
     NotAuthorized,
     /// The executor does not speak the caller's envelope version.
     UnsupportedVersion,
@@ -833,6 +836,17 @@ pub fn decode_request(bytes: &[u8]) -> Result<RemoteRequest, WireError> {
         }
     }
     Ok(req)
+}
+
+/// The `timeout_ms` of the task in `request`, or `None` if it is no task
+/// frame of this version. Reads the fields up to it and copies nothing:
+/// nothing else about the frame is checked.
+pub(crate) fn task_timeout_ms(request: &[u8]) -> Option<u64> {
+    /// How a [`RemoteRequest`] with a [`RequestFrame::Task`] starts.
+    type Start<'a> = (u16, u32, [u8; 16], &'a str, &'a [u8], u64);
+    let ((version, frame, _id, _plugin, _input, timeout_ms), _rest) =
+        postcard::take_from_bytes::<Start<'_>>(request).ok()?;
+    (version == WIRE_VERSION && frame == 0).then_some(timeout_ms)
 }
 
 /// Decode a response from untrusted bytes, enforcing `max_output_bytes`.
@@ -1378,6 +1392,27 @@ mod tests {
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
+    }
+
+    /// The timeout is read from where the encoder puts it, and only from a
+    /// task frame of this version.
+    #[test]
+    fn the_timeout_of_a_task_frame_is_read_without_decoding_the_frame() {
+        let mut task = OneShotTask::with_defaults(plugin_id(), vec![0xE2; 300]);
+        task.timeout_ms = 123_456;
+        let request = RemoteRequest::for_task(&task).expect("seal");
+        let bytes = encode_request(&request).expect("encode");
+        assert_eq!(task_timeout_ms(&bytes), Some(123_456));
+        for len in 0..100 {
+            assert_eq!(task_timeout_ms(&bytes[..len]), None, "{len} bytes");
+        }
+        let mut other_version = request;
+        other_version.v = WIRE_VERSION + 1;
+        let bytes = postcard::to_allocvec(&other_version).expect("encode");
+        assert_eq!(task_timeout_ms(&bytes), None);
+        let control = RemoteRequest::control(ControlFrame::cancel(TaskId::from_bytes([9; 16])));
+        let bytes = encode_request(&control).expect("encode");
+        assert_eq!(task_timeout_ms(&bytes), None);
     }
 
     /// Another node may send a longer text than this one would.

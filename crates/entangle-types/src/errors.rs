@@ -32,21 +32,27 @@
 //! | E0630–E0639 | `mesh.iroh` transport (see `entangle-mesh-iroh`) |
 //! | E0640–E0649 | `mesh.tailscale` transport (see `entangle-mesh-tailscale`) |
 //! | E0650–E0659 | Observability: OTLP exporter, metrics endpoint, diag (see `entangle-observability`, `entangle-bin`); E0650 retired |
-//! | E0660–E0679 | Agent sessions and `entangle agent run` (see `entangle-agent-host`) |
+//! | E0660–E0671, E0679 | Agent sessions and `entangle agent run` (see `entangle-agent-host`) |
+//! | E0672–E0678 | The network scope of native plugins and agents (`entangle_sandbox::egress`, `entangle_sandbox::SandboxError`) |
 //! | E0680–E0699 | Agent sessions, continued: the OS sandbox of the agent subprocess (`entangle_sandbox::agent::AgentSandboxError`, `entangle-cli` `cmd::agent`), the gateway's built-in `entangle` capability server and deferred adapters (see `entangle-agent-host`) |
-//! | E0700–E0719 | OS-sandbox engagement (see `entangle-sandbox`) |
+//! | E0700–E0706 | OS-sandbox engagement (see `entangle-sandbox`); E0719 is reserved for it too |
+//! | E0707–E0718 | Pairing, once both devices proved the code: another protocol version, rejection, time limit, broken off, not stored (`entangle_pairing::ConfirmError`; E0707–E0712 in use) |
 //! | E0720–E0739 | Native-plugin supervisor (see `entangle-sandbox`) |
-//! | E0740–E0749 | Native-plugin runtime glue (see `entangle-runtime::native`) |
+//! | E0740–E0743 | Native-plugin runtime glue (see `entangle-runtime::native`) |
+//! | E0744–E0749 | Headers helpers of remote MCP servers (see `entangle-agent-host`) |
 //! | E0750–E0779 | Operator safety UX: shell wrappers, `max_tier_allowed` lowering (see `entangle-cli` `cmd::wrapper`, `cmd::security`; `entangle-bin` RPC `security/*`) |
 //! | E0780–E0799 | Runtime lifecycle: manifest `[lifecycle]`, hot reload, plugin-state restore, AOT compilation cache, fault isolation (`entangle-manifest`, `entangle-runtime`, `entangle-aot`, `entangle-bin`, `entangle-core::fault`; E0780–E0791 in use) |
 //! | E0800–E0829 | Plugin distribution (see `entangle-oci`): OCI registries and mirror listings (E0800–E0819); listing rollback and its state file (E0820, E0821), plain-HTTPS download URLs (E0822), detached archive signatures (E0823), `.entanglepack` files (E0824), mirror URLs (E0825) |
 //! | E0830–E0859 | Packaging reproducibility, release verification, release-key ceremony (E0830–E0839 packaging in `entangle-cli` `cmd::package`; E0840–E0849 release signatures in `entangle-signing::release` and `entangle-cli` `cmd::release`; E0850–E0859 Shamir sharing in `entangle-signing::shamir`) |
 //! | E0860–E0873 | Operator backup / restore archive (`entangle-cli` `cmd::backup`; E0860–E0867 in use) |
-//! | E0874–E0879 | Unloading and tier-ceiling changes: a call stopped at the drain deadline (`entangle-runtime`, E0874); a ceiling change refused because config.toml could not be saved (E0875) or a hot reload was in progress (E0876); a running daemon that does not save the ceiling itself (E0877); a plugin-state file that cannot be read while the daemon is stopped (E0878, `entangle-cli`) |
+//! | E0874–E0879 | Unloading and tier-ceiling changes: a call stopped at the drain deadline (`entangle-runtime`, E0874); a ceiling change refused because config.toml could not be saved (E0875) or a hot reload was in progress (E0876); a running daemon that does not save the ceiling itself (E0877); a plugin-state file that cannot be read while the daemon is stopped (E0878, `entangle-cli`); a daemon that uses the state directory but cannot be asked (E0879, `entangle-cli`) |
 //! | E0880–E0899 | Operator CLI flows: `config set/get/unset`, the `init` wizard and Tailscale detection (E0891 is the 1.62.0 Tailscale version floor and E0893 a Tailscale version that cannot be read, both also enforced by the daemon; `entangle_mesh_tailscale::MeshTailscaleError::UnsupportedVersion` / `VersionUnknown`), `keys gen`, pairing UX (`entangle_pairing::PairingError`), `install` / `uninstall` / `agent host cleanup` (see `entangle-cli` `cmd::configset`, `cmd::init`, `cmd::keys`, `cmd::pair`, `cmd::install`) |
 //! | E0900       | I/O                            |
 //! | E0920–E0939 | Operator log and trace stores: `entangle logs`, `entangle trace` (`entangle_observability::QueryError`, `entangle-bin` RPC `logs/read`, `trace/get`; E0920–E0924 in use) |
 //! | E0940–E0949 | Plugin distribution, CLI side (`entangle-cli` `cmd::dist`, `cmd::pack`, `cmd::mirror`, `cmd::repro`): untrusted publisher keys in a pack (E0940), `entangle pack` inputs and output (E0941), floating WIT imports (E0942), unpinned or overridden Rust toolchain (E0943), damaged mirror setting (E0944), a package that is not what was asked for (E0945), a refused downgrade (E0946), an OCI publisher pin mismatch or damaged pin file (E0947), a `--trust-pack-keys` list that is not the pack's unknown keys (E0948), an `--out` that is not a package directory (E0949) |
+//! | E0950–E0957 | Revoked publisher keys (`entangle_signing::RevocationError`, `RevokedKey`; `entangle-cli` `cmd::trust` for E0955 and E0956) |
+//! | E0967–E0969 | Limits of plugins: the manifest's `[limits]` (`entangle-manifest`, E0967), CPU time and cgroups of native plugins (`entangle_sandbox::SupervisorError`, E0968; `SandboxError`, E0969) |
+//! | E0990–E0994 | Limits, continued: `[native]` and `[agent]` in config.toml (E0990), memory of native plugins (`entangle_sandbox::SupervisorError`, E0991), CPU time of wasm plugins (E0992, reserved) and of agent sessions (`entangle-cli`, E0993) |
 //! | E9999       | Internal / unexpected          |
 //!
 //! Other crates layer their own codes into the gaps between these ranges —

@@ -77,6 +77,12 @@ pub enum RuntimeError {
     #[error(transparent)]
     Keyring(#[from] entangle_signing::KeyringError),
 
+    /// The publisher's key is revoked on this node (`ENTANGLE-E0951`): a load
+    /// that a revocation overtook, or a call that was still running on a
+    /// plugin of the publisher when the grace time was over.
+    #[error(transparent)]
+    PublisherRevoked(#[from] entangle_signing::RevokedKey),
+
     /// A file of the package cannot be read or was refused.
     #[error(transparent)]
     PackageFile(#[from] entangle_signing::PackageFileError),

@@ -5,8 +5,8 @@ Spec: `docs/architecture.md` §12 ("Each has a documented fallback in
 **fallbacks** for the highest-risk Phase-1 items, the **slip policy** (§12.2),
 and a **status table** of every §12 milestone deliverable against the code.
 
-The status table describes the repository at commit `fab3eca` plus this
-branch's observability work. It was written from `STATUS.md` and the code, not
+The status table was last checked against the code on 31 December 2026 (commit
+`e730112`). It was written from `STATUS.md` and the code, not
 from the issue tracker (none is reachable from the repository), so "done"
 means "present in the code and tested here". Nothing is tagged or released;
 CI-only checks (cross-host reproducibility, real cosign) are marked as such
@@ -23,7 +23,7 @@ stability (M4), and `cargo entangle` plumbing (M4).
 
 | Risk | Fallback the spec describes | What happened | State |
 |---|---|---|---|
-| **Wasmtime async / Component-Model async** (M3) | Sync-only host with a documented latency cost | Not needed. The host uses Wasmtime 43 (`component-model`), where async is always on: `instantiate_async` / `call_run(..).await`, per-invocation resource limits and epoch/timeout watchdogs (`crates/entangle-host`). Streaming plugins use host-side chunk channels (`stream-plugin` world), not guest async. | Primary path works; fallback unused |
+| **Wasmtime async / Component-Model async** (M3) | Sync-only host with a documented latency cost | Not needed. The host uses the Wasmtime 36 LTS line with async support on: `instantiate_async` / `call_run(..).await`, per-invocation resource limits and epoch/timeout watchdogs (`crates/entangle-host`). Streaming plugins use host-side chunk channels (`stream-plugin` world), not guest async. | Primary path works; fallback unused |
 | **`cargo-component` stability** (M4) | Build plugins without it | Taken. Plugins are plain `cargo build --target wasm32-wasip2` crates against `entangle-sdk` and the WIT in `entangle-wit`; `entangle plugins build` drives cargo directly (`crates/entangle-cli/src/cmd/package.rs`). The `wasm32-wasip2` target is installed in CI. | Fell back |
 | **`cargo entangle` plumbing** (M4) | n/a in the spec; a separate `cargo-entangle` crate | Folded into the main CLI: `entangle plugins new/build/verify/publish`, with `cargo xtask plugin build` delegating to it so there is one implementation. No `cargo-entangle` crate exists and none is reserved on crates.io from this repository. | Fell back |
 
@@ -82,9 +82,9 @@ be scheduled or cut for a 1.0.
 | Deliverable | State | Notes |
 |---|---|---|
 | `entangle-manifest` parses `entangle.toml` incl. `implied_tier` | Implemented | Includes `[lifecycle]`. The tier rule is covered by a 10 000-case property test (`crates/entangle-manifest/tests/tier_property.rs`). |
-| `entangle-signing`: Ed25519 + cosign + Rekor | Fell back | Ed25519 publisher signatures on every plugin package. Cosign and Rekor are used for **release** artifacts (`entangle release verify`, `release.yml`), not for plugin packages. |
-| `entangle keys gen`, `entangle trust add` | Fell back | `entangle init` generates the identity; `entangle keyring add/list/remove` is the trust root. Names differ from the spec. |
-| §0.1.1 cosign defence-in-depth for plugins; `[trust] require_cosign` | Deferred | No `require_cosign` setting. Release verification pins the cosign identity to the tag. |
+| `entangle-signing`: Ed25519 + cosign + Rekor | Fell back | Ed25519 publisher signatures on every plugin package. Cosign and Rekor are used for **release** artifacts (`entangle release verify`, `release.yml`) and, when `[trust] require_cosign` is on, for plugin packages (see the row below). Both run the `cosign` program. |
+| `entangle keys gen`, `entangle trust add` | Fell back | `entangle keys gen --label <NAME>` creates a separate publisher key (`docs/operations.md` §31), and `entangle init` the identity key. There is no `entangle trust`: `entangle keyring add/list/remove` is the trust root. |
+| Cosign defence-in-depth for plugins; `[trust] require_cosign` | Implemented, off by default | `entangle plugins build --cosign` puts a bundle in the package. `[trust] require_cosign = true` with `cosign_identity` and `cosign_issuer` makes it a condition for installing and for every load (`docs/operations.md` §21). The tests use a stand-in for the `cosign` program; a real Rekor entry for a plugin has not been exercised. Release verification pins the cosign identity to the tag. |
 | Name-collision audit `docs/legal/name-audit.md` | Deferred | The file does not exist. |
 
 ### M3 — Capability broker + powerbox
@@ -101,11 +101,11 @@ be scheduled or cut for a 1.0.
 
 | Deliverable | State | Notes |
 |---|---|---|
-| `entangle-oci` fetch with signature verification | Implemented | Push/pull, digest and size checks, signed mirror listings (they expire; rollback protection is not implemented). No test performs a TLS handshake. |
-| `entangle-https-fetch` tarball path + detached `.sig` | Deferred | No such crate at this commit (the budget file `docs/trust-footprint.toml` lists it as not yet present). |
+| `entangle-oci` fetch with signature verification | Implemented | Push/pull, digest and size checks, signed mirror listings (they expire, and a listing older than one already seen is refused, `ENTANGLE-E0820`). `crates/entangle-oci/tests/fetch.rs` performs real TLS handshakes with a test CA. |
+| `entangle-https-fetch` tarball path + detached `.sig` | Fell back | `plugins install https://….tar.zst` fetches the archive and its `.sig`. The code is in `entangle-oci`; the separate crate does not exist (`docs/trust-footprint.toml` lists it as not yet present). |
 | `cargo-entangle` build/package/sign/publish/verify-rebuild | Fell back | `entangle plugins build/publish/verify --rebuild` (see section 1). |
 | Reproducible-packaging CI (`SOURCE_DATE_EPOCH`, deterministic tar) | Implemented | `reproducibility.yml`. The local tests check one host; the three-host comparison runs only in CI. See `docs/release/reproducibility-checklist.md`. |
-| `entangle install`, `entangle pack`, `.entanglepack` import | Deferred | Neither command exists; `plugins install NAME` and `plugins install oci://…` do. |
+| `entangle install`, `entangle pack`, `.entanglepack` import | Implemented | `entangle install` is the first-run setup (`docs/operations.md` §30) and, with a source, `plugins install`; `entangle pack` writes a pack that `plugins install ./<file>.entanglepack` imports. |
 | Bridge-vector test suite scaffolding | Implemented | Bridge biscuits (`entangle-biscuits`), `ENTANGLE-E0420`–`E0425`. |
 
 ### M5 — Operator DX + hello-world walkthrough + max_tier
@@ -113,13 +113,13 @@ be scheduled or cut for a 1.0.
 | Deliverable | State | Notes |
 |---|---|---|
 | `entangle logs` | Implemented | Per-plugin and per-subsystem in-memory buffers over RPC (`docs/operations.md` §14d); memory only, not persisted. |
-| `entangle diag`, `entangle doctor` | Implemented | `diag mesh [--probe]`; `doctor` runs 13 checks. |
-| `entangle wrapper {enable,disable,repair,status}` | Implemented | The first-run wrapper prompt is not (no `entangle install`). |
+| `entangle diag`, `entangle doctor` | Implemented | `diag mesh [--probe]`, `diag pair`; `doctor` prints one line per check. |
+| `entangle wrapper {enable,disable,repair,status}` | Implemented | `entangle install` asks the wrapper question at the first run (`--wrapper` / `--no-wrapper`). |
 | Prometheus `/metrics` + OpenTelemetry exporter | Implemented | Metrics endpoint off by default; OTLP/HTTP JSON, `http://` endpoints only. `entangle trace task` is also implemented (§9.6). |
 | `[security] max_tier_allowed` incl. lowering workflow | Implemented | `security set-max-tier`, `config reload`, ATC-MAX-1..3. |
 | `entangle backup` / `restore` | Implemented | Plugin data directories are not archived (deviation recorded in §9.6). |
 | Hello-world walkthrough CI-tested on every commit | Fell back | `ci.yml` builds hello-world to wasm and `entangle-cli` tests run a daemon end to end; the full walkthrough as written (install, `plugin start`, `entangle logs`, log line equality) is not a CI job, and macOS/WSL2 are not all covered. |
-| `entangle init` wizard incl. screen-reader pass | Unverified | The wizard exists (`dialoguer`, `--non-interactive`); no screen-reader pass is recorded. |
+| `entangle init` wizard incl. screen-reader pass | Unverified | The wizard exists (plain `question [default]:` lines, `--headless`); no screen-reader pass is recorded. |
 
 ### M6 — Hardening + 1.0 rehearsal
 
@@ -136,5 +136,5 @@ be scheduled or cut for a 1.0.
 
 | Check | State | Notes |
 |---|---|---|
-| L1+L2 trust footprint under 25k LOC (§2.3, §10) | Implemented | `cargo xtask loc-budget` (`docs/trust-footprint.toml`), CI job `trust-footprint`. Measured: 15 854 non-blank, non-comment, non-test lines across `entangle-core`, `-host`, `-broker`, `-manifest`, `-signing`, `-oci`, `-ipc`, plus `-runtime`, `-aot`, `-sandbox` and `-biscuits`, which carry kernel work the spec assigns to `entangle-core`/`entangle-host`. |
+| L1+L2 trust footprint under 25k LOC (§2.3, §10) | Implemented | `cargo xtask loc-budget` (`docs/trust-footprint.toml`), CI job `trust-footprint`. Measured: 24 435 non-blank, non-comment, non-test lines across `entangle-core`, `-host`, `-broker`, `-manifest`, `-signing`, `-oci`, `-ipc`, plus `-runtime`, `-aot`, `-sandbox`, `-biscuits` and `-fsutil`, which carry kernel work the spec assigns to `entangle-core`/`entangle-host`. |
 | Bus factor ≥ 2 per role (§12.1) | Deferred | Check exists and fails: one holder per role. |

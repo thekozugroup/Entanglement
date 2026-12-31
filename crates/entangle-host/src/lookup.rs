@@ -34,7 +34,7 @@ use wasmtime_wasi::p2::bindings::sockets::ip_name_lookup::{
 };
 use wasmtime_wasi::p2::bindings::sockets::network::{self, ErrorCode, IpAddress, Network};
 use wasmtime_wasi::p2::{DynPollable, SocketError};
-use wasmtime_wasi::sockets::WasiSocketsView;
+use wasmtime_wasi::WasiView;
 
 /// What a guest's name lookups may return (see the module docs).
 #[derive(Debug, Clone, Default)]
@@ -102,20 +102,20 @@ impl NameLookup {
 // implementation (this impl links nothing).
 impl network::Host for HostState {
     fn convert_error_code(&mut self, error: SocketError) -> wasmtime::Result<ErrorCode> {
-        network::Host::convert_error_code(&mut self.sockets(), error)
+        network::Host::convert_error_code(&mut self.ctx(), error)
     }
 
     fn network_error_code(
         &mut self,
         err: Resource<wasmtime::Error>,
     ) -> wasmtime::Result<Option<ErrorCode>> {
-        network::Host::network_error_code(&mut self.sockets(), err)
+        network::Host::network_error_code(&mut self.ctx(), err)
     }
 }
 
 impl network::HostNetwork for HostState {
     fn drop(&mut self, this: Resource<Network>) -> wasmtime::Result<()> {
-        network::HostNetwork::drop(&mut self.sockets(), this)
+        network::HostNetwork::drop(&mut self.ctx(), this)
     }
 }
 

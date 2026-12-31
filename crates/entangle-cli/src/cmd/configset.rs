@@ -37,6 +37,8 @@ pub enum Applies {
     Restart,
     /// Read by the CLI when a command runs, and by the daemon at start.
     CliNowDaemonRestart,
+    /// Read when `entangle agent run` starts a session.
+    NextAgentRun,
 }
 
 impl Applies {
@@ -48,6 +50,7 @@ impl Applies {
             Self::CliNowDaemonRestart => {
                 "used by `entangle` commands at once; the daemon picks it up when it (re)starts"
             }
+            Self::NextAgentRun => "read by the next `entangle agent run`",
         }
     }
 
@@ -56,6 +59,7 @@ impl Applies {
             Self::Reload => "reload",
             Self::Restart => "restart",
             Self::CliNowDaemonRestart => "now (cli) / restart (daemon)",
+            Self::NextAgentRun => "next agent run",
         }
     }
 }
@@ -88,6 +92,8 @@ pub enum Kind {
     Ip,
     /// An `ip:port` socket address.
     SocketAddr,
+    /// One `ip:port` socket address, or a list of them.
+    SocketAddrs,
 }
 
 impl Kind {
@@ -105,6 +111,9 @@ impl Kind {
             Self::Transport => format!("one of {}", TRANSPORTS.join(", ")),
             Self::Ip => "an IP address".into(),
             Self::SocketAddr => "an ip:port address".into(),
+            Self::SocketAddrs => {
+                "an ip:port address, or a comma-separated list or a TOML array of them".into()
+            }
         }
     }
 }
@@ -164,6 +173,27 @@ const fn plain(
         managed_by: None,
         help,
     }
+}
+
+/// A limit of `[native]`, which the CLI's own kernel reads too.
+const fn native_limit(
+    key: &'static str,
+    name: &'static str,
+    (min, max): (u64, u64),
+    help: &'static str,
+) -> KeySpec {
+    let kind = Kind::Int {
+        min: min as i64,
+        max: max as i64,
+    };
+    plain(
+        key,
+        &["native"],
+        name,
+        kind,
+        Applies::CliNowDaemonRestart,
+        help,
+    )
 }
 
 const R: Applies = Applies::Restart;
@@ -407,7 +437,7 @@ pub const KEYS: &[KeySpec] = &[
         "allow_unsandboxed_native",
         Kind::Bool,
         R,
-        "run native plugins on a host without an OS sandbox",
+        "run native plugins on a host that cannot isolate them fully, or not at all",
     ),
     plain(
         "security.deny_capabilities",
@@ -437,9 +467,11 @@ pub const KEYS: &[KeySpec] = &[
         "scheduler.bind",
         &["scheduler"],
         "bind",
-        Kind::SocketAddr,
+        Kind::SocketAddrs,
         R,
-        "UDP address of the mesh.iroh endpoint (:0 picks a port)",
+        "UDP address of the endpoint of mesh.local and mesh.iroh, or one IPv4 and one IPv6 \
+         address (:0 picks a port; default: every IPv4 address and, with mesh.iroh, every IPv6 \
+         address)",
     ),
     plain(
         "scheduler.peers",
@@ -464,6 +496,14 @@ pub const KEYS: &[KeySpec] = &[
         Kind::StrList,
         R,
         "relay servers to use (https:// URLs); empty: the public relays of n0",
+    ),
+    plain(
+        "scheduler.port_mapping",
+        &["scheduler"],
+        "port_mapping",
+        Kind::Bool,
+        R,
+        "ask the router (UPnP, PCP, NAT-PMP) for a public port (mesh.iroh only)",
     ),
     plain(
         "scheduler.spot_check_probability",
@@ -579,6 +619,62 @@ pub const KEYS: &[KeySpec] = &[
         managed_by: Some("entangle plugins disable|enable <id>"),
         help: "plugin ids that are not loaded",
     },
+    plain(
+        "agent.allow_hosts",
+        &["agent"],
+        "allow_hosts",
+        Kind::StrList,
+        Applies::NextAgentRun,
+        "hosts (host[:port]) that agent sessions may reach, e.g. registry.npmjs.org:443",
+    ),
+    plain(
+        "agent.max_cpu_time_secs",
+        &["agent"],
+        "max_cpu_time_secs",
+        Kind::Int {
+            min: *super::agent_limits::CPU_SECS.start(),
+            max: *super::agent_limits::CPU_SECS.end(),
+        },
+        Applies::NextAgentRun,
+        "CPU time of an agent session in seconds (--sandbox-max-cpu-secs; unset: no limit)",
+    ),
+    plain(
+        "agent.max_processes",
+        &["agent"],
+        "max_processes",
+        Kind::Int {
+            min: *super::agent_limits::PROCESSES.start(),
+            max: *super::agent_limits::PROCESSES.end(),
+        },
+        Applies::NextAgentRun,
+        "processes and threads of an agent session (--sandbox-max-processes; unset: no limit)",
+    ),
+    plain(
+        "agent.cgroup",
+        &["agent"],
+        "cgroup",
+        Kind::Bool,
+        Applies::NextAgentRun,
+        "limit the agent and all it starts together, in a control group (--sandbox-cgroup)",
+    ),
+    native_limit(
+        "native.memory_mb",
+        "memory_mb",
+        entangle_bin::native_limits::MEMORY_MB,
+        "memory of a native plugin, in MiB (default 2048)",
+    ),
+    native_limit(
+        "native.max_processes",
+        "max_processes",
+        entangle_bin::native_limits::MAX_PROCESSES,
+        "processes and threads of a call of a native plugin (default 512)",
+    ),
+    native_limit(
+        "native.max_file_mb",
+        "max_file_mb",
+        entangle_bin::native_limits::MAX_FILE_MB,
+        "size of each file that a native plugin writes, in MiB (default 4096)",
+    ),
     plain(
         "metrics.enabled",
         &["metrics"],
@@ -922,6 +1018,16 @@ pub fn parse_value(key: &str, kind: Kind, raw: &str) -> Result<Value> {
             t.parse::<std::net::SocketAddr>().map_err(|e| bad(&e))?;
             Value::from(t)
         }
+        Kind::SocketAddrs => {
+            let items = split_list(raw).map_err(|e| bad(&e))?;
+            for i in &items {
+                i.parse::<std::net::SocketAddr>().map_err(|e| bad(&e))?;
+            }
+            match items.as_slice() {
+                [one] => Value::from(one.as_str()),
+                _ => Value::Array(items.into_iter().collect()),
+            }
+        }
     })
 }
 
@@ -1034,6 +1140,12 @@ pub fn apply_set(doc: &mut ConfigDoc, r: &Resolved, raw: &str) -> Result<Edit> {
     if r.spec.key == "node.label" {
         entangle_bin::config::check_label(raw)
             .map_err(|e| bad_value(&r.key, raw, r.spec.kind, e))?;
+    }
+    if r.spec.key == "agent.allow_hosts" {
+        for entry in split_list(raw).map_err(|e| bad_value(&r.key, raw, r.spec.kind, e))? {
+            entangle_sandbox::egress::EgressHost::for_user(&entry)
+                .map_err(|e| bad_value(&r.key, raw, r.spec.kind, e))?;
+        }
     }
     match r.spec.target {
         Target::TransportMember(t) => {
@@ -1253,13 +1365,11 @@ pub fn unset(key: &str) -> Result<i32> {
 /// `entangle config get [<key>]`.
 pub fn get(key: Option<&str>, json: bool) -> Result<i32> {
     let path = config::config_path();
-    let file: toml::Table = match std::fs::read_to_string(&path) {
-        Ok(t) => t.parse().map_err(|e| {
-            anyhow::anyhow!("ENTANGLE-E0754: {} is not valid TOML: {e}", path.display())
-        })?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
+    let text = entangle_bin::config::read_config_text(&path)
+        .with_context(|| format!("reading {}", path.display()))?;
+    let file: toml::Table = text.unwrap_or_default().parse().map_err(|e| {
+        anyhow::anyhow!("ENTANGLE-E0754: {} is not valid TOML: {e}", path.display())
+    })?;
     if let Some(key) = key {
         let r = resolve(key)?;
         let shown = current(&file, &r)?;
@@ -1386,6 +1496,7 @@ mod tests {
                 ("runtime.inference.max_request_bytes", _) => "1024",
                 ("runtime.inference.max_response_bytes", _) => "1024",
                 (_, Kind::Bool) => "true",
+                (_, Kind::Int { min: 16, .. }) => "16",
                 (_, Kind::Int { min, .. }) if min > 0 => "1",
                 (_, Kind::Int { .. }) => "7",
                 (_, Kind::Float) => "0.5",
@@ -1393,6 +1504,7 @@ mod tests {
                 (_, Kind::Transport) => "iroh",
                 (_, Kind::Ip) => "100.64.0.1",
                 (_, Kind::SocketAddr) => "127.0.0.1:9464",
+                (_, Kind::SocketAddrs) => "0.0.0.0:41641,[::]:41641",
                 (_, Kind::StrList | Kind::TransportList) => "a,b",
                 (_, Kind::Str) => "x",
             }
@@ -1510,6 +1622,7 @@ mod tests {
             ("mesh.preferred", "udp"),
             ("mesh.tailscale.acl-mode", "open"),
             ("mesh.tailscale.bind-ip", "tailnet"),
+            ("scheduler.bind", "0.0.0.0:41641,localhost:41641"),
             ("scheduler.spot_check_probability", "nan"),
             ("scheduler.cost", "inf"),
             ("scheduler.task_slots", "4097"),

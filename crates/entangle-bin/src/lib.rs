@@ -8,6 +8,8 @@
 //! Exposes internal modules for integration tests and potential future embedding.
 //!
 //! # Key modules
+//! - [`audit_trail`] — `~/.entangle/audit.log`, the durable record of ceiling
+//!   changes.
 //! - [`capabilities`] — this node and its peers as places for tasks.
 //! - [`ceiling`] — saves the tier ceiling in `config.toml` (spec §9.4.1).
 //! - [`config`] — daemon config schema and `~/.entangle/config.toml` loader.
@@ -37,6 +39,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod audit_trail;
 pub mod capabilities;
 pub mod ceiling;
 pub mod compute_config;
@@ -44,6 +47,7 @@ pub mod compute_rpc;
 pub mod config;
 pub mod configedit;
 pub mod diag;
+pub mod last_seen;
 pub mod log_rotation;
 pub mod maintenance;
 pub mod mesh;
@@ -51,6 +55,7 @@ pub mod mesh_iroh;
 pub mod mesh_tailnet;
 pub mod methods;
 pub mod metrics_server;
+pub mod native_limits;
 pub mod obs;
 pub mod ownership;
 pub mod perms;
@@ -62,4 +67,5 @@ pub mod server;
 pub mod state;
 pub mod status;
 pub mod tailscale;
+pub mod trust;
 pub mod worker_feed;

@@ -12,9 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use serde_yaml::Value;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
+use yaml_serde::Value;
 
+const AUDIT: &str = "./.github/workflows/audit-lockfiles.yml";
 const TAG_PUSH: &str = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
 
 fn repo_root() -> PathBuf {
@@ -27,7 +29,7 @@ fn read(path: &str) -> String {
 }
 
 fn workflow(name: &str) -> Value {
-    serde_yaml::from_str(&read(&format!(".github/workflows/{name}"))).unwrap()
+    yaml_serde::from_str(&read(&format!(".github/workflows/{name}"))).unwrap()
 }
 
 /// Every workflow file, by name.
@@ -50,8 +52,12 @@ fn jobs(doc: &Value) -> Vec<(&str, &Value)> {
         .collect()
 }
 
+/// The steps of a job. A job that calls another workflow has none.
 fn steps(job: &Value) -> &[Value] {
-    job["steps"].as_sequence().unwrap()
+    match job.get("uses") {
+        Some(_) => &[],
+        None => job["steps"].as_sequence().unwrap(),
+    }
 }
 
 /// A string or a list of strings, as `needs:` allows both.
@@ -72,13 +78,15 @@ fn scripts(job: &Value) -> String {
     runs.join("\n")
 }
 
-fn step<'a>(job: &'a Value, name: &str) -> &'a str {
+fn step_named<'a>(job: &'a Value, name: &str) -> &'a Value {
     steps(job)
         .iter()
         .find(|s| s["name"].as_str() == Some(name))
-        .unwrap_or_else(|| panic!("no step {name:?}"))["run"]
-        .as_str()
-        .unwrap()
+        .unwrap_or_else(|| panic!("no step {name:?}"))
+}
+
+fn step<'a>(job: &'a Value, name: &str) -> &'a str {
+    step_named(job, name)["run"].as_str().unwrap()
 }
 
 /// Run a step's script as GitHub does for `shell: bash`.
@@ -122,7 +130,7 @@ fn tracked_lockfile_directories() -> BTreeSet<String> {
 #[test]
 fn a_tag_run_creates_a_draft_and_publishes_nothing() {
     let doc = workflow("release.yml");
-    let all = serde_yaml::to_string(&doc["jobs"]).unwrap();
+    let all = yaml_serde::to_string(&doc["jobs"]).unwrap();
     for publishing in [
         "docker/",
         "ghcr.io",
@@ -146,7 +154,7 @@ fn a_tag_run_creates_a_draft_and_publishes_nothing() {
     // Only these two jobs hold a token that can sign or write.
     assert_eq!(doc["permissions"]["contents"].as_str(), Some("read"));
     for (name, job) in jobs(&doc) {
-        let writes = serde_yaml::to_string(&job["permissions"])
+        let writes = yaml_serde::to_string(&job["permissions"])
             .unwrap()
             .contains("write");
         assert_eq!(
@@ -222,9 +230,53 @@ fn publishing_waits_for_every_check() {
     let needs = |job: &str| strings(&doc["jobs"][job]["needs"]);
     assert_eq!(needs("fetch"), ["gate"]);
     assert_eq!(needs("verify"), ["fetch"]);
-    assert_eq!(needs("run-archives"), ["fetch"]);
-    assert_eq!(needs("publish"), ["verify", "run-archives"]);
+    // No program of the draft starts before its signatures were checked.
+    assert_eq!(needs("run-archives"), ["fetch", "verify"]);
+    assert_eq!(
+        needs("publish"),
+        ["advisories", "fetch", "verify", "run-archives"]
+    );
     assert_eq!(needs("docker-publish"), ["gate", "publish"]);
+
+    // The lockfiles of the tagged commit, against the advisories of today.
+    let advisories = &doc["jobs"]["advisories"];
+    assert_eq!(needs("advisories"), ["gate"]);
+    assert_eq!(advisories["uses"].as_str(), Some(AUDIT));
+    assert_eq!(
+        advisories["with"]["ref"].as_str(),
+        Some("${{ needs.gate.outputs.commit }}")
+    );
+
+    // The rules of the environment `release` (docs/release/publishing.md) apply
+    // to the job that names it.
+    for (name, job) in jobs(&doc) {
+        let expected = (name == "publish").then_some("release");
+        assert_eq!(job["environment"].as_str(), expected, "{name}");
+    }
+
+    // An artifact can be replaced by a job of the same run, an output cannot.
+    assert_eq!(
+        doc["jobs"]["fetch"]["outputs"]["digest"].as_str(),
+        Some("${{ steps.fetch.outputs.digest }}")
+    );
+    for (job, name) in [
+        ("verify", "Verify"),
+        ("run-archives", "The files must be the verified ones"),
+        ("publish", "Publish"),
+    ] {
+        let step = step_named(&doc["jobs"][job], name);
+        assert_eq!(
+            step["env"]["DIGEST"].as_str(),
+            Some("${{ needs.fetch.outputs.digest }}"),
+            "{job}"
+        );
+        assert!(step["run"]
+            .as_str()
+            .unwrap()
+            .contains("--digest \"${DIGEST}\""));
+    }
+    let run = scripts(&doc["jobs"]["run-archives"]);
+    assert!(run.find("promote.py check") < run.find("smoke.py"), "{run}");
 
     for (job, call) in [
         ("gate", "promote.py gate --tag \"${TAG}\""),
@@ -268,7 +320,7 @@ fn publishing_waits_for_every_check() {
                 assert!(step.get(key).is_none(), "a step of {name} has `{key}`");
             }
         }
-        let permissions = serde_yaml::to_string(&job["permissions"]).unwrap();
+        let permissions = yaml_serde::to_string(&job["permissions"]).unwrap();
         assert!(!permissions.contains("id-token"), "{name} could sign");
         let writes = permissions.contains("contents: write");
         assert_eq!(writes, ["fetch", "publish"].contains(&name), "{name}");
@@ -296,7 +348,7 @@ fn release_builds_are_native_uncached_and_started() {
     let matrix = &build["strategy"]["matrix"];
     assert_eq!(
         matrix["attempt"],
-        serde_yaml::from_str::<Value>("[1, 2]").unwrap()
+        yaml_serde::from_str::<Value>("[1, 2]").unwrap()
     );
     let runners: BTreeMap<_, _> = matrix["include"]
         .as_sequence()
@@ -316,10 +368,10 @@ fn release_builds_are_native_uncached_and_started() {
     let targets: BTreeSet<_> = strings(&matrix["target"]).into_iter().collect();
     assert_eq!(targets, runners.keys().copied().collect());
 
-    for job in ["build", "compare", "sigstore-attest", "draft"] {
-        for step in steps(&doc["jobs"][job]) {
+    for (name, job) in jobs(&doc) {
+        for step in steps(job) {
             let uses = step["uses"].as_str().unwrap_or_default();
-            assert!(!uses.contains("cache"), "{job} restores a cache");
+            assert!(!uses.contains("cache"), "{name} restores a cache");
         }
     }
     // Every job builds the commit that the first job resolved, never the branch
@@ -349,31 +401,225 @@ fn release_builds_are_native_uncached_and_started() {
     assert!(order.is_sorted(), "{run}");
 }
 
-/// The two builds of a target must have the same digest, and all four must be
-/// there.
+/// The two builds of a target must have the same digest, all four must be
+/// there, and the archives must have these digests. The job that signs checks
+/// its download against what this job saw.
 #[test]
 fn differing_or_missing_second_builds_stop_the_release() {
     let doc = workflow("release.yml");
-    let script = step(&doc["jobs"]["compare"], "The digests must be equal");
-    let run = |second: &[(&str, &str)]| {
+    let compare = &doc["jobs"]["compare"];
+    let script = step(compare, "The digests must be equal");
+    let digest = |data: &str| hex::encode(Sha256::digest(data));
+    // The output `digests`, if the step passes. `first` and `second` are what
+    // the two builds packed, `uploaded` the archives of the first one.
+    let run = |uploaded: &[&str], first: &[&str], second: &[&str]| {
         let dir = TempDir::new().unwrap();
-        let write = |side: &str, name: &str, digest: &str| {
-            let side = dir.path().join(side);
-            std::fs::create_dir_all(&side).unwrap();
-            std::fs::write(side.join(name), digest).unwrap();
-        };
-        for target in ["a", "b", "c", "d"] {
-            write("first", &format!("{target}.tar.gz.sha256"), "1");
-            write("first", &format!("{target}.tar.gz"), "archive");
+        for (side, builds) in [("first", first), ("second", second)] {
+            std::fs::create_dir(dir.path().join(side)).unwrap();
+            for (n, data) in builds.iter().enumerate() {
+                std::fs::write(
+                    dir.path().join(format!("{side}/{n}.tar.gz.sha256")),
+                    format!("{}  {n}.tar.gz\n", digest(data)),
+                )
+                .unwrap();
+            }
         }
-        for (target, digest) in second {
-            write("second", &format!("{target}.tar.gz.sha256"), digest);
+        for (n, data) in uploaded.iter().enumerate() {
+            std::fs::write(dir.path().join(format!("first/{n}.tar.gz")), data).unwrap();
         }
-        bash(script, dir.path(), &[]).status.success()
+        let out = bash(script, dir.path(), &[("GITHUB_OUTPUT", "output")]);
+        out.status.success().then(|| {
+            let output = std::fs::read_to_string(dir.path().join("output")).unwrap();
+            let value = output.strip_prefix("digests<<END\n").unwrap();
+            value.strip_suffix("\nEND\n").unwrap().to_owned()
+        })
     };
-    assert!(run(&[("a", "1"), ("b", "1"), ("c", "1"), ("d", "1")]));
-    assert!(!run(&[("a", "1"), ("b", "2"), ("c", "1"), ("d", "1")]));
-    assert!(!run(&[("a", "1"), ("b", "1"), ("c", "1")]));
+    let good = ["a", "b", "c", "d"];
+    let digests = run(&good, &good, &good).expect("equal builds");
+    assert_eq!(run(&good, &good, &["a", "x", "c", "d"]), None);
+    assert_eq!(run(&good, &good, &["a", "b", "c"]), None);
+    // The digest files are equal, but an archive is not the one they describe.
+    assert_eq!(run(&["a", "b", "x", "d"], &good, &good), None);
+
+    assert_eq!(
+        compare["outputs"]["digests"].as_str(),
+        Some("${{ steps.compare.outputs.digests }}")
+    );
+    assert_eq!(
+        step_named(compare, "The digests must be equal")["id"].as_str(),
+        Some("compare")
+    );
+    let sign = &doc["jobs"]["sigstore-attest"];
+    let name = "The archives must be the compared ones";
+    let check = step_named(sign, name);
+    assert_eq!(
+        check["env"]["DIGESTS"].as_str(),
+        Some("${{ needs.compare.outputs.digests }}")
+    );
+    let position = |wanted: &dyn Fn(&Value) -> bool| steps(sign).iter().position(wanted).unwrap();
+    let attest = position(&|s| {
+        s["uses"]
+            .as_str()
+            .is_some_and(|u| u.contains("attest-build-provenance"))
+    });
+    assert!(position(&|s| s["name"].as_str() == Some(name)) < attest);
+    let signs = |archives: &[&str], digests: &str| {
+        let dir = TempDir::new().unwrap();
+        for (n, data) in archives.iter().enumerate() {
+            std::fs::write(dir.path().join(format!("{n}.tar.gz")), data).unwrap();
+        }
+        let script = check["run"].as_str().unwrap();
+        bash(script, dir.path(), &[("DIGESTS", digests)])
+            .status
+            .success()
+    };
+    assert!(signs(&good, &digests));
+    assert!(!signs(&["a", "b", "x", "d"], &digests));
+    assert!(!signs(&["a", "b", "c", "d", "e"], &digests));
+    assert!(!signs(&good, ""));
+}
+
+/// A tag of a commit that is not on main builds nothing.
+#[test]
+fn a_tag_outside_main_stops_the_release() {
+    let doc = workflow("release.yml");
+    let job = &doc["jobs"]["rotation_note_fresh"];
+    let name = "The tagged commit must be on main";
+    assert_eq!(
+        step_named(job, name)["if"].as_str(),
+        Some("github.event_name == 'push'")
+    );
+    let dir = TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    let passes = || bash(step(job, name), dir.path(), &[]).status.success();
+    git(&["init", "--quiet"]);
+    git(&["commit", "--quiet", "--allow-empty", "--message", "tagged"]);
+    let main = "refs/remotes/origin/main";
+    assert!(!passes(), "main is unknown");
+    git(&["update-ref", main, "HEAD"]);
+    assert!(passes());
+    // Main went on after the tag.
+    git(&["commit", "--quiet", "--allow-empty", "--message", "later"]);
+    git(&["update-ref", main, "HEAD"]);
+    git(&["checkout", "--quiet", "--detach", "HEAD~1"]);
+    assert!(passes());
+    git(&["commit", "--quiet", "--allow-empty", "--message", "other"]);
+    // A tag with the name of the branch does not count.
+    git(&["tag", "main"]);
+    git(&["tag", "origin/main"]);
+    assert!(!passes());
+}
+
+/// Spec 12.1: an old rotation note, or one that shows a role with fewer than two
+/// holders, stops the tag run and the publishing run. `rotation-note-check`
+/// checks both (tools/xtask/tests/governance.rs). Its result must stop the run;
+/// a warning about something else, such as the activity of the holders, may not
+/// replace it.
+#[test]
+fn the_rotation_note_gate_stops_both_runs() {
+    for (file, job, trial) in [
+        (
+            "release.yml",
+            "rotation_note_fresh",
+            Some("${{ github.event_name != 'push' }}"),
+        ),
+        ("publish-release.yml", "gate", None),
+    ] {
+        let doc = workflow(file);
+        let gate = step_named(
+            &doc["jobs"][job],
+            "Newest rotation note must be within 35 days and list two holders per role",
+        );
+        assert_eq!(
+            gate["run"].as_str(),
+            Some("cargo xtask rotation-note-check"),
+            "{file}"
+        );
+        assert_eq!(gate["continue-on-error"].as_str(), trial, "{file}");
+        let all: String = jobs(&doc)
+            .into_iter()
+            .map(|(_, job)| scripts(job))
+            .collect();
+        assert_eq!(all.matches("rotation-note-check").count(), 1, "{file}");
+    }
+}
+
+/// The job that pushes the image holds the login of the registry. What it runs
+/// besides the pinned actions is pinned too, and it moves no tag `latest`.
+#[test]
+fn the_image_job_runs_only_pinned_images() {
+    let doc = workflow("publish-release.yml");
+    let job = &doc["jobs"]["docker-publish"];
+    let with = |action: &str| {
+        &steps(job)
+            .iter()
+            .find(|s| s["uses"].as_str().is_some_and(|u| u.contains(action)))
+            .unwrap_or_else(|| panic!("no step uses {action}"))["with"]
+    };
+    let pinned = |image: Option<&str>| {
+        let image = image.unwrap_or_default();
+        let digest = image.split_once("@sha256:").unwrap_or_default().1;
+        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    let (qemu, buildx) = (with("setup-qemu-action@"), with("setup-buildx-action@"));
+    assert!(pinned(qemu["image"].as_str()));
+    assert!(pinned(
+        buildx["driver-opts"]
+            .as_str()
+            .and_then(|o| o.strip_prefix("image="))
+    ));
+    assert!(pinned(
+        with("build-push-action@")["sbom"]
+            .as_str()
+            .and_then(|o| o.strip_prefix("generator="))
+    ));
+    // Both actions restore a cache unless told otherwise.
+    assert_eq!(qemu["cache-image"].as_bool(), Some(false));
+    assert_eq!(buildx["cache-binary"].as_bool(), Some(false));
+    let bases: Vec<_> = read("docker/Dockerfile")
+        .lines()
+        .filter_map(|l| l.strip_prefix("FROM ").map(str::to_owned))
+        .collect();
+    assert_eq!(bases.len(), 2);
+    for base in bases {
+        assert!(pinned(base.split_whitespace().next()), "{base}");
+    }
+    assert_eq!(
+        with("metadata-action@")["flavor"].as_str().map(str::trim),
+        Some("latest=false")
+    );
+}
+
+/// The custodians check where the archives come from before the release key
+/// exists on their machine, with the tested script.
+#[test]
+fn the_signing_steps_check_the_draft_first() {
+    let text = read("docs/release/publishing.md");
+    let position = |command: &str| {
+        text.find(command)
+            .unwrap_or_else(|| panic!("publishing.md lacks {command:?}"))
+    };
+    assert!(position("promote.py presign --tag") < position("entangle release key combine"));
+}
+
+/// CI runs the tests of all scripts without a Rust build, too.
+#[test]
+fn ci_runs_the_script_tests() {
+    let doc = workflow("ci.yml");
+    let run = step(&doc["jobs"]["release-scripts"], "Test the scripts");
+    for directory in ["scripts/release/tests", "scripts/tests"] {
+        let command = format!("python3 -m unittest discover --start-directory {directory}");
+        assert!(run.lines().any(|line| line == command), "{directory}");
+    }
 }
 
 /// The scripts of the release workflows pass their own tests.
@@ -407,6 +653,9 @@ fn workflows_use_runners_that_exist() {
     ];
     for (file, doc) in workflows() {
         for (name, job) in jobs(&doc) {
+            if job.get("uses").is_some() {
+                continue; // The jobs of the called workflow name the runners.
+            }
             let matrix = &job["strategy"]["matrix"];
             let mut labels = strings(&matrix["os"]);
             for include in matrix["include"].as_sequence().into_iter().flatten() {
@@ -433,6 +682,10 @@ fn actions_are_pinned_by_commit() {
             let Some((_, uses)) = line.split_once("uses: ") else {
                 continue;
             };
+            // A workflow of this repository, at the commit of the caller.
+            if uses == AUDIT {
+                continue;
+            }
             let (action, pin) = uses
                 .split_once('@')
                 .unwrap_or_else(|| panic!("{file}: {uses}"));
@@ -449,6 +702,31 @@ fn actions_are_pinned_by_commit() {
         }
     }
     assert!(pins.len() > 5, "{pins:?}");
+}
+
+/// No job uses git with the token of the run, so none leaves it in
+/// `.git/config`, where every later step and program of the job can read it.
+#[test]
+fn checkouts_do_not_keep_the_token() {
+    let mut seen = 0;
+    for (file, doc) in workflows() {
+        for (name, job) in jobs(&doc) {
+            for step in steps(job) {
+                if step["uses"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("actions/checkout@"))
+                {
+                    seen += 1;
+                    assert_eq!(
+                        step["with"]["persist-credentials"].as_bool(),
+                        Some(false),
+                        "{file} {name}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen > 20, "found only {seen} checkouts");
 }
 
 /// Without `--locked`, cargo may resolve other dependencies than the committed
@@ -496,6 +774,31 @@ fn every_lockfile_is_audited_on_a_schedule() {
             "advisories.yml does not run on {event}"
         );
     }
+    let caller = &doc["jobs"]["audit"];
+    assert_eq!(caller["uses"].as_str(), Some(AUDIT));
+    assert!(caller.get("if").is_none());
+
+    // A failed daily run is reported. The logs need `actions: read`.
+    let report = &doc["jobs"]["report"];
+    assert_eq!(strings(&report["needs"]), ["audit"]);
+    assert_eq!(
+        report["if"].as_str(),
+        Some("failure() && github.event_name == 'schedule'")
+    );
+    assert_eq!(report["permissions"]["actions"].as_str(), Some("read"));
+    assert_eq!(report["permissions"]["issues"].as_str(), Some("write"));
+    assert!(scripts(report).contains("scripts/release/advisory_issue.py"));
+
+    let doc = workflow("audit-lockfiles.yml");
+    // Both jobs read the commit that the caller names.
+    for (name, job) in jobs(&doc) {
+        let checkout = &steps(job)[0];
+        assert_eq!(
+            checkout["with"]["ref"].as_str(),
+            Some("${{ inputs.ref }}"),
+            "{name}"
+        );
+    }
     // The list the matrix uses is what git tracks.
     assert!(scripts(&doc["jobs"]["lockfiles"]).contains("scripts/lockfile-directories.py"));
     let out = Command::new(repo_root().join("scripts/lockfile-directories.py"))
@@ -529,8 +832,12 @@ fn every_lockfile_is_audited_on_a_schedule() {
 /// Dependabot proposes updates for every tracked lockfile and for the actions.
 #[test]
 fn dependabot_covers_every_lockfile_and_the_actions() {
-    let doc: Value = serde_yaml::from_str(&read(".github/dependabot.yml")).unwrap();
+    let doc: Value = yaml_serde::from_str(&read(".github/dependabot.yml")).unwrap();
     let updates = doc["updates"].as_sequence().unwrap();
+    for update in updates {
+        // Time to notice a malicious release before it is proposed.
+        assert_eq!(update["cooldown"]["default-days"].as_u64(), Some(7));
+    }
     let directories = |ecosystem: &str| -> Vec<&str> {
         updates
             .iter()
@@ -605,4 +912,23 @@ fn ci_tests_every_release_platform() {
             "ubuntu-24.04-arm"
         ]
     );
+}
+
+/// The plugins are not in the workspace, so their tests need a step. It covers
+/// every directory in `plugins/`; `entangle image` depends on the tests of one.
+#[test]
+fn ci_runs_the_tests_of_the_image_plugin() {
+    let doc = workflow("ci.yml");
+    let tests = step(
+        &doc["jobs"]["metric-plugins"],
+        "Native tests of every catalog plugin",
+    );
+    assert!(
+        tests.contains("for manifest in plugins/*/Cargo.toml; do")
+            && tests.contains("(cd \"$(dirname \"$manifest\")\" && cargo test --locked)"),
+        "{tests}"
+    );
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/image-dehaze/Cargo.toml");
+    assert!(manifest.is_file(), "{}", manifest.display());
 }

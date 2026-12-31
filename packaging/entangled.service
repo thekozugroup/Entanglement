@@ -5,6 +5,8 @@
 #   sudo install -m0755 entangled /usr/local/bin/entangled
 #   sudo install -m0755 entangle  /usr/local/bin/entangle
 #   sudo install -m0644 packaging/entangled.service /etc/systemd/system/
+#   sudo install -d -m0700 -o entangle -g entangle /var/lib/entangle
+#   sudo -u entangle env HOME=/var/lib/entangle entangle init --non-interactive
 #   sudo systemctl daemon-reload && sudo systemctl enable --now entangled
 #
 # The `entangle` CLI is a per-user client; this unit runs only the daemon.
@@ -20,11 +22,9 @@ Type=simple
 User=entangle
 Group=entangle
 
-# REQUIRED: the daemon has no config-dir flag — it resolves its config, keyring,
-# identity, and Unix socket from $HOME/.entangle (see
-# crates/entangle-bin/src/config.rs: default_config_dir/default_socket_path use
-# directories::BaseDirs, which reads $HOME). Without HOME set, a system service
-# has no usable home and startup fails.
+# The daemon has no config-dir flag: it resolves its config, keyring, identity
+# and Unix socket from $HOME/.entangle. Without HOME it uses the home directory
+# of the user in the password database.
 Environment=HOME=/var/lib/entangle
 WorkingDirectory=/var/lib/entangle
 
@@ -47,22 +47,54 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-PrivateDevices=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true
-ProtectControlGroups=true
+# See "Limits of native plugins" below.
+ProtectControlGroups=false
 ProtectClock=true
 ProtectHostname=true
 ProtectProc=invisible
 RestrictSUIDSGID=true
 RestrictRealtime=true
-RestrictNamespaces=true
+# Native plugins get a user and a network namespace of their own
+# (docs/operations.md §12). `bwrap` needs `mnt pid ipc uts cgroup` here and
+# `SystemCallFilter=@mount` as well. Without them the daemon uses Landlock alone,
+# also on kernels before 6.2, where `bwrap` would be preferred; on a kernel
+# without Landlock native plugins do not run.
+RestrictNamespaces=user net
 LockPersonality=true
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+# @system-service does not contain Landlock, which confines native plugins.
+SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self
 SystemCallErrorNumber=EPERM
 UMask=0077
+
+# Devices: the usual harmless ones, and GPUs for plugins with `compute.gpu`.
+# PrivateDevices=true would hide the GPUs without a message. The user needs
+# access to the device nodes as well, on most distributions through these
+# groups:
+#SupplementaryGroups=video render
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+DeviceAllow=char-nvidia* rw
+DeviceAllow=char-kfd rw
+
+# ── Limits of native plugins (docs/operations.md §12) ────────────────────────
+# The daemon runs in the subgroup `daemon` and makes a control group beside it
+# for each call of a native plugin. systemd before 254 does not know
+# DelegateSubgroup= and ignores it with a warning; then the limits hold for each
+# process only. The control group files are writable (ProtectControlGroups=false),
+# but only those of this unit belong to the daemon's user.
+Delegate=pids memory
+DelegateSubgroup=daemon
+# When the kernel ends a plugin at its memory limit, the daemon goes on.
+OOMPolicy=continue
+# The limits hold for one call. These hold for the daemon and all calls
+# together; choose values for your machine:
+#MemoryMax=8G
+#TasksMax=4096
 
 # Drop all capabilities — the daemon binds a Unix socket inside its own
 # StateDirectory and needs none.

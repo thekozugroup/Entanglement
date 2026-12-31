@@ -27,10 +27,13 @@ use biscuit_auth::{
     builder_ext::AuthorizerExt,
     datalog::SymbolTable,
     error::{FailedCheck, Logic, Token},
-    format::schema::{op, op_binary, op_unary, term::Content, Check, Op, SnapshotBlock},
+    format::schema::{
+        op, op_binary, op_unary, term::Content, AuthorizerSnapshot, Check, Op, SnapshotBlock,
+    },
     Authorizer, AuthorizerBuilder, AuthorizerLimits, Biscuit,
 };
 use entangle_types::peer_id::PeerId;
+use prost::Message as _;
 
 use crate::{errors::BiscuitError, quote::quoted};
 
@@ -106,8 +109,11 @@ pub(crate) fn read(biscuit: &Biscuit, now_unix_secs: i64) -> Result<TokenFacts, 
         .build(biscuit)
         .map_err(|e| BiscuitError::Parse(e.to_string()))?;
 
-    let world = authorizer
-        .snapshot()
+    // The library hands out the typed blocks only in this encoded form.
+    let snapshot = authorizer
+        .to_raw_snapshot()
+        .map_err(|e| BiscuitError::Parse(e.to_string()))?;
+    let world = AuthorizerSnapshot::decode(snapshot.as_slice())
         .map_err(|e| BiscuitError::Parse(e.to_string()))?
         .world;
     let symbols =
@@ -280,6 +286,10 @@ fn read_block(
 /// `time(<one term>)`, it only compares, and it trusts no other block. `Err`
 /// says what is not accepted.
 fn accept_check(check: &Check, symbols: &SymbolTable) -> Result<(), String> {
+    // Datalog text cannot say this, and a `reject if` without a query holds.
+    if check.queries.is_empty() {
+        return Err("a check without a query".into());
+    }
     for query in &check.queries {
         if !query.scope.is_empty() {
             return Err("a check with a `trusting` scope".into());

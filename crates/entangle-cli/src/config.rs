@@ -1,11 +1,11 @@
 //! `~/.entangle/config.toml` schema, load, and save helpers.
 //!
-//! Per spec §9.1, the canonical install path is `~/.entangle/`. We prefer
-//! `${HOME}/.entangle/` when `$HOME` is set; only fall back to the
-//! platform-specific `directories` path if `$HOME` is absent.
+//! The files are in `~/.entangle/` (spec §9.1).
 
 use std::path::{Path, PathBuf};
 
+use entangle_bin::native_limits::NativeSection;
+use entangle_signing::{Keyring, KeyringError, RevocationError, RevocationSet};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -27,6 +27,12 @@ pub struct Config {
     /// `[plugins]` — operator state about plugins.
     #[serde(default, skip_serializing_if = "PluginsConfig::is_default")]
     pub plugins: PluginsConfig,
+    /// `[agent]` — sessions of `entangle agent run`.
+    #[serde(default, skip_serializing_if = "AgentConfig::is_default")]
+    pub agent: AgentConfig,
+    /// `[native]` — limits of native plugins, the same type as the daemon's.
+    #[serde(default, skip_serializing_if = "NativeSection::is_default")]
+    pub native: NativeSection,
 }
 
 /// `[node]` section.
@@ -115,6 +121,33 @@ impl PluginsConfig {
     }
 }
 
+/// `[agent]` section. A key that is not known is refused, because a limit with a
+/// misspelled name would be missing without a word.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConfig {
+    /// Hosts (`host[:port]`) that every agent session may reach besides the
+    /// gateway and the API hosts of the agent.
+    #[serde(default)]
+    pub allow_hosts: Vec<String>,
+    /// CPU time of a session in seconds, for `--sandbox-max-cpu-secs`. The
+    /// range is checked when a session starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cpu_time_secs: Option<i64>,
+    /// Processes and threads of a session, for `--sandbox-max-processes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_processes: Option<i64>,
+    /// Give every session a control group, as `--sandbox-cgroup` does.
+    #[serde(default)]
+    pub cgroup: bool,
+}
+
+impl AgentConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MeshConfig {
     /// Active transport backends. Phase 1 only supports "local".
@@ -132,8 +165,9 @@ pub struct SecurityConfig {
     /// native plugins globally; `3` disables every native plugin.
     #[serde(default = "default_max_tier")]
     pub max_tier_allowed: u8,
-    /// Run native plugins without an OS sandbox on a host that has none.
-    /// Default `false` (refused with ENTANGLE-E0700).
+    /// Run native plugins with the isolation the host has where that is less
+    /// than they need, down to none. Default `false` (refused with
+    /// ENTANGLE-E0700, ENTANGLE-E0701 or ENTANGLE-E0672).
     #[serde(default)]
     pub allow_unsandboxed_native: bool,
     /// Capabilities never granted to any plugin (spec §4.5), e.g.
@@ -161,16 +195,16 @@ fn default_max_tier() -> u8 {
 // Paths
 // ---------------------------------------------------------------------------
 
-/// Returns `~/.entangle/` if `$HOME` is set, else uses the `directories`
-/// platform path. Spec §9.1 mandates `~/.entangle/` on Linux/macOS.
+/// `~/.entangle/` (spec §9.1), the directory the daemon uses too.
+///
+/// Ends the process with an error message if the home directory is not known.
+/// Every command that keeps files needs it first of all, so nothing has been
+/// changed by then.
 pub fn entangle_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".entangle");
-    }
-    // Fallback: use directories crate (Windows or missing $HOME).
-    directories::ProjectDirs::from("dev", "entanglement-dev", "entangle")
-        .map(|p| p.data_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from(".entangle"))
+    entangle_fsutil::state_dir().unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(1)
+    })
 }
 
 pub fn config_path() -> PathBuf {
@@ -191,16 +225,34 @@ pub fn release_keyring_path() -> PathBuf {
     entangle_dir().join("release-keyring.toml")
 }
 
+/// The set of revoked publisher keys. It applies to every key this CLI
+/// trusts: publishers, release keys and mirror keys, from whatever file or
+/// argument they come.
+pub fn publisher_revocations_path() -> PathBuf {
+    entangle_dir().join(entangle_signing::revocation::PUBLISHER_REVOCATIONS_FILE)
+}
+
 // ---------------------------------------------------------------------------
 // I/O
 // ---------------------------------------------------------------------------
 
+/// The revoked publisher keys of this node (`ENTANGLE-E0950` if the file
+/// exists and cannot be used).
+pub fn load_revocations() -> Result<RevocationSet, RevocationError> {
+    RevocationSet::load(&publisher_revocations_path())
+}
+
+/// Load the keyring at `path`, without the keys that are revoked on this node.
+/// Every command that checks a signature gets its keys here.
+pub fn load_keyring(path: &Path) -> Result<Keyring, KeyringError> {
+    Keyring::load(path, &load_revocations()?)
+}
+
 /// Load config from `path`. Returns `Ok(Default::default())` if file is absent.
 pub fn load(path: &Path) -> anyhow::Result<Config> {
-    if !path.exists() {
+    let Some(raw) = entangle_bin::config::read_config_text(path)? else {
         return Ok(Config::default());
-    }
-    let raw = std::fs::read_to_string(path)?;
+    };
     let cfg: Config = toml::from_str(&raw)?;
     Ok(cfg)
 }
@@ -222,10 +274,10 @@ pub fn max_tier_allowed() -> anyhow::Result<entangle_types::tier::Tier> {
 pub fn cosign_policy() -> anyhow::Result<Option<entangle_signing::CosignPolicy>> {
     use anyhow::Context as _;
     let path = config_path();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    let Some(text) = entangle_bin::config::read_config_text(&path)
+        .with_context(|| format!("reading {}", path.display()))?
+    else {
+        return Ok(None);
     };
     Ok(entangle_bin::config::TrustSection::from_config_text(&text)
         .with_context(|| format!("[trust] in {}", path.display()))?
@@ -236,9 +288,10 @@ pub fn cosign_policy() -> anyhow::Result<Option<entangle_signing::CosignPolicy>>
 ///
 /// Honours the same `[security]` keys as the daemon — the tier ceiling
 /// (`max_tier_allowed = 4` disables tier-5 plugins) and the native-plugin
-/// sandbox opt-out, and the `deny_capabilities` list — and its `[trust]`
-/// cosign requirement, so a local load is
-/// never more permissive than the daemon would be. Native plugin storage lives in `~/.entangle/data`, staged
+/// sandbox opt-out, and the `deny_capabilities` list — its `[native]` limits
+/// and its `[trust]` cosign requirement, so a local load is
+/// never more permissive than the daemon would be. It does not look for a
+/// control group. Native plugin storage lives in `~/.entangle/data`, staged
 /// binaries in `~/.entangle/native`.
 pub fn kernel_config() -> anyhow::Result<entangle_runtime::KernelConfig> {
     let cfg = load(&config_path())?;
@@ -262,19 +315,46 @@ pub fn kernel_config() -> anyhow::Result<entangle_runtime::KernelConfig> {
         cosign: cosign_policy()?,
         aot_cache: runtime_aot_cache(&config_path())
             .then(|| entangle_runtime::AotCacheConfig::new(dir.join("aot"))),
-        native: entangle_runtime::NativeConfig {
-            allow_unsandboxed: cfg.security.allow_unsandboxed_native,
-            data_dir: Some(dir.join("data")),
-            staging_dir: Some(dir.join("native")),
-            ..entangle_runtime::NativeConfig::default()
-        },
+        native: native_config(&cfg, &dir)?,
         ..entangle_runtime::KernelConfig::default()
     })
+}
+
+fn native_config(cfg: &Config, dir: &Path) -> anyhow::Result<entangle_runtime::NativeConfig> {
+    cfg.native.check()?;
+    let mut native = entangle_runtime::NativeConfig {
+        allow_unsandboxed: cfg.security.allow_unsandboxed_native,
+        data_dir: Some(dir.join("data")),
+        staging_dir: Some(dir.join("native")),
+        ..entangle_runtime::NativeConfig::default()
+    };
+    cfg.native.apply(&mut native);
+    Ok(native)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_local_kernel_has_the_limits_of_the_daemon() {
+        let parse = |text: &str| -> Config { toml::from_str(text).unwrap() };
+        let cfg = parse("[native]\nmemory_mb = 100\nmax_processes = 7\nmax_file_mb = 3\n");
+        let native = native_config(&cfg, Path::new("/x")).unwrap();
+        assert_eq!(native.memory_limit_bytes, Some(100 << 20));
+        assert_eq!(native.max_processes, Some(7));
+        assert_eq!(native.max_file_bytes, Some(3 << 20));
+        assert!(matches!(native.groups, entangle_sandbox::CgroupState::Off));
+        let err = native_config(&parse("[native]\nmax_processes = 0\n"), Path::new("/x"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ENTANGLE-E0990"), "{err}");
+        // A command that rewrites the file keeps the section.
+        assert!(toml::to_string_pretty(&cfg).unwrap().contains("[native]"));
+        assert!(!toml::to_string_pretty(&Config::default())
+            .unwrap()
+            .contains("[native]"));
+    }
 
     #[test]
     fn the_local_kernel_reads_only_runtime_aot_cache() {

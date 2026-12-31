@@ -11,6 +11,7 @@
 //! - [`CosignPolicy`] — the optional second signature: a cosign bundle checked by the `cosign` program.
 //! - [`read_package_file`] — bounded read of a file from a plugin package directory.
 //! - [`Keyring`] — in-memory set of trusted publisher keys loaded from `~/.entangle/keyring.toml`.
+//! - [`RevocationSet`] — publisher keys that are not trusted any more, whatever a keyring says.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -20,6 +21,7 @@ pub mod keypair;
 pub mod keyring;
 pub mod package_io;
 pub mod release;
+pub mod revocation;
 pub mod shamir;
 pub mod signature;
 
@@ -30,4 +32,5 @@ pub use cosign::{CosignError, CosignPolicy, COSIGN_BUNDLE_SUFFIX};
 pub use keypair::{IdentityKeyPair, IdentityPublicKey, KeypairError};
 pub use keyring::{Keyring, KeyringError, TrustEntry};
 pub use package_io::{read_package_file, PackageFileError};
+pub use revocation::{RevocationError, RevocationRecord, RevocationSet, RevokedKey};
 pub use signature::{Signature, SignatureBundle, SignatureError};

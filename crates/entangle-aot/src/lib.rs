@@ -45,6 +45,10 @@
 //! not used for [`AotCacheConfig::max_unused`], then the least recently used
 //! ones until the cache is under [`AotCacheConfig::max_bytes`], and partial
 //! writes left behind by a crash.
+//!
+//! An entry stored by [`AotCache::store_unused`] (compiled before the first
+//! load) counts as never loaded until a load finds it. The size cap removes
+//! such entries first, and their age is the time since they were compiled.
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
@@ -62,7 +66,7 @@ use wasmtime::Engine;
 /// and recorded in every sidecar; an entry from another version is a miss
 /// (and Wasmtime itself refuses such artifacts deterministically). Kept in
 /// step with `Cargo.lock` by this crate's tests.
-pub const WASMTIME_VERSION: &str = "43.0.2";
+pub const WASMTIME_VERSION: &str = "36.0.25";
 
 /// First line of every sidecar: format name and version.
 const META_MAGIC: &str = "entangle-aot-cache 1";
@@ -72,6 +76,10 @@ const KEY_FILE: &str = "cache.key";
 const ARTIFACT_EXT: &str = "cwasm";
 /// Suffix of a sidecar file.
 const META_EXT: &str = "meta";
+/// Suffix of the marker of a compilation ahead of the first load.
+const ATTEMPT_EXT: &str = "attempt";
+/// A sidecar's modification time while no load has used the entry.
+const NEVER_LOADED: SystemTime = SystemTime::UNIX_EPOCH;
 /// Prefix of a file being written (renamed into place when complete).
 const TMP_PREFIX: &str = ".tmp-";
 /// A partial write older than this is garbage.
@@ -178,6 +186,18 @@ pub struct GcReport {
     pub bytes: u64,
 }
 
+/// A compilation ahead of the first load that is in progress (see
+/// [`AotCache::begin_attempt`]). Dropping it removes the marker.
+#[derive(Debug)]
+#[must_use = "the marker is removed when this is dropped"]
+pub struct Attempt(PathBuf);
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// The on-disk AOT cache (see the crate docs). Cheap to share behind an
 /// `Arc`; every method takes `&self`.
 pub struct AotCache {
@@ -257,11 +277,15 @@ impl AotCache {
     /// The entry key for `bytes` compiled by `engine` (hex): the file stem
     /// of its artifact and sidecar.
     pub fn entry_key(engine: &Engine, bytes: &[u8]) -> String {
+        Self::entry_key_for(engine, bytes, WASMTIME_VERSION)
+    }
+
+    fn entry_key_for(engine: &Engine, bytes: &[u8], wasmtime: &str) -> String {
         let mut engine_hash = Blake3StdHasher(blake3::Hasher::new());
         std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut engine_hash);
         let mut h = blake3::Hasher::new_derive_key("entangle aot cache entry key v1");
         h.update(blake3::hash(bytes).as_bytes());
-        h.update(WASMTIME_VERSION.as_bytes());
+        h.update(wasmtime.as_bytes());
         h.update(&[0]);
         h.update(engine_hash.0.finalize().as_bytes());
         h.update(target().as_bytes());
@@ -303,7 +327,7 @@ impl AotCache {
         let component = Component::from_binary(engine, bytes)?;
         match component.serialize() {
             Ok(artifact) => {
-                if let Err(e) = self.store(&key, &artifact) {
+                if let Err(e) = self.store(&key, &artifact, None) {
                     tracing::warn!(error = %e, entry = %key, "AOT cache: could not store a compiled component");
                 }
             }
@@ -314,14 +338,72 @@ impl AotCache {
         Ok((component, lookup))
     }
 
-    /// Remove expired entries, then least recently used ones above the size
-    /// cap, then partial writes (see the crate docs). Never fails: an entry
+    /// Whether the cache holds a verified entry `key`. Unlike a load, this does
+    /// not change the entry's last use. An entry that must be refused is
+    /// deleted, as a load does.
+    pub fn holds(&self, key: &str) -> bool {
+        match self.verified(key) {
+            Ok(artifact) => artifact.is_some(),
+            Err(reason) => {
+                self.reject(key, reason);
+                false
+            }
+        }
+    }
+
+    /// Whether `bytes` more fit under the size cap.
+    pub fn has_room(&self, bytes: u64) -> bool {
+        self.bytes.load(Ordering::Relaxed).saturating_add(bytes) <= self.cfg.max_bytes
+    }
+
+    /// Store `artifact` (the output of [`Engine::precompile_component`] for
+    /// entry `key`) as an entry that no load has used. Returns `false`, and
+    /// stores nothing, when it does not fit under the size cap: entries in use
+    /// are not evicted for it. Counted as a miss, like any compilation.
+    ///
+    /// The caller vouches for `artifact`: it is run as native code later.
+    pub fn store_unused(&self, key: &str, artifact: &[u8]) -> std::io::Result<bool> {
+        self.record_lookup(false);
+        if self.meta_path(key).exists() {
+            // A load compiled the same component in the meantime.
+            return Ok(true);
+        }
+        if !self.has_room(artifact.len() as u64 + MAX_META_BYTES) {
+            return Ok(false);
+        }
+        self.store(key, artifact, Some(NEVER_LOADED))?;
+        Ok(true)
+    }
+
+    /// Whether an earlier attempt to compile entry `key` ahead of its first
+    /// load did not finish (see [`AotCache::begin_attempt`]).
+    pub fn attempt_unfinished(&self, key: &str) -> bool {
+        std::fs::symlink_metadata(self.attempt_path(key)).is_ok()
+    }
+
+    /// Mark entry `key` as being compiled ahead of its first load, until the
+    /// returned value is dropped. The marker outlives a process that ends
+    /// during the compilation, so that the next one does not try again. A
+    /// load that stores the entry removes it. Fails when there is one already.
+    pub fn begin_attempt(&self, key: &str) -> std::io::Result<Attempt> {
+        let path = self.attempt_path(key);
+        create_private(&path)?;
+        Ok(Attempt(path))
+    }
+
+    /// The marker path of [`AotCache::begin_attempt`] for entry `key`.
+    pub fn attempt_path(&self, key: &str) -> PathBuf {
+        self.cfg.dir.join(format!("{key}.{ATTEMPT_EXT}"))
+    }
+
+    /// Remove expired entries, then never loaded and then least recently used
+    /// ones above the size cap, then partial writes (see the crate docs). Never fails: an entry
     /// that cannot be removed is left for the next pass.
     pub fn gc(&self) -> GcReport {
         let now = SystemTime::now();
         let mut report = GcReport::default();
         let mut entries = self.scan();
-        entries.sort_by_key(|e| e.last_used);
+        entries.sort_by_key(|e| (e.loaded, e.last_used));
         let mut kept = Vec::new();
         for e in entries {
             if e.orphan {
@@ -341,7 +423,7 @@ impl AotCache {
             }
         }
         let mut total: u64 = kept.iter().map(|e| e.bytes).sum();
-        // Oldest first: `kept` is still in last-used order.
+        // `kept` is still in order: never loaded first, then by last use.
         for e in &kept {
             if total <= self.cfg.max_bytes {
                 break;
@@ -381,8 +463,24 @@ impl AotCache {
 
     /// `Ok(None)`: no entry. `Err`: an entry that must be refused.
     fn load(&self, engine: &Engine, key: &str) -> Result<Option<Component>, Rejection> {
-        let meta_path = self.meta_path(key);
-        let mut meta_file = match open_private(&meta_path, self.uid, false) {
+        let Some(artifact) = self.verified(key)? else {
+            return Ok(None);
+        };
+        let component = deserialize_verified(engine, &artifact).map_err(|e| {
+            tracing::debug!(error = %e, "AOT cache: Wasmtime refused a verified entry");
+            Rejection::Deserialize
+        })?;
+        // Last use, for GC: the sidecar's mtime.
+        if let Ok(f) = open_private(&self.meta_path(key), self.uid, true) {
+            let _ = f.set_modified(SystemTime::now());
+        }
+        Ok(Some(component))
+    }
+
+    /// The artifact of entry `key` once its MAC has been verified; as
+    /// [`AotCache::load`] otherwise.
+    fn verified(&self, key: &str) -> Result<Option<Vec<u8>>, Rejection> {
+        let mut meta_file = match open_private(&self.meta_path(key), self.uid, false) {
             Ok(f) => f,
             Err(OpenError::NotFound) => return Ok(None),
             Err(OpenError::Rejected(r)) => return Err(r),
@@ -420,20 +518,17 @@ impl AotCache {
         if blake3::Hash::from_hex(&header.mac).ok() != Some(expected) {
             return Err(Rejection::Mac);
         }
-        let component = deserialize_verified(engine, &artifact).map_err(|e| {
-            tracing::debug!(error = %e, "AOT cache: Wasmtime refused a verified entry");
-            Rejection::Deserialize
-        })?;
-        // Last use, for GC: the sidecar's mtime.
-        if let Ok(f) = open_private(&meta_path, self.uid, true) {
-            let _ = f.set_modified(SystemTime::now());
-        }
-        Ok(Some(component))
+        Ok(Some(artifact))
     }
 
     /// Write entry `key` (artifact first, then sidecar; each to a private
-    /// temporary file renamed into place).
-    fn store(&self, key: &str, artifact: &[u8]) -> std::io::Result<()> {
+    /// temporary file renamed into place). `last_used` is now when `None`.
+    fn store(
+        &self,
+        key: &str,
+        artifact: &[u8],
+        last_used: Option<SystemTime>,
+    ) -> std::io::Result<()> {
         if artifact.len() as u64 > self.cfg.max_bytes {
             return Ok(());
         }
@@ -446,8 +541,15 @@ impl AotCache {
         };
         let mac = self.mac(&header.signed_text(), artifact);
         let meta = format!("{}mac {}\n", header.signed_text(), mac.to_hex());
-        write_private(&self.cfg.dir, &self.artifact_path(key), artifact)?;
-        write_private(&self.cfg.dir, &self.meta_path(key), meta.as_bytes())?;
+        write_private(&self.cfg.dir, &self.artifact_path(key), artifact, None)?;
+        write_private(
+            &self.cfg.dir,
+            &self.meta_path(key),
+            meta.as_bytes(),
+            last_used,
+        )?;
+        // It compiles: an unfinished attempt says nothing any more.
+        let _ = std::fs::remove_file(self.attempt_path(key));
         let added = artifact.len() as u64 + meta.len() as u64;
         let total = self.bytes.fetch_add(added, Ordering::Relaxed) + added;
         if let Some(reg) = self.metrics.get() {
@@ -501,6 +603,7 @@ impl AotCache {
                     files: vec![entry.path()],
                     bytes: meta.len(),
                     last_used: modified,
+                    loaded: true,
                     orphan: true,
                     temp: true,
                 });
@@ -516,15 +619,17 @@ impl AotCache {
                 files: Vec::new(),
                 bytes: 0,
                 last_used: SystemTime::UNIX_EPOCH,
+                loaded: false,
                 orphan: true,
                 temp: false,
             });
             e.files.push(entry.path());
             e.bytes += meta.len();
-            if ext == META_EXT {
+            if ext == META_EXT && modified > NEVER_LOADED {
                 e.last_used = modified;
-            } else if e.files.len() == 1 {
-                // Artifact seen first: until the sidecar shows up, its age.
+                e.loaded = true;
+            } else if ext == ARTIFACT_EXT && !e.loaded {
+                // Never loaded, or no sidecar (yet): the artifact's age.
                 e.last_used = modified;
             }
         }
@@ -548,6 +653,8 @@ struct Scanned {
     files: Vec<PathBuf>,
     bytes: u64,
     last_used: SystemTime,
+    /// Whether a load has used it.
+    loaded: bool,
     orphan: bool,
     /// A partial write (temporary file), possibly still in progress.
     temp: bool,
@@ -814,7 +921,7 @@ fn load_or_create_key(dir: &Path, path: &Path, uid: u32) -> Result<([u8; 32], bo
             KeyFile::Absent => {}
         }
         let mut key = [0u8; 32];
-        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut key);
+        getrandom::fill(&mut key).expect("the operating system supplies random bytes");
         match publish_key(dir, path, &key) {
             Ok(()) => return Ok((key, true)),
             // Another process created it first: use theirs.
@@ -865,14 +972,8 @@ fn publish_key(dir: &Path, path: &Path, key: &[u8; 32]) -> std::io::Result<()> {
     }
 }
 
-/// Write `bytes` to `dest` via a private temporary file in `dir`.
-fn write_private(dir: &Path, dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let tmp = dir.join(format!(
-        "{TMP_PREFIX}{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+/// Create `path` as an empty file private to this user; fails when it exists.
+fn create_private(path: &Path) -> std::io::Result<File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -880,9 +981,29 @@ fn write_private(dir: &Path, dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
+    opts.open(path)
+}
+
+/// Write `bytes` to `dest` via a private temporary file in `dir`, with the
+/// modification time `modified` if one is given.
+fn write_private(
+    dir: &Path,
+    dest: &Path,
+    bytes: &[u8],
+    modified: Option<SystemTime>,
+) -> std::io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!(
+        "{TMP_PREFIX}{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let result = (|| {
-        let mut f = opts.open(&tmp)?;
+        let mut f = create_private(&tmp)?;
         f.write_all(bytes)?;
+        if let Some(time) = modified {
+            f.set_modified(time)?;
+        }
         f.sync_all()?;
         std::fs::rename(&tmp, dest)
     })();
@@ -910,6 +1031,46 @@ mod tests {
         assert_eq!(
             version, WASMTIME_VERSION,
             "update entangle_aot::WASMTIME_VERSION with the wasmtime bump"
+        );
+    }
+
+    /// An artifact of another Wasmtime version has another key, so it is not
+    /// even looked at. Moved to the key of this version it is still refused,
+    /// although this node wrote it and its MAC is right.
+    #[test]
+    fn an_artifact_of_another_wasmtime_version_is_never_loaded() {
+        const OTHER: &str = "43.0.2";
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = AotCache::open(AotCacheConfig::new(tmp.path().join("aot"))).unwrap();
+        let engine = Engine::default();
+        let bytes = wat::parse_str("(component)").unwrap();
+        let key = AotCache::entry_key(&engine, &bytes);
+        let other_key = AotCache::entry_key_for(&engine, &bytes, OTHER);
+        assert_ne!(key, other_key);
+
+        let artifact = b"compiled by another version";
+        let write = |key: &str| {
+            let header = Header {
+                entry: key.to_owned(),
+                wasmtime: OTHER.to_owned(),
+                target: target(),
+                length: artifact.len() as u64,
+                mac: String::new(),
+            };
+            let mac = cache.mac(&header.signed_text(), artifact).to_hex();
+            let meta = format!("{}mac {mac}\n", header.signed_text());
+            write_private(&cache.cfg.dir, &cache.artifact_path(key), artifact, None).unwrap();
+            write_private(&cache.cfg.dir, &cache.meta_path(key), meta.as_bytes(), None).unwrap();
+        };
+        write(&other_key);
+        let (_, lookup) = cache.load_or_compile(&engine, &bytes).unwrap();
+        assert_eq!(lookup, Lookup::Miss);
+        write(&key);
+        let (_, lookup) = cache.load_or_compile(&engine, &bytes).unwrap();
+        assert_eq!(lookup, Lookup::Rejected(Rejection::Version));
+        assert_eq!(
+            cache.load_or_compile(&engine, &bytes).unwrap().1,
+            Lookup::Hit
         );
     }
 

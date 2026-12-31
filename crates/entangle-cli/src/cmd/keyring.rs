@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 use clap::{Args, Subcommand};
-use entangle_signing::{IdentityPublicKey, Keyring, TrustEntry};
+use entangle_signing::{IdentityPublicKey, Keyring, RevokedKey, TrustEntry};
 
 use crate::config;
 
@@ -38,7 +38,9 @@ pub enum KeyringCmd {
     /// Remove a key by its 16-byte fingerprint (32 hex chars).
     ///
     /// A running daemon refuses to load this publisher's plugins from then on.
-    /// Plugins that are already loaded keep running until they are unloaded.
+    /// Plugins that are already loaded keep running until they are unloaded,
+    /// and the key can be added again. To stop trusting a key for good, use
+    /// `entangle trust revoke`.
     Remove {
         /// Fingerprint hex to remove.
         fingerprint_hex: String,
@@ -67,10 +69,11 @@ pub async fn run(args: KeyringArgs) -> anyhow::Result<()> {
 
 async fn list(json: bool) -> anyhow::Result<()> {
     let path = config::keyring_path();
-    let kr = Keyring::load(&path)?;
+    let kr = config::load_keyring(&path)?;
     let entries: Vec<_> = kr.entries().collect();
     if json {
-        let body = serde_json::json!({ "entries": entries });
+        let revoked: Vec<String> = kr.revoked_keys().iter().map(hex::encode).collect();
+        let body = serde_json::json!({ "entries": entries, "revoked": revoked });
         println!("{}", serde_json::to_string(&body)?);
         return Ok(());
     }
@@ -86,8 +89,13 @@ async fn list(json: bool) -> anyhow::Result<()> {
     for e in entries {
         let fp = hex::encode(e.fingerprint);
         let added = e.added_at;
+        let revoked = if kr.is_revoked(&e.fingerprint) {
+            "REVOKED "
+        } else {
+            ""
+        };
         println!(
-            "{:<34} {:<20} {:<20} {}",
+            "{:<34} {:<20} {:<20} {revoked}{}",
             fp, e.publisher_name, added, e.note
         );
     }
@@ -133,7 +141,21 @@ fn parse_public_key(public_key_hex: &str) -> anyhow::Result<([u8; 32], IdentityP
     Ok((key_bytes, pk))
 }
 
-/// Trust `public_key_hex`, doing nothing if it is already trusted.
+/// Fail if the key is revoked on this node (`ENTANGLE-E0951`) or if the set of
+/// revoked keys cannot be used (`ENTANGLE-E0950`). Every command that adds a
+/// key to a keyring asks this first.
+///
+/// Not under the keyring's lock: a key that is revoked in this moment gets an
+/// entry, and the entry does not count while the revocation is active.
+pub fn refuse_revoked(fingerprint: &[u8; 16]) -> anyhow::Result<()> {
+    if config::load_revocations()?.is_revoked(fingerprint) {
+        return Err(RevokedKey::new(fingerprint).into());
+    }
+    Ok(())
+}
+
+/// Trust `public_key_hex`, doing nothing if it is already trusted. A revoked
+/// key is refused, also when it has an entry.
 ///
 /// This is the shared, **idempotent** trust primitive: `keyring add`,
 /// `plugins install`, and `quickstart` all go through it, so trusting a key
@@ -147,6 +169,7 @@ pub fn ensure_trusted(
     let (key_bytes, pk) = parse_public_key(public_key_hex)?;
     let fingerprint = pk.fingerprint();
     let fp_hex = pk.fingerprint_hex();
+    refuse_revoked(&fingerprint)?;
 
     let added_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

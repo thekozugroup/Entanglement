@@ -223,6 +223,10 @@ pub enum DispatchError {
     /// (`E0471`–`E0473`). Nothing was placed or sent.
     #[error("{0}")]
     Submit(#[from] crate::submit::SubmitError),
+    /// The key of the plugin's publisher is revoked on this node
+    /// (`ENTANGLE-E0951`). The task is not sent to another node either.
+    #[error("{0}")]
+    PublisherRevoked(#[from] entangle_signing::RevokedKey),
 }
 
 /// Combines a placement decision with the task output bytes.
@@ -638,6 +642,7 @@ impl Dispatcher {
         // Submit-time validation (ATC-INT-2 lives here): nothing has been
         // placed or sent yet.
         let envelope = self.verifier.validate_submit(&task.integrity)?;
+        self.kernel.check_publisher(&task.plugin)?;
         // §7.5: `Deterministic` is refused for a plugin whose manifest (as
         // this node's kernel loaded it) declares non-determinism. Executors
         // check their own copy as well.
@@ -978,7 +983,9 @@ impl Dispatcher {
             place,
             kind,
         );
-        let mut retries: u32 = 0;
+        // The attempts that count against the task's retry policy: neither
+        // refused ones nor backup copies.
+        let mut used: u32 = 0;
         // A backup copy was considered (the threshold passed) — at most once.
         let mut speculated = false;
         // A backup copy was actually started.
@@ -990,8 +997,14 @@ impl Dispatcher {
         let mut plugin_failures: Vec<String> = Vec::new();
         // Whether no attempt got as far as running the plugin.
         let mut nothing_ran = true;
-        // The nodes that did no work, and what they answered.
+        // The nodes that did no work and what they answered, and what was
+        // said when no other was left.
         let mut refused: Vec<(PeerId, RemoteErrorCode)> = Vec::new();
+        let mut nobody_else: Option<PlacementError> = None;
+        // The last attempt that was lost after it was sent.
+        let mut lost: Option<Lost> = None;
+        // The last of `rejected` that may have run.
+        let mut may_have_run: Option<usize> = None;
         loop {
             // A backup copy is started once, while exactly one attempt runs.
             let backup_at = match ctx.threshold {
@@ -1015,18 +1028,21 @@ impl Dispatcher {
                         Err(e) => (e.id(), None),
                     };
                     let Some(run) = running.remove(&id) else { continue };
-                    let (replica, cause, took) = match done {
-                        Some((replica, cause, took)) => (replica, cause, took),
+                    let (AttemptEnd { replica, cause, not_started }, took) = match done {
+                        Some(done) => done,
                         None => (
-                            ReplicaResult {
-                                peer: run.peer,
-                                remote: run.remote,
-                                outcome: Err(DispatchError::RemoteTransport {
+                            AttemptEnd {
+                                replica: ReplicaResult {
                                     peer: run.peer,
-                                    reason: "the attempt did not complete (panicked)".into(),
-                                }),
+                                    remote: run.remote,
+                                    outcome: Err(DispatchError::RemoteTransport {
+                                        peer: run.peer,
+                                        reason: "the attempt did not complete (panicked)".into(),
+                                    }),
+                                },
+                                cause: None,
+                                not_started: false,
                             },
-                            None,
                             run.started.elapsed(),
                         ),
                     };
@@ -1075,78 +1091,103 @@ impl Dispatcher {
                             plugin_failures.push(e.to_string());
                         }
                     }
-                    nothing_ran &= rerun::did_no_work(&replica, cause);
+                    nothing_ran &= not_started || rerun::did_no_work(&replica, cause);
+                    if !not_started
+                        && !matches!(cause, Some(RetryCause::Refused | RetryCause::Unreachable))
+                    {
+                        may_have_run = Some(rejected.len());
+                    }
                     rejected.push(replica);
                     // Lost after the request was sent: the worker may still
                     // be running this copy (only the connection was lost).
-                    // Tell it to stop before anything else is tried — never
-                    // run a second copy next to an orphaned first one.
-                    let lost = cause == Some(RetryCause::LostAfterSend) && !answered_invalid;
+                    // Tell it to stop before anything else is tried, so that
+                    // no second copy runs next to an orphaned first one. A
+                    // worker that is silent is told as well, but nothing
+                    // waits for its answer, which is not likely to come.
+                    if let Some(how @ (RetryCause::LostAfterSend | RetryCause::Silent)) =
+                        cause.filter(|_| !answered_invalid)
+                    {
+                        lost = Some(Lost {
+                            peer: failed_peer,
+                            task_id: run.task_id,
+                            how,
+                            told: false,
+                            stopped: false,
+                        });
+                    }
+                    if matches!(cause, Some(RetryCause::Refused | RetryCause::Unreachable)) {
+                        // It is not back, or not for this task.
+                        lost = lost.filter(|l| l.peer != failed_peer);
+                    }
+                    if cause != Some(RetryCause::Refused) && run.kind != AttemptKind::Speculative {
+                        used += 1;
+                    }
                     if cause == Some(RetryCause::Refused) {
                         let why = rejected.last().map_or(RemoteErrorCode::PluginNotLoaded, refusal_of);
                         refused.push((failed_peer, why));
                         self.note_refusal(&ctx, failed_peer, why, run.revision);
                     }
                     if !running.is_empty() {
-                        if lost {
-                            self.cancel_remote(failed_peer, run.task_id);
+                        if let Some(l) = lost.as_mut().filter(|l| !l.told) {
+                            l.told = true;
+                            self.cancel_remote(l.peer, l.task_id);
                         }
                         // Another copy is still running: it may yet win.
                         continue;
                     }
                     if !plugin_failures.is_empty() {
-                        if lost {
-                            self.cancel_remote(failed_peer, run.task_id);
+                        if let Some(l) = lost.filter(|l| !l.told) {
+                            self.cancel_remote(l.peer, l.task_id);
                         }
                         break;
                     }
-                    let Some(cause) = cause.filter(|_| !answered_invalid) else { break };
+                    let Some(mut cause) = cause.filter(|_| !answered_invalid) else { break };
                     if cause == RetryCause::Refused {
                         // Nothing ran, so this uses neither a retry nor a
                         // backoff.
                         if Instant::now() >= ctx.deadline {
                             break;
                         }
-                        let place = match self.after_refusal(&ctx, &tried, &refused).await {
-                            Ok(place) => place,
-                            Err(e) => {
-                                // The answer for the caller is not the last
-                                // refusal but what every node lacks.
-                                if let Some(last) = rejected.last_mut() {
-                                    last.outcome = Err(e.into());
+                        match self.after_refusal(&ctx, &tried, &refused).await {
+                            Ok(place) => {
+                                tracing::info!(
+                                    refused_by = %failed_peer,
+                                    next = %place.peer(),
+                                    plugin = %ctx.task.plugin,
+                                    why = refused.last().map(|(_, why)| why.as_str()),
+                                    "the node did not take the task; trying another one"
+                                );
+                                if let Some(reg) = &self.metrics {
+                                    catalog::scheduler_retry(reg, "one_shot", cause.label());
                                 }
-                                break;
+                                tried.insert(place.peer());
+                                self.launch(
+                                    &ctx,
+                                    &mut set,
+                                    &mut running,
+                                    &mut attempts,
+                                    slot,
+                                    place,
+                                    AttemptKind::Retry(cause),
+                                );
+                                continue;
                             }
-                        };
-                        tracing::info!(
-                            refused_by = %failed_peer,
-                            next = %place.peer(),
-                            plugin = %ctx.task.plugin,
-                            why = refused.last().map(|(_, why)| why.as_str()),
-                            "the node did not take the task; trying another one"
-                        );
-                        if let Some(reg) = &self.metrics {
-                            catalog::scheduler_retry(reg, "one_shot", cause.label());
+                            Err(e) => nobody_else = Some(e),
                         }
-                        tried.insert(place.peer());
-                        self.launch(
-                            &ctx,
-                            &mut set,
-                            &mut running,
-                            &mut attempts,
-                            slot,
-                            place,
-                            AttemptKind::Retry(cause),
-                        );
-                        continue;
+                        // The worker that was lost before may be back. That
+                        // is a retry like any other.
+                        let Some(l) = &lost else { break };
+                        cause = l.how;
                     }
-                    let may_retry = retries + 1 < u32::from(ctx.task.retry.attempts())
+                    let may_retry = used < u32::from(ctx.task.retry.attempts())
                         && Instant::now() < ctx.deadline;
-                    if lost {
-                        if may_retry {
-                            self.cancel_now(failed_peer, run.task_id).await;
-                        } else {
-                            self.cancel_remote(failed_peer, run.task_id);
+                    if let Some(l) = &mut lost {
+                        if may_retry && !l.stopped && l.how != RetryCause::Silent {
+                            (l.told, l.stopped) = (true, true);
+                            self.cancel_now(l.peer, l.task_id).await;
+                        } else if !l.told {
+                            l.told = true;
+                            self.cancel_remote(l.peer, l.task_id);
                         }
                     }
                     if !may_retry {
@@ -1156,14 +1197,14 @@ impl Dispatcher {
                     if now >= ctx.deadline {
                         break;
                     }
-                    let wait = ctx.task.retry.backoff(retries + 1).min(ctx.deadline - now);
+                    let wait = ctx.task.retry.backoff(used.max(1)).min(ctx.deadline - now);
                     tokio::time::sleep(wait).await;
                     if Instant::now() >= ctx.deadline {
                         break;
                     }
                     // Claimed after the backoff, so the target is eligible
                     // now (a worker excluded or removed meanwhile is not).
-                    let Some(place) = self.claim_failover(&ctx, &tried, Some((cause, failed_peer))) else {
+                    let Some(place) = self.claim_failover(&ctx, &tried, false, lost.as_ref().map(|l| l.peer)) else {
                         tracing::info!(
                             peer = %failed_peer,
                             cause = cause.label(),
@@ -1173,12 +1214,11 @@ impl Dispatcher {
                         break;
                     };
                     let target = place.peer();
-                    retries += 1;
                     tracing::info!(
                         failed = %failed_peer,
                         next = %target,
                         cause = cause.label(),
-                        retry = retries,
+                        retry = used,
                         waited_ms = wait.as_millis() as u64,
                         plugin = %ctx.task.plugin,
                         "retrying a failed attempt"
@@ -1199,7 +1239,7 @@ impl Dispatcher {
                 }
                 () = sleep_until_opt(backup_at) => {
                     speculated = true;
-                    match self.claim_failover(&ctx, &tried, None) {
+                    match self.claim_failover(&ctx, &tried, true, None) {
                         Some(place) => {
                             let target = place.peer();
                             tracing::info!(
@@ -1232,14 +1272,31 @@ impl Dispatcher {
         }
         // Nothing valid: report the most telling result — an answer that
         // broke an integrity guard (acceptance penalises and reports it),
-        // else a failure of the plugin, else the last failure — and penalise
-        // the other discarded answers.
+        // else a failure of the plugin, else the last failure of an attempt
+        // that may have run, else the last failure — and penalise the other
+        // discarded answers.
         let failed = |r: &ReplicaResult| r.outcome.as_ref().is_err_and(rerun::plugin_failed);
         let pick = rejected
             .iter()
             .position(|r| discarded_penalty(r, &ctx).is_some())
             .or_else(|| rejected.iter().rposition(failed))
+            .or(may_have_run)
             .unwrap_or(rejected.len().saturating_sub(1));
+        if let (Some(e), Some(picked)) = (nobody_else, rejected.get_mut(pick)) {
+            match &mut picked.outcome {
+                // Nothing ran: the answer for the caller is not the last
+                // refusal but what every node lacks.
+                outcome if may_have_run.is_none() => *outcome = Err(e.into()),
+                Err(DispatchError::RemoteTransport { reason, .. }) => {
+                    let e = match e {
+                        PlacementError::NoMatch(why) => why.to_string(),
+                        e @ PlacementError::NoWorkers => e.to_string(),
+                    };
+                    *reason = format!("{reason}; then {e}");
+                }
+                _ => {}
+            }
+        }
         let replica = if rejected.is_empty() {
             ReplicaResult {
                 peer: first,
@@ -1340,12 +1397,12 @@ impl Dispatcher {
                     };
                     &attempt_task
                 };
-                let (replica, cause) = if remote {
+                let end = if remote {
                     this.remote_attempt(task, peer, &ctx.envelope).await
                 } else {
                     this.local_attempt(task, &ctx).await
                 };
-                (replica, cause, started.elapsed())
+                (end, started.elapsed())
             }
             .instrument(span),
         );
@@ -1963,17 +2020,31 @@ impl Dispatcher {
         peer: PeerId,
         envelope: &PolicyEnvelope,
     ) -> ReplicaResult {
-        self.remote_attempt(task, peer, envelope).await.0
+        self.remote_attempt(task, peer, envelope).await.replica
     }
 
-    /// One attempt on `peer`, with why its failure may be retried.
+    /// One attempt on `peer`. Every task that leaves this node passes here,
+    /// so the publisher is checked here too: it may have been revoked since
+    /// the task was accepted.
     async fn remote_attempt(
         &self,
         task: &OneShotTask,
         peer: PeerId,
         envelope: &PolicyEnvelope,
-    ) -> (ReplicaResult, Option<RetryCause>) {
-        let (outcome, cause) = match &self.remote {
+    ) -> AttemptEnd {
+        let ended = |outcome, cause, not_started| AttemptEnd {
+            replica: ReplicaResult {
+                peer,
+                remote: true,
+                outcome,
+            },
+            cause,
+            not_started,
+        };
+        if let Err(revoked) = self.kernel.check_publisher(&task.plugin) {
+            return ended(Err(revoked.into()), None, true);
+        }
+        match &self.remote {
             Some(remote) => {
                 let attempt = remote.dispatch_attempt(task, peer, envelope).await;
                 if let Some(reg) = &self.metrics {
@@ -1989,31 +2060,25 @@ impl Dispatcher {
                     self.workers
                         .set_report_status(&peer, ReportStatus::OtherVersion(v));
                 }
-                (
+                ended(
                     attempt.result.map(|r| ReplicaBytes {
                         bytes: r.output,
                         observed_policy_hash: r.observed_policy_hash,
                         component: r.component,
                     }),
                     attempt.cause,
+                    attempt.not_sent,
                 )
             }
-            None => (
+            None => ended(
                 Err(DispatchError::RemoteNotImplemented {
                     peer,
                     reason: "no mesh transport configured".into(),
                 }),
                 None,
+                true,
             ),
-        };
-        (
-            ReplicaResult {
-                peer,
-                remote: true,
-                outcome,
-            },
-            cause,
-        )
+        }
     }
 }
 
@@ -2033,6 +2098,18 @@ struct SlotCtx {
     threshold: Option<Duration>,
 }
 
+/// An attempt that was lost after it was sent. Its worker may still run it.
+struct Lost {
+    peer: PeerId,
+    task_id: TaskId,
+    /// [`RetryCause::LostAfterSend`] or [`RetryCause::Silent`].
+    how: RetryCause,
+    /// The worker was told to stop it.
+    told: bool,
+    /// Its answer to that was waited for, which is not done after silence.
+    stopped: bool,
+}
+
 /// An attempt in flight.
 struct Running {
     peer: PeerId,
@@ -2048,7 +2125,17 @@ struct Running {
 }
 
 /// What an attempt's task returns.
-type AttemptDone = (ReplicaResult, Option<RetryCause>, Duration);
+type AttemptDone = (AttemptEnd, Duration);
+
+/// How an attempt ended.
+struct AttemptEnd {
+    replica: ReplicaResult,
+    /// Why its failure may be retried.
+    cause: Option<RetryCause>,
+    /// It failed for good before anything was sent or run. (A failure with a
+    /// `cause` that says so does not set this.)
+    not_started: bool,
+}
 
 /// A run of a task with one replica.
 struct SingleRun {

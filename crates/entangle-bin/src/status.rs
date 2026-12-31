@@ -6,7 +6,6 @@ use anyhow::Context as _;
 use std::path::Path;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::net::UnixStream;
 
 /// How long `entangled status` waits in total. Less than the 10 s after which
 /// the Docker health check stops the command.
@@ -22,15 +21,15 @@ pub async fn version_line(socket: &Path, timeout: Duration) -> anyhow::Result<St
         .await
         .unwrap_or_else(|_elapsed| {
             anyhow::bail!(
-                "ENTANGLE-E0873: the daemon at {} accepts connections but \
-                 did not answer within {timeout:?}; restart it if this does not pass",
+                "ENTANGLE-E0873: the daemon at {} runs but did not answer \
+                 within {timeout:?}; restart it if this does not pass",
                 socket.display()
             )
         })
 }
 
 async fn request(socket: &Path) -> anyhow::Result<String> {
-    let mut stream = UnixStream::connect(socket)
+    let mut stream = entangle_rpc::client::connect_when_free(socket)
         .await
         .with_context(|| format!("connecting to {}", socket.display()))?;
     let mut request = String::new();
@@ -96,6 +95,39 @@ mod tests {
             let (_dir, socket) = fake_daemon(Some(partial));
             let err = version_line(&socket, STATUS_TIMEOUT).await.unwrap_err();
             assert!(err.to_string().contains("without an answer"), "{err}");
+        }
+    }
+
+    /// Connections that the daemon has not accepted yet fill its queue: the
+    /// request waits for a place.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_full_queue_of_connections_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("sock");
+        let listener = tokio::net::UnixSocket::new_stream().unwrap();
+        listener.bind(&socket).unwrap();
+        let listener = listener.listen(1).unwrap();
+        let mut waiting = Vec::new();
+        while let Ok(stream) = tokio::net::UnixStream::connect(&socket).await {
+            waiting.push(stream);
+        }
+        // The first poll of the request finds the queue full; only then are
+        // the connections accepted.
+        let serve = async {
+            for _ in 0..waiting.len() {
+                drop(listener.accept().await.unwrap());
+            }
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(b"{}\n").await.unwrap();
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            biased;
+            line = version_line(&socket, Duration::from_secs(60)) => {
+                assert_eq!(line.unwrap(), "{}\n");
+            }
+            () = serve => {}
         }
     }
 }

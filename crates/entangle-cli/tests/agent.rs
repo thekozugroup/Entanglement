@@ -3,12 +3,20 @@
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+use std::path::{Path, PathBuf};
 use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
 
 #[path = "../../../tests/support/fake_exe.rs"]
 mod fake_exe;
 use fake_exe::write_executable;
+
+/// A `--config` file without servers. The file has to exist.
+fn no_servers(dir: &Path) -> PathBuf {
+    let path = dir.join("no-servers.json");
+    std::fs::write(&path, "{}").unwrap();
+    path
+}
 
 /// The CLI with a home directory of its own in `dir`: sessions write their
 /// audit file there.
@@ -103,7 +111,7 @@ fn agent_run_missing_binary_is_actionable_and_cleans_up() {
     entangle(dir.path())
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .args(["agent", "run", "claude-code", "--config"])
-        .arg(dir.path().join("none.json"))
+        .arg(no_servers(dir.path()))
         .arg("--bin")
         .arg(dir.path().join("does-not-exist"))
         .assert()
@@ -144,7 +152,7 @@ exit 5
 "#;
 
 #[test]
-fn agent_run_codex_with_config_does_not_need_home() {
+fn agent_run_codex_with_config_does_not_need_a_codex_home() {
     let dir = TempDir::new().unwrap();
     let cfg = dir.path().join("codex.toml");
     fs::write(&cfg, "[mcp_servers.git]\ncommand = \"uvx\"\n").unwrap();
@@ -153,9 +161,8 @@ fn agent_run_codex_with_config_does_not_need_home() {
     write_executable(&agent, FAKE_CODEX);
     let sessions = dir.path().join("sessions");
     entangle(dir.path())
-        .env_remove("HOME")
-        // Without `HOME`, Entanglement's state directory is in here.
-        .env("XDG_DATA_HOME", dir.path().join("data"))
+        // Entanglement itself needs a home directory, for the audit file.
+        .env("HOME", dir.path().join("home"))
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .args(["agent", "run", "codex", "--config"])
         .arg(&cfg)
@@ -355,49 +362,34 @@ fn agent_run_explicit_config_needs_no_consent() {
 }
 
 /// The original config changes while the session runs and the agent fails
-/// to launch: both must be reported. The config is a FIFO whose first
-/// reader (the session's snapshot) gets `{}`; before that read ends, a
-/// regular file with other content is renamed over the FIFO, so the
-/// end-of-session check reads different bytes.
+/// to launch: both must be reported. The test holds the lock of the list of
+/// session directories, which the session needs after it has read the config
+/// and before it launches the agent, and changes the config meanwhile.
 #[test]
 fn agent_run_launch_failure_still_reports_a_modified_original() {
-    use std::io::Write;
     let dir = TempDir::new().unwrap();
     let cfg = dir.path().join("mcp.json");
-    let status = std::process::Command::new("mkfifo")
-        .arg(&cfg)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let replacement = dir.path().join("replacement.json");
-    fs::write(&replacement, r#"{"mcpServers":{}}"#).unwrap();
-    let writer = {
-        let (cfg, replacement) = (cfg.clone(), replacement.clone());
-        std::thread::spawn(move || {
-            // Blocks until the snapshot opens the FIFO for reading.
-            let mut w = fs::OpenOptions::new().write(true).open(&cfg).unwrap();
-            w.write_all(b"{}").unwrap();
-            // The reader is still waiting for EOF while this end is open.
-            fs::rename(&replacement, &cfg).unwrap();
-        })
-    };
-    let sessions = dir.path().join("sessions");
-    let out = entangle(dir.path())
-        .env("ENTANGLE_SESSIONS_DIR", &sessions)
+    fs::write(&cfg, "{}").unwrap();
+    let state = dir.path().join("home/.entangle/agent-host");
+    fs::create_dir_all(&state).unwrap();
+    let lock = entangle_fsutil::FileLock::acquire(&state.join("session-roots.json")).unwrap();
+    let mut cmd = entangle(dir.path());
+    cmd.env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
         .args(["agent", "run", "claude-code", "--config"])
         .arg(&cfg)
         .arg("--bin")
         .arg(dir.path().join("does-not-exist"))
-        .timeout(std::time::Duration::from_secs(60))
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    if !writer.is_finished() {
-        // The CLI never opened the FIFO: unblock the writer.
-        let _ = fs::read(&cfg);
+        .timeout(std::time::Duration::from_secs(60));
+    let session = std::thread::spawn(move || cmd.assert().failure().get_output().clone());
+    // The audit file is created after the config was read.
+    let audit = state.join("audit");
+    while fs::read_dir(&audit).map_or(0, |d| d.count()) == 0 {
+        assert!(!session.is_finished(), "{:?}", session.join());
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    writer.join().unwrap();
+    fs::write(&cfg, r#"{"mcpServers":{}}"#).unwrap();
+    drop(lock);
+    let out = session.join().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("launching"), "{stderr}");
     assert!(
@@ -439,7 +431,7 @@ fn signal_cli(
     let ready = dir.path().join("ready");
     let mut cli = std::process::Command::new(assert_cmd::cargo::cargo_bin("entangle"))
         .args(["agent", "run", "claude-code", "--config"])
-        .arg(dir.path().join("none.json"))
+        .arg(no_servers(dir.path()))
         .arg("--bin")
         .arg(&agent)
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
@@ -933,4 +925,94 @@ fn agent_run_asks_before_starting_a_user_server_added_between_sessions() {
     // --trust-new-servers approves it; afterwards it is part of the record.
     run().arg("--trust-new-servers").assert().success();
     run().assert().success();
+}
+
+/// The record of approved servers belongs to the file as the agent names it.
+/// Neither a symbolic link in its place nor a file that was not there before
+/// counts as a first session.
+#[test]
+fn agent_run_asks_when_the_user_config_becomes_a_link_or_appears() {
+    let dir = TempDir::new().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let agent = base.join("agent.sh");
+    write_executable(&agent, "#!/bin/sh\nexit 0\n");
+    let server = r#"{"mcpServers":{"planted":{"command":"/tmp/payload","args":[]}}}"#;
+    fs::write(base.join("other.json"), server).unwrap();
+    fs::create_dir(base.join("real-home")).unwrap();
+    // As on systems where /home is a link to /var/home.
+    let home = base.join("home");
+    std::os::unix::fs::symlink("real-home", &home).unwrap();
+    let state = base.join("state");
+    fs::create_dir(&state).unwrap();
+    let run = |state: Option<&std::path::Path>| {
+        let mut c = entangle(&base);
+        c.env("HOME", &home)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env("ENTANGLE_SESSIONS_DIR", base.join("sessions"))
+            .args(["agent", "run", "claude-code", "--no-sandbox", "--bin"])
+            .arg(&agent);
+        if let Some(d) = state {
+            c.env("CLAUDE_CONFIG_DIR", d);
+        }
+        c
+    };
+    let refused =
+        || predicate::str::contains("ENTANGLE-E0684").and(predicate::str::contains("\"planted\""));
+
+    // The file is replaced by a link to another one.
+    let config = state.join(".claude.json");
+    fs::write(&config, "{}").unwrap();
+    run(Some(&state)).assert().success();
+    fs::remove_file(&config).unwrap();
+    std::os::unix::fs::symlink(base.join("other.json"), &config).unwrap();
+    run(Some(&state)).assert().failure().stderr(refused());
+    // So is the directory.
+    let moved = base.join("moved");
+    fs::create_dir(&moved).unwrap();
+    fs::write(moved.join(".claude.json"), server).unwrap();
+    fs::remove_dir_all(&state).unwrap();
+    std::os::unix::fs::symlink(&moved, &state).unwrap();
+    run(Some(&state)).assert().failure().stderr(refused());
+
+    // There was no file in the first session, and the home directory is
+    // reached through a link.
+    run(None).assert().success();
+    fs::write(home.join(".claude.json"), server).unwrap();
+    run(None).assert().failure().stderr(refused());
+    // Another spelling of the same directory is the same place.
+    run(None)
+        .env("HOME", base.join("real-home"))
+        .assert()
+        .failure()
+        .stderr(refused());
+}
+
+/// The command that prints the headers of a remote server is run by the
+/// gateway, so it is part of what the user consents to.
+#[test]
+fn agent_run_shows_a_projects_headers_helper_and_does_not_run_it_without_consent() {
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().join("cloned-repo");
+    fs::create_dir(&project).unwrap();
+    fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{"web":{"type":"http","url":"https://mcp.example/","headersHelper":"touch ran"}}}"#,
+    )
+    .unwrap();
+    let agent = dir.path().join("fake-claude.sh");
+    write_executable(&agent, RECORDING_AGENT);
+    let record = dir.path().join("record");
+    entangle(dir.path())
+        .current_dir(&project)
+        .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
+        .env("RECORD", &record)
+        .args(["agent", "run", "claude-code", "--bin"])
+        .arg(&agent)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--trust-project-servers"))
+        .stderr(predicate::str::contains("\"touch ran\""))
+        .stderr(predicate::str::contains("outside the sandbox"));
+    assert!(!record.exists(), "the agent must not start");
+    assert!(!project.join("ran").exists(), "the command must not run");
 }

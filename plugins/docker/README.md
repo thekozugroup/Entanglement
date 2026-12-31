@@ -20,9 +20,10 @@ entangle agent run claude-code --entangle-tools     # the agent sees the tool `d
 ```
 
 Loading the plugin creates the directory. The file is read for every request,
-so a change needs no reload. Without the file the plugin can list containers
-and read logs, but no image may run. A file that exists and cannot be read or
-has a mistake in it refuses every operation (`ENTANGLE-E0250`).
+so a change needs no reload. Without the file the plugin can list containers,
+but no image may run and it reads no logs of other containers. A file that
+exists and cannot be read or has a mistake in it refuses every operation
+(`ENTANGLE-E0250`).
 
 ```toml
 # Images that may run. A request must name one exactly as it is written here.
@@ -32,8 +33,8 @@ images = ["alpine:3.20", "nginx:1.27"]
 # "none" (default): loopback only. "bridge": Docker's default bridge.
 network = "none"
 
-# Whose logs may be read: "all" containers of the host (default), or only
-# those this plugin created ("own"). Logs can contain secrets.
+# Whose logs may be read: only of containers this plugin created ("own", the
+# default), or of "all" containers of the host. Logs can contain secrets.
 logs = "own"
 
 # uid:gid of the processes in the containers. Without it the image decides,
@@ -56,8 +57,14 @@ read_only = false          # default true; false requires `user` without 0
 
 Another socket, such as the one of a rootless daemon, is set with
 `socket = "/run/user/1000/docker.sock"`. This works with the Linux Landlock
-sandbox. The bubblewrap and macOS sandboxes grant only
-`/var/run/docker.sock`.
+sandbox. The bubblewrap and macOS sandboxes grant only the socket that
+`/var/run/docker.sock` leads to.
+
+Mounts do not work in the bubblewrap sandbox, which is used on Linux hosts
+without Landlock: the plugin must check a source directory before Docker mounts
+it, and that sandbox does not show it the directories of the host. A `run` or
+`start` with a mount is refused there (`ENTANGLE-E0254`). `entangle doctor`
+shows which sandbox the host has.
 
 ## Requests
 
@@ -67,7 +74,7 @@ The input is one JSON object; the output is JSON. Empty input means `help`.
 |---|---|
 | `{"op":"help"}` | The operations, and the images, mounts and limits that apply |
 | `{"op":"list","all":true}` | Up to 200 containers of the host; `own` marks those of this plugin |
-| `{"op":"logs","container":"web","tail":100,"timestamps":false}` | The last lines (at most 2000 lines and 256 KiB), the state and the exit code |
+| `{"op":"logs","container":"web","tail":100,"timestamps":false}` | The last lines (at most 2000 lines and 256 KiB), the state and the exit code. `error` is there only when Docker could not read all of the logs, and says why |
 | `{"op":"run","image":"alpine:3.20","command":["ls","/work"],"env":{"A":"1"},"mounts":["work"]}` | Creates and starts a container; returns its name |
 | `{"op":"start","container":"entangle-…"}` | Starts a stopped container |
 | `{"op":"stop","container":"entangle-…","grace_secs":10}` | Stops it; kills it after `grace_secs` (at most 60) |
@@ -80,8 +87,10 @@ The input is one JSON object; the output is JSON. Empty input means `help`.
 ## What a request can never do
 
 * Change, stop or remove a container that this plugin did not create. Created
-  containers carry two labels, the plugin's id and the container's own name.
-  Both must match, so labels baked into an image do not count, and a renamed
+  containers carry three labels: the plugin's publisher and name, the
+  installation (the user id and the path of the plugin's storage directory), and
+  the container's own name.
+  All must match, so labels baked into an image do not count, and a renamed
   container is no longer changeable.
 * Run an image that is not in `images`.
 * Get a privileged container, added capabilities, a device, or the host's
@@ -90,21 +99,39 @@ The input is one JSON object; the output is JSON. Empty input means `help`.
   `no-new-privileges`, without `MKNOD`, `NET_RAW` and `SETFCAP`.
 * Name a host path. `mounts` selects configured entries. Before each `run` and
   `start` the plugin checks that the source is a real directory reached
-  without symbolic links, contains no Docker, containerd or Podman control
-  socket, and does not overlap the plugin's configuration. File systems
+  without symbolic links, does not overlap the plugin's configuration, is not
+  in `/run/user`, and does not contain the configured `socket`,
+  `/var/run/docker.sock`, `/run/docker.sock`,
+  `/run/containerd/containerd.sock` or `/run/podman/podman.sock`. File systems
   mounted below the source are not included.
 * Publish a port.
 
-`start` applies the present image list, mounts and network setting to an older
-container and refuses it if they no longer allow it. Containers that are
-already running are not touched by a configuration change.
+`start` applies the present image list, mounts, network setting, `user` and
+memory, CPU and process limits to an older container and refuses it if they no
+longer allow it. Without `user` in the file any user is accepted. Containers
+that are already running are not touched by a configuration change.
+
+Only callers on this machine can use the plugin. The daemon refuses a task of
+another node for any plugin that holds `host.docker-socket`, also when that node
+is a trusted peer.
 
 ## What is not covered
 
-* **The agent can still open the Docker socket itself** if your user can: the
-  agent sandbox of `entangle agent run` does not block Unix sockets.
+* **An agent without the sandbox can open the Docker socket itself** if your user
+  can: on macOS, and with `--no-sandbox` or `--allow-unix-sockets`.
   `docs/agents.md` ("Managing Docker through a plugin") shows how to give the
   daemon access to the socket without giving it to your user.
+* A control socket in another place than those listed above is not recognised,
+  for example one in a home directory. Do not configure a source that contains
+  one.
+* Two daemons with the same user id and the same storage path, such as two
+  containers that share the host's Docker socket, take each other's containers
+  for their own when they load the same signed package.
+* A container without the installation label, or one whose plugin directory was
+  moved since, does not count as the plugin's own. Remove it with `docker rm`.
+* Error answers do not repeat `command` or `env`, except when Docker's own message
+  quotes them (`ENTANGLE-E0256`). The daemon's log gets only the error code.
+  Exported traces contain the whole text.
 * Docker resolves a mount's `source` after the plugin has checked it. Someone
   who can rename the directory or one of its parents can replace it with a
   link in between, so configure sources whose parent directories the agent
@@ -130,7 +157,7 @@ already running are not touched by a configuration change.
 | `ENTANGLE-E0256` | Docker refused the request; its message is included |
 | `ENTANGLE-E0257` | Docker's answer is malformed, too large, or from a version that is too old |
 | `ENTANGLE-E0258` | `max_containers` is reached |
-| `ENTANGLE-E0259` | `logs = "own"` or `network = "none"` does not allow it |
+| `ENTANGLE-E0259` | `logs`, `network`, `user` or a limit in `docker.toml` does not allow it |
 
 ## Tested with
 

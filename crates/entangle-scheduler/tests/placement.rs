@@ -19,12 +19,12 @@ use entangle_scheduler::{
     RemoteDispatch, RemoteTaskServer, ReportPoller, ReportStatus, ReputationReason, RetryCause,
     SpeculationConfig, StaticAllowlist, TransportKind, TransportRouter, WorkerInfo, WorkerPool,
 };
-use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
+use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, RevocationSet, TrustEntry};
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
 use entangle_types::resource::{GpuBackend, GpuRequirement};
 use entangle_types::task::{IntegrityPolicy, OneShotTask, PolicyKind, RetryPolicy};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 
 const WASM: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
 /// Reads a clock.
@@ -43,10 +43,19 @@ enum Behaviour {
     DiesOnTask,
     /// The same, once the test says so ([`Net::die`]).
     DiesLater,
+    /// The same for the next task only.
+    DiesOnce,
+    /// Takes the next task and then sends nothing, until the submitter gives up.
+    SilentOnce,
     /// Takes a task and answers this much later.
     Slow(Duration),
     /// Takes everything and never answers.
     Silent,
+    /// Takes a task and does nothing until this is changed, then behaves as it
+    /// says then.
+    Hold,
+    /// This node has too many tasks open there, so none is sent.
+    Full,
 }
 
 struct Node {
@@ -93,9 +102,18 @@ impl Link for Net {
             RequestFrame::Control(c) if c.action == ControlAction::Cancel => "cancel",
             RequestFrame::Control(_) => "report",
         };
+        let behaviour = || {
+            let set = self.behaviour.lock().get(&peer).copied();
+            set.unwrap_or_default()
+        };
+        if kind == "task" && behaviour() == Behaviour::Full {
+            return Err(LinkError::NoPlace(Duration::from_secs(1)));
+        }
         self.log.lock().push((peer, kind));
-        let behaviour = self.behaviour.lock().get(&peer).copied();
-        match behaviour.unwrap_or_default() {
+        while kind == "task" && behaviour() == Behaviour::Hold {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        match behaviour() {
             Behaviour::Silent => std::future::pending().await,
             Behaviour::DiesOnTask if kind == "task" => {
                 return Err(LinkError::Transport("connection lost".into()));
@@ -103,6 +121,14 @@ impl Link for Net {
             Behaviour::DiesLater if kind == "task" => {
                 self.die.notified().await;
                 return Err(LinkError::Transport("connection lost".into()));
+            }
+            Behaviour::DiesOnce if kind == "task" => {
+                self.behaviour.lock().remove(&peer);
+                return Err(LinkError::Transport("connection lost".into()));
+            }
+            Behaviour::SilentOnce if kind == "task" => {
+                self.behaviour.lock().remove(&peer);
+                return Err(LinkError::Silent("the worker sent nothing".into()));
             }
             Behaviour::Slow(d) if kind == "task" => tokio::time::sleep(d).await,
             Behaviour::NoReports if kind == "report" => {
@@ -144,6 +170,9 @@ struct World {
     nodes: Vec<Node>,
     me: PeerId,
     kernel: Arc<Kernel>,
+    /// The keyring of `kernel`, and the publisher in it.
+    keyring: Arc<RwLock<Keyring>>,
+    publisher: IdentityKeyPair,
     pool: WorkerPool,
     remote: Arc<RemoteDispatch>,
     reports: Arc<ReportPoller>,
@@ -153,10 +182,16 @@ struct World {
 
 impl World {
     fn new(workers: usize) -> Self {
-        Self::with_plugin(workers, WASM)
+        Self::with_plugin(
+            workers,
+            "tier = 1\nruntime = \"wasm\"\n",
+            "plugin.wasm",
+            WASM,
+        )
     }
 
-    fn with_plugin(workers: usize, wasm: &[u8]) -> Self {
+    /// The plugin has this in its manifest, and this program in `file_name`.
+    fn with_plugin(workers: usize, manifest: &str, file_name: &str, program: &[u8]) -> Self {
         let publisher = IdentityKeyPair::generate();
         let mut keyring = Keyring::new();
         keyring.add(TrustEntry {
@@ -168,19 +203,30 @@ impl World {
         });
         let id = format!("{}/demo@0.1.0", publisher.fingerprint_hex());
         let package = tempfile::tempdir().unwrap();
-        let manifest =
-            format!("[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n");
+        let manifest = format!("[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\n{manifest}");
         let file = |name: &str| package.path().join(name);
         std::fs::write(file("entangle.toml"), &manifest).unwrap();
-        std::fs::write(file("plugin.wasm"), wasm).unwrap();
-        let signature = sign_artifact(wasm, manifest.as_bytes(), &publisher);
+        std::fs::write(file(file_name), program).unwrap();
+        let signature = sign_artifact(program, manifest.as_bytes(), &publisher);
         std::fs::write(
-            file("plugin.wasm.sig"),
+            file(&format!("{file_name}.sig")),
             toml::to_string(&signature).unwrap(),
         )
         .unwrap();
 
-        let kernel = || Arc::new(Kernel::new(KernelConfig::default(), keyring.clone()).unwrap());
+        let kernel = |keyring: Keyring| {
+            let keyring = Arc::new(RwLock::new(keyring));
+            let config = KernelConfig {
+                native: entangle_runtime::NativeConfig {
+                    // The sandbox is not what is tested here.
+                    allow_unsandboxed: true,
+                    ..Default::default()
+                },
+                ..KernelConfig::default()
+            };
+            let kernel = Kernel::new(config, Arc::clone(&keyring)).unwrap();
+            (Arc::new(kernel), keyring)
+        };
         let me = PeerId::from_public_key_bytes(&[0xAA; 32]);
         let pool = WorkerPool::new();
         let nodes: Vec<Node> = (0..workers)
@@ -188,7 +234,7 @@ impl World {
                 let identity = IdentityKeyPair::generate();
                 let key = *identity.public().as_bytes();
                 let id = PeerId::from_public_key_bytes(&key);
-                let kernel = kernel();
+                let (kernel, _) = kernel(keyring.clone());
                 let info = hardware(id, &format!("w{i}"));
                 let gate = CapabilityGate::for_identity(&identity)
                     .unwrap()
@@ -228,11 +274,14 @@ impl World {
         });
         let router = TransportRouter::new(me).with_link(net.clone() as Arc<dyn Link>);
         let remote = Arc::new(RemoteDispatch::with_router(Arc::new(router)));
+        let (kernel, keyring) = kernel(keyring);
         Self {
             net,
             nodes,
             me,
-            kernel: kernel(),
+            kernel,
+            keyring,
+            publisher,
             reports: Arc::new(ReportPoller::new(remote.clone(), pool.clone(), TTL)),
             pool,
             remote,
@@ -254,6 +303,29 @@ impl World {
             self.load(&self.nodes[*i].kernel).await;
         }
         self.learn().await;
+    }
+
+    /// Revoke the key of the plugin on the submitter.
+    async fn revoke(&self) {
+        let mut set = RevocationSet::new();
+        set.revoke(
+            self.publisher.fingerprint(),
+            "",
+            0,
+            &IdentityKeyPair::generate(),
+        )
+        .unwrap();
+        self.keyring.write().apply_revocations(&set);
+        self.kernel.apply_revocations().await.unwrap();
+    }
+
+    /// Wait until `n` tasks were sent.
+    async fn until_sent(&self, n: usize) {
+        let start = Instant::now();
+        while self.sent("task") < n {
+            assert!(start.elapsed() < Duration::from_secs(60), "nothing sent");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     async fn learn(&self) {
@@ -415,6 +487,125 @@ async fn a_refusal_moves_the_task_on_and_costs_no_attempt() {
         result.attempts.iter().map(|a| a.kind).collect::<Vec<_>>(),
         [AttemptKind::First, AttemptKind::Retry(RetryCause::Refused)]
     );
+}
+
+/// The only worker with the plugin loses its connection once. The retry goes to
+/// a worker that turns out not to have the plugin, and then back to the first,
+/// as it would without the second. The refusal uses up none of the two
+/// attempts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_task_goes_back_when_the_others_refuse_it() {
+    let w = World::new(2);
+    w.behave(1, Behaviour::NoReports);
+    w.load_on(&[0]).await;
+    w.behave(0, Behaviour::DiesOnce);
+    let d = w.dispatcher(1.0);
+    let mut task = w.task();
+    task.retry.max_attempts = 2;
+    let result = d.dispatch_one_shot(task.clone()).await.expect("runs");
+    assert_eq!(output(&result), b"Hello, x!");
+    let (a, b) = (w.nodes[0].id, w.nodes[1].id);
+    let lost = AttemptKind::Retry(RetryCause::LostAfterSend);
+    assert_eq!(
+        result
+            .attempts
+            .iter()
+            .map(|a| (a.peer, a.kind))
+            .collect::<Vec<_>>(),
+        [(a, AttemptKind::First), (b, lost), (a, lost)]
+    );
+    // The lost copy was stopped before anything else ran.
+    let log: Vec<_> = w
+        .net
+        .log
+        .lock()
+        .iter()
+        .filter(|l| l.1 != "report")
+        .copied()
+        .collect();
+    assert_eq!(log, [(a, "task"), (a, "cancel"), (b, "task"), (a, "task")]);
+    assert_eq!(w.reserved(), 0);
+}
+
+/// As above after silence: the first worker is told to stop, but nothing waits
+/// for its answer, and the way back is counted as a retry after silence.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_lost_to_silence_goes_back_when_the_others_refuse_it() {
+    let w = World::new(2);
+    w.behave(1, Behaviour::NoReports);
+    w.load_on(&[0]).await;
+    w.behave(0, Behaviour::SilentOnce);
+    let d = w.dispatcher(1.0);
+    let mut task = w.task();
+    task.retry.max_attempts = 2;
+    let result = d.dispatch_one_shot(task).await.expect("runs");
+    let (a, b) = (w.nodes[0].id, w.nodes[1].id);
+    let silent = AttemptKind::Retry(RetryCause::Silent);
+    let attempts: Vec<_> = result.attempts.iter().map(|a| (a.peer, a.kind)).collect();
+    assert_eq!(
+        attempts,
+        [(a, AttemptKind::First), (b, silent), (a, silent)]
+    );
+    let start = std::time::Instant::now();
+    while w.sent("cancel") == 0 {
+        assert!(start.elapsed() < Duration::from_secs(30), "no cancel");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(w.sent("cancel"), 1);
+    assert_eq!(w.reserved(), 0);
+}
+
+/// A task that may have run somewhere does not fail with `E0404`, which says
+/// that nothing was run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_was_sent_is_not_reported_as_never_run() {
+    let w = World::new(2);
+    w.behave(1, Behaviour::NoReports);
+    w.load_on(&[0]).await;
+    w.behave(0, Behaviour::DiesOnTask);
+    let d = w.dispatcher(1.0);
+    let err = d.dispatch_one_shot(w.task()).await.unwrap_err();
+    assert!(
+        matches!(&err, DispatchError::RemoteTransport { peer, .. } if *peer == w.nodes[0].id),
+        "{err}"
+    );
+    let text = err.to_string();
+    assert!(text.contains("ENTANGLE-E0432"), "{text}");
+    assert!(!text.contains("ENTANGLE-E0404"), "{text}");
+    assert!(text.contains("this node: plugin not loaded"), "{text}");
+    assert!(
+        text.contains("refused the task: plugin not loaded"),
+        "{text}"
+    );
+    assert_eq!(w.sent("task"), 4, "three attempts and a refusal");
+}
+
+/// This node runs every replica for which there is no other node, also when
+/// the others say so only after they were asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn replicas_that_are_refused_run_here() {
+    for replicas in [2, 3] {
+        let w = World::new(2);
+        for i in 0..2 {
+            w.behave(i, Behaviour::NoReports);
+        }
+        w.learn().await;
+        w.load(&w.kernel).await;
+        let mut task = w.task();
+        task.integrity = IntegrityPolicy::Deterministic { replicas };
+        let result = w.dispatcher(1.0).dispatch_one_shot(task.clone()).await;
+        let result = result.expect("this node can run them");
+        assert_eq!(output(&result), b"Hello, x!");
+        assert_eq!(w.sent("task"), 2);
+        assert_eq!(result.replicas.len(), usize::from(replicas));
+        assert!(result.replicas.iter().all(|r| !r.remote));
+        assert_eq!(w.reserved(), 0);
+
+        // Without the plugin here, nobody runs them.
+        w.kernel.unload(&w.plugin).await.unwrap();
+        let err = w.dispatcher(1.0).dispatch_one_shot(task).await.unwrap_err();
+        assert!(err.to_string().contains("ENTANGLE-E0404"), "{err}");
+    }
 }
 
 /// Ten workers that give no report and do not have the plugin: the input goes
@@ -610,7 +801,12 @@ async fn a_replica_runs_here_if_the_task_prefers_this_node() {
 async fn a_plugin_that_arrives_during_a_task_is_checked_before_it_runs_here() {
     for replicas in [1, 2] {
         let workers = usize::from(replicas);
-        let w = World::with_plugin(workers, STRESS);
+        let w = World::with_plugin(
+            workers,
+            "tier = 1\nruntime = \"wasm\"\n",
+            "plugin.wasm",
+            STRESS,
+        );
         w.load_on(&(0..workers).collect::<Vec<_>>()).await;
         for i in 0..workers {
             w.behave(i, Behaviour::DiesLater);
@@ -738,4 +934,117 @@ async fn successes_are_recorded() {
     assert_eq!(result.chosen.peer_id, w.me);
     assert_eq!(seen(PolicyKind::None), (1, 2));
     assert_eq!(reputation.record(&w.me, PolicyKind::None).total, 0);
+}
+
+/// A plugin whose publisher is revoked here is not sent to a worker that still
+/// has it, for one replica or several, and also when nobody else has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_publisher_is_not_dispatched_to_a_peer() {
+    let w = World::new(2);
+    w.load(&w.kernel).await;
+    w.load_on(&[0, 1]).await;
+    let d = w.dispatcher(1.0);
+    let busy = w.pool.hold(w.me);
+    let result = d.dispatch_one_shot(w.task()).await.expect("runs");
+    assert!(result.attempts[0].remote, "a worker takes it before");
+    drop(busy);
+
+    w.revoke().await;
+    let mut replicated = w.task();
+    replicated.integrity = IntegrityPolicy::Deterministic { replicas: 2 };
+    for task in [w.task(), replicated] {
+        let err = d.dispatch_one_shot(task).await.unwrap_err();
+        assert!(err.to_string().starts_with("ENTANGLE-E0951"), "{err}");
+    }
+    assert_eq!(w.sent("task"), 1, "nothing was sent after the revocation");
+}
+
+/// A revocation while a task is with a worker keeps it from going to the next
+/// one, after a refusal and as a retry. After the refusal nothing ran, so the
+/// error is the revocation; after a loss it is the loss.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revocation_stops_a_task_from_moving_on() {
+    for (then, code) in [
+        (Behaviour::Normal, "ENTANGLE-E0951"),
+        (Behaviour::DiesOnTask, "ENTANGLE-E0432"),
+    ] {
+        let w = World::new(2);
+        w.load_on(&[0, 1]).await;
+        w.behave(0, Behaviour::Hold);
+        w.behave(1, Behaviour::Hold);
+        let (d, task) = (w.dispatcher(1.0), w.task());
+        let running = tokio::spawn(async move { d.dispatch_one_shot(task).await });
+        w.until_sent(1).await;
+        w.revoke().await;
+        for i in 0..2 {
+            // The first worker refuses the task when it goes on normally.
+            if w.net.log.lock().contains(&(w.nodes[i].id, "task")) {
+                w.nodes[i].kernel.unload(&w.plugin).await.unwrap();
+            }
+        }
+        w.behave(0, then);
+        w.behave(1, then);
+        let err = running.await.unwrap().unwrap_err().to_string();
+        assert!(err.contains(code), "{err}");
+        assert_eq!(w.sent("task"), 1, "{err}");
+        assert_eq!(w.reserved(), 0);
+    }
+}
+
+/// The first worker goes silent, and there is no free place at the second. The
+/// first may have run the task, so the error is not the one that says that
+/// nothing was sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_task_is_not_reported_as_never_sent() {
+    let w = World::new(2);
+    w.load_on(&[0, 1]).await;
+    let first = usize::from(w.nodes[1].id < w.nodes[0].id);
+    w.behave(first, Behaviour::SilentOnce);
+    w.behave(1 - first, Behaviour::Full);
+    let d = w.dispatcher(1.0);
+    let err = d.dispatch_one_shot(w.task()).await.unwrap_err();
+    assert!(
+        matches!(&err, DispatchError::RemoteTransport { peer, .. } if *peer == w.nodes[first].id),
+        "{err}"
+    );
+    assert!(err.to_string().contains("ENTANGLE-E0432"), "{err}");
+
+    // Nothing was sent at all.
+    w.behave(first, Behaviour::Full);
+    let err = d.dispatch_one_shot(w.task()).await.unwrap_err();
+    assert!(err.to_string().contains("ENTANGLE-E0332"), "{err}");
+    assert_eq!(w.sent("task"), 1);
+}
+
+/// A worker does not report a plugin that it runs for no peer. The task stays
+/// here also when this node is busier, and nobody is asked for it when only
+/// the worker has it. (`cat` answers `\0text` with the output `text`.)
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_with_the_docker_socket_is_not_reported_to_peers() {
+    let w = World::with_plugin(
+        1,
+        "tier = 5\nruntime = \"native\"\n[capabilities]\n\"host.docker-socket\" = {}\n",
+        "plugin.bin",
+        &std::fs::read("/bin/cat").expect("/bin/cat"),
+    );
+    w.load_on(&[0]).await;
+    let worker = &w.nodes[0];
+    let loaded = worker.kernel.inventory();
+    assert_eq!(loaded.len(), 1, "the worker has it");
+    let snapshot = w.pool.snapshot(TTL);
+    let (report, _) = snapshot[&worker.id].report.as_ref().expect("a report");
+    assert_eq!((report.plugins.len(), report.plugins_omitted), (0, 0));
+
+    let d = w.dispatcher(9.0);
+    let mut task = w.task();
+    task.input = b"\0hello".to_vec();
+    refused(d.dispatch_one_shot(task.clone()).await.unwrap_err());
+
+    w.load(&w.kernel).await;
+    let _busy = [w.pool.hold(w.me), w.pool.hold(w.me)];
+    let result = d.dispatch_one_shot(task).await.expect("runs here");
+    assert_eq!(output(&result), b"hello");
+    assert_eq!(result.chosen.peer_id, w.me);
+    assert_eq!(w.sent("task"), 0);
 }

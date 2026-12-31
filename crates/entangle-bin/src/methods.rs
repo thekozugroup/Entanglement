@@ -23,6 +23,8 @@
 //!   plugin's declared capabilities and their grant state (granted / denied /
 //!   revoked / not-granted)
 //! - `perms/revoke` → params `{ "plugin_id", "capability" }` → `{ "withdrawn": [ids], "plugin_id" }`
+//! - `trust/apply-revocations` → `TrustApplyRevocationsResult`: read the set of
+//!   revoked publishers again and unload their plugins (see [`crate::trust`])
 //! - `logs/read`    → params `LogsReadParams` → `LogsReadResult` (see [`crate::obs`])
 //! - `trace/get`    → params `TraceGetParams` → `TraceGetResult` (see [`crate::obs`])
 //!
@@ -40,8 +42,10 @@
 
 mod envelope;
 
+use crate::audit_trail;
 use crate::compute_rpc;
 use crate::state::DaemonState;
+use anyhow::Context as _;
 use entangle_rpc::methods::{
     method, AffectedPlugin, ComputeDispatchParams, ComputeIntegrity, DiagMeshParams, ErrorData,
     MaxTierApplied, MaxTierApplyParams, MaxTierCancelParams, MaxTierCancelled, MaxTierParams,
@@ -324,6 +328,12 @@ async fn route(mut req: Req, line: impl AsRef<str>, state: &Arc<DaemonState>) ->
         m if m == method::DIAG_MESH => handle_diag_mesh(req.id, req.params, state).await,
         m if m == method::PERMS_LIST => handle_perms_list(req.id, req.params, state),
         m if m == method::PERMS_REVOKE => handle_perms_revoke(req.id, req.params, state),
+        m if m == method::TRUST_APPLY_REVOCATIONS => {
+            match crate::trust::apply_revocations(state).await {
+                Ok(applied) => ok_resp(req.id, applied),
+                Err(e) => error_resp(req.id, -32000, format!("server error: {e}")),
+            }
+        }
         m if m == method::LOGS_READ => {
             crate::obs::handle_logs_read(req.id, req.params, state).await
         }
@@ -423,11 +433,11 @@ async fn handle_plugins_unload(
         Err(e) => return error_resp(id, -32602, format!("invalid plugin id: {e}")),
     };
     let drain = drain_time(p.drain_ms);
-    match state.kernel.unload_within(&plugin_id, drain).await {
-        Ok(report) => {
-            state.persist_plugins();
-            ok_resp(id, drain_wire(&report))
-        }
+    // Recorded before the running calls are waited for: a restart in that time
+    // must not bring the plugin back.
+    let taken_out = || state.persist_plugins();
+    match state.kernel.unload_with(&plugin_id, drain, taken_out).await {
+        Ok(report) => ok_resp(id, drain_wire(&report)),
         // An entry that failed to restore at startup is not loaded; unloading
         // its id forgets it (see `plugin_state`).
         Err(entangle_runtime::RuntimeError::NotLoaded(_))
@@ -499,6 +509,7 @@ fn affected_wire(infos: &[entangle_runtime::LoadedPluginInfo]) -> Vec<AffectedPl
             tier: i.tier as u8,
             native: i.native,
             uptime_secs: i.uptime.as_secs(),
+            draining: i.draining,
         })
         .collect()
 }
@@ -518,11 +529,7 @@ fn handle_security_plan(
         Err(resp) => return resp,
     };
     let current = state.kernel.max_tier_allowed();
-    let affected = if requested < current {
-        affected_wire(&state.kernel.plugins_above(requested))
-    } else {
-        Vec::new()
-    };
+    let affected = affected_wire(&state.kernel.affected_by(requested));
     ok_resp(
         id,
         MaxTierPlan {
@@ -562,7 +569,10 @@ async fn handle_security_apply(
     };
     let ids = |v: &[entangle_runtime::LoadedPluginInfo]| {
         v.iter()
-            .map(|a| a.plugin.to_string())
+            .map(|a| match a.draining {
+                true => format!("{} (calls still running)", a.plugin),
+                false => a.plugin.to_string(),
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -573,19 +583,48 @@ async fn handle_security_apply(
         drain: drain_time(p.drain_ms),
     };
     let path = state.config_path.clone();
-    let save = |affected: Vec<entangle_types::plugin_id::PluginId>| async move {
+    // The change is recorded in the durable trail as soon as it is saved: the
+    // calls still running can take long to end.
+    let audited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (kernel, recorded) = (Arc::clone(&state.kernel), Arc::clone(&audited));
+    let save = |unloaded: Vec<entangle_types::plugin_id::PluginId>| async move {
         let Some(path) = path else { return Ok(()) };
+        // No other change of the ceiling runs at the same time.
+        let old = kernel.max_tier_allowed();
+        let mut affected = affected_wire(&kernel.affected_by(new));
         config_change(move || {
-            let disabled: Vec<String> = affected.iter().map(ToString::to_string).collect();
-            crate::ceiling::save(&path, new, &disabled, crate::ceiling::LOCK_WAIT)
+            let disabled: Vec<String> = unloaded.iter().map(ToString::to_string).collect();
+            affected.retain(|a| a.draining || disabled.contains(&a.plugin_id));
+            crate::ceiling::save(&path, new, &disabled, crate::ceiling::LOCK_WAIT)?;
+            match trail_dir(&path).and_then(|dir| {
+                audit_trail::ceiling_changed(dir, old as u8, new as u8, &affected, "daemon")
+            }) {
+                Ok(()) => recorded.store(true, std::sync::atomic::Ordering::Release),
+                Err(e) => tracing::warn!(
+                    error = format!("{e:#}"),
+                    "cannot record the change of the tier ceiling in the audit trail"
+                ),
+            }
+            Ok(())
         })
         .await
-        .map(|_| ())
     };
     match state.kernel.change_max_tier(change, save).await {
         Ok(o) => {
             if !o.unloaded.is_empty() {
                 state.persist_plugins();
+            }
+            let drains: Vec<PluginDrain> = o.drains.iter().map(drain_wire).collect();
+            if let Some(path) = state.config_path.clone() {
+                let drains = drains.clone();
+                let recorded =
+                    config_change(move || audit_trail::calls_stopped(trail_dir(&path)?, &drains));
+                if let Err(e) = recorded.await {
+                    tracing::warn!(
+                        error = e,
+                        "cannot record the stopped calls in the audit trail"
+                    );
+                }
             }
             ok_resp(
                 id,
@@ -593,7 +632,8 @@ async fn handle_security_apply(
                     old: o.old as u8,
                     new: o.new as u8,
                     unloaded: o.unloaded.iter().map(|p| p.to_string()).collect(),
-                    drains: o.drains.iter().map(drain_wire).collect(),
+                    drains,
+                    audited: audited.load(std::sync::atomic::Ordering::Acquire),
                 },
             )
         }
@@ -601,7 +641,8 @@ async fn handle_security_apply(
             id,
             -32001,
             format!(
-                "ENTANGLE-E0750: lowering max_tier_allowed to {} would unload {} plugin(s): {}",
+                "ENTANGLE-E0750: lowering max_tier_allowed to {} would unload, or stop calls of, \
+                 {} plugin(s): {}",
                 p.max_tier,
                 affected.len(),
                 ids(&affected)
@@ -611,9 +652,9 @@ async fn handle_security_apply(
             id,
             -32001,
             format!(
-                "ENTANGLE-E0758: lowering max_tier_allowed to {} would also unload {} plugin(s) \
-                 that were not on the confirmed list (loaded since it was shown): {}; nothing \
-                 was changed",
+                "ENTANGLE-E0758: lowering max_tier_allowed to {} would also unload, or stop calls \
+                 of, {} plugin(s) that were not on the confirmed list (loaded since it was shown): \
+                 {}; nothing was changed",
                 p.max_tier,
                 unseen.len(),
                 ids(&unseen)
@@ -633,6 +674,11 @@ async fn handle_security_apply(
             ),
         ),
     }
+}
+
+/// The directory of the durable audit trail: the one of `config.toml`.
+fn trail_dir(config: &std::path::Path) -> anyhow::Result<&std::path::Path> {
+    config.parent().context("config.toml has no directory")
 }
 
 /// Run a change of `config.toml` on a blocking thread; the error is the
@@ -787,7 +833,11 @@ async fn handle_compute_dispatch(
     // Without, say at once that it is not loaded (an id replaced by a hot
     // reload counts: its calls run on the version that replaced it).
     if !state.dispatcher.has_remote() && state.kernel.resolve(&plugin_id).is_none() {
-        return error_resp(id, -32000, "plugin not loaded");
+        let message = format!(
+            "plugin not loaded on this node: {plugin_id}, and this node has no transport to \
+             another one. Load it here with `entangle plugins load <directory>`."
+        );
+        return error_resp(id, -32000, message);
     }
 
     // Map ComputeIntegrity → IntegrityPolicy.
@@ -964,6 +1014,8 @@ struct MeshPeerView {
     trusted: bool,
     /// Paired in the local PeerStore, but only as an observer.
     observer: bool,
+    /// See [`entangle_rpc::MeshPeer::trust`].
+    trust: &'static str,
     /// Whether the peer's advertised addresses have been cryptographically
     /// proven to belong to it. Always `false` in Phase 1 — mDNS sightings are
     /// unauthenticated, so no address ownership is verified.
@@ -989,36 +1041,42 @@ struct MeshPeersView {
 ///   the peer may run work (not for an observer) and supplies the
 ///   authoritative display name; a matching sighting keeps its
 ///   live (still-unverified) addresses.
+/// - A sighted peer that the store has revoked is shown as `revoked`; one that
+///   was not sighted is left out, like every revoked peer elsewhere.
 /// - Paired-but-not-sighted peers appear with empty `addresses` and
-///   `last_seen_secs_ago` derived from `last_seen_at`.
-async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> String {
+///   `last_seen_secs_ago` derived from [`entangle_peers::PeerStore::last_seen`].
+fn mesh_peers(
+    store: &entangle_peers::PeerStore,
+    sighted: &[entangle_mesh_local::PeerSeen],
+) -> MeshPeersView {
     use entangle_types::peer_id::PeerId;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::time::SystemTime;
 
-    // ── 1. Collect trusted peers from PeerStore ───────────────────────────
-    let trusted_map: HashMap<PeerId, _> = state
-        .peer_store
+    // ── 1. Collect the records of the PeerStore ───────────────────────────
+    let (trusted, revoked): (Vec<_>, Vec<_>) = store
         .list()
         .into_iter()
-        .filter(|p| p.trust.may_connect())
-        .map(|p| (p.peer_id, p))
-        .collect();
-
-    // ── 2. Collect sighted peers from Discovery snapshot ──────────────────
-    let sighted: Vec<entangle_mesh_local::PeerSeen> = if let Some(d) = &state.discovery {
-        d.snapshot_peers().await
-    } else {
-        vec![]
+        .partition(|p| p.trust.may_connect());
+    let trusted_map: HashMap<PeerId, _> = trusted.into_iter().map(|p| (p.peer_id, p)).collect();
+    let revoked: HashSet<PeerId> = revoked.into_iter().map(|p| p.peer_id).collect();
+    // An unusable peers.toml has no records: nobody can say then who is paired.
+    let no_record = match store.check() {
+        Ok(()) => "unpaired",
+        Err(_) => "unknown",
     };
 
-    // ── 3. Build merged peer list ─────────────────────────────────────────
+    // ── 2. Build merged peer list ─────────────────────────────────────────
     let now = SystemTime::now();
+    let now_secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let answered = store.last_seen(now_secs);
     let mut result: HashMap<PeerId, MeshPeerView> = HashMap::new();
 
     // Insert sighted peers first — trusted stays false here; it is set only by
     // the PeerStore overlay below.
-    for p in &sighted {
+    for p in sighted {
         let last_seen_secs_ago = p.last_seen.elapsed().map(|d| d.as_secs()).unwrap_or(0);
         result.insert(
             p.peer_id,
@@ -1031,6 +1089,11 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
                 last_seen_secs_ago,
                 trusted: false,
                 observer: false,
+                trust: if revoked.contains(&p.peer_id) {
+                    "revoked"
+                } else {
+                    no_record
+                },
                 addresses_verified: false,
             },
         );
@@ -1038,23 +1101,24 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
 
     // Overlay PeerStore records — the sole source of `trusted=true`.
     for (peer_id, tp) in &trusted_map {
+        let trust = if tp.trust.may_execute() {
+            "trusted"
+        } else {
+            "observer"
+        };
         match result.get_mut(peer_id) {
             Some(view) => {
                 // Both sighted and trusted: keep the live (unverified) addresses
                 // but take trust + authoritative display name from the store.
                 view.trusted = tp.trust.may_execute();
                 view.observer = !tp.trust.may_execute();
+                view.trust = trust;
                 view.display_name = tp.display_name.clone();
             }
             None => {
-                let last_seen_secs_ago = tp
-                    .last_seen_at
-                    .map(|unix_secs| {
-                        let then =
-                            SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(unix_secs);
-                        now.duration_since(then).map(|d| d.as_secs()).unwrap_or(0)
-                    })
-                    .unwrap_or(0);
+                let last_seen_secs_ago = answered
+                    .get(peer_id)
+                    .map_or(0, |at| now_secs.saturating_sub(*at));
                 result.insert(
                     *peer_id,
                     MeshPeerView {
@@ -1066,6 +1130,7 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
                         last_seen_secs_ago,
                         trusted: tp.trust.may_execute(),
                         observer: !tp.trust.may_execute(),
+                        trust,
                         addresses_verified: false,
                     },
                 );
@@ -1073,8 +1138,17 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
         }
     }
 
-    let peers: Vec<MeshPeerView> = result.into_values().collect();
-    ok_resp(id, MeshPeersView { peers })
+    MeshPeersView {
+        peers: result.into_values().collect(),
+    }
+}
+
+async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> String {
+    let sighted = match &state.discovery {
+        Some(d) => d.snapshot_peers().await,
+        None => Vec::new(),
+    };
+    ok_resp(id, mesh_peers(&state.peer_store, &sighted))
 }
 
 // ── mesh/status ───────────────────────────────────────────────────────────────
@@ -1087,7 +1161,11 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
 /// the two are distinct and must not be conflated. `transports_active` is the
 /// list `diag/mesh` reports ([`crate::diag::active_transports`]).
 async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> String {
+    use entangle_mesh_iroh::MeshTransport as _;
+
     let trusted_peer_count = state.peer_store.trusted_count();
+
+    let endpoint = state.diag.iroh.get();
 
     let seen_peer_count = match &state.discovery {
         Some(d) => d.snapshot_peers().await.len(),
@@ -1100,6 +1178,12 @@ async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> 
             local_peer_id: state.local_peer_id.to_hex(),
             local_display_name: state.local_display_name.clone(),
             transports_active: crate::diag::active_transports(state),
+            endpoint: endpoint
+                .iter()
+                .flat_map(|t| t.local_addrs())
+                .map(|a| a.to_string())
+                .collect(),
+            port_mapping: endpoint.map(|t| t.config().port_mapping),
             seen_peer_count,
             trusted_peer_count,
         },
@@ -1115,6 +1199,63 @@ mod tests {
 
     fn data_of(response: &str) -> Value {
         serde_json::from_str::<Value>(response).unwrap()["error"]["data"].clone()
+    }
+
+    /// A sighted peer shows what the store says about it, and `unknown` while
+    /// the store cannot be read.
+    #[test]
+    fn mesh_peers_tells_a_revoked_peer_from_an_unpaired_one() {
+        use entangle_peers::{PeerStore, TrustLevel, TrustedPeer};
+        use std::collections::BTreeMap;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let store = PeerStore::open(&path).unwrap();
+        let mut expected = BTreeMap::new();
+        let mut sighted = Vec::new();
+        for (byte, level) in [
+            (1, Some(TrustLevel::Trusted)),
+            (2, Some(TrustLevel::Observer)),
+            (3, Some(TrustLevel::Revoked)),
+            (4, None),
+        ] {
+            let key = entangle_signing::IdentityKeyPair::generate();
+            let key = *key.public().as_bytes();
+            let peer_id = PeerId::from_public_key_bytes(&key);
+            if let Some(level) = level {
+                let mut peer = TrustedPeer::new(peer_id, hex::encode(key), "stored".into());
+                peer.trust = level;
+                store.add(peer).unwrap();
+            }
+            let label = ["trusted", "observer", "revoked", "unpaired"][byte - 1];
+            expected.insert(peer_id.to_hex(), label);
+            sighted.push(entangle_mesh_local::PeerSeen {
+                peer_id,
+                display_name: "announced".into(),
+                addresses: Vec::new(),
+                port: 7001,
+                version: String::new(),
+                hardware: None,
+                public_key: None,
+                mesh_port: None,
+                last_seen: std::time::SystemTime::now(),
+            });
+        }
+        let shown = |sighted| {
+            let view = mesh_peers(&store, sighted);
+            for p in &view.peers {
+                assert_eq!(p.trusted, p.trust == "trusted");
+                assert_eq!(p.observer, p.trust == "observer");
+            }
+            let shown = view.peers.into_iter().map(|p| (p.peer_id, p.trust));
+            shown.collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(shown(&sighted), expected);
+        // Not sighted: a revoked peer is left out.
+        expected.retain(|_, trust| matches!(*trust, "trusted" | "observer"));
+        assert_eq!(shown(&[]), expected);
+
+        std::fs::write(&path, "[[peer").unwrap();
+        assert!(shown(&sighted).values().all(|trust| *trust == "unknown"));
     }
 
     #[test]

@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
-use entangle_signing::cosign::{verify_blob, BlobFailure, Issuer, COSIGN_TIMEOUT};
+use entangle_signing::cosign::{verify_blob, BlobFailure, Issuer, StopFlag, COSIGN_TIMEOUT};
 use entangle_signing::release::{sign_release, verify_release, ReleaseSignature};
 use entangle_signing::shamir::{self, Share};
 use entangle_signing::{IdentityKeyPair, IdentityPublicKey, Keyring, TrustEntry};
@@ -336,10 +336,11 @@ fn release_trust(opts: &VerifyOptions) -> Result<Keyring> {
     match &opts.release_key {
         Some(hex_key) => {
             let mut ring = Keyring::new();
+            ring.apply_revocations(&config::load_revocations()?);
             ring.add(entry_from_hex(hex_key, "explicit --release-key")?);
             Ok(ring)
         }
-        None => Keyring::load(&opts.release_keyring)
+        None => config::load_keyring(&opts.release_keyring)
             .with_context(|| format!("loading {}", opts.release_keyring.display())),
     }
 }
@@ -364,15 +365,19 @@ fn check_ed25519(opts: &VerifyOptions, artifact: &[u8]) -> Result<String> {
 
 /// Run cosign over `blob`: a private copy of exactly the bytes the Ed25519
 /// check verified, never the artifact path (which could be re-read with
-/// different contents).
+/// different contents). The bundle must carry a certificate: the identity is
+/// read from it.
 fn check_cosign(opts: &VerifyOptions, blob: &Path) -> Result<()> {
+    let bundle = std::fs::read(&opts.bundle)
+        .with_context(|| format!("ENTANGLE-E0846: reading {}", opts.bundle.display()))?;
     verify_blob(
         &opts.cosign,
         blob,
-        &opts.bundle,
+        &bundle,
         &opts.certificate_identity_regexp,
         Issuer::Exact(&opts.certificate_oidc_issuer),
         COSIGN_TIMEOUT,
+        &StopFlag::default(),
     )
     .map_err(|e| match e {
         BlobFailure::NotRunnable(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -391,6 +396,7 @@ fn check_cosign(opts: &VerifyOptions, blob: &Path) -> Result<()> {
             opts.cosign,
             t.as_secs()
         ),
+        BlobFailure::Stopped => anyhow::anyhow!("ENTANGLE-E0845: the check was stopped"),
         BlobFailure::Rejected(stderr) => anyhow::anyhow!(
             "ENTANGLE-E0846: cosign verify-blob rejected {}: {stderr}",
             opts.artifact.display()
@@ -482,6 +488,7 @@ fn entry_from_hex(public_key_hex: &str, name: &str) -> Result<TrustEntry> {
 fn add_key(public_key_hex: &str, name: &str, ring_path: &Path) -> Result<()> {
     let entry = entry_from_hex(public_key_hex, name)?;
     let fp = hex::encode(entry.fingerprint);
+    super::keyring::refuse_revoked(&entry.fingerprint)?;
     Keyring::edit(ring_path, |ring| {
         ring.add(entry);
         anyhow::Ok(())

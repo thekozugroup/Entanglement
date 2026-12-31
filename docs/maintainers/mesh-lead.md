@@ -8,7 +8,7 @@ You also own the spec sections that define mesh behavior — §6 in its entirety
 
 ## Onboarding
 
-1. Spec sections §6 (transports), §11 (threat model, especially #11–#19 mesh-related entries), §12 phases.
+1. Spec sections §6 (transports), §11 (threat model, especially the mesh-related entries #11–#18; the false-attribution entry #19 is described in §7.1), §12 phases.
 2. Read [Iroh's docs](https://iroh.computer/docs) and the [biscuit-auth specification](https://github.com/biscuit-auth/biscuit).
 3. Test the local-only mesh end-to-end: `entangle init` on two devices on the same Wi-Fi, `entangle pair`, verify peer reachability.
 4. Read the bridge biscuit attenuation rules (§6.4) until you can explain why each of the five mandatory facts exists.

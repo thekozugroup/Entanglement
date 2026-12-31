@@ -28,6 +28,10 @@ use fake_exe::write_executable;
 const ID_RE: &str = r"^https://github\.com/thekozugroup/Entanglement/\.github/workflows/release\.yml@refs/tags/v1\.0\.0-rc1$";
 const ISSUER: &str = "https://token.actions.githubusercontent.com";
 
+/// A bundle in the form `cosign sign-blob` writes, without a real certificate,
+/// and exactly as it is passed on.
+const BUNDLE: &str = r#"{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","messageSignature":{"signature":"AAAA"},"verificationMaterial":{"certificate":{"rawBytes":"MII="}}}"#;
+
 fn entangle(home: &Path) -> Command {
     let mut c = Command::cargo_bin("entangle").unwrap();
     c.env("HOME", home);
@@ -61,9 +65,7 @@ fn write_fake_cosign(bin: &Path) {
         r#"#!/bin/sh
 echo "$@" > "$COSIGN_ARGS_LOG"
 [ "$1" = "verify-blob" ] || { echo "bad subcommand" >&2; exit 64; }
-[ "$2" = "--bundle" ] && [ "$3" = "$EXPECT_BUNDLE" ] || { echo "bad bundle" >&2; exit 65; }
-# Like the real cosign, refuse a bundle that does not exist.
-[ -f "$3" ] || { echo "bundle not found" >&2; exit 71; }
+[ "$2" = "--bundle" ] && cmp -s "$3" "$EXPECT_BUNDLE" || { echo "bad bundle" >&2; exit 65; }
 [ "$4" = "--certificate-identity-regexp" ] || { echo "bad identity flag" >&2; exit 66; }
 [ -z "$EXPECT_ID" ] || [ "$5" = "$EXPECT_ID" ] || { echo "bad identity" >&2; exit 66; }
 # The bundle's certificate identity (SAN) must match the regexp. cosign
@@ -96,7 +98,7 @@ fn fixture() -> Fixture {
     fake_cosign(bin_dir.path());
     let artifact = home.path().join("entanglement-v1.0.0-rc1-x86_64.tar.gz");
     std::fs::write(&artifact, b"release tarball bytes").unwrap();
-    std::fs::write(sidecar(&artifact, "sigstore"), b"fake bundle").unwrap();
+    std::fs::write(sidecar(&artifact, "sigstore"), BUNDLE).unwrap();
     let key = home.path().join("release.pem");
     let out = entangle(home.path())
         .args(["release", "key", "generate", "--out"])
@@ -179,13 +181,15 @@ fn atc_rel_1_dual_sig_pass() {
     // not the artifact path, which could be re-read with other contents.
     let args = std::fs::read_to_string(log).unwrap();
     let (head, blob) = args.trim().rsplit_once(' ').unwrap();
+    // The bundle is a private copy too: of the bytes that were checked for a
+    // certificate.
+    let rest = head.strip_prefix("verify-blob --bundle ").unwrap();
+    let (bundle, flags) = rest.split_once(' ').unwrap();
+    assert!(Path::new(bundle).is_absolute(), "{bundle}");
+    assert_ne!(Path::new(bundle), sidecar(&f.artifact, "sigstore"));
     assert_eq!(
-        head,
-        format!(
-            "verify-blob --bundle {}.sigstore --certificate-identity-regexp {ID_RE} \
-             --certificate-oidc-issuer {ISSUER}",
-            f.artifact.display()
-        )
+        flags,
+        format!("--certificate-identity-regexp {ID_RE} --certificate-oidc-issuer {ISSUER}")
     );
     assert_ne!(
         Path::new(blob),
@@ -305,6 +309,22 @@ fn atc_rel_1_missing_or_malformed_signature_files_fail() {
         .stderr(predicate::str::contains("ENTANGLE-E0846"));
 }
 
+/// The identity comes from the certificate, so a bundle with a bare public key
+/// is refused whatever the cosign program says about it.
+#[test]
+fn atc_rel_1_a_bundle_without_a_certificate_is_refused() {
+    let f = fixture();
+    f.trust_as_release_key();
+    let bare = r#"{"base64Signature":"AAAA","cert":"LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KQUFBQQotLS0tLUVORCBQVUJMSUMgS0VZLS0tLS0K"}"#;
+    std::fs::write(sidecar(&f.artifact, "sigstore"), bare).unwrap();
+    let (mut c, _) = f.verify(&[]);
+    c.assert()
+        .failure()
+        .stdout(predicate::str::contains("PASS").not())
+        .stderr(predicate::str::contains("ENTANGLE-E0846"))
+        .stderr(predicate::str::contains("no certificate"));
+}
+
 /// Both signatures must cover one byte string. An artifact replaced at its
 /// path between the Ed25519 check and the cosign check (a FIFO, a symlink
 /// swap, a network filesystem) must not combine a release-key signature over
@@ -340,6 +360,42 @@ fn atc_rel_1_missing_cosign_is_an_error_not_a_pass() {
         .stdout(predicate::str::contains("PASS").not())
         .stderr(predicate::str::contains("ENTANGLE-E0845"))
         .stderr(predicate::str::contains("not found"));
+}
+
+/// A `cosign` that is found through `PATH` runs only from a directory that
+/// does not depend on the working directory and that not every user can write
+/// to. The stand-in would accept the release.
+#[test]
+fn atc_rel_1_a_replaceable_cosign_is_not_run() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = fixture();
+    f.trust_as_release_key();
+    let (mut c, log) = f.verify(&[]);
+    c.assert().success();
+    std::fs::remove_file(&log).unwrap();
+    // The other directories stay, for the tools the stand-in uses.
+    let others: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|d| !d.join("cosign").exists())
+        .collect();
+    let refused = |first: &Path, why: &str| {
+        let path = std::iter::once(first.to_owned()).chain(others.clone());
+        let (mut c, _) = f.verify(&[]);
+        c.env("PATH", std::env::join_paths(path).unwrap())
+            .current_dir(f.bin_dir.path().parent().unwrap())
+            .assert()
+            .failure()
+            .stdout(predicate::str::contains("PASS").not())
+            .stderr(predicate::str::contains("ENTANGLE-E0845"))
+            .stderr(predicate::str::contains(why));
+        assert!(!log.exists(), "cosign must not have been run");
+    };
+    refused(
+        Path::new(f.bin_dir.path().file_name().unwrap()),
+        "not found",
+    );
+    let open = std::fs::Permissions::from_mode(0o777);
+    std::fs::set_permissions(f.bin_dir.path(), open).unwrap();
+    refused(f.bin_dir.path(), "every user");
 }
 
 #[test]
@@ -499,7 +555,7 @@ fn atc_rel_1_release_workflow_signs_only_tag_runs_and_verifies_with_the_pinned_i
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml"),
     )
     .unwrap();
-    let doc: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    let doc: yaml_serde::Value = yaml_serde::from_str(&text).unwrap();
     let job = &doc["jobs"]["sigstore-attest"];
     assert_eq!(
         job["if"].as_str(),
@@ -613,7 +669,7 @@ fn atc_rel_2_two_of_three() {
         .arg(&rebuilt)
         .assert()
         .success();
-    std::fs::write(sidecar(&art2, "sigstore"), b"bundle").unwrap();
+    std::fs::write(sidecar(&art2, "sigstore"), BUNDLE).unwrap();
     let mut c = entangle(f.home.path());
     let log = f.home.path().join("l");
     c.env(

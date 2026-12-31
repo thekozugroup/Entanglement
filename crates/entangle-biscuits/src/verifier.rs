@@ -17,7 +17,9 @@
 //! ([`crate::bridge::verify_bridge_cap`]) and the per-request tokens of
 //! remote work ([`crate::templates`]).
 
-use biscuit_auth::{Biscuit, PublicKey};
+use std::collections::HashSet;
+
+use biscuit_auth::{builder::Algorithm, Biscuit, DeserializationLimits, PublicKey};
 use entangle_types::peer_id::PeerId;
 
 pub use crate::content::ContentError;
@@ -51,8 +53,25 @@ pub struct ExtractedFacts {
 
 // ─── Public API ─────────────────────────────────────────────────────────────
 
+/// What every token must satisfy to be parsed at all, before a signature is
+/// checked.
+///
+/// Every key in a token is an Ed25519 key. This crate makes no other, and a
+/// block that a P-256 key signs has more than one revocation id for the same
+/// content. A third party's block with an Ed25519 key is parsed here; reading
+/// the token's content refuses it, on every path, with an error that names it.
+pub(crate) fn token_limits() -> DeserializationLimits {
+    let ed25519 = Some(HashSet::from([Algorithm::Ed25519]));
+    let mut limits = DeserializationLimits::allow_everything();
+    limits.max_token_size = MAX_TOKEN_BYTES;
+    limits.allowed_internal_signing_algorithms = ed25519.clone();
+    limits.allowed_external_signing_algorithms = ed25519;
+    limits
+}
+
 /// Parse raw biscuit bytes and verify the signature chain under `root_pubkey`.
-/// Refuses more than [`MAX_TOKEN_BYTES`] bytes before parsing.
+/// Refuses more than [`MAX_TOKEN_BYTES`] bytes before parsing, and a block
+/// signed with another algorithm than Ed25519.
 pub fn parse(bytes: &[u8], root_pubkey: &PublicKey) -> Result<Biscuit, BiscuitError> {
     if bytes.len() > MAX_TOKEN_BYTES {
         return Err(BiscuitError::Parse(format!(
@@ -60,7 +79,8 @@ pub fn parse(bytes: &[u8], root_pubkey: &PublicKey) -> Result<Biscuit, BiscuitEr
             bytes.len()
         )));
     }
-    Biscuit::from(bytes, root_pubkey).map_err(|e| BiscuitError::Parse(e.to_string()))
+    Biscuit::from_with_limits(bytes, root_pubkey, &token_limits())
+        .map_err(|e| BiscuitError::Parse(e.to_string()))
 }
 
 /// Verify a biscuit and extract its typed facts.

@@ -596,12 +596,37 @@ fn atc_bus_1_shipped_roster_declares_exactly_the_spec_roles_held_by_code_owners(
 /// evaluates the shipped roster against this repository's history, reports
 /// each spec role with its declared holder count, and fails for any role with
 /// fewer than two declared holders.
+///
+/// The check refuses a shallow checkout, which CI's test job has. There the
+/// shipped files are evaluated in a repository of their own.
 #[test]
 fn atc_bus_1_default_invocation_checks_the_shipped_roster_at_head() {
     let text = std::fs::read_to_string(repo_root().join("docs/maintainers/roles.toml")).unwrap();
     let roles = declared_holders(&text);
+    let mut probe = Command::new("git");
+    isolate_git(&mut probe);
+    let probe = probe
+        .arg("-C")
+        .arg(repo_root())
+        .args(["rev-parse", "--is-shallow-repository"])
+        .output()
+        .unwrap();
+    let copy;
+    let root = if String::from_utf8_lossy(&probe.stdout).trim() == "true" {
+        copy = TempDir::new().unwrap();
+        for rel in ["docs/maintainers/roles.toml", ".github/CODEOWNERS"] {
+            let shipped = std::fs::read_to_string(repo_root().join(rel)).unwrap();
+            write(copy.path(), rel, &shipped);
+        }
+        git(copy.path(), &["init", "-q"], &[]);
+        let env = who("base", "base@example.com", NOW);
+        commit(copy.path(), &[], "base", &env);
+        copy.path().to_path_buf()
+    } else {
+        repo_root()
+    };
     let out = xtask()
-        .current_dir(repo_root())
+        .current_dir(root)
         .arg("bus-factor")
         .output()
         .unwrap();
@@ -648,10 +673,10 @@ fn atc_bus_1_workflow_runs_the_xtask_and_opens_a_p0_issue() {
 }
 
 /// `.github/workflows/bus-factor.yml`, parsed.
-fn bus_factor_workflow() -> serde_yaml::Value {
+fn bus_factor_workflow() -> yaml_serde::Value {
     let text =
         std::fs::read_to_string(repo_root().join(".github/workflows/bus-factor.yml")).unwrap();
-    serde_yaml::from_str(&text).unwrap()
+    yaml_serde::from_str(&text).unwrap()
 }
 
 /// What happened in one simulated run of the `invariant_check` job.

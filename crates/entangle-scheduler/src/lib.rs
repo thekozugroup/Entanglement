@@ -59,6 +59,7 @@ pub mod capability;
 pub mod determinism;
 pub mod dispatcher;
 pub mod errors;
+pub mod host_only;
 pub mod integrity;
 pub mod placement;
 pub mod remote;
@@ -91,7 +92,6 @@ pub use placement::{
 pub use remote::{
     send_control_over, serve_tasks, PeerAddressBook, PeerAllowlist, PeerDirectory, RemoteAttempt,
     RemoteDispatch, RemoteReplica, RemoteTaskServer, StaticAllowlist, MAX_REMOTE_TASK_TIMEOUT_MS,
-    RUNNING_INTERVAL, WORKER_SILENCE,
 };
 pub use report::{NodeCapabilities, ReportError, WorkerReport};
 pub use report_poll::ReportPoller;

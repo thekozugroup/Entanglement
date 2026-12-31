@@ -11,9 +11,11 @@
 pub mod adapters;
 pub mod audit;
 pub mod builtin;
+mod control_files;
 pub mod discovery;
 pub mod errors;
 pub mod gateway;
+mod headers_helper;
 mod http_downstream;
 pub mod session;
 
@@ -23,10 +25,14 @@ pub use adapters::{
 };
 pub use audit::{AuditEvent, AuditFile, AuditLimits, AuditLine, AuditOptions};
 pub use builtin::{BuiltinServer, EntangleTools, PluginBackend, PluginTool, ENTANGLE_SERVER_NAME};
-pub use discovery::{Discovery, FoundServer, Original, Scope, ServerSettings};
+pub use control_files::{changed_parts, printable, Compare, ControlFile, Original};
+pub use discovery::{
+    env_references, CopiedFile, Discovery, FoundServer, NamedFile, Scope, ServerSettings,
+};
 pub use errors::{AdapterError, SessionError};
 pub use gateway::{
     generate_bearer_token, AuditDecision, AuditOutcome, AuditRecord, AuditSink, Decision, Gateway,
     GatewayConfig, GatewayError, GatewayHandle, GatewayHooks, Policy, RefusedRequest, ToolCall,
 };
-pub use session::{changed_parts, AgentSession};
+pub use headers_helper::{HeadersHelper, HelperEnvironment};
+pub use session::AgentSession;

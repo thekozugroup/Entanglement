@@ -19,6 +19,8 @@ entangle-core = { workspace = true }
 # On-disk AOT compilation cache (spec §3.3 pre-compile).
 entangle-aot = { workspace = true }
 entangle-types = { workspace = true }
+# `net::is_own_address`, shared with the egress proxy of subprocesses.
+entangle-sandbox = { workspace = true }
 entangle-wit = { workspace = true }
 wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }

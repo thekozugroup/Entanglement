@@ -43,7 +43,9 @@ pub struct TrustedPeer {
     pub trust: TrustLevel,
     /// Unix seconds when this peer was paired.
     pub paired_at: u64,
-    /// Unix seconds; updated when peer last successfully authenticated.
+    /// Unix seconds when the peer last answered, if the file says so. The
+    /// program does not write it: it keeps those times in a file of its own,
+    /// see [`crate::PeerStore::last_seen`].
     pub last_seen_at: Option<u64>,
     /// Human-readable note.
     #[serde(default)]
@@ -65,6 +67,14 @@ pub struct TrustedPeer {
     /// the peer to the allowlist later does not revive that token.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issued_token_revocation_ids: Vec<String>,
+    /// Where the peer said, while pairing, that it can be reached from
+    /// another network: a long address of its key that names its relay
+    /// (`<pubkey-hex>@<host>:<port>?relay=<url>`). `None` for a peer that had
+    /// no relay then.
+    ///
+    /// Optional like the token fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 }
 
 impl TrustedPeer {
@@ -80,6 +90,7 @@ impl TrustedPeer {
             note: String::new(),
             capability_token: None,
             issued_token_revocation_ids: Vec::new(),
+            address: None,
         }
     }
 
@@ -192,6 +203,7 @@ mod tests {
             note: "co-located in the LAN".into(),
             capability_token: Some("0a0b".into()),
             issued_token_revocation_ids: vec!["ff".into()],
+            address: Some("00@192.0.2.1:1?relay=https://relay.example/".into()),
         };
         let serialised = toml::to_string(&peer).expect("toml serialise");
         let parsed: TrustedPeer = toml::from_str(&serialised).expect("toml deserialise");
@@ -209,9 +221,11 @@ mod tests {
         let parsed: TrustedPeer = toml::from_str(old).expect("pre-token record loads");
         assert!(parsed.capability_token.is_none());
         assert!(parsed.issued_token_revocation_ids.is_empty());
+        assert!(!parsed.has_capability_token());
         let text = toml::to_string(&parsed).unwrap();
         assert!(!text.contains("capability_token"), "{text}");
         assert!(!text.contains("issued_token_revocation_ids"), "{text}");
+        assert!(!text.contains("address"), "{text}");
 
         let with = parsed.with_tokens(Some(&[1, 2]), &[vec![3], vec![4]]);
         assert_eq!(with.capability_token_bytes(), Some(vec![1, 2]));
@@ -239,6 +253,47 @@ mod tests {
         assert_eq!(p.trust, TrustLevel::Trusted);
         assert!(p.last_seen_at.is_none());
         assert!(p.note.is_empty());
+    }
+
+    #[test]
+    fn a_new_record_carries_the_time_of_pairing() {
+        let clock = || {
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        let before = clock();
+        let p = TrustedPeer::new(
+            PeerId::from_public_key_bytes(&[1u8; 32]),
+            "ab".repeat(32),
+            "lap".into(),
+        );
+        assert!((before..=clock()).contains(&p.paired_at), "{}", p.paired_at);
+    }
+
+    /// A token is verified against this key.
+    #[test]
+    fn a_token_is_presented_with_the_key_of_the_record_or_not_at_all() {
+        let key: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let mut p = TrustedPeer::new(
+            PeerId::from_public_key_bytes(&key),
+            hex::encode(key),
+            "k".into(),
+        )
+        .with_tokens(Some(&[1, 2]), &[]);
+        assert_eq!(p.public_key_bytes(), Some(key));
+        assert_eq!(p.presentable_token(), Some((vec![1, 2], key)));
+        for bad in [
+            String::new(),
+            "zz".repeat(32),
+            "ab".repeat(31),
+            "ab".repeat(33),
+        ] {
+            p.public_key_hex = bad;
+            assert_eq!(p.public_key_bytes(), None, "{:?}", p.public_key_hex);
+            assert_eq!(p.presentable_token(), None, "{:?}", p.public_key_hex);
+        }
     }
 
     #[test]

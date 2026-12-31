@@ -29,7 +29,7 @@ const UID_MAP: &CStr = c"/proc/self/uid_map";
 const GID_MAP: &CStr = c"/proc/self/gid_map";
 
 /// Write `data` to a `/proc/self` control file. Async-signal-safe.
-fn write_proc(path: &CStr, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write_proc(path: &CStr, data: &[u8]) -> io::Result<()> {
     // SAFETY: `path` is a NUL-terminated constant.
     let fd = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) };
     if fd < 0 {
@@ -76,24 +76,39 @@ pub(crate) unsafe fn enter(maps: &IdMaps) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the full namespace entry sequence works for this user here.
+/// What a forked child of this user can do here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Support {
+    /// The full namespace entry sequence works.
+    pub(crate) namespaces: bool,
+    /// The loopback interface of the new network namespace can be used too.
+    pub(crate) loopback: bool,
+}
+
+/// Try the namespace entry sequence.
 ///
-/// Forks a throw-away child that runs [`enter`] and exits; only that child's
-/// namespaces change. The child performs only async-signal-safe calls.
-pub(crate) fn probe() -> bool {
+/// Forks a throw-away child that runs [`enter`], brings its loopback
+/// interface up and exits; only that child's namespaces change. The child
+/// performs only async-signal-safe calls.
+pub(crate) fn probe() -> Support {
+    let none = Support::default();
     let maps = IdMaps::identity();
     // SAFETY: the child branch only calls async-signal-safe functions
-    // (`unshare`, `open`, `write`, `close`, `_exit`) on memory prepared before
+    // (`unshare`, `open`, `write`, `close`, `socket`, `ioctl`, `_exit`) on memory prepared before
     // the fork, so forking from a multi-threaded process is sound.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
-        return false;
+        return none;
     }
     if pid == 0 {
-        // SAFETY: we are the single-threaded forked child.
-        let code = match unsafe { enter(&maps) } {
-            Ok(()) => 0,
-            Err(_) => 1,
+        // SAFETY: we are the single-threaded forked child, and the interface
+        // is only touched in the namespace it just entered.
+        let code = unsafe {
+            match enter(&maps) {
+                Err(_) => 1,
+                Ok(()) if super::listener::raise_loopback().is_err() => 2,
+                Ok(()) => 0,
+            }
         };
         // SAFETY: `_exit` never returns and runs no atexit handlers.
         unsafe { libc::_exit(code) };
@@ -108,9 +123,13 @@ pub(crate) fn probe() -> bool {
         if r < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
             continue;
         }
-        return false;
+        return none;
     }
-    libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
+    let code = libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status));
+    Support {
+        namespaces: matches!(code, Some(0 | 2)),
+        loopback: code == Some(0),
+    }
 }
 
 #[cfg(test)]

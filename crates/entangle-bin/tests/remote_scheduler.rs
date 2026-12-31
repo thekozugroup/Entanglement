@@ -283,7 +283,7 @@ async fn a_running_daemon_follows_peers_toml() {
 async fn a_configured_peer_is_given_work_while_it_is_trusted() {
     use entangle_bin::mesh::{build_router, RouterInputs};
     use entangle_bin::worker_feed::WorkerFeed;
-    use entangle_scheduler::{DispatchError, Dispatcher, RemoteDispatch, WorkerPool};
+    use entangle_scheduler::{DispatchError, Dispatcher, RemoteDispatch};
 
     let (id_a, id_b) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
     let a = start_node(loopback_scheduler_config(), &id_a).await;
@@ -308,8 +308,8 @@ async fn a_configured_peer_is_given_work_while_it_is_trusted() {
         ..SchedulerConfig::default()
     };
     let directory = directory_from_config(&cfg, &store, a.local_peer_id());
-    let executors = Arc::new(PeerStoreAllowlist::new(store.clone()));
-    let pool = WorkerPool::new().with_allowlist(executors.clone());
+    // The gates of the daemon itself.
+    let (pool, outbound) = entangle_bin::remote::outbound(&store);
     let feed = WorkerFeed::new(pool.clone(), store.clone(), a.local_peer_id());
     feed.set_configured(directory.clone());
     let router = build_router(
@@ -317,17 +317,21 @@ async fn a_configured_peer_is_given_work_while_it_is_trusted() {
         RouterInputs {
             iroh: Some(a.clone()),
             iroh_directory: Some(directory),
-            capability_tokens: Some(Arc::new(PeerStoreTokens::new(store))),
-            allowlist: Some(executors),
-            ..Default::default()
+            ..outbound
         },
     )
+    .map(Arc::new)
     .expect("iroh is running");
-    let dispatcher = Dispatcher::new(pool, empty_kernel(), a.local_peer_id())
-        .with_remote(Arc::new(RemoteDispatch::with_router(Arc::new(router))));
+    let dispatcher = Dispatcher::new(pool.clone(), empty_kernel(), a.local_peer_id())
+        .with_remote(Arc::new(RemoteDispatch::with_router(Arc::clone(&router))));
     // Nothing is loaded anywhere, so the error tells who was asked.
+    // Each task asks for a plugin that nobody has refused yet: B is left out
+    // for its trust alone.
+    let tasks = std::sync::atomic::AtomicUsize::new(0);
     let run = || async {
-        let task = OneShotTask::with_defaults(demo_plugin(), b"world".to_vec());
+        let n = tasks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let plugin = format!("{}/p{n}@1.0.0", "ab".repeat(16)).parse().unwrap();
+        let task = OneShotTask::with_defaults(plugin, b"world".to_vec());
         deadline("dispatch", dispatcher.dispatch_one_shot(task))
             .await
             .expect_err("no plugin is loaded")
@@ -347,8 +351,15 @@ async fn a_configured_peer_is_given_work_while_it_is_trusted() {
         "B was asked and has no such plugin: {e}"
     );
 
+    assert_eq!(pool.live(Duration::MAX).len(), 1);
+    assert_eq!(router.plan(&b.local_peer_id()).candidates.len(), 1);
+
     cli.revoke(&b.local_peer_id()).unwrap();
     local(run().await);
+    assert!(pool.live(Duration::MAX).is_empty(), "not offered");
+    let plan = router.plan(&b.local_peer_id());
+    assert!(plan.candidates.is_empty(), "not dialled: {plan:?}");
+    assert!(plan.skipped[0].reason.contains("not trusted"), "{plan:?}");
 }
 
 /// The allowlist adapter itself, unit-checked against the three states a peer
@@ -392,7 +403,8 @@ fn cross_node_dispatch_is_off_in_a_default_config() {
         "a default config must not open a scheduler endpoint"
     );
     assert!(cfg.scheduler.peers.is_empty());
-    assert_eq!(cfg.scheduler.bind, "0.0.0.0:0");
+    let bind = cfg.scheduler.bind_addrs(false).unwrap();
+    assert_eq!(bind, ["0.0.0.0:0".parse().unwrap()]);
 }
 
 /// A config file written without a `[scheduler]` section — everything the CLI
@@ -411,6 +423,7 @@ max_tier_allowed = 3
     assert!(!scheduler_transport_enabled(&cfg.mesh.transports));
     assert!(cfg.scheduler.peers.is_empty());
     assert!(cfg.scheduler.relay, "relay defaults on");
+    assert!(cfg.scheduler.port_mapping, "as before the key existed");
 }
 
 /// Naming `"iroh"` in `[mesh] transports` is what turns the feature on.
@@ -427,7 +440,7 @@ peers = ["aa@bb"]
 "#;
     let cfg: Config = toml::from_str(toml_src).expect("parse");
     assert!(scheduler_transport_enabled(&cfg.mesh.transports));
-    assert_eq!(cfg.scheduler.bind, "127.0.0.1:0");
+    assert_eq!(cfg.scheduler.bind, "127.0.0.1:0".into());
     assert!(!cfg.scheduler.relay);
     assert_eq!(cfg.scheduler.peers, vec!["aa@bb".to_owned()]);
 }
@@ -459,8 +472,9 @@ fn a_configured_address_alone_grants_nothing() {
 async fn the_scheduler_endpoint_does_not_answer_the_control_alpn() {
     let identity = IdentityKeyPair::generate();
     let cfg = SchedulerConfig {
-        bind: "127.0.0.1:0".to_owned(),
+        bind: "127.0.0.1:0".into(),
         relay: false,
+        port_mapping: false,
         ..SchedulerConfig::default()
     };
     let server = start_scheduler_transport(&cfg, &identity)
@@ -502,7 +516,7 @@ async fn the_scheduler_endpoint_does_not_answer_the_control_alpn() {
 async fn an_unparseable_bind_is_a_typed_startup_error() {
     let identity = IdentityKeyPair::generate();
     let cfg = SchedulerConfig {
-        bind: "not-a-socket-addr".to_owned(),
+        bind: "not-a-socket-addr".into(),
         ..SchedulerConfig::default()
     };
     let err = start_scheduler_transport(&cfg, &identity)
@@ -550,8 +564,9 @@ async fn stream_outcome(
 async fn the_daemon_serves_streams_behind_the_peer_store_gate() {
     let (id_client, id_daemon) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
     let cfg = SchedulerConfig {
-        bind: "127.0.0.1:0".to_owned(),
+        bind: "127.0.0.1:0".into(),
         relay: false,
+        port_mapping: false,
         ..SchedulerConfig::default()
     };
     let daemon = start_scheduler_transport(&cfg, &id_daemon)

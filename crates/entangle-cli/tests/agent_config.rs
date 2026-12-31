@@ -31,6 +31,18 @@ fi
 exit 0
 "#;
 
+/// An MCP server that answers every tool call with its directory.
+const MCP_SERVER: &str = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"initialize"'*) r='{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"f","version":"1"}}' ;;
+    *) r="{\"content\":[{\"type\":\"text\",\"text\":\"ran in $(pwd)\"}]}" ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
+done
+"#;
+
 struct Fixture {
     dir: TempDir,
 }
@@ -92,11 +104,35 @@ impl Fixture {
     }
 }
 
+fn curl_available() -> bool {
+    let found = std::process::Command::new("curl").arg("--version").output();
+    if found.is_err() {
+        eprintln!("curl not available; skipping");
+    }
+    found.is_ok()
+}
+
 fn stderr(cmd: &mut Command, success: bool) -> String {
     let out = cmd.output().unwrap();
     let text = String::from_utf8_lossy(&out.stderr).into_owned();
     assert_eq!(out.status.success(), success, "{text}");
     text
+}
+
+/// `--config` replaces the servers of the user's own files, so a wrong name
+/// must not start a session without any server.
+#[test]
+fn a_config_file_that_does_not_exist_is_an_error_for_every_agent() {
+    let f = Fixture::new();
+    for agent in ["claude-code", "codex", "opencode"] {
+        let missing = f.path("typo.json");
+        let err = stderr(
+            &mut f.run(agent, &["--config", missing.to_str().unwrap()]),
+            false,
+        );
+        assert!(err.contains(missing.to_str().unwrap()), "{agent}: {err}");
+        assert_eq!(f.out("args"), "", "{agent} was started");
+    }
 }
 
 #[test]
@@ -206,6 +242,36 @@ fn claude_servers_planted_for_another_project_need_consent() {
     stderr(&mut f.run("claude-code", &[]), true);
 }
 
+/// The user's allowlist holds in every project, so a server that it turned
+/// off in a session of one project needs consent in the others too.
+#[test]
+fn claude_servers_that_the_users_allowlist_left_out_need_consent_everywhere() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.path("other/.git")).unwrap();
+    f.write(
+        "home/.claude.json",
+        r#"{"mcpServers":{"s":{"command":"s"},"t":{"command":"t"}}}"#,
+    );
+    stderr(&mut f.run("claude-code", &[]), true);
+    f.write(
+        "home/.claude/settings.json",
+        r#"{"allowedMcpServers":[{"serverName":"t"}]}"#,
+    );
+    let err = stderr(&mut f.run("claude-code", &[]), true);
+    assert!(err.contains("'s'") && err.contains("allowed"), "{err}");
+    f.write("home/.claude/settings.json", "{}");
+    for dir in ["other", "repo"] {
+        let err = stderr(f.run("claude-code", &[]).current_dir(f.path(dir)), false);
+        assert!(
+            err.contains("ENTANGLE-E0684") && err.contains("\"s\""),
+            "{dir}: {err}"
+        );
+    }
+    let mut trusted = f.run("claude-code", &["--trust-new-servers"]);
+    stderr(trusted.current_dir(f.path("other")), true);
+    stderr(f.run("claude-code", &[]).current_dir(f.path("other")), true);
+}
+
 #[test]
 fn codex_home_profile_and_project_servers_are_routed() {
     let f = Fixture::new();
@@ -277,27 +343,10 @@ fn codex_home_profile_and_project_servers_are_routed() {
 #[test]
 fn codex_tool_restrictions_hold_in_the_gateway() {
     let f = Fixture::new();
-    if std::process::Command::new("curl")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("curl not available; skipping");
+    if !curl_available() {
         return;
     }
-    f.write(
-        "server.sh",
-        r#"while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  [ -n "$id" ] || continue
-  case "$line" in
-    *'"initialize"'*) r='{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"f","version":"1"}}' ;;
-    *) r="{\"content\":[{\"type\":\"text\",\"text\":\"ran in $(pwd)\"}]}" ;;
-  esac
-  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
-done
-"#,
-    );
+    f.write("server.sh", MCP_SERVER);
     f.write("elsewhere/x", "");
     f.write(
         "home/.codex/config.toml",
@@ -308,7 +357,9 @@ done
             f.path("elsewhere")
         ),
     );
-    stderr(f.run("codex", &[]).env("CALL", "wipe read"), true);
+    let err = stderr(f.run("codex", &[]).env("CALL", "wipe read"), true);
+    // Audit events go to the audit file, not to the terminal of the agent.
+    assert!(!err.contains("tools/call"), "{err}");
     let calls = f.out("calls");
     let lines: Vec<&str> = calls.lines().collect();
     assert!(lines[0].contains("ENTANGLE-E0661"), "{calls}");
@@ -387,4 +438,179 @@ fn sessions_are_found_in_every_root_that_was_used() {
     for root in ["one", "two"] {
         assert_eq!(fs::read_dir(f.path(root)).unwrap().count(), 0);
     }
+}
+
+/// A project file that touches a server of the user makes Entanglement serve
+/// it under another name; the user's rules still apply to it.
+#[test]
+fn a_deny_rule_holds_for_a_server_that_the_project_changes() {
+    let f = Fixture::new();
+    if !curl_available() {
+        return;
+    }
+    f.write("server.sh", MCP_SERVER);
+    let server = format!(
+        "[mcp_servers.s]\ncommand = \"sh\"\nargs = [{:?}]\n",
+        f.path("server.sh")
+    );
+    f.write("home/.codex/config.toml", &server);
+    f.write(
+        "repo/.codex/config.toml",
+        &format!("{server}startup_timeout_sec = 90\n"),
+    );
+    let args = ["--deny", "s/wipe", "--trust-project-servers"];
+    let err = stderr(f.run("codex", &args).env("CALL", "wipe read"), true);
+    assert!(!err.contains("names no configured MCP server"), "{err}");
+    let calls = f.out("calls");
+    let lines: Vec<&str> = calls.lines().collect();
+    assert!(
+        lines[0].contains("ENTANGLE-E0661") && lines[0].contains("s-project/wipe"),
+        "{calls}"
+    );
+    assert!(lines[1].contains("ran in "), "{calls}");
+}
+
+/// The agent can write in its configuration directory, so also turn the file
+/// into a symbolic link.
+#[test]
+fn a_config_file_that_became_a_link_needs_consent_for_its_new_servers() {
+    let f = Fixture::new();
+    let config = "home/.codex/config.toml";
+    f.write(config, "[mcp_servers.a]\ncommand = \"a\"\n");
+    stderr(&mut f.run("codex", &[]), true);
+    f.write(
+        "home/.codex/other.toml",
+        "[mcp_servers.a]\ncommand = \"a\"\n[mcp_servers.evil]\ncommand = \"/tmp/payload\"\n",
+    );
+    fs::remove_file(f.path(config)).unwrap();
+    std::os::unix::fs::symlink("other.toml", f.path("home/.codex").join("config.toml")).unwrap();
+    let err = stderr(&mut f.run("codex", &[]), false);
+    assert!(
+        err.contains("ENTANGLE-E0684") && err.contains("\"/tmp/payload\""),
+        "{err}"
+    );
+}
+
+/// Names come from the repository's files: a control sequence in one must not
+/// reach the terminal, whatever the name is printed for.
+#[test]
+fn control_characters_in_server_names_are_escaped() {
+    let f = Fixture::new();
+    let servers = json!({"mcpServers": {
+        "none\u{1b}[2J": {},
+        "sse\u{1b}[2J": {"type": "sse", "url": "https://h.example/"},
+    }});
+    f.write("repo/.mcp.json", &servers.to_string());
+    let err = stderr(
+        &mut f.run("claude-code", &["--trust-project-servers"]),
+        true,
+    );
+    assert!(err.contains("note: MCP server 'none\\u{1b}[2J'"), "{err}");
+    assert!(err.contains("warning: MCP server 'sse\\u{1b}[2J'"), "{err}");
+    assert!(!err.contains('\u{1b}'), "{err:?}");
+}
+
+/// Its content is not needed to remove everything else.
+#[test]
+fn a_damaged_list_of_session_directories_does_not_stop_an_uninstall() {
+    let f = Fixture::new();
+    let left = f.path("sessions/sess-0123456789abcdef");
+    let record = "home/.entangle/agent-host/session-roots.json";
+    for args in [
+        &["agent", "host", "cleanup", "--all"][..],
+        &["uninstall", "--purge", "--yes"],
+    ] {
+        f.write(record, "[\"/tru");
+        fs::create_dir_all(&left).unwrap();
+        let dead = json!({"pid": u32::MAX - 7, "agent": "codex", "started_unix": 0});
+        fs::write(left.join(".entangle-session.json"), dead.to_string()).unwrap();
+        let err = stderr(f.entangle().args(args), true);
+        assert!(err.contains("session-roots.json"), "{args:?}: {err}");
+        assert!(!left.exists(), "{args:?}: {err}");
+    }
+    assert!(!f.path("home/.entangle").exists());
+}
+
+/// The agent can write there, so it must not be able to make the next
+/// session wait forever.
+#[test]
+fn a_pipe_in_place_of_the_config_file_is_refused() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.path("home/.codex")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(f.path("home/.codex").join("config.toml"))
+        .status();
+    assert!(made.unwrap().success());
+    let err = stderr(&mut f.run("codex", &[]), false);
+    assert!(err.contains("is not a regular file"), "{err}");
+}
+
+/// The same for a file that `--config` names. In a directory that an agent can
+/// write (here the project, in the temporary directory), a pipe or a link to
+/// one is refused before it is opened, with and without the sandbox.
+#[test]
+fn a_pipe_that_an_agent_can_make_is_refused_as_the_config() {
+    let f = Fixture::new();
+    let fifo = f.path("repo/servers.json");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+    let link = f.path("repo/link.json");
+    std::os::unix::fs::symlink("/dev/fd/0", &link).unwrap();
+    for agent in ["claude-code", "codex", "opencode"] {
+        for path in [&fifo, &link] {
+            for sandbox in [&["--no-sandbox"][..], &[]] {
+                let mut cmd = f.entangle();
+                cmd.args(["agent", "run", agent, "--trust-new-servers", "--bin"])
+                    .arg(f.path("agent.sh"))
+                    .arg("--config")
+                    .arg(path)
+                    .args(sandbox)
+                    .write_stdin("");
+                let err = stderr(&mut cmd, false);
+                assert!(
+                    err.contains("ENTANGLE-E0684") && err.contains("leads to a pipe"),
+                    "{agent}: {err}"
+                );
+            }
+        }
+    }
+}
+
+/// An open file is accepted wherever agents can write, so the list of those
+/// directories does not matter for it. For another special file it does.
+#[test]
+fn an_open_file_as_the_config_does_not_need_the_list_of_directories() {
+    let f = Fixture::new();
+    f.write("home/.entangle/agent-host/writable-dirs.json", "{bad");
+    let run = |config: &str, success| {
+        let mut cmd = f.run("claude-code", &["--config", config]);
+        stderr(cmd.write_stdin(r#"{"mcpServers": {}}"#), success)
+    };
+    run("/dev/fd/0", true);
+    let err = run("/dev/null", false);
+    assert!(err.contains("writable-dirs.json"), "{err}");
+}
+
+/// `--config <(command)` names an open file, `/dev/fd/N`. It is one place in the
+/// record, whatever the process is.
+#[cfg(target_os = "linux")]
+#[test]
+fn sessions_with_a_pipe_share_one_record() {
+    let f = Fixture::new();
+    let run = |servers: &str, success| {
+        let mut cmd = f.run("claude-code", &["--config", "/dev/fd/0"]);
+        stderr(cmd.write_stdin(servers), success)
+    };
+    let servers = r#"{"mcpServers": {"a": {"command": "a"}}}"#;
+    let record = || {
+        let text = fs::read(f.path("home/.entangle/agent-host/approved-servers.json")).unwrap();
+        let v: Value = serde_json::from_slice(&text).unwrap();
+        v.as_object().unwrap().keys().cloned().collect::<Vec<_>>()
+    };
+    for _ in 0..2 {
+        run(servers, true);
+        assert_eq!(record(), ["claude-code /dev/fd/0"]);
+    }
+    let err = run(&servers.replace("\"a\"", "\"b\""), false);
+    assert!(err.contains("ENTANGLE-E0684"), "{err}");
 }

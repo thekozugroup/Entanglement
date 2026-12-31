@@ -10,16 +10,18 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 use entangle_oci::VerifiedPackage;
-use entangle_signing::cosign::{bundle_path, CosignError, DEFAULT_COSIGN_PROGRAM};
+use entangle_signing::cosign::{
+    bundle_path, locate, CosignError, CosignPolicy, DEFAULT_COSIGN_PROGRAM,
+};
 
 use crate::config;
 
-/// Refuse `package` if `[trust] require_cosign` is on and its cosign
-/// signature is missing, unacceptable or cannot be checked.
-pub(crate) fn require(package: &VerifiedPackage) -> Result<()> {
-    if let Some(policy) = config::cosign_policy()? {
+/// Refuse `package` if `policy` (`[trust] require_cosign`) is given and its
+/// cosign signature is missing, unacceptable or cannot be checked.
+pub(crate) fn require(package: &VerifiedPackage, policy: Option<&CosignPolicy>) -> Result<()> {
+    if let Some(policy) = policy {
         package
-            .check_cosign(&policy)
+            .check_cosign(policy)
             .with_context(|| format!("{} was NOT installed", package.plugin_id))?;
         println!(
             "      cosign signature accepted (identity {}, issuer {})",
@@ -29,16 +31,30 @@ pub(crate) fn require(package: &VerifiedPackage) -> Result<()> {
     Ok(())
 }
 
+/// Refuse to build `name` from the catalog into the plugin directory while
+/// `[trust] require_cosign` is on: such a build has no cosign signature, so
+/// this machine would not load it.
+pub(crate) fn refuse_unsigned_build(name: &str, source: &Path) -> Result<()> {
+    if config::cosign_policy()?.is_some() {
+        bail!(
+            "ENTANGLE-E0231: [trust] require_cosign is on, and a plugin that is built on this \
+             machine from the catalog has no cosign signature, so it could not be loaded. \
+             Nothing was built, signed or written.\n\
+             Build {name} with a cosign signature and install the package:\n  \
+             entangle plugins build {} --cosign\n  \
+             entangle plugins install <the .tar.zst file it writes>",
+            source.display()
+        );
+    }
+    Ok(())
+}
+
 /// The program `plugins build --cosign` runs: `[trust] cosign_program`, else
 /// `cosign` from `PATH`.
 pub(crate) fn program() -> Result<PathBuf> {
-    let text = match std::fs::read_to_string(config::config_path()) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => {
-            return Err(e).with_context(|| format!("reading {}", config::config_path().display()))
-        }
-    };
+    let text = entangle_bin::config::read_config_text(&config::config_path())
+        .with_context(|| format!("reading {}", config::config_path().display()))?
+        .unwrap_or_default();
     Ok(entangle_bin::config::TrustSection::from_config_text(&text)
         .with_context(|| format!("[trust] in {}", config::config_path().display()))?
         .cosign_program
@@ -50,13 +66,16 @@ pub(crate) fn program() -> Result<PathBuf> {
 /// to log in with a browser.
 pub(crate) fn sign(program: &Path, signature_file: &Path) -> Result<PathBuf> {
     let bundle = bundle_path(signature_file);
-    let status = Command::new(program)
-        .args(["sign-blob", "--yes", "--bundle"])
-        .arg(&bundle)
-        .arg(signature_file)
-        // cosign also prints the bare signature, which nothing here uses.
-        .stdout(std::process::Stdio::null())
-        .status()
+    let status = locate(program)
+        .and_then(|program| {
+            Command::new(program)
+                .args(["sign-blob", "--yes", "--bundle"])
+                .arg(&bundle)
+                .arg(signature_file)
+                // cosign also prints the bare signature, which nothing here uses.
+                .stdout(std::process::Stdio::null())
+                .status()
+        })
         .map_err(|e| CosignError::Program {
             program: program.to_path_buf(),
             reason: e.to_string(),

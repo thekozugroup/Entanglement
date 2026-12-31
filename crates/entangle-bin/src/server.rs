@@ -12,9 +12,8 @@
 //!   An over-cap line gets a JSON-RPC error and the connection is closed, so a
 //!   client cannot force an unbounded allocation. An over-cap first line gets
 //!   the `-32001` error for a missing token, whatever it contains. The smaller
-//!   limits of
-//!   single methods are checked by [`crate::methods::dispatch`] once the line
-//!   is read.
+//!   limits of single methods are checked by [`crate::methods::dispatch`] once
+//!   the line is read.
 //! - At most [`MAX_LARGE_REQUESTS`] lines longer than
 //!   [`MAX_CONTROL_REQUEST_BYTES`] are held at once over all connections; the
 //!   others wait before the rest of their line is read. A line is freed as
@@ -22,9 +21,16 @@
 //!   input of the tasks that run is not counted here.
 //! - The accept loop survives transient `accept()` failures (e.g. `EMFILE`)
 //!   with bounded exponential backoff instead of killing the control plane.
-//! - At most [`MAX_CONCURRENT_CLIENTS`] connections are served at once, and a
-//!   connection idle for [`CLIENT_READ_TIMEOUT`], or whose client reads
-//!   nothing of its reply for that long, is closed.
+//! - At most [`MAX_CONCURRENT_CLIENTS`] connections that presented the token
+//!   are served at once, and one that is idle for [`CLIENT_READ_TIMEOUT`], or
+//!   whose client reads nothing of its reply for that long, is closed.
+//!   Connections that have not presented it do not count towards this number.
+//!   They have [`AUTH_TIMEOUT`] to do so, and when more than
+//!   [`MAX_UNAUTHENTICATED_CLIENTS`] wait at once the oldest is closed. So a
+//!   process without the token cannot hold every place. It can still delay the
+//!   operator's commands, or make some fail, while it opens connections without
+//!   pause: they share the queue of the socket and the
+//!   [`MAX_UNAUTHENTICATED_CLIENTS`] places until they have shown the token.
 //! - The socket is bound under a [`DaemonLock`], so a second daemon cannot
 //!   take it over; only a socket that nobody listens on is replaced. Its
 //!   parent directory is created mode `0700`, the socket itself is forced to
@@ -43,21 +49,30 @@ use crate::state::DaemonState;
 use anyhow::Context as _;
 use entangle_core::fault::OwnedFile;
 use entangle_rpc::limits::MAX_CONTROL_REQUEST_BYTES;
+use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::unix::OwnedWriteHalf;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Take};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{oneshot, Semaphore, SemaphorePermit};
 
 pub use entangle_rpc::limits::MAX_REQUEST_BYTES;
 
-/// Maximum number of concurrently served client connections. Additional
-/// connections wait in the listen backlog until a permit frees up.
+/// Maximum number of concurrently served clients, which have presented the
+/// token. Further ones wait until a permit frees up.
 pub const MAX_CONCURRENT_CLIENTS: usize = 128;
+
+/// Maximum number of connections that have not presented the token yet. Of more
+/// the oldest is closed: a client sends the token at once, so the oldest is the
+/// least likely to be one.
+pub const MAX_UNAUTHENTICATED_CLIENTS: usize = 128;
+
+/// How long a connection may take in all until it has presented the token.
+pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How many request lines longer than [`MAX_CONTROL_REQUEST_BYTES`] the
 /// daemon holds at once, over all connections. The next one waits up to
@@ -66,7 +81,7 @@ pub const MAX_LARGE_REQUESTS: usize = 4;
 
 static LARGE_REQUESTS: Semaphore = Semaphore::const_new(MAX_LARGE_REQUESTS);
 
-/// How long a connected client may sit idle (or stall mid-request, or leave
+/// How long an authenticated client may sit idle (or stall mid-request, or leave
 /// its reply unread without taking a byte of it) before the connection is
 /// closed. Bounds how long a stalled client can hold one of the
 /// [`MAX_CONCURRENT_CLIENTS`] permits.
@@ -208,17 +223,13 @@ pub async fn serve_listener(bound: BoundSocket, state: Arc<DaemonState>) -> anyh
     tracing::info!(socket_path = %socket_path.display(), "RPC server listening");
 
     let clients = Arc::new(Semaphore::new(MAX_CONCURRENT_CLIENTS));
+    // One entry per connection without the token, the oldest first. Dropping
+    // it closes the connection; it is closed itself once the token was shown.
+    let mut strangers: VecDeque<oneshot::Sender<()>> = VecDeque::new();
     let mut consecutive_accept_errors: u32 = 0;
 
+    // Never waits for a client, only for the next connection.
     loop {
-        // Acquire the connection permit before accepting, so excess clients
-        // queue in the listen backlog rather than piling up as tasks.
-        let permit = clients
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("client semaphore is never closed");
-
         let stream = match listener.accept().await {
             Ok((stream, _addr)) => {
                 consecutive_accept_errors = 0;
@@ -276,12 +287,33 @@ pub async fn serve_listener(bound: BoundSocket, state: Arc<DaemonState>) -> anyh
             }
         }
 
+        strangers.retain(|s| !s.is_closed());
+        if strangers.len() >= MAX_UNAUTHENTICATED_CLIENTS {
+            // Those that have sent the token already get the chance to be read.
+            tokio::task::yield_now().await;
+            strangers.retain(|s| !s.is_closed());
+        }
+        while strangers.len() >= MAX_UNAUTHENTICATED_CLIENTS {
+            tracing::debug!("too many connections without the token; closing the oldest");
+            strangers.pop_front();
+        }
+        let (stranger, evicted) = oneshot::channel();
+        strangers.push_back(stranger);
+
         let s = state.clone();
         let token = token.clone();
+        let clients = clients.clone();
         tokio::spawn(async move {
-            // Hold the permit for the lifetime of the connection.
-            let _permit = permit;
-            if let Err(e) = serve_client(stream, s, &token, CLIENT_READ_TIMEOUT).await {
+            let served = serve_client(
+                stream,
+                s,
+                &token,
+                &clients,
+                evicted,
+                AUTH_TIMEOUT,
+                CLIENT_READ_TIMEOUT,
+            );
+            if let Err(e) = served.await {
                 tracing::warn!(error = %e, "client task ended with error");
             }
         });
@@ -320,6 +352,46 @@ fn accept_backoff(consecutive_errors: u32) -> Duration {
     Duration::from_millis(10u64 << shift).min(ACCEPT_BACKOFF_CAP)
 }
 
+/// Read the token, wait for one of the `clients` permits and answer requests.
+/// Until the token is there the connection ends when `evicted` resolves or
+/// after `auth_timeout`; afterwards when the client neither sends a line nor
+/// takes a byte of its reply for `patience`.
+async fn serve_client(
+    stream: UnixStream,
+    state: Arc<DaemonState>,
+    token: &str,
+    clients: &Semaphore,
+    evicted: oneshot::Receiver<()>,
+    auth_timeout: Duration,
+    patience: Duration,
+) -> anyhow::Result<()> {
+    let mut conn = Connection::new(stream, patience);
+    let known = tokio::select! {
+        biased;
+        known = tokio::time::timeout(auth_timeout, conn.authenticate(token)) => {
+            known.unwrap_or(Ok(false))?
+        }
+        _ = evicted => false,
+    };
+    if !known {
+        return Ok(());
+    }
+    // Held for the lifetime of the connection.
+    let _permit = clients
+        .acquire()
+        .await
+        .context("the RPC server is shutting down")?;
+
+    while let Some(line) = conn.request().await? {
+        if line.text.trim().is_empty() {
+            continue;
+        }
+        let resp = methods::dispatch(line, &state).await;
+        conn.send(resp).await?;
+    }
+    Ok(())
+}
+
 /// A request line and, for a long one, its place among the
 /// [`MAX_LARGE_REQUESTS`]. Dropping it frees both.
 struct RequestLine {
@@ -333,141 +405,137 @@ impl AsRef<str> for RequestLine {
     }
 }
 
-/// Send one reply line. Fails when the client takes no byte for `patience`: a
-/// stopped client would otherwise hold its connection and the reply for as
-/// long as it exists.
-async fn send(wr: &mut OwnedWriteHalf, mut reply: String, patience: Duration) -> io::Result<()> {
-    reply.push('\n');
-    let mut rest = reply.as_bytes();
-    while !rest.is_empty() {
-        let written = tokio::time::timeout(patience, wr.write(rest))
-            .await
-            .map_err(|_| io::Error::new(ErrorKind::TimedOut, "the client does not read"))??;
-        if written == 0 {
-            return Err(ErrorKind::WriteZero.into());
+/// The two directions of a client's connection.
+struct Connection {
+    reader: Take<BufReader<OwnedReadHalf>>,
+    writer: OwnedWriteHalf,
+    /// How long the client may take for one line, or leave a reply unread
+    /// without taking a byte of it.
+    patience: Duration,
+}
+
+impl Connection {
+    fn new(stream: UnixStream, patience: Duration) -> Self {
+        let (rd, writer) = stream.into_split();
+        Self {
+            reader: BufReader::new(rd).take(0),
+            writer,
+            patience,
         }
-        rest = &rest[written..];
     }
-    Ok(())
-}
 
-/// Whether the read of `buf` ended at `cap` and not at the end of the line.
-fn is_cut(buf: &[u8], cap: usize) -> bool {
-    buf.last() != Some(&b'\n') && buf.len() > cap
-}
+    /// Send one reply line. Fails when the client takes no byte for
+    /// `patience`: a stopped client would otherwise hold its connection and the
+    /// reply for as long as it exists.
+    async fn send(&mut self, mut reply: String) -> io::Result<()> {
+        reply.push('\n');
+        let mut rest = reply.as_bytes();
+        while !rest.is_empty() {
+            let written = tokio::time::timeout(self.patience, self.writer.write(rest))
+                .await
+                .map_err(|_| io::Error::new(ErrorKind::TimedOut, "the client does not read"))??;
+            if written == 0 {
+                return Err(ErrorKind::WriteZero.into());
+            }
+            rest = &rest[written..];
+        }
+        Ok(())
+    }
 
-/// The answer to a first line that does not carry the token.
-fn unauthorized() -> String {
-    format!(
-        r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":{},"message":"unauthorized: the first line of a connection must carry the token from <socket>.token"}}}}"#,
-        entangle_rpc::auth::UNAUTHORIZED,
-    )
-}
-
-async fn serve_client(
-    stream: UnixStream,
-    state: Arc<DaemonState>,
-    token: &str,
-    read_timeout: Duration,
-) -> anyhow::Result<()> {
-    let (rd, mut wr) = stream.into_split();
-
-    let mut reader = BufReader::new(rd).take(0);
-    let mut authenticated = false;
-
-    loop {
-        let mut buf: Vec<u8> = Vec::new();
-        let mut large = None;
-        // Every line starts with the small cap; unauthenticated input gets no
-        // other.
-        let mut cap = MAX_CONTROL_REQUEST_BYTES;
-        // One byte past the cap, so that a line of exactly the cap plus its
-        // delimiter (legal) differs from a line that used up the limit before
-        // any delimiter arrived (over-cap).
-        reader.set_limit(cap as u64 + 1);
-
-        let n = match tokio::time::timeout(read_timeout, reader.read_until(b'\n', &mut buf)).await {
-            Ok(read) => read?,
+    /// Append to `buf` up to the end of the line, but at most one byte more
+    /// than `cap`: so a line of exactly the cap plus its delimiter (legal)
+    /// differs from a longer one ([`is_cut`]), of which nothing more is
+    /// buffered. The number of bytes, or `None` when the client took too long.
+    async fn read(&mut self, buf: &mut Vec<u8>, cap: usize) -> io::Result<Option<usize>> {
+        self.reader.set_limit((cap + 1 - buf.len()) as u64);
+        match tokio::time::timeout(self.patience, self.reader.read_until(b'\n', buf)).await {
+            Ok(read) => read.map(Some),
             Err(_elapsed) => {
                 tracing::debug!("client read timed out; reaping connection");
-                return Ok(());
+                Ok(None)
             }
-        };
-        if n == 0 {
-            return Ok(()); // clean EOF
         }
+    }
 
-        if authenticated && is_cut(&buf, cap) {
+    /// Whether the first line carries `token`. Any other line is answered with
+    /// an error. Only the small cap applies here; a longer line cannot carry
+    /// the token.
+    async fn authenticate(&mut self, token: &str) -> anyhow::Result<bool> {
+        let mut line = Vec::new();
+        match self.read(&mut line, MAX_CONTROL_REQUEST_BYTES).await? {
+            None | Some(0) => return Ok(false),
+            Some(_) => {}
+        }
+        let known = !is_cut(&line, MAX_CONTROL_REQUEST_BYTES)
+            && std::str::from_utf8(&line).is_ok_and(|line| authenticates(line, token));
+        if !known {
+            self.send(format!(
+                r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":{},"message":"unauthorized: the first line of a connection must carry the token from <socket>.token"}}}}"#,
+                entangle_rpc::auth::UNAUTHORIZED,
+            ))
+            .await?;
+        }
+        Ok(known)
+    }
+
+    /// The next line. `None` if the connection is to be closed: the client
+    /// ended it or took too long, or the line is refused, which is answered
+    /// with an error.
+    async fn request(&mut self) -> anyhow::Result<Option<RequestLine>> {
+        let mut buf = Vec::new();
+        let mut large = None;
+        // Every line starts with the small cap.
+        match self.read(&mut buf, MAX_CONTROL_REQUEST_BYTES).await? {
+            None | Some(0) => return Ok(None),
+            Some(_) => {}
+        }
+        if is_cut(&buf, MAX_CONTROL_REQUEST_BYTES) {
             // The permit comes before the rest of the line is read, so what
             // waits here is short.
-            match tokio::time::timeout(read_timeout, LARGE_REQUESTS.acquire()).await {
+            match tokio::time::timeout(self.patience, LARGE_REQUESTS.acquire()).await {
                 Ok(permit) => large = Some(permit.expect("the semaphore is never closed")),
                 Err(_elapsed) => {
-                    let resp = methods::error_resp(
+                    self.send(methods::error_resp(
                         serde_json::Value::Null,
                         -32000,
                         format!(
-                            "ENTANGLE-E0606: {MAX_LARGE_REQUESTS} other requests over {cap} bytes \
-                             are being read; try again"
+                            "ENTANGLE-E0606: {MAX_LARGE_REQUESTS} other requests over \
+                             {MAX_CONTROL_REQUEST_BYTES} bytes are being read; try again"
                         ),
-                    );
-                    return Ok(send(&mut wr, resp, read_timeout).await?);
+                    ))
+                    .await?;
+                    return Ok(None);
                 }
             }
-            cap = MAX_REQUEST_BYTES;
-            reader.set_limit((cap + 1 - buf.len()) as u64);
-            let rest = reader.read_until(b'\n', &mut buf);
-            match tokio::time::timeout(read_timeout, rest).await {
-                Ok(read) => read?,
-                Err(_elapsed) => {
-                    tracing::debug!("client read timed out; reaping connection");
-                    return Ok(());
-                }
-            };
+            if self.read(&mut buf, MAX_REQUEST_BYTES).await?.is_none() {
+                return Ok(None);
+            }
+            // This comes before the check below, because the cut can be
+            // inside a character.
+            if is_cut(&buf, MAX_REQUEST_BYTES) {
+                self.send(format!(
+                    r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":-32600,"message":"ENTANGLE-E0604: invalid request: request exceeds {MAX_REQUEST_BYTES} bytes","data":{{"code":"ENTANGLE-E0604"}}}}}}"#
+                ))
+                .await?;
+                return Ok(None);
+            }
         }
-
-        // `read_until` stops at the delimiter, at EOF, or when the `Take`
-        // limit is exhausted. No trailing delimiter *and* more bytes than the
-        // cap means the line was truncated at the limit: reject and close
-        // without buffering any further client input. This comes before the
-        // checks below, because the cut can be inside a character and the
-        // read part can be blank. A first line this long cannot carry the
-        // token and gets the answer for that.
-        if is_cut(&buf, cap) {
-            let resp = if authenticated {
-                format!(
-                    r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":-32600,"message":"ENTANGLE-E0604: invalid request: request exceeds {cap} bytes","data":{{"code":"ENTANGLE-E0604"}}}}}}"#
-                )
-            } else {
-                unauthorized()
-            };
-            return Ok(send(&mut wr, resp, read_timeout).await?);
-        }
-
         // The final line before EOF can arrive without a delimiter; it is
         // served too.
         if buf.last() == Some(&b'\n') {
             buf.pop();
         }
-        let line = String::from_utf8(buf).context("request line is not valid UTF-8")?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        if !authenticated {
-            if authenticates(&line, token) {
-                authenticated = true;
-                continue;
-            }
-            return Ok(send(&mut wr, unauthorized(), read_timeout).await?);
-        }
-
-        let line = RequestLine {
-            text: line,
+        let text = String::from_utf8(buf).context("request line is not valid UTF-8")?;
+        Ok(Some(RequestLine {
+            text,
             _large: large,
-        };
-        let resp = methods::dispatch(line, &state).await;
-        send(&mut wr, resp, read_timeout).await?;
+        }))
     }
+}
+
+/// Whether the read of `buf` ended at `cap` and not at the end of the line.
+fn is_cut(buf: &[u8], cap: usize) -> bool {
+    buf.last() != Some(&b'\n') && buf.len() > cap
 }
 
 #[cfg(test)]
@@ -502,9 +570,45 @@ mod tests {
         ))
     }
 
+    /// [`serve_client`] on a connection that no other one crowds out, with one
+    /// timeout for everything.
+    async fn serve_one(
+        stream: UnixStream,
+        state: Arc<DaemonState>,
+        token: &str,
+        timeout: Duration,
+    ) -> anyhow::Result<()> {
+        let clients = Semaphore::new(1);
+        let (_stranger, evicted) = oneshot::channel();
+        serve_client(stream, state, token, &clients, evicted, timeout, timeout).await
+    }
+
+    /// The time before the token is a total: bytes that arrive do not extend
+    /// it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_cannot_put_off_the_token() {
+        let state = make_state();
+        let clients = Semaphore::new(1);
+        let (_stranger, evicted) = oneshot::channel();
+        let (client, server) = UnixStream::pair().unwrap();
+        let writer = tokio::spawn(async move {
+            // Until the server closes the connection.
+            while client.writable().await.is_ok() && client.try_write(b" ").is_ok() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        let (auth, read) = (Duration::from_millis(200), Duration::from_secs(600));
+        let served = serve_client(server, state, "t", &clients, evicted, auth, read);
+        tokio::time::timeout(Duration::from_secs(30), served)
+            .await
+            .expect("the connection outlived the time for the token")
+            .unwrap();
+        writer.await.unwrap();
+    }
+
     /// N stalled connections (clients that connect but never send a byte)
     /// must all be reaped by the per-read timeout, so they cannot pin
-    /// connection permits or buffers forever.
+    /// buffers and file descriptors forever.
     #[tokio::test(flavor = "multi_thread")]
     async fn stalled_connections_are_reaped_by_read_timeout() {
         let state = make_state();
@@ -516,7 +620,7 @@ mod tests {
             held_clients.push(client); // keep the peer open: a genuine stall
             let s = state.clone();
             tasks.push(tokio::spawn(async move {
-                serve_client(server, s, "t", Duration::from_millis(100)).await
+                serve_one(server, s, "t", Duration::from_millis(100)).await
             }));
         }
 
@@ -536,9 +640,10 @@ mod tests {
     async fn active_then_stalled_connection_is_reaped() {
         let state = make_state();
         let (mut client, server) = UnixStream::pair().expect("socketpair");
-        let task = tokio::spawn(async move {
-            serve_client(server, state, "t", Duration::from_millis(200)).await
-        });
+        let task =
+            tokio::spawn(
+                async move { serve_one(server, state, "t", Duration::from_millis(200)).await },
+            );
 
         client
             .write_all(format!("{}\n", entangle_rpc::auth::auth_line("t")).as_bytes())
@@ -572,13 +677,14 @@ mod tests {
             b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"version\",\"params\":{}}\n";
         for first in [
             None,
+            Some(String::new()),
             Some(entangle_rpc::auth::auth_line("wrong-token")),
             Some(entangle_rpc::auth::auth_line("secret-tokeX")),
         ] {
             let state = make_state();
             let (mut client, server) = UnixStream::pair().expect("socketpair");
             let task = tokio::spawn(async move {
-                serve_client(server, state, "secret-token", Duration::from_secs(5)).await
+                serve_one(server, state, "secret-token", Duration::from_secs(5)).await
             });
             if let Some(line) = &first {
                 client
@@ -605,7 +711,7 @@ mod tests {
         let state = make_state();
         let (mut client, server) = UnixStream::pair().expect("socketpair");
         tokio::spawn(async move {
-            serve_client(server, state, "secret-token", Duration::from_secs(5)).await
+            serve_one(server, state, "secret-token", Duration::from_secs(5)).await
         });
         let auth = format!("{}\n", entangle_rpc::auth::auth_line("secret-token"));
         client.write_all(auth.as_bytes()).await.unwrap();
@@ -630,7 +736,7 @@ mod tests {
             let state = make_state();
             let task =
                 tokio::spawn(
-                    async move { serve_client(server, state, "t", CLIENT_READ_TIMEOUT).await },
+                    async move { serve_one(server, state, "t", CLIENT_READ_TIMEOUT).await },
                 );
             let mut client = BufReader::new(client);
             // The daemon may close before it has read the whole line.
@@ -652,7 +758,7 @@ mod tests {
 
     async fn connected(state: Arc<DaemonState>, patience: Duration) -> BufReader<UnixStream> {
         let (mut client, server) = UnixStream::pair().expect("socketpair");
-        tokio::spawn(async move { serve_client(server, state, "t", patience).await });
+        tokio::spawn(async move { serve_one(server, state, "t", patience).await });
         let auth = format!("{}\n", entangle_rpc::auth::auth_line("t"));
         client.write_all(auth.as_bytes()).await.unwrap();
         BufReader::new(client)
@@ -703,7 +809,7 @@ mod tests {
         let (mut client, server) = UnixStream::pair().expect("socketpair");
         let task =
             tokio::spawn(
-                async move { serve_client(server, state, "t", Duration::from_secs(1)).await },
+                async move { serve_one(server, state, "t", Duration::from_secs(1)).await },
             );
         let auth = format!("{}\n", entangle_rpc::auth::auth_line("t"));
         client.write_all(auth.as_bytes()).await.unwrap();

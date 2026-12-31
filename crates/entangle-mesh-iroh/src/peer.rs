@@ -1,17 +1,19 @@
 //! Peer descriptors and the operator-facing "long address" format.
 
 use std::fmt;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use entangle_types::peer_id::PeerId;
-use iroh::RelayUrl;
+use iroh::{RelayMode, RelayUrl};
+use tokio::task::JoinSet;
 
 use crate::error::MeshIrohError;
 
-/// How long the lookup of one host name may delay a dial that has another
-/// address to try.
-const LOOKUP_LIMIT: Duration = Duration::from_secs(3);
+/// How long the lookup of host names may delay a dial that has another
+/// address or a relay to try.
+const LOOKUP_LIMIT: Duration = Duration::from_secs(1);
 
 /// Where a peer listens: an IP address, or a host name that is looked up each
 /// time the peer is dialled, so it may change its address.
@@ -150,6 +152,20 @@ impl IrohPeer {
         }
     }
 
+    /// The address `sent` that the device `peer_id` gave as its own, if this
+    /// node may use it: it has the key of that device, names an IP address and
+    /// not a host that this node would look up, and names a relay that
+    /// `relay_urls` allows ([`relay_allowed`]).
+    ///
+    /// An address that the operator wrote needs none of this.
+    pub fn sent_by(peer_id: PeerId, sent: &str, relay_urls: &[RelayUrl]) -> Option<Self> {
+        let given = parse_node_addr(sent).ok()?;
+        let usable = given.peer_id == peer_id
+            && matches!(given.addr, HostAddr::Ip(_))
+            && relay_allowed(relay_urls, given.relay.as_ref()?);
+        usable.then_some(given)
+    }
+
     /// Say which relay the peer is connected to.
     #[must_use]
     pub fn with_relay(mut self, relay: RelayUrl) -> Self {
@@ -193,25 +209,64 @@ impl IrohPeer {
             })
     }
 
-    /// The IP addresses to dial, primary first. A host name that does not
-    /// resolve is an error only if there is no other address; with another
-    /// one its lookup may take 3 s.
-    pub async fn resolve_addrs(&self) -> std::io::Result<Vec<SocketAddr>> {
-        if self.extra_addrs.is_empty() {
-            return self.addr.resolve().await;
-        }
-        let mut out = Vec::new();
-        let mut failed = None;
+    /// The IP addresses to dial, primary first. All host names are looked up
+    /// at the same time. A name that does not resolve is an error only if
+    /// there is no other address; as soon as there is one, or with
+    /// `other_path` (the peer can also be reached without an address, over a
+    /// relay), the lookups end after 1 s.
+    pub async fn resolve_addrs(&self, other_path: bool) -> std::io::Result<Vec<SocketAddr>> {
+        self.resolve_with(other_path, |addr| async move { addr.resolve().await })
+            .await
+    }
+
+    async fn resolve_with<F>(
+        &self,
+        other_path: bool,
+        lookup: impl Fn(HostAddr) -> F,
+    ) -> std::io::Result<Vec<SocketAddr>>
+    where
+        F: Future<Output = std::io::Result<Vec<SocketAddr>>> + Send + 'static,
+    {
+        let mut found: Vec<Vec<SocketAddr>> = Vec::new();
+        let mut lookups = JoinSet::new();
         for addr in std::iter::once(&self.addr).chain(&self.extra_addrs) {
-            match tokio::time::timeout(LOOKUP_LIMIT, addr.resolve()).await {
-                Ok(Ok(found)) => out.extend(found),
-                Ok(Err(e)) => failed = Some(e),
-                Err(_) => failed = Some(std::io::ErrorKind::TimedOut.into()),
+            found.push(match addr {
+                HostAddr::Ip(a) => vec![*a],
+                HostAddr::Name { .. } => {
+                    let (at, lookup) = (found.len(), lookup(addr.clone()));
+                    lookups.spawn(async move { (at, lookup.await) });
+                    Vec::new()
+                }
+            });
+        }
+        let mut failed = None;
+        let mut late = std::pin::pin!(tokio::time::sleep(LOOKUP_LIMIT));
+        let mut waited = false;
+        while !(waited && (other_path || found.iter().any(|f| !f.is_empty()))) {
+            tokio::select! {
+                biased;
+                next = lookups.join_next() => match next {
+                    None => break,
+                    Some(Ok((at, Ok(addrs)))) => found[at] = addrs,
+                    Some(Ok((_, Err(e)))) => failed = Some(e),
+                    Some(Err(e)) => failed = Some(std::io::Error::other(e)),
+                },
+                () = &mut late, if !waited => waited = true,
             }
         }
-        match failed {
-            Some(e) if out.is_empty() => Err(e),
-            _ => Ok(out),
+        let found: Vec<SocketAddr> = found.into_iter().flatten().collect();
+        if found.is_empty() {
+            return Err(failed.unwrap_or_else(|| std::io::ErrorKind::TimedOut.into()));
+        }
+        Ok(found)
+    }
+
+    /// Add `self` to `peers`. An entry of the same peer that is there already
+    /// gets its addresses ([`IrohPeer::merge`]).
+    pub fn merge_into(self, peers: &mut Vec<Self>) {
+        match peers.iter_mut().find(|p| p.peer_id == self.peer_id) {
+            Some(known) => known.merge(self),
+            None => peers.push(self),
         }
     }
 
@@ -250,6 +305,22 @@ pub fn parse_relay_url(s: &str) -> Result<RelayUrl, MeshIrohError> {
         ));
     }
     Ok(url)
+}
+
+/// The public relays of n0, the company behind iroh: what
+/// [`crate::MeshIrohConfig::relay_urls`] means when it is empty.
+pub fn public_relays() -> Vec<RelayUrl> {
+    RelayMode::Default.relay_map().urls()
+}
+
+/// Whether a node with these `relay_urls` may use `relay`, which another
+/// device named: it is one of them or, if there are none, one of
+/// [`public_relays`]. The whole URL is compared.
+pub fn relay_allowed(relay_urls: &[RelayUrl], relay: &RelayUrl) -> bool {
+    if relay_urls.is_empty() {
+        return RelayMode::Default.relay_map().contains(relay);
+    }
+    relay_urls.contains(relay)
 }
 
 /// Render a `<pubkey-hex>@<host>:<port>` long address.
@@ -430,14 +501,57 @@ mod tests {
             .with_addr(other)
             .with_addr(other)
             .with_addr(base);
-        assert_eq!(peer.resolve_addrs().await.unwrap(), [base, other]);
+        assert_eq!(peer.resolve_addrs(false).await.unwrap(), [base, other]);
+    }
+
+    /// Without `relay_urls` only the public relays may be used, whatever
+    /// another device names.
+    #[test]
+    fn an_address_that_a_device_sent_names_an_allowed_relay_and_an_ip() {
+        let key = [7u8; 32];
+        let id = PeerId::from_public_key_bytes(&key);
+        let own = [parse_relay_url("https://relay.example").unwrap()];
+        let public = public_relays();
+        assert!(!public.is_empty());
+        let sent =
+            |host: &str, relay: &str| format!("{}@{host}:41641?relay={relay}", hex::encode(key));
+        let used = |sent: &str, urls: &[RelayUrl]| IrohPeer::sent_by(id, sent, urls).is_some();
+        for relay in &public {
+            let sent = sent("192.0.2.1", relay.as_str());
+            assert!(used(&sent, &[]), "{relay}");
+            assert!(!used(&sent, &own), "{relay}");
+            assert_eq!(
+                IrohPeer::sent_by(id, &sent, &[]).unwrap().to_node_addr(),
+                sent
+            );
+            let http = sent.replace("https://", "http://");
+            assert!(!used(&http, &[]), "{http}");
+            let port = format!("{}:444/", sent.trim_end_matches('/'));
+            assert!(!used(&port, &[]), "{port}");
+        }
+        for relay in [
+            "https://relay.example/",
+            "http://relay.example/",
+            "http://127.0.0.1:8080/",
+            "http://169.254.169.254/",
+            "https://192.168.1.1/",
+        ] {
+            assert!(!used(&sent("192.0.2.1", relay), &[]), "{relay}");
+        }
+        let listed = sent("192.0.2.1", "https://relay.example/");
+        assert!(used(&listed, &own));
+        assert!(!used(&sent("host.example", "https://relay.example/"), &own));
+        assert!(!used(listed.split('?').next().unwrap(), &own), "no relay");
+        let other = PeerId::from_public_key_bytes(&[8; 32]);
+        assert_eq!(IrohPeer::sent_by(other, &listed, &own), None);
+        assert_eq!(IrohPeer::sent_by(id, "nonsense", &own), None);
     }
 
     #[tokio::test]
     async fn another_entry_for_a_peer_adds_its_address_and_relay() {
         let entry = |rest: &str| parse_node_addr(&format!("{}@{rest}", "3c".repeat(32))).unwrap();
         let mut peer = entry("nothing.invalid:1");
-        assert!(peer.resolve_addrs().await.is_err());
+        assert!(peer.resolve_addrs(false).await.is_err());
         peer.merge(entry("127.0.0.1:2?relay=https://relay.example"));
         peer.merge(entry("127.0.0.1:2?relay=https://other.example"));
         assert_eq!(peer.extra_addrs, ["127.0.0.1:2".parse().unwrap()]);
@@ -446,10 +560,84 @@ mod tests {
             entry("127.0.0.1:2?relay=https://relay.example").relay
         );
         assert_eq!(
-            peer.resolve_addrs().await.unwrap(),
+            peer.resolve_addrs(false).await.unwrap(),
             ["127.0.0.1:2".parse().unwrap()],
             "a name without an address does not stop the dial"
         );
+    }
+
+    fn at(address: &str) -> SocketAddr {
+        address.parse().unwrap()
+    }
+
+    /// Names whose lookup never ends, answers after half a second, fails, and
+    /// answers after 60 s.
+    async fn pretend_lookup(addr: HostAddr) -> std::io::Result<Vec<SocketAddr>> {
+        let HostAddr::Name { host, port } = addr else {
+            unreachable!("only names are looked up")
+        };
+        let wait = |s| tokio::time::sleep(Duration::from_secs_f64(s));
+        match host.as_str() {
+            "dead" => std::future::pending().await,
+            "quick" => wait(0.5).await,
+            "unknown" => return Err(std::io::Error::other("no such name")),
+            "slow" => wait(60.0).await,
+            other => panic!("{other}"),
+        }
+        Ok(vec![SocketAddr::from(([192, 0, 2, 1], port))])
+    }
+
+    fn named(entries: &[&str]) -> IrohPeer {
+        let key = "3c".repeat(32);
+        let mut peers = Vec::new();
+        for entry in entries {
+            let peer = parse_node_addr(&format!("{key}@{entry}")).unwrap();
+            peer.merge_into(&mut peers);
+        }
+        peers.pop().unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn names_without_an_answer_delay_the_other_addresses_once() {
+        let start = tokio::time::Instant::now();
+        let peer = named(&["dead:1", "dead:2", "dead:3", "quick:4", "192.0.2.9:5"]);
+        let found = peer.resolve_with(false, pretend_lookup).await.unwrap();
+        assert_eq!(found, [at("192.0.2.1:4"), at("192.0.2.9:5")]);
+        assert_eq!(start.elapsed().as_secs(), LOOKUP_LIMIT.as_secs());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_only_name_may_take_longer_unless_there_is_another_path() {
+        let start = tokio::time::Instant::now();
+        let peer = named(&["slow:1", "unknown:2"]);
+        let found = peer.resolve_with(false, pretend_lookup).await.unwrap();
+        assert_eq!(found, [at("192.0.2.1:1")]);
+        assert_eq!(start.elapsed().as_secs(), 60);
+
+        let start = tokio::time::Instant::now();
+        assert!(peer.resolve_with(true, pretend_lookup).await.is_err());
+        assert_eq!(start.elapsed().as_secs(), LOOKUP_LIMIT.as_secs());
+
+        let start = tokio::time::Instant::now();
+        let unknown = named(&["unknown:1"]);
+        let err = unknown.resolve_with(true, pretend_lookup).await;
+        assert_eq!(err.unwrap_err().to_string(), "no such name");
+        assert_eq!(start.elapsed().as_secs(), 0, "no need to wait");
+    }
+
+    #[test]
+    fn entries_of_one_peer_are_merged_and_others_are_kept_apart() {
+        let mut peers = Vec::new();
+        for (key, port) in [(1u8, 1u16), (2, 2), (1, 3)] {
+            let addr = SocketAddr::from(([192, 0, 2, 1], port));
+            IrohPeer::new([key; 32], addr).merge_into(&mut peers);
+        }
+        assert_eq!(peers.len(), 2);
+        assert_eq!(
+            peers[0].addrs().map(|a| a.port()).collect::<Vec<_>>(),
+            [1, 3]
+        );
+        assert_eq!(peers[1].addrs().map(|a| a.port()).collect::<Vec<_>>(), [2]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Status
 
-Snapshot of the code on `claude/pensive-darwin-8e8jd5` at commit `e730112`.
+Snapshot of the code on `claude/pensive-darwin-8e8jd5` at commit `834c4467`.
 `main` is still at `43cdef5`, the commit this work started from. Nothing is
 tagged or released.
 
@@ -8,30 +8,34 @@ tagged or released.
 
 | Commit | Check | Result |
 |---|---|---|
-| `e730112` | formatting (`cargo fmt --check`) | clean |
-| `e730112` | clippy, warnings are errors | clean |
-| `e730112` | complete test suite (`cargo nextest`) | 2,616 passed, 0 failed, 8 skipped |
-| `e730112` | the 5 skipped tests that need multicast, in a private network namespace | 5 passed |
-| `e730112` | doc tests | 5 passed, 0 failed, 4 ignored |
-| `e730112` | rustdoc, warnings are errors | clean |
+| `834c4467` | formatting (`cargo fmt --check`) | clean |
+| `834c4467` | clippy, warnings are errors | clean |
+| `834c4467` | complete test suite (`cargo nextest`) | 3,419 passed, 0 failed, 8 skipped |
+| `834c4467` | 7 of the 8 skipped tests: they need multicast, and ran in a private network namespace | 7 passed |
+| `834c4467` | doc tests | 5 passed, 0 failed, 4 ignored |
+| `834c4467` | rustdoc, warnings are errors | clean |
 | `43cdef5` | complete test suite, for comparison | 624 passed, 0 failed, 28 ignored |
 
 What these numbers do not cover:
 
-- Later commits on this branch changed only documents.
+- The code changed after `834c4467`. The complete check of the newer code is running,
+  and this table is updated when it has ended.
 - All results come from Linux. Continuous integration on macOS and on ARM has
   not run on this branch.
-- The work merged since `ee12512` is still being reviewed independently.
+- Independent reviewers have read all work merged up to `834c4467`. Most of their
+  findings are corrected; work on the last ones is not finished.
 - No test ran on several physical machines. Tests with two nodes run two daemons
-  or two endpoints on one machine.
-- 8 tests are ignored on `e730112`. Five need a network with multicast (mDNS
-  discovery and pairing); no CI job runs them yet. Three are empty and test
-  nothing: `pair_round_trip_happy_path` and `pair_wrong_code_aborts`, whose
-  subjects other tests cover with two processes, and
+  or two endpoints on one machine. The scripts in `scripts/acceptance`
+  ([`docs/testing.md`](docs/testing.md)) use separate networks, a private tailnet and
+  a real Docker daemon on one machine; they pass there.
+- 8 tests are ignored on `834c4467`. Seven need a network with multicast (mDNS
+  discovery and pairing); no CI job runs them yet. One is empty and tests nothing:
   `mesh_peers_merges_sighted_and_trusted`.
+- The machines that ran these tests cannot put memory and process limits on a
+  control group. The tests of these limits pass there without testing them.
 
 The trust footprint (`cargo xtask loc-budget`, CI job `trust-footprint`) is
-19,127 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust
+24,435 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust
 1.91.1.
 
 ## Acceptance matrix (architecture.md §16)
@@ -62,7 +66,7 @@ For two IDs the local test checks less than the ID states:
 | `entangle-signing` | Signs and verifies plugin packages, manages the keyring, calls cosign, and splits and combines keys (Shamir) |
 | `entangle-wit` | Defines the plugin interfaces as WIT packages: `entangle:plugin@0.1.0` and `entangle:integrity@0.1.0` (the `metric` interface) |
 | `entangle-sdk` | Helps plugin authors with guest-side functions and the `entangle_plugin!` macro |
-| `entangle-host` | Runs wasm plugins with Wasmtime and WASI 0.2 and gives them the storage and network access that was granted |
+| `entangle-host` | Runs wasm plugins with Wasmtime 36 (a release line with long-term support) and WASI 0.2, and gives them the storage and network access that was granted |
 | `entangle-broker` | Decides which capabilities a plugin gets, records each decision, and revokes grants |
 | `entangle-ipc` | Passes messages between parts of the daemon by topic |
 | `entangle-core` | Turns a panic or an ended task in core code into a clean stop of the daemon |
@@ -123,7 +127,8 @@ Each item has tests in the workspace. Details are in
 ### Daemon
 
 - One daemon owns a socket and a state directory; a second one is refused
-  (`ENTANGLE-E0868`). RPC clients need a token that the daemon writes at each
+  (`ENTANGLE-E0868`), and so are commands that must not run beside a daemon they
+  cannot ask (`ENTANGLE-E0879`). RPC clients need a token that the daemon writes at each
   start.
 - A panic in core code, or a core task that ends, stops the daemon with status 70
   so that the service manager restarts it. A panic in one plugin call fails only
@@ -143,6 +148,10 @@ Each item has tests in the workspace. Details are in
 - Every load checks the Ed25519 signature against the keyring, which is read
   again each time. An operator can also require a cosign signature
   (`[trust] require_cosign`).
+- `entangle trust revoke` stops a publisher key on this node: a running daemon
+  unloads its plugins at once, running calls have 10 s to finish, and nothing signed
+  with the key is accepted until `entangle trust lift`. A signed file carries the
+  revocations to a paired node, whose operator confirms them.
 - A plugin gets only the capabilities that its manifest declares. Loading it grants
   all of them without a question to you, except those that the tier ceiling or
   `[security] deny_capabilities` refuses. Read the manifest before you load a plugin.
@@ -157,7 +166,8 @@ Each item has tests in the workspace. Details are in
   pass `--accept-new-capabilities`.
 - Loaded plugins come back after a restart. A new version replaces a loaded one
   while running calls finish on the old one. Lazy activation, idle teardown and a
-  cache of compiled components exist.
+  cache of compiled components exist. While the daemon is idle it compiles installed
+  packages ahead of their first load, within limits for their size.
 - `entangle security set-max-tier` saves a new tier ceiling before it applies it.
   Lowering it unloads the plugins above it, after a question or with
   `--force-unload`. A call or stream of a wasm plugin that runs on a network grant is
@@ -166,12 +176,17 @@ Each item has tests in the workspace. Details are in
   `[plugins] disabled`. To use one again, raise the ceiling, run
   `entangle plugins enable` and load it.
 - Native plugins run in a Linux sandbox: Landlock, seccomp, user and network
-  namespaces, `no_new_privs`, resource limits. A host without a sandbox primitive
-  refuses them (`ENTANGLE-E0700`) unless the operator allows it.
+  namespaces, `no_new_privs`, limits on memory, processes, file size and CPU time
+  (`docs/operations.md` §12). With `net.lan` or `net.wan` they reach
+  only the destinations that were granted, through a proxy of the daemon. A host
+  without a sandbox primitive refuses them (`ENTANGLE-E0700`), and a host that cannot
+  enforce a network grant refuses the plugins that have one (`ENTANGLE-E0672`), unless
+  the operator allows it.
 - `plugins/docker` lets an agent list containers, read logs, and run, start, stop
   and remove its own containers from images that the operator named. Without a
-  `docker.toml` that names images, no image runs. By default the plugin may read the
-  logs of every container on the host; `logs = "own"` limits this to its own.
+  `docker.toml` that names images, no image runs. It reads the logs of its own
+  containers; `logs = "all"` adds those of every container on the host. Only callers
+  on the same node can use it: a task from a peer is refused.
 - Installs work from the catalog, an OCI registry, a mirror, an `https://` URL, a
   file, or an offline pack (`entangle pack`). Downgrades need a flag.
 - With the default build options, the same source and signing key give the same
@@ -183,8 +198,11 @@ Each item has tests in the workspace. Details are in
 ### Pairing and trust
 
 - Two devices pair with a 6-digit code over the network, or by copy and paste.
-  Each side shows both fingerprints. Each side issues the other a capability
-  token.
+  Each side shows both fingerprints, and both users must agree; if one refuses,
+  neither device stores anything. Each side issues the other a capability token.
+- With `mesh.tailscale` enabled on both, devices also find each other on the tailnet
+  to pair. Tests cover this with a stand-in for Tailscale and, in
+  `scripts/acceptance`, with a private tailnet.
 - A peer is `trusted`, `observer` (may connect, but neither submits nor gets work) or
   `revoked`. No command writes `observer`; it is set in `peers.toml`.
 - Changes of `peers.toml`, `revoked-tokens.toml` and `keyring.toml` take effect
@@ -213,6 +231,9 @@ Each item has tests in the workspace. Details are in
 - The scheduler tries the transports in the order of `[mesh] transports`.
   `[mesh] preferred` and `[mesh.overrides]` change it. It moves on only when
   connecting fails.
+- With `iroh` on, the daemon also listens on IPv6 and asks the router (UPnP, PCP,
+  NAT-PMP) to forward a UDP port to it. `[scheduler] port_mapping = false` turns the
+  request to the router off.
 - A transport that does not start is tried again. Unlisted peers are refused after
   the handshake, and the number of connections is limited. With `acl-mode =
   "trust-tailnet"` unlisted peers on the tailnet may connect, but they cannot run
@@ -220,12 +241,15 @@ Each item has tests in the workspace. Details are in
 
 ### Remote work
 
-- `entangle compute dispatch` runs a task on a paired node until the task's own
-  deadline, at most 5 minutes on the worker. It runs the task on this node if no
-  paired node is available and the task states no CPU or memory requirement, or if a
-  paired node is known but no transport runs. Replicas for which there is no paired node run here too.
-- A worker that sends nothing for 20 s counts as lost, and the task is retried, at
-  most 3 attempts in all by default (`--max-attempts`). A task that a worker answered
+- `entangle compute dispatch` runs a task on this node or on a paired one until the
+  task's own deadline, at most 5 minutes on a paired one. The nodes report their
+  hardware, load, cost and loaded plugins about every 20 s. A task goes to a node that
+  has the plugin and what the task asks for, a free node before a busy one, and to this
+  node if nothing else decides. If no node can run it, the error names what each one
+  lacks (`ENTANGLE-E0404`).
+- A worker that sends nothing for a third of the task's timeout (at least 6 s, at
+  most 20 s) counts as lost, and the task is retried, at most 3 attempts in all by
+  default (`--max-attempts`). A task that a worker answered
   with an error, or that ran into its timeout, is not retried. A missed deadline
   cancels the work.
 - A peer listed in `[scheduler] peers` stays a candidate while it is switched off. A
@@ -235,14 +259,16 @@ Each item has tests in the workspace. Details are in
 - `--workload a|b|b-federated|c` sets presets for `compute dispatch`;
   `compute stream` accepts only `a`.
 - `entangle compute stream` runs a streaming plugin on one node, with flow control
-  and signed chunks.
+  and signed chunks. A node runs at most 64 streams at once, 16 of one peer.
 - `entangle image dehaze` spreads the tiles of a photo over this machine and the
   trusted peers and can resume a batch.
 - Integrity policies: `Deterministic` (majority of equal hashes from distinct
   workers), `SemanticEquivalent` (a signed metric plugin compares the outputs) and
-  `TrustedExecutor`. By default 1 % of the results accepted under the first
-  two are selected to be checked again. These checks can lower a peer's reputation;
-  they never change a result that was already returned. There is no check if this
+  `TrustedExecutor`. A peer with several faults gets no task of that policy for 24 h;
+  this reputation is kept over a restart.
+- By default 1 % of the results accepted under the first two policies are selected to
+  be checked again. These checks can lower a peer's reputation; they never change a
+  result that was already returned. There is no check if this
   node's own plugin runtime produced the output or agreed with it, if no other
   executor is available, or if 4 checks run already (the default of
   `spot_check_max_concurrent`).
@@ -258,7 +284,15 @@ Each item has tests in the workspace. Details are in
   configuration file lists your own servers and records them as approved without
   asking; servers that are new or changed after that need consent.
 - On Linux with Landlock and seccomp the agent runs in a sandbox that limits files,
-  socket families and namespaces. `--no-sandbox` turns it off.
+  socket families, Unix sockets and namespaces. With network namespaces it reaches only
+  the gateway, the API hosts of the agent and the hosts that you allow (`--allow-host`,
+  `[agent] allow_hosts`); refused destinations are listed at the end of the session.
+  `--net open` and `--no-sandbox` turn these limits off.
+- The end of a session names the settings, hooks and servers of the agent that
+  changed during it.
+- A remote MCP server can get its request headers from a command that the gateway
+  runs outside the sandbox, with the same consent as the server. This was tested with
+  a mock server only.
 - `--entangle-tools` offers the loaded plugins as tools.
 
 ### Observability
@@ -275,21 +309,21 @@ Each item has tests in the workspace. Details are in
 |---|---|
 | Tested hosts | bubblewrap, Seatbelt and macOS log rotation have not run on a real host in this work. Hole punching between real home routers, and a real second machine, have not been tried |
 | Wasm plugins | Tier 1 to 3 only. The interface functions `init`, `activate`, `idle` and `shutdown` are not implemented. After a hot reload, calls to the old version's id run the new version |
-| Native plugins | `net.lan` and `net.wan` open the network as a whole, without a list of hosts. Address space (2 GiB), CPU time and open files (256) are limited for each process. The number of processes, disk use and the sum over all processes of a plugin are not limited. One-shot calls only |
+| Native plugins | A program that ignores the proxy variables has no network, and there is no UDP. The proxy does not look into TLS, and a granted host can be used to carry data out. Memory, CPU time and the number of processes are limited for a whole call only where systemd gives the daemon a control group. Elsewhere memory and CPU time are limited for each process, and the number of processes only on Linux 5.14 or later for a daemon that does not run as root. The size of each file is limited, the disk use of all files together is not. The control group limits for memory and processes have not run on a kernel yet. One-shot calls only |
 | Installing plugins | There is no review of the capabilities when a plugin is loaded for the first time |
-| Faults | A panic in work that a plugin call handed to another thread, or in the host while a metric plugin compares results, stops the daemon instead of failing the call. The `tailscale` accept loops are not supervised |
-| Revocation | It is local: other nodes are not told. Removing a publisher key does not stop its loaded plugins. A task that runs when its submitter loses its trust runs to its end, and so does a stream over `local` or `iroh`. Over `tailscale` with the default `acl-mode`, a stream of a removed or revoked peer ends at the next record from that peer (`ENTANGLE-E0648`) |
+| Faults | A panic in work that a plugin call handed to another thread, or in the host while a metric plugin compares results, stops the daemon instead of failing the call. If a background loop of the daemon ends, the daemon ends too, with status 70 |
+| Revocation | It is local: other nodes are not told; revoked publisher keys can be carried over as a signed file. `keyring remove` does not stop loaded plugins, `trust revoke` does. A task that runs when its submitter loses its trust runs to its end. A stream ends within seconds (`ENTANGLE-E0372`, or `ENTANGLE-E0648` over `tailscale`) |
 | Revocation of a capability | For wasm plugins, `capability.fetch` is refused at once and a running call that has network access is stopped within about 50 ms. Storage is withdrawn from the next call on. A native plugin is refused from its next call on; a call that already runs keeps its access. The grant returns when the plugin is loaded again; `deny_capabilities` denies for good |
-| Pairing | Each side is asked to confirm the fingerprints, unless `--yes` is given. A refusal in `entangle pair` is not sent to the other device; a pairing already stored there must be removed by hand with `entangle peers remove`. `entangle pair` over the network and `entangle diag pair` open their own endpoint with the default public relays of n0, the company behind iroh. `[mesh] transports`, `[scheduler] relay` and `relay_urls` do not change that; `entangle pair --manual` uses no network. Tokens from pairing have no expiry date. The tailnet is not searched for devices to pair; its address can be given with `--peer` |
-| `iroh` | A peer is found only by a configured address, not by its node id. The relay address is copied by hand. Relay fallback was tested with a local relay. By default the daemon uses the public relays of n0 while `iroh` is on; `relay_urls` names others and `relay = false` turns relays off. Pairing does not follow these settings, see above |
-| Placement | Load and cost of a peer are not measured. Peers known only from the tailnet or the configuration count as one core without memory or accelerators. The plugin must already be loaded on the worker |
-| Version mix | Nodes with different scheduler wire versions refuse each other's tasks (`ENTANGLE-E0330`); update them together |
+| Pairing | Over the network both devices need the same version of the pairing protocol. `--yes` accepts the fingerprints without a question. If the device that enters the code cannot store the pairing at the very end, the other one keeps its entry and says so; pair again then. `entangle pair` uses the relays that the daemon may use, and none without `iroh`; `entangle pair --manual` uses no network. Tokens from pairing have no expiry date |
+| `iroh` | A peer is found by a configured address, or by the address with a relay that it sent when the two were paired over the network, not by its node id. If the peer moves to another relay later, pair again or configure its new address. Relay fallback was tested with a local relay. By default the daemon uses the public relays of n0, the company behind iroh, while `iroh` is on; `relay_urls` names others and `relay = false` turns relays off |
+| Placement | Bandwidth is not measured. `task_slots` is advice: a full node still runs what it is given. Until its first report, and for as long as it runs a version without reports, a peer counts with its mDNS advert or as one core without memory or accelerators. The plugin must already be loaded on the node |
+| Version mix | Nodes with different scheduler wire versions refuse each other's tasks (`ENTANGLE-E0330`); update them together. Nodes with and without the present task timeouts work together, but an older worker reports only every 5 s that it is still working, so short timeouts have less margin there |
 | Streams | One node, started from the CLI and not through the daemon, without a retry by the CLI |
-| Integrity | `Attested` and `require_attested_inputs` need TEE hardware; `Attested` returns `ENTANGLE-E0304`. Reputation is kept in memory and not shared. Limits of the checks: `docs/operations.md` §11 |
-| Agent sandbox | An additional protection. Do not rely on it alone for an agent that you do not trust. It does not restrict network access or local Unix sockets, MCP servers run outside it, and there is none on macOS. On a kernel without Landlock the agent still starts, with a warning and without a limit on files, unless `--require-sandbox` is given. It was tried with test programs, not with a full interactive session |
-| Agent gateway | It does not cover servers that Codex plugins bring or that `/etc/opencode` configures; the session names them. The MCP servers of Claude Code plugins and claude.ai connectors are turned off during a session. The gateway does not log in with OAuth or a helper command, so servers that need this may refuse its requests. Aider, Cline and Continue are refused (`ENTANGLE-E0689`) |
+| Integrity | `Attested` and `require_attested_inputs` need TEE hardware; `Attested` returns `ENTANGLE-E0304`. Reputation is not shared with other nodes and not part of a backup. Limits of the checks: `docs/operations.md` §11 |
+| Agent sandbox | An additional protection. Do not rely on it alone for an agent that you do not trust. MCP servers run outside it. Without Landlock there is no limit on files, and without network namespaces (Ubuntu 23.10 and later need an AppArmor profile) the limit on hosts is incomplete; the agent then starts with a warning, unless `--require-sandbox` is given. On macOS the agent is confined only with `--require-sandbox`, by a Seatbelt profile that it can go around and that was not tried on a Mac. The CPU time of a whole session is limited for certain only with `--sandbox-cgroup` on Linux 6.12 or later. The lists of API hosts for Codex and OpenCode were not checked against a running session. It was tried with test programs, not with a full interactive session |
+| Agent gateway | It does not cover servers that Codex plugins bring or that `/etc/opencode` configures; the session names them. The MCP servers of Claude Code plugins and claude.ai connectors are turned off during a session. The gateway does not log in with OAuth, so servers that need this may refuse its requests. Aider, Cline and Continue are refused (`ENTANGLE-E0689`) |
 | Image dehazing | The speed-up over several machines was not measured. Camera RAW needs LibRaw and was tested with a stand-in converter |
-| Local inference server | `[runtime.inference]` and its client exist, are off by default and are not connected to streams, so peers cannot use a model |
+| Local inference server | `[runtime.inference]` and its client exist, are off by default and are not connected to streams, so peers cannot use a model. On Linux a server that runs as another user than the daemon or root must be named with `server_uid`; on macOS this is not checked |
 | Cosign for plugins | Tested with a stand-in program only |
 | Backup | Plugins, their data and the publisher keys made with `entangle keys gen` (`~/.entangle/publishers/`) are not in the archive; `config.toml` is only with `--include-config` |
 | Logs and traces | The daemon's buffers are in memory and are empty after a restart |
@@ -303,30 +337,25 @@ Planned. If a part of an item exists already, the item says so.
 
 **Plugins and installation**
 
-- A command that revokes a publisher key, stops its plugins and exports a signed
-  revocation; later, paired nodes receive it as a proposal that their operator
-  confirms
+- Revocations of publisher keys that reach paired nodes by themselves, as a proposal
+  that their operator confirms. Today they are carried over as a file
 - Review and consent before the first install of a plugin. For a new version of a
   loaded plugin, added capabilities need a flag already
 - Keeping the old package until the new one has loaded; `entangle audit diff`, which
   compares two versions
 - Grants that a plugin requests while it runs and the operator approves or denies
 - The lifecycle functions of the plugin interface, tier-4 wasm plugins, one memory
-  limit for all calls together, and `[limits]` in the manifest
-- Limits on the number of processes, on disk use, and on memory and CPU of all
-  processes of a native plugin or agent together. Limits for each process exist:
-  memory, CPU time and open files for native plugins; memory and open files for
-  agents, by flag
-- A list of allowed hosts and sockets for native plugins and agents
+  limit for all calls together, and `[limits]` in the manifest of wasm plugins
+- A limit on the disk use of all files of a native plugin, and a share of the CPU
+  time instead of a total
+- A list of allowed Unix sockets for agents. Today `--allow-unix-sockets` opens every
+  socket that has a path
 - Streaming native plugins
 - Plugins that send a task to a paired peer or call a tool of an agent session
 - `entangle upgrade`, deb and rpm packages, a riscv64 build
 
 **Mesh**
 
-- Telling the other device when a pairing is refused. Each side can refuse already,
-  but the other side may have stored the pairing
-- Device search on the tailnet when pairing
 - Expiry and renewal of pairing tokens; measured membership
 - Replacing the identity key of a node while keeping its pairings
 - Dialling a peer by node id through a lookup service that the operator chooses
@@ -338,15 +367,10 @@ Planned. If a part of an item exists already, the item says so.
 
 **Scheduler**
 
-- Placement by measured load, cost and installed plugins, with reputation as part of
-  the score and this node as a candidate. The measured round trip counts already,
-  and replicas and retries skip peers that are excluded because of their reputation
-- Reputation that survives a restart
 - Tasks that name the digest of the component they run; all policy options in the
   CLI and in RPC; a repeated run for flaky tests in workload preset C
 - Streams through the daemon with choice of the worker, retry and a transcript that
-  can be verified; streams that end when trust ends on every transport (over
-  `tailscale` they do with the default `acl-mode`)
+  can be verified
 - Large inputs and components sent by digest between paired nodes
 - Running a Rust test suite over the mesh
 - A local inference server offered as a stream to trusted peers
@@ -356,8 +380,6 @@ Planned. If a part of an item exists already, the item says so.
 
 - Backup of plugins and their data, and further checks in `restore`
 - Clearer remedies in the messages of `init`, `wrapper` and `doctor`
-- Scripts that prove recovery after a network loss or a daemon restart, and that
-  check a release archive
 - One stable code for every error, listed in one document
 - Recorded reviews of dependencies. `supply-chain/` holds the configuration
   of cargo-vet, but no certifications
@@ -375,15 +397,21 @@ generated, and `install.sh` and Homebrew need a published release.
 
 | Workflow | Purpose |
 |---|---|
-| `ci.yml` | fmt, clippy, tests (Ubuntu 24.04 on x86_64 and ARM, macOS 15 on ARM and Intel), wasm and fixture builds, docs, cargo-deny, trust footprint, container smoke test, release scripts. Runs for pushes to `main` and for pull requests |
+| `ci.yml` | fmt, clippy, tests (Ubuntu 24.04 on x86_64 and ARM, macOS 15 on ARM and Intel), wasm and fixture builds, tests and one call of every catalog plugin, docs and links, cargo-deny, trust footprint, container smoke test, release scripts. Runs for pushes to `main` and for pull requests |
 | `release.yml` | for a `v*` tag: builds four targets, each on two machines, compares them, signs them with cosign and creates a draft |
-| `publish-release.yml` | started by hand: checks the CI results of the commit and both signatures, then publishes the draft and the container image |
+| `publish-release.yml` | started by hand: checks that the commit is on `main`, its CI results, current advisories, the files and both signatures, then publishes the draft and the container image |
 | `reproducibility.yml` | package reproducibility on one host and across macOS 15, Ubuntu 22.04 and 24.04 |
 | `advisories.yml` | daily check of every lockfile against the RustSec database |
+| `acceptance.yml` | weekly, on x86_64: the acceptance scripts of `docs/testing.md` |
 | `bus-factor.yml` | weekly; fails by design while each role in `docs/maintainers/roles.toml` has one holder |
 
 A release also needs a rotation note that is at most 35 days old and names two
 holders for each role.
+
+`tests/fixtures/biscuit6-dalek2` holds keys, signatures and tokens that an earlier
+build of this repository made for tests. The tests of six crates check with them that
+such files still work. The private keys there protect nothing; a secret scanner may
+report them.
 
 ## Read next
 

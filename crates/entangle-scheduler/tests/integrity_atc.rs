@@ -1292,19 +1292,21 @@ async fn stdlib_metric_components_match_their_documented_math() {
     assert_eq!(registry.instantiations(&cosine), 6);
 
     // image-ssim: decodes inside the component. The expected value is the one
-    // the plugin's own tests check against scikit-image.
+    // the plugin's own tests check against scikit-image for the same two files.
     let (ssim, _d4) = load(
         "metric-image-ssim",
         fixture("tests/fixtures/metric-image-ssim.wasm"),
     );
-    let jpeg = |name: &str| fixture(&format!("../../plugins/metric-image-ssim/testdata/{name}"));
-    let (baseline, coarse) = (jpeg("baseline.jpg"), jpeg("coarse.jpg"));
+    let image = |name: &str| fixture(&format!("../../plugins/metric-image-ssim/testdata/{name}"));
+    let (pattern, noisy) = (image("pattern.png"), image("noisy.png"));
+    let d = registry.compare(&ssim, &pattern, &noisy).await.unwrap();
+    assert!((d - 0.007_338_569_695_373).abs() < 1e-10, "{d}");
+    // JPEG is decoded too. Decoders round differently, so only zero is exact.
+    let baseline = image("baseline.jpg");
     assert_eq!(
         registry.compare(&ssim, &baseline, &baseline).await.unwrap(),
         0.0
     );
-    let d = registry.compare(&ssim, &baseline, &coarse).await.unwrap();
-    assert!(d > 0.02 && d < 0.1, "{d}");
     assert_eq!(
         registry
             .compare(&ssim, &baseline, b"not an image")
@@ -1330,6 +1332,38 @@ async fn stdlib_metric_components_match_their_documented_math() {
         registry.compare(&kl, b"[]", b"text").await.unwrap(),
         f64::INFINITY
     );
+}
+
+/// The densest output `metric-logprob-kl` accepts, 4 MiB of one-token
+/// positions, stays under the host's memory ceiling for a metric.
+#[tokio::test(flavor = "multi_thread")]
+async fn logprob_kl_reads_its_densest_input_within_the_default_memory() {
+    let publisher = IdentityKeyPair::generate();
+    // The default ceiling (`DEFAULT_METRIC_MEMORY_BYTES`). The time budget is
+    // longer than the default, so that a busy machine does not fail the test.
+    let limits = entangle_host::state::ResourceLimits {
+        memory_bytes: 256 * 1024 * 1024,
+        ..Default::default()
+    };
+    let registry = entangle_runtime::MetricRegistry::new(
+        Arc::new(parking_lot::RwLock::new(keyring_for(&publisher))),
+        "stdlib-check",
+    )
+    .with_limits(120_000, limits);
+    let dir = tempfile::tempdir().unwrap();
+    let wasm = fixture("tests/fixtures/metric-logprob-kl.wasm");
+    write_package(dir.path(), &publisher, "metric-logprob-kl", 2, &wasm);
+    let kl = registry.load_from_dir(dir.path()).unwrap();
+
+    let position = r#"{"":0}"#;
+    let count = (4 * 1024 * 1024 - 1) / (position.len() + 1);
+    let dense = format!("[{}]", vec![position; count].join(","));
+    assert!(dense.len() <= 4 * 1024 * 1024);
+    let d = registry
+        .compare(&kl, dense.as_bytes(), dense.as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(d, 0.0);
 }
 
 /// A worker refuses a work unit whose metric reference names one publisher

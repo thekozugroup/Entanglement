@@ -35,10 +35,11 @@ Run from within `crates/entangle-host/tests/fixtures/`, or adjust the relative p
 **Purpose**: Stable binary artifact used by `capabilities.rs` (and by
 `entangle-runtime/tests/wasm_capabilities.rs`, `entangle-bin/tests/perms_rpc.rs`)
 to check what capability grants let a plugin do. The input is a script, one
-command per line (`write`, `read`, `mkdir`, `ls`, `symlink`, `connect`,
-`listen`, `udp`, `udprecv`, `resolve`, `fetch`, `release`, `info`); the output has one
-`ok[:detail]` or `err:<kind>:<message>` line per command. See the table at
-the top of its `src/lib.rs`.
+command per line (`write`, `read`, `mkdir`, `ls`, `symlink`, `rename`, `link`,
+`rm`, `rmdir`, `truncate`, `touch`, `connect`, `listen`, `udp`, `udprecv`,
+`resolve`, `fetch`, `release`, `info`); the output has one `ok[:detail]` or
+`err:<kind>:<message>` line per command. See the table at the top of its
+`src/lib.rs`.
 
 **Source**: `crates/entangle-host/fixtures-src/caps-probe/`
 
@@ -47,7 +48,11 @@ the top of its `src/lib.rs`.
 bash ../../fixtures-src/caps-probe/build.sh
 ```
 The build is reproducible: rebuilding from the committed source yields a
-byte-identical file.
+byte-identical file, but only at the same path, because the path of
+`entangle-sdk` goes into the symbol names, which decide the order of the
+functions. The committed file is the one that CI builds, at
+`/home/runner/work/Entanglement/Entanglement`. To get it elsewhere, bind-mount the
+checkout there first (`mount --bind`).
 
 ## stream-caps-probe.wasm
 

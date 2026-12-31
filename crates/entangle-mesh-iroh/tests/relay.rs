@@ -74,6 +74,31 @@ async fn a_peer_without_a_direct_path_is_reached_over_its_relay() {
     b.shutdown().await;
 }
 
+/// A laptop that left the network of the peer: the name is not known here,
+/// and the relay is enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_whose_name_is_not_found_is_reached_over_its_relay() {
+    let (_server, url) = relay().await;
+    let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (b, _) = echo_behind(&url, &silent).await;
+    let key = hex::encode(b.local_public_key());
+    let named = |rest: &str| parse_node_addr(&format!("{key}@studio.invalid:41641{rest}")).unwrap();
+
+    let config = MeshIrohConfig {
+        connect_timeout: Duration::from_secs(30),
+        ..config(Some(&url))
+    };
+    let a = MeshIroh::start(config, &IdentityKeyPair::generate())
+        .await
+        .unwrap();
+    let err = a.connect(&named("")).await.unwrap_err();
+    assert!(err.to_string().contains("cannot be looked up"), "{err}");
+    let relayed = named(&format!("?relay={url}"));
+    let answer = a.request(&relayed, b"over the relay").await.unwrap();
+    assert_eq!(answer, b"over the relay");
+    b.shutdown().await;
+}
+
 /// The address an endpoint shows for itself names its relay, so it can be
 /// copied to a peer as it is.
 #[tokio::test(flavor = "multi_thread")]

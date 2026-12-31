@@ -1,0 +1,59 @@
+name: Acceptance
+
+# Runs the scripts of scripts/acceptance against real networks, a real tailnet
+# and a real Docker daemon. They take minutes and need root, so they do not run
+# for every push. docs/testing.md describes them.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 6'
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    name: acceptance scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
+        with:
+          toolchain: "1.91.1"
+          # The release archive's walkthrough compiles examples/hash-it.
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          workspaces: |
+            .
+            examples/hash-it
+            plugins/docker
+      - name: Install b3sum
+        run: sudo apt-get update && sudo apt-get install -y b3sum
+      - name: Test the helpers of the scripts
+        run: python3 -m unittest discover -s scripts/tests
+      - run: cargo build --locked -p entangle-cli -p entangle-bin
+      - run: cargo build --locked -p entangle-mesh-iroh --example relay
+      # Each script runs, also if one before it failed.
+      - name: LAN, NAT and relay
+        if: '!cancelled()'
+        run: sudo scripts/acceptance/lan.py --json "$RUNNER_TEMP/lan.json"
+      - name: Tailnet
+        if: '!cancelled()'
+        run: sudo scripts/acceptance/tailnet.py --json "$RUNNER_TEMP/tailnet.json"
+      - name: Docker plugin
+        if: '!cancelled()'
+        run: scripts/acceptance/docker-plugin.py --json "$RUNNER_TEMP/docker-plugin.json"
+      - name: Release archive
+        if: '!cancelled()'
+        run: scripts/acceptance/release-archive.py --build-from target/debug --json "$RUNNER_TEMP/release-archive.json"
+      - name: Show the reports
+        if: '!cancelled()'
+        run: |
+          for report in "$RUNNER_TEMP"/*.json; do
+            printf '\n%s\n' "$report"
+            cat "$report"
+          done

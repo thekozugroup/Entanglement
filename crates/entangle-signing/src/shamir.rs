@@ -35,8 +35,6 @@
 //! [`wipe`]. Copies on the stack and in other crates (PEM parsing) are not
 //! covered.
 
-use rand_core::{CryptoRng, RngCore};
-
 /// Number of check bytes appended to the secret before sharing.
 const CHECK_LEN: usize = 4;
 /// Share wire-format version.
@@ -221,16 +219,6 @@ fn check_bytes(secret: &[u8]) -> [u8; CHECK_LEN] {
 /// Split `secret` into `shares` shares, any `threshold` of which reconstruct
 /// it. Uses the operating-system RNG.
 pub fn split(secret: &[u8], threshold: u8, shares: u8) -> Result<Vec<Share>, ShamirError> {
-    split_with_rng(secret, threshold, shares, &mut rand_core::OsRng)
-}
-
-/// [`split`] with a caller-supplied cryptographic RNG.
-pub fn split_with_rng<R: RngCore + CryptoRng>(
-    secret: &[u8],
-    threshold: u8,
-    shares: u8,
-    rng: &mut R,
-) -> Result<Vec<Share>, ShamirError> {
     if threshold < 2 {
         return Err(ShamirError::InvalidParameters(
             "threshold must be at least 2 (a threshold of 1 is the secret itself)".into(),
@@ -250,7 +238,7 @@ pub fn split_with_rng<R: RngCore + CryptoRng>(
     payload.0.extend_from_slice(&check_bytes(secret));
 
     let mut set_id = [0u8; 4];
-    rng.fill_bytes(&mut set_id);
+    getrandom::fill(&mut set_id).expect("the operating system supplies random bytes");
 
     let mut out: Vec<Share> = (1..=shares)
         .map(|index| Share {
@@ -263,7 +251,7 @@ pub fn split_with_rng<R: RngCore + CryptoRng>(
     let mut coeffs = Wiped(vec![0u8; usize::from(threshold)]);
     for &byte in &payload.0 {
         coeffs.0[0] = byte;
-        rng.fill_bytes(&mut coeffs.0[1..]);
+        getrandom::fill(&mut coeffs.0[1..]).expect("the operating system supplies random bytes");
         for share in &mut out {
             share.data.push(eval(&coeffs.0, share.index));
         }

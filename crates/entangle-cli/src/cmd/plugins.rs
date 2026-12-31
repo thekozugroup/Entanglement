@@ -21,7 +21,6 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use clap::{Args, Subcommand};
 use entangle_rpc::{Client as RpcClient, RpcError};
 use entangle_runtime::Kernel;
-use entangle_signing::Keyring;
 use entangle_types::plugin_id::PluginId;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -401,7 +400,7 @@ pub async fn run(args: PluginsArgs) -> anyhow::Result<()> {
             force,
         }),
         PluginsCmd::Enable { plugin_id } => enable_plugin(&plugin_id),
-        PluginsCmd::Disable { plugin_id } => disable_plugin(&plugin_id),
+        PluginsCmd::Disable { plugin_id } => disable_plugin(&plugin_id).await,
         PluginsCmd::Build {
             dir,
             key,
@@ -695,7 +694,7 @@ use crate::daemon_not_running_error;
 
 fn build_kernel() -> anyhow::Result<Kernel> {
     let kr_path = config::keyring_path();
-    let keyring = Keyring::load(&kr_path)?;
+    let keyring = config::load_keyring(&kr_path)?;
     let kernel = Kernel::new(config::kernel_config()?, keyring)?;
     Ok(kernel)
 }
@@ -936,8 +935,23 @@ fn parse_plugin_id(raw: &str) -> anyhow::Result<PluginId> {
     })
 }
 
-fn disable_plugin(raw: &str) -> anyhow::Result<()> {
+async fn disable_plugin(raw: &str) -> anyhow::Result<()> {
+    use crate::daemon::{find_daemon, Daemon};
     let id = parse_plugin_id(raw)?.to_string();
+    // A running daemon reads the list before each load. One that is starting
+    // has read it already and is loading the plugins of its last run.
+    // Which answer it gives does not matter, so a busy one is good enough.
+    let client = rpc_client();
+    let listens = || async {
+        match client.version().await {
+            Err(e @ RpcError::DaemonNotRunning(_)) => Err(e),
+            _ => Ok(()),
+        }
+    };
+    let _no_daemon_starts = match find_daemon(listens).await? {
+        Daemon::Running(()) => None,
+        Daemon::Stopped(lock) => Some(lock),
+    };
     let ((), changed) = crate::configedit::ConfigDoc::update(&config::config_path(), |doc| {
         doc.add_to_str_array("plugins", "disabled", &id)
     })?;
@@ -1156,18 +1170,15 @@ impl OutputSink {
     /// Deliver `output`, reporting where it went when that is not obvious.
     pub(crate) fn write(&self, output: &[u8]) -> anyhow::Result<()> {
         match self {
-            Self::Pretty => write_readable(
+            Self::Pretty => crate::output::written(write_readable(
                 output,
                 &mut std::io::stdout().lock(),
                 &mut std::io::stderr().lock(),
-            )
-            .context("writing output to stdout"),
+            )),
             Self::RawStdout => {
                 use std::io::Write as _;
                 let mut out = std::io::stdout().lock();
-                out.write_all(output).context("writing output to stdout")?;
-                out.flush().context("flushing stdout")?;
-                Ok(())
+                crate::output::written(out.write_all(output).and_then(|()| out.flush()))
             }
             Self::File(path) => {
                 std::fs::write(path, output)

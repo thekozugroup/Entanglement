@@ -756,7 +756,11 @@ fn print_firewall_notes(transports: &[String]) {
                 "  mesh.local      UDP 5353 (mDNS multicast) and the UDP port of [scheduler] bind, \
                  on the LAN interface"
             ),
-            "iroh" => println!("  mesh.iroh       the UDP port of [scheduler] bind"),
+            "iroh" => println!(
+                "  mesh.iroh       the UDP port of [scheduler] bind. The daemon asks your router to \
+                 forward a public port to it (UPnP, PCP, NAT-PMP); `entangle config set \
+                 scheduler.port_mapping false` turns that off"
+            ),
             "tailscale" => println!(
                 "  mesh.tailscale  nothing on the host firewall: TCP {} arrives over the tailnet \
                  (restrict it with a Tailscale ACL, below)",
@@ -766,15 +770,26 @@ fn print_firewall_notes(transports: &[String]) {
         }
     }
     if transports.iter().any(|t| t == "local" || t == "iroh") {
+        let bind = if transports.iter().any(|t| t == "iroh") {
+            "0.0.0.0:41641,[::]:41641"
+        } else {
+            "0.0.0.0:41641"
+        };
         println!(
             "                  (that port is random by default; fix one with `entangle config set \
-             scheduler.bind 0.0.0.0:41641`, then allow UDP 41641)"
+             scheduler.bind '{bind}'`, then allow UDP 41641)"
         );
     }
     println!(
         "  pairing         a random UDP port, shown by `entangle pair --print-code` (fix it with \
          --bind 0.0.0.0:<port>)"
     );
+    if transports.iter().any(|t| t == "tailscale") {
+        println!(
+            "                  and, over the tailnet, TCP {} (allow both in a Tailscale ACL)",
+            entangle_pairing::tailnet::PAIRING_TAILNET_PORT
+        );
+    }
 }
 
 /// The spec §9.1.1 shared-tailnet note, the trust dependency of §11 #17 and
@@ -875,6 +890,20 @@ pub(crate) async fn ensure_initialised(
         println!("Already initialized at {}.", dir.display());
         return Ok(());
     }
+    // Before any question and any write.
+    for path in [&id_path, &cfg_path, &peers_path, &kr_path] {
+        is_present(path)?;
+    }
+
+    // Before the first question and the first write: a key or a config.toml
+    // that root leaves in another user's directory shuts that user out.
+    for path in [&id_path, &cfg_path, &kr_path, &peers_path] {
+        if !path.exists() {
+            entangle_fsutil::check_owner(path).map_err(|e| {
+                anyhow::anyhow!("ENTANGLE-E0439: cannot set up {}: {e}", dir.display())
+            })?;
+        }
+    }
 
     // Every question (and every tailnet check), and the config.toml to
     // write checked as the daemon loads it, before anything is written. An
@@ -892,39 +921,51 @@ pub(crate) async fn ensure_initialised(
         edit_config(&mut doc, &answers, &cfg_path, &peers_path)?;
     }
 
+    // What was done is printed when every file is there: the reader of the
+    // output may go away at any line (`entangle init --headless | head -1`).
+    // Only an import asks something in between.
     create_entangle_dir(&dir)?;
-    println!();
-    match &answers.action {
-        IdentityAction::Generate => println!("Setting up identity..."),
-        IdentityAction::Import(_) => println!("Importing identity..."),
-    }
+    let mut done: Vec<String> = Vec::new();
 
     // --- identity.key ---
     let kp = match &answers.action {
         IdentityAction::Generate => {
             let kp = ensure_identity(&id_path)?;
-            println!("  Identity ready at {} (mode 0600)", id_path.display());
+            done.push("\nSetting up identity...".to_owned());
+            done.push(format!(
+                "  Identity ready at {} (mode 0600)",
+                id_path.display()
+            ));
             kp
         }
-        IdentityAction::Import(pem_path) => import_identity(pem_path, &id_path, &peers_path)?,
+        IdentityAction::Import(pem_path) => {
+            println!("\nImporting identity...");
+            import_identity(pem_path, &id_path, &peers_path)?
+        }
     };
 
     let fingerprint = fmt_fingerprint(&kp.fingerprint_hex());
-    println!("  Fingerprint: {fingerprint}");
-    println!(
+    done.push(format!("  Fingerprint: {fingerprint}"));
+    done.push(
         "  Write the fingerprint down: it identifies this device. Back the key up with \
          `entangle backup`."
+            .to_owned(),
     );
 
     // --- config.toml ---
-    println!("  {}", write_config(&answers, &cfg_path, &peers_path)?);
+    let config_before = std::fs::read(&cfg_path).ok();
+    done.push(format!(
+        "  {}",
+        write_config(&answers, &cfg_path, &peers_path)?
+    ));
+    let config_changed = std::fs::read(&cfg_path).ok() != config_before;
 
     // --- peers.toml ---
-    if !peers_path.exists() {
+    if !is_present(&peers_path)? {
         write_peers_stub(&peers_path)?;
-        println!("  Wrote {} (empty)", peers_path.display());
+        done.push(format!("  Wrote {} (empty)", peers_path.display()));
     } else {
-        println!("  Kept existing {}", peers_path.display());
+        done.push(format!("  Kept existing {}", peers_path.display()));
     }
 
     // --- keyring.toml ---
@@ -932,9 +973,22 @@ pub(crate) async fn ensure_initialised(
         // Creates the file. A key that another command added since the check
         // above stays.
         Keyring::edit(&kr_path, |_| anyhow::Ok(()))?;
-        println!("  Wrote {} (empty)", kr_path.display());
+        done.push(format!("  Wrote {} (empty)", kr_path.display()));
     } else {
-        println!("  Kept existing {}", kr_path.display());
+        done.push(format!("  Kept existing {}", kr_path.display()));
+    }
+    for line in &done {
+        println!("{line}");
+    }
+
+    let daemon_runs = crate::daemon::is_in_use().await;
+    if daemon_runs && config_changed {
+        println!(
+            "\n{} a daemon is running and has not read this config.toml: restart it \
+             (`systemctl restart entangled`, `docker restart entangled`, or stop it and run \
+             `entangled run`).",
+            Style::stdout().warning()
+        );
     }
 
     // The notes are about what config.toml now holds, not what was asked.
@@ -979,7 +1033,9 @@ pub(crate) async fn ensure_initialised(
     if print_next_steps {
         println!();
         println!("Next steps:");
-        println!("  - Start the daemon:        entangled run");
+        if !daemon_runs {
+            println!("  - Start the daemon:        entangled run");
+        }
         println!("  - Pair another device:     entangle pair --print-code");
         println!("  - Install a plugin:        entangle plugins install <NAME>");
         println!("  - See what is available:   entangle plugins available");
@@ -988,6 +1044,21 @@ pub(crate) async fn ensure_initialised(
     }
 
     Ok(())
+}
+
+/// Whether there is a file at `path`. An error if that cannot be told, or if
+/// `path` is a link to a file that does not exist: the target can be on a
+/// volume that is not mounted, so init must not create a new file for it.
+fn is_present(path: &Path) -> anyhow::Result<bool> {
+    entangle_fsutil::FileStamp::of(path)
+        .map(|stamp| stamp.is_some())
+        .with_context(|| {
+            format!(
+                "init cannot use {}: bring its file back (is the volume mounted?) or remove it, \
+                 then run init again",
+                path.display()
+            )
+        })
 }
 
 /// The import arm: write `pem_path` as this device's identity, asking before

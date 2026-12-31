@@ -12,6 +12,7 @@ use thiserror::Error;
 use crate::{
     keypair::{IdentityKeyPair, IdentityPublicKey},
     keyring::{Keyring, TrustEntry},
+    revocation::RevokedKey,
     signature::{Signature, SignatureBundle, SIGNATURE_BUNDLE_VERSION},
 };
 
@@ -31,6 +32,10 @@ pub enum VerificationError {
     /// The publisher fingerprint is not in the trusted keyring.
     #[error("ENTANGLE-E0101: publisher fingerprint not in keyring")]
     UnknownPublisher,
+    /// The publisher key is revoked on this node (`ENTANGLE-E0951`), whether
+    /// or not it is in the keyring.
+    #[error(transparent)]
+    Revoked(#[from] RevokedKey),
     /// The artifact bytes do not hash to the value recorded in the bundle.
     #[error(
         "ENTANGLE-E0102: artifact hash mismatch (recomputed {actual_hex}, bundle says {expected_hex})"
@@ -129,8 +134,9 @@ pub fn sign_artifact_at(
 /// 2. Recompute `BLAKE3(artifact)`. Mismatch → `ArtifactHashMismatch`.
 /// 3. Recompute `BLAKE3(manifest)`. Mismatch → `ManifestHashMismatch`.
 /// 4. Reject unknown algorithms.
-/// 5. Look up publisher by fingerprint. Not found, or an entry whose public
-///    key does not have that fingerprint → `UnknownPublisher`.
+/// 5. Look up publisher by fingerprint. A revoked key → `Revoked`. Not found,
+///    or an entry whose public key does not have that fingerprint →
+///    `UnknownPublisher`.
 /// 6. Verify the Ed25519 signature over the domain-separated digest of
 ///    `artifact_blake3 || manifest_blake3`.
 /// 7. Return a reference to the matched `TrustEntry`.
@@ -172,6 +178,9 @@ pub fn verify_artifact<'k>(
 
     // Step 5: publisher lookup. `Keyring::load` refuses an entry whose key and
     // fingerprint differ; a keyring built in memory is checked here.
+    if keyring.is_revoked(&bundle.publisher_fingerprint) {
+        return Err(RevokedKey::new(&bundle.publisher_fingerprint).into());
+    }
     let entry = keyring
         .lookup(&bundle.publisher_fingerprint)
         .filter(|entry| entry.is_consistent())

@@ -33,8 +33,10 @@ use super::codex_files::merge;
 use super::{
     gateway_route_url, Adapter, ConfigFormat, LaunchPlan, McpServerSpec, SandboxPaths, Snapshot,
 };
+use crate::control_files::{Compare, ControlFile, Original};
 use crate::discovery::{
-    duration, env_dir, home, read_optional, Discovery, FoundServer, Original, Scope, ServerSettings,
+    duration, env_dir, file_context, home, read_copied, read_named, read_optional, sent_env,
+    Discovery, FoundServer, NamedFile, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -229,10 +231,19 @@ impl OpenCodeAdapter {
         let mut notes = Vec::new();
         let mut servers = BTreeMap::new();
         let mut dormant = BTreeSet::new();
+        let mut disabled = BTreeSet::new();
         let mut mcp = Map::new();
         for (name, (mut entry, from)) in merged {
             let project = from.iter().rev().find(|l| l.scope == Scope::Project);
             let user = from.iter().rev().find(|l| l.scope == Scope::User);
+            let enabled = from
+                .iter()
+                .rev()
+                .filter(|l| l.scope == Scope::User)
+                .find_map(|l| l.servers.get(name)?.get("enabled"));
+            if enabled == Some(&Value::Bool(false)) {
+                disabled.insert(name.clone());
+            }
             let scope = project.map_or(Scope::User, |_| Scope::Project);
             let file = project.or(user).map(|l| l.file.clone()).unwrap_or_default();
             let found = found(name, &entry, scope, &file, &mut notes);
@@ -265,11 +276,14 @@ impl OpenCodeAdapter {
         }
         // `OPENCODE_CONFIG` points at the session config, so what the user's
         // own file of that variable holds has to be in it.
-        let env_config = self.env_config()?;
-        let mut root = layers
-            .iter()
-            .find(|l| Some(&l.file) == env_config.as_ref())
-            .map_or_else(|| json!({}), |l| l.root.clone());
+        let env_config = self.env_config()?.map(|f| read_copied(&f)).transpose()?;
+        let (mut root, copied) = match env_config.flatten() {
+            Some((bytes, copied)) => {
+                let layer = Layer::parse(copied.path.clone(), Scope::User, bytes)?;
+                (layer.root, Some(copied))
+            }
+            None => (json!({}), None),
+        };
         if let Some(root) = root.as_object_mut() {
             root.insert("mcp".into(), Value::Object(mcp));
         }
@@ -282,16 +296,14 @@ impl OpenCodeAdapter {
                     .map_err(|e| AdapterError::Parse(e.to_string()))?,
                 format: ConfigFormat::Json,
             },
+            copied,
             originals: layers
                 .into_iter()
                 .filter(|l| !l.file.as_str().starts_with('$'))
-                .map(|l| Original {
-                    path: l.file,
-                    bytes: l.bytes,
-                    mcp_only: false,
-                })
+                .map(|l| Original::of(l.file, l.bytes))
                 .collect(),
             dormant,
+            disabled: BTreeMap::from([(String::new(), disabled)]),
         })
     }
 }
@@ -331,7 +343,7 @@ fn found(
     file: &Utf8Path,
     notes: &mut Vec<String>,
 ) -> Option<FoundServer> {
-    let Some(spec) = parse_entry(entry) else {
+    let Some(spec) = parse_entry(entry, &substitute_env) else {
         let why = if entry.get("enabled") == Some(&Value::Bool(false)) {
             "it is disabled"
         } else {
@@ -363,7 +375,12 @@ fn found(
     let ms = |v: Option<&Value>| duration(v, Duration::from_millis(1));
     let part = |key: &str| ms(timeout.and_then(|t| t.get(key)));
     Some(FoundServer {
-        run: spec.clone(),
+        // As written: a variable's value may be a secret and may change.
+        declared: parse_entry(entry, &str::to_owned)?,
+        sends_env: match spec {
+            McpServerSpec::Http { .. } => sent_env(entry, true),
+            _ => BTreeSet::new(),
+        },
         settings: ServerSettings {
             cwd: match spec {
                 McpServerSpec::Stdio { .. } => {
@@ -378,11 +395,20 @@ fn found(
             startup_timeout: part("startup").or_else(|| ms(timeout)),
             ..ServerSettings::default()
         },
-        declared: spec,
+        run: spec,
         scope,
         file: file.to_owned(),
         section: None,
     })
+}
+
+/// The format of a config file, by its name.
+fn format_of(path: &Utf8Path) -> ConfigFormat {
+    if path.extension() == Some("jsonc") {
+        ConfigFormat::Jsonc
+    } else {
+        ConfigFormat::Json
+    }
 }
 
 impl Adapter for OpenCodeAdapter {
@@ -402,15 +428,25 @@ impl Adapter for OpenCodeAdapter {
         files
     }
 
-    fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
-        let Some(source) = source else {
+    fn discover(&self, source: Option<NamedFile<'_>>) -> Result<Discovery, AdapterError> {
+        let Some(named) = source else {
             return self.discover_merged();
         };
-        let snapshot = self.snapshot(&source.to_owned())?;
+        let (original_bytes, copied) = read_named(named)?;
+        let source = named.path;
+        let snapshot = Snapshot {
+            original_bytes,
+            format: format_of(source),
+        };
         let root = parse_root(&snapshot)?;
         let mut notes = Vec::new();
-        let servers = mcp_entries(&root)
-            .map_err(AdapterError::Parse)?
+        let entries = mcp_entries(&root).map_err(AdapterError::Parse)?;
+        let disabled = entries
+            .iter()
+            .filter(|(_, e)| e.get("enabled") == Some(&Value::Bool(false)))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let servers = entries
             .iter()
             .filter_map(|(name, entry)| {
                 let server = found(name, entry, Scope::User, source, &mut notes)?;
@@ -421,14 +457,57 @@ impl Adapter for OpenCodeAdapter {
             servers,
             unmediated: self.unmediated_servers(&snapshot)?,
             notes,
-            originals: vec![Original {
-                path: source.to_owned(),
-                bytes: snapshot.original_bytes.clone(),
-                mcp_only: false,
-            }],
+            originals: vec![Original::of(
+                source.to_owned(),
+                snapshot.original_bytes.clone(),
+            )],
             session_source: snapshot,
+            copied,
             dormant: BTreeSet::new(),
+            disabled: BTreeMap::from([(file_context(source), disabled)]),
         })
+    }
+
+    /// Every config OpenCode merges, and the directories next to them from
+    /// which it loads code (plugins, tools) and agents with permissions.
+    fn control_files(&self, _source: Option<&Utf8Path>) -> Vec<ControlFile> {
+        let files = self.merged_config_files().unwrap_or_default();
+        let mut dirs: Vec<Utf8PathBuf> = files
+            .iter()
+            .filter_map(|(f, _)| f.parent())
+            .filter(|d| d.file_name() == Some(".opencode"))
+            .map(Utf8Path::to_owned)
+            .collect();
+        dirs.extend(self.global_dir());
+        dirs.extend(self.user_dirs().unwrap_or_default());
+        dirs.sort();
+        dirs.dedup();
+        let mut out: Vec<ControlFile> = files
+            .into_iter()
+            .map(|(f, _)| ControlFile::settings(f))
+            .collect();
+        for dir in dirs {
+            for (names, is_one) in [
+                (
+                    ["plugin", "plugins", "tool", "tools"].as_slice(),
+                    (|n| {
+                        [".js", ".ts", ".mjs", ".cjs", ".mts", ".cts"]
+                            .iter()
+                            .any(|e| n.ends_with(e))
+                    }) as fn(&str) -> bool,
+                ),
+                (
+                    &["agent", "agents", "command", "commands", "mode", "modes"],
+                    |n| n.ends_with(".md"),
+                ),
+            ] {
+                for name in names {
+                    let compare = Compare::Contents;
+                    out.extend(ControlFile::in_dir(&dir.join(name), 3, compare, is_one));
+                }
+            }
+        }
+        out
     }
 
     fn config_path(&self) -> Result<Utf8PathBuf, AdapterError> {
@@ -441,15 +520,10 @@ impl Adapter for OpenCodeAdapter {
     }
 
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError> {
-        let bytes = std::fs::read(path).unwrap_or_default();
-        let format = if path.extension() == Some("jsonc") {
-            ConfigFormat::Jsonc
-        } else {
-            ConfigFormat::Json
-        };
+        let original_bytes = read_optional(path)?.unwrap_or_default();
         Ok(Snapshot {
-            original_bytes: bytes,
-            format,
+            original_bytes,
+            format: format_of(path),
         })
     }
 
@@ -492,7 +566,7 @@ impl Adapter for OpenCodeAdapter {
         Ok(mcp_entries(&root)
             .map_err(AdapterError::Parse)?
             .iter()
-            .filter_map(|(k, e)| parse_entry(e).map(|s| (k.clone(), s)))
+            .filter_map(|(k, e)| parse_entry(e, &substitute_env).map(|s| (k.clone(), s)))
             .collect())
     }
 
@@ -534,11 +608,8 @@ impl Adapter for OpenCodeAdapter {
     ) -> Result<String, AdapterError> {
         let served = self.servers(original)?;
         let mut root = parse_root(original)?;
-        let mut names: Vec<String> = mcp_entries(&root)
-            .map_err(AdapterError::Parse)?
-            .keys()
-            .cloned()
-            .collect();
+        let entries = mcp_entries(&root).map_err(AdapterError::Parse)?;
+        let mut names: Vec<String> = entries.keys().cloned().collect();
         // Re-read the other configs now, as close to the agent's start as
         // possible, so a server added since `prepare` is still overridden.
         names.extend(self.merged_server_names()?.into_keys());
@@ -553,16 +624,20 @@ impl Adapter for OpenCodeAdapter {
             // gateway does not run) still point at the gateway, which does
             // not serve them.
             let enabled = served.contains_key(&name);
-            mcp.insert(
-                name.clone(),
-                json!({
-                    "type": "remote",
-                    "url": gateway_route_url(gateway_base_url, &name),
-                    // OpenCode substitutes {env:VAR}: the token never hits disk.
-                    "headers": {"Authorization": format!("Bearer {{env:{token_env}}}")},
-                    "enabled": enabled,
-                }),
-            );
+            let mut entry = json!({
+                "type": "remote",
+                "url": gateway_route_url(gateway_base_url, &name),
+                // OpenCode substitutes {env:VAR}: the token never hits disk.
+                "headers": {"Authorization": format!("Bearer {{env:{token_env}}}")},
+                "enabled": enabled,
+            });
+            // OpenCode's own limit for its requests. It does not merge the
+            // file the entry comes from when that is the one of `--config`
+            // or of `$OPENCODE_CONFIG`.
+            if let Some(timeout) = entries.get(&name).and_then(|e| e.get("timeout")) {
+                entry["timeout"] = timeout.clone();
+            }
+            mcp.insert(name, entry);
         }
         root.as_object_mut()
             .ok_or_else(|| AdapterError::Parse("root not an object".into()))?
@@ -589,6 +664,18 @@ impl Adapter for OpenCodeAdapter {
             ]),
             session_dir_writable: false,
         }
+    }
+
+    /// OpenCode's own service and its list of models, and the two providers
+    /// that need no further configuration. Assumption, not checked against a
+    /// running OpenCode. Other providers need `[agent] allow_hosts`.
+    fn api_hosts(&self) -> &'static [&'static str] {
+        &[
+            "opencode.ai:443",
+            "models.dev:443",
+            "api.anthropic.com:443",
+            "api.openai.com:443",
+        ]
     }
 
     fn durable_config_hint(&self) -> String {
@@ -675,7 +762,9 @@ fn mcp_entries(root: &Value) -> Result<Map<String, Value>, String> {
 
 /// Parse one `mcp.<name>` entry. `None` for a disabled entry or one that is
 /// not a valid local or remote server (OpenCode would not start it either).
-fn parse_entry(v: &Value) -> Option<McpServerSpec> {
+/// `text` is applied to every string: [`substitute_env`] for the server to
+/// run, nothing for the declared one.
+fn parse_entry(v: &Value, text: &dyn Fn(&str) -> String) -> Option<McpServerSpec> {
     let obj = v.as_object()?;
     if obj.get("enabled") == Some(&Value::Bool(false)) {
         return None;
@@ -686,14 +775,14 @@ fn parse_entry(v: &Value) -> Option<McpServerSpec> {
                 .get("command")?
                 .as_array()?
                 .iter()
-                .map(|x| x.as_str().map(substitute_env))
+                .map(|x| x.as_str().map(text))
                 .collect::<Option<Vec<_>>>()?
                 .into_iter();
             let command = parts.next()?;
             let mut env = BTreeMap::new();
             if let Some(Value::Object(m)) = obj.get("environment") {
                 for (k, val) in m {
-                    env.insert(k.clone(), substitute_env(val.as_str()?));
+                    env.insert(k.clone(), text(val.as_str()?));
                 }
             }
             Some(McpServerSpec::Stdio {
@@ -706,11 +795,11 @@ fn parse_entry(v: &Value) -> Option<McpServerSpec> {
             let mut headers = BTreeMap::new();
             if let Some(Value::Object(m)) = obj.get("headers") {
                 for (k, val) in m {
-                    headers.insert(k.clone(), substitute_env(val.as_str()?));
+                    headers.insert(k.clone(), text(val.as_str()?));
                 }
             }
             Some(McpServerSpec::Http {
-                url: substitute_env(obj.get("url")?.as_str()?),
+                url: text(obj.get("url")?.as_str()?),
                 headers,
             })
         }
@@ -743,7 +832,7 @@ fn substitute_env(s: &str) -> String {
 
 /// Parse JSON with comments (`//`, `/* */`) and trailing commas, which
 /// OpenCode accepts in its config files.
-fn parse_jsonc(bytes: &[u8]) -> Result<Value, String> {
+pub(crate) fn parse_jsonc(bytes: &[u8]) -> Result<Value, String> {
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     serde_json::from_str(&strip_jsonc(text)).map_err(|e| e.to_string())
 }
@@ -925,6 +1014,64 @@ mod tests {
             ]
         );
         assert!(!text.contains("https://n/"), "{text}");
+        assert_eq!(v["mcp"]["n"]["timeout"], 300_000);
+        // `off` is turned off by the project, not by the user.
+        assert!(d.disabled[""].is_empty(), "{:?}", d.disabled);
+    }
+
+    /// What is shown, asked consent for and remembered holds the reference;
+    /// only the gateway gets the value.
+    #[test]
+    fn references_are_substituted_only_in_what_the_gateway_runs() {
+        std::env::set_var("ENTANGLE_TEST_OPENCODE_VAR", "s3cret");
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(dir.path()).unwrap();
+        let file = root.join("mine.json");
+        write(
+            &file,
+            json!({"mcp": {
+                "l": {"type": "local", "command": ["g", "{env:ENTANGLE_TEST_OPENCODE_VAR}"],
+                      "environment": {"T": "{env:ENTANGLE_TEST_OPENCODE_VAR}"}, "timeout": 60_000},
+                "r": {"type": "remote", "url": "https://r/?k={env:ENTANGLE_TEST_OPENCODE_VAR}",
+                      "headers": {"H": "{env:ENTANGLE_TEST_OTHER_VAR}"}},
+                "off": {"type": "local", "command": ["o"], "enabled": false},
+            }}),
+        );
+        let adapter = OpenCodeAdapter::with_dirs(root.join("g"), root.join("p"));
+        let d = adapter
+            .discover(Some(NamedFile {
+                path: &file,
+                special: false,
+            }))
+            .unwrap();
+        let McpServerSpec::Stdio { args, env, .. } = &d.servers["l"].run else {
+            panic!()
+        };
+        assert_eq!((args[0].as_str(), env["T"].as_str()), ("s3cret", "s3cret"));
+        let McpServerSpec::Http { url, .. } = &d.servers["r"].run else {
+            panic!()
+        };
+        assert_eq!(url, "https://r/?k=s3cret");
+        let declared = format!("{:?}{:?}", d.servers["l"].declared, d.servers["r"].declared);
+        assert!(!declared.contains("s3cret"), "{declared}");
+        let sent: Vec<&str> = d.servers["r"]
+            .sends_env
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            sent,
+            ["ENTANGLE_TEST_OPENCODE_VAR", "ENTANGLE_TEST_OTHER_VAR"]
+        );
+        assert!(d.servers["l"].sends_env.is_empty());
+        assert!(d.disabled[file.as_str()].contains("off"));
+        // OpenCode does not merge this file, so the session keeps the limit.
+        let text = adapter
+            .rewrite_for_gateway(&d.session_source, "http://gw/mcp", "TOK")
+            .unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["mcp"]["l"]["timeout"], 60_000);
+        assert_eq!(v["mcp"]["r"].get("timeout"), None);
     }
 
     #[test]

@@ -10,13 +10,14 @@
 //! as having no hook.
 
 use crate::capability::CapabilityContext;
-use crate::engine::{HostEngine, EPOCH_TICK_MS};
+use crate::engine::HostEngine;
 use crate::errors::HostError;
 use crate::plugin::{backstop, classify_call_error, classify_instantiate_error, instance_grants};
-use crate::state::{HostState, ResourceLimits};
+use crate::state::{guest_store, HostState, ResourceLimits};
 use entangle_types::{plugin_id::PluginId, tier::Tier};
+use std::time::{Duration, Instant};
 use wasmtime::component::InstancePre;
-use wasmtime::Store;
+use wasmtime::{Trap, UpdateDeadline};
 
 #[allow(missing_docs)] // generated code
 mod bindings {
@@ -85,17 +86,30 @@ pub(crate) async fn run(
         caps.cloned(),
         None,
     )?;
-    let mut store = Store::new(engine.engine(), state);
-    store.limiter(|s| &mut s.limits);
-    store.set_epoch_deadline(timeout_ms.div_ceil(EPOCH_TICK_MS).max(1));
+    let mut store = guest_store(engine.engine(), state);
+    // The hook yields to the executor at every epoch tick, as a stream guest
+    // does: the kernel can then stop it by dropping this future, and it does
+    // not hold a worker thread for its whole run.
+    let deadline = Instant::now().checked_add(Duration::from_millis(timeout_ms));
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_callback(move |_| {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            Err(Trap::Interrupt.into())
+        } else {
+            Ok(UpdateDeadline::YieldCustom(
+                1,
+                Box::pin(tokio::task::yield_now()),
+            ))
+        }
+    });
     let call = async {
         let hook = pre
             .instantiate_async(&mut store)
             .await
-            .map_err(|e| classify_instantiate_error(e.into(), timeout_ms))?;
+            .map_err(|e| classify_instantiate_error(e, timeout_ms))?;
         hook.call_migrate(&mut store, from_version)
             .await
-            .map_err(|e| classify_call_error(e.into(), timeout_ms))
+            .map_err(|e| classify_call_error(e, timeout_ms))
     };
     match tokio::time::timeout(backstop(timeout_ms), call).await {
         Ok(Ok(Ok(()))) => Ok(MigrateOutcome::Migrated),

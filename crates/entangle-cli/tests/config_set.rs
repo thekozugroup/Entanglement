@@ -109,6 +109,8 @@ fn refused_edits_leave_the_file_byte_for_byte_unchanged() {
         (vec!["mesh.overrides.bob", "iroh"], "ENTANGLE-E0882"),
         (vec!["compute.peers.trusted", "bob"], "ENTANGLE-E0223"),
         (vec!["compute.refuse_metrics", "bleu"], "ENTANGLE-E0223"),
+        (vec!["scheduler.bind", "0.0.0.0"], "ENTANGLE-E0881"),
+        (vec!["scheduler.peers", "abc"], "\"abc\""),
         // multi-node with no paired peer: the daemon would not start.
         (vec!["mesh.multi_node", "true"], "ENTANGLE-E0050"),
     ] {
@@ -243,6 +245,8 @@ fn shipped_config_set_hints_name_working_commands() {
                 .replace("\\\n", " ");
             for (i, _) in text.match_indices("entangle config set ") {
                 let rest = &text[i + "entangle config set ".len()..];
+                // A command in backticks ends with them.
+                let rest = rest.split('`').next().unwrap_or_default();
                 let words: Vec<&str> = rest.split_whitespace().take(2).collect();
                 if words.len() == 2 {
                     let clean =
@@ -462,4 +466,47 @@ fn every_writer_of_config_toml_waits_for_its_lock() {
         );
         assert_ne!(text, format!("{start}bus_capacity = 77\n"), "{args:?}");
     }
+}
+
+/// `config validate` refuses the addresses that `config set` refuses.
+#[test]
+fn validate_names_an_invalid_scheduler_address() {
+    let home = TempDir::new().unwrap();
+    for (entry, reason) in [
+        ("bind = \"0.0.0.0\"", "[scheduler] bind"),
+        ("peers = [\"abc\"]", "\"abc\""),
+    ] {
+        write_cfg(&home, &format!("[scheduler]\n{entry}\n"));
+        entangle(&home)
+            .args(["config", "validate"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("ENTANGLE-E0882"))
+            .stderr(predicate::str::contains(reason));
+    }
+}
+
+/// `config validate` checks the values that `agent run` checks. `config reload`
+/// does not: the daemon ignores them.
+#[test]
+fn validate_names_limits_that_agent_run_refuses() {
+    let home = TempDir::new().unwrap();
+    write_cfg(&home, "[agent]\nmax_processes = 0\n");
+    let config = |command: &str| {
+        let out = entangle(&home).args(["config", command]).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), err)
+    };
+    let (ok, err) = config("validate");
+    assert!(!ok, "{err}");
+    for text in ["ENTANGLE-E0990", "max_processes = 0", "entangle agent run"] {
+        assert!(err.contains(text), "{err}");
+    }
+    assert!(!err.contains("ENTANGLE-E0882"), "{err}");
+    let (_, err) = config("reload");
+    assert!(!err.contains("ENTANGLE-E0990"), "{err}");
+
+    write_cfg(&home, "[agent]\nmax_processes = 5\n");
+    let (ok, err) = config("validate");
+    assert!(ok, "{err}");
 }

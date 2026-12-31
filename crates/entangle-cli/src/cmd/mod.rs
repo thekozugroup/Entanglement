@@ -1,7 +1,11 @@
 //! Command handlers for the `entangle` CLI.
 
 pub mod agent;
+pub mod agent_ca;
+pub mod agent_config_file;
 pub mod agent_consent;
+pub mod agent_limits;
+pub mod agent_network;
 pub mod agent_sandbox;
 pub(crate) mod agent_state;
 pub mod agent_tools;
@@ -30,7 +34,9 @@ pub mod oci;
 pub mod pack;
 pub mod package;
 pub mod pair;
+pub(crate) mod pairfinish;
 pub mod pairlog;
+pub(crate) mod pairnet;
 pub mod peers;
 pub mod perms;
 pub(crate) mod plugin_ref;
@@ -48,6 +54,7 @@ pub mod shell_history;
 pub mod source_git;
 pub(crate) mod this_node;
 pub mod trace;
+pub mod trust;
 pub(crate) mod trusted_executors;
 pub mod ui;
 pub mod version;

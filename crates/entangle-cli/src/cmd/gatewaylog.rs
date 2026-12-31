@@ -117,7 +117,7 @@ fn log_line(a: AuditLine) -> LogLine {
             add("max_bytes", max_bytes.to_string());
             (
                 LogLevel::Warn,
-                "the audit file is full; later events are only counted".to_owned(),
+                "the audit file is full; further tool calls are denied and only counted".to_owned(),
             )
         }
         AuditEvent::SessionEnded {

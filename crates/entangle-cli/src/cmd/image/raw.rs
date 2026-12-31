@@ -3,12 +3,12 @@
 //! This workspace has no RAW decoder of its own: the formats are many and
 //! undocumented, and the parsers for them have a history of memory errors.
 //! The converter is a program the user installed. It runs in the same
-//! sandbox as a native plugin (`entangle_sandbox`): it can read the one photo
-//! and the system libraries, write nothing, and use no network. On a host
-//! without a sandbox it is not run at all.
+//! sandbox as a native plugin (`entangle_sandbox`): it can read a copy of the
+//! one photo and the programs and libraries it needs, write nothing, and use no
+//! network. On a host without a sandbox it is not run at all.
 
 use std::ffi::OsStr;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -34,15 +34,22 @@ const EXTENSIONS: &[&str] = &[
     "nrw", "orf", "pef", "raf", "raw", "rw2", "sr2", "srf", "srw", "x3f",
 ];
 
-/// Directories of package managers that hold programs and the libraries they
-/// need, but no user files. A converter inside one may read all of it.
-const PACKAGE_ROOTS: &[&str] = &[
-    "/opt/homebrew",
-    "/home/linuxbrew/.linuxbrew",
-    "/usr/local",
-    "/nix/store",
-    "/gnu/store",
+/// Bytes of the converter's error output that are kept for the report.
+const MESSAGE_LIMIT: u64 = 500;
+
+/// Where package managers keep programs and the libraries they need: a
+/// directory, and the parts of it that a converter inside it may read. No
+/// parts means all of it. `var` and `etc` are left out: they hold databases
+/// and configuration of the user.
+const PACKAGE_ROOTS: &[(&str, &[&str])] = &[
+    ("/opt/homebrew", HOMEBREW),
+    ("/home/linuxbrew/.linuxbrew", HOMEBREW),
+    // Also the place of Homebrew on Macs with an Intel processor.
+    ("/usr/local", HOMEBREW),
+    ("/nix/store", &[]),
+    ("/gnu/store", &[]),
 ];
+const HOMEBREW: &[&str] = &["bin", "lib", "opt", "Cellar"];
 
 /// Whether the name of `path` is that of a camera RAW file.
 pub(super) fn is_raw(path: &Path) -> bool {
@@ -64,29 +71,45 @@ pub(super) fn find_converter(chosen: Option<&Path>) -> Result<PathBuf> {
     std::fs::canonicalize(&path).map_err(ImageError::io(&path))
 }
 
-/// Develop `photo` with `converter`. Blocks until the program has ended.
-pub(super) fn develop(converter: &Path, photo: &Path) -> Result<Raster> {
-    develop_within(converter, photo, DEADLINE)
+/// Develop a photo with `converter`. Blocks until the program has ended.
+///
+/// `source` is the content of the file `name`. The converter gets a private
+/// copy of it, so it reads exactly these bytes, whatever happens to the file in
+/// the meantime, and does not learn where the photo is.
+pub(super) fn develop(converter: &Path, source: &[u8], name: &Path) -> Result<Raster> {
+    develop_within(converter, source, name, DEADLINE)
 }
 
-pub(super) fn develop_within(converter: &Path, photo: &Path, deadline: Duration) -> Result<Raster> {
+pub(super) fn develop_within(
+    converter: &Path,
+    source: &[u8],
+    name: &Path,
+    deadline: Duration,
+) -> Result<Raster> {
     let failed = |reason: String| ImageError::RawConverter {
         converter: converter.to_owned(),
         reason,
     };
     let io = |e: std::io::Error| failed(e.to_string());
-    let photo = std::fs::canonicalize(photo).map_err(ImageError::io(photo))?;
+    let mut suffix = std::ffi::OsString::from(".");
+    suffix.push(name.extension().unwrap_or(OsStr::new("raw")));
+    // Readable by its owner only, and removed at the end of this function.
+    let mut copy = tempfile::Builder::new()
+        .prefix("entangle-photo-")
+        .suffix(&suffix)
+        .tempfile()
+        .map_err(io)?;
+    copy.write_all(source).map_err(io)?;
+    let photo = std::fs::canonicalize(copy.path()).map_err(io)?;
 
     let profile = profile(converter, &photo).map_err(io)?;
     let plan = plan(&profile, probe(), Policy::default())
         .map_err(|e| failed(format!("it only runs in a sandbox: {e}")))?;
     let mut command = sandboxed_command(&profile, &plan).map_err(|e| failed(e.to_string()))?;
-    // A file, not a pipe: nobody has to read it while the program runs.
-    let mut messages = tempfile::tempfile().map_err(io)?;
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(messages.try_clone().map_err(io)?)
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| failed(format!("it could not be started in the sandbox: {e}")))?;
 
@@ -95,6 +118,17 @@ pub(super) fn develop_within(converter: &Path, photo: &Path, deadline: Duration)
     // The reader stops at the size that the header of the image gives, so
     // the program cannot fill the memory of this process.
     let reader = std::thread::spawn(move || stdout.map(Raster::read_ppm));
+    // The rest of the error output is read and dropped, so the program is not
+    // held up, and cannot fill a disk or the memory either.
+    let stderr = child.stderr.take();
+    let messages = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(mut stderr) = stderr {
+            let _ = (&mut stderr).take(MESSAGE_LIMIT).read_to_end(&mut text);
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        }
+        text
+    });
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -129,9 +163,7 @@ pub(super) fn develop_within(converter: &Path, photo: &Path, deadline: Duration)
         // nothing.
         Err(e @ ImageError::TooLarge { .. }) => Err(e),
         _ if !status.success() => {
-            let mut text = Vec::new();
-            let _ = messages.seek(SeekFrom::Start(0));
-            let _ = messages.take(500).read_to_end(&mut text);
+            let text = messages.join().unwrap_or_default();
             Err(failed(format!(
                 "it failed ({status}): {}",
                 String::from_utf8_lossy(&text).trim()
@@ -156,8 +188,8 @@ fn profile(converter: &Path, photo: &Path) -> std::io::Result<SandboxProfile> {
         profile = profile.arg(*arg);
     }
     profile = profile.arg(photo);
-    if let Some(root) = PACKAGE_ROOTS.iter().find(|r| converter.starts_with(r)) {
-        profile = profile.read_exec(*root);
+    for directory in package_directories(converter, PACKAGE_ROOTS) {
+        profile = profile.read_exec(directory);
     }
     // Package managers wrap programs in scripts, and the kernel needs the
     // interpreter to start one.
@@ -170,6 +202,22 @@ fn profile(converter: &Path, photo: &Path) -> std::io::Result<SandboxProfile> {
         ..ResourceLimits::default()
     };
     Ok(profile)
+}
+
+/// The directories of the package manager that `converter` may read, if it
+/// came from one. The sandbox refuses links and missing directories.
+pub(super) fn package_directories(converter: &Path, roots: &[(&str, &[&str])]) -> Vec<PathBuf> {
+    let Some((root, parts)) = roots.iter().find(|(root, _)| converter.starts_with(root)) else {
+        return Vec::new();
+    };
+    if parts.is_empty() {
+        return vec![PathBuf::from(root)];
+    }
+    parts
+        .iter()
+        .map(|part| Path::new(root).join(part))
+        .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
+        .collect()
 }
 
 /// The program that runs `script`, if it is one.

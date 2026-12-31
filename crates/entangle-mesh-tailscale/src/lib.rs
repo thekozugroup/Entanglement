@@ -44,6 +44,7 @@ mod framing;
 mod handshake;
 pub mod liveness;
 pub mod protocol;
+mod socket;
 pub mod status;
 pub mod stream;
 mod transport;

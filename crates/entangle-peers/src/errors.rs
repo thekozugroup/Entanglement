@@ -4,9 +4,11 @@ pub enum PeerStoreError {
     /// An I/O error occurred reading or writing the on-disk TOML file.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
-    /// The on-disk TOML could not be parsed.
+    /// The on-disk TOML could not be parsed: the place and the parser's
+    /// message. The parser's own error is not kept, because it quotes the
+    /// damaged line, which may hold a capability token.
     #[error("toml parse: {0}")]
-    Parse(#[from] toml::de::Error),
+    Parse(String),
     /// Failed to serialize the store to TOML.
     #[error("toml serialize: {0}")]
     Serialize(#[from] toml::ser::Error),

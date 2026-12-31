@@ -363,16 +363,69 @@ fn mesh_untrust_revokes_the_issued_token_so_a_manual_re_add_does_not_revive_it()
 #[test]
 fn mesh_revoke_revokes_the_issued_token_so_re_trusting_does_not_revive_it() {
     let paired = tokens::paired();
+    let issued = || {
+        let run = |json: &[&str]| {
+            let mut cmd = entangle(&paired.home);
+            let out = cmd.args(["peers", "list"]).args(json).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let table = run(&[]);
+        let column = table.lines().nth(1).unwrap().split_whitespace().last();
+        let json: serde_json::Value = serde_json::from_str(&run(&["--json"])).unwrap();
+        (
+            column.unwrap().to_owned(),
+            json["peers"][0]["issued_token_revoked"].as_bool().unwrap(),
+        )
+    };
+    assert_eq!(issued(), ("yes".to_owned(), false));
     entangle(&paired.home)
         .args(["mesh", "revoke", &paired.p_id.to_hex()])
         .assert()
         .success();
+    assert_eq!(issued(), ("revoked".to_owned(), true));
     paired.trust_by_hand("forgiven");
+    assert_eq!(issued(), ("revoked".to_owned(), true));
     assert_eq!(
         paired.w_admits_old_token(),
         Err(entangle_biscuits::templates::TokenError::Revoked),
         "the token issued before `mesh revoke` must stay revoked"
     );
+}
+
+/// The peers are in another file, so they are listed all the same.
+#[test]
+fn peers_list_works_when_the_list_of_revoked_tokens_is_damaged() {
+    let paired = tokens::paired();
+    let damaged = tokens::dir(&paired.home).join("revoked-tokens.toml");
+    std::fs::write(&damaged, "[[revoked").unwrap();
+    for json in [&[][..], &["--json"]] {
+        let mut cmd = entangle(&paired.home);
+        let out = cmd.args(["peers", "list"]).args(json).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let warning = String::from_utf8(out.stderr).unwrap();
+        assert!(warning.contains("ENTANGLE-E0107"), "{warning}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        if json.is_empty() {
+            let row = text.lines().nth(1).unwrap();
+            assert!(row.starts_with(&paired.p_id.to_hex()), "{text}");
+            assert_eq!(row.split_whitespace().last(), Some("unknown"), "{text}");
+        } else {
+            let list: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let peer = list["peers"][0].as_object().unwrap();
+            assert_eq!(peer["issued_token"], true, "{text}");
+            assert!(peer["issued_token_revoked"].is_null(), "{text}");
+        }
+    }
+
+    // A command that adds to the list changes nothing.
+    entangle(&paired.home)
+        .args(["peers", "remove", &paired.p_id.to_hex()])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("revoked-tokens.toml"));
+    assert!(paired.record().is_some());
+    assert_eq!(std::fs::read_to_string(&damaged).unwrap(), "[[revoked");
 }
 
 #[test]

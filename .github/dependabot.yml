@@ -2,6 +2,9 @@
 # The github-actions ecosystem is what forwards the SHA pins in
 # .github/workflows/*.yml: Dependabot resolves each pinned commit to the next
 # release and opens a PR that updates both the SHA and its `# vX.Y.Z` comment.
+#
+# The cooldown leaves time to notice a malicious release. Security updates are
+# not delayed by it.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -9,6 +12,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 10
 
   # The plugins, examples and test fixtures are workspaces of their own.
@@ -23,6 +28,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 10
     groups:
       standalone:
@@ -33,6 +40,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 10
 
   - package-ecosystem: github-actions
@@ -40,4 +49,6 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 10

@@ -1,0 +1,6 @@
+version = 2
+algorithm = "ed25519"
+publisher_fingerprint = "af3da09f0f0b45c64f3259fb3870249e"
+plugin_id = "af3da09f0f0b45c64f3259fb3870249e/old-crypto@1.0.0"
+archive_sha256 = "87cb315877c169f78277527511bea380918cdef25edbc106b6ae27fb1d30510a"
+signature = "fa93f57534a0f62ca9886b5eee7120d836097bcb8840588f72f2b80a93d1b6ac6da590269a97d5b84e204b120e2cd06f471bfd2a4fa2ea3858662c4a44722407"

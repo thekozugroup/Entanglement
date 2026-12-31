@@ -662,3 +662,55 @@ async fn close_when_peer_done_gives_up_after_the_grace() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// An endpoint without an IPv6 socket says so at once, instead of waiting for
+/// an answer that cannot come. Another address of the peer is still used.
+#[tokio::test]
+async fn an_address_of_the_other_family_is_named_as_the_reason() {
+    let a = start(&IdentityKeyPair::generate()).await;
+    let b = start(&IdentityKeyPair::generate()).await;
+    spawn_echo(Arc::clone(&b));
+    let six: SocketAddr = "[2001:db8::7]:41641".parse().unwrap();
+
+    let err = deadline("dial", a.connect(&IrohPeer::new(b.local_public_key(), six))).await;
+    let err = err.expect_err("no socket to dial from");
+    assert!(matches!(err, MeshIrohError::Connect { .. }), "{err}");
+    let text = err.to_string();
+    assert!(text.contains("[2001:db8::7]:41641 is IPv6"), "{text}");
+    assert!(text.contains("no IPv6 socket"), "{text}");
+
+    let both = IrohPeer::new(b.local_public_key(), six).with_addr(loopback_addr(&b));
+    let answer = deadline("request", a.request(&both, b"hi")).await;
+    assert_eq!(answer.expect("over IPv4"), b"hi");
+}
+
+/// An endpoint for both families has them on one port and serves and dials
+/// both. On a machine without IPv6 it uses IPv4.
+#[tokio::test]
+async fn an_endpoint_can_use_both_families() {
+    let config = MeshIrohConfig {
+        bind: "0.0.0.0:0".parse().unwrap(),
+        ..loopback_config()
+    }
+    .with_ipv6();
+    let start = || async {
+        let started = MeshIroh::start(config.clone(), &IdentityKeyPair::generate()).await;
+        Arc::new(started.expect("bind"))
+    };
+    let (a, b) = (start().await, start().await);
+    spawn_echo(Arc::clone(&b));
+    let mut ips = vec!["127.0.0.1"];
+    if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+        let bound = b.local_addrs();
+        assert_eq!(bound.len(), 2);
+        assert_eq!(bound[0].port(), bound[1].port());
+        assert!(bound[0].is_ipv4() && bound[1].is_ipv6(), "{bound:?}");
+        ips.push("::1");
+    }
+    for ip in ips {
+        let at = SocketAddr::new(ip.parse().unwrap(), b.local_addrs()[0].port());
+        let to = IrohPeer::new(b.local_public_key(), at);
+        let answer = deadline("request", a.request(&to, b"hi")).await;
+        assert_eq!(answer.expect("reached"), b"hi", "{ip}");
+    }
+}

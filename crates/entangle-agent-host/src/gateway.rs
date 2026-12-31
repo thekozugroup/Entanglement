@@ -79,6 +79,11 @@
 //!   deprecated HTTP+SSE transport is not proxied). Redirects are not
 //!   followed. Other failures (status, content-type, bad JSON) are
 //!   `ENTANGLE-E0671`.
+//!   A [`HeadersHelper`](crate::HeadersHelper) in the server's settings is
+//!   run before the handshake, and once more when the server answers 401 or
+//!   403; if it fails, so does the request (`ENTANGLE-E0744` to `E0747`).
+//!   Requests refused at the same time share one run, and the others go on
+//!   meanwhile.
 //! * **Connections**: at most 128 open client connections (further ones
 //!   wait unaccepted); a connection that does not send a complete request
 //!   head within 30 s, or sits idle that long between keep-alive requests,
@@ -111,6 +116,7 @@
 
 use crate::adapters::McpServerSpec;
 use crate::discovery::ServerSettings;
+use crate::headers_helper::HelperError;
 use crate::http_downstream::{HttpError, HttpTarget};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -305,13 +311,11 @@ pub fn display_url(url: &str) -> String {
 /// Generate a fresh, opaque bearer token suitable for one MCP gateway session.
 ///
 /// The token is 256 bits drawn from the operating system's CSPRNG
-/// ([`rand_core::OsRng`], backed by `getrandom`), rendered as 64 lowercase
-/// hex characters. Callers may also use any other unguessable value.
+/// ([`getrandom::fill`]), rendered as 64 lowercase hex characters. Callers
+/// may also use any other unguessable value.
 pub fn generate_bearer_token() -> String {
-    use rand_core::{OsRng, RngCore};
-
     let mut b = [0u8; 32];
-    OsRng.fill_bytes(&mut b);
+    getrandom::fill(&mut b).expect("the operating system supplies random bytes");
     hex_encode(&b)
 }
 
@@ -334,6 +338,9 @@ fn hex_encode(bytes: &[u8; 32]) -> String {
 pub struct ToolCall {
     /// Gateway route (downstream server) name.
     pub server: String,
+    /// The server's name in the agent's configuration when that differs, see
+    /// [`ServerSettings::declared_name`].
+    pub declared_server: Option<String>,
     /// Tool name from `params.name`.
     pub tool: String,
     /// `params.arguments`, or `null`.
@@ -436,6 +443,11 @@ pub trait AuditSink: Send + Sync + std::fmt::Debug {
     fn tool_call(&self, record: &AuditRecord, arguments: &Value, reply: Option<&Value>);
     /// A refused request.
     fn refused(&self, request: &RefusedRequest);
+    /// Whether no further tool call can be recorded. The gateway then denies
+    /// every call, so that none runs without a record.
+    fn full(&self) -> bool {
+        false
+    }
 }
 
 /// Extension point run around every `tools/call` (spec §8.3
@@ -457,7 +469,9 @@ pub trait GatewayHooks: Send + Sync + std::fmt::Debug {
 /// [`Policy::validate`] (run by [`Gateway::start`]) refuses patterns that
 /// could never match. A call is denied if any `deny` pattern matches;
 /// otherwise, if `allow` is non-empty it must match one of them; an empty
-/// `allow` list allows everything not denied.
+/// `allow` list allows everything not denied. A server that is served under
+/// another name than its configuration gives it
+/// ([`ServerSettings::declared_name`]) is matched by both names.
 #[derive(Clone, Debug, Default)]
 pub struct Policy {
     /// Allow patterns (empty = allow all).
@@ -514,12 +528,22 @@ impl Policy {
 
     /// Evaluate the policy for `server/tool`.
     pub fn evaluate(&self, server: &str, tool: &str) -> Decision {
-        if self.deny.iter().any(|p| Self::matches(p, server, tool)) {
+        self.evaluate_named(server, None, tool)
+    }
+
+    fn evaluate_named(&self, server: &str, declared: Option<&str>, tool: &str) -> Decision {
+        let any = |patterns: &[String]| {
+            patterns.iter().any(|p| {
+                Self::matches(p, server, tool)
+                    || declared.is_some_and(|d| Self::matches(p, d, tool))
+            })
+        };
+        if any(&self.deny) {
             return Decision::Deny {
                 reason: format!("{server}/{tool} matches a deny rule"),
             };
         }
-        if !self.allow.is_empty() && !self.allow.iter().any(|p| Self::matches(p, server, tool)) {
+        if !self.allow.is_empty() && !any(&self.allow) {
             return Decision::Deny {
                 reason: format!("{server}/{tool} is not in the allow list"),
             };
@@ -530,7 +554,7 @@ impl Policy {
 
 impl GatewayHooks for Policy {
     fn before_tool(&self, call: &ToolCall) -> Decision {
-        self.evaluate(&call.server, &call.tool)
+        self.evaluate_named(&call.server, call.declared_server.as_deref(), &call.tool)
     }
 }
 
@@ -538,15 +562,23 @@ impl GatewayHooks for Policy {
 // Downstream stdio servers
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum DsError {
     /// HTTP downstream refused before contact (URL scheme, bad header).
     Unsupported(String),
     Spawn(String),
+    /// The server refused the gateway's own `initialize`. `why` is the
+    /// server's text: for the client, not for the audit.
+    Refused {
+        why: String,
+        http: bool,
+    },
     Closed,
     Timeout,
     /// HTTP downstream status/protocol failure.
     Http(String),
+    /// The command that prints the headers of an HTTP downstream failed.
+    Helper(HelperError),
     /// A downstream message over the size cap.
     Oversize(usize),
 }
@@ -563,6 +595,7 @@ impl DsError {
                 -32006,
                 format!("ENTANGLE-E0671: HTTP downstream '{server}': {why}"),
             ),
+            Self::Helper(e) => (-32007, format!("{e} (MCP server '{server}')")),
             Self::Oversize(max) => (
                 -32003,
                 format!(
@@ -573,6 +606,14 @@ impl DsError {
                 -32002,
                 format!("ENTANGLE-E0662: failed to start downstream '{server}': {e}"),
             ),
+            Self::Refused { why, http } => {
+                let refused = format!("initialize was refused: {why}");
+                if *http {
+                    Self::Http(refused).rpc(server)
+                } else {
+                    Self::Spawn(refused).rpc(server)
+                }
+            }
             Self::Closed => (
                 -32003,
                 format!("ENTANGLE-E0663: downstream '{server}' closed the connection"),
@@ -582,6 +623,19 @@ impl DsError {
                 format!("ENTANGLE-E0663: downstream '{server}' timed out"),
             ),
         }
+    }
+
+    /// The message for the audit: without text that the server sent.
+    fn audit_text(&self, server: &str) -> String {
+        match self {
+            Self::Refused { http, .. } => Self::Refused {
+                why: "the server's reason is only in the reply to the agent".into(),
+                http: *http,
+            }
+            .rpc(server),
+            other => other.rpc(server),
+        }
+        .1
     }
 }
 
@@ -988,9 +1042,25 @@ impl StdioProc {
 
     /// [`Self::write_line`] bounded by `timeout`.
     async fn write_line_within(&self, msg: &Value, timeout: Duration) -> Result<(), DsError> {
-        tokio::time::timeout(timeout, self.write_line(msg))
+        tokio::time::timeout(timeout, self.unless_killed(self.write_line(msg)))
             .await
             .unwrap_or(Err(DsError::Timeout))
+    }
+
+    /// Run `fut` until it ends or the process is killed. A killed process
+    /// does not always close its pipes: a child of it that left the process
+    /// group can still hold them.
+    async fn unless_killed<T>(
+        &self,
+        fut: impl std::future::Future<Output = Result<T, DsError>>,
+    ) -> Result<T, DsError> {
+        let mut killed = self.kill_tx.subscribe();
+        tokio::select! {
+            // A reply that has arrived counts.
+            biased;
+            r = fut => r,
+            () = async { let _ = killed.wait_for(|k| *k).await; } => Err(DsError::Closed),
+        }
     }
 
     /// Send a request and wait for its response. Writing it (including
@@ -1016,7 +1086,7 @@ impl StdioProc {
             written.store(true, Ordering::Relaxed);
             rx.await.map_err(|_| DsError::Closed)
         };
-        match tokio::time::timeout(timeout, exchange).await {
+        match tokio::time::timeout(timeout, self.unless_killed(exchange)).await {
             Ok(Ok(mut resp)) => {
                 resp["id"] = orig_id;
                 Ok(resp)
@@ -1048,7 +1118,7 @@ impl StdioProc {
     /// Mark the process dead and tell the reaper to kill it (non-blocking).
     fn start_kill(&self) {
         self.alive.store(false, Ordering::Release);
-        let _ = self.kill_tx.send(true);
+        self.kill_tx.send_replace(true);
     }
 
     /// Kill the process and wait until it has exited.
@@ -1063,7 +1133,7 @@ impl StdioProc {
 
 /// SIGKILL the process group led by `leader` (best effort).
 #[cfg(unix)]
-fn kill_process_group(leader: Option<u32>) {
+pub(crate) fn kill_process_group(leader: Option<u32>) {
     let pid = leader
         .and_then(|p| i32::try_from(p).ok())
         .and_then(rustix::process::Pid::from_raw);
@@ -1099,6 +1169,9 @@ struct Downstream {
     /// See [`Gateway::with_server_settings`].
     settings: ServerSettings,
     proc: tokio::sync::Mutex<Option<Arc<StdioProc>>>,
+    /// The process started last, also while its handshake still holds
+    /// `proc`, and whether starting another one is over.
+    started: Mutex<Started>,
     /// `protocolVersion` from the latest client `initialize`. A respawned
     /// process is handshaken with it, so its cached result carries the
     /// version the client negotiated rather than a gateway default.
@@ -1112,11 +1185,25 @@ struct Downstream {
     builtin: Option<Arc<dyn crate::builtin::BuiltinServer>>,
 }
 
+/// See [`Downstream::started`].
+#[derive(Default)]
+struct Started {
+    proc: std::sync::Weak<StdioProc>,
+    closing: bool,
+}
+
 /// One HTTP downstream: the validated target (or why it was refused) and the
 /// session the gateway holds with it.
 struct HttpRoute {
     target: Result<Arc<HttpTarget>, String>,
     state: tokio::sync::Mutex<HttpState>,
+    /// Raised, under the lock of `state`, whenever the session or its headers
+    /// were renewed or an attempt to renew them ended. A request notes it to
+    /// find out later whether that happened since.
+    generation: AtomicU64,
+    /// Held while refused headers are renewed. Not the lock of `state`, so
+    /// that other requests go on meanwhile.
+    renewing: tokio::sync::Mutex<()>,
     /// Mirror of `HttpState::session_id` readable without the async lock,
     /// for the reply header.
     public_session: Mutex<Option<String>>,
@@ -1131,23 +1218,60 @@ struct HttpRoute {
     closing: watch::Sender<bool>,
 }
 
-/// How long shutdown waits for an HTTP route's session state before giving
-/// up on the `DELETE`.
+/// How long shutdown waits for a route's state, which an abandoned handshake
+/// releases as soon as its task runs.
 const SHUTDOWN_LOCK_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct HttpState {
+    /// The route's target, with the headers of the headers helper when there
+    /// is one. Set with the session and kept until the server refuses them.
+    target: Option<Arc<HttpTarget>>,
     /// `initialize` result of the live session.
     init_result: Option<Value>,
     session_id: Option<String>,
     /// Negotiated `protocolVersion`, sent as `MCP-Protocol-Version`.
     protocol: Option<String>,
+    /// Why the last attempt to open a session or to renew its headers
+    /// failed. It is also the answer to the requests that waited for it.
+    failure: Option<DsError>,
+}
+
+/// The session one request is sent in.
+struct HttpSession {
+    target: Arc<HttpTarget>,
+    id: Option<String>,
+    protocol: Option<String>,
+    /// [`HttpRoute::generation`] when it was read.
+    generation: u64,
 }
 
 impl HttpRoute {
     /// A fresh downstream request id.
     fn next_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// The live session in `st`, which is this route's state.
+    fn session(&self, st: &HttpState) -> Option<HttpSession> {
+        st.init_result.as_ref()?;
+        Some(HttpSession {
+            target: st.target.clone()?,
+            id: st.session_id.clone(),
+            protocol: st.protocol.clone(),
+            generation: self.generation(),
+        })
+    }
+
+    /// Replace `st`, which is this route's state.
+    fn replace(&self, st: &mut HttpState, new: HttpState) {
+        *self.public_session.lock() = new.session_id.clone();
+        *st = new;
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Run `fut` unless the route is (or starts) shutting down; `None` when
@@ -1176,6 +1300,8 @@ impl HttpRoute {
         Some(Self {
             target,
             state: tokio::sync::Mutex::new(HttpState::default()),
+            generation: AtomicU64::new(0),
+            renewing: tokio::sync::Mutex::new(()),
             public_session: Mutex::new(None),
             next_id: AtomicU64::new(1),
             inflight: InflightIds::default(),
@@ -1188,6 +1314,7 @@ fn http_err(e: HttpError) -> DsError {
     match e {
         HttpError::Refused(m) => DsError::Unsupported(m),
         HttpError::Failed(m) => DsError::Http(m),
+        HttpError::Denied(status) => DsError::Http(format!("HTTP status {status}")),
         HttpError::SessionExpired => DsError::Http(
             "the server no longer knows this session (404); the next request starts a new one"
                 .into(),
@@ -1221,17 +1348,100 @@ impl Downstream {
         self.http.as_ref()?.public_session.lock().clone()
     }
 
+    /// `target` with the headers the server's headers helper prints now, or
+    /// `target` itself when there is no helper.
+    async fn with_fresh_headers(
+        &self,
+        target: &Arc<HttpTarget>,
+    ) -> Result<Arc<HttpTarget>, DsError> {
+        let Some(helper) = &self.settings.headers_helper else {
+            return Ok(target.clone());
+        };
+        let headers = helper.run().await.map_err(DsError::Helper)?;
+        Ok(Arc::new(
+            target.with_headers(headers, helper.keep_authorization),
+        ))
+    }
+
+    /// The session to repeat a request in after the server refused the
+    /// headers of `refused` (401 or 403): one with other headers, or `None`
+    /// when there are none to be had.
+    ///
+    /// Requests that were refused in the same session share one run of the
+    /// helper and its outcome, also when it failed or printed the same again.
+    async fn after_denial(
+        &self,
+        route: &HttpRoute,
+        refused: &HttpSession,
+    ) -> Result<Option<HttpSession>, DsError> {
+        let (Ok(configured), Some(helper)) = (&route.target, &self.settings.headers_helper) else {
+            return Ok(None);
+        };
+        let _renewing = route.renewing.lock().await;
+        if route.generation() == refused.generation {
+            let renewed = self
+                .renew(route, configured, refused, helper.new_session)
+                .await;
+            let mut st = route.state.lock().await;
+            // Otherwise the session was lost meanwhile, and what was opened
+            // since then, if anything, has headers as new as these.
+            if route.generation() == refused.generation {
+                let mut new = std::mem::take(&mut *st);
+                new.failure = None;
+                match renewed {
+                    Ok(Some(renewed)) if renewed.init_result.is_some() => new = renewed,
+                    Ok(Some(renewed)) => new.target = renewed.target,
+                    Ok(None) => {}
+                    Err(e) => new.failure = Some(e),
+                }
+                route.replace(&mut st, new);
+            }
+        }
+        let st = route.state.lock().await;
+        if let Some(e) = &st.failure {
+            return Err(e.clone());
+        }
+        Ok(route
+            .session(&st)
+            .filter(|now| !now.target.same_headers(&refused.target)))
+    }
+
+    /// What replaces the headers of `refused`: `None` when the helper prints
+    /// the same again, a state with only a target, or with `new_session` the
+    /// state of a session opened with the new headers.
+    ///
+    /// The refused session is not ended: other requests may still run in it.
+    async fn renew(
+        &self,
+        route: &HttpRoute,
+        configured: &Arc<HttpTarget>,
+        refused: &HttpSession,
+        new_session: bool,
+    ) -> Result<Option<HttpState>, DsError> {
+        let fresh = self.with_fresh_headers(configured).await?;
+        if fresh.same_headers(&refused.target) {
+            return Ok(None);
+        }
+        if new_session {
+            let (state, _) = self.http_handshake(route, &fresh, None).await?;
+            return Ok(state);
+        }
+        Ok(Some(HttpState {
+            target: Some(fresh),
+            ..HttpState::default()
+        }))
+    }
+
     /// Handshake with the HTTP server: `initialize` (the client's, or the
-    /// gateway's own), then `notifications/initialized`. On success the state
-    /// holds the session; returns the `initialize` reply when it is the
-    /// client's.
+    /// gateway's own), then `notifications/initialized`. Returns the state
+    /// with the session, `None` when the server refused the client's
+    /// `initialize`, and the `initialize` reply when it is the client's.
     async fn http_handshake(
         &self,
         route: &HttpRoute,
         target: &Arc<HttpTarget>,
-        st: &mut HttpState,
         client_init: Option<&Value>,
-    ) -> Result<Option<Value>, DsError> {
+    ) -> Result<(Option<HttpState>, Option<Value>), DsError> {
         let version = self
             .client_version
             .lock()
@@ -1262,13 +1472,16 @@ impl Downstream {
         let Some(result) = resp.get("result").cloned() else {
             // Refused (e.g. unsupported protocol version): no session.
             if client_init.is_some() {
-                return Ok(Some(resp));
+                return Ok((None, Some(resp)));
             }
             let why = resp
                 .pointer("/error/message")
                 .and_then(Value::as_str)
                 .unwrap_or("no result");
-            return Err(DsError::Http(format!("initialize was refused: {why}")));
+            return Err(DsError::Refused {
+                why: why.to_owned(),
+                http: true,
+            });
         };
         let protocol = result
             .get("protocolVersion")
@@ -1285,11 +1498,14 @@ impl Downstream {
             )
             .await
             .map_err(http_err)?;
-        st.init_result = Some(result);
-        st.session_id = reply.session_id.clone();
-        st.protocol = protocol;
-        *route.public_session.lock() = reply.session_id;
-        Ok(client_init.map(|_| resp))
+        let state = HttpState {
+            target: Some(target.clone()),
+            init_result: Some(result),
+            session_id: reply.session_id,
+            protocol,
+            failure: None,
+        };
+        Ok((Some(state), client_init.map(|_| resp)))
     }
 
     async fn http_call(&self, route: &HttpRoute, mut msg: Value) -> Result<Value, DsError> {
@@ -1306,23 +1522,47 @@ impl Downstream {
                 *self.client_version.lock() = Some(v.to_string());
             }
         }
-        let (session, protocol) = {
+        let before = route.generation();
+        let mut session = {
             let mut st = route.state.lock().await;
             if st.init_result.is_none() {
+                // One failed attempt answers every request that waited for it.
+                if let Some(e) = st.failure.as_ref().filter(|_| route.generation() != before) {
+                    return Err(e.clone());
+                }
                 // First contact (or after a lost session): handshake while
                 // holding the lock so nothing else reaches the server first.
-                let reply = self
-                    .http_handshake(route, target, &mut st, is_init.then_some(&msg))
-                    .await?;
-                if let Some(reply) = reply {
-                    return Ok(reply);
+                let opened = async {
+                    let target = self.with_fresh_headers(target).await?;
+                    self.http_handshake(route, &target, is_init.then_some(&msg))
+                        .await
+                }
+                .await;
+                match opened {
+                    Ok((state, reply)) => {
+                        route.replace(&mut st, state.unwrap_or_default());
+                        if let Some(reply) = reply {
+                            return Ok(reply);
+                        }
+                    }
+                    Err(e) => {
+                        let failure = Some(e.clone());
+                        route.replace(
+                            &mut st,
+                            HttpState {
+                                failure,
+                                ..HttpState::default()
+                            },
+                        );
+                        return Err(e);
+                    }
                 }
             } else if is_init {
                 if let Some(cached) = st.init_result.clone() {
                     return Ok(json!({"jsonrpc": "2.0", "id": msg.get("id"), "result": cached}));
                 }
             }
-            (st.session_id.clone(), st.protocol.clone())
+            route.session(&st).ok_or(DsError::Closed)?
         };
         // A gateway-unique id downstream (never the client's, which another
         // client of this session may be using too); the client's id is
@@ -1332,16 +1572,40 @@ impl Downstream {
         let id = route.next_id();
         msg["id"] = json!(id);
         let _entry = HttpInFlight::new(route, id, &client_id);
-        match target
-            .post(
-                &msg,
-                session.as_deref(),
-                protocol.as_deref(),
-                timeout,
-                self.max_message,
-            )
-            .await
-        {
+        let send = |session: &HttpSession| {
+            let (target, id, protocol) = (
+                session.target.clone(),
+                session.id.clone(),
+                session.protocol.clone(),
+            );
+            let (msg, max) = (&msg, self.max_message);
+            async move {
+                target
+                    .post(msg, id.as_deref(), protocol.as_deref(), timeout, max)
+                    .await
+            }
+        };
+        let mut result = send(&session).await;
+        // A refused request had no effect, so it can be sent again, once.
+        if matches!(result, Err(HttpError::Denied(_))) {
+            if let Some(renewed) = self.after_denial(route, &session).await? {
+                session = renewed;
+                result = send(&session).await;
+                // The server may accept a session only with the headers that
+                // opened it, so the next request opens another one.
+                let kept = self.settings.headers_helper.as_ref();
+                if matches!(result, Err(HttpError::Denied(_)))
+                    && session.id.is_some()
+                    && kept.is_some_and(|h| !h.new_session)
+                {
+                    let mut st = route.state.lock().await;
+                    if route.generation() == session.generation {
+                        route.replace(&mut st, HttpState::default());
+                    }
+                }
+            }
+        }
+        match result {
             Ok(r) => {
                 let mut resp = r
                     .message
@@ -1352,9 +1616,8 @@ impl Downstream {
             Err(HttpError::SessionExpired) => {
                 let mut st = route.state.lock().await;
                 // Only if nobody has re-established a session meanwhile.
-                if st.session_id == session {
-                    *st = HttpState::default();
-                    *route.public_session.lock() = None;
+                if st.session_id == session.id {
+                    route.replace(&mut st, HttpState::default());
                 }
                 Err(http_err(HttpError::SessionExpired))
             }
@@ -1369,11 +1632,12 @@ impl Downstream {
                     "method": "notifications/cancelled",
                     "params": {"requestId": id, "reason": "timed out in the Entanglement gateway"}
                 });
-                let _ = target
+                let _ = session
+                    .target
                     .post(
                         &cancel,
-                        session.as_deref(),
-                        protocol.as_deref(),
+                        session.id.as_deref(),
+                        session.protocol.as_deref(),
                         CANCEL_WRITE_TIMEOUT.min(self.timeout),
                         self.max_message,
                     )
@@ -1385,15 +1649,11 @@ impl Downstream {
     }
 
     async fn http_notify(&self, route: &HttpRoute, msg: &Value) {
-        let Ok(target) = &route.target else { return };
         let method = msg.get("method").and_then(Value::as_str);
-        let (session, protocol) = {
-            let st = route.state.lock().await;
-            if st.init_result.is_none() {
-                tracing::debug!(server = %self.name, "notification dropped: downstream not initialized");
-                return;
-            }
-            (st.session_id.clone(), st.protocol.clone())
+        let session = route.session(&*route.state.lock().await);
+        let Some(session) = session else {
+            tracing::debug!(server = %self.name, "notification dropped: downstream not initialized");
+            return;
         };
         // The gateway sent its own `notifications/initialized`.
         if method == Some("notifications/initialized") {
@@ -1413,11 +1673,12 @@ impl Downstream {
         } else {
             msg
         };
-        if let Err(e) = target
+        if let Err(e) = session
+            .target
             .post(
                 msg,
-                session.as_deref(),
-                protocol.as_deref(),
+                session.id.as_deref(),
+                session.protocol.as_deref(),
                 self.timeout,
                 self.max_message,
             )
@@ -1439,7 +1700,7 @@ impl Downstream {
             Err(_) => HttpState::default(),
         };
         *route.public_session.lock() = None;
-        if let (Some(id), Ok(target)) = (st.session_id, &route.target) {
+        if let (Some(id), Some(target)) = (st.session_id, st.target) {
             target
                 .terminate(&id, st.protocol.as_deref(), Duration::from_secs(2))
                 .await;
@@ -1473,15 +1734,25 @@ impl Downstream {
             }
         }
         tracing::info!(server = %self.name, command = %command, "starting downstream MCP server");
-        let p = StdioProc::spawn(
-            &self.name,
-            command,
-            args,
-            env,
-            self.settings.cwd.as_deref(),
-            self.timeout,
-            self.max_message,
-        )?;
+        let p = {
+            // One lock for the check and the start: shutdown either sees the
+            // new process or prevents it.
+            let mut started = self.started.lock();
+            if started.closing {
+                return Err(DsError::Closed);
+            }
+            let p = StdioProc::spawn(
+                &self.name,
+                command,
+                args,
+                env,
+                self.settings.cwd.as_deref(),
+                self.timeout,
+                self.max_message,
+            )?;
+            started.proc = Arc::downgrade(&p);
+            p
+        };
         let version = self
             .client_version
             .lock()
@@ -1517,7 +1788,10 @@ impl Downstream {
                 .pointer("/error/message")
                 .and_then(Value::as_str)
                 .unwrap_or("no result");
-            return Err(DsError::Spawn(format!("initialize was refused: {why}")));
+            return Err(DsError::Refused {
+                why: why.to_owned(),
+                http: false,
+            });
         };
         *p.init_result.lock() = Some(result);
         let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
@@ -1634,8 +1908,18 @@ impl Downstream {
             self.http_shutdown(route).await;
             return;
         }
-        if let Some(p) = self.proc.lock().await.take() {
+        // A handshake holds the process lock until the server has answered,
+        // so the process is killed first, whoever holds the lock.
+        let running = {
+            let mut started = self.started.lock();
+            started.closing = true;
+            started.proc.upgrade()
+        };
+        if let Some(p) = running {
             p.kill().await;
+        }
+        if let Ok(mut p) = tokio::time::timeout(SHUTDOWN_LOCK_WAIT, self.proc.lock()).await {
+            *p = None;
         }
     }
 }
@@ -2092,6 +2376,7 @@ async fn handle_notification(
     if method == "tools/call" {
         let call = ToolCall {
             server: server.to_string(),
+            declared_server: ds.settings.declared_name.clone(),
             tool: msg
                 .pointer("/params/name")
                 .and_then(Value::as_str)
@@ -2105,7 +2390,8 @@ async fn handle_notification(
         // The policy still sees the attempt (hooks may count or alert on
         // it), but the message is dropped whatever it decides.
         let policy = sh.hooks.before_tool(&call);
-        tracing::warn!(
+        // The agent can send any number of these; the audit has a limit.
+        tracing::debug!(
             server = %call.server,
             tool = %clip(call.tool.clone(), AUDIT_TOOL_CAP),
             policy = ?policy,
@@ -2185,6 +2471,7 @@ async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) 
     };
     let call = ToolCall {
         server: server.to_string(),
+        declared_server: ds.settings.declared_name.clone(),
         tool: tool.to_string(),
         arguments: msg
             .pointer("/params/arguments")
@@ -2208,7 +2495,12 @@ async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) 
 
     let decision = match ds.settings.refusal(&call.tool) {
         Some(why) => Decision::Deny { reason: why.into() },
-        None => sh.hooks.before_tool(&call),
+        None => match sh.hooks.before_tool(&call) {
+            Decision::Allow if sh.sink.as_ref().is_some_and(|s| s.full()) => Decision::Deny {
+                reason: "the audit file of this session is full; start a new session".into(),
+            },
+            decision => decision,
+        },
     };
     if let Decision::Deny { reason } = decision {
         let text = format!(
@@ -2231,9 +2523,10 @@ async fn handle_message(sh: &Shared, server: &str, ds: &Downstream, msg: Value) 
         }
         Err(e) => {
             let (code, text) = e.rpc(server);
+            let message = e.audit_text(server);
             (
-                rpc_error(id, code, text.clone()),
-                AuditOutcome::TransportError { message: text },
+                rpc_error(id, code, text),
+                AuditOutcome::TransportError { message },
             )
         }
     };
@@ -2490,10 +2783,19 @@ impl Gateway {
             policy.validate()?;
             for pat in policy.allow.iter().chain(&policy.deny) {
                 let known = pat == "*"
-                    || self.servers.keys().chain(self.builtins.keys()).any(|n| {
-                        pat.strip_prefix(n.as_str())
-                            .is_some_and(|r| r.starts_with('/'))
-                    });
+                    || self
+                        .servers
+                        .keys()
+                        .chain(self.builtins.keys())
+                        .chain(
+                            self.settings
+                                .values()
+                                .filter_map(|s| s.declared_name.as_ref()),
+                        )
+                        .any(|n| {
+                            pat.strip_prefix(n.as_str())
+                                .is_some_and(|r| r.starts_with('/'))
+                        });
                 if !known {
                     tracing::warn!(pattern = %pat, "policy pattern names no configured MCP server");
                 }
@@ -2523,6 +2825,7 @@ impl Gateway {
                         timeout: self.request_timeout,
                         settings: self.settings.get(name).cloned().unwrap_or_default(),
                         proc: tokio::sync::Mutex::new(None),
+                        started: Mutex::default(),
                         client_version: Mutex::new(None),
                         max_message: self.max_downstream_message,
                         http: HttpRoute::new(spec),
@@ -2545,6 +2848,7 @@ impl Gateway {
                         timeout: self.request_timeout,
                         settings: ServerSettings::default(),
                         proc: tokio::sync::Mutex::new(None),
+                        started: Mutex::default(),
                         client_version: Mutex::new(None),
                         max_message: self.max_downstream_message,
                         http: None,
@@ -2805,6 +3109,31 @@ mod tests {
         assert!(matches!(p.evaluate("fs", "read"), Decision::Deny { .. }));
     }
 
+    /// A server that has to be served under another name keeps the rules
+    /// written for the name in the configuration.
+    #[test]
+    fn policy_applies_to_the_declared_name_too() {
+        let call = |tool: &str| ToolCall {
+            server: "p-project".into(),
+            declared_server: Some("p".into()),
+            tool: tool.into(),
+            arguments: Value::Null,
+        };
+        let policy = |allow: &[&str], deny: &[&str]| Policy {
+            allow: allow.iter().map(|s| (*s).to_owned()).collect(),
+            deny: deny.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        for deny in ["p/drop", "p/*", "p-project/drop"] {
+            let d = policy(&[], &[deny]).before_tool(&call("drop"));
+            assert!(matches!(d, Decision::Deny { .. }), "{deny}: {d:?}");
+        }
+        assert_eq!(
+            policy(&["p/read"], &["p/drop"]).before_tool(&call("read")),
+            Decision::Allow
+        );
+        assert!(policy(&["p/read"], &[]).before_tool(&call("drop")) != Decision::Allow);
+    }
+
     #[test]
     fn policy_validate_rejects_patterns_that_can_never_match() {
         for bad in [
@@ -2879,5 +3208,52 @@ mod tests {
             deny: vec!["*".into()],
         };
         assert!(matches!(deny_all.evaluate("x", "y"), Decision::Deny { .. }));
+    }
+
+    /// Requests that wait while the first session is opened: one failed run
+    /// of the headers helper answers all of them, and the next request runs
+    /// it again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn requests_waiting_for_a_session_share_its_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = crate::HeadersHelper {
+            command: "echo run >> runs; exit 1".into(),
+            direct: false,
+            cwd: Some(dir.path().to_str().unwrap().into()),
+            environment: crate::HelperEnvironment::Inherited,
+            variables: BTreeMap::new(),
+            keep_authorization: false,
+            new_session: true,
+        };
+        let settings = ServerSettings {
+            headers_helper: Some(helper),
+            ..ServerSettings::default()
+        };
+        let spec = McpServerSpec::Http {
+            url: "https://never-contacted.invalid/".into(),
+            headers: BTreeMap::new(),
+        };
+        let gw = Gateway::new(GatewayConfig {
+            bearer_token: generate_bearer_token(),
+            ..GatewayConfig::default()
+        })
+        .with_servers(BTreeMap::from([("s".to_owned(), spec)]))
+        .with_server_settings(BTreeMap::from([("s".to_owned(), settings)]))
+        .start()
+        .await
+        .unwrap();
+        let ds = &gw.shared.servers["s"];
+        let call = || ds.call(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+        let runs = || std::fs::read_to_string(dir.path().join("runs")).unwrap();
+        // All three start to wait before the first one can end.
+        let (a, b, c) = tokio::join!(call(), call(), call());
+        for r in [a, b, c] {
+            assert!(matches!(r, Err(DsError::Helper(_))), "{r:?}");
+        }
+        assert_eq!(runs(), "run\n");
+        assert!(call().await.is_err());
+        assert_eq!(runs(), "run\nrun\n");
+        gw.shutdown().await;
     }
 }

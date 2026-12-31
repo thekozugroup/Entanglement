@@ -62,6 +62,17 @@ fn version_prints_all_crate_versions() {
     }
 }
 
+/// The compiler that built the program is recorded in every build.
+#[test]
+fn version_names_the_compiler() {
+    let tmp = TempDir::new().unwrap();
+    entangle(&tmp)
+        .arg("version")
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match(r"(?m)^  Toolchain +rustc 1\.\d+\.\d+").unwrap());
+}
+
 /// Without a daemon socket, `version` still exits 0 and says "(not reachable)".
 #[test]
 fn version_with_no_daemon_says_not_reachable() {

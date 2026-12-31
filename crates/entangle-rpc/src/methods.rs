@@ -21,7 +21,7 @@ pub struct ErrorData {
 pub struct VersionResult {
     /// `entangled` daemon version string.
     pub entangled: String,
-    /// Underlying Wasm runtime version string (e.g. `wasmtime-43`).
+    /// Underlying Wasm runtime version string (e.g. `wasmtime-36`).
     pub runtime: String,
     /// `entangle-types` crate version string.
     pub types: String,
@@ -106,7 +106,8 @@ pub struct PluginDrain {
     pub plugin_id: String,
     /// Calls that ended by themselves within the drain time.
     pub finished: u32,
-    /// Calls stopped when it was over (`ENTANGLE-E0874`).
+    /// Calls stopped when it was over (`ENTANGLE-E0874`), or before that
+    /// because the publisher was revoked (`ENTANGLE-E0951`).
     pub cancelled: u32,
     /// Calls in host code that could not be interrupted; they end when that
     /// code returns.
@@ -156,6 +157,11 @@ pub struct MeshPeer {
     /// queried, but not submit or run work.
     #[serde(default)]
     pub observer: bool,
+    /// What the local PeerStore says about the peer: `trusted`, `observer`,
+    /// `revoked`, `unpaired` (no record), or `unknown` while the store cannot
+    /// be read. Empty from a daemon that does not report it.
+    #[serde(default)]
+    pub trust: String,
 }
 
 /// Result of the `mesh/peers` RPC method.
@@ -174,6 +180,15 @@ pub struct MeshStatusResult {
     pub local_display_name: String,
     /// The transports that are running: any of `local`, `iroh`, `tailscale`.
     pub transports_active: Vec<String>,
+    /// The UDP addresses the QUIC endpoint of `local` and `iroh` is bound to.
+    /// Empty while it does not run.
+    #[serde(default)]
+    pub endpoint: Vec<String>,
+    /// Whether the endpoint asks the router for a public port (`[scheduler]
+    /// port_mapping`, only while `iroh` is running). `None`: no endpoint
+    /// runs, or the daemon does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_mapping: Option<bool>,
     /// Number of peers seen via discovery (may include untrusted peers).
     pub seen_peer_count: usize,
     /// Number of peers in the local PeerStore that may run work (not
@@ -452,6 +467,10 @@ pub struct DiagTailscale {
     /// Seconds since the last confirmed transition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_secs: Option<u64>,
+    /// When the daemon confirmed that transition, in seconds since the Unix
+    /// epoch. For the state found at its start, when it first confirmed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_unix_secs: Option<u64>,
     /// Confirmed transitions so far.
     #[serde(default)]
     pub transitions: u64,
@@ -510,6 +529,9 @@ pub struct DiagWorker {
     /// What the last question for a report came to: `current`, `unsupported`,
     /// `other-version`, `not-authorized`, `failed`, or `none` (not asked).
     pub report: String,
+    /// The seconds since that question ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_age_secs: Option<u64>,
     /// The age of the last report.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report_age_secs: Option<u64>,
@@ -557,6 +579,10 @@ pub struct DiagRoute {
     /// Whether a per-peer override (`[mesh.overrides]`) decides the order.
     #[serde(default)]
     pub overridden: bool,
+    /// Transports whose last try for this peer got no answer: no connection,
+    /// or nothing came back. Probes are not counted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unanswered: Vec<String>,
 }
 
 /// Result of the `diag/mesh` RPC method.
@@ -580,6 +606,10 @@ pub struct DiagMeshResult {
     /// mDNS sightings of peers that are *not* trusted.
     #[serde(default)]
     pub untrusted_sightings: usize,
+    /// Another host on the LAN holds this node's mDNS name, so no peer finds
+    /// this node over `mesh.local`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mdns_name_contested: bool,
     /// Whether `probe` was requested.
     #[serde(default)]
     pub probed: bool,
@@ -634,9 +664,40 @@ pub struct CapabilityGrantInfo {
     /// Outstanding broker grant ids (`granted` only).
     #[serde(default)]
     pub grant_ids: Vec<u64>,
+    /// The same grants with the way each was given (`granted` only). Empty
+    /// when the daemon is older than this field.
+    #[serde(default)]
+    pub grants: Vec<GrantDetail>,
     /// Why the capability is denied (`denied` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+impl CapabilityGrantInfo {
+    /// Set the scope of every grant that the daemon left out because it is
+    /// the same as [`params`](Self::params).
+    pub fn fill_scopes(&mut self) {
+        for g in &mut self.grants {
+            if g.scope.is_none() {
+                g.scope = Some(self.params.clone());
+            }
+        }
+    }
+}
+
+/// One outstanding grant of a capability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantDetail {
+    /// Broker grant id, also in [`CapabilityGrantInfo::grant_ids`].
+    pub grant_id: u64,
+    /// How the grant was given: `load`, `fetch`, `capability-token` or
+    /// `host`. A newer daemon may send other names.
+    pub method: String,
+    /// What the grant covers. Left out on the wire when it equals
+    /// [`CapabilityGrantInfo::params`], because a plugin can hold many grants
+    /// of one capability with a long list of hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// Parameters for the `perms/revoke` RPC method.
@@ -659,6 +720,23 @@ pub struct PermsRevokeResult {
     /// it now. Absent from daemons that predate it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
+}
+
+/// Result of the `trust/apply-revocations` RPC method, which has no
+/// parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustApplyRevocationsResult {
+    /// Fingerprints (hex) of every publisher key revoked now, sorted.
+    pub revoked: Vec<String>,
+    /// Ids of the plugins this call unloaded.
+    pub unloaded: Vec<String>,
+    /// Ids of plugins of revoked keys that were unloaded or replaced before
+    /// and still have running calls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draining: Vec<String>,
+    /// How long calls still running on all of these may go on, at most,
+    /// before they are stopped.
+    pub grace_ms: u64,
 }
 
 /// Method name constants — kept in sync between client and server.
@@ -698,6 +776,9 @@ pub mod method {
     pub const PERMS_LIST: &str = "perms/list";
     /// `perms/revoke` — revoke a loaded plugin's capability (spec §4.6).
     pub const PERMS_REVOKE: &str = "perms/revoke";
+    /// `trust/apply-revocations` — read the set of revoked publisher keys
+    /// again and unload their plugins.
+    pub const TRUST_APPLY_REVOCATIONS: &str = "trust/apply-revocations";
     /// `logs/read` — read (and, with `wait_ms`, long-poll) a plugin's or
     /// subsystem's in-memory log buffer (spec §9.6).
     pub const LOGS_READ: &str = "logs/read";
@@ -724,6 +805,7 @@ pub mod method {
         DIAG_MESH,
         PERMS_LIST,
         PERMS_REVOKE,
+        TRUST_APPLY_REVOCATIONS,
         LOGS_READ,
         TRACE_GET,
     ];
@@ -736,7 +818,8 @@ pub struct MaxTierParams {
     pub max_tier: u8,
 }
 
-/// One loaded plugin a lowered ceiling would unload.
+/// One plugin that a lowered ceiling affects: a loaded one it would unload,
+/// or a version that is not loaded any more but still runs calls.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AffectedPlugin {
     /// Plugin id.
@@ -747,6 +830,10 @@ pub struct AffectedPlugin {
     pub native: bool,
     /// Seconds since it was loaded.
     pub uptime_secs: u64,
+    /// True for a version that a hot reload replaced, or that is being
+    /// unloaded, while calls still run on it: they would be stopped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draining: bool,
 }
 
 /// Result of `security/plan-max-tier`.
@@ -756,7 +843,8 @@ pub struct MaxTierPlan {
     pub current: u8,
     /// The requested ceiling.
     pub requested: u8,
-    /// Loaded plugins above the requested ceiling (empty when raising).
+    /// Loaded plugins above the requested ceiling, and versions above it
+    /// that still run calls (empty when raising).
     pub affected: Vec<AffectedPlugin>,
     /// Whether the daemon saves a new ceiling in its `config.toml` before
     /// it applies it. Absent (`false`) in the answer of a daemon that leaves
@@ -788,8 +876,9 @@ pub struct MaxTierCancelled {
 pub struct MaxTierApplyParams {
     /// The new ceiling (1..=5).
     pub max_tier: u8,
-    /// Unload plugins above the new ceiling. When `false` and any exist, the
-    /// call fails and changes nothing — the daemon never unloads silently.
+    /// Unload plugins above the new ceiling, and stop calls still running on
+    /// versions above it. When `false` and any exist, the call fails and
+    /// changes nothing — the daemon never does this silently.
     pub unload: bool,
     /// The plugin ids the operator was shown and agreed to unload. When set,
     /// any other plugin above the new ceiling (e.g. loaded while the prompt
@@ -818,6 +907,11 @@ pub struct MaxTierApplied {
     /// new ceiling that a hot reload had replaced.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drains: Vec<PluginDrain>,
+    /// Whether the daemon recorded the change in the durable trail
+    /// (`audit.log`), which it does before it waits for running calls. Absent
+    /// (`false`): it could not, or it leaves this to the client.
+    #[serde(default)]
+    pub audited: bool,
 }
 
 // ── logs/read ───────────────────────────────────────────────────────────────

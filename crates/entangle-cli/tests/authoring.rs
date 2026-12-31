@@ -65,6 +65,16 @@ fn write_fake_wasm(dir: &Path) -> PathBuf {
 fn plugins_new_generates_a_complete_project() {
     let tmp = TempDir::new().unwrap();
     let proj = tmp.path().join("acme-widget");
+    // The steps install the release that the project is pinned to: rustup does
+    // not take an installed `stable` for it.
+    let rustc = std::process::Command::new("rustc")
+        .arg("--version")
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let version = String::from_utf8(rustc.stdout).unwrap();
+    let release = version.split_whitespace().nth(1).unwrap().to_owned();
+    let toolchain = format!("rustup toolchain install {release} --target wasm32-wasip2");
 
     entangle(&tmp)
         .args([
@@ -78,7 +88,13 @@ fn plugins_new_generates_a_complete_project() {
         .arg(&proj)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Scaffolded plugin 'acme-widget'"));
+        .stdout(predicate::str::contains("Scaffolded plugin 'acme-widget'"))
+        .stdout(predicate::str::contains(&toolchain));
+    let readme = std::fs::read_to_string(proj.join("README.md")).unwrap();
+    assert!(readme.contains(&toolchain), "{readme}");
+    let pin = std::fs::read_to_string(proj.join("rust-toolchain.toml")).unwrap();
+    let pin: toml::Value = toml::from_str(&pin).unwrap();
+    assert_eq!(pin["toolchain"]["channel"].as_str(), Some(release.as_str()));
 
     for f in [
         "Cargo.toml",

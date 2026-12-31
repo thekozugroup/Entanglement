@@ -1,6 +1,5 @@
 # Entanglement workspace — Cargo configuration
-# Members: 14 crates under crates/<name>/
-# See root Cargo.toml [workspace] for the full member list.
+# The members are listed in the root Cargo.toml under [workspace].
 
 [alias]
 xtask = "run --package xtask --release --"

@@ -9,9 +9,10 @@
 //! * [`RetryCause::LostAfterSend`] — the transport failed **after the
 //!   request was sent and before any answer arrived**
 //!   ([`RouteError::Failed`], `ENTANGLE-E0432`): the worker crashed, was
-//!   restarted, or the connection to it was lost mid-task. That includes a
-//!   worker that sent nothing for [`crate::remote::WORKER_SILENCE`]
-//!   (`E0328`, `E0329`): it is frozen, or behind a network that drops
+//!   restarted, or the connection to it was lost mid-task;
+//! * [`RetryCause::Silent`] — the worker sent nothing for
+//!   [`crate::remote::worker_silence`] after the request was sent (`E0432`
+//!   with `E0328` or `E0329`): it is frozen, or behind a network that drops
 //!   everything without an error;
 //! * [`RetryCause::Unreachable`] — the peer was lost: no transport could
 //!   connect to it ([`RouteError::Unreachable`], `E0431`), or no transport
@@ -25,7 +26,17 @@
 //! another node that may run it, without a backoff and without using up an attempt, asks each
 //! node at most once, and stops after
 //! [`MAX_REFUSALS`](crate::dispatcher::MAX_REFUSALS) moves. If no node is
-//! left it fails with `ENTANGLE-E0404`, which names them.
+//! left, a replica of a replicated task runs on this node when this node can
+//! run it, and a single-replica task that was lost before goes back to the
+//! worker it was lost on, as a retry. Otherwise it fails: with
+//! `ENTANGLE-E0404`, which names the nodes, when nothing ran, and with the
+//! error of the attempt that may have run when there was one. An attempt that
+//! found no free place on this node's side (`ENTANGLE-E0332`) did not run
+//! either: it is final, and the error of an earlier attempt that may have run
+//! is reported instead of it.
+//!
+//! If the key of the plugin's publisher is revoked on this node meanwhile, no
+//! further attempt is sent (`ENTANGLE-E0951`).
 //!
 //! Streams have two more causes ([`RetryCause::Stalled`],
 //! [`RetryCause::Busy`]; see [`crate::stream::supervise`]), and there a
@@ -47,6 +58,8 @@
 //! lost is cancelled on its worker with a `Cancel` control frame (waited
 //! for, bounded by [`crate::dispatcher::CANCEL_TIMEOUT`]): only the
 //! connection may have been lost, and the worker may still run that copy.
+//! After [`RetryCause::Silent`] the frame is sent too, but the retry does
+//! not wait for it: a worker that is silent does not answer it either.
 //!
 //! # Where a retry goes
 //!
@@ -91,6 +104,9 @@ pub enum RetryCause {
     /// The transport failed after the request was sent and before any
     /// answer arrived: the worker crashed or the connection was lost.
     LostAfterSend,
+    /// The worker sent nothing for too long after the request was sent; the
+    /// connection reported no error.
+    Silent,
     /// The peer could not be reached at all; nothing was delivered.
     Unreachable,
     /// A stalled stream was preempted to be reassigned (streams only).
@@ -107,7 +123,7 @@ impl RetryCause {
     /// Metric label (`entangle_scheduler_retries_total{cause}`).
     pub const fn label(self) -> &'static str {
         match self {
-            Self::LostAfterSend => "lost_after_send",
+            Self::LostAfterSend | Self::Silent => "lost_after_send",
             Self::Unreachable => "unreachable",
             Self::Stalled => "stalled",
             Self::Busy => "busy",
@@ -118,7 +134,7 @@ impl RetryCause {
     /// Whether a retry may go back to the worker that failed (only when no
     /// other is eligible): one that may have restarted, or that was busy.
     pub const fn may_return_to_same_worker(self) -> bool {
-        matches!(self, Self::LostAfterSend | Self::Busy)
+        matches!(self, Self::LostAfterSend | Self::Silent | Self::Busy)
     }
 }
 
@@ -134,7 +150,7 @@ impl std::fmt::Display for RetryCause {
 /// Off by default on purpose: a backup is a second execution of the task on
 /// another machine — more load on the mesh, and twice the work a
 /// non-idempotent plugin does — which an operator should opt into
-/// (`[scheduler] speculative`).
+/// (`[scheduler] speculation`).
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum SpeculationConfig {
     /// Never start backups.

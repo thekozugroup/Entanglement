@@ -9,7 +9,7 @@ use entangle_types::peer_id::PeerId;
 use entangle_types::resource::ResourceSpec;
 use entangle_types::task::{IntegrityPolicy, OneShotTask};
 
-use super::{DispatchError, Dispatcher, SlotCtx};
+use super::{AttemptEnd, DispatchError, Dispatcher, SlotCtx};
 use crate::integrity::{deterministic_quorum, pair_count, ReplicaBytes, ReplicaResult};
 use crate::placement::{
     resource_gaps, ExcludedNode, Exclusion, NoMatch, PlacementChoice, PlacementError,
@@ -304,25 +304,24 @@ impl Dispatcher {
         workers
     }
 
-    /// A node for a retry (`retry`: the cause and the worker that failed) or
-    /// a backup copy (`None`), claimed as a replica holder: the best that
-    /// holds no replica of the task and was not tried for this one; for a
-    /// single-replica task lost after the request was sent, the same worker
-    /// when there is no other.
+    /// A node for a retry or, with `backup`, for a backup copy, claimed as a
+    /// replica holder: the best that holds no replica of the task and was not
+    /// tried for this one; for a single-replica task that was lost after the
+    /// request was sent, `lost`, the worker it was lost on, when there is no
+    /// other.
     pub(super) fn claim_failover(
         &self,
         ctx: &SlotCtx,
         tried: &HashSet<PeerId>,
-        retry: Option<(RetryCause, PeerId)>,
+        backup: bool,
+        lost: Option<PeerId>,
     ) -> Option<Reservation> {
-        match (self.claim(ctx, tried, retry.is_none()), retry) {
+        match (self.claim(ctx, tried, backup), lost) {
             (Ok(place), _) => Some(place),
             // Only while it is still eligible: live in the pool, its
             // reputation not `Excluded`, resources as before.
-            (Err(_), Some((cause, last)))
-                if !ctx.replicated && cause.may_return_to_same_worker() =>
-            {
-                let (only, nobody) = ([last], HashSet::new());
+            (Err(_), Some(lost)) if !ctx.replicated => {
+                let (only, nobody) = ([lost], HashSet::new());
                 let request = PlacementRequest {
                     allowlist: Some(&only),
                     ..request_of(&ctx.task, &nobody)
@@ -358,14 +357,29 @@ impl Dispatcher {
     }
 
     /// The next node after `refused` nodes, the last one just now, did no
-    /// work. The error names them and what they answered.
+    /// work. The error names them and what they answered. A replica for which
+    /// no other worker is left runs here, also next to others of the same
+    /// task, as in [`Dispatcher::place_replicas`].
     pub(super) async fn after_refusal(
         &self,
         ctx: &SlotCtx,
         tried: &HashSet<PeerId>,
         refused: &[(PeerId, RemoteErrorCode)],
     ) -> Result<Reservation, PlacementError> {
+        let here = || {
+            let me = self.local_peer_id;
+            let can = ctx.replicated
+                && !refused.iter().any(|(peer, _)| *peer == me)
+                && self.local_gaps(&ctx.task).is_none();
+            can.then(|| {
+                ctx.holders.lock().insert(me);
+                self.workers.hold(me)
+            })
+        };
         if refused.len() > MAX_REFUSALS {
+            if let Some(place) = here() {
+                return Ok(place);
+            }
             let names = self.workers.snapshot(self.worker_ttl);
             return Err(PlacementError::NoMatch(Box::new(NoMatch {
                 plugin: Some(ctx.task.plugin.clone()),
@@ -388,6 +402,9 @@ impl Dispatcher {
             Ok(place) => return Ok(place),
             Err(e) => e,
         };
+        if let Some(place) = here() {
+            return Ok(place);
+        }
         let left = ctx.deadline.saturating_duration_since(Instant::now());
         if self.refresh_reports(left).await && Instant::now() < ctx.deadline {
             return self
@@ -398,12 +415,8 @@ impl Dispatcher {
     }
 
     /// One attempt on this node's kernel.
-    pub(super) async fn local_attempt(
-        &self,
-        task: &OneShotTask,
-        ctx: &SlotCtx,
-    ) -> (ReplicaResult, Option<RetryCause>) {
-        let replica = if ctx.replicated {
+    pub(super) async fn local_attempt(&self, task: &OneShotTask, ctx: &SlotCtx) -> AttemptEnd {
+        let mut replica = if ctx.replicated {
             self.local_replica(task, &ctx.envelope).await
         } else {
             // Enforce the task's policy on the local kernel (TrustedExecutor
@@ -424,16 +437,91 @@ impl Dispatcher {
                 outcome,
             }
         };
-        // Unloaded or replaced since it was chosen. Without a description of this node
-        // it was not chosen for the plugin, and the error of the kernel stands.
-        let refused = self.local.is_some()
-            && matches!(
-                &replica.outcome,
-                Err(DispatchError::Runtime(
-                    entangle_runtime::RuntimeError::NotLoaded(_)
-                        | entangle_runtime::RuntimeError::ComponentMismatch { .. }
-                ))
-            );
-        (replica, refused.then_some(RetryCause::Refused))
+        // Unloaded or replaced since it was chosen. If a revocation did that, no other
+        // node gets the task. Without a description of this node it was not
+        // chosen for the plugin, and the error of the kernel stands.
+        let not_loaded = matches!(
+            &replica.outcome,
+            Err(DispatchError::Runtime(
+                entangle_runtime::RuntimeError::NotLoaded(_)
+                    | entangle_runtime::RuntimeError::ComponentMismatch { .. }
+            ))
+        );
+        let revoked = match self.kernel.check_publisher(&task.plugin) {
+            Err(revoked) if not_loaded => {
+                replica.outcome = Err(revoked.into());
+                true
+            }
+            _ => false,
+        };
+        let refused = not_loaded && !revoked && self.local.is_some();
+        AttemptEnd {
+            replica,
+            cause: refused.then_some(RetryCause::Refused),
+            not_started: revoked,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker::{WorkerInfo, WorkerPool};
+    use entangle_runtime::{Kernel, KernelConfig};
+    use entangle_signing::{IdentityKeyPair, Keyring, RevocationSet};
+
+    /// A task that was placed here just before the revocation unloaded its
+    /// plugin fails with that reason and does not move on.
+    #[tokio::test]
+    async fn a_task_that_a_revocation_overtakes_here_does_not_move_on() {
+        let publisher = IdentityKeyPair::generate();
+        let mut set = RevocationSet::new();
+        set.revoke(publisher.fingerprint(), "", 0, &IdentityKeyPair::generate())
+            .unwrap();
+        let mut keyring = Keyring::new();
+        keyring.apply_revocations(&set);
+        let kernel = Arc::new(Kernel::new(KernelConfig::default(), keyring).unwrap());
+        kernel.apply_revocations().await.unwrap();
+
+        let me = PeerId::from_public_key_bytes(&[1; 32]);
+        let info = WorkerInfo {
+            peer_id: me,
+            display_name: "me".into(),
+            cpu_cores: 1.0,
+            memory_bytes: 0,
+            gpu: None,
+            npu: None,
+            network_bandwidth_bps: 0,
+            rtt_ms: 0,
+            load: 0.0,
+            cost: 1.0,
+            custom: Default::default(),
+        };
+        let node = Arc::new(NodeCapabilities::new(Arc::clone(&kernel), info));
+        let d = Dispatcher::new(WorkerPool::new(), kernel, me).with_local(node);
+        let attempt = |publisher: String| {
+            let id = format!("{publisher}/demo@0.1.0").parse().unwrap();
+            let task = Arc::new(OneShotTask::with_defaults(id, Vec::new()));
+            let ctx = SlotCtx {
+                envelope: Arc::new(d.verifier.validate_submit(&task.integrity).unwrap()),
+                task,
+                deadline: Instant::now() + Duration::from_secs(60),
+                replicated: false,
+                holders: Arc::default(),
+                threshold: None,
+            };
+            let d = &d;
+            async move { d.local_attempt(&ctx.task, &ctx).await }
+        };
+
+        let end = attempt(publisher.fingerprint_hex()).await;
+        assert!(matches!(
+            end.replica.outcome,
+            Err(DispatchError::PublisherRevoked(_))
+        ));
+        assert_eq!((end.cause, end.not_started), (None, true));
+        // Unloaded for another reason, it does.
+        let end = attempt(IdentityKeyPair::generate().fingerprint_hex()).await;
+        assert_eq!(end.cause, Some(RetryCause::Refused));
     }
 }

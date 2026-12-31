@@ -34,6 +34,8 @@ pub struct MaintenanceConfig {
     /// In Phase-1 this is not a per-sentinel age check — we nag unconditionally if the
     /// `.identity_backed_up` sentinel is absent.
     pub backup_nag_days: u64,
+    /// How often the size of the log file is checked, in seconds (default 60).
+    pub log_check_interval_secs: u64,
     /// How often the loop ticks in seconds (default 3600 = 1 h).
     pub tick_interval_secs: u64,
     /// Evict workers whose last advert is older than this many seconds
@@ -48,17 +50,18 @@ pub struct MaintenanceConfig {
 
 impl Default for MaintenanceConfig {
     fn default() -> Self {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let base = PathBuf::from(home).join(".entangle");
+        // The daemon does not start without a home directory.
+        let home = entangle_fsutil::home_dir().unwrap_or_default();
         Self {
             log_rotate_threshold_bytes: 100 * 1024 * 1024,
             log_files: log_rotation::candidates(
-                std::env::var_os("HOME"),
+                Some(home.clone().into_os_string()).filter(|h| !h.is_empty()),
                 std::env::var_os(log_rotation::LOG_FILE_ENV),
             ),
-            identity_path: base.join("identity.key"),
+            identity_path: home.join(".entangle").join("identity.key"),
             key_rotation_warn_days: 365,
             backup_nag_days: 7,
+            log_check_interval_secs: 60,
             tick_interval_secs: 3600,
             worker_ttl_secs: 60,
             worker_evict_interval_secs: 60,
@@ -155,11 +158,32 @@ impl MaintenanceLoop {
         ));
         evict_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
+        // Reading a file's size costs nothing, and an hour of heavy logging can
+        // fill a disk.
+        let mut log_tick = interval(Duration::from_secs(
+            self.config.log_check_interval_secs.max(1),
+        ));
+        log_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut log_error = String::new();
+
         // Not at once: a daemon that just started is loading its plugins.
         let precompile_every = Duration::from_secs(self.config.precompile_interval_secs.max(1));
         let mut precompile_tick = interval_at(Instant::now() + precompile_every, precompile_every);
         precompile_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut precompiler = self.precompiler.take();
+        // Runs beside the other tasks: compiling one package can take minutes,
+        // and so can the cosign program.
+        // Dropped with this function, which ends the attempt.
+        let precompiler = self.precompiler.take();
+        let precompile = async move {
+            let Some(mut precompiler) = precompiler else {
+                return std::future::pending().await;
+            };
+            loop {
+                precompile_tick.tick().await;
+                precompiler.step().await;
+            }
+        };
+        tokio::pin!(precompile);
 
         // Debug-build fault points (spec §2.1): a panic in, or an early
         // return of, this supervised core task.
@@ -174,10 +198,16 @@ impl MaintenanceLoop {
 
         loop {
             tokio::select! {
-                _ = tick.tick() => {
-                    if let Err(e) = self.rotate_logs().await {
-                        error!(error = %e, "maintenance: log rotation failed");
+                _ = log_tick.tick() => {
+                    let error = self.rotate_logs().await.err().map(|e| e.to_string());
+                    let error = error.unwrap_or_default();
+                    // Once per cause, not once per minute.
+                    if !error.is_empty() && error != log_error {
+                        error!(%error, "maintenance: log rotation failed");
                     }
+                    log_error = error;
+                }
+                _ = tick.tick() => {
                     if let Err(e) = self.warn_key_rotation().await {
                         error!(error = %e, "maintenance: key-rotation check failed");
                     }
@@ -189,11 +219,7 @@ impl MaintenanceLoop {
                 _ = evict_tick.tick() => {
                     self.evict_stale_workers();
                 }
-                _ = precompile_tick.tick(), if precompiler.is_some() => {
-                    if let Some(p) = &mut precompiler {
-                        p.step().await;
-                    }
-                }
+                () = &mut precompile => {}
                 _ = shutdown.changed() => {
                     if *shutdown.borrow() {
                         break;
@@ -309,6 +335,7 @@ mod tests {
             identity_path: tmp.path().join("identity.key"),
             key_rotation_warn_days: 365,
             backup_nag_days: 7,
+            log_check_interval_secs: 60,
             tick_interval_secs: 3600,
             worker_ttl_secs: 60,
             worker_evict_interval_secs: 60,

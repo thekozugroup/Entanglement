@@ -232,7 +232,7 @@ fn release_matches_channel(release: &str, channel: &str) -> bool {
 }
 
 /// The `toolchain` input of the `dtolnay/rust-toolchain` step of `job`.
-fn workflow_job_toolchain(doc: &serde_yaml::Value, job: &str) -> String {
+fn workflow_job_toolchain(doc: &yaml_serde::Value, job: &str) -> String {
     doc["jobs"][job]["steps"]
         .as_sequence()
         .unwrap()
@@ -665,6 +665,19 @@ fn rebuild_verify_requires_a_valid_publisher_signature() {
     verify_rebuild(home.path(), &archive, &project)
         .success()
         .stdout(predicate::str::contains("publisher signature verified"));
+
+    // Revoked, it does not, and nothing advises to trust the key again.
+    let key = entangle_signing::IdentityKeyPair::from_pem(&std::fs::read_to_string(key()).unwrap())
+        .unwrap();
+    entangle_signing::RevocationSet::edit(
+        &home.path().join(".entangle/revoked-publishers.toml"),
+        |set| set.revoke(key.fingerprint(), "", 0, &key),
+    )
+    .unwrap();
+    verify_rebuild(home.path(), &archive, &project)
+        .failure()
+        .stdout(predicate::str::contains("FAIL: ENTANGLE-E0951"))
+        .stdout(predicate::str::contains("keyring add").not());
 }
 
 // ---------------------------------------------------------------------------
@@ -705,7 +718,7 @@ fn run_compare_script(script: &str, digests: &[(&str, &str)]) -> std::process::O
 fn atc_pkg_2_workflow_builds_on_three_hosts_and_compares_digests() {
     let text =
         std::fs::read_to_string(repo_root().join(".github/workflows/reproducibility.yml")).unwrap();
-    let doc: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    let doc: yaml_serde::Value = yaml_serde::from_str(&text).unwrap();
     let jobs = &doc["jobs"];
 
     let matrix = &jobs["cross_host_matrix"]["strategy"]["matrix"]["os"];
@@ -718,11 +731,11 @@ fn atc_pkg_2_workflow_builds_on_three_hosts_and_compares_digests() {
     oses.sort_unstable();
     assert_eq!(oses, ["macos-15", "ubuntu-22.04", "ubuntu-24.04"]);
 
-    let build = serde_yaml::to_string(&jobs["cross_host_matrix"]).unwrap();
+    let build = yaml_serde::to_string(&jobs["cross_host_matrix"]).unwrap();
     assert!(build.contains("examples/hello-world"), "{build}");
     assert!(build.contains("plugins build"), "{build}");
     assert!(
-        // serde_yaml quotes `1.91` (it would be a float) but not `1.91.1`.
+        // yaml_serde quotes `1.91` (it would be a float) but not `1.91.1`.
         [
             "toolchain: '1.91.1'",
             "toolchain: \"1.91.1\"",
@@ -743,7 +756,7 @@ fn atc_pkg_2_workflow_builds_on_three_hosts_and_compares_digests() {
 
     let compare = &jobs["compare"];
     assert_eq!(compare["needs"].as_str(), Some("cross_host_matrix"));
-    let c = serde_yaml::to_string(compare).unwrap();
+    let c = yaml_serde::to_string(compare).unwrap();
     assert!(c.contains("download-artifact"), "{c}");
     assert!(
         c.contains("exit 1"),
@@ -873,7 +886,7 @@ fn atc_pkg_2_workflow_builds_on_three_hosts_and_compares_digests() {
 fn atc_pkg_1_workflow_serial_double_build_uses_different_directories() {
     let text =
         std::fs::read_to_string(repo_root().join(".github/workflows/reproducibility.yml")).unwrap();
-    let doc: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    let doc: yaml_serde::Value = yaml_serde::from_str(&text).unwrap();
     let steps = doc["jobs"]["serial_double_build"]["steps"]
         .as_sequence()
         .unwrap();
@@ -917,7 +930,7 @@ fn atc_pkg_1_workflow_serial_double_build_uses_different_directories() {
 fn reproducibility_workflow_runs_for_every_input_of_a_package() {
     let text =
         std::fs::read_to_string(repo_root().join(".github/workflows/reproducibility.yml")).unwrap();
-    let doc: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    let doc: yaml_serde::Value = yaml_serde::from_str(&text).unwrap();
     let paths: Vec<&str> = doc["on"]["pull_request"]["paths"]
         .as_sequence()
         .unwrap()
@@ -956,7 +969,7 @@ fn reproducibility_workflow_runs_for_every_input_of_a_package() {
 fn reproducibility_workflow_declares_read_only_permissions() {
     let text =
         std::fs::read_to_string(repo_root().join(".github/workflows/reproducibility.yml")).unwrap();
-    let doc: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    let doc: yaml_serde::Value = yaml_serde::from_str(&text).unwrap();
     let perms = &doc["permissions"];
     assert_eq!(perms["contents"].as_str(), Some("read"), "{perms:?}");
     assert_eq!(perms.as_mapping().map(|m| m.len()), Some(1), "{perms:?}");

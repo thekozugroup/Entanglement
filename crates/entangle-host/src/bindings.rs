@@ -17,7 +17,6 @@ wasmtime::component::bindgen!({
     // Path is relative to the crate's Cargo.toml (crates/entangle-host/).
     path: "../entangle-wit/wit",
     world: "plugin",
-    // async: true is the wasmtime ≥44 syntax; wasmtime 43 uses per-section flags.
     imports: { default: async },
     exports: { default: async },
 });

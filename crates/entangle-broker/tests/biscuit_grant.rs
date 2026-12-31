@@ -7,12 +7,12 @@
 //!   2. The plugin's manifest must also declare the capability (biscuit grants
 //!      are not a manifest bypass).
 
-use biscuit_auth::KeyPair as BiscuitKp;
+use biscuit_auth::PrivateKey as BiscuitKp;
 use entangle_biscuits::claims::ClaimSet;
 use entangle_broker::{
     errors::BrokerError,
     policy::{BrokerPolicy, CrossNodePolicy},
-    Broker,
+    AuditEvent, Broker, GrantMethod,
 };
 use entangle_manifest::{
     schema::{BuildSection, Manifest, PluginSection, Runtime},
@@ -97,6 +97,18 @@ fn grant_with_valid_biscuit_succeeds() {
 
     assert_eq!(gc.plugin, plugin_id);
     assert_eq!(gc.kind, CapabilityKind::ComputeCpu);
+
+    // The audit record says that a token gave this grant.
+    let methods: Vec<GrantMethod> = broker
+        .audit_log()
+        .snapshot()
+        .into_iter()
+        .filter_map(|e| match e {
+            AuditEvent::CapabilityGranted { method, .. } => Some(method),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(methods, [GrantMethod::CapabilityToken]);
 }
 
 // ── Test 2 ────────────────────────────────────────────────────────────────

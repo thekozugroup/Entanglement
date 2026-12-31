@@ -313,7 +313,7 @@ description = "{description}"
 #   "compute.npu" = {{}}           3
 #   "storage.local" = {{ scope = "plugin" }}   1   (/data in the guest; mode = "ro" | "rw")
 #   "storage.local" = {{ scope = "shared" }}   2   (/shared in the guest)
-#   "net.lan" = {{}}               3   (RFC 1918 / link-local / ULA hosts only)
+#   "net.lan" = {{}}               3   (RFC 1918 / IPv6 link-local / ULA hosts only)
 #   "net.wan" = {{ hosts = ["api.example.com:443"] }}  3   (only these host[:port]s)
 #   "agent.invoke" = {{}}          2
 #   "storage.share.<name>" = {{ mode = "ro" }} 4   (requires runtime = "native")
@@ -328,8 +328,24 @@ target = "wasm32-wasip2"
     )
 }
 
-/// Render the generated `README.md`.
-pub fn render_readme(name: &str, tier: u8, sdk: &SdkSource) -> String {
+/// The command that installs what the build of a new project needs, if it is
+/// known. A release has to be installed under its number: `plugins build` uses
+/// the one in `rust-toolchain.toml`, and an installed `stable` is not that one
+/// for rustup, even if it is the same release.
+pub(crate) fn toolchain_command(release: Option<&str>, wasm: bool) -> Option<String> {
+    let target = crate::cmd::package::DEFAULT_TARGET;
+    match (release, wasm) {
+        (Some(release), true) => Some(format!(
+            "rustup toolchain install {release} --target {target}"
+        )),
+        (Some(release), false) => Some(format!("rustup toolchain install {release}")),
+        (None, true) => Some(format!("rustup target add {target}")),
+        (None, false) => None,
+    }
+}
+
+/// Render the generated `README.md`; `toolchain` is a [`toolchain_command`].
+pub fn render_readme(name: &str, tier: u8, sdk: &SdkSource, toolchain: &str) -> String {
     format!(
         r#"# {name}
 
@@ -343,7 +359,7 @@ An [Entanglement]({REPO_URL}) wasm component plugin, scaffolded with
 ## Build and sign
 
 ```sh
-rustup target add wasm32-wasip2   # once per machine
+{toolchain}
 entangle init                     # once per machine — creates your publisher key
 entangle plugins build .
 ```
@@ -521,10 +537,11 @@ description = "{description}"
 #   "storage.local" = {{ scope = "plugin" }}    rw $ENTANGLE_DATA_DIR (own dir)
 #   "storage.local" = {{ scope = "shared" }}    rw $ENTANGLE_SHARED_DIR
 #   "storage.share.<name>" = {{ mode = "ro" }}  ro $ENTANGLE_SHARE_<NAME>
-#   "net.lan" = {{}}                            IP networking
-#   "net.wan" = {{ hosts = ["api.example.com"] }}  IP networking (hosts not yet
-#                                               enforced for native; omit hosts
+#   "net.lan" = {{}}                            private addresses, TCP
+#   "net.wan" = {{ hosts = ["api.example.com"] }}  these hosts, TCP (omit hosts
 #                                               for any host, tier 4)
+#   Both work only through the proxy that $HTTPS_PROXY, $HTTP_PROXY and
+#   $ALL_PROXY name (HTTP CONNECT and SOCKS5); there is no UDP and no DNS.
 #   "compute.gpu" = {{}}                        GPU device nodes
 #   "host.docker-socket" = {{}}                 /var/run/docker.sock (tier 5)
 [capabilities]
@@ -636,6 +653,13 @@ pub fn run(opts: NewOptions) -> Result<()> {
     std::fs::create_dir_all(dir.join("src"))
         .with_context(|| format!("creating {}", dir.join("src").display()))?;
 
+    // `plugins build` refuses to build without an exact toolchain pin
+    // (ENTANGLE-E0943): pin the compiler in use now. Skipped when there is no
+    // rustc to ask or it is not a stable release (a nightly cannot be pinned
+    // by version); the build then says what to write.
+    let pinned = crate::cmd::repro::active_exact_release(&dir);
+    let toolchain = toolchain_command(pinned.as_deref(), !opts.native);
+
     let mut files: Vec<(PathBuf, String)> = match &sdk {
         Some(sdk) => vec![
             (dir.join("Cargo.toml"), render_cargo_toml(&opts.name, sdk)),
@@ -646,7 +670,12 @@ pub fn run(opts: NewOptions) -> Result<()> {
             ),
             (
                 dir.join("README.md"),
-                render_readme(&opts.name, opts.tier, sdk),
+                render_readme(
+                    &opts.name,
+                    opts.tier,
+                    sdk,
+                    toolchain.as_deref().unwrap_or_default(),
+                ),
             ),
             (dir.join(".gitignore"), render_gitignore()),
         ],
@@ -664,11 +693,6 @@ pub fn run(opts: NewOptions) -> Result<()> {
             (dir.join(".gitignore"), render_gitignore()),
         ],
     };
-    // `plugins build` refuses to build without an exact toolchain pin
-    // (ENTANGLE-E0943): pin the compiler in use now. Skipped when there is no
-    // rustc to ask or it is not a stable release (a nightly cannot be pinned
-    // by version); the build then says what to write.
-    let pinned = crate::cmd::repro::active_exact_release(&dir);
     if let Some(release) = &pinned {
         files.push((
             dir.join("rust-toolchain.toml"),
@@ -735,11 +759,8 @@ pub fn run(opts: NewOptions) -> Result<()> {
 
     println!();
     println!("Next steps:");
-    if sdk.is_some() {
-        println!(
-            "  rustup target add {}",
-            crate::cmd::package::DEFAULT_TARGET
-        );
+    if let Some(command) = &toolchain {
+        println!("  {command}");
     }
     println!("  entangle init                     # once, creates your publisher key");
     println!("  entangle plugins build {}", dir.display());

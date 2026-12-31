@@ -24,13 +24,17 @@ entangle-biscuits = { workspace = true }
 # no transport dependency of its own.
 entangle-mesh-iroh  = { workspace = true }
 entangle-mesh-local = { workspace = true }
+# Finding the far device over the tailnet (see `tailnet.rs`). Already in the
+# graph via entangle-scheduler: no new crates or features.
+entangle-mesh-tailscale = { workspace = true }
+async-trait = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
 hex = { workspace = true }
 blake3 = { workspace = true }
-rand_core = { workspace = true, features = ["getrandom"] }
+getrandom = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "macros"] }
 tracing = { workspace = true }
 
@@ -42,3 +46,6 @@ entangle-peers = { workspace = true }
 # grants the listener no stream credit), which `entangle-mesh-iroh` rightly
 # has no knob for. Same workspace entry, so no new features or crates.
 iroh = { workspace = true }
+# A relay server in this process, for `tests/relay_pairing.rs`. The same crate
+# and feature as in `entangle-mesh-iroh`.
+iroh-relay = { version = "1.0", default-features = false, features = ["server"] }

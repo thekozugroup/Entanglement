@@ -531,6 +531,54 @@ async fn authorization_follows_the_authenticated_identity_not_the_payload() {
     }
 }
 
+/// A peer that may connect but not submit is refused before its request is
+/// read: a server that read it would fail on its frame limit instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_of_an_unauthorized_peer_is_not_read() {
+    let publisher = IdentityKeyPair::generate();
+    let node_a = Node::start(&publisher).await;
+    let node_b = Node::start(&publisher).await;
+    let identity = IdentityKeyPair::generate();
+    let config = MeshIrohConfig {
+        alpn: ALPN_SCHEDULER.to_vec(),
+        max_frame_bytes: 256,
+        ..MeshIrohConfig::loopback()
+    };
+    let small = Arc::new(MeshIroh::start(config, &identity).await.expect("bind"));
+    let registry = Registry::new();
+    let server = RemoteTaskServer::new(
+        Arc::clone(&node_b.kernel),
+        Arc::new(StaticAllowlist::new()),
+        node_b.gate(),
+    )
+    .with_metrics(registry.clone());
+    tokio::spawn(entangle_scheduler::serve_tasks(
+        Arc::clone(&small),
+        Arc::new(server),
+    ));
+
+    let at = IrohPeer::new(small.local_public_key(), small.local_addrs()[0]);
+    let raw = deadline(
+        "large request",
+        node_a.transport.request(&at, &vec![0; 4096]),
+    )
+    .await
+    .expect("answered");
+    let response = decode_response(&raw, u64::MAX).expect("a valid envelope");
+    assert!(
+        matches!(
+            response.outcome,
+            RemoteOutcome::Err {
+                code: RemoteErrorCode::NotAuthorized,
+                ..
+            }
+        ),
+        "{response:?}"
+    );
+    let labels = [("outcome", "not-authorized"), ("transport", "iroh")];
+    assert_eq!(registry.value(names::REMOTE_SERVE, &labels), Some(1.0));
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 3. SIZE LIMITS — enforced on both sides, against a hostile counterparty.
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1528,4 +1576,84 @@ async fn a_replay_inside_the_grace_window_is_refused() {
         "ENTANGLE-E0458",
         b_events
     );
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Plugins that run only for callers on their own node.
+// ═════════════════════════════════════════════════════════════════════════════
+
+/// Load `/bin/cat` as the native plugin `name` with `capabilities`. A request
+/// and an answer have the same framing, except that an answer starts with a
+/// tag byte, so `cat` answers `\0text` with the output `text`.
+#[cfg(target_os = "linux")]
+async fn load_cat(
+    node: &Node,
+    publisher: &IdentityKeyPair,
+    name: &str,
+    capabilities: &str,
+) -> (PluginId, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = format!("{}/{name}@0.1.0", publisher.fingerprint_hex());
+    let manifest = format!(
+        "[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 5\nruntime = \"native\"\n\
+         description = \"host-only test plugin\"\n[capabilities]\n{capabilities}\n"
+    );
+    let program = std::fs::read("/bin/cat").expect("/bin/cat");
+    let bundle = sign_artifact(&program, manifest.as_bytes(), publisher);
+    std::fs::write(dir.path().join("entangle.toml"), &manifest).unwrap();
+    std::fs::write(dir.path().join("plugin.bin"), &program).unwrap();
+    std::fs::write(
+        dir.path().join("plugin.bin.sig"),
+        toml::to_string(&bundle).unwrap(),
+    )
+    .unwrap();
+    node.kernel
+        .load_plugin_from_dir(dir.path())
+        .await
+        .expect("native plugin must load");
+    (id.parse().unwrap(), dir)
+}
+
+/// A trusted peer with a valid token gets a refusal for a plugin that holds
+/// the Docker socket, and nothing runs. A local call of the same plugin and
+/// the peer's task for another native plugin run.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_with_the_docker_socket_does_not_run_for_a_peer() {
+    let publisher = IdentityKeyPair::generate();
+    let a = Node::start(&publisher).await;
+    let mut b = Node::start(&publisher).await;
+    let config = KernelConfig {
+        native: entangle_runtime::NativeConfig {
+            // The sandbox is not what is tested here.
+            allow_unsandboxed: true,
+            ..Default::default()
+        },
+        ..KernelConfig::default()
+    };
+    b.kernel = Arc::new(Kernel::new(config, keyring_for(&publisher)).expect("kernel"));
+    let (docker, _docker_dir) =
+        load_cat(&b, &publisher, "docker", "\"host.docker-socket\" = {}").await;
+    let (plain, _plain_dir) = load_cat(&b, &publisher, "plain", "").await;
+    b.serve(StaticAllowlist::new().allow(a.peer_id));
+
+    let send = |plugin: PluginId| {
+        let request = task_request(&plugin, b"\0hello");
+        let token = b.issue_to(&a).present(binding_of(&request)).unwrap();
+        let (a, b) = (&a, &b);
+        async move { send_raw(a, b, &with_token(request, Some(token))).await }
+    };
+    let mut b_events = b.kernel.bus().subscribe();
+    assert_refused!(
+        send(docker.clone()).await,
+        RemoteErrorCode::NotAuthorized,
+        "host.docker-socket",
+        b_events
+    );
+    match send(plain).await {
+        RemoteOutcome::Ok { output, .. } => assert_eq!(output, b"hello"),
+        other => panic!("a native plugin without the socket must run, got {other:?}"),
+    }
+    let local = b.kernel.invoke(&docker, b"\0local", 10_000).await;
+    assert_eq!(local.expect("a local call runs"), b"local");
 }

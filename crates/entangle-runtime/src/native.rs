@@ -27,8 +27,8 @@
 //! | `storage.share.<n> { mode = "ro" }` | ro `<data>/shares/<n>`; `ENTANGLE_SHARE_<N>` |
 //! | `storage.share.<n> { mode = "rw" }` | rw `<data>/shares/<n>` |
 //! | `storage.share.<n> { mode = "rw-scoped" }` | rw `<data>/shares/<n>/<publisher>/<name>` |
-//! | `net.lan`, `net.wan` | IP networking allowed (no finer host allowlist yet — unlike wasm plugins, whose `net.lan` / `net.wan { hosts }` are enforced per address; see `entangle_host::net`) |
-//! | `host.docker-socket` | rw `/var/run/docker.sock` (when it exists) + `AF_UNIX` sockets |
+//! | `net.lan`, `net.wan { hosts }` | the granted destinations through the egress proxy, TCP only (see [`egress_scope`]); no other network |
+//! | `host.docker-socket` | rw `/var/run/docker.sock` (looked up at each invocation, when it exists) + `AF_UNIX` sockets |
 //! | `compute.gpu` | read, write and ioctl on the GPU device nodes present (`/dev/dri`, `/dev/nvidia*`, `/dev/kfd`) |
 //! | `compute.cpu`, `compute.npu`, `mesh.peer`, `agent.invoke`, `custom.*` | none at the OS level |
 //!
@@ -42,14 +42,17 @@
 //! for bundled assets), `ENTANGLE_PLUGIN_ID`, `ENTANGLE_PROTOCOL=frame-v1`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use entangle_broker::GrantedCapability;
 use entangle_host::storage::{create_private_dir, resolve_trusted};
+use entangle_manifest::limits::PluginLimits;
+use entangle_sandbox::egress::{EgressHost, EgressOptions};
 use entangle_sandbox::{
-    InvokeLimits, Plan, Policy, ResourceLimits, SandboxError, SandboxProfile, Supervisor,
-    SupervisorError,
+    CgroupState, EgressScope, GroupLimits, InvokeLimits, Mechanism, Network, NetworkIsolation,
+    Plan, Policy, ResourceLimits, SandboxError, SandboxProfile, Supervisor, SupervisorError,
 };
 use entangle_types::capability::{
     is_valid_share_name, CapabilityKind, ShareMode, StorageMode, StorageScope,
@@ -60,7 +63,8 @@ use entangle_types::plugin_id::PluginId;
 #[derive(Clone, Debug)]
 pub struct NativeConfig {
     /// `[security] allow_unsandboxed_native`. Default `false`: a native plugin
-    /// is refused (`ENTANGLE-E0700`) on a host with no sandbox primitive.
+    /// is refused on a host with no sandbox primitive (`ENTANGLE-E0700`) or
+    /// one that cannot limit its network (`ENTANGLE-E0701`, `ENTANGLE-E0672`).
     pub allow_unsandboxed: bool,
     /// Root of plugin storage scopes. `None` refuses any storage capability
     /// for native plugins (`ENTANGLE-E0741`).
@@ -69,6 +73,17 @@ pub struct NativeConfig {
     pub staging_dir: Option<PathBuf>,
     /// Address-space limit per plugin process (`RLIMIT_AS`).
     pub memory_limit_bytes: Option<u64>,
+    /// Processes and threads of one invocation, where the host can count them
+    /// ([`Plan::nproc`]).
+    pub max_processes: Option<u64>,
+    /// Size of each file that a plugin writes (`RLIMIT_FSIZE`).
+    pub max_file_bytes: Option<u64>,
+    /// Whether each invocation gets a control group of its own, which limits
+    /// all its processes together. [`CgroupState::Off`] by default: only the
+    /// daemon, and a session that asks for it, look for one.
+    pub groups: CgroupState,
+    /// Set once the limits of this kernel were logged.
+    pub limits_logged: Arc<AtomicBool>,
     /// Largest request accepted.
     pub max_input_bytes: usize,
     /// Largest response accepted; larger ones kill the plugin.
@@ -78,11 +93,16 @@ pub struct NativeConfig {
 impl Default for NativeConfig {
     fn default() -> Self {
         let inv = InvokeLimits::default();
+        let limits = ResourceLimits::default();
         Self {
             allow_unsandboxed: false,
             data_dir: None,
             staging_dir: None,
-            memory_limit_bytes: ResourceLimits::default().address_space_bytes,
+            memory_limit_bytes: limits.address_space_bytes,
+            max_processes: limits.max_processes,
+            max_file_bytes: limits.max_file_bytes,
+            groups: CgroupState::Off,
+            limits_logged: Arc::default(),
             max_input_bytes: inv.max_input_bytes,
             max_output_bytes: inv.max_output_bytes,
         }
@@ -319,8 +339,9 @@ pub struct ProfileInputs<'a> {
     pub package_dir: Option<&'a Path>,
     /// Root of storage scopes.
     pub data_dir: Option<&'a Path>,
-    /// Address-space limit.
-    pub memory_limit_bytes: Option<u64>,
+    /// Resource limits of every invocation. The deadline of each one can lower
+    /// the CPU time further.
+    pub limits: ResourceLimits,
 }
 
 /// Uppercase, `[A-Z0-9_]` form of a share name for an environment variable.
@@ -347,11 +368,7 @@ pub fn profile_for(
     let mut p = SandboxProfile::new(inputs.binary)
         .env("ENTANGLE_PLUGIN_ID", id.to_string())
         .env("ENTANGLE_PROTOCOL", "frame-v1")
-        .limits(ResourceLimits {
-            address_space_bytes: inputs.memory_limit_bytes,
-            cpu_time_secs: None, // set per invocation from the deadline
-            open_files: ResourceLimits::default().open_files,
-        });
+        .limits(inputs.limits.clone());
     if let Some(dir) = inputs.package_dir {
         p = p.read_only(dir);
     }
@@ -424,9 +441,13 @@ pub fn profile_for(
                 p = p.env(&var, &share);
                 dirs.push(share);
             }
-            CapabilityKind::NetLan | CapabilityKind::NetWan { .. } => p = p.allow_network(true),
+            CapabilityKind::NetLan | CapabilityKind::NetWan { .. } => {
+                p = p.network(Network::Scoped);
+            }
             CapabilityKind::HostDockerSocket => {
-                p = p.read_write(docker_socket()).allow_unix_sockets(true);
+                // The socket itself is granted at each invocation, see
+                // `grant_docker_socket`.
+                p = p.allow_unix_sockets(true);
             }
             CapabilityKind::ComputeGpu => {
                 // Device grants carry ioctl rights; GPU drivers work through
@@ -449,19 +470,46 @@ pub fn profile_for(
     Ok((p, dirs))
 }
 
-/// The path granted for `host.docker-socket`.
-fn docker_socket() -> PathBuf {
-    resolve_trusted(Path::new("/var/run/docker.sock"))
+/// The destinations that `net.lan` and `net.wan` grant, as for a wasm plugin
+/// (`entangle_host::net`) with one difference: link-local addresses are not
+/// part of `net.lan` here.
+///
+/// The hosts of a manifest never have an address in a private network: only
+/// `net.lan` allows those.
+pub fn egress_scope(grants: &[GrantedCapability]) -> EgressScope {
+    let mut scope = EgressScope::default();
+    for g in grants {
+        match &g.kind {
+            CapabilityKind::NetLan => scope.lan = true,
+            CapabilityKind::NetWan { hosts } => scope
+                .hosts
+                .extend(hosts.iter().cloned().map(EgressHost::public)),
+            _ => {}
+        }
+    }
+    scope
 }
 
-/// Take `path` out of the read-write grants when nothing exists there: the
-/// sandbox refuses to start with a grant it cannot open. The Docker socket
-/// comes and goes with the Docker daemon, and a plugin that finds no socket
-/// can say so, or use the one of a rootless daemon.
-fn drop_missing_grant(profile: &mut SandboxProfile, path: &Path) {
-    if !path.exists() {
-        profile.read_write.retain(|p| p != path);
+/// The socket that `host.docker-socket` names.
+#[cfg_attr(not(unix), allow(dead_code))]
+const DOCKER_SOCKET: &str = "/var/run/docker.sock";
+
+/// Grant the Docker socket that `link` leads to now, if there is one.
+///
+/// This is done for each invocation and not at load: the socket comes and
+/// goes with the Docker daemon, `link` can lead to another socket later, and
+/// the sandbox refuses to start with a grant it cannot open. A plugin that
+/// finds no socket can say so, or use the one of a rootless daemon.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn grant_docker_socket(profile: &mut SandboxProfile, link: &Path) {
+    let socket = resolve_trusted(link);
+    if !socket.exists() {
+        return;
     }
+    if socket != link {
+        profile.aliases.push((socket.clone(), link.to_path_buf()));
+    }
+    profile.read_write.push(socket);
 }
 
 /// GPU device nodes present on this host.
@@ -482,12 +530,140 @@ fn gpu_device_nodes() -> Vec<PathBuf> {
     v
 }
 
+/// The lower of two limits; `None` is no limit.
+fn tighter(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The limits of the node.
+fn node_limits(config: &NativeConfig) -> ResourceLimits {
+    ResourceLimits {
+        address_space_bytes: config.memory_limit_bytes,
+        cpu_time_secs: None,
+        open_files: ResourceLimits::default().open_files,
+        max_processes: config.max_processes,
+        max_file_bytes: config.max_file_bytes,
+    }
+}
+
+/// `node`, made tighter where the manifest asks for less.
+fn effective_limits(node: &ResourceLimits, manifest: &PluginLimits) -> ResourceLimits {
+    // `PluginLimits` holds at most 2^20 MiB, so the shift loses nothing.
+    let bytes = |mib: Option<u64>| mib.map(|m| m << 20);
+    ResourceLimits {
+        address_space_bytes: tighter(node.address_space_bytes, bytes(manifest.memory_mb)),
+        cpu_time_secs: tighter(node.cpu_time_secs, manifest.cpu_time_secs),
+        open_files: node.open_files,
+        max_processes: tighter(node.max_processes, manifest.max_processes),
+        max_file_bytes: tighter(node.max_file_bytes, bytes(manifest.max_file_mb)),
+    }
+}
+
+/// The limits of the group of one invocation: the numbers that hold for each
+/// process, for all of them together.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn group_limits(limits: &ResourceLimits, mechanism: &Mechanism) -> GroupLimits {
+    // bubblewrap stays in the group with two processes of its own.
+    let own = match mechanism {
+        Mechanism::Bubblewrap { .. } => 2,
+        _ => 0,
+    };
+    GroupLimits {
+        memory_bytes: limits.address_space_bytes,
+        max_processes: limits.max_processes.map(|n| n.saturating_add(own)),
+        cpu_time_secs: limits.cpu_time_secs,
+        oom_kill_all: true,
+    }
+}
+
+/// What `limits` mean for a plugin with `plan`, for the log. Nothing in it
+/// differs between two plugins with the same plan and limits.
+///
+/// `true` when a group limits processes and memory, or nobody asked for one
+/// and the processes are limited all the same. Only on `linux` is there a limit
+/// of the address space.
+fn describe_limits(
+    limits: &ResourceLimits,
+    plan: &Plan,
+    groups: &CgroupState,
+    linux: bool,
+) -> (bool, String) {
+    let on = groups.parent().map(|p| p.controllers()).unwrap_or_default();
+    let mib = |bytes: Option<u64>| match bytes {
+        Some(b) => format!("{} MiB", b >> 20),
+        None => "NOT limited".to_owned(),
+    };
+    let processes = match limits.max_processes {
+        Some(n) if on.pids => format!("{n} processes and threads"),
+        Some(n) if plan.nproc => format!("{n} processes and threads (RLIMIT_NPROC)"),
+        _ => "processes NOT limited".to_owned(),
+    };
+    let whole = if groups.parent().is_some() {
+        "for all processes of a call together"
+    } else {
+        "for each process, NOT for all processes of a call together"
+    };
+    let memory = mib(limits.address_space_bytes);
+    let mut out = if !linux {
+        format!("{processes}; memory NOT limited; CPU time {whole}")
+    } else if on.memory || groups.parent().is_none() {
+        format!("{processes}; {memory} of memory and the CPU time {whole}")
+    } else {
+        format!("{processes}; {memory} of memory for each process; CPU time {whole}")
+    };
+    if on.memory && !on.swap {
+        out.push_str("; swap NOT limited");
+    }
+    out.push_str(&format!(
+        "; {} for each file, NOT for all files together",
+        mib(limits.max_file_bytes)
+    ));
+    match groups {
+        CgroupState::Off => {}
+        CgroupState::Unavailable(reason) => out.push_str(&format!("; no cgroup: {reason}")),
+        CgroupState::Ready(_) => {
+            for (there, name) in [(on.pids, "pids"), (on.memory, "memory")] {
+                if !there {
+                    out.push_str(&format!("; the cgroup has no {name} controller"));
+                }
+            }
+        }
+    }
+    let complete = match groups {
+        CgroupState::Off => plan.nproc,
+        _ => on.pids && on.memory,
+    };
+    (complete, out)
+}
+
+/// [`Plan::describe`] with what is missing in the limits of this plugin. The
+/// text has no path, process id or count, so that it is the same each time.
+fn describe_sandbox(plan: &Plan, groups: &CgroupState) -> String {
+    let mut out = plan.describe();
+    let on = groups.parent().map(|p| p.controllers()).unwrap_or_default();
+    if !plan.nproc && !on.pids {
+        out.push_str("; number of processes NOT limited");
+    }
+    if groups.parent().is_some() && plan.mechanism == Mechanism::Unsandboxed {
+        out.push_str("; the plugin can lift the limits of its cgroup");
+    }
+    out
+}
+
 /// A loaded native plugin: verified binary staged, sandbox planned.
 #[derive(Debug)]
 pub struct NativePlugin {
     plugin_id: PluginId,
     profile: SandboxProfile,
+    /// `host.docker-socket` was granted.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    docker_socket: bool,
     plan: Plan,
+    egress: EgressScope,
+    groups: CgroupState,
     max_input_bytes: usize,
     max_output_bytes: usize,
     _staging: StagingDir,
@@ -503,6 +679,7 @@ impl NativePlugin {
         bytes: &[u8],
         package_dir: Option<&Path>,
         grants: &[GrantedCapability],
+        limits: &PluginLimits,
         config: &NativeConfig,
     ) -> Result<Self, NativeError> {
         // Scopes are granted without following links, so resolve the trusted
@@ -510,6 +687,9 @@ impl NativePlugin {
         let package_dir = package_dir.map(resolve_trusted);
         let package_dir = package_dir.as_deref();
         let data_dir = config.data_dir.as_deref().map(resolve_trusted);
+
+        let node = node_limits(config);
+        let limits = effective_limits(&node, limits);
 
         // Plan against a placeholder binary path first: the decision depends
         // only on the capabilities and the host, and refusing must not leave
@@ -521,13 +701,21 @@ impl NativePlugin {
                 binary: placeholder,
                 package_dir,
                 data_dir: data_dir.as_deref(),
-                memory_limit_bytes: config.memory_limit_bytes,
+                limits: limits.clone(),
             },
             grants,
         )?;
         // A profile the sandbox would refuse at spawn (a relative path, a NUL)
         // refuses the load instead of every later invocation.
         probe_profile.validate()?;
+        if let Some(path) = probe_profile.cgroup_grant() {
+            return Err(SandboxError::InvalidProfile(format!(
+                "{} is, contains or lies in the cgroup file system, where a plugin could lift \
+                 its limits",
+                path.display()
+            ))
+            .into());
+        }
         let plan = entangle_sandbox::plan(
             &probe_profile,
             entangle_sandbox::probe(),
@@ -553,7 +741,7 @@ impl NativePlugin {
                 binary: &binary,
                 package_dir,
                 data_dir: data_dir.as_deref(),
-                memory_limit_bytes: config.memory_limit_bytes,
+                limits: limits.clone(),
             },
             grants,
         )?;
@@ -565,16 +753,39 @@ impl NativePlugin {
             })?;
         }
 
+        if profile.devices.is_empty() && grants.iter().any(|g| g.kind == CapabilityKind::ComputeGpu)
+        {
+            tracing::warn!(
+                plugin = %plugin_id,
+                "compute.gpu is granted, but no GPU device node (/dev/dri, /dev/kfd, /dev/nvidia*) \
+                 is visible to this process: the plugin runs without a GPU"
+            );
+        }
+        if !config.limits_logged.swap(true, Ordering::Relaxed) {
+            let (complete, text) =
+                describe_limits(&node, &plan, &config.groups, cfg!(target_os = "linux"));
+            if complete {
+                tracing::info!("limits of native plugins: {text}");
+            } else {
+                tracing::warn!("limits of native plugins: {text}");
+            }
+        }
+        let sandbox = describe_sandbox(&plan, &config.groups);
         if plan.is_degraded() {
-            tracing::warn!(plugin = %plugin_id, sandbox = %plan.describe(), "native plugin runs with REDUCED isolation");
+            tracing::warn!(plugin = %plugin_id, %sandbox, "native plugin runs with REDUCED isolation");
         } else {
-            tracing::info!(plugin = %plugin_id, sandbox = %plan.describe(), "native plugin sandbox planned");
+            tracing::info!(plugin = %plugin_id, %sandbox, "native plugin sandbox planned");
         }
 
         Ok(Self {
             plugin_id: plugin_id.clone(),
             profile,
+            docker_socket: grants
+                .iter()
+                .any(|g| matches!(g.kind, CapabilityKind::HostDockerSocket)),
             plan,
+            egress: egress_scope(grants),
+            groups: config.groups.clone(),
             max_input_bytes: config.max_input_bytes,
             max_output_bytes: config.max_output_bytes,
             _staging: staging,
@@ -586,7 +797,9 @@ impl NativePlugin {
         &self.plan
     }
 
-    /// The sandbox profile (without the per-invocation CPU limit).
+    /// The sandbox profile, without the Docker socket, which is looked up at
+    /// each invocation. Its CPU limit is the one of the manifest; each
+    /// invocation has a second one from its deadline.
     pub fn profile(&self) -> &SandboxProfile {
         &self.profile
     }
@@ -603,11 +816,37 @@ impl NativePlugin {
         #[cfg(unix)]
         {
             let mut profile = self.profile.clone();
-            drop_missing_grant(&mut profile, &docker_socket());
+            if self.docker_socket {
+                grant_docker_socket(&mut profile, Path::new(DOCKER_SOCKET));
+            }
             // CPU seconds track the wall-clock deadline (plus one second of
             // slack); the deadline itself is enforced by the supervisor.
-            profile.limits.cpu_time_secs = Some(timeout_ms.div_ceil(1000).saturating_add(1));
-            let cmd = entangle_sandbox::sandboxed_command(&profile, &self.plan)?;
+            profile.limits.cpu_time_secs = tighter(
+                profile.limits.cpu_time_secs,
+                Some(timeout_ms.div_ceil(1000).saturating_add(1)),
+            );
+            // One proxy per invocation; it ends with the plugin.
+            let (_proxy, child) = match self.plan.network {
+                NetworkIsolation::Scoped(enforcement) => enforcement.mode(),
+                _ => None,
+            }
+            .map(|mode| {
+                let options = EgressOptions::new(self.plugin_id.to_string(), self.egress.clone());
+                entangle_sandbox::egress::start(options, mode)
+            })
+            .transpose()
+            .map_err(SandboxError::from)?
+            .unzip();
+            // Where groups are possible, a call without one is refused: it
+            // would run with fewer limits than the operator was told.
+            let group = match self.groups.parent() {
+                Some(parent) => {
+                    Some(parent.create(&group_limits(&profile.limits, &self.plan.mechanism))?)
+                }
+                None => None,
+            };
+            let entry = group.as_ref().map(|g| g.entry()).transpose()?;
+            let cmd = entangle_sandbox::sandboxed_command_with(&profile, &self.plan, child, entry)?;
             let limits = InvokeLimits {
                 timeout: Duration::from_millis(timeout_ms.max(1)),
                 max_input_bytes: self.max_input_bytes,
@@ -615,7 +854,7 @@ impl NativePlugin {
                 exit_grace: InvokeLimits::default().exit_grace,
             };
             Ok(Supervisor::new(self.plugin_id.to_string(), limits)
-                .invoke(cmd, input)
+                .invoke_in(cmd, input, group)
                 .await?)
         }
     }
@@ -645,7 +884,7 @@ mod tests {
             binary: Path::new("/stage/plugin"),
             package_dir: Some(Path::new("/pkg")),
             data_dir: data,
-            memory_limit_bytes: Some(1 << 30),
+            limits: ResourceLimits::default(),
         }
     }
 
@@ -653,7 +892,7 @@ mod tests {
     fn no_capabilities_means_no_storage_and_no_network() {
         let id = pid();
         let (p, dirs) = profile_for(&inputs(&id, Some(Path::new("/data"))), &[]).unwrap();
-        assert!(!p.allow_network && !p.allow_unix_sockets);
+        assert!(p.network == Network::None && !p.allow_unix_sockets);
         assert!(p.read_write.is_empty());
         assert_eq!(p.read_only, vec![PathBuf::from("/pkg")]);
         assert!(dirs.is_empty());
@@ -702,20 +941,202 @@ mod tests {
         assert!(p.env.iter().any(|(k, _)| k == "ENTANGLE_SHARE_PHOTOS"));
     }
 
+    /// A plugin that can write to a control group file system can lift its own
+    /// limits, so no grant may reach one, whether or not groups are used.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn a_missing_docker_socket_is_not_granted() {
+    fn a_grant_over_a_cgroup_file_system_refuses_the_load() {
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let Some(at) = mounts
+            .lines()
+            .find(|l| l.contains(" - cgroup"))
+            .and_then(|l| l.split(' ').nth(4))
+        else {
+            eprintln!("skipping: no cgroup file system is mounted");
+            return;
+        };
+        let staging = tempfile::tempdir().unwrap();
+        let config = NativeConfig {
+            staging_dir: Some(staging.path().to_path_buf()),
+            ..NativeConfig::default()
+        };
+        for dir in [at, "/sys", "/"] {
+            let err = NativePlugin::prepare(
+                &pid(),
+                b"\x7fELF",
+                Some(Path::new(dir)),
+                &[],
+                &PluginLimits::default(),
+                &config,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("ENTANGLE-E0704"), "{dir}: {err}");
+            assert!(err.contains("cgroup file system"), "{dir}: {err}");
+        }
+        assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
+    }
+
+    /// The lower limit holds, whoever set it, and a manifest that asks for more
+    /// than the node gives gets what the node gives.
+    #[test]
+    fn a_manifest_only_makes_the_limits_tighter() {
+        let node = node_limits(&NativeConfig {
+            memory_limit_bytes: Some(1000 << 20),
+            max_processes: Some(100),
+            max_file_bytes: Some(50 << 20),
+            ..NativeConfig::default()
+        });
+        assert_eq!(effective_limits(&node, &PluginLimits::default()), node);
+        let limits = |memory_mb, cpu_time_secs, max_processes, max_file_mb| {
+            let l = effective_limits(
+                &node,
+                &PluginLimits {
+                    memory_mb: Some(memory_mb),
+                    cpu_time_secs: Some(cpu_time_secs),
+                    max_processes: Some(max_processes),
+                    max_file_mb: Some(max_file_mb),
+                },
+            );
+            (
+                l.address_space_bytes.unwrap() >> 20,
+                l.cpu_time_secs.unwrap(),
+                l.max_processes.unwrap(),
+                l.max_file_bytes.unwrap() >> 20,
+            )
+        };
+        assert_eq!(limits(999, 5, 99, 49), (999, 5, 99, 49));
+        assert_eq!(limits(1001, 5, 101, 51), (1000, 5, 100, 50));
+        let free = ResourceLimits {
+            max_processes: None,
+            ..node
+        };
+        let some = PluginLimits {
+            max_processes: Some(7),
+            ..PluginLimits::default()
+        };
+        assert_eq!(effective_limits(&free, &some).max_processes, Some(7));
+        // The CPU time is the lower one of the manifest and the deadline.
+        assert_eq!(tighter(Some(20), Some(31)), Some(20));
+        assert_eq!(tighter(Some(20), Some(6)), Some(6));
+        assert_eq!(tighter(None, None), None);
+    }
+
+    #[test]
+    fn the_group_gets_every_limit_of_the_call() {
+        let limits = ResourceLimits {
+            address_space_bytes: Some(700 << 20),
+            cpu_time_secs: Some(3),
+            open_files: Some(11),
+            max_processes: Some(9),
+            max_file_bytes: Some(13),
+        };
+        let want = GroupLimits {
+            memory_bytes: Some(700 << 20),
+            max_processes: Some(9),
+            cpu_time_secs: Some(3),
+            oom_kill_all: true,
+        };
+        assert_eq!(group_limits(&limits, &Mechanism::Landlock { abi: 7 }), want);
+        let bubblewrap = Mechanism::Bubblewrap {
+            path: "/usr/bin/bwrap".into(),
+        };
+        let more = GroupLimits {
+            max_processes: Some(11),
+            ..want
+        };
+        assert_eq!(group_limits(&limits, &bubblewrap), more);
+    }
+
+    #[test]
+    fn the_text_of_the_limits_names_what_does_not_hold() {
+        let plan = |nproc, mechanism| Plan {
+            mechanism,
+            net_namespace: nproc,
+            seccomp: true,
+            landlock_net: true,
+            landlock_scopes: true,
+            no_new_privs: true,
+            network: NetworkIsolation::Denied,
+            nproc,
+        };
+        let landlock = || Mechanism::Landlock { abi: 7 };
+        let limits = ResourceLimits::default();
+        // Without a request for groups the command line says nothing of them.
+        let (complete, text) =
+            describe_limits(&limits, &plan(true, landlock()), &CgroupState::Off, true);
+        assert!(complete, "{text}");
+        assert_eq!(
+            text,
+            "512 processes and threads (RLIMIT_NPROC); 2048 MiB of memory and the CPU time for \
+             each process, NOT for all processes of a call together; 4096 MiB for each file, NOT \
+             for all files together"
+        );
+        let (complete, text) =
+            describe_limits(&limits, &plan(false, landlock()), &CgroupState::Off, true);
+        assert!(
+            !complete && text.starts_with("processes NOT limited"),
+            "{text}"
+        );
+        let refused = CgroupState::Unavailable("why".into());
+        let (complete, text) = describe_limits(&limits, &plan(true, landlock()), &refused, true);
+        assert!(!complete && text.ends_with("; no cgroup: why"), "{text}");
+
+        // macOS: no limit of the address space, no control group.
+        let (complete, text) = describe_limits(&limits, &plan(false, landlock()), &refused, false);
+        assert!(!complete, "{text}");
+        assert_eq!(
+            text,
+            "processes NOT limited; memory NOT limited; CPU time for each process, NOT for all \
+             processes of a call together; 4096 MiB for each file, NOT for all files together; no \
+             cgroup: why"
+        );
+
+        let note = "number of processes NOT limited";
+        assert!(!describe_sandbox(&plan(true, landlock()), &refused).contains(note));
+        assert!(describe_sandbox(&plan(false, landlock()), &refused).contains(note));
+    }
+
+    /// The grant follows the socket as it is at the call: a link whose
+    /// target appears, moves and disappears after the profile was made.
+    #[cfg(unix)]
+    #[test]
+    fn the_docker_socket_is_granted_where_it_is_now() {
         let dir = tempfile::tempdir().unwrap();
-        let (socket, other) = (dir.path().join("docker.sock"), dir.path().join("gone"));
-        let mut p = SandboxProfile::new("/x")
-            .read_write(&socket)
-            .read_write(&other);
-        std::fs::write(&socket, "").unwrap();
-        drop_missing_grant(&mut p, &socket);
-        assert_eq!(p.read_write, [socket.clone(), other.clone()]);
-        std::fs::remove_file(&socket).unwrap();
-        drop_missing_grant(&mut p, &socket);
-        // Any other missing path still fails the start.
-        assert_eq!(p.read_write, [other]);
+        let root = dir.path().canonicalize().unwrap();
+        let (link, a, b) = (
+            root.join("docker.sock"),
+            root.join("a.sock"),
+            root.join("b.sock"),
+        );
+        let granted = || {
+            let mut p = SandboxProfile::new("/x").read_write("/scope");
+            grant_docker_socket(&mut p, &link);
+            assert_eq!(p.read_write.remove(0), Path::new("/scope"));
+            (p.read_write, p.aliases)
+        };
+        let nothing = (Vec::new(), Vec::new());
+        assert_eq!(granted(), nothing, "no socket");
+        let point_to = |target: &Path| std::os::unix::fs::symlink(target, &link).unwrap();
+        point_to(&a);
+        assert_eq!(granted(), nothing, "a link to nothing");
+        std::fs::write(&a, "").unwrap();
+        assert_eq!(
+            granted(),
+            (vec![a.clone()], vec![(a.clone(), link.clone())])
+        );
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&b, "").unwrap();
+        point_to(&b);
+        assert_eq!(
+            granted(),
+            (vec![b.clone()], vec![(b.clone(), link.clone())])
+        );
+        std::fs::remove_file(&b).unwrap();
+        assert_eq!(granted(), nothing, "the target is gone");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, "").unwrap();
+        assert_eq!(granted(), (vec![link.clone()], Vec::new()), "not a link");
     }
 
     #[test]
@@ -728,19 +1149,43 @@ mod tests {
             })],
         )
         .unwrap();
-        assert!(p.allow_network);
+        assert_eq!(p.network, Network::Scoped);
         let (p, _) = profile_for(
             &inputs(&id, None),
             &[grant(CapabilityKind::HostDockerSocket)],
         )
         .unwrap();
         assert!(p.allow_unix_sockets);
-        // `/var/run` is a link to `/run` on most hosts; the grant names the
-        // resolved socket (scopes are granted without following links).
-        assert!(p
-            .read_write
-            .contains(&resolve_trusted(Path::new("/var/run/docker.sock"))));
-        assert!(!p.allow_network);
+        // Granted per invocation, see `grant_docker_socket`.
+        assert!(p.read_write.is_empty());
+        assert_eq!(p.network, Network::None);
+    }
+
+    /// The hosts that the operator granted are the hosts of the proxy.
+    #[test]
+    fn network_grants_become_the_scope_of_the_proxy() {
+        let wan = |hosts: &[&str]| {
+            grant(CapabilityKind::NetWan {
+                hosts: hosts.iter().map(|h| h.parse().unwrap()).collect(),
+            })
+        };
+        let listed = |hosts: &[&str]| -> Vec<EgressHost> {
+            hosts
+                .iter()
+                .map(|h| EgressHost::public(h.parse().unwrap()))
+                .collect()
+        };
+        let lan = grant(CapabilityKind::NetLan);
+        assert_eq!(egress_scope(&[]), EgressScope::default());
+        let scope = egress_scope(std::slice::from_ref(&lan));
+        assert_eq!((scope.lan, scope.hosts), (true, vec![]));
+        let names = ["api.example.com:443", "*.example.org"];
+        let scope = egress_scope(&[wan(&names)]);
+        assert_eq!((scope.lan, scope.hosts), (false, listed(&names)));
+        let scope = egress_scope(&[wan(&names), lan]);
+        assert_eq!((scope.lan, scope.hosts), (true, listed(&names)));
+        // `net.wan` without a host grants nothing.
+        assert_eq!(egress_scope(&[wan(&[])]), EgressScope::default());
     }
 
     #[test]
@@ -853,6 +1298,7 @@ mod tests {
             b"\x7fELF",
             Some(&link_home.join("pkg")),
             &grants,
+            &PluginLimits::default(),
             &config,
         ) {
             Ok(p) => p,

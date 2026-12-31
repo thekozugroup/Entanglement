@@ -87,6 +87,15 @@ async fn a_cpu_request_that_is_not_a_finite_nonnegative_number_is_refused() {
         );
         let want = if cpu == "0.5" { -32000 } else { -32602 };
         assert_eq!(response["error"]["code"], want, "{cpu}: {response}");
+        if cpu == "0.5" {
+            let message = response["error"]["message"].as_str().unwrap();
+            for part in [
+                "not loaded on this node: 0123456789abcdef0123456789abcdef/absent@0.1.0",
+                "`entangle plugins load <directory>`",
+            ] {
+                assert!(message.contains(part), "{message}");
+            }
+        }
     }
 }
 

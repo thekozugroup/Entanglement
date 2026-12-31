@@ -6,8 +6,9 @@
 //! every paired peer, each path a transport currently knows (mDNS sighting,
 //! iroh address-book entry, tailscale candidate) and how remote dispatch
 //! picks among them (the order it would try, what it skips and why, and the
-//! transport it last used), and what placement knows about it as a worker. With `probe`, it also measures a round trip on
-//! every path that can carry one.
+//! transport it last used), and what placement knows about it as a worker.
+//! With `probe`, it also measures a round trip on every path that can carry
+//! one.
 //!
 //! # How a probe works
 //!
@@ -118,6 +119,10 @@ pub async fn mesh_report(
             since_secs: snap
                 .since
                 .and_then(|t| SystemTime::now().duration_since(t).ok())
+                .map(|d| d.as_secs()),
+            since_unix_secs: snap
+                .since
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs()),
             transitions: snap.transitions,
             candidates: ts.transport.candidates().len(),
@@ -266,9 +271,9 @@ pub async fn mesh_report(
         }
         let route = router.as_ref().map(|r| route_of(r, &tp.peer_id));
         let worker = workers.get(&tp.peer_id).map(|worker| {
-            let sighted = sightings
-                .get(&tp.peer_id)
-                .is_some_and(|seen| crate::worker_feed::worker_info_from_sighting(seen).is_some());
+            let sighted = sightings.get(&tp.peer_id).is_some_and(|seen| {
+                crate::worker_feed::worker_info_of_dialable(seen, &tp.display_name).is_some()
+            });
             crate::capabilities::diag_peer(worker, sighted)
         });
         peers.push(DiagPeer {
@@ -314,6 +319,7 @@ pub async fn mesh_report(
             .keys()
             .filter(|id| !trusted_ids.contains(id) && **id != state.local_peer_id)
             .count(),
+        mdns_name_contested: state.discovery.as_ref().is_some_and(|d| d.name_contested()),
         probed: probe,
         peer_store_error: state.peer_store.check().err().map(|e| e.to_string()),
         local_worker: diag
@@ -356,6 +362,11 @@ fn route_of(router: &TransportRouter, peer: &PeerId) -> DiagRoute {
             .and_then(|r| SystemTime::now().duration_since(r.at).ok())
             .map(|d| d.as_secs()),
         overridden: router.policy().has_override(peer),
+        unanswered: router
+            .unanswered(peer)
+            .iter()
+            .map(|k| k.as_str().to_owned())
+            .collect(),
     }
 }
 

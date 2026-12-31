@@ -179,6 +179,34 @@ mod tests {
         );
     }
 
+    /// Such a file can change again and keep its stamp, so what was read from
+    /// it does not count for the next query.
+    #[test]
+    fn a_file_that_just_changed_is_read_again_on_the_next_query() {
+        static PARSED: AtomicUsize = AtomicUsize::new(0);
+        fn counted(bytes: &[u8]) -> Result<String, PeerStoreError> {
+            PARSED.fetch_add(1, Ordering::SeqCst);
+            text(bytes)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        let cache = FileCache::new(&path, counted);
+        let start = Instant::now();
+        loop {
+            std::fs::write(&path, "one").unwrap();
+            let before = PARSED.load(Ordering::SeqCst);
+            for _ in 0..2 {
+                assert_eq!(*cache.current().unwrap(), "one");
+            }
+            // Not settled now, so it was not settled at either query.
+            if !FileStamp::of(&path).unwrap().unwrap().is_settled() {
+                assert_eq!(PARSED.load(Ordering::SeqCst) - before, 2);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "too slow");
+        }
+    }
+
     /// In-place writes of the same length keep inode and size, and within one
     /// clock tick also the times: only re-reading an unsettled file sees them.
     #[test]

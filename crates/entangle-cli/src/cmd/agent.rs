@@ -1,7 +1,9 @@
 //! `entangle agent {run,list}` — launch an AI coding agent behind the MCP
 //! gateway (spec §8.3).
 
-use crate::cmd::{agent_consent, agent_sandbox, agent_state};
+use crate::cmd::{
+    agent_config_file, agent_consent, agent_limits, agent_network, agent_sandbox, agent_state,
+};
 use anyhow::{anyhow, bail, Context, Result};
 use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
@@ -9,12 +11,22 @@ use entangle_agent_host::{
     find_adapter, generate_bearer_token, known_adapter_names, registry, AgentSession, AuditFile,
     AuditOptions, EntangleTools, Gateway, GatewayConfig, Policy, ENTANGLE_SERVER_NAME,
 };
+use entangle_sandbox::egress::EgressOptions;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Environment variable carrying the bearer token to the agent.
 const TOKEN_ENV: &str = "ENTANGLE_SESSION_TOKEN";
+
+/// [`entangle_agent_host::printable`] for a text of several lines, which stay
+/// separate.
+fn printable(text: &str) -> String {
+    text.split('\n')
+        .map(entangle_agent_host::printable)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 #[derive(Args)]
 pub struct AgentArgs {
@@ -34,10 +46,14 @@ On Linux the agent runs in an OS sandbox: it can write only the project
 directory (the enclosing git work tree, else the current directory), temporary
 directories and its own state directories, and can read only those, the system
 directories and its install paths (add more with --sandbox-read and
---sandbox-write). Network access is NOT restricted. --no-sandbox turns the
+--sandbox-write). Over the network it reaches the gateway, the API hosts of the
+agent, and the hosts that you allow with --allow-host or `[agent] allow_hosts`;
+refused hosts are listed when the session ends. It cannot connect to local
+Unix sockets (D-Bus, Docker, ssh-agent) or to services on this machine.
+--net open and --allow-unix-sockets open these again. --no-sandbox turns the
 sandbox off; --require-sandbox refuses to start unless every layer is
-engaged. The sandbox is defence in depth, not a containment boundary: local
-Unix sockets (D-Bus, ssh-agent, Docker) stay reachable.
+engaged. On macOS the agent has a sandbox only with --require-sandbox. The
+sandbox is defence in depth, not a containment boundary.
 
 Your own agent config is read but never modified: a rewritten copy is written
 to a session directory (removed on exit) and the agent is launched against it.
@@ -97,8 +113,11 @@ struct RunArgs {
     trust_project_servers: bool,
     /// Start user-level MCP servers that are new or changed since you last
     /// approved them (e.g. added to `~/.claude.json` between sessions,
-    /// possibly by the agent itself) without asking. Without this flag they
-    /// are listed and need a `y` at a terminal prompt.
+    /// possibly by the agent itself), or that your configuration no longer
+    /// turns off or restricts, without asking. Without this flag they are
+    /// listed and need a `y` at a terminal prompt. The same holds for an
+    /// agent configuration file that has become a symbolic link to another
+    /// file.
     #[arg(long)]
     trust_new_servers: bool,
     /// Also give the agent the plugins loaded in the local daemon as MCP
@@ -109,14 +128,30 @@ struct RunArgs {
     /// must be running.
     #[arg(long)]
     entangle_tools: bool,
+    /// What the agent reaches over the network: `allowlist` is the gateway,
+    /// the API hosts of the agent, `[agent] allow_hosts` and --allow-host;
+    /// `open` is every host that this machine reaches.
+    #[arg(long, value_enum, default_value_t, value_name = "allowlist|open")]
+    net: agent_network::Net,
+    /// Also let the agent reach this host, e.g. `registry.npmjs.org:443`;
+    /// without a port every port. `*.example.com` allows the subdomains.
+    /// Repeatable.
+    #[arg(long, value_name = "HOST[:PORT]")]
+    allow_host: Vec<String>,
+    /// Let the agent connect to local Unix sockets, e.g. for the ssh-agent.
+    /// Through D-Bus or Docker it can then act outside the sandbox and around
+    /// the list of hosts.
+    #[arg(long)]
+    allow_unix_sockets: bool,
     /// Run the agent WITHOUT the OS sandbox (Linux: Landlock filesystem
-    /// allowlist, seccomp socket filter, no_new_privs). The agent can then
-    /// read and write every file you can. A warning is printed.
+    /// allowlist, network namespace, seccomp socket filter, no_new_privs). The
+    /// agent can then read and write every file you can and reach every host.
+    /// A warning is printed.
     #[arg(long, conflicts_with = "require_sandbox")]
     no_sandbox: bool,
     /// Refuse to start (ENTANGLE-E0680) unless every sandbox layer is
-    /// engaged (Landlock ABI 3 or later, seccomp, no_new_privs), instead of
-    /// starting with a warning.
+    /// engaged (Landlock ABI 3 or later, seccomp, no_new_privs, a network
+    /// namespace unless --net open), instead of starting with a warning.
     #[arg(long)]
     require_sandbox: bool,
     /// Also let the sandboxed agent read (and execute from) this file or
@@ -135,6 +170,23 @@ struct RunArgs {
     /// Limit the agent's open file descriptors (RLIMIT_NOFILE).
     #[arg(long, value_name = "N")]
     sandbox_max_open_files: Option<u64>,
+    /// Limit the CPU time of the session, in seconds. Without --sandbox-cgroup
+    /// it counts for each process, and a child starts again at zero. Default:
+    /// `[agent] max_cpu_time_secs`, else no limit.
+    #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=31_536_000))]
+    sandbox_max_cpu_secs: Option<u64>,
+    /// Limit the processes and threads of the session. Needs --sandbox-cgroup,
+    /// or a network namespace in a session that root did not start. Default:
+    /// `[agent] max_processes`, else no limit.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..=65_536))]
+    sandbox_max_processes: Option<u64>,
+    /// Put the agent and everything it starts into a control group, so that
+    /// the limits hold for all of it together and nothing outlives the
+    /// session. Needs a systemd unit with `Delegate=` and
+    /// `DelegateSubgroup=` (docs/agents.md, "Limits of a session"). Also
+    /// `[agent] cgroup`.
+    #[arg(long)]
+    sandbox_cgroup: bool,
     /// Also write the arguments and results of tool calls to the session's
     /// audit file (each cut at 64 KiB). They can hold file contents and
     /// secrets. Off by default: the audit file then names the server, the
@@ -147,6 +199,14 @@ struct RunArgs {
 }
 
 impl RunArgs {
+    fn limits(&self) -> agent_limits::SessionLimits {
+        agent_limits::SessionLimits {
+            cpu_secs: self.sandbox_max_cpu_secs,
+            processes: self.sandbox_max_processes,
+            cgroup: self.sandbox_cgroup,
+        }
+    }
+
     fn sandbox_options(&self) -> crate::cmd::agent_sandbox::SandboxOptions {
         crate::cmd::agent_sandbox::SandboxOptions {
             disabled: self.no_sandbox,
@@ -155,6 +215,11 @@ impl RunArgs {
             write: self.sandbox_write.clone(),
             max_memory_mb: self.sandbox_max_memory_mb,
             max_open_files: self.sandbox_max_open_files,
+            limits: self.limits(),
+            access: entangle_sandbox::AgentAccess {
+                open_network: self.net == agent_network::Net::Open,
+                unix_sockets: self.allow_unix_sockets,
+            },
         }
     }
 }
@@ -207,9 +272,8 @@ pub(crate) fn sessions_root() -> PathBuf {
 const GATEWAY_REPLY_CAP: usize = 64 * 1024 * 1024;
 
 fn new_session_id() -> String {
-    use rand_core::{OsRng, RngCore};
     let mut b = [0u8; 8];
-    OsRng.fill_bytes(&mut b);
+    getrandom::fill(&mut b).expect("the operating system supplies random bytes");
     format!("sess-{}", hex::encode(b))
 }
 
@@ -333,7 +397,7 @@ fn forward_signal(child: &tokio::process::Child, stop: Stop) {
 #[cfg(not(unix))]
 fn forward_signal(_child: &tokio::process::Child, _stop: Stop) {}
 
-async fn run_agent(args: RunArgs) -> Result<i32> {
+async fn run_agent(mut args: RunArgs) -> Result<i32> {
     if let Some(d) = entangle_agent_host::find_deferred(&args.agent) {
         bail!(
             "ENTANGLE-E0689: agent '{}' is not supported yet: {}. Supported agents: {}",
@@ -342,26 +406,78 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
             known_adapter_names()
         );
     }
-    if find_adapter(&args.agent).is_none() {
+    let Some(adapter) = find_adapter(&args.agent) else {
         bail!(
             "unknown agent '{}'. Known agents: {}",
             args.agent,
             known_adapter_names()
         );
-    }
+    };
     // Before anything is asked or started.
-    if !args.no_sandbox {
-        agent_sandbox::checked_project_dir(
+    let project = if args.no_sandbox {
+        None
+    } else {
+        Some(agent_sandbox::checked_project_dir(
             &std::env::current_dir().context("resolving the current directory")?,
             agent_sandbox::canonical_home().as_deref(),
             &crate::config::entangle_dir(),
-        )?;
+        )?)
+    };
+    if args.no_sandbox {
+        if !args.limits().is_empty() {
+            eprintln!(
+                "warning: --sandbox-max-cpu-secs, --sandbox-max-processes and --sandbox-cgroup \
+                 have no effect with --no-sandbox"
+            );
+        }
+    } else {
+        let limits = args.limits().or_configured()?;
+        args.sandbox_max_cpu_secs = limits.cpu_secs;
+        args.sandbox_max_processes = limits.processes;
+        args.sandbox_cgroup = limits.cgroup;
     }
+    let egress = if args.no_sandbox || args.net == agent_network::Net::Open {
+        if !args.allow_host.is_empty() {
+            eprintln!("warning: --allow-host has no effect: the agent reaches every host");
+        }
+        None
+    } else {
+        Some(agent_network::options(adapter.as_ref(), &args.allow_host)?)
+    };
+    let sandbox_paths = adapter.sandbox_paths();
+    let link_roots = |project: &Path| -> Result<Vec<PathBuf>> {
+        Ok(agent_sandbox::link_roots(
+            project,
+            &sandbox_paths,
+            &agent_sandbox::written_by_others()?,
+        ))
+    };
     let source = args.config.clone().map(utf8).transpose()?;
-    let mut session = AgentSession::prepare(&args.agent, source.as_deref())
+    // Before it is opened: a pipe that nobody writes to blocks.
+    let source = source
+        .as_deref()
+        .map(|path| {
+            agent_config_file::named(path, || match &project {
+                Some(dir) => link_roots(dir),
+                None => link_roots(&agent_sandbox::current_project_dir()?),
+            })
+        })
+        .transpose()?;
+    // From here on, names and paths can come from the project's files.
+    let mut session = AgentSession::with_source(adapter, source)
+        .map_err(|e| anyhow!("{}", printable(&format!("{:#}", anyhow!(e)))))
         .with_context(|| format!("reading {} MCP config", args.agent))?;
 
     confirm_project_servers(&session, args.trust_project_servers)?;
+    if let Some(project) = project {
+        agent_config_file::confirm(
+            session.agent(),
+            session.discovery().copied.as_ref(),
+            &link_roots(&project)?,
+            args.trust_new_servers,
+            std::io::stdin().is_terminal(),
+        )?;
+    }
     agent_consent::confirm_discovered(
         &agent_consent::record_path(),
         session.agent(),
@@ -371,9 +487,10 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         std::io::stdin().is_terminal(),
     )?;
     for note in &session.discovery().notes {
-        eprintln!("note: {note}");
+        eprintln!("note: {}", printable(note));
     }
     for (name, file) in session.unmediated_servers() {
+        let (name, file) = (printable(name), printable(file.as_str()));
         eprintln!(
             "warning: MCP server '{name}' is declared in {file}, not in {source}; it is \
              disabled in this session because the gateway only runs the servers of {source} \
@@ -410,8 +527,10 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     for (name, spec) in &servers {
         if let Err(why) = entangle_agent_host::gateway::check_downstream(spec) {
             eprintln!(
-                "warning: MCP server '{name}' is remote but the gateway will refuse it \
-                 (ENTANGLE-E0664): {why}"
+                "warning: MCP server '{}' is remote but the gateway will refuse it \
+                 (ENTANGLE-E0664): {}",
+                printable(name),
+                printable(&why)
             );
         }
     }
@@ -464,6 +583,7 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         &session_id,
         &token,
         &handle.base_url(),
+        egress,
         &mut stop,
     )
     .await;
@@ -474,6 +594,14 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     if let Some(e) = audit.failure() {
         eprintln!(
             "warning: the audit file {} is incomplete: {e}",
+            audit.path().display()
+        );
+    }
+    let not_written = audit.not_written();
+    if not_written > 0 {
+        eprintln!(
+            "warning: {not_written} event(s) of this session (denied or refused requests, or \
+             tool calls after the audit file was full) are only counted in {}",
             audit.path().display()
         );
     }
@@ -491,11 +619,12 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         // result, but a modified original config is something the operator
         // must see either way.
         (Err(e), Some(copy)) => eprintln!(
-            "warning: {e}. The configuration as it was when the session started is in {} (for \
+            "warning: {}. The configuration as it was when the session started is in {} (for \
              30 days)",
+            printable(&e.to_string()),
             copy.path().display()
         ),
-        (Err(e), None) => eprintln!("warning: {e}"),
+        (Err(e), None) => eprintln!("warning: {}", printable(&e.to_string())),
     }
     outcome
 }
@@ -549,6 +678,7 @@ fn confirm_project_servers(session: &AgentSession, trusted: bool) -> Result<()> 
         .map(|s| s.file.as_str())
         .collect();
     let path = files.into_iter().collect::<Vec<_>>().join(", ");
+    let path = super::logs::escape_controls(&path);
     if !servers.is_empty() {
         eprintln!(
             "The project config {path} declares {} MCP server(s) that the gateway would start \
@@ -596,6 +726,7 @@ async fn launch(
     session_id: &str,
     token: &str,
     base_url: &str,
+    mut egress: Option<EgressOptions>,
     stop: &mut tokio::sync::watch::Receiver<Option<Stop>>,
 ) -> Result<i32> {
     // `activate` creates the directory (mode 0700, missing parents too) and
@@ -621,6 +752,10 @@ async fn launch(
         tracing::warn!(error = %format!("{e:#}"), "session owner not recorded; `entangle agent host cleanup` will treat this directory as unowned");
     }
 
+    if let Some(egress) = &mut egress {
+        egress.gateway_port = port;
+    }
+
     if let Some(stop) = *stop.borrow() {
         // Asked to stop before the agent started: do not start it.
         return Ok(stop.exit_code());
@@ -640,11 +775,6 @@ async fn launch(
     let program = agent_sandbox::resolve_program(&bin)
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
         .with_context(not_found)?;
-    match agent_state::check_agent_binary(session.agent(), &program) {
-        Ok(None) => {}
-        Ok(Some(notice)) => eprintln!("note: {notice}"),
-        Err(e) => eprintln!("warning: the agent's executable could not be checked: {e:#}"),
-    }
     let mut cmd = tokio::process::Command::new(&program);
     cmd.args(&plan.args)
         .args(&args.agent_args)
@@ -665,14 +795,31 @@ async fn launch(
             dir.as_std_path(),
             &session.sandbox_paths(),
             &opts,
+            &agent_sandbox::written_by_others()?,
         )?;
         for w in warnings {
             eprintln!("{w}");
         }
+        // Before the agent can write there. The session directory is deleted at
+        // the end.
+        let written = profile.writable_roots();
+        let written = written.iter().filter(|d| !d.starts_with(dir.as_std_path()));
+        agent_state::record_writable_dirs(written)?;
         Some(profile)
     };
-    let engaged = agent_sandbox::engage(cmd.as_std_mut(), profile.as_ref(), &opts)?;
+    match agent_state::check_agent_binary(session.agent(), &program) {
+        Ok(None) => {}
+        Ok(Some(notice)) => eprintln!("note: {notice}"),
+        Err(e) => eprintln!("warning: the agent's executable could not be checked: {e:#}"),
+    }
+    let hosts = egress.as_ref().map(|e| agent_network::describe(&e.scope));
+    // Lives until the agent has ended.
+    let (engaged, proxy, group) =
+        agent_sandbox::engage(cmd.as_std_mut(), profile.as_ref(), &opts, egress)?;
     agent_sandbox::report(&engaged);
+    if let Some(hosts) = hosts {
+        eprintln!("{hosts}");
+    }
     let mut child = cmd.spawn().with_context(not_found)?;
 
     // Interactive agents use Ctrl-C to interrupt the current turn, not to
@@ -684,12 +831,25 @@ async fn launch(
     // alone, so it is passed on. SIGTERM and SIGHUP are always passed on,
     // and an agent that ignores them is killed after STOP_GRACE.
     let interactive = std::io::stdin().is_terminal();
-    loop {
+    let ended = loop {
         tokio::select! {
             status = child.wait() => {
                 let code = exit_code(status.context("waiting for agent")?);
-                agent_sandbox::exit_hint(&engaged, code);
-                return Ok(code);
+                let grouped = group.is_some();
+                if agent_limits::killed_at_cpu_limit(group.as_ref(), code) {
+                    // It said so.
+                } else if let Some(note) =
+                    agent_limits::own_limit_note(&opts.limits, grouped, &engaged, code)
+                {
+                    eprintln!("{note}");
+                } else {
+                    agent_sandbox::exit_hint(&engaged, code);
+                }
+                break code;
+            }
+            () = agent_limits::cpu_used_up(group.as_ref()) => {
+                let _ = child.kill().await;
+                break agent_limits::ENDED;
             }
             stop = next_signal(stop) => {
                 if stop == Stop::Interrupt {
@@ -700,11 +860,17 @@ async fn launch(
                 }
                 forward_signal(&child, stop);
                 if let Ok(status) = tokio::time::timeout(STOP_GRACE, child.wait()).await {
-                    return Ok(exit_code(status.context("waiting for agent")?));
+                    break exit_code(status.context("waiting for agent")?);
                 }
                 let _ = child.kill().await;
-                return Ok(stop.exit_code());
+                break stop.exit_code();
             }
         }
+    };
+    // Before the session directory is removed: nothing may still use it.
+    agent_limits::close(group).await;
+    if let Some(text) = proxy.and_then(|p| agent_network::summary(&p.refusals())) {
+        eprintln!("{text}");
     }
+    Ok(ended)
 }

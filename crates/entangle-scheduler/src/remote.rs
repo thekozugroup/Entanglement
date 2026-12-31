@@ -13,8 +13,8 @@
 //!
 //! A task may run as long as its own deadline allows, whatever the
 //! transport's request timeout is. The executor sends a small frame every
-//! [`RUNNING_INTERVAL`] while it works, and an executor that sent nothing for
-//! [`WORKER_SILENCE`] is taken for lost, which the dispatcher may retry
+//! [`running_interval`] while it works, and an executor that sent nothing for
+//! [`worker_silence`] is taken for lost, which the dispatcher may retry
 //! elsewhere ([`crate::retry`]). When the deadline passes first, the
 //! executor is told to stop with a [`ControlAction::Cancel`] frame on a new
 //! connection. [`RemoteDispatch::new`] keeps the single-transport
@@ -55,9 +55,14 @@
 //! everything in the frame that the executor acts on: the component, the
 //! resources, the limits and the deadline.
 //!
+//! A plugin that holds `host.docker-socket` never runs for a peer
+//! ([`crate::host_only`]); its task is refused with
+//! [`RemoteErrorCode::NotAuthorized`].
+//!
 //! The executor refuses a task whose resources this node does not have and a
 //! metric that its operator does not accept ([`crate::admission`]), and runs
-//! only the component that the task names, if it names one. It then clamps what an authorized peer can ask for:
+//! only the component that the task names, if it names one. It then clamps
+//! what an authorized peer can ask for:
 //! the timeout is capped ([`MAX_REMOTE_TASK_TIMEOUT_MS`]) so a caller cannot
 //! pin a worker indefinitely, input and output sizes are capped, and the task
 //! always runs exactly once, whatever its integrity policy is, so a caller
@@ -94,7 +99,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use entangle_mesh_iroh::{DynMeshTransport, ExchangeLimits, IrohPeer, MeshIroh, Progress};
+use entangle_mesh_iroh::{
+    DynMeshTransport, ExchangeLimits, IrohPeer, MeshIroh, Progress, ProgressFor, RefusalReason,
+};
 use entangle_runtime::{IntegrityError, Kernel, RuntimeError};
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
@@ -113,8 +120,8 @@ use crate::transport::{
 };
 use crate::wire::{
     append_capability, decode_request, decode_response, encode_request, encode_response,
-    response_cap, running_frame, ControlAction, ControlFrame, RemoteErrorCode, RemoteOutcome,
-    RemoteRequest, RemoteTaskRequest, RemoteTaskResponse, RequestFrame, WireError,
+    response_cap, running_frame, task_timeout_ms, ControlAction, ControlFrame, RemoteErrorCode,
+    RemoteOutcome, RemoteRequest, RemoteTaskRequest, RemoteTaskResponse, RequestFrame, WireError,
     MAX_CAPABILITY_EXTENSION_BYTES,
 };
 use crate::work_unit::{hash_canonical, PolicyEnvelope, PolicyHash};
@@ -200,12 +207,21 @@ impl PeerAddressBook for PeerDirectory {
 /// remote round-trip: connection setup, framing and the return leg.
 pub const DEFAULT_REMOTE_OVERHEAD: Duration = Duration::from_secs(10);
 
-/// How often an executor tells the submitter that a task is still running.
-pub const RUNNING_INTERVAL: Duration = Duration::from_secs(5);
+/// How often an executor tells the submitter that a task with `timeout` is
+/// still running: a twelfth of the timeout, at least 1.5 s and at most 5 s.
+/// Both sides compute it from the timeout in the request, so the shorter a
+/// task may take, the sooner its executor is found to be lost and the more
+/// of the timeout is left for a retry.
+pub fn running_interval(timeout: Duration) -> Duration {
+    (timeout / 12).clamp(Duration::from_millis(1500), Duration::from_secs(5))
+}
 
-/// How long an executor may send nothing before the submitter takes it for
-/// lost: three missed [`RUNNING_INTERVAL`] frames and some delay.
-pub const WORKER_SILENCE: Duration = Duration::from_secs(20);
+/// How long the executor of a task with `timeout` may send nothing before
+/// the submitter takes it for lost: four [`running_interval`]s, which is
+/// three missed frames and some delay (6 s to 20 s).
+pub fn worker_silence(timeout: Duration) -> Duration {
+    running_interval(timeout) * 4
+}
 
 /// How long the `Cancel` frame for a task that missed its deadline may take
 /// to be delivered. Nobody waits for it, so it leaves room for a slow dial.
@@ -223,7 +239,8 @@ const DEADLINE_CANCEL_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct RemoteDispatch {
     router: Arc<TransportRouter>,
     overhead: Duration,
-    worker_silence: Duration,
+    /// Instead of [`worker_silence`].
+    worker_silence: Option<Duration>,
     /// Where the token to present to each peer comes from; `None` falls back
     /// to the router's ([`TransportRouter::capability_tokens`]).
     tokens: Option<Arc<dyn CapabilityTokens>>,
@@ -258,7 +275,7 @@ impl RemoteDispatch {
         Self {
             router,
             overhead: DEFAULT_REMOTE_OVERHEAD,
-            worker_silence: WORKER_SILENCE,
+            worker_silence: None,
             tokens: None,
         }
     }
@@ -283,12 +300,12 @@ impl RemoteDispatch {
         self
     }
 
-    /// Take an executor for lost after `silence` instead of
-    /// [`WORKER_SILENCE`]. It must be longer than the executors'
-    /// [`RUNNING_INTERVAL`]; shorter values are for tests.
+    /// Take every executor for lost after `silence` instead of
+    /// [`worker_silence`]. It must be longer than the executors'
+    /// [`running_interval`]; shorter values are for tests.
     #[must_use]
     pub fn with_worker_silence(mut self, silence: Duration) -> Self {
-        self.worker_silence = silence;
+        self.worker_silence = Some(silence);
         self
     }
 
@@ -307,7 +324,7 @@ impl RemoteDispatch {
     /// Seals the task's policy, dispatches it, and refuses an answer whose
     /// echoed policy hash differs from the one sent (`ENTANGLE-E0315`). The
     /// whole exchange is bounded by `task.timeout_ms` plus the configured
-    /// overhead, and a peer that sends nothing for [`WORKER_SILENCE`] ends it
+    /// overhead, and a peer that sends nothing for [`worker_silence`] ends it
     /// earlier, so an unreachable or silent peer yields
     /// [`DispatchError::RemoteTransport`] rather than a hang.
     pub async fn dispatch(
@@ -384,6 +401,8 @@ impl RemoteDispatch {
             transport: kind,
             cause,
             other_version,
+            not_sent,
+            ..
         } = self
             .dispatch_traced(task, peer, envelope)
             .instrument(span.clone())
@@ -439,6 +458,7 @@ impl RemoteDispatch {
             transport: kind,
             cause,
             other_version,
+            not_sent,
         }
     }
 
@@ -548,16 +568,13 @@ impl RemoteDispatch {
             Ok(RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. }) => Err(ReportError::Invalid(
                 "the answer to another question".into(),
             )),
-            Err(e) => {
-                let text = e.to_string();
-                // The peer closed the connection right after the handshake,
-                // because it does not trust this node.
-                Err(if text.contains(entangle_mesh_iroh::REFUSED_CODE) {
-                    ReportError::NotAuthorized
-                } else {
-                    ReportError::Failed(text)
-                })
-            }
+            // The peer closed the connection right after the handshake. Only
+            // missing trust lasts; a peer at its connection limit is asked
+            // again like one that did not answer.
+            Err(e) => Err(match trip.refusal {
+                Some(RefusalReason::NotAllowed) => ReportError::NotAuthorized,
+                Some(RefusalReason::Busy) | None => ReportError::Failed(e.to_string()),
+            }),
         }
     }
 
@@ -599,9 +616,15 @@ impl RemoteDispatch {
         // by the transport refusing its frame — so the acceptance pipeline
         // always warns and penalises. `actual` is then the frame length the
         // peer declared, an upper bound on its output.
-        let running_task = match &request.frame {
-            RequestFrame::Task(task) => Some(TaskId::from_bytes(task.task_id)),
-            RequestFrame::Control(_) => None,
+        let (running_task, silence) = match &request.frame {
+            RequestFrame::Task(task) => (
+                Some(TaskId::from_bytes(task.task_id)),
+                Some(
+                    self.worker_silence
+                        .unwrap_or_else(|| worker_silence(Duration::from_millis(task.timeout_ms))),
+                ),
+            ),
+            RequestFrame::Control(_) => (None, None),
         };
         let is_task = running_task.is_some();
         let oversized = |actual: u64| {
@@ -624,13 +647,13 @@ impl RemoteDispatch {
         // exactly as an inline `await` would have been.
         let limits = ExchangeLimits {
             total: budget,
-            silence: is_task.then_some(self.worker_silence),
+            silence,
             max_response_bytes: response_cap(max_output_bytes),
             progress_frame: is_task.then(running_frame),
         };
         let max_response_bytes = limits.max_response_bytes;
         let attempt = Arc::new(AttemptCell::default());
-        let io = {
+        let mut io = {
             let router = Arc::clone(&self.router);
             let attempt = Arc::clone(&attempt);
             let frame = Arc::clone(&frame);
@@ -647,7 +670,20 @@ impl RemoteDispatch {
                     .await
             }))
         };
-        let answer = match tokio::time::timeout(budget, io).await {
+        // The overhead is for the way there and back. A task that still
+        // waits for a place at its own deadline has no use for it.
+        let own_time = if is_task {
+            budget.saturating_sub(self.overhead)
+        } else {
+            budget
+        };
+        let answer = match tokio::time::timeout(own_time, &mut io).await {
+            Err(_) if !attempt.waits_for_place() => {
+                tokio::time::timeout(budget.saturating_sub(own_time), &mut io).await
+            }
+            in_time => in_time,
+        };
+        let answer = match answer {
             Ok(Ok(result)) => result,
             Ok(Err(join)) => {
                 return RoundTrip::failed(
@@ -659,9 +695,33 @@ impl RemoteDispatch {
                     None,
                 )
             }
+            // Nothing was sent, and the peer has nothing to do with it.
+            Err(_elapsed) if attempt.waits_for_place() => {
+                let error = RouteError::NoPlace {
+                    peer,
+                    transport: attempt.get().unwrap_or(TransportKind::Iroh),
+                    waited: own_time,
+                };
+                return RoundTrip {
+                    not_sent: true,
+                    ..RoundTrip::failed(
+                        DispatchError::RemoteTransport {
+                            peer,
+                            reason: error.to_string(),
+                        },
+                        error.transport(),
+                        None,
+                    )
+                };
+            }
             // The task ran into its own timeout (plus the overhead): never
             // retryable — it would only run into it again.
             Err(_elapsed) => {
+                // The router's future was dropped before it could note this.
+                // A task that runs out of its time says nothing about the path.
+                if let Some(kind) = attempt.get().filter(|_| !is_task) {
+                    self.router.note_no_answer(peer, kind, only);
+                }
                 self.cancel_overdue(peer, running_task, &frame);
                 return RoundTrip::failed(
                     DispatchError::RemoteTransport {
@@ -704,6 +764,7 @@ impl RemoteDispatch {
                 // could not be reached. A timeout in the transport is the
                 // task's own budget, not a lost peer: never retried.
                 let cause = match &e {
+                    RouteError::Failed { silent: true, .. } => Some(RetryCause::Silent),
                     RouteError::Failed {
                         timed_out: false, ..
                     } => Some(RetryCause::LostAfterSend),
@@ -712,14 +773,22 @@ impl RemoteDispatch {
                     }
                     _ => None,
                 };
-                return RoundTrip::failed(
-                    DispatchError::RemoteTransport {
-                        peer,
-                        reason: e.to_string(),
-                    },
-                    kind,
-                    cause.filter(|_| is_task),
-                );
+                let refusal = match &e {
+                    RouteError::Unreachable { refusal, .. } => *refusal,
+                    _ => None,
+                };
+                return RoundTrip {
+                    refusal,
+                    not_sent: matches!(e, RouteError::NoPlace { .. }),
+                    ..RoundTrip::failed(
+                        DispatchError::RemoteTransport {
+                            peer,
+                            reason: e.to_string(),
+                        },
+                        kind,
+                        cause.filter(|_| is_task),
+                    )
+                };
             }
         };
 
@@ -750,6 +819,8 @@ impl RemoteDispatch {
             transport: Some(kind),
             cause: None,
             other_version,
+            refusal: None,
+            not_sent: false,
         }
     }
 
@@ -790,6 +861,11 @@ struct RoundTrip {
     cause: Option<RetryCause>,
     /// The envelope version of the peer, if it is not this node's.
     other_version: Option<u16>,
+    /// What the peer said when it closed the connection without reading the
+    /// request, if it did.
+    refusal: Option<RefusalReason>,
+    /// See [`RemoteAttempt::not_sent`].
+    not_sent: bool,
 }
 
 impl RoundTrip {
@@ -803,6 +879,8 @@ impl RoundTrip {
             transport,
             cause,
             other_version: None,
+            refusal: None,
+            not_sent: false,
         }
     }
 }
@@ -820,6 +898,9 @@ pub struct RemoteAttempt {
     /// The version of the scheduler protocol that the peer speaks, if it is
     /// not this node's.
     pub other_version: Option<u16>,
+    /// No place for the request became free in time (`ENTANGLE-E0332`): the
+    /// peer never got it.
+    pub not_sent: bool,
 }
 
 /// The request that a capability token is made for.
@@ -975,8 +1056,23 @@ pub async fn send_control_over(
     let outbound = Outbound::new(&build);
     let raw = match tokio::time::timeout(timeout, link.request(target, &outbound)).await {
         Ok(Ok(raw)) => raw,
-        Ok(Err(LinkError::Connect(why) | LinkError::Transport(why) | LinkError::TimedOut(why))) => {
-            return Err(DispatchError::RemoteTransport { peer, reason: why })
+        Ok(Err(
+            LinkError::Connect(why)
+            | LinkError::Refused { why, .. }
+            | LinkError::Transport(why)
+            | LinkError::Silent(why)
+            | LinkError::TimedOut(why),
+        )) => return Err(DispatchError::RemoteTransport { peer, reason: why }),
+        Ok(Err(LinkError::NoPlace(waited))) => {
+            return Err(DispatchError::RemoteTransport {
+                peer,
+                reason: RouteError::NoPlace {
+                    peer,
+                    transport: link.kind(),
+                    waited,
+                }
+                .to_string(),
+            })
         }
         Ok(Err(LinkError::FrameTooLarge { declared, max })) => {
             return Err(DispatchError::RemoteTransport {
@@ -1146,7 +1242,8 @@ pub struct RemoteTaskServer {
     max_input_bytes: u64,
     max_output_bytes: u64,
     in_flight: InFlight,
-    running_interval: Duration,
+    /// Instead of [`running_interval`].
+    running_interval: Option<Duration>,
     /// Metrics sink; `None` until [`RemoteTaskServer::with_metrics`].
     metrics: Option<entangle_observability::Registry>,
     /// What this node reports about itself; `None`: no report.
@@ -1187,7 +1284,7 @@ impl RemoteTaskServer {
             max_input_bytes: OneShotTask::DEFAULT_MAX_INPUT_BYTES,
             max_output_bytes: OneShotTask::DEFAULT_MAX_OUTPUT_BYTES,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
-            running_interval: RUNNING_INTERVAL,
+            running_interval: None,
             metrics: None,
             capabilities: None,
             offer: Offer::default(),
@@ -1223,17 +1320,28 @@ impl RemoteTaskServer {
     }
 
     /// Tell submitters that a task is still running every `interval` instead
-    /// of every [`RUNNING_INTERVAL`]. A longer interval makes submitters take
+    /// of every [`running_interval`]. A longer interval makes submitters take
     /// this node for lost; shorter ones are for tests.
     #[must_use]
     pub fn with_running_interval(mut self, interval: Duration) -> Self {
-        self.running_interval = interval;
+        self.running_interval = Some(interval);
         self
     }
 
-    /// How often submitters are told that their task is still running.
-    pub const fn running_interval(&self) -> Duration {
-        self.running_interval
+    /// How often `from` is told that the task in the frame `request` is
+    /// still running: the [`running_interval`] of the timeout it asks for.
+    /// `None` if it is no task or `from` may not submit one, which is
+    /// answered at once.
+    pub(crate) fn interval_for(&self, from: &PeerId, request: &[u8]) -> Option<Duration> {
+        // As in `respond`: nothing of a peer without permission is decoded.
+        if !self.allowlist.is_authorized(from) {
+            return None;
+        }
+        let timeout = Duration::from_millis(task_timeout_ms(request)?);
+        Some(
+            self.running_interval
+                .unwrap_or_else(|| running_interval(timeout)),
+        )
     }
 
     /// The policy hash of `caller`'s task `task_id`, if it is executing here
@@ -1349,6 +1457,37 @@ impl RemoteTaskServer {
         })
     }
 
+    /// The answer for a peer that may not submit work, for a transport that
+    /// can ask before it reads a request (up to 16 MiB); `None` when the
+    /// request is to be read and handed to [`RemoteTaskServer::handle_via`],
+    /// which checks the peer again.
+    pub fn refuse_unread(&self, from: PeerId, transport: TransportKind) -> Option<Vec<u8>> {
+        let refusal = self.not_authorized(from, transport)?;
+        if let Some(reg) = &self.metrics {
+            let outcome = RemoteErrorCode::NotAuthorized.as_str();
+            entangle_observability::catalog::remote_serve(reg, outcome, transport.as_str());
+        }
+        Some(encode_response(&refusal).unwrap_or_default())
+    }
+
+    /// The refusal of a peer that is not on the allowlist. `from` is the
+    /// identity the transport authenticated during its handshake (QUIC, or
+    /// the tailnet's signed key exchange).
+    fn not_authorized(&self, from: PeerId, transport: TransportKind) -> Option<RemoteTaskResponse> {
+        if self.allowlist.is_authorized(&from) {
+            return None;
+        }
+        tracing::warn!(
+            peer = %from,
+            transport = transport.as_str(),
+            "scheduler: refused task from a peer that is not in the trusted allowlist"
+        );
+        Some(RemoteTaskResponse::err(
+            RemoteErrorCode::NotAuthorized,
+            "peer is not in this node's trusted peer allowlist",
+        ))
+    }
+
     /// The decision logic behind [`RemoteTaskServer::handle`].
     async fn respond(
         &self,
@@ -1357,20 +1496,10 @@ impl RemoteTaskServer {
         transport: TransportKind,
     ) -> RemoteTaskResponse {
         // ── THE SECURITY GATE ────────────────────────────────────────────
-        // `from` is the identity the transport authenticated during its
-        // handshake (QUIC, or the tailnet's signed key exchange).
-        // Check it before decoding: an unauthorized peer must not even get
+        // Checked before decoding: an unauthorized peer must not even get
         // this node's parser as an attack surface, let alone its kernel.
-        if !self.allowlist.is_authorized(&from) {
-            tracing::warn!(
-                peer = %from,
-                transport = transport.as_str(),
-                "scheduler: refused task from a peer that is not in the trusted allowlist"
-            );
-            return RemoteTaskResponse::err(
-                RemoteErrorCode::NotAuthorized,
-                "peer is not in this node's trusted peer allowlist",
-            );
+        if let Some(refusal) = self.not_authorized(from, transport) {
+            return refusal;
         }
 
         // What the transport received: the size the token's late-arrival
@@ -1507,6 +1636,14 @@ impl RemoteTaskServer {
                 )
             }
         };
+
+        if let Some(capability) = crate::host_only::host_only_capability(&self.kernel, &plugin) {
+            tracing::warn!(peer = %from, %plugin, "scheduler: refused a peer's task for a plugin that holds {capability}");
+            return RemoteTaskResponse::err(
+                RemoteErrorCode::NotAuthorized,
+                format!("plugin {plugin} holds `{capability}` and runs only for callers on its own node"),
+            );
+        }
 
         let resources = request.resources.to_spec();
         if let Err(refusal) = self.offer.check_resources(&resources) {
@@ -1743,8 +1880,9 @@ impl RemoteTaskServer {
 /// other ALPN are refused by the transport before reaching this loop.
 ///
 /// While a task runs its submitter is sent a [`running_frame`] every
-/// [`RemoteTaskServer::running_interval`]; a task whose submitter has closed
-/// its connection, or whose connection has timed out, is stopped.
+/// [`running_interval`]; a task whose submitter has closed its connection, or
+/// whose connection has timed out, is stopped. A request of a peer that may
+/// not submit work is refused without being read.
 ///
 /// Intended to be spawned:
 ///
@@ -1758,15 +1896,21 @@ impl RemoteTaskServer {
 /// # }
 /// ```
 pub async fn serve_tasks(transport: Arc<MeshIroh>, server: Arc<RemoteTaskServer>) {
-    let progress = Progress {
-        every: server.running_interval(),
-        frame: running_frame(),
-    };
-    entangle_mesh_iroh::serve_with_progress(transport, Some(progress), move |peer, bytes| {
+    let intervals = Arc::clone(&server);
+    let progress: ProgressFor = Arc::new(move |peer, request| {
+        Some(Progress {
+            every: intervals.interval_for(&peer, request)?,
+            frame: running_frame(),
+        })
+    });
+    let gate = Arc::clone(&server);
+    let refuse: entangle_mesh_iroh::Refuse =
+        Arc::new(move |peer| gate.refuse_unread(peer, TransportKind::Iroh));
+    let handler = move |peer, bytes| {
         let server = Arc::clone(&server);
         async move { server.handle_via(peer, bytes, TransportKind::Iroh).await }
-    })
-    .await;
+    };
+    entangle_mesh_iroh::serve_with_progress(transport, Some(progress), Some(refuse), handler).await;
 }
 
 #[cfg(test)]
@@ -1840,6 +1984,52 @@ mod tests {
         task.max_output_bytes = 1024;
         let envelope = PolicyEnvelope::seal(&task.integrity).expect("seal");
         (task, envelope)
+    }
+
+    /// The interval and the silence limit that both sides compute from a
+    /// timeout. Whatever the timeout, three frames may be lost.
+    #[test]
+    fn the_silence_limit_follows_the_timeout_of_the_task() {
+        for (timeout_ms, interval_ms) in [
+            (0, 1_500),
+            (6_000, 1_500),
+            (18_000, 1_500),
+            (24_000, 2_000),
+            (30_000, 2_500),
+            (60_000, 5_000),
+            (300_000, 5_000),
+            (u64::MAX, 5_000),
+        ] {
+            let timeout = Duration::from_millis(timeout_ms);
+            let interval = running_interval(timeout);
+            assert_eq!(interval.as_millis(), interval_ms, "{timeout_ms} ms");
+            assert_eq!(worker_silence(timeout), interval * 4, "{timeout_ms} ms");
+        }
+    }
+
+    /// A worker takes the interval from the timeout in the request. A peer
+    /// that may not submit gets none, and nothing of its frame is read.
+    #[test]
+    fn a_worker_computes_the_interval_from_the_request() {
+        let kernel = Kernel::new(
+            entangle_runtime::KernelConfig::default(),
+            entangle_signing::Keyring::new(),
+        );
+        let key = entangle_signing::IdentityKeyPair::generate();
+        let gate = Arc::new(CapabilityGate::for_identity(&key).expect("gate"));
+        let allowlist = Arc::new(StaticAllowlist::new().allow(peer(1)));
+        let server = RemoteTaskServer::new(Arc::new(kernel.expect("kernel")), allowlist, gate);
+        let (mut task, _) = small_task();
+        task.timeout_ms = 24_000;
+        let request = encode_request(&RemoteRequest::for_task(&task).expect("seal")).expect("ok");
+        assert_eq!(
+            server.interval_for(&peer(1), &request),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(server.interval_for(&peer(2), &request), None);
+        let cancel = RemoteRequest::control(ControlFrame::cancel(task.id));
+        let cancel = encode_request(&cancel).expect("encode");
+        assert_eq!(server.interval_for(&peer(1), &cancel), None);
     }
 
     /// INV-INT-2 / ATC-INT-5: an answer whose frame header declares more

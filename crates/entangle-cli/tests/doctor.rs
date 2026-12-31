@@ -3,7 +3,13 @@
 //! These tests set `$HOME` to a temporary directory so the doctor checks
 //! run against an isolated environment — no real `~/.entangle/` is touched.
 
+#[cfg(unix)]
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+
 use assert_cmd::Command;
+#[cfg(unix)]
+use fake_exe::write_executable;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -302,6 +308,36 @@ fn doctor_fails_on_a_damaged_trust_file() {
     );
 }
 
+/// A trust file that is a link to a file that does not exist is not absent.
+#[cfg(unix)]
+#[test]
+fn doctor_fails_on_a_trust_file_whose_link_has_no_target() {
+    for config in ["", "[mesh]\nmulti_node = true\n"] {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".entangle");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), config).unwrap();
+        let names = ["peers", "revoked-tokens", "keyring"];
+        for name in names {
+            let file = format!("{name}.toml");
+            std::os::unix::fs::symlink(home.path().join("volume").join(&file), dir.join(&file))
+                .unwrap();
+        }
+        let output = doctor_cmd(home.path()).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for name in names {
+            let shown = stdout
+                .lines()
+                .find(|l| l.split_whitespace().nth(1) == Some(name))
+                .unwrap_or_else(|| panic!("no {name} row in:\n{stdout}"));
+            assert!(
+                shown.contains("[fail]") && shown.contains("symbolic link"),
+                "{name}:\n{stdout}"
+            );
+        }
+    }
+}
+
 #[test]
 fn doctor_counts_only_trusted_peers() {
     use entangle_peers::{PeerStore, TrustLevel, TrustedPeer};
@@ -388,7 +424,18 @@ fn doctor_reports_the_user_of_the_daemon() {
 
     let socket = dir.path().join(".entangle/sock");
     fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    // Left by a killed daemon: nothing runs as its owner any more.
     drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    let shown = line(&doctor_cmd(dir.path()).output().unwrap().stdout);
+    assert!(shown.contains("[skip]"), "{shown}");
+    fs::remove_file(&socket).unwrap();
+
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    // Ends each connection at once: the version is not known, the user is.
+    std::thread::spawn({
+        let listener = listener.try_clone().unwrap();
+        move || listener.incoming().for_each(drop)
+    });
     let shown = line(&doctor_cmd(dir.path()).output().unwrap().stdout);
     match fs::metadata(&socket).unwrap().uid() {
         0 => assert!(
@@ -400,6 +447,69 @@ fn doctor_reports_the_user_of_the_daemon() {
             "{shown}"
         ),
     }
+}
+
+/// A socket that refuses this user does not tell whether anybody listens on
+/// it: here nobody does.
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_does_not_claim_a_daemon_behind_a_socket_it_may_not_use() {
+    use std::os::unix::{fs::MetadataExt as _, process::CommandExt as _};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".entangle");
+    fs::create_dir_all(&state).unwrap();
+    let socket = state.join("sock");
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o400)).unwrap();
+    let owner = fs::metadata(&socket).unwrap().uid();
+
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("entangle"));
+    let owner = if owner == 0 {
+        // Root may use every socket: run as somebody else.
+        for path in [dir.path(), &state] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        cmd.uid(65534).gid(65534);
+        "root".to_owned()
+    } else {
+        format!("uid {owner}")
+    };
+    let out = cmd
+        .arg("doctor")
+        .env("HOME", dir.path())
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let row = |name: &str| text.lines().find(|l| l.contains(name)).expect(&text);
+    assert!(
+        row("daemon-reachable").contains("Permission denied"),
+        "{text}"
+    );
+    let user = row("daemon-user");
+    assert!(
+        user.contains(&format!(
+            "the socket belongs to {owner}; not known whether a daemon runs"
+        )),
+        "{user}"
+    );
+}
+
+/// A link whose target is missing is not "no file": the daemon does not start.
+#[cfg(unix)]
+#[test]
+fn doctor_fails_on_a_config_link_that_leads_nowhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".entangle");
+    fs::create_dir_all(&state).unwrap();
+    std::os::unix::fs::symlink("gone.toml", state.join("config.toml")).unwrap();
+    let out = doctor_cmd(dir.path()).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        text.lines()
+            .any(|l| l.contains("[fail]") && l.contains("config") && l.contains("symbolic link")),
+        "{text}"
+    );
 }
 
 /// A keyring that exists but cannot be used is a failure with the reason, not
@@ -454,6 +564,8 @@ fn doctor_config_row_fails_on_anything_the_daemon_refuses() {
         ("[shceduler]\n", "shceduler"),
         ("[logs]\ncapture_level = \"loud\"\n", "capture_level"),
         ("[security]\nmax_tier_allowed = 9\n", "max_tier_allowed"),
+        ("[scheduler]\nbind = \"0.0.0.0\"\n", "[scheduler] bind"),
+        ("[scheduler]\npeers = [\"abc\"]\n", "\"abc\""),
     ] {
         let (stdout, ok) = doctor_with_config(config);
         let row = stdout
@@ -472,6 +584,24 @@ fn doctor_config_row_fails_on_anything_the_daemon_refuses() {
     }
 }
 
+/// Limits of agent sessions that the daemon ignores and `agent run` refuses.
+#[test]
+fn doctor_names_limits_that_agent_run_refuses() {
+    let (stdout, ok) = doctor_with_config("[agent]\nmax_cpu_time_secs = 0\n");
+    assert!(!ok, "{stdout}");
+    let row = stdout
+        .lines()
+        .find(|l| l.split_whitespace().nth(1) == Some("config"))
+        .unwrap_or_else(|| panic!("no config row in:\n{stdout}"));
+    assert!(row.contains("[fail]"), "{stdout}");
+    assert!(
+        stdout.contains("`entangle agent run` would refuse this file"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("ENTANGLE-E0990"), "{stdout}");
+    assert!(!stdout.contains("ENTANGLE-E0882"), "{stdout}");
+}
+
 /// `multi_node` without a peer is the peers row's finding, not the config's.
 #[test]
 fn doctor_config_row_accepts_daemon_only_sections() {
@@ -483,6 +613,49 @@ fn doctor_config_row_accepts_daemon_only_sections() {
         .find(|l| l.split_whitespace().nth(1) == Some("config"))
         .unwrap_or_else(|| panic!("no config row in:\n{stdout}"));
     assert!(row.contains("[ok]"), "{row}");
+}
+
+/// A plugin project pins a release, and rustup keeps the targets of each
+/// toolchain apart: the target of `stable` does not help the release.
+#[cfg(unix)]
+#[test]
+fn doctor_checks_the_wasm_target_of_the_release_that_a_plugin_would_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    write_executable(
+        bin.join("rustc"),
+        "#!/bin/sh\n[ \"$1\" = -vV ] && echo 'release: 1.91.1' || echo 'rustc 1.91.1'\n",
+    );
+    let row = |target_of: &str| {
+        write_executable(
+            bin.join("rustup"),
+            format!(
+                "#!/bin/sh\n[ \"$RUSTUP_AUTO_INSTALL\" = 0 ] || exit 1\n\
+                 case \"$*\" in \"target list --installed{target_of}\") echo wasm32-wasip2 ;; \
+                 *) echo x86_64-unknown-linux-gnu ;; esac\n"
+            ),
+        );
+        let out = doctor_cmd(dir.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env_remove("RUSTC")
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let at = text
+            .lines()
+            .position(|l| l.split_whitespace().nth(1) == Some("wasm32-wasip2"))
+            .unwrap_or_else(|| panic!("no wasm32-wasip2 row in:\n{text}"));
+        text.lines().skip(at).take(2).collect::<Vec<_>>().join("\n")
+    };
+    let only_stable = row("");
+    assert!(only_stable.contains("[warn]"), "{only_stable}");
+    assert!(
+        only_stable.contains("rustup toolchain install 1.91.1 --target wasm32-wasip2"),
+        "{only_stable}"
+    );
+    let release = row(" --toolchain 1.91.1");
+    assert!(release.contains("[ok]"), "{release}");
 }
 
 // ---------------------------------------------------------------------------
@@ -518,4 +691,33 @@ fn print_platform_shows_the_host_and_both_tier5_plans() {
         plan(true),
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+}
+
+/// `doctor` names the compiler that built the program, as `version` does,
+/// whatever `rustc` is in `PATH`.
+#[cfg(unix)]
+#[test]
+fn doctor_and_version_name_the_compiler_of_the_build() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("rustc"), "#!/bin/sh\necho rustc 9.9.9\n").unwrap();
+    fs::set_permissions(bin.join("rustc"), fs::Permissions::from_mode(0o755)).unwrap();
+    let line = |command: &str, label: &str| {
+        let out = Command::cargo_bin("entangle")
+            .unwrap()
+            .arg(command)
+            .env("HOME", home.path())
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let line = text.lines().find(|l| l.contains(label));
+        let line = line.unwrap_or_else(|| panic!("no {label} line: {text}"));
+        let version = line.split_once(label).unwrap().1;
+        version.trim().to_owned()
+    };
+    let built_with = line("version", "Toolchain");
+    assert!(built_with.starts_with("rustc 1."), "{built_with}");
+    assert_eq!(line("doctor", "rust-toolchain"), built_with);
 }

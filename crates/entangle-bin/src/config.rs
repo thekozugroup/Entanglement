@@ -9,6 +9,7 @@
 //! Every section uses `deny_unknown_fields`, so a stale or typo'd key is a
 //! loud startup error instead of a silently ignored setting.
 
+use crate::native_limits::NativeSection;
 use entangle_types::tier::Tier;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -39,6 +40,11 @@ pub struct Config {
     pub wrappers: WrappersSection,
     /// `[plugins]` — operator state about plugins (see [`PluginsSection`]).
     pub plugins: PluginsSection,
+    /// `[agent]` — sessions of `entangle agent run`; the daemon ignores it.
+    pub agent: AgentSection,
+    /// `[native]` — limits of native plugins (shared with the CLI schema).
+    #[serde(skip_serializing_if = "NativeSection::is_default")]
+    pub native: NativeSection,
     /// Prometheus `/metrics` endpoint (daemon-only section; off by default).
     pub metrics: MetricsSection,
     /// Tracing export (daemon-only section; off by default).
@@ -145,12 +151,12 @@ impl Config {
     /// The checks the daemon makes on a parsed file before it starts
     /// anything (beyond those `toml::from_str` already makes): the OTLP
     /// exporter settings, the log buffer settings, the metrics listen address
-    /// (when enabled), the inference server (when enabled), the transport
-    /// routing policy, the `[compute]` values, and the `mesh.tailscale`
-    /// settings.
+    /// (when enabled), the limits of native plugins, the inference server
+    /// (when enabled), the transport routing policy, the `[compute]` values,
+    /// the addresses in `[scheduler]`, and the `mesh.tailscale` settings.
     ///
-    /// `entangle config set` runs this on the edited file before writing it,
-    /// so it never writes a file the daemon would refuse at startup.
+    /// `entangle config set`, `config validate`, `doctor` and the daemon's own
+    /// start all run this, so they accept the same files.
     pub fn validate(&self) -> anyhow::Result<()> {
         use anyhow::Context as _;
         self.telemetry
@@ -163,6 +169,7 @@ impl Config {
         if self.metrics.enabled {
             crate::metrics_server::resolve_listen(&self.metrics).context("[metrics] is invalid")?;
         }
+        self.native.check()?;
         self.runtime
             .inference
             .adapter()
@@ -171,6 +178,11 @@ impl Config {
             .route_policy()
             .context("[mesh] preferred / [mesh.overrides]")?;
         self.compute.policy()?;
+        self.scheduler.bind_addrs(false)?;
+        for entry in &self.scheduler.peers {
+            entangle_mesh_iroh::parse_node_addr(entry)
+                .with_context(|| format!("[scheduler] peers: {entry:?}"))?;
+        }
         crate::tailscale::build_config(&self.mesh, entangle_peers::PeerStore::new())?;
         Ok(())
     }
@@ -299,6 +311,22 @@ pub struct WrappersSection {
 pub struct PluginsSection {
     /// Plugin ids unloaded and disabled by a tier-ceiling lowering.
     pub disabled: Vec<String>,
+}
+
+/// `[agent]` section (CLI-owned; accepted so the daemon still starts).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentSection {
+    /// Hosts that agent sessions may reach. The CLI checks the entries.
+    pub allow_hosts: Vec<String>,
+    /// CPU time of a session in seconds. The CLI checks the range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cpu_time_secs: Option<i64>,
+    /// Processes and threads of a session. The CLI checks the range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_processes: Option<i64>,
+    /// Whether every session gets a control group.
+    pub cgroup: bool,
 }
 
 /// `[metrics]` — the Prometheus scrape endpoint (spec §9.6).
@@ -492,9 +520,9 @@ impl TelemetrySection {
 
 /// Cross-node scheduler settings (daemon-only).
 ///
-/// `bind`, `peers`, `relay` and `relay_urls` configure the QUIC endpoint of
-/// the `"local"` and `"iroh"` transports ([`crate::mesh_iroh`]). It serves
-/// work to peers in the allowlist and sends work to them. With only `"local"`
+/// `bind`, `peers`, `relay`, `relay_urls` and `port_mapping` configure the QUIC
+/// endpoint of the `"local"` and `"iroh"` transports ([`crate::mesh_iroh`]). It
+/// serves work to peers in the allowlist and sends work to them. With only `"local"`
 /// in `[mesh] transports`, all but `bind` have no effect: work goes to peers
 /// on the LAN, never through a relay.
 ///
@@ -519,9 +547,11 @@ impl TelemetrySection {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SchedulerConfig {
-    /// UDP socket for the QUIC endpoint. Port 0 picks a free port each time
-    /// the endpoint starts.
-    pub bind: String,
+    /// UDP address for the QUIC endpoint, or a list of one IPv4 and one IPv6
+    /// address. Port 0 picks a free port each time the endpoint starts. See
+    /// [`SchedulerConfig::bind_addrs`] for the default.
+    #[serde(skip_serializing_if = "BindAddrs::is_default")]
+    pub bind: BindAddrs,
     /// Long addresses (`<pubkey-hex>@host:port`, with `?relay=<url>` for a
     /// peer that is connected to a relay) of peers this node may dispatch
     /// work to.
@@ -540,6 +570,11 @@ pub struct SchedulerConfig {
     /// loaded.
     #[serde(deserialize_with = "de_relay_urls")]
     pub relay_urls: Vec<String>,
+    /// Whether to ask the router of the local network (UPnP, PCP, NAT-PMP) to
+    /// forward a public UDP port to the endpoint, so that peers elsewhere can
+    /// reach it directly. Used only while the `iroh` transport is active; a
+    /// node that uses the LAN only never asks. Default `true`.
+    pub port_mapping: bool,
     /// Layer-2 spot-checks (spec §7.5): the probability, in `[0, 1]`, that an
     /// accepted `Deterministic` or `SemanticEquivalent` task is re-run on an
     /// executor that produced none of its replicas and compared with the
@@ -589,6 +624,43 @@ pub struct SchedulerConfig {
 }
 
 impl SchedulerConfig {
+    /// The addresses in `bind`, IPv4 first. Without `bind`: every IPv4
+    /// address of the machine and, with `iroh` (that transport is active),
+    /// every IPv6 address on the same port, which is chosen when the endpoint
+    /// starts.
+    pub fn bind_addrs(&self, iroh: bool) -> anyhow::Result<Vec<std::net::SocketAddr>> {
+        use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+        let entries = match &self.bind {
+            BindAddrs::Default => {
+                let mut both = vec![(Ipv4Addr::UNSPECIFIED, 0).into()];
+                both.extend(iroh.then(|| SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))));
+                return Ok(both);
+            }
+            BindAddrs::One(entry) => std::slice::from_ref(entry),
+            BindAddrs::List(entries) => entries,
+        };
+        let mut addrs = entries
+            .iter()
+            .map(|entry| {
+                entry.parse::<SocketAddr>().map_err(|e| {
+                    anyhow::anyhow!(
+                        "[scheduler] bind = {entry:?} is not an IP address and a port, such as \
+                         \"0.0.0.0:41641\": {e}"
+                    )
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        addrs.sort_by_key(SocketAddr::is_ipv6);
+        match addrs.as_slice() {
+            [_] => Ok(addrs),
+            [first, second] if first.is_ipv4() && second.is_ipv6() => Ok(addrs),
+            _ => anyhow::bail!(
+                "[scheduler] bind = {entries:?}: a list has one IPv4 address, one IPv6 address, \
+                 or one of each"
+            ),
+        }
+    }
+
     /// `relay_urls`, parsed.
     pub fn relays(
         &self,
@@ -597,6 +669,32 @@ impl SchedulerConfig {
             .iter()
             .map(|u| entangle_mesh_iroh::parse_relay_url(u))
             .collect()
+    }
+}
+
+/// `[scheduler] bind` as it is written.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BindAddrs {
+    /// Not set.
+    #[default]
+    #[serde(skip_deserializing)]
+    Default,
+    /// One address.
+    One(String),
+    /// A list of addresses.
+    List(Vec<String>),
+}
+
+impl BindAddrs {
+    fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+}
+
+impl From<&str> for BindAddrs {
+    fn from(addr: &str) -> Self {
+        Self::One(addr.to_owned())
     }
 }
 
@@ -625,10 +723,11 @@ pub enum SpeculationMode {
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
-            bind: "0.0.0.0:0".to_owned(),
+            bind: BindAddrs::default(),
             peers: Vec::new(),
             relay: true,
             relay_urls: Vec::new(),
+            port_mapping: true,
             spot_check_probability: entangle_scheduler::spot_check::DEFAULT_PROBABILITY,
             spot_check_max_concurrent: entangle_scheduler::spot_check::DEFAULT_MAX_CONCURRENT,
             speculation: SpeculationMode::Off,
@@ -936,10 +1035,11 @@ pub struct SecurityConfig {
     /// `max_tier_allowed = 4` refuses every tier-5 plugin, `3` refuses every
     /// native (tier 4–5) plugin (spec §9.4.1).
     pub max_tier_allowed: Tier,
-    /// Run native (tier 4–5) plugins even on a host with **no** OS sandbox
-    /// primitive (no Landlock, bubblewrap, or Seatbelt). Default `false`:
-    /// such a plugin is refused with `ENTANGLE-E0700`. Has no effect on a host
-    /// that has a primitive — the sandbox is then always engaged.
+    /// Run native (tier 4–5) plugins even where the host cannot isolate them
+    /// as they need: **no** OS sandbox primitive (else `ENTANGLE-E0700`), no
+    /// way to take the network away (else `ENTANGLE-E0701`), or none to limit
+    /// it to the granted destinations (else `ENTANGLE-E0672`). Default
+    /// `false`. The layers that the host has are engaged in any case.
     pub allow_unsandboxed_native: bool,
     /// Capabilities the broker never grants to any plugin, whatever its
     /// manifest declares (spec §4.5): exact keys (`net.wan`,
@@ -1139,6 +1239,13 @@ impl RuntimeConfig {
 /// Native plugins store their scopes under `<config_dir>/data` and are staged
 /// for execution under `<config_dir>/native` (both created on demand, 0700).
 pub fn kernel_config(cfg: &Config, config_dir: &std::path::Path) -> entangle_runtime::KernelConfig {
+    let mut native = entangle_runtime::NativeConfig {
+        allow_unsandboxed: cfg.security.allow_unsandboxed_native,
+        data_dir: Some(config_dir.join("data")),
+        staging_dir: Some(config_dir.join("native")),
+        ..entangle_runtime::NativeConfig::default()
+    };
+    cfg.native.apply(&mut native);
     entangle_runtime::KernelConfig {
         max_tier_allowed: cfg.security.max_tier_allowed,
         multi_node: cfg.mesh.multi_node,
@@ -1147,63 +1254,67 @@ pub fn kernel_config(cfg: &Config, config_dir: &std::path::Path) -> entangle_run
         disabled_plugins: cfg.plugins.disabled.clone(),
         cosign: cfg.trust.cosign_policy(),
         aot_cache: cfg.runtime.aot_cache_config(config_dir),
-        native: entangle_runtime::NativeConfig {
-            allow_unsandboxed: cfg.security.allow_unsandboxed_native,
-            data_dir: Some(config_dir.join("data")),
-            staging_dir: Some(config_dir.join("native")),
-            ..entangle_runtime::NativeConfig::default()
-        },
+        native,
+        revocation_grace: entangle_runtime::DEFAULT_REVOCATION_GRACE,
     }
 }
 
+/// The largest `config.toml` that is read.
+const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The text of the `config.toml` at `path`, `None` if there is none. A file
+/// that cannot be read, also a symlink whose target is missing, is an error:
+/// going on with the defaults would drop the operator's restrictions. Whatever
+/// applies a restriction or runs a program named in the file reads it with this
+/// function. Code that only shows or suggests something may take a file that
+/// cannot be read as one without settings.
+pub fn read_config_text(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    let Some(contents) = entangle_fsutil::read_state_file(path, MAX_CONFIG_BYTES)? else {
+        return Ok(None);
+    };
+    String::from_utf8(contents.bytes)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Load configuration from a TOML file, or return defaults if the file does
-/// not exist. Returns an error only on parse failures.
+/// not exist. Returns an error if it cannot be read ([`read_config_text`]) or
+/// parsed.
 pub fn load_config(path: &std::path::Path) -> anyhow::Result<Config> {
-    if !path.exists() {
-        tracing::debug!(path = %path.display(), "config file absent — using defaults");
+    let Some(raw) = read_config_text(path)? else {
         return Ok(Config::default());
-    }
-    let raw = std::fs::read_to_string(path)?;
+    };
     let cfg: Config = toml::from_str(&raw)?;
     Ok(cfg)
 }
 
-/// Resolve the default socket path.
-///
-/// Preference order:
-/// 1. `~/.entangle/sock` when a home directory exists (spec §9.1);
-/// 2. `$XDG_RUNTIME_DIR/entangle/sock` — a per-user, mode-0700 runtime dir;
-/// 3. hard error. Never a predictable world-writable location like `/tmp`,
-///    where another local user could pre-create or squat the path.
+/// The default socket path, `~/.entangle/sock` (spec §9.1), where the CLI
+/// looks for it too.
 pub fn default_socket_path() -> anyhow::Result<PathBuf> {
-    if let Some(base) = directories::BaseDirs::new() {
-        return Ok(base.home_dir().join(".entangle").join("sock"));
-    }
-    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        let dir = PathBuf::from(runtime_dir);
-        if dir.is_absolute() {
-            return Ok(dir.join("entangle").join("sock"));
-        }
-    }
-    anyhow::bail!(
-        "cannot resolve a private socket path: no home directory and no absolute \
-         $XDG_RUNTIME_DIR (refusing to fall back to world-writable /tmp)"
-    )
+    Ok(default_config_dir()?.join("sock"))
 }
 
-/// Resolve the default config directory: `~/.entangle/`.
+/// The default config directory, `~/.entangle/` ([`entangle_fsutil::state_dir`]).
 ///
-/// Hard-errors when no home directory can be determined — the directory holds
-/// the identity private key, so falling back to a predictable world-writable
-/// path such as `/tmp` is never acceptable.
+/// It is an error if the home directory is not known: the directory holds the
+/// identity private key, so falling back to a predictable world-writable path
+/// such as `/tmp` is never acceptable.
 pub fn default_config_dir() -> anyhow::Result<PathBuf> {
-    if let Some(base) = directories::BaseDirs::new() {
-        return Ok(base.home_dir().join(".entangle"));
-    }
-    anyhow::bail!(
-        "cannot resolve the config directory: no home directory available — set $HOME \
-         (refusing to fall back to world-writable /tmp)"
-    )
+    Ok(entangle_fsutil::state_dir()?)
+}
+
+/// Refuse a socket path that is too long for the operating system, before
+/// anything is started for it.
+pub fn check_socket_path(path: &std::path::Path) -> anyhow::Result<()> {
+    const LIMIT: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+    let len = path.as_os_str().len();
+    anyhow::ensure!(
+        len <= LIMIT,
+        "the socket path {} is {len} bytes long, and this system allows at most {LIMIT}: use a \
+         shorter HOME, or `entangled run --socket <path>` with a shorter path",
+        path.display()
+    );
+    Ok(())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -1473,6 +1584,35 @@ max_tier_allowed = 2
     }
 
     #[test]
+    fn the_endpoint_is_bound_to_one_address_or_one_of_each_family() {
+        let bound = |bind: &str, iroh| {
+            let cfg: Config = toml::from_str(&format!("[scheduler]\n{bind}\n")).unwrap();
+            let addrs = cfg.scheduler.bind_addrs(iroh)?;
+            cfg.validate()?;
+            let again: Config = toml::from_str(&toml::to_string(&cfg)?)?;
+            assert_eq!(again.scheduler.bind, cfg.scheduler.bind);
+            Ok::<_, anyhow::Error>(addrs.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        assert_eq!(bound("", false).unwrap(), ["0.0.0.0:0"]);
+        assert_eq!(bound("", true).unwrap(), ["0.0.0.0:0", "[::]:0"]);
+        for iroh in [false, true] {
+            let one = bound("bind = \"0.0.0.0:41641\"", iroh).unwrap();
+            assert_eq!(one, ["0.0.0.0:41641"], "one address means only that one");
+            let both = bound("bind = [\"[::]:41641\", \"192.0.2.1:7\"]", iroh).unwrap();
+            assert_eq!(both, ["192.0.2.1:7", "[::]:41641"]);
+        }
+        for bad in [
+            "bind = \"localhost:1\"",
+            "bind = []",
+            "bind = [\"0.0.0.0:1\", \"192.0.2.1:1\"]",
+            "bind = [\"0.0.0.0:1\", \"[::]:1\", \"[::1]:1\"]",
+        ] {
+            let err = bound(bad, true).unwrap_err().to_string();
+            assert!(err.contains("[scheduler] bind"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
     fn preferred_and_per_peer_overrides_parse_into_a_route_policy() {
         use entangle_scheduler::TransportKind as K;
         let a = "7a21c0de7a21c0de7a21c0de7a21c0de";
@@ -1545,6 +1685,8 @@ max_tier_allowed = 2
                 .unwrap();
         assert!(cfg.wrappers.install);
         assert_eq!(cfg.plugins.disabled, vec!["ab/x@0.1.0".to_owned()]);
+        let cfg: Config = toml::from_str("[agent]\nallow_hosts = [\"a.org:443\"]\n").unwrap();
+        assert_eq!(cfg.agent.allow_hosts, ["a.org:443"]);
         let cfg: Config = toml::from_str("").unwrap();
         assert!(!cfg.wrappers.install && cfg.plugins.disabled.is_empty());
         assert!(toml::from_str::<Config>("[wrappers]\nbogus = 1\n").is_err());
@@ -1638,6 +1780,24 @@ max_tier_allowed = 2
         let off: Config =
             toml::from_str("[telemetry.otlp]\nenabled = false\nendpoint = \"nonsense\"\n").unwrap();
         assert!(off.telemetry.otel_config().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_link_to_a_missing_file_does_not_yield_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(dir.path().join("gone"), &path).unwrap();
+        load_config(&path).unwrap_err();
+        crate::configedit::ConfigDoc::load(&path).err().unwrap();
+        std::fs::write(
+            dir.path().join("gone"),
+            "[security]\nmax_tier_allowed = 3\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_config(&path).unwrap().security.max_tier_allowed as u8,
+            3
+        );
     }
 
     #[test]

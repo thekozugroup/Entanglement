@@ -15,17 +15,18 @@
 //! file, and the affected plugins are those the daemon would load again at its
 //! next start (`plugins.state.toml`).
 //!
-//! Audit entries go to two places: the running daemon's broker audit log
-//! (recorded by the daemon when it applies the change over RPC) and the
-//! durable operator trail `~/.entangle/audit.log` (JSON lines, written here,
-//! so the record exists even when the daemon is down or restarts).
+//! Audit entries go to two places: the running daemon's broker audit log and
+//! the durable operator trail `~/.entangle/audit.log`
+//! ([`entangle_bin::audit_trail`]). The process that saves the new ceiling
+//! writes the trail, so a daemon records a change before it waits for running
+//! calls, whether or not the CLI is still there.
 
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context as _, Result};
 use clap::{Args, Subcommand};
-use entangle_bin::{ceiling, plugin_state};
+use entangle_bin::ownership::DaemonLock;
+use entangle_bin::{audit_trail, ceiling, plugin_state};
 use entangle_rpc::{
     methods::{AffectedPlugin, MaxTierApplied, MaxTierPlan, PluginDrain, MAX_DRAIN_MS},
     Client as RpcClient, RpcError,
@@ -34,6 +35,7 @@ use entangle_types::tier::Tier;
 
 use crate::config;
 use crate::configedit::ConfigDoc;
+use crate::daemon::Daemon;
 
 // ---------------------------------------------------------------------------
 // CLI surface
@@ -245,11 +247,9 @@ fn check_range(n: u8, what: &str) -> Result<Tier> {
 /// values, the multi-node rule. No file: the daemon starts on its defaults.
 fn checked_config() -> Result<entangle_bin::config::Config> {
     let path = config::config_path();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
+    let text = entangle_bin::config::read_config_text(&path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .unwrap_or_default();
     crate::cmd::configset::validate_as_daemon(&text, &config::entangle_dir().join("peers.toml"))
         .with_context(|| format!("checking {}", path.display()))
 }
@@ -258,63 +258,28 @@ fn rpc_client() -> RpcClient {
     RpcClient::new(RpcClient::default_socket())
 }
 
-/// True when the RPC error means no daemon is running, so nothing is loaded
-/// and only the files matter. Only a missing socket qualifies: a connect
-/// timeout means the socket exists and a daemon may be running (busy) with
-/// plugins loaded, so it is an error ("did not answer; nothing changed").
+/// True when the RPC error means that no daemon serves the default socket: it
+/// is missing, or refuses connections because its daemon died. A connect
+/// timeout means that a daemon may be running (busy) with plugins loaded, so it
+/// is an error ("did not answer; nothing changed"). A daemon can still use the
+/// state directory: one that is starting, or that serves another `--socket`.
+/// Its lock tells ([`find_daemon`]).
 fn daemon_down(e: &RpcError) -> bool {
     matches!(e, RpcError::DaemonNotRunning(_))
 }
 
-fn audit_path() -> std::path::PathBuf {
-    config::entangle_dir().join("audit.log")
+/// The plan of the running daemon, or the proof that none runs. Fails if a
+/// daemon runs that cannot be asked: it has read config.toml already, so a
+/// change of the file alone would not hold.
+async fn find_daemon(client: &RpcClient, new: Tier) -> Result<Daemon<MaxTierPlan>> {
+    crate::daemon::find_daemon(|| client.security_plan_max_tier(new as u8)).await
 }
 
-/// Append one JSON line to `~/.entangle/audit.log` (mode 0600).
-fn audit(code: &str, message: &str, extra: serde_json::Value) -> Result<()> {
-    let mut rec = serde_json::json!({
-        "ts_unix": SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-        "code": code,
-        "message": message,
-    });
-    if let (Some(o), Some(e)) = (rec.as_object_mut(), extra.as_object()) {
-        o.extend(e.clone());
-    }
-    let path = audit_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    let mut f = opts
-        .open(&path)
-        .with_context(|| format!("opening audit log {}", path.display()))?;
-    writeln!(f, "{rec}").with_context(|| format!("writing audit log {}", path.display()))?;
-    Ok(())
-}
-
-/// Durable audit line for a ceiling change that unloaded nothing: I0215 for
-/// a lowering, I0217 for a raise (spec §9.4.1: both are audited).
-fn audit_ceiling_change(old: u8, new: u8, applied_to: &str) -> Result<()> {
-    let fields = serde_json::json!({
-        "old_ceiling": old, "new_ceiling": new, "applied_to": applied_to,
-    });
-    if new > old {
-        audit("ENTANGLE-I0217", "max_tier_allowed raised", fields)
-    } else {
-        let mut fields = fields;
-        fields["unloaded"] = serde_json::json!(0);
-        audit(
-            "ENTANGLE-I0215",
-            "max_tier_allowed lowered; no plugins affected",
-            fields,
-        )
-    }
+fn note_no_daemon() {
+    eprintln!(
+        "note: daemon not running at {}; no plugins are loaded.",
+        RpcClient::default_socket().display()
+    );
 }
 
 fn fmt_uptime(secs: u64) -> String {
@@ -347,10 +312,17 @@ impl From<&AffectedPlugin> for Listed {
         } else {
             "wasm component"
         };
+        let uptime = fmt_uptime(a.uptime_secs);
         Self {
             id: a.plugin_id.clone(),
             tier: a.tier,
-            detail: format!("{kind}, {}", fmt_uptime(a.uptime_secs)),
+            detail: if a.draining {
+                format!(
+                    "{kind}, {uptime}, replaced or being unloaded: its running calls are stopped"
+                )
+            } else {
+                format!("{kind}, {uptime}")
+            },
         }
     }
 }
@@ -389,7 +361,10 @@ impl Affected {
         if self.running {
             format!("{n} running plugin{}", s(n))
         } else {
-            format!("{n} plugin{} the daemon would load at its next start", s(n))
+            format!(
+                "{n} plugin{} the daemon would try to load at its next start",
+                s(n)
+            )
         }
     }
 }
@@ -474,24 +449,21 @@ async fn lower_or_raise(new: Tier, mode: Mode, flags: Flags) -> Result<i32> {
     let client = rpc_client();
     // Where the daemon stands now. For Reload the file already says `new`, so
     // "current" can only come from the daemon.
-    match client.security_plan_max_tier(new as u8).await {
-        Ok(plan) => with_daemon(&client, plan, new, mode, flags).await,
-        Err(e) if daemon_down(&e) => {
-            eprintln!(
-                "note: daemon not running at {}; no plugins are loaded.",
-                RpcClient::default_socket().display()
-            );
-            without_daemon(&client, new, mode, flags).await
+    match find_daemon(&client, new).await? {
+        Daemon::Running(plan) => with_daemon(&client, plan, new, mode, flags).await,
+        Daemon::Stopped(lock) => {
+            note_no_daemon();
+            match mode {
+                Mode::Reload => reload_without_daemon(new),
+                Mode::SetMaxTier => set_without_daemon(lock, new, flags).await,
+            }
         }
-        Err(e) => Err(e).context(
-            "asking the daemon which plugins the new ceiling affects (nothing was changed)",
-        ),
     }
 }
 
-/// The daemon saves the ceiling and the disabled plugins, then applies them.
-/// The durable audit lines come last, so a failure there never leaves the
-/// daemon and config.toml in disagreement.
+/// The daemon saves the ceiling and the disabled plugins, records the change
+/// in the durable trail, then applies it. A failure of the trail is reported
+/// at the end, so it never leaves the daemon and config.toml in disagreement.
 async fn with_daemon(
     client: &RpcClient,
     plan: MaxTierPlan,
@@ -527,9 +499,7 @@ async fn with_daemon(
             );
         }
         report_drains(&applied.drains);
-        if applied.old != applied.new {
-            audit_ceiling_change(applied.old, applied.new, "daemon")?;
-        }
+        audit_applied(&applied, &[], "daemon")?;
         return Ok(0);
     }
 
@@ -568,19 +538,18 @@ async fn with_daemon(
         .context(
             "applying the new ceiling to the daemon (re-run to see the plugins it affects now)",
         )?;
-    report_unloaded(&applied, &affected.plugins, "daemon")
+    report_unloaded(&applied, &affected.plugins);
+    audit_applied(&applied, &affected.plugins, "daemon")?;
+    Ok(0)
 }
 
-/// Say what was unloaded and disabled — per plugin on stderr
-/// (`ENTANGLE-W0214`), then a summary (`ENTANGLE-I0215`) — and write the
-/// durable audit lines. A failure of the audit log is reported (exit
-/// non-zero) after every line was attempted.
-fn report_unloaded(applied: &MaxTierApplied, listed: &[Listed], applied_to: &str) -> Result<i32> {
-    let tier_of = |id: &str| listed.iter().find(|l| l.id == id).map(|l| l.tier);
+/// Say what was unloaded and disabled: per plugin on stderr
+/// (`ENTANGLE-W0214`), then a summary (`ENTANGLE-I0215`).
+fn report_unloaded(applied: &MaxTierApplied, listed: &[Listed]) {
     for id in &applied.unloaded {
         eprintln!(
             "ENTANGLE-W0214: unloaded and disabled {id}{} (max_tier_allowed {} -> {})",
-            tier_of(id)
+            tier_of(listed, id)
                 .map(|t| format!(" (tier {t})"))
                 .unwrap_or_default(),
             applied.old,
@@ -588,36 +557,6 @@ fn report_unloaded(applied: &MaxTierApplied, listed: &[Listed], applied_to: &str
         );
     }
     report_drains(&applied.drains);
-    let mut audit_err = None;
-    for id in &applied.unloaded {
-        let mut fields = serde_json::json!({
-            "plugin": id, "tier": tier_of(id),
-            "old_ceiling": applied.old, "new_ceiling": applied.new,
-            "applied_to": applied_to,
-        });
-        if let Some(d) = applied.drains.iter().find(|d| d.plugin_id == *id) {
-            fields["calls_finished"] = d.finished.into();
-            fields["calls_cancelled"] = d.cancelled.into();
-            fields["calls_still_running"] = d.still_running.into();
-        }
-        if let Err(e) = audit(
-            "ENTANGLE-W0214",
-            "plugin unloaded and disabled: tier above new max_tier_allowed",
-            fields,
-        ) {
-            audit_err.get_or_insert(e);
-        }
-    }
-    if let Err(e) = audit(
-        "ENTANGLE-I0215",
-        "max_tier_allowed lowered",
-        serde_json::json!({
-            "old_ceiling": applied.old, "new_ceiling": applied.new,
-            "unloaded": applied.unloaded, "applied_to": applied_to,
-        }),
-    ) {
-        audit_err.get_or_insert(e);
-    }
     println!(
         "max_tier_allowed lowered {} -> {}; unloaded and disabled {} plugin{} (ENTANGLE-I0215). \
          Loads above tier {} now fail with ENTANGLE-E0043.",
@@ -627,10 +566,32 @@ fn report_unloaded(applied: &MaxTierApplied, listed: &[Listed], applied_to: &str
         s(applied.unloaded.len()),
         applied.new
     );
-    match audit_err {
-        Some(e) => Err(e),
-        None => Ok(0),
+}
+
+fn tier_of(listed: &[Listed], id: &str) -> Option<u8> {
+    listed.iter().find(|l| l.id == id).map(|l| l.tier)
+}
+
+/// Write the durable audit lines of a change that the daemon did not record
+/// itself: no daemon runs, or it could not write them.
+fn audit_applied(applied: &MaxTierApplied, listed: &[Listed], applied_to: &str) -> Result<()> {
+    if applied.audited {
+        return Ok(());
     }
+    let unloaded: Vec<AffectedPlugin> = applied
+        .unloaded
+        .iter()
+        .map(|id| AffectedPlugin {
+            plugin_id: id.clone(),
+            tier: tier_of(listed, id).unwrap_or(0),
+            native: false,
+            uptime_secs: 0,
+            draining: false,
+        })
+        .collect();
+    let dir = config::entangle_dir();
+    audit_trail::ceiling_changed(&dir, applied.old, applied.new, &unloaded, applied_to)?;
+    audit_trail::calls_stopped(&dir, &applied.drains)
 }
 
 /// Calls that did not simply finish, on stderr.
@@ -638,7 +599,8 @@ pub(crate) fn report_drains(drains: &[PluginDrain]) {
     for d in drains {
         if d.cancelled > 0 {
             eprintln!(
-                "{}: {} running call{} stopped when the drain time was over (ENTANGLE-E0874)",
+                "{}: {} running call{} stopped: the drain time was over (ENTANGLE-E0874) or the \
+                 publisher was revoked (ENTANGLE-E0951)",
                 d.plugin_id,
                 d.cancelled,
                 s(d.cancelled as usize)
@@ -657,19 +619,21 @@ pub(crate) fn report_drains(drains: &[PluginDrain]) {
 }
 
 fn audit_cancelled(current: Tier, new: Tier, affected: &Affected) -> Result<()> {
-    audit(
-        "ENTANGLE-I0216",
-        "max_tier_allowed lowering cancelled by operator",
-        serde_json::json!({
+    let cancelled = audit_trail::Entry {
+        code: "ENTANGLE-I0216",
+        message: "max_tier_allowed lowering cancelled by operator",
+        fields: serde_json::json!({
             "current_ceiling": current as u8,
             "requested_ceiling": new as u8,
             "affected": ids(&affected.plugins),
         }),
-    )
+    };
+    audit_trail::append(&config::entangle_dir(), &[cancelled])
 }
 
-/// The plugins above `new` that the daemon would load at its next start:
-/// those it recorded as loaded and `[plugins] disabled` does not name.
+/// The plugins above `new` that the daemon would try to load at its next
+/// start: all it recorded, except those `[plugins] disabled` names. That
+/// includes the ones that failed to load at the last start.
 fn recorded_above(new: Tier, disabled: &[String]) -> Result<Affected> {
     let path = config::entangle_dir().join(plugin_state::STATE_FILE);
     let file = plugin_state::PluginStateFile::read(&path).with_context(|| {
@@ -683,11 +647,18 @@ fn recorded_above(new: Tier, disabled: &[String]) -> Result<Affected> {
     let plugins = file
         .plugins
         .iter()
-        .filter(|e| e.failed.is_none() && e.tier > new as u8 && !disabled.contains(&e.id))
+        .filter(|e| e.tier > new as u8 && !disabled.contains(&e.id))
         .map(|e| Listed {
             id: e.id.clone(),
             tier: e.tier,
-            detail: format!("recorded in {}", plugin_state::STATE_FILE),
+            detail: match &e.failed {
+                None => format!("recorded in {}", plugin_state::STATE_FILE),
+                Some(why) => format!(
+                    "recorded in {}, not loaded at the last start: {}",
+                    plugin_state::STATE_FILE,
+                    why.lines().next().unwrap_or_default().trim()
+                ),
+            },
         })
         .collect();
     Ok(Affected {
@@ -696,9 +667,39 @@ fn recorded_above(new: Tier, disabled: &[String]) -> Result<Affected> {
     })
 }
 
+/// `config reload` with no daemon: nothing changes, but plugins that the
+/// edited ceiling keeps out are named.
+fn reload_without_daemon(new: Tier) -> Result<i32> {
+    let path = config::config_path();
+    let disabled = ConfigDoc::load(&path)?.get_str_array("plugins", "disabled");
+    let affected = recorded_above(new, &disabled)?;
+    println!(
+        "max_tier_allowed = {} in {}; nothing to reload (daemon not running).",
+        new as u8,
+        path.display()
+    );
+    if affected.plugins.is_empty() {
+        return Ok(0);
+    }
+    println!(
+        "It is below the tier of {}; {} not be loaded then:\n{}\
+         `entangle security set-max-tier {}` disables them and records it.",
+        affected.count(),
+        if affected.plugins.len() == 1 {
+            "it will"
+        } else {
+            "they will"
+        },
+        affected_list(&affected.plugins),
+        new as u8
+    );
+    Ok(1)
+}
+
 /// No daemon runs: config.toml holds the ceiling that applies at its next
-/// start, so a change of it is audited like a runtime change.
-async fn without_daemon(client: &RpcClient, new: Tier, mode: Mode, flags: Flags) -> Result<i32> {
+/// start, so a change of it is audited like a runtime change. `lock` keeps a
+/// daemon from starting until the change is made and recorded.
+async fn set_without_daemon(lock: DaemonLock, new: Tier, flags: Flags) -> Result<i32> {
     let path = config::config_path();
     let disabled = ConfigDoc::load(&path)?.get_str_array("plugins", "disabled");
     let old = config::load(&path)
@@ -709,35 +710,17 @@ async fn without_daemon(client: &RpcClient, new: Tier, mode: Mode, flags: Flags)
     // from there.
     let old = Tier::try_from(old).unwrap_or(Tier::Native);
     let affected = recorded_above(new, &disabled)?;
-    let n = affected.plugins.len();
-    if mode == Mode::Reload {
-        println!(
-            "max_tier_allowed = {} in {}; nothing to reload (daemon not running).",
-            new as u8,
-            path.display()
-        );
-        if n > 0 {
-            println!(
-                "It is below the tier of {}; {} not be loaded then:\n{}\
-                 `entangle security set-max-tier {}` disables them and records it.",
-                affected.count(),
-                if n == 1 { "it will" } else { "they will" },
-                affected_list(&affected.plugins),
-                new as u8
-            );
-            return Ok(1);
-        }
-        return Ok(0);
-    }
 
     let mut disable = Vec::new();
     // Raising disables nothing. A recorded plugin that is above the raised
     // ceiling too was already kept out by the old one.
-    if n > 0 && new <= old {
+    if !affected.plugins.is_empty() && new <= old {
         let (decision, _) = decide(old, new, &affected, flags)?;
-        // The prompt may have waited a long time.
-        if client.version().await.is_ok() {
-            bail!("the daemon was started meanwhile; nothing was changed, run this again");
+        // The prompt may have waited a long time, and a daemon of an earlier
+        // version does not take the lock.
+        let answer = rpc_client().version().await;
+        if !answer.is_err_and(|e| daemon_down(&e)) {
+            bail!("a daemon was started meanwhile; nothing was changed, run this again");
         }
         if decision == Decision::Cancel {
             audit_cancelled(old, new, &affected)?;
@@ -749,32 +732,55 @@ async fn without_daemon(client: &RpcClient, new: Tier, mode: Mode, flags: Flags)
         }
         disable = ids(&affected.plugins);
     }
-    ceiling::save_stopped(&path, new, &disable, ceiling::LOCK_WAIT)
+    ceiling::save(&path, new, &disable, ceiling::LOCK_WAIT)
         .with_context(|| format!("{} was not changed", path.display()))?;
     println!(
         "max_tier_allowed = {} written to {}; it applies when the daemon starts.",
         new as u8,
         path.display()
     );
-    let applied_to = "config.toml (daemon not running)";
-    if !disable.is_empty() {
-        let applied = MaxTierApplied {
-            old: old as u8,
-            new: new as u8,
-            unloaded: disable,
-            drains: Vec::new(),
-        };
-        return report_unloaded(&applied, &affected.plugins, applied_to);
+    let applied = MaxTierApplied {
+        old: old as u8,
+        new: new as u8,
+        unloaded: disable,
+        drains: Vec::new(),
+        audited: false,
+    };
+    if !applied.unloaded.is_empty() {
+        report_unloaded(&applied, &affected.plugins);
     }
-    if old != new {
-        audit_ceiling_change(old as u8, new as u8, applied_to)?;
-    }
+    audit_applied(
+        &applied,
+        &affected.plugins,
+        "config.toml (daemon not running)",
+    )?;
+    // Only now: a daemon records a ceiling that is not the one recorded last.
+    drop(lock);
     Ok(0)
+}
+
+/// Which daemon uses the state directory although it does not serve the default
+/// socket. Changes nothing: where no daemon has ever run, there is no lock file.
+async fn silent_daemon() -> Option<String> {
+    let socket = RpcClient::default_socket();
+    if !entangle_fsutil::lock_path(&socket).exists() {
+        return None;
+    }
+    let holder = DaemonLock::for_socket(&socket).await.err()?.holder()?;
+    Some(format!("not asked: {holder}"))
 }
 
 async fn validate() -> Result<i32> {
     // First the whole file, not just the tier ceiling.
     let cfg = checked_config()?;
+    // Not in `checked_config`: `config reload` changes what the daemon does, and
+    // the daemon ignores these values.
+    crate::cmd::agent_limits::SessionLimits::check(&cfg.agent).with_context(|| {
+        format!(
+            "`entangle agent run` would refuse {}",
+            config::config_path().display()
+        )
+    })?;
     let new = cfg.security.max_tier_allowed;
     let (affected, against) = match rpc_client().security_plan_max_tier(new as u8).await {
         Ok(p) => (
@@ -786,7 +792,13 @@ async fn validate() -> Result<i32> {
         ),
         Err(e) if daemon_down(&e) => (
             recorded_above(new, &cfg.plugins.disabled)?,
-            format!("daemon not running; checked {}", plugin_state::STATE_FILE),
+            format!(
+                "{}; checked {}",
+                silent_daemon()
+                    .await
+                    .unwrap_or_else(|| "daemon not running".to_owned()),
+                plugin_state::STATE_FILE
+            ),
         ),
         Err(e) => return Err(e).context("asking the daemon which plugins the ceiling affects"),
     };
@@ -819,18 +831,25 @@ mod tests {
         assert_eq!(fmt_uptime(22 * 3600 + 5), "22h uptime");
     }
 
-    /// Only a missing socket means "no daemon". A connect timeout means a
-    /// socket exists and a daemon may be running (busy) with plugins loaded:
+    /// Only a missing or dead socket means "no daemon"; the client reports both
+    /// with the same error. A connect timeout means a socket exists and a daemon
+    /// may be running (busy) with plugins loaded:
     /// treating it as down would persist a lowered ceiling and report "none
     /// affected" while the daemon keeps its old ceiling and plugins.
     #[test]
-    fn only_a_missing_socket_counts_as_no_daemon() {
+    fn only_a_missing_or_dead_socket_counts_as_no_daemon() {
         let sock = std::path::PathBuf::from("/x/sock");
         assert!(daemon_down(&RpcError::DaemonNotRunning(sock.clone())));
         assert!(!daemon_down(&RpcError::ConnectTimeout {
             socket: sock,
             timeout: std::time::Duration::from_secs(2),
         }));
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::WouldBlock,
+        ] {
+            assert!(!daemon_down(&RpcError::Io(kind.into())));
+        }
     }
 
     #[test]

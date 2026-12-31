@@ -11,7 +11,7 @@
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use entangle_broker::{
-    audit::{AuditEvent, AuditLog},
+    audit::{AuditEvent, AuditLog, GrantMethod},
     broker::Broker,
     policy::BrokerPolicy,
 };
@@ -152,6 +152,8 @@ fn bench_audit_record(c: &mut Criterion) {
             log.record(AuditEvent::CapabilityGranted {
                 plugin: plugin.clone(),
                 capability: "compute.cpu".into(),
+                method: GrantMethod::Fetch,
+                scope: String::new(),
                 grant_id: i,
                 at: std::time::SystemTime::UNIX_EPOCH,
             });
@@ -162,6 +164,8 @@ fn bench_audit_record(c: &mut Criterion) {
             log.record(AuditEvent::CapabilityGranted {
                 plugin: plugin.clone(),
                 capability: "compute.cpu".into(),
+                method: GrantMethod::Fetch,
+                scope: String::new(),
                 grant_id: n,
                 at: std::time::SystemTime::UNIX_EPOCH,
             });

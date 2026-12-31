@@ -18,7 +18,9 @@ see [Status](#status) before you rely on it.
 - **Tiers and capabilities.** Tier 1 is pure computation, tier 5 is a native program.
   A plugin gets only what its manifest declares, such as storage or network access.
   Loading it grants all of that without a question, unless your configuration denies
-  it, so read the manifest first. Native plugins run in an operating system sandbox.
+  it, so read the manifest first. Native plugins run in an operating system sandbox
+  and reach only the hosts that they were granted, unless you set `[security]
+  allow_unsandboxed_native = true` on a host that cannot enforce this.
 - **Revoking access.** `entangle perms revoke` takes a capability away from a loaded
   plugin. For a wasm plugin, network access ends at once, also in a running call, and
   storage from the next call on. A native plugin is refused from its next call on; a
@@ -30,8 +32,8 @@ see [Status](#status) before you rely on it.
   choose otherwise. A daemon without a configuration file uses no transport.
 - **Public relays.** With `iroh` turned on, the daemon uses the public relay servers of
   the company behind iroh by default; you can name your own or turn relays off.
-  `entangle pair` over the network can use these public servers whatever you
-  configured. `entangle pair --manual` uses no network.
+  `entangle pair` uses the same relays as the daemon, and none while `iroh` is off.
+  `entangle pair --manual` uses no network.
 
 ## Install
 
@@ -47,17 +49,18 @@ The script checks the toolchain, offers to add the `wasm32-wasip2` target, insta
 `entangle` and `entangled`, and creates an identity if there is none. It does not use
 `sudo`.
 
-With Docker instead: `docker compose -f docker/docker-compose.yml up --build` (see
-[`docker/README.md`](./docker/README.md)). The container and the systemd unit start
-without a configuration, so other devices cannot give work to this daemon yet. To
-turn on the LAN transport in the container:
+With Docker instead (see [`docker/README.md`](./docker/README.md)), `entangle init`
+runs once before the first start. It creates the identity and a configuration with
+the LAN transport:
 
 ```bash
-docker exec entangled entangle config set mesh.local.enabled true
-docker restart entangled
+docker compose -f docker/docker-compose.yml build
+docker compose -f docker/docker-compose.yml run --rm --entrypoint entangle entangled init --non-interactive
+docker compose -f docker/docker-compose.yml up
 ```
 
-This does not pair any device. Pairing is a separate step, see
+Without a configuration the container and the systemd unit start too, but the daemon
+uses no transport. Pairing is a separate step, see
 [First steps](#first-steps); run the `entangle` command in the container. On Docker
 Desktop for macOS, discovery in the container does not reach the LAN; run `entangled`
 outside Docker there.
@@ -91,8 +94,8 @@ entangle doctor
 
 To pair a second device, run `entangle pair --print-code` on one device and
 `entangle pair <code>` on the other, and compare the fingerprints.
-[`docs/tutorial.md`](./docs/tutorial.md) is a longer tour; parts of it are older than
-the present commands.
+[`docs/tutorial.md`](./docs/tutorial.md) is a longer tour with the output of each
+step.
 
 ## Commands
 
@@ -105,10 +108,11 @@ the present commands.
 | `entangle plugins new\|build\|verify\|publish` | Write, package, check and publish a plugin |
 | `entangle plugins install\|load\|list\|invoke\|unload` | Install and use plugins |
 | `entangle keyring list\|add\|remove` | Publishers whose plugins may load |
+| `entangle trust revoke\|lift` | Stop everything signed with a publisher key on this node; end that |
 | `entangle perms list\|revoke` | What a loaded plugin may do |
 | `entangle security set-max-tier <N>` | Highest tier that may load |
 | `entangle pair`, `entangle peers list\|remove` | Pair devices, end a pairing |
-| `entangle compute dispatch\|stream` | Run a task or a streaming plugin on a paired device; `dispatch` can run the task on this device if no paired one is available |
+| `entangle compute dispatch\|stream` | Run a task or a streaming plugin on a paired device; `dispatch` can run the task on this device too, if it has the plugin |
 | `entangle image dehaze` | Process photos on this machine and on paired ones |
 | `entangle agent run <agent>` | Run claude-code, codex or opencode with its MCP tools behind a gateway |
 | `entangle backup`, `entangle restore` | Encrypted copy of the identity, the keyrings and the pairings; not of publisher keys or plugins |
@@ -139,11 +143,14 @@ compared results; sandboxed native plugins on Linux; the MCP gateway for agents.
 
 - Tests with two nodes ran on one Linux machine, not on separate devices. The macOS
   and ARM test jobs have not run on this branch.
-- The agent sandbox does not restrict network access or local Unix sockets, and there
-  is none on macOS. Do not use it as a boundary for an agent that you do not trust.
-- Over `iroh`, addresses are copied by hand; a device cannot be found by its key.
-- Placement does not consider how busy a device is, and a plugin must already be
-  loaded on the device that is to run it.
+- The agent sandbox was not tried with a full session of a real agent. MCP servers run
+  outside it. On macOS it is off unless you give `--require-sandbox`, and an agent can
+  go around it. Do not use it as a boundary for an agent that you do not trust.
+- Over `iroh`, a device cannot be found by its key. Two devices that both use relays
+  learn each other's address when they pair; otherwise you copy it by hand. Two devices
+  that are both behind a router need a relay, a forwarded UDP port or a tailnet.
+- A task runs only on a device that has loaded the plugin; nothing sends plugins to other
+  devices. The speed of the network does not count when a device is chosen.
 - Windows is not supported except through WSL2, which is not tested.
 
 **Not built yet**, among others: `entangle upgrade`, a review of the capabilities when a

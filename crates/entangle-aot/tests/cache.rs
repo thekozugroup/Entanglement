@@ -46,6 +46,24 @@ fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
+/// The key is what keeps an entry of another origin out, so it is random for
+/// every cache directory.
+#[test]
+fn every_cache_directory_has_its_own_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let key = |name: &str| {
+        let dir = tmp.path().join(name);
+        open(&dir, &Registry::new());
+        std::fs::read(dir.join("cache.key")).unwrap()
+    };
+    let (a, b) = (key("a"), key("b"));
+    assert!(a != b, "two directories share a key");
+    for key in [a, b] {
+        assert_eq!(key.len(), 32);
+        assert!(key != [0; 32], "the key is all zeros");
+    }
+}
+
 #[test]
 fn second_load_is_a_hit_and_survives_a_reopen() {
     let tmp = tempfile::tempdir().unwrap();
@@ -328,6 +346,67 @@ fn gc_removes_unused_entries_then_the_oldest_above_the_cap() {
         capped.load_or_compile(&engine, &fresh).unwrap().1,
         Lookup::Hit
     );
+}
+
+/// What was compiled ahead of a load must not displace what loads use, and
+/// asking for it must not make it look used.
+#[test]
+fn an_entry_that_was_never_loaded_goes_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = engine();
+    let cfg = AotCacheConfig::new(tmp.path().join("aot"));
+    let cache = AotCache::open(cfg.clone()).unwrap();
+    let (used, ahead) = (component(20), component(21));
+    let key = |c: &[u8]| AotCache::entry_key(&engine, c);
+    let size = |p: std::path::PathBuf| std::fs::metadata(p).unwrap().len();
+
+    cache.load_or_compile(&engine, &used).unwrap();
+    age(&cache.meta_path(&key(&used)), Duration::from_secs(3600));
+    assert!(!cache.holds(&key(&ahead)));
+    let artifact = engine.precompile_component(&ahead).unwrap();
+    assert!(cache.store_unused(&key(&ahead), &artifact).unwrap());
+    assert!(cache.holds(&key(&ahead)));
+
+    // Not too old, although no load has ever used it.
+    assert_eq!(cache.gc().expired, 0);
+    let one = size(cache.meta_path(&key(&used))) + size(cache.artifact_path(&key(&used)));
+    let full = AotCacheConfig {
+        max_bytes: one + 100,
+        ..cfg
+    };
+    let capped = AotCache::open(full.clone()).unwrap();
+    assert_eq!(capped.gc().over_cap, 1);
+    assert!(capped.holds(&key(&used)));
+    assert!(!capped.holds(&key(&ahead)));
+
+    // Nor is it stored where there is no room.
+    assert!(!capped.store_unused(&key(&ahead), &artifact).unwrap());
+    assert!(!capped.holds(&key(&ahead)));
+
+    // Once a load has used it, it is an entry like any other.
+    assert!(cache.store_unused(&key(&ahead), &artifact).unwrap());
+    let (_, lookup) = cache.load_or_compile(&engine, &ahead).unwrap();
+    assert_eq!(lookup, Lookup::Hit);
+    let capped = AotCache::open(full).unwrap();
+    assert_eq!(capped.gc().over_cap, 1);
+    assert!(capped.holds(&key(&ahead)));
+    assert!(!capped.holds(&key(&used)));
+}
+
+#[test]
+fn an_unused_entry_expires_by_the_age_of_its_artifact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = engine();
+    let cache = AotCache::open(AotCacheConfig::new(tmp.path().join("aot"))).unwrap();
+    let bytes = component(22);
+    let key = AotCache::entry_key(&engine, &bytes);
+    let artifact = engine.precompile_component(&bytes).unwrap();
+    assert!(cache.store_unused(&key, &artifact).unwrap());
+    age(
+        &cache.artifact_path(&key),
+        AotCacheConfig::DEFAULT_MAX_UNUSED + Duration::from_secs(60),
+    );
+    assert_eq!(cache.gc().expired, 1);
 }
 
 /// A key file left short by a crash between creating and writing it (the

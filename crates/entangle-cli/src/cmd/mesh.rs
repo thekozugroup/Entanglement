@@ -147,10 +147,12 @@ fn print_peers_table(peers: &[entangle_rpc::MeshPeer]) {
     }
     for p in peers {
         let addr = p.addresses.first().map(|s| s.as_str()).unwrap_or("-");
-        let trust = match (p.trusted, p.observer) {
-            (true, _) => "trusted",
-            (false, true) => "observer",
-            (false, false) => "unpaired",
+        let trust = match (p.trust.as_str(), p.trusted, p.observer) {
+            // A daemon that does not report it.
+            ("", true, _) => "trusted",
+            ("", false, true) => "observer",
+            ("", false, false) => "unpaired",
+            (trust, ..) => trust,
         };
         // Truncate peer_id to 36 chars for readability
         let short_id = if p.peer_id.len() > 36 {
@@ -181,8 +183,10 @@ async fn status(json: bool) -> anyhow::Result<()> {
                     local_peer_id: "(none — daemon not running)".to_owned(),
                     local_display_name: "(none)".to_owned(),
                     transports_active: Vec::new(),
+                    endpoint: Vec::new(),
                     seen_peer_count: 0,
                     trusted_peer_count: 0,
+                    port_mapping: None,
                 }
             } else {
                 return Err(daemon_not_running_error());
@@ -205,6 +209,17 @@ async fn status(json: bool) -> anyhow::Result<()> {
     println!("local_peer_id:       {}", result.local_peer_id);
     println!("local_display_name:  {}", result.local_display_name);
     println!("transports_active:   {}", transports);
+    let endpoint = match result.endpoint.as_slice() {
+        [] => "not running".to_owned(),
+        bound => bound.join(", "),
+    };
+    println!("endpoint (UDP):      {endpoint}");
+    let port_mapping = match result.port_mapping {
+        Some(true) => "on (the router is asked to forward a port)",
+        Some(false) => "off",
+        None => "off (the QUIC endpoint is not running)",
+    };
+    println!("port_mapping:        {port_mapping}");
     println!("seen_peer_count:     {}", result.seen_peer_count);
     println!("trusted_peer_count:  {}", result.trusted_peer_count);
 

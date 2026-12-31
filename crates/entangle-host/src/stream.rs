@@ -46,14 +46,14 @@ use crate::plugin::{
     backstop, classify_call_error, classify_instantiate_error, instance_grants, net_watch,
     run_watched, REVOCATION_CHECK_TICKS,
 };
-use crate::state::{HostState, ResourceLimits};
+use crate::state::{guest_store, HostState, ResourceLimits};
 use entangle_types::{plugin_id::PluginId, tier::Tier};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use wasmtime::component::{Component, InstancePre};
-use wasmtime::{Store, UpdateDeadline};
+use wasmtime::{Trap, UpdateDeadline};
 
 /// Generated host bindings for the `entangle:plugin@0.1.0` `stream-plugin`
 /// world. The interfaces it shares with the `plugin` world are mapped onto
@@ -336,7 +336,7 @@ impl LoadedStreamPlugin {
         let instance_pre = engine
             .linker()
             .instantiate_pre(&component)
-            .map_err(|e| HostError::Instantiate(e.into()))?;
+            .map_err(HostError::Instantiate)?;
         Self::from_instance_pre(instance_pre, plugin_id, effective_tier)
     }
 
@@ -346,8 +346,7 @@ impl LoadedStreamPlugin {
         effective_tier: Tier,
     ) -> Result<Self, HostError> {
         let migrate = crate::migrate::hook_pre(&instance_pre)?;
-        let pre = bindings::StreamPluginPre::new(instance_pre)
-            .map_err(|e| HostError::Instantiate(e.into()))?;
+        let pre = bindings::StreamPluginPre::new(instance_pre).map_err(HostError::Instantiate)?;
         Ok(Self {
             pre,
             plugin_id,
@@ -428,8 +427,7 @@ impl LoadedStreamPlugin {
         )?;
         state.stream = Some(port);
         let watch = net_watch(self.caps.as_ref(), &self.plugin_id, &grants);
-        let mut store = Store::new(engine.engine(), state);
-        store.limiter(|s| &mut s.limits);
+        let mut store = guest_store(engine.engine(), state);
         // A stream guest may compute for a long time between two host calls
         // (an LLM processing its prompt). Without a yield point it would hold
         // its tokio worker thread all that time, and with as many computing
@@ -450,7 +448,7 @@ impl LoadedStreamPlugin {
             let withdrawn = ticks.is_multiple_of(REVOCATION_CHECK_TICKS)
                 && tick_watch.as_ref().is_some_and(|w| w.withdrawn().is_some());
             if withdrawn || deadline.is_some_and(|d| Instant::now() >= d) {
-                Ok(UpdateDeadline::Interrupt)
+                Err(Trap::Interrupt.into())
             } else {
                 Ok(UpdateDeadline::YieldCustom(
                     1,
@@ -464,11 +462,11 @@ impl LoadedStreamPlugin {
                 .pre
                 .instantiate_async(&mut store)
                 .await
-                .map_err(|e| classify_instantiate_error(e.into(), timeout_ms))?;
+                .map_err(|e| classify_instantiate_error(e, timeout_ms))?;
             plugin
                 .call_start_stream(&mut store, input)
                 .await
-                .map_err(|e| classify_call_error(e.into(), timeout_ms))
+                .map_err(|e| classify_call_error(e, timeout_ms))
         };
 
         let call = tokio::time::timeout(backstop(timeout_ms), run);

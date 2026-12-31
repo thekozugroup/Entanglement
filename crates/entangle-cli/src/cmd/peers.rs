@@ -55,6 +55,16 @@ pub async fn run(args: PeersArgs) -> anyhow::Result<()> {
 
 fn list(json: bool) -> anyhow::Result<()> {
     let mut peers = open_peer_store()?.list();
+    // A damaged list of revoked tokens does not hide the peers.
+    let revocations = RevocationStore::at(config::entangle_dir().join(REVOCATIONS_FILE));
+    if let Err(e) = revocations.len() {
+        eprintln!(
+            "warning: {} cannot be read, so it is not known which issued tokens are revoked: {e}",
+            config::entangle_dir().join(REVOCATIONS_FILE).display()
+        );
+    }
+    // `None`: not known.
+    let is_revoked = |p: &TrustedPeer| revocations.any_revoked(&p.issued_revocation_ids()).ok();
     peers.sort_by(|a, b| {
         a.display_name
             .cmp(&b.display_name)
@@ -71,6 +81,7 @@ fn list(json: bool) -> anyhow::Result<()> {
                     "trust": trust_label(p.trust),
                     "has_token": p.has_capability_token(),
                     "issued_token": !p.issued_token_revocation_ids.is_empty(),
+                    "issued_token_revoked": is_revoked(p),
                 })
             })
             .collect();
@@ -101,10 +112,11 @@ fn list(json: bool) -> anyhow::Result<()> {
             } else {
                 "none"
             },
-            if p.issued_token_revocation_ids.is_empty() {
-                "no"
-            } else {
-                "yes"
+            match is_revoked(p) {
+                _ if p.issued_token_revocation_ids.is_empty() => "no",
+                Some(false) => "yes",
+                Some(true) => "revoked",
+                None => "unknown",
             },
         );
     }

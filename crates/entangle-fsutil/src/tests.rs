@@ -37,6 +37,24 @@ fn atomic_write_keeps_permissions_and_follows_symlinks() {
 }
 
 #[test]
+fn only_a_link_at_the_path_itself_is_resolved() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("dir");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("file"), "").unwrap();
+    // A path through a linked directory that names no link stays as it is.
+    symlink(&dir, d.path().join("via")).unwrap();
+    let through = d.path().join("via/file");
+    assert_eq!(resolve_symlink(&through), through);
+    let link = d.path().join("link");
+    symlink(&through, &link).unwrap();
+    assert_eq!(
+        resolve_symlink(&link),
+        std::fs::canonicalize(dir.join("file")).unwrap()
+    );
+}
+
+#[test]
 fn atomic_write_creates_parents_and_uses_the_default_mode_for_a_new_file() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("a/b/c");
@@ -80,6 +98,37 @@ fn the_temp_copy_is_private_from_the_start() {
     assert_ne!(tmp, temp_path(&d.path().join("x")));
 }
 
+/// A key file must never be left empty or short: it would be taken for the key
+/// at every later start.
+#[test]
+fn a_new_private_file_is_complete_and_never_replaces_another() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("new-dir/key");
+    create_private_file(&path, b"one").unwrap();
+    assert_eq!(
+        (mode_of(&path), mode_of(path.parent().unwrap())),
+        (0o600, 0o700)
+    );
+    let link = d.path().join("new-dir/link");
+    symlink("missing", &link).unwrap();
+    for existing in [&path, &link] {
+        let err = create_private_file(existing, b"two").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"one");
+    assert_eq!(file_names(path.parent().unwrap()), ["key", "link"]);
+
+    // The content is written before the name exists.
+    let other = d.path().join("other");
+    place(&other, b"three", None, |tmp, target| {
+        assert_eq!(std::fs::read(tmp).unwrap(), b"three");
+        assert!(!target.exists());
+        Err(io::ErrorKind::StorageFull.into())
+    })
+    .unwrap_err();
+    assert_eq!(file_names(d.path()), ["new-dir"]);
+}
+
 #[test]
 fn a_failed_replacement_keeps_the_target_and_leaves_no_temp_file() {
     let d = tempfile::tempdir().unwrap();
@@ -92,6 +141,32 @@ fn a_failed_replacement_keeps_the_target_and_leaves_no_temp_file() {
     assert_eq!(file_names(d.path()), ["target"]);
 }
 
+/// The user ids are arguments here, so this needs no root.
+#[test]
+fn only_the_owner_may_change_a_state_file() {
+    let d = tempfile::tempdir().unwrap();
+    let (file, link) = (d.path().join("state"), d.path().join("link"));
+    std::fs::write(&file, "").unwrap();
+    symlink(&file, &link).unwrap();
+    let owner = std::fs::metadata(&file).unwrap().uid();
+    let other = owner + 1;
+    for path in [&file, &link] {
+        check_owner(path).unwrap();
+        check_owner_as(path, owner).unwrap();
+        let err = check_owner_as(path, other).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains(&format!("'#{owner}'")), "{err}");
+    }
+
+    // A new file: users may create one in a shared directory such as /tmp.
+    let new = d.path().join("new");
+    check_owner_as(&new, owner).unwrap();
+    check_owner_as(&new, other).unwrap();
+    // Root may not create one in the directory of somebody else.
+    assert_eq!(check_owner_as(&new, 0).is_ok(), owner == 0);
+    check_owner_as(&d.path().join("no-dir/new"), 0).unwrap();
+}
+
 // ── Advisory locks ───────────────────────────────────────────────────────────
 
 #[test]
@@ -101,6 +176,7 @@ fn a_lock_excludes_every_other_holder_until_it_is_dropped() {
     let held = FileLock::acquire(&state).unwrap();
     assert!(FileLock::try_acquire(&state).unwrap().is_none());
     assert_eq!(mode_of(&lock_path(&state)), 0o600);
+    assert_eq!(mode_of(state.parent().unwrap()), 0o700);
     assert!(
         !state.exists(),
         "taking the lock must not create the state file"
@@ -112,6 +188,18 @@ fn a_lock_excludes_every_other_holder_until_it_is_dropped() {
 
     drop(held);
     assert!(FileLock::try_acquire(&state).unwrap().is_some());
+}
+
+#[test]
+fn the_holder_of_a_lock_can_leave_a_note() {
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path().join("state");
+    assert!(read_lock_note(&state, 10).unwrap().is_empty(), "no file");
+    let held = FileLock::acquire(&state).unwrap();
+    for note in [&b"a longer"[..], b"note", b""] {
+        held.write_note(note).unwrap();
+        assert_eq!(read_lock_note(&state, 10).unwrap(), note);
+    }
 }
 
 /// Root works on the state directory of another user: that user can open the
@@ -286,7 +374,70 @@ fn only_a_state_file_may_be_a_symlink() {
     assert_eq!(contents.bytes, b"x");
     assert_eq!(Some(contents.stamp), FileStamp::of(&link).unwrap());
     let err = read_regular(&link, 10).unwrap_err();
-    assert!(err.to_string().contains("symbolic link"), "{err}");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    let expected = format!("{} is a symbolic link", link.display());
+    assert_eq!(err.to_string(), expected);
+}
+
+/// A caller can tell which file it got when a link leads to it.
+#[test]
+fn a_resolved_read_names_the_file_behind_the_links() {
+    let d = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(d.path()).unwrap();
+    let real = base.join("dir/real");
+    std::fs::create_dir(base.join("dir")).unwrap();
+    std::fs::write(&real, "x").unwrap();
+    std::os::unix::fs::symlink("dir", base.join("d")).unwrap();
+    std::os::unix::fs::symlink("d/real", base.join("link")).unwrap();
+    for path in [&real, &base.join("d/real"), &base.join("link")] {
+        let (contents, target) = read_resolved(path, 10).unwrap().unwrap();
+        assert_eq!((contents.bytes.as_slice(), &target), (&b"x"[..], &real));
+    }
+    assert!(read_resolved(&base.join("none"), 10).unwrap().is_none());
+}
+
+#[test]
+fn a_link_without_a_target_is_not_a_missing_file() {
+    let d = tempfile::tempdir().unwrap();
+    let (real, link, chain, circle) = (
+        d.path().join("real"),
+        d.path().join("link"),
+        d.path().join("chain"),
+        d.path().join("circle"),
+    );
+    symlink(&real, &link).unwrap();
+    symlink(&link, &chain).unwrap();
+    symlink(&circle, &circle).unwrap();
+    for p in [&link, &chain, &circle] {
+        for err in [
+            read_state_file(p, 10).unwrap_err(),
+            FileStamp::of(p).unwrap_err(),
+        ] {
+            assert_ne!(err.kind(), io::ErrorKind::NotFound);
+            assert!(err.to_string().contains("symbolic link"), "{err}");
+        }
+    }
+    std::fs::write(&real, "x").unwrap();
+    assert_eq!(read_state_file(&chain, 10).unwrap().unwrap().bytes, b"x");
+    std::fs::remove_file(&link).unwrap();
+    assert!(read_state_file(&link, 10).unwrap().is_none());
+    assert!(FileStamp::of(&link).unwrap().is_none());
+}
+
+/// The target can be there: the error names the cause and does not say that
+/// it is missing.
+#[test]
+fn a_link_whose_target_cannot_be_looked_up_gives_the_cause() {
+    let d = tempfile::tempdir().unwrap();
+    let (file, link) = (d.path().join("file"), d.path().join("link"));
+    std::fs::write(&file, "").unwrap();
+    symlink(file.join("below"), &link).unwrap();
+    for err in [
+        read_state_file(&link, 10).unwrap_err(),
+        FileStamp::of(&link).unwrap_err(),
+    ] {
+        assert_eq!(err.kind(), io::ErrorKind::NotADirectory, "{err}");
+    }
 }
 
 #[test]

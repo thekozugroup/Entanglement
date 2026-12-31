@@ -45,8 +45,13 @@
 //!   `tailscale status` and one discovery round on `[mesh.tailscale] port`,
 //!   dialled from a client-only tailnet transport (its listener is bound to
 //!   loopback and serves nothing);
-//! * `iroh` — the peer has a long address (`--peer <key>@host:port`, or its
-//!   `[scheduler] peers` entry), as before.
+//! * `iroh` — the peer has a long address: `--peer <key>@host:port`, used as
+//!   it is, or for a peer id its `[scheduler] peers` entries together with the
+//!   address it sent while pairing (`address` in `peers.toml`).
+//!
+//! The endpoint has the key of the node, and a relay keeps one connection for
+//! a key, the newest. So while the daemon of this node runs, this command
+//! uses direct addresses only and leaves the relay to the daemon.
 //!
 //! Without `--peer`, `--allow-local` runs the plugin in this process — the
 //! same protocol over an in-memory stream, chunks signed by the node
@@ -70,7 +75,7 @@ use entangle_mesh_tailscale::{
     LivenessSnapshot, MeshTailscale, MeshTailscaleConfig, StaticAllowlist as TailnetAllowlist,
 };
 use entangle_peers::correctness::Usable;
-use entangle_peers::PeerStore;
+use entangle_peers::{PeerStore, TrustedPeer};
 use entangle_runtime::Kernel;
 use entangle_scheduler::stream::{
     ChunkPoll, StreamError, StreamHandle, StreamOptions, StreamServer, TRUSTED_EXECUTOR_HINT,
@@ -80,7 +85,7 @@ use entangle_scheduler::{
     HeldToken, Offer, PeerDirectory, RoutePolicy, StaticAllowlist, StaticTokens, SubmitError,
     TransportKind, TransportRouter, Workload,
 };
-use entangle_signing::{IdentityKeyPair, Keyring};
+use entangle_signing::IdentityKeyPair;
 use entangle_types::{
     peer_id::PeerId,
     plugin_id::PluginId,
@@ -111,9 +116,9 @@ pub struct StreamArgs {
     /// The executor: a peer id, or a long address `<pubkey-hex>@host:port`.
     /// It is reached over the transports ~/.entangle/config.toml enables, in
     /// the daemon's order (`[mesh] preferred`, `[mesh.overrides]`); its iroh
-    /// address comes from the long address or `[scheduler] peers`. The peer
-    /// must be paired (`entangle mesh trust`). Omit it, with --allow-local,
-    /// to run the plugin in this process.
+    /// address is the long address, or for a peer id what `[scheduler] peers`
+    /// and the pairing with it gave. The peer must be paired (`entangle mesh
+    /// trust`). Omit it, with --allow-local, to run the plugin in this process.
     #[arg(long)]
     pub peer: Option<String>,
 
@@ -266,11 +271,9 @@ fn node_identity() -> anyhow::Result<Option<IdentityKeyPair>> {
 /// CLI's own schema does not fully model.
 fn raw_config() -> anyhow::Result<toml::Value> {
     let path = config::config_path();
-    if !path.exists() {
-        return Ok(toml::Value::Table(Default::default()));
-    }
-    let text = std::fs::read_to_string(&path)?;
-    toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    let text = entangle_bin::config::read_config_text(&path)
+        .with_context(|| format!("reading {}", path.display()))?;
+    toml::from_str(&text.unwrap_or_default()).with_context(|| format!("parsing {}", path.display()))
 }
 
 /// How long a `local` lookup listens for the peer's mDNS sighting.
@@ -287,7 +290,7 @@ struct Routing {
     /// `[mesh] preferred` and `[mesh.overrides]`, validated as the daemon
     /// validates them (`ENTANGLE-E0434` / `E0435`).
     policy: RoutePolicy,
-    /// `[scheduler] peers`.
+    /// `[scheduler] peers`, with all addresses of a peer in one entry.
     book: Vec<IrohPeer>,
     /// Whether relays may be used: `"iroh"` in `[mesh] transports`, and
     /// `[scheduler] relay` (default `true`), as for the daemon.
@@ -355,16 +358,15 @@ impl Routing {
                 .context("[mesh] preferred / [mesh.overrides] in ~/.entangle/config.toml")?;
 
         let scheduler = cfg.get("scheduler");
-        let book = scheduler
+        let mut book = Vec::new();
+        scheduler
             .and_then(|s| s.get("peers"))
             .and_then(toml::Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(toml::Value::as_str)
-                    .filter_map(|s| parse_node_addr(s).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .filter_map(|s| parse_node_addr(s).ok())
+            .for_each(|peer| peer.merge_into(&mut book));
         let relay = transports.iter().any(|t| t == "iroh")
             && scheduler
                 .and_then(|s| s.get("relay"))
@@ -425,6 +427,34 @@ impl Routing {
                 .contains(&TransportKind::Tailscale)
     }
 
+    /// The address `peer` sent while pairing, if its relay may be used.
+    fn paired_address(&self, peer: &TrustedPeer) -> Option<IrohPeer> {
+        let sent = peer.address.as_deref().filter(|_| self.relay)?;
+        IrohPeer::sent_by(peer.peer_id, sent, &self.relay_urls)
+    }
+
+    /// Where `iroh` finds `peer`, for which [`resolve_target`] gave `address`
+    /// from `spec`. A long address in `--peer` is used as it is. For a peer id
+    /// the entry in `[scheduler] peers` and the address the peer sent while
+    /// pairing are taken together, as by the daemon; a relay in the entry stays.
+    fn dial_address(
+        &self,
+        spec: &str,
+        address: Option<IrohPeer>,
+        peer: &TrustedPeer,
+    ) -> Option<IrohPeer> {
+        if spec.contains('@') {
+            return address;
+        }
+        match (address, self.paired_address(peer)) {
+            (Some(mut entry), Some(sent)) => {
+                entry.merge(sent);
+                Some(entry)
+            }
+            (entry, sent) => entry.or(sent),
+        }
+    }
+
     /// Whether `iroh` may carry a stream to `peer`, whose long address is
     /// `address`.
     fn wants_iroh(&self, peer: &PeerId, address: Option<&IrohPeer>) -> bool {
@@ -460,6 +490,30 @@ struct Dialers {
 }
 
 impl Dialers {
+    /// Keep the endpoint, or say why there is none. `unused_relay`: the relay
+    /// of the peer, if it is left to the daemon.
+    fn set_iroh(
+        &mut self,
+        started: Result<MeshIroh, impl std::fmt::Display>,
+        unused_relay: Option<&RelayUrl>,
+    ) {
+        match started {
+            Ok(iroh) => self.iroh = Some(Arc::new(iroh)),
+            Err(e) => {
+                self.notes
+                    .push(format!("iroh: the endpoint did not start: {e}"));
+                return;
+            }
+        }
+        if let Some(relay) = unused_relay {
+            self.notes.push(format!(
+                "iroh: the relay {relay} was not used, only direct addresses were tried, because \
+                 the daemon of this device runs and keeps its own connection to a relay; without a direct \
+                 path, stop the daemon while this command runs"
+            ));
+        }
+    }
+
     async fn shutdown(&self) {
         use entangle_mesh_iroh::MeshTransport as _;
         if let Some(iroh) = &self.iroh {
@@ -472,12 +526,14 @@ impl Dialers {
 }
 
 /// Start what `routing` can use to reach `peer` (see the module docs).
+/// `daemon_runs`: the daemon of this node has the place at the relay.
 async fn start_dialers(
     identity: &IdentityKeyPair,
     store: &PeerStore,
     routing: &Routing,
     peer: PeerId,
     address: Option<&IrohPeer>,
+    daemon_runs: bool,
 ) -> Dialers {
     let mut dialers = Dialers::default();
     let tailnet = async {
@@ -519,16 +575,15 @@ async fn start_dialers(
     if routing.wants_iroh(&peer, address) || lan_route {
         let config = MeshIrohConfig {
             alpn: ALPN_STREAM.to_vec(),
-            allow_derp_relay: routing.relay,
+            allow_derp_relay: routing.relay && !daemon_runs,
             relay_urls: routing.relay_urls.clone(),
             ..MeshIrohConfig::default()
-        };
-        match MeshIroh::start(config, identity).await {
-            Ok(iroh) => dialers.iroh = Some(Arc::new(iroh)),
-            Err(e) => dialers
-                .notes
-                .push(format!("iroh: the endpoint did not start: {e}")),
         }
+        .with_ipv6();
+        let unused_relay = address
+            .and_then(|a| a.relay.as_ref())
+            .filter(|_| daemon_runs && routing.relay);
+        dialers.set_iroh(MeshIroh::start(config, identity).await, unused_relay);
     }
     dialers
 }
@@ -588,7 +643,9 @@ async fn tailnet_round(
 async fn browse_lan(peer: PeerId, store: &PeerStore) -> Result<PeerDirectory, String> {
     use entangle_mesh_local::{Discovery, DiscoveryConfig, DiscoveryEvent};
     use tokio::sync::broadcast::error::RecvError;
-    let discovery = Discovery::new(DiscoveryConfig::default()).map_err(|e| e.to_string())?;
+    let discovery = Discovery::new(DiscoveryConfig::default())
+        .map_err(|e| e.to_string())?
+        .with_known_peers(move |seen| *seen == peer);
     let mut events = discovery.subscribe();
     discovery.spawn_browser().map_err(|e| e.to_string())?;
     let found = tokio::time::timeout(LAN_BROWSE, async {
@@ -746,6 +803,7 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
     let (peer, address) = resolve_target(spec, &routing)?;
     let store = PeerStore::open(config::entangle_dir().join("peers.toml"))?;
     let record = store.require_executor(&peer)?;
+    let address = routing.dial_address(spec, address, &record);
     // The Open carries a per-request attenuation of the token the peer
     // minted for this node while pairing (`peers.toml`).
     let tokens = StaticTokens::new();
@@ -763,7 +821,18 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
              `entangle pair`"
         ),
     }
-    let dialers = start_dialers(&identity, &store, &routing, peer, address.as_ref()).await;
+    // A relay serves only the connection that a node id opened last, so this
+    // command would take the daemon's away for as long as it runs.
+    let daemon_runs = routing.relay && crate::daemon::is_in_use().await;
+    let dialers = start_dialers(
+        &identity,
+        &store,
+        &routing,
+        peer,
+        address.as_ref(),
+        daemon_runs,
+    )
+    .await;
     let local = PeerId::from_public_key_bytes(identity.public().as_bytes());
     let opened = match stream_router(local, &routing, address.as_ref(), &dialers, tokens) {
         Some(router) => open_routed(&router, peer, task).await.map_err(|e| {
@@ -847,7 +916,7 @@ fn with_notes(error: anyhow::Error, notes: &[String]) -> anyhow::Error {
 }
 
 async fn run_local(a: &StreamArgs, task: &StreamingTask, plugin: &PluginId) -> anyhow::Result<()> {
-    let keyring = Keyring::load(&config::keyring_path())?;
+    let keyring = config::load_keyring(&config::keyring_path())?;
     // The same config-honouring kernel as `compute dispatch --allow-local`:
     // a local stream is never more permissive than the daemon would be.
     let kernel = Arc::new(
@@ -1053,6 +1122,22 @@ mod tests {
         }
     }
 
+    /// Why a stream was closed is text of the executor.
+    #[test]
+    fn an_interrupted_stream_is_reported_on_one_line() {
+        let error = StreamError::PeerAborted {
+            by: entangle_scheduler::stream::Side::Executor,
+            reason: entangle_scheduler::stream::Reason::PluginFailed,
+            message: "x\nerror: forged\n  caused by: forged".into(),
+        };
+        let text = interrupted(error, PartialResultPolicy::Keep).to_string();
+        assert!(
+            text.contains(r"x\nerror: forged\n  caused by: forged"),
+            "{text:?}"
+        );
+        assert!(!text.contains('\n'), "{text:?}");
+    }
+
     #[test]
     fn the_workload_a_preset_and_explicit_overrides() {
         let me = PeerId::from_public_key_bytes(&[4; 32]);
@@ -1197,6 +1282,156 @@ mod tests {
         assert!(resolve_target("nonsense", &routing).is_err());
     }
 
+    /// The daemon dials every address of a peer, and so does this command.
+    #[test]
+    fn several_entries_of_a_peer_are_one_target_with_all_addresses() {
+        let key = hex::encode([0xaa; 32]);
+        let cfg: toml::Value = toml::from_str(&format!(
+            "[scheduler]\npeers = [\"{key}@192.168.1.20:41641\", \
+             \"{key}@studio.example:41641?relay=https://relay.example\"]\n"
+        ))
+        .unwrap();
+        let routing = Routing::from_config(&cfg).unwrap();
+        let id = PeerId::from_public_key_bytes(&[0xaa; 32]);
+        let (_, target) = resolve_target(&id.to_hex(), &routing).unwrap();
+        let target = target.expect("in the book");
+        assert_eq!(target.addr.to_string(), "192.168.1.20:41641");
+        assert_eq!(target.extra_addrs.len(), 1);
+        assert_eq!(target.extra_addrs[0].to_string(), "studio.example:41641");
+        assert_eq!(
+            target.relay,
+            Some(parse_relay_url("https://relay.example").unwrap())
+        );
+    }
+
+    #[test]
+    fn an_address_from_pairing_is_used_if_its_relay_may_be() {
+        let key = [7u8; 32];
+        let mut peer = TrustedPeer::new(
+            PeerId::from_public_key_bytes(&key),
+            hex::encode(key),
+            "p".into(),
+        );
+        let routing = |scheduler: &str| {
+            let text = format!("[mesh]\ntransports = [\"iroh\"]\n[scheduler]\n{scheduler}");
+            Routing::from_config(&toml::from_str(&text).unwrap()).unwrap()
+        };
+        assert_eq!(routing("").paired_address(&peer), None);
+        let sent = format!(
+            "{}@192.0.2.1:5000?relay=https://a.example/",
+            hex::encode(key)
+        );
+        peer.address = Some(sent.clone());
+        let used = |scheduler: &str| routing(scheduler).paired_address(&peer);
+        let kept = used("relay_urls = [\"https://a.example\"]").map(|p| p.to_node_addr());
+        assert_eq!(kept.as_deref(), Some(sent.as_str()));
+        assert!(used("").is_none(), "not a public relay");
+        assert!(used("relay_urls = [\"https://b.example\"]").is_none());
+        assert!(used("relay = false").is_none());
+        let public = entangle_mesh_iroh::public_relays()[0].to_string();
+        peer.address = Some(sent.replace("https://a.example/", &public));
+        let used = |scheduler: &str| routing(scheduler).paired_address(&peer);
+        assert!(used("").is_some());
+        assert!(used("relay = false").is_none());
+    }
+
+    /// The entry of `[scheduler] peers` and the address from pairing are one
+    /// target, as for the daemon.
+    #[test]
+    fn the_address_from_pairing_is_added_to_the_configured_entry() {
+        let key = hex::encode([7u8; 32]);
+        let id = PeerId::from_public_key_bytes(&[7; 32]);
+        let mut peer = TrustedPeer::new(id, key.clone(), "p".into());
+        peer.address = Some(format!("{key}@192.0.2.1:5000?relay=https://a.example/"));
+        let dialled = |spec: &str, entry: &str, more: &str| {
+            let text = format!(
+                "[mesh]\ntransports = [\"iroh\"]\n[scheduler]\npeers = [{entry}]\n\
+                 relay_urls = [\"https://a.example\", \"https://b.example\"]\n{more}"
+            );
+            let routing = Routing::from_config(&toml::from_str(&text).unwrap()).unwrap();
+            let (_, address) = resolve_target(spec, &routing).unwrap();
+            routing.dial_address(spec, address, &peer).map(|p| {
+                let addrs: Vec<_> = p.addrs().map(|a| a.to_string()).collect();
+                (addrs, p.relay)
+            })
+        };
+        let target = |entry: &str, more: &str| dialled(&id.to_hex(), entry, more);
+        let relay = |url: &str| Some(parse_relay_url(url).unwrap());
+        let (lan, sent) = ("192.168.1.20:41641", "192.0.2.1:5000");
+        let entry = format!("\"{key}@{lan}\"");
+        let both = vec![lan.to_owned(), sent.to_owned()];
+        assert_eq!(
+            target(&entry, ""),
+            Some((both.clone(), relay("https://a.example")))
+        );
+        // The relay that the operator wrote stays.
+        let relayed = format!("\"{key}@{lan}?relay=https://b.example\"");
+        assert_eq!(
+            target(&relayed, ""),
+            Some((both, relay("https://b.example")))
+        );
+        assert_eq!(
+            target("", ""),
+            Some((vec![sent.to_owned()], relay("https://a.example")))
+        );
+        // Without relays the entry is all there is.
+        assert_eq!(
+            target(&entry, "relay = false\n"),
+            Some((vec![lan.to_owned()], None))
+        );
+        assert_eq!(target("", "relay = false\n"), None);
+        // An address given with the command is used alone.
+        let other = "127.0.0.1:4100";
+        assert_eq!(
+            dialled(&format!("{key}@{other}"), &entry, ""),
+            Some((vec![other.to_owned()], None))
+        );
+    }
+
+    /// Without an endpoint no address was tried, and the daemon is not why.
+    #[test]
+    fn an_endpoint_that_did_not_start_is_the_only_reason_given() {
+        let relay = parse_relay_url("https://relay.example").unwrap();
+        let mut dialers = Dialers::default();
+        dialers.set_iroh(Err("no socket"), Some(&relay));
+        assert!(dialers.iroh.is_none());
+        assert_eq!(
+            dialers.notes,
+            ["iroh: the endpoint did not start: no socket"]
+        );
+    }
+
+    /// Beside a daemon the endpoint uses no relay, and the user learns that
+    /// if the stream cannot be opened.
+    #[tokio::test]
+    async fn the_relay_is_left_to_a_running_daemon() {
+        let text = "[mesh]\ntransports = [\"iroh\"]\n[scheduler]\n\
+                    relay_urls = [\"http://127.0.0.1:9\"]\n";
+        let routing = Routing::from_config(&toml::from_str(text).unwrap()).unwrap();
+        let (id, store) = (IdentityKeyPair::generate(), PeerStore::new());
+        let relay = parse_relay_url("http://127.0.0.1:9").unwrap();
+        let direct = IrohPeer::new([7; 32], "127.0.0.1:9".parse().unwrap());
+        let relayed = direct.clone().with_relay(relay);
+        for (address, daemon_runs, uses_relays, told) in [
+            (&relayed, false, true, false),
+            (&relayed, true, false, true),
+            (&direct, true, false, false),
+        ] {
+            let peer = address.peer_id;
+            let dialers =
+                start_dialers(&id, &store, &routing, peer, Some(address), daemon_runs).await;
+            let config = dialers.iroh.as_ref().expect("an endpoint").config();
+            assert_eq!(config.allow_derp_relay, uses_relays);
+            let notes = dialers.notes.join("; ");
+            assert_eq!(
+                notes.contains("the daemon of this device runs"),
+                told,
+                "{notes}"
+            );
+            dialers.shutdown().await;
+        }
+    }
+
     #[test]
     fn routing_reads_and_validates_the_daemons_mesh_settings() {
         let a = PeerId::from_public_key_bytes(&[1; 32]);
@@ -1275,7 +1510,7 @@ mod tests {
         use entangle_mesh_tailscale::{AclMode, AddressPolicy, TailnetState, TailscaleStatus};
         use entangle_runtime::KernelConfig;
         use entangle_scheduler::stream::StreamOutcome;
-        use entangle_signing::{sign_artifact, TrustEntry};
+        use entangle_signing::{sign_artifact, Keyring, TrustEntry};
 
         const DEADLINE: Duration = Duration::from_secs(30);
 

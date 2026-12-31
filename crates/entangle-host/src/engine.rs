@@ -2,11 +2,11 @@
 
 use crate::bindings::Plugin;
 use crate::state::HostState;
+use anyhow::Context as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use wasmtime::component::Linker;
-use wasmtime::error::Context as _;
 use wasmtime::{Config, Engine};
 
 /// Interval, in milliseconds, at which the engine-wide ticker advances the
@@ -63,14 +63,7 @@ impl HostEngine {
     /// sets its own store deadline. Fuel consumption is disabled in favour of
     /// wall-clock timeouts (spec §2).
     pub fn new() -> anyhow::Result<Self> {
-        let mut cfg = Config::new();
-        cfg.wasm_component_model(true);
-        // async_support is deprecated in wasmtime 43 (async is always on); omitted.
-        // We cap execution via epoch deadlines + a tokio backstop, not fuel (spec v6 §2).
-        cfg.consume_fuel(false);
-        cfg.epoch_interruption(true);
-        cfg.max_wasm_stack(MAX_WASM_STACK_BYTES);
-        let engine = Engine::new(&cfg).context("create wasmtime engine")?;
+        let engine = Engine::new(&Self::config()).context("create wasmtime engine")?;
 
         // Build the linker once: WASI p2 + entangle:plugin imports. This was
         // previously rebuilt per invocation and dominated invoke latency.
@@ -98,6 +91,18 @@ impl HostEngine {
             wasmtime::component::HasSelf<HostState>,
         >(&mut linker, |s| s)
         .context("replace wasi:sockets/udp")?;
+        // Whether a guest may open a socket at all, and how many
+        // (`crate::socket_create`).
+        wasmtime_wasi::p2::bindings::sockets::tcp_create_socket::add_to_linker::<
+            HostState,
+            wasmtime::component::HasSelf<HostState>,
+        >(&mut linker, |s| s)
+        .context("replace wasi:sockets/tcp-create-socket")?;
+        wasmtime_wasi::p2::bindings::sockets::udp_create_socket::add_to_linker::<
+            HostState,
+            wasmtime::component::HasSelf<HostState>,
+        >(&mut linker, |s| s)
+        .context("replace wasi:sockets/udp-create-socket")?;
         linker.allow_shadowing(false);
         // The `stream-plugin` world imports everything above plus
         // `entangle:plugin/stream`; only that interface is added here (the
@@ -134,6 +139,31 @@ impl HostEngine {
             linker: Arc::new(linker),
             _epoch_ticker: Arc::new(EpochTickerGuard { stop }),
         })
+    }
+
+    fn config() -> Config {
+        let mut cfg = Config::new();
+        cfg.wasm_component_model(true);
+        // Off by default in wasmtime 36; every call into a guest is async.
+        cfg.async_support(true);
+        // We cap execution via epoch deadlines + a tokio backstop, not fuel (spec v6 §2).
+        cfg.consume_fuel(false);
+        cfg.epoch_interruption(true);
+        cfg.max_wasm_stack(MAX_WASM_STACK_BYTES);
+        // wasmtime 36 records every frame of a guest's call stack with the
+        // name of its function, and has no limit for either. The guest chooses
+        // both, so an error names the trap and not the stack.
+        cfg.wasm_backtrace(false);
+        cfg
+    }
+
+    /// An engine that generates the same code as [`HostEngine::engine`], on
+    /// the calling thread only. It is for compiling, not for running: nothing
+    /// advances its epoch.
+    pub(crate) fn single_threaded_compiler() -> wasmtime::Result<Engine> {
+        let mut cfg = Self::config();
+        cfg.parallel_compilation(false);
+        Engine::new(&cfg)
     }
 
     /// Returns a reference to the underlying [`Engine`].

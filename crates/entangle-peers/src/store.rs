@@ -1,16 +1,16 @@
 use crate::{
     cache::{FileCache, MAX_FILE_BYTES},
     errors::PeerStoreError,
+    last_seen::{Times, LAST_SEEN_FILE},
     peer::{TrustLevel, TrustedPeer},
 };
 use entangle_fsutil::{read_state_file, write_private_atomically, FileLock};
 use entangle_types::peer_id::PeerId;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, MutexGuard, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 /// On-disk TOML envelope.  Uses `[[peer]]` array-of-tables for readability.
 #[derive(Default, Serialize, Deserialize)]
@@ -20,7 +20,7 @@ struct DiskFormat {
 }
 
 /// Every peer on the allowlist, by id.
-type PeerMap = HashMap<PeerId, TrustedPeer>;
+pub(crate) type PeerMap = HashMap<PeerId, TrustedPeer>;
 
 /// Thread-safe, optionally-persistent peer allowlist.
 ///
@@ -37,8 +37,8 @@ pub struct PeerStore {
 }
 
 enum Backing {
-    /// In-memory only (useful in tests).
-    Memory(RwLock<Arc<PeerMap>>),
+    /// In-memory only (useful in tests), with the last-seen times.
+    Memory(RwLock<Arc<PeerMap>>, Mutex<Times>),
     File(FileCache<PeerMap>),
 }
 
@@ -46,7 +46,7 @@ impl PeerStore {
     /// Create an in-memory-only store (no persistence).
     pub fn new() -> Self {
         Self {
-            backing: Arc::new(Backing::Memory(RwLock::default())),
+            backing: Arc::new(Backing::Memory(RwLock::default(), Mutex::default())),
         }
     }
 
@@ -74,7 +74,7 @@ impl PeerStore {
     /// The backing file, if persistent.
     pub fn path(&self) -> Option<&Path> {
         match &*self.backing {
-            Backing::Memory(_) => None,
+            Backing::Memory(..) => None,
             Backing::File(file) => Some(file.path()),
         }
     }
@@ -82,7 +82,7 @@ impl PeerStore {
     /// The allowlist as it is now, or [`PeerStoreError::Unusable`].
     pub(crate) fn current(&self) -> Result<Arc<PeerMap>, PeerStoreError> {
         match &*self.backing {
-            Backing::Memory(map) => Ok(Arc::clone(&map.read())),
+            Backing::Memory(map, _) => Ok(Arc::clone(&map.read())),
             Backing::File(file) => file.current(),
         }
     }
@@ -139,10 +139,14 @@ impl PeerStore {
     /// Number of peers that may run work. Observers and revoked peers do not
     /// count, and an unusable file has none.
     pub fn trusted_count(&self) -> usize {
-        self.current_or_deny()
-            .values()
-            .filter(|p| p.trust.may_execute())
-            .count()
+        self.try_trusted_count().unwrap_or(0)
+    }
+
+    /// [`PeerStore::trusted_count`], or [`PeerStoreError::Unusable`]: for a
+    /// caller that must tell "nobody is trusted" from "nobody can be".
+    pub fn try_trusted_count(&self) -> Result<usize, PeerStoreError> {
+        let peers = self.current()?;
+        Ok(peers.values().filter(|p| p.trust.may_execute()).count())
     }
 
     /// Add or replace a peer (last-write-wins on `peer_id` collision).
@@ -189,26 +193,22 @@ impl PeerStore {
         })
     }
 
-    /// Update `last_seen_at` for `peer_id` to the current Unix second.
-    ///
-    /// No-ops (without error) if the peer is not in the store.
-    pub fn touch_last_seen(&self, peer_id: &PeerId) -> Result<(), PeerStoreError> {
-        self.locked_mutate(|map| {
-            if let Some(entry) = map.get_mut(peer_id) {
-                entry.last_seen_at = Some(
-                    SystemTime::now()
-                        .duration_since(SystemTime::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0),
-                );
-            }
-            Ok(())
-        })
-    }
-
     // ------------------------------------------------------------------
     // Private helpers
     // ------------------------------------------------------------------
+
+    /// Where the last-seen times are kept; `None` for a store without a file.
+    pub(crate) fn last_seen_path(&self) -> Option<PathBuf> {
+        Some(self.path()?.with_file_name(LAST_SEEN_FILE))
+    }
+
+    /// The last-seen times of a store without a file.
+    pub(crate) fn memory_times(&self) -> Option<MutexGuard<'_, Times>> {
+        match &*self.backing {
+            Backing::Memory(_, times) => Some(times.lock()),
+            Backing::File(_) => None,
+        }
+    }
 
     /// Run a read-modify-write and persist it.
     ///
@@ -218,20 +218,16 @@ impl PeerStore {
     /// changes (each `save` rewrites the whole file). The cache follows the
     /// saved file, so a failed save changes nothing. For in-memory stores it
     /// simply mutates the map.
-    fn locked_mutate<F, R>(&self, f: F) -> Result<R, PeerStoreError>
+    pub(crate) fn locked_mutate<F, R>(&self, f: F) -> Result<R, PeerStoreError>
     where
         F: FnOnce(&mut PeerMap) -> Result<R, PeerStoreError>,
     {
         let path = match &*self.backing {
-            Backing::Memory(map) => return f(Arc::make_mut(&mut map.write())),
+            Backing::Memory(map, _) => return f(Arc::make_mut(&mut map.write())),
             Backing::File(file) => file.path(),
         };
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        // Serialize concurrent writers; released when `_lock` drops.
+        // Serialize concurrent writers; released when `_lock` drops. Creates
+        // a missing directory with mode 0700.
         let _lock = FileLock::acquire(path)?;
         let mut map = load(path)?.map;
         let result = f(&mut map)?;
@@ -267,7 +263,7 @@ fn load(path: &Path) -> Result<Loaded, PeerStoreError> {
 /// whole load, so a single corrupt entry denies only the peer it names.
 /// Malformed TOML is [`PeerStoreError::Parse`].
 fn parse(bytes: &[u8]) -> Result<Loaded, PeerStoreError> {
-    let parsed: DiskFormat = toml::from_str(utf8(bytes)?)?;
+    let parsed: DiskFormat = from_toml(bytes)?;
     let mut loaded = Loaded::default();
     for peer in parsed.peers {
         match peer.validate() {
@@ -283,19 +279,26 @@ fn parse(bytes: &[u8]) -> Result<Loaded, PeerStoreError> {
     Ok(loaded)
 }
 
-/// `bytes` as text; TOML files are UTF-8.
-pub(crate) fn utf8(bytes: &[u8]) -> Result<&str, PeerStoreError> {
-    std::str::from_utf8(bytes)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e).into())
+/// Parse a trust file. The error names the line and column but not the text
+/// there (see [`PeerStoreError::Parse`]).
+pub(crate) fn from_toml<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, PeerStoreError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    toml::from_str(text).map_err(|e| {
+        let place = match e.span().and_then(|s| text.get(..s.start)) {
+            Some(before) => {
+                let line = before.matches('\n').count() + 1;
+                let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+                format!("line {line}, column {column}: ")
+            }
+            None => String::new(),
+        };
+        PeerStoreError::Parse(format!("{place}{}", e.message()))
+    })
 }
 
 /// Serialize `map` to TOML and write it durably over `path`.
 fn save_map(path: &Path, map: &PeerMap) -> Result<(), PeerStoreError> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
     let mut peers: Vec<_> = map.values().cloned().collect();
     // Deterministic ordering for stable diffs.
     peers.sort_by_key(|p| p.peer_id.to_hex());
@@ -410,18 +413,6 @@ mod tests {
     }
 
     #[test]
-    fn touch_last_seen_updates_field() {
-        let store = PeerStore::new();
-        let peer = make_peer(20, "dave");
-        let id = peer.peer_id;
-        store.add(peer).unwrap();
-
-        assert!(store.get(&id).unwrap().last_seen_at.is_none());
-        store.touch_last_seen(&id).unwrap();
-        assert!(store.get(&id).unwrap().last_seen_at.is_some());
-    }
-
-    #[test]
     fn add_same_peer_id_overwrites() {
         let store = PeerStore::new();
         let peer_a = make_peer(30, "original");
@@ -444,6 +435,35 @@ mod tests {
         let store = PeerStore::open(&path).unwrap();
         store.add(make_peer(40, "eve")).unwrap();
         assert!(path.exists());
+    }
+
+    #[test]
+    fn a_missing_state_directory_is_created_for_the_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        let peers = dir.path().join("a");
+        PeerStore::open(peers.join("peers.toml"))
+            .unwrap()
+            .add(make_peer(1, "a"))
+            .unwrap();
+        assert_eq!(mode(&peers), 0o700);
+
+        let revocations = dir.path().join("b");
+        crate::RevocationStore::at(revocations.join(crate::REVOCATIONS_FILE))
+            .revoke(&[vec![1]], &make_peer(1, "a").peer_id, "test")
+            .unwrap();
+        assert_eq!(mode(&revocations), 0o700);
+    }
+
+    #[test]
+    fn a_persistent_store_names_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let store = PeerStore::open(&path).unwrap();
+        assert_eq!(store.path(), Some(path.as_path()));
+        assert_eq!(PeerStore::new().path(), None);
     }
 
     #[test]
@@ -616,6 +636,10 @@ mod tests {
         ] {
             assert!(matches!(e, PeerStoreError::Unusable { .. }), "{e}");
         }
+        assert!(matches!(
+            store.try_trusted_count(),
+            Err(PeerStoreError::Unusable { .. })
+        ));
         // A write must not replace the damaged file with a new one.
         assert!(store.add(make_peer(2, "b")).is_err());
         assert!(PeerStore::open(&path).is_err());
@@ -623,11 +647,56 @@ mod tests {
         std::fs::write(&path, good).unwrap();
         store.check().unwrap();
         assert!(store.may_execute(&id));
+        assert_eq!(store.try_trusted_count().unwrap(), 1);
 
         // Only a missing file means that there are no peers.
         std::fs::remove_file(&path).unwrap();
         store.check().unwrap();
         assert!(store.is_empty());
+    }
+
+    /// The reason goes to logs, `diag/mesh` and bug reports.
+    #[test]
+    fn the_reason_names_the_place_but_not_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let token = "5ec2e7".repeat(40);
+        let mut peer = make_peer(1, "a");
+        peer.capability_token = Some(token.clone());
+        PeerStore::open(&path).unwrap().add(peer).unwrap();
+        let good = std::fs::read_to_string(&path).unwrap();
+        let entry = format!("capability_token = \"{token}\"");
+        assert!(good.contains(&entry));
+        let line = 1 + good.lines().position(|l| l == entry).unwrap();
+
+        for damaged in [
+            format!("capability_token = \"{token}"),
+            format!("capability_token = {token}\""),
+            format!("capability_token = {token}"),
+            format!("capability_token = \"{token}\" x"),
+            format!("capability_token \"{token}\""),
+            format!("capability_token = [\"{token}\"]"),
+            format!("{entry}\n{entry}"),
+        ] {
+            std::fs::write(&path, good.replace(&entry, &damaged)).unwrap();
+            // Both what the daemon logs and shows, and what the CLI prints.
+            for e in [
+                PeerStore::open(&path).err().unwrap(),
+                PeerStore {
+                    backing: Arc::new(Backing::File(FileCache::new(&path, |b| {
+                        parse(b).map(|l| l.map)
+                    }))),
+                }
+                .check()
+                .unwrap_err(),
+            ] {
+                let text = format!("{e} {e:?}");
+                assert!(!text.contains("5ec2e7"), "{damaged}: {text}");
+                let near = (line..=line + 1).any(|l| text.contains(&format!("line {l}, column ")));
+                assert!(near, "{damaged}: {text}");
+                assert!(std::error::Error::source(&e).is_none());
+            }
+        }
     }
 
     #[test]

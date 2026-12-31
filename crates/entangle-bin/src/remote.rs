@@ -57,7 +57,10 @@ use entangle_mesh_iroh::{parse_node_addr, IrohPeer, MeshIroh};
 use entangle_peers::{PeerStore, RevocationStore};
 use entangle_runtime::Kernel;
 use entangle_scheduler::capability::{CapabilityGate, CapabilityTokens, HeldToken};
-use entangle_scheduler::{PeerAllowlist, PeerDirectory, RemoteTaskServer, StreamServer};
+use entangle_scheduler::transport::RouterInputs;
+use entangle_scheduler::{
+    PeerAllowlist, PeerDirectory, RemoteTaskServer, StreamServer, WorkerPool,
+};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 
@@ -98,6 +101,21 @@ impl PeerAllowlist for PeerStoreAllowlist {
     fn is_authorized(&self, peer: &PeerId) -> bool {
         self.store.may_execute(peer)
     }
+}
+
+/// The daemon's worker pool, and the router inputs that depend on the peer
+/// store: which peers may be given work and the tokens to present to them.
+/// Both gates ask `store` for every task, so a peer that lost its trust is
+/// neither chosen nor dialled, also before the pool is refreshed.
+pub fn outbound(store: &PeerStore) -> (WorkerPool, RouterInputs) {
+    let executors = Arc::new(PeerStoreAllowlist::new(store.clone()));
+    let pool = WorkerPool::new().with_allowlist(executors.clone());
+    let inputs = RouterInputs {
+        capability_tokens: Some(Arc::new(PeerStoreTokens::new(store.clone()))),
+        allowlist: Some(executors),
+        ..RouterInputs::default()
+    };
+    (pool, inputs)
 }
 
 /// The peers this node may contact at all: trusted ones and observers
@@ -214,11 +232,16 @@ pub fn capability_gate(
 /// Start the QUIC endpoint that carries scheduler traffic, open to every
 /// authenticated peer: whoever serves on it must check each request. The
 /// daemon uses [`crate::mesh_iroh::start_endpoint`] with an admission check.
+/// The router is not asked for a port, whatever `cfg` says.
 pub async fn start_scheduler_transport(
     cfg: &SchedulerConfig,
     identity: &IdentityKeyPair,
 ) -> anyhow::Result<Arc<MeshIroh>> {
-    crate::mesh_iroh::start_endpoint(cfg, identity, None, cfg.relay).await
+    let cfg = SchedulerConfig {
+        port_mapping: false,
+        ..cfg.clone()
+    };
+    crate::mesh_iroh::start_endpoint(&cfg, identity, None, true).await
 }
 
 /// Serve scheduler work on `transport` for peers `store` authorizes and
@@ -293,8 +316,8 @@ pub fn spawn_stream_server(
 /// itself redirect work to a stranger. An entry of a peer that is not paired
 /// yet is logged, and used once the peer is paired.
 ///
-/// Unparseable entries are logged and skipped rather than failing startup —
-/// one bad line should not take the daemon down.
+/// The daemon does not start with an entry that cannot be parsed
+/// ([`crate::config::Config::validate`]); here one is logged and skipped.
 pub fn directory_from_config(
     cfg: &SchedulerConfig,
     store: &PeerStore,
@@ -313,10 +336,7 @@ pub fn directory_from_config(
             tracing::debug!(entry = %entry, "[scheduler] peers: skipping our own address");
             continue;
         }
-        match peers.iter_mut().find(|p| p.peer_id == peer.peer_id) {
-            Some(known) => known.merge(peer),
-            None => peers.push(peer),
-        }
+        peer.merge_into(&mut peers);
     }
     let directory = PeerDirectory::new().with_allowlist(Arc::new(PeerStoreContacts {
         store: store.clone(),

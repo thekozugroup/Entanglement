@@ -120,6 +120,19 @@ enum Behaviour {
     /// the connection dies before the answer: the connection was lost, not
     /// the worker. Behaves normally afterwards.
     LostOnceWhileRunning,
+    /// Takes every frame and answers nothing. The link takes the worker for
+    /// lost at once instead of after the silence limit; a `Cancel` frame
+    /// stays without an answer until its sender gives it up.
+    Frozen,
+}
+
+/// Notes in the log that a `Cancel` frame was given up.
+struct GivenUp<'a>(&'a Workers, PeerId, [u8; 16]);
+
+impl Drop for GivenUp<'_> {
+    fn drop(&mut self) {
+        self.0.log.lock().push((self.1, "cancel-given-up", self.2));
+    }
 }
 
 struct Worker {
@@ -223,6 +236,13 @@ impl Link for Workers {
                 return Err(LinkError::Transport(
                     "connection lost: worker crashed".into(),
                 ));
+            }
+            Behaviour::Frozen if kind == "task" => {
+                return Err(LinkError::Silent("the worker sent nothing".into()));
+            }
+            Behaviour::Frozen => {
+                let _given_up = GivenUp(self, peer, id);
+                std::future::pending::<()>().await;
             }
             Behaviour::Late(d) if kind == "task" => tokio::time::sleep(d).await,
             Behaviour::LostOnceWhileRunning if kind == "task" => {
@@ -462,6 +482,43 @@ async fn a_worker_crash_mid_task_is_retried_on_another_worker() {
     assert_eq!(c.retries("lost_after_send"), 1.0);
     assert_eq!(c.workers.frames_to(a, "task"), 1);
     assert_eq!(c.workers.frames_to(b, "task"), 1);
+}
+
+/// A worker that went silent is told to stop as well, but the retry starts
+/// without waiting for the answer to that, which would not come.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_after_silence_does_not_wait_for_the_cancel_frame() {
+    let (c, tokens) = cluster_with_tokens(&[HELLO_PONG_WASM, HELLO_PONG_WASM]).await;
+    let (a, b) = (c.peers[0], c.peers[1]);
+    c.workers.set(a, Behaviour::Frozen);
+    let d = c.dispatcher(&tokens, SpeculationConfig::Off);
+    let result = deadline(
+        "dispatch",
+        d.dispatch_one_shot(c.task(b"world", IntegrityPolicy::None)),
+    )
+    .await
+    .expect("the retry on the healthy worker must succeed");
+    assert_eq!(result.chosen.peer_id, b);
+    assert_eq!(
+        result.attempts[1].kind,
+        AttemptKind::Retry(RetryCause::Silent)
+    );
+    assert_eq!(c.retries("lost_after_send"), 1.0);
+
+    let lost = *result.attempts[0].task_id.as_bytes();
+    deadline("the cancel frame is sent and given up", async {
+        while c.workers.frames_with(a, "cancel-given-up", lost) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let log = c.workers.log.lock().clone();
+    let at = |peer: PeerId, kind: &str| {
+        log.iter()
+            .position(|(p, k, _)| *p == peer && *k == kind)
+            .unwrap_or_else(|| panic!("no {kind} in {log:?}"))
+    };
+    assert!(at(b, "task") < at(a, "cancel-given-up"), "{log:?}");
 }
 
 /// With no other eligible worker, a single-replica task lost after send

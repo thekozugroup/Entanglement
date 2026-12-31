@@ -62,6 +62,7 @@ pub fn diag_peer(worker: &WorkerSnapshot, sighted: bool) -> DiagWorker {
     };
     DiagWorker {
         report: worker.status.as_str().into(),
+        question_age_secs: worker.asked_ago.map(|ago| ago.as_secs()),
         report_age_secs: worker.report.as_ref().map(|(_, age)| age.as_secs()),
         reserved: worker.reserved,
         ..diag(&worker.info, source, report, worker.task_slots)

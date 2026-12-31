@@ -555,6 +555,213 @@ async fn storage_local_ro_rejects_writes() {
     assert_eq!(names, ["seed.txt"]);
 }
 
+/// Everything below `dir`: path, contents (of a file) or target (of a link),
+/// and the time of the last change.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut all = Vec::new();
+    let mut todo = vec![dir.to_owned()];
+    while let Some(path) = todo.pop() {
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        let contents = if meta.is_dir() {
+            todo.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            Vec::new()
+        } else if meta.is_symlink() {
+            let target = std::fs::read_link(&path).unwrap();
+            target.to_string_lossy().into_owned().into_bytes()
+        } else {
+            std::fs::read(&path).unwrap()
+        };
+        all.push((path, contents, meta.modified().unwrap()));
+    }
+    all.sort();
+    all
+}
+
+/// Links to a place outside the preopen lead nowhere: with and without a
+/// trailing slash on the path or in the link, through a second link, as either
+/// end of a rename or a hard link, for truncation and for file times.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn links_and_trailing_slashes_do_not_leave_the_preopen() {
+    let h = Setup::new("links", r#""storage.local" = { mode = "rw" }"#).harness();
+    let root = canonical_root(h.tmp.path());
+    let outside = root.join("outside");
+    std::fs::create_dir_all(outside.join("inner-dir")).unwrap();
+    std::fs::write(outside.join("inner"), SECRET).unwrap();
+    h.plugin.realise_capabilities().await.unwrap();
+    let data = h.data_dir();
+
+    // Links the host left behind, and the same ones made by the guest.
+    // `dirN` lead to the directory, `fileN` to the file; `@` stands for the
+    // maker's prefix.
+    let abs = outside.display().to_string();
+    let targets = [
+        ("dir0", abs.clone()),
+        ("dir1", format!("{abs}/")),
+        ("dir2", "../../../../outside".into()),
+        ("dir3", "../../../../outside/".into()),
+        ("dir4", "@dir3".into()),
+        ("dir5", "@dir3/".into()),
+        ("dir6", "sub/../@dir2/".into()),
+        ("file0", format!("{abs}/inner")),
+        ("file1", format!("{abs}/inner/")),
+        ("file2", "../../../../outside/inner".into()),
+        ("file3", "@dir3/inner".into()),
+        ("file4", "@file2".into()),
+    ];
+    std::fs::create_dir(data.join("sub")).unwrap();
+    let mut links = Vec::new();
+    let mut script = String::new();
+    let mut expected = Vec::new();
+    for (name, target) in &targets {
+        let by_host = target.replace('@', "host-");
+        std::os::unix::fs::symlink(by_host, data.join(format!("host-{name}"))).unwrap();
+        links.push(format!("/data/host-{name}"));
+        let by_guest = target.replace('@', "guest-");
+        script += &format!("symlink {by_guest} /data/guest-{name}\n");
+        // A guest may not even make a link with an absolute target.
+        let refused = target.starts_with('/');
+        expected.push(if refused { "err:" } else { "ok" });
+        if !refused {
+            links.push(format!("/data/guest-{name}"));
+        }
+    }
+    expect(&script, &h.run(&script).await, &expected);
+    let before = snapshot(&outside);
+
+    for link in &links {
+        // Each path means a place outside, so each step has to fail.
+        let mut script = String::new();
+        for path in [
+            format!("{link}/"),
+            format!("{link}/."),
+            format!("{link}/inner"),
+            format!("{link}/inner/"),
+            format!("{link}/inner-dir"),
+            format!("{link}/inner-dir/"),
+        ] {
+            script += &format!(
+                "read {path}\n\
+                 ls {path}\n\
+                 write {path} x\n\
+                 truncate {path}\n\
+                 touch {path}\n\
+                 mkdir {path}\n\
+                 rm {path}\n\
+                 rmdir {path}\n\
+                 link {path} /data/stolen\n\
+                 rename {path} /data/stolen\n\
+                 write /data/mine x\n\
+                 link /data/mine {path}\n\
+                 rename /data/mine {path}\n\
+                 rename /data/sub {path}\n",
+            );
+        }
+        // Without a slash these follow the link.
+        script += &format!("read {link}\nls {link}\nwrite {link} x\ntruncate {link}\n");
+        let got = h.run(&script).await;
+        for (step, result) in script.lines().zip(&got) {
+            let own = step == "write /data/mine x";
+            assert_eq!(result.starts_with("ok"), own, "`{step}` gave `{result}`");
+        }
+        assert_eq!(snapshot(&outside), before, "after {link}");
+        assert!(!data.join("stolen").exists(), "{link}");
+    }
+
+    // A link itself may be moved or linked again. It still leads nowhere.
+    for (n, link) in links.iter().enumerate() {
+        let script = format!(
+            "link {link} /data/again{n}\n\
+             read /data/again{n}\n\
+             ls /data/again{n}/\n\
+             rename {link} /data/moved{n}\n\
+             read /data/moved{n}\n\
+             ls /data/moved{n}/\n\
+             rename /data/moved{n}/ /data/sub/moved{n}\n\
+             ls /data/sub/moved{n}/\n"
+        );
+        let got = h.run(&script).await;
+        for (step, result) in script.lines().zip(&got) {
+            let reads = step.starts_with("read") || step.starts_with("ls");
+            assert!(
+                !(reads && result.starts_with("ok")),
+                "`{step}` gave `{result}`"
+            );
+        }
+    }
+    assert_eq!(snapshot(&outside), before);
+}
+
+/// A read-only grant refuses every way to change a file or a directory, also
+/// from a directory the plugin may write to: a hard link there would be a
+/// writable name of the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_share_cannot_be_changed_by_any_path_operation() {
+    let h = Setup {
+        extra: vec![CapabilityKind::StorageShare {
+            name: "photos".into(),
+            mode: ShareMode::Ro,
+        }],
+        ..Setup::new("sharer", r#""storage.local" = { mode = "rw" }"#)
+    }
+    .harness();
+    h.plugin.realise_capabilities().await.unwrap();
+    let share = canonical_root(h.tmp.path()).join("data/shares/photos");
+    std::fs::create_dir_all(share.join("empty")).unwrap();
+    std::fs::write(share.join("pic"), "pixels").unwrap();
+    let before = snapshot(&share);
+
+    // These work where the plugin may write, so a refusal in the share comes
+    // from its grant.
+    std::fs::create_dir(h.data_dir().join("empty")).unwrap();
+    std::fs::write(h.data_dir().join("pic"), "pixels").unwrap();
+    let steps = "truncate /data/pic\n\
+                 touch /data/pic\n\
+                 touch /data/empty\n\
+                 link /data/pic /data/pic2\n\
+                 rename /data/pic /data/pic3\n\
+                 rename /data/empty/ /data/empty2/\n\
+                 rmdir /data/empty2\n\
+                 rm /data/pic3\n";
+    expect(steps, &h.run(steps).await, &["ok"; 8]);
+    assert_eq!(std::fs::read(h.data_dir().join("pic2")).unwrap(), b"");
+
+    let steps = "read /shares/photos/pic\n\
+                 write /shares/photos/pic x\n\
+                 write /shares/photos/new x\n\
+                 truncate /shares/photos/pic\n\
+                 truncate /shares/photos/pic/\n\
+                 touch /shares/photos/pic\n\
+                 touch /shares/photos/empty\n\
+                 touch /shares/photos/\n\
+                 mkdir /shares/photos/new\n\
+                 link /shares/photos/pic /shares/photos/new\n\
+                 rename /shares/photos/pic /shares/photos/new\n\
+                 rename /shares/photos/empty/ /shares/photos/new/\n\
+                 rmdir /shares/photos/empty\n\
+                 rmdir /shares/photos/empty/\n\
+                 rm /shares/photos/pic\n\
+                 write /data/mine x\n\
+                 link /shares/photos/pic /data/pic4\n\
+                 rename /shares/photos/pic /data/pic4\n\
+                 link /data/mine /shares/photos/new\n\
+                 rename /data/mine /shares/photos/new\n\
+                 rename /data/mine /shares/photos/pic\n\
+                 symlink ../../../shares/photos/pic /data/to-pic\n\
+                 write /data/to-pic x\n\
+                 truncate /data/to-pic\n";
+    let got = h.run(steps).await;
+    for (step, result) in steps.lines().zip(&got) {
+        // The link may be made, but not followed.
+        let fine = ["read ", "write /data/mine", "symlink "]
+            .iter()
+            .any(|allowed| step.starts_with(allowed));
+        assert_eq!(result.starts_with("ok"), fine, "`{step}` gave `{result}`");
+    }
+    assert_eq!(snapshot(&share), before);
+    assert!(!h.data_dir().join("pic4").exists());
+}
+
 /// `storage.share.<n>` realises `/shares/<n>` (read-only for `ro`), and
 /// `rw-scoped` maps to the plugin's own subdirectory of the share. Wasm
 /// manifests cannot declare shares (tier 4); the grants are injected here to
@@ -745,12 +952,13 @@ async fn loopback_is_never_reachable_under_production_rules() {
     assert_eq!(l.accepted(), 0);
 }
 
-/// Cloud instance-metadata endpoints (which hand out the machine's cloud
-/// credentials) sit in link-local and unique-local space but are reachable
-/// through no grant; other link-local addresses stay LAN.
+/// The metadata services of clouds (which hand out the machine's cloud
+/// credentials), Tailscale's local service and addresses that carry a private
+/// IPv4 address are reachable through no grant, also when an allowlisted name
+/// resolves to one of them. Other private IPv6 addresses stay LAN.
 #[test]
-fn cloud_metadata_endpoints_are_never_reachable() {
-    let metadata = [
+fn metadata_tailnet_and_embedded_addresses_are_never_reachable() {
+    let refused = [
         "169.254.169.254",
         "169.254.169.253",
         "169.254.169.123",
@@ -761,8 +969,16 @@ fn cloud_metadata_endpoints_are_never_reachable() {
         "fd00:ec2::123",
         "fd00:ec2::23",
         "::ffff:169.254.169.254",
+        "169.254.10.10",
+        "fd20:ce::254",
+        "fe80::a9fe:a9fe",
+        "fd00:42::42",
+        "168.63.129.16",
+        "fd7a:115c:a1e0::53",
+        "64:ff9b:1::a00:5",
+        "2002:a00:5::1",
     ];
-    for a in metadata {
+    for a in refused {
         let ip: IpAddr = a.parse().unwrap();
         assert_eq!(classify(ip), AddrClass::Other, "{a}");
         let rules = NetRules {
@@ -779,8 +995,9 @@ fn cloud_metadata_endpoints_are_never_reachable() {
             assert_eq!(rules.check(to, use_), None, "{a}");
         }
     }
-    assert_eq!(classify("169.254.10.10".parse().unwrap()), AddrClass::Lan);
-    assert_eq!(classify("fd00:ec2::1:1".parse().unwrap()), AddrClass::Lan);
+    for a in ["fe80::1", "fd12:3456::1"] {
+        assert_eq!(classify(a.parse().unwrap()), AddrClass::Lan, "{a}");
+    }
 }
 
 /// A destination that is one of the daemon host's own addresses is

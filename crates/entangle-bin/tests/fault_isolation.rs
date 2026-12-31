@@ -175,7 +175,7 @@ fn enable_iroh(home: &Path) {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.toml"),
-        "[mesh]\ntransports = [\"iroh\"]\n\n[scheduler]\nbind = \"127.0.0.1:0\"\nrelay = false\n",
+        "[mesh]\ntransports = [\"iroh\"]\n\n[scheduler]\nbind = \"127.0.0.1:0\"\nrelay = false\nport_mapping = false\n",
     )
     .unwrap();
 }
@@ -231,6 +231,7 @@ fn a_background_loop_that_ends_ends_the_daemon() {
         "worker-reports",
         "rtt-prober",
         "reputation-saver",
+        "last-seen",
         "mesh-announcer",
         "mdns-browser",
         "metrics-server",
@@ -495,6 +496,40 @@ fn service_definitions_restart_on_failure_only() {
         "launchd plist keeps the daemon alive on a non-zero exit only"
     );
     assert!(compact.contains("<string>/usr/local/bin/entangled</string><string>run</string>"));
+}
+
+/// Spec §0.2, §3.4: the hardening of the unit leaves native plugins their
+/// sandbox (Landlock, a user and a network namespace) and the GPU devices.
+#[test]
+fn the_systemd_unit_leaves_native_plugins_what_they_need() {
+    let unit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/entangled.service");
+    let unit = std::fs::read_to_string(unit).unwrap();
+    let values = |key: &str| -> Vec<&str> {
+        unit.lines()
+            .filter_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='))
+            .flat_map(str::split_whitespace)
+            .collect()
+    };
+    assert_eq!(values("RestrictNamespaces"), ["user", "net"]);
+    // A control group for each call, below the one of the unit (spec §11).
+    assert_eq!(values("Delegate"), ["pids", "memory"]);
+    assert_eq!(values("DelegateSubgroup"), ["daemon"]);
+    assert_eq!(values("ProtectControlGroups"), ["false"]);
+    assert_eq!(values("OOMPolicy"), ["continue"]);
+    assert_eq!(values("PrivateDevices"), Vec::<&str>::new());
+    let calls = values("SystemCallFilter");
+    for call in [
+        "@system-service",
+        "landlock_create_ruleset",
+        "landlock_add_rule",
+        "landlock_restrict_self",
+    ] {
+        assert!(calls.contains(&call), "{call}: {calls:?}");
+    }
+    let devices = values("DeviceAllow");
+    for group in ["char-drm", "char-nvidia*", "char-kfd"] {
+        assert!(devices.contains(&group), "{group}: {devices:?}");
+    }
 }
 
 /// Spec §2.1 end to end: after the process dies (here SIGKILL, as after a

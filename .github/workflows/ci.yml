@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -35,6 +37,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -56,8 +60,15 @@ jobs:
       # The agent-sandbox enforcement tests skip (and pass) on a kernel
       # without Landlock; on the Linux runners a missing Landlock must fail.
       ENTANGLE_REQUIRE_LANDLOCK_TESTS: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
+      # The same for the network scope of plugins and agents, which needs
+      # unprivileged user namespaces.
+      ENTANGLE_REQUIRE_NETNS_TESTS: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
+      # The same for running a plugin under bubblewrap.
+      ENTANGLE_REQUIRE_BWRAP_TESTS: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -65,13 +76,50 @@ jobs:
           # hello-world e2e) compile real components, so the target must exist.
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      # Ubuntu restricts unprivileged user namespaces with AppArmor. Hosts that
+      # keep the restriction are covered by plans with a faked host.
+      - if: startsWith(matrix.os, 'ubuntu')
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: startsWith(matrix.os, 'ubuntu')
+        run: sudo apt-get update && sudo apt-get install --yes bubblewrap
       - run: cargo test --locked --workspace
+
+  cgroup:
+    name: cgroup (delegated systemd unit)
+    # Only a unit with Delegate= has the pids and memory controllers. The job
+    # runs the tests that need a cgroup of their own the way systemd starts
+    # packaging/entangled.service.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
+        with:
+          toolchain: "1.91.1"
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: |
+          cargo test --locked --no-run -p entangle-sandbox
+          cargo test --locked --no-run -p entangle-runtime --test native_limits
+          cargo test --locked --no-run -p entangle-bin --test control_groups
+          cargo test --locked --no-run -p entangle-cli --test agent_limits
+      - name: Run the cgroup tests in a delegated unit
+        run: |
+          sudo systemd-run --wait --pipe --collect --uid="$(id -un)" \
+            --working-directory="$PWD" \
+            -p Delegate="pids memory" -p DelegateSubgroup=tests \
+            -E PATH="$PATH" -E HOME="$HOME" \
+            -E ENTANGLE_REQUIRE_CGROUP_TESTS=1 -E ENTANGLE_REQUIRE_NETNS_TESTS=1 \
+            sh -c 'cargo test --locked -p entangle-sandbox && cargo test --locked -p entangle-runtime --test native_limits && cargo test --locked -p entangle-bin --test control_groups && cargo test --locked -p entangle-cli --test agent_limits'
 
   trust-footprint:
     name: trust-footprint (L1+L2 LOC budget)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -85,6 +133,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -107,13 +157,15 @@ jobs:
 
   metric-plugins:
     name: metric-plugins
-    # plugins/metric-* are stand-alone crates (own [workspace]), so
-    # `cargo test --workspace` never runs their math tests, and the committed
+    # The catalog plugins are stand-alone crates (own [workspace]), so
+    # `cargo test --workspace` never runs their tests, and the committed
     # scheduler fixtures are prebuilt blobs. Run the native tests and prove the
     # committed .wasm files are exactly what the sources build to.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -121,6 +173,14 @@ jobs:
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
           workspaces: |
+            plugins/compress
+            plugins/csv-stats
+            plugins/image-dehaze
+            plugins/image-resize
+            plugins/json-query
+            plugins/markdown-html
+            plugins/qr-encode
+            plugins/stream-lines
             plugins/metric-bleu-4
             plugins/metric-numerical-l2-relative
             plugins/metric-embedding-cosine
@@ -129,14 +189,16 @@ jobs:
             plugins/docker
             crates/entangle-host/fixtures-src/caps-probe
             crates/entangle-host/fixtures-src/stream-caps-probe
-      - name: Native math tests
+      # The docker plugin's tests use a fake Docker server, not the runner's.
+      # The tests of image-dehaze compare tiles with the whole image, which
+      # `entangle image` depends on. Its prebuilt component is not compared in this
+      # job, because it contains paths of the machine that built it. A test of
+      # `entangle image` checks that it was built from these sources.
+      - name: Native tests of every catalog plugin
         run: |
-          for d in metric-bleu-4 metric-numerical-l2-relative metric-embedding-cosine metric-image-ssim metric-logprob-kl; do
-            (cd plugins/$d && cargo test --locked)
+          for manifest in plugins/*/Cargo.toml; do
+            (cd "$(dirname "$manifest")" && cargo test --locked)
           done
-      # Also a stand-alone crate. Uses a fake Docker server, not the runner's.
-      - name: Docker plugin tests
-        run: cd plugins/docker && cargo test --locked
       - name: Rebuild fixtures and compare with the committed blobs
         run: |
           crates/entangle-scheduler/tests/fixtures/build.sh
@@ -153,11 +215,32 @@ jobs:
           git diff --exit-code --stat -- crates/entangle-host/tests/fixtures/stream-caps-probe.wasm \
             || { echo "committed stream-caps-probe.wasm differs from a rebuild: run fixtures-src/stream-caps-probe/build.sh and commit"; exit 1; }
 
+  catalog-smoke:
+    name: catalog-smoke
+    # Every catalog plugin, built, signed and run on a real daemon.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
+        with:
+          toolchain: "1.91.1"
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - name: Test the smoke scripts
+        run: python3 -m unittest discover --start-directory scripts/tests --pattern 'test_*smoke.py'
+      - run: cargo build --locked -p entangle-cli -p entangle-bin
+      - run: python3 scripts/catalog-smoke.py
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
           command: check advisories bans licenses sources
@@ -172,6 +255,8 @@ jobs:
       RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
           toolchain: "1.91.1"
@@ -183,6 +268,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Smoke test: the build context is the repo ROOT (per docker/README.md),
       # which exercises the root .dockerignore. This catches Dockerfile / context
       # regressions without publishing anything.
@@ -197,8 +284,17 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Test the scripts
-        run: python3 -m unittest discover --start-directory scripts/release/tests
+        run: |
+          python3 -m unittest discover --start-directory scripts/release/tests
+          python3 -m unittest discover --start-directory scripts/tests
+      - name: Check the links in the documents
+        # The tests above check this repository too. This step also runs after
+        # a failure there: its output has one line for each problem.
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check-links.py
       - name: Check the workflows
         env:
           VERSION: 1.7.12
@@ -212,6 +308,14 @@ jobs:
           # Checks the shell steps with the runner's shellcheck.
           shellcheck --version
           "$RUNNER_TEMP/actionlint"
+      - name: Look for insecure patterns in the workflows
+        run: |
+          echo "zizmor==1.34.0 --hash=sha256:e571bfa5d8d97da8c5979bd03a8748a3abb9a3aab029bb9e7411572e49537e10" \
+            > "$RUNNER_TEMP/zizmor.txt"
+          python3 -m venv "$RUNNER_TEMP/zizmor"
+          "$RUNNER_TEMP/zizmor/bin/pip" install --quiet --no-deps --only-binary :all: \
+            --require-hashes --requirement "$RUNNER_TEMP/zizmor.txt"
+          "$RUNNER_TEMP/zizmor/bin/zizmor" --offline --min-severity medium .github
 
   # The label of spec 16: the acceptance tests run in the jobs above (and, for
   # ATC-PKG-1 and ATC-PKG-2, in reproducibility.yml). This job passes only when
@@ -226,10 +330,12 @@ jobs:
       - trust-footprint
       - build-wasm
       - metric-plugins
+      - catalog-smoke
       - deny
       - docs
       - docker-build
       - release-scripts
+      - cgroup
     runs-on: ubuntu-24.04
     steps:
       - name: Every job must have passed

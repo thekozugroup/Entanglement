@@ -13,7 +13,7 @@ use png::{BitDepth, ColorType, ScaledFloat, SourceChromaticities, SrgbRenderingI
 use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 
 use super::error::{ImageError, Result};
-use super::raster::{be16, checked_area, Raster, MAX_SIDE};
+use super::raster::{be16, checked_area, Raster};
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG_SIGNATURE: &[u8] = b"\xff\xd8\xff";
@@ -35,6 +35,9 @@ pub(super) struct Format {
     tone: Tone,
     primaries: Option<SourceChromaticities>,
     icc_profile: Option<Vec<u8>>,
+    /// Write one grey sample per pixel, because the profile is one for grey
+    /// images. Only for a grey source, whose red, green and blue are equal.
+    grey: bool,
     /// One sample per pixel, not converted.
     alpha: Option<Vec<u16>>,
 }
@@ -94,6 +97,7 @@ impl Photo {
                 tone: Tone::Srgb,
                 primaries: None,
                 icc_profile: None,
+                grey: false,
                 alpha: None,
             },
         }
@@ -111,6 +115,19 @@ impl Photo {
                     .into(),
             ))
         }
+    }
+}
+
+/// The ICC profile of the source, if it can describe the result, and whether
+/// the result must be a grey image for that. The PNG specification wants a
+/// profile for RGB in a colour image and one for grey in a grey image.
+/// Another one is dropped, as image readers do.
+fn usable_profile(profile: Option<Vec<u8>>, grey_source: bool) -> (Option<Vec<u8>>, bool) {
+    // The colour space in the header of the profile.
+    match profile.as_deref().and_then(|p| p.get(16..20)) {
+        Some(b"RGB ") => (profile, false),
+        Some(b"GRAY") if grey_source => (profile, true),
+        _ => (None, false),
     }
 }
 
@@ -132,9 +149,11 @@ fn decode_png(bytes: &[u8]) -> Result<Photo> {
         ));
     }
     let (width, height) = (info.width, info.height);
-    let orientation = info.exif_metadata.as_deref().map_or(1, exif_orientation);
     // A profile, then sRGB, then gAMA: the order of the PNG specification.
-    let icc_profile = info.icc_profile.as_deref().map(<[u8]>::to_vec);
+    let (icc_profile, grey) = usable_profile(
+        info.icc_profile.as_deref().map(<[u8]>::to_vec),
+        reader.output_color_type().0.samples() <= 2,
+    );
     let plain = icc_profile.is_none() && info.srgb.is_none();
     let tone = Tone::from_gamma(info.gama_chunk.filter(|_| plain))?;
     let primaries = info.chrm_chunk.filter(|_| plain);
@@ -148,6 +167,12 @@ fn decode_png(bytes: &[u8]) -> Result<Photo> {
     let frame = reader.next_frame(&mut data).map_err(failed)?;
     data.truncate(frame.buffer_size());
     reader.finish().map_err(failed)?;
+    // Only now: the chunk may come after the pixels.
+    let orientation = reader
+        .info()
+        .exif_metadata
+        .as_deref()
+        .map_or(1, exif_orientation);
 
     let channels = color.samples();
     let light = tone.light_table();
@@ -163,9 +188,15 @@ fn decode_png(bytes: &[u8]) -> Result<Photo> {
             }
         };
         let rgb = if channels >= 3 { [0, 1, 2] } else { [0; 3] };
-        samples.extend(rgb.map(|i| light[usize::from(sample(i))]));
-        if let Some(alpha) = &mut alpha {
-            alpha.push(sample(channels - 1));
+        let opacity = alpha.is_some().then(|| sample(channels - 1));
+        samples.extend(rgb.map(|i| match opacity {
+            // Nobody sees the colour of this pixel, so it must not have an
+            // effect on others. White has none on the dark channel.
+            Some(0) => u16::MAX,
+            _ => light[usize::from(sample(i))],
+        }));
+        if let (Some(alpha), Some(opacity)) = (&mut alpha, opacity) {
+            alpha.push(opacity);
         }
     }
     let samples = orient(samples, 3, (width, height), orientation);
@@ -178,6 +209,7 @@ fn decode_png(bytes: &[u8]) -> Result<Photo> {
             tone,
             primaries,
             icc_profile,
+            grey,
             alpha,
         },
     })
@@ -186,8 +218,9 @@ fn decode_png(bytes: &[u8]) -> Result<Photo> {
 fn decode_jpeg(bytes: &[u8]) -> Result<Photo> {
     let failed = |e: zune_jpeg::errors::DecodeErrors| ImageError::Decode(format!("{e:?}"));
     let options = DecoderOptions::new_safe()
-        .set_max_width(MAX_SIDE as usize)
-        .set_max_height(MAX_SIDE as usize)
+        // `checked_area` applies the limits, before the pixels are decoded.
+        .set_max_width(usize::from(u16::MAX))
+        .set_max_height(usize::from(u16::MAX))
         .set_strict_mode(true)
         .jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options);
@@ -208,7 +241,8 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Photo> {
             "only RGB and grey JPEG files are supported, not CMYK".into(),
         ));
     }
-    let icc_profile = decoder.icc_profile();
+    let grey_source = decoder.input_colorspace() == Some(ColorSpace::Luma);
+    let (icc_profile, grey) = usable_profile(decoder.icc_profile(), grey_source);
     let orientation = decoder.exif().map_or(1, |exif| exif_orientation(exif));
     let data = decoder.decode().map_err(failed)?;
     if data.len() != area * 3 {
@@ -227,12 +261,18 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Photo> {
             tone: Tone::Srgb,
             primaries: None,
             icc_profile,
+            grey,
             alpha: None,
         },
     })
 }
 
 impl Format {
+    /// The opacity of each pixel, if the source has it.
+    pub(super) fn alpha(&self) -> Option<&[u16]> {
+        self.alpha.as_deref()
+    }
+
     /// Write `raster` as a PNG in this format.
     pub(super) fn encode_png(&self, raster: &Raster) -> Result<Vec<u8>> {
         let failed = |e: png::EncodingError| ImageError::Decode(format!("writing the PNG: {e}"));
@@ -242,10 +282,11 @@ impl Format {
         } else {
             BitDepth::Eight
         };
-        info.color_type = if self.alpha.is_some() {
-            ColorType::Rgba
-        } else {
-            ColorType::Rgb
+        info.color_type = match (self.grey, self.alpha.is_some()) {
+            (false, false) => ColorType::Rgb,
+            (false, true) => ColorType::Rgba,
+            (true, false) => ColorType::Grayscale,
+            (true, true) => ColorType::GrayscaleAlpha,
         };
         info.icc_profile = self.icc_profile.as_deref().map(Cow::Borrowed);
         info.source_chromaticities = self.primaries;
@@ -269,7 +310,7 @@ impl Format {
             }
         };
         for (index, pixel) in raster.samples.chunks_exact(3).enumerate() {
-            for &sample in pixel {
+            for &sample in &pixel[..if self.grey { 1 } else { 3 }] {
                 push(curve[usize::from(sample)]);
             }
             if let Some(alpha) = &self.alpha {
