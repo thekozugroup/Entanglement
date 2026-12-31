@@ -2436,7 +2436,12 @@ audited and counted the same way.
   documentation or other special-purpose ranges. IPv4-mapped and NAT64 IPv6 forms are judged by the IPv4 address
   they carry. Plugins never listen, and a plugin's UDP socket receives
   only datagrams from addresses its grants let it send to (anything else
-  writing to its port is dropped). `net.wan` host names are resolved by the
+  writing to its port is dropped). Without a network grant a plugin cannot
+  open a socket at all; with one, an instance has at most 64 sockets open at a
+  time, TCP and UDP together, and the next one fails with `new-socket-limit`
+  until the plugin closes one. A plugin that waits for a UDP reply is not told
+  that the peer refused its datagram: it needs a timer of its own, or it waits
+  until the invocation times out. `net.wan` host names are resolved by the
   daemon when an invocation starts — each distinct name once, all at the
   same time, bounded at 5 s and at half the invocation's timeout (a name
   that does not resolve in time is simply unreachable for that invocation,
