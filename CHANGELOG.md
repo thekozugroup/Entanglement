@@ -23,7 +23,7 @@ Mesh
 Daemon and configuration
 - An older build refuses a `config.toml` with sections or keys it does not know, such as `[node]`, `[logs]`, `[trust]`, `[runtime.inference]` or `[telemetry.trace_store]`. Remove them before you go back.
 - Update `entangle` and `entangled` together. Every RPC connection presents the token from `<socket>.token`, raw socket clients included. `security set-max-tier` and `config reload` do not change the tier ceiling of an older daemon (`ENTANGLE-E0877`).
-- A state file that is a symbolic link to a missing file counts as a file that cannot be read, not as an absent one. With such a `config.toml` the daemon does not start; such a trust file denies what it governs.
+- A state file that is a symbolic link to a missing file counts as a file that cannot be read, not as an absent one. With such a `config.toml` the daemon does not start; such a trust file denies what it governs. A `config.toml` must be a regular file of at most 4 MiB.
 - The daemon removes the access of the group and of others from its state directory when it starts, and logs that. If another user needs to read that directory, change this before you update.
 - The daemon checks the whole `config.toml` when it starts, and does not start with one that `entangle config validate` refuses. Run that command before you restart the daemon.
 - The home directory is `HOME`, or without it the one in the password database. A `HOME` that is not an absolute path is an error, and the socket is no longer looked for in the runtime directory.
@@ -193,7 +193,7 @@ Tokens
 - Names, paths and error texts that come from project files or from other nodes are printed with their control characters escaped.
 - Configuration files of agents must be regular files and have a size limit.
 - Trust files are read again when they change. The publisher keyring is read for every load; a keyring that cannot be used refuses the load. Plugins that are already loaded keep running.
-- Tokens with unknown or malformed content are refused, and so are tokens that contain a key of another algorithm than Ed25519 (`ENTANGLE-E0410`, `E0451`) and checks without a query (`E0130`). `mesh.peer` tokens may hold no checks; in bridge tokens a check may only compare the time.
+- Tokens with unknown or malformed content are refused, and so are tokens that contain a key of another algorithm than Ed25519 (`ENTANGLE-E0410`, `E0451`), a block signed by a third party (`E0461`) or a check without a query (`E0130`). `mesh.peer` tokens may hold no checks; in bridge tokens a check may only compare the time.
 - Error messages about refused tokens quote at most 160 bytes of token content, with control characters escaped, and name one failed check and the number of the others. Messages about a damaged trust file give the line and the column, not the text.
 - The byte count of a bridge token is kept until the token has expired by the wall clock and by the monotonic clock.
 - `entangle plugins verify` without `--rebuild` also checks that the signer is the publisher that the manifest names.
