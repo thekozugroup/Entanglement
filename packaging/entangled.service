@@ -20,11 +20,9 @@ Type=simple
 User=entangle
 Group=entangle
 
-# REQUIRED: the daemon has no config-dir flag — it resolves its config, keyring,
-# identity, and Unix socket from $HOME/.entangle (see
-# crates/entangle-bin/src/config.rs: default_config_dir/default_socket_path use
-# directories::BaseDirs, which reads $HOME). Without HOME set, a system service
-# has no usable home and startup fails.
+# The daemon has no config-dir flag: it resolves its config, keyring, identity
+# and Unix socket from $HOME/.entangle. Without HOME it uses the home directory
+# of the user in the password database.
 Environment=HOME=/var/lib/entangle
 WorkingDirectory=/var/lib/entangle
 

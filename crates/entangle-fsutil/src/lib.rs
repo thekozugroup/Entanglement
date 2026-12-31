@@ -8,6 +8,7 @@
 //! | Change a file without losing another process's change | [`FileLock`] around read, change and write |
 //! | Notice that another process replaced a file | [`FileStamp`] |
 //! | Read a file whose size and type are not trusted | [`read_regular`], [`read_state_file`] |
+//! | Find the state directory of this user | [`home_dir`], [`state_dir`] |
 //!
 //! The locks are advisory: they protect only against writers that take them
 //! too.
@@ -21,6 +22,9 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+mod home;
+pub use home::{home_dir, state_dir};
 
 // ── Atomic replacement ───────────────────────────────────────────────────────
 

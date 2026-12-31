@@ -173,7 +173,6 @@ rustls-native-certs = "0.8"
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
 
 # CLI extras
-directories = "5"
 base64 = "0.22"
 assert_cmd = "2"
 predicates = "3"

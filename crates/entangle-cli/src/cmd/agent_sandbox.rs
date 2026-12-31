@@ -137,13 +137,10 @@ pub(crate) fn linked_worktree_git_dir(project: &Path, home: Option<&Path>) -> Op
     Some(common)
 }
 
-/// The canonical home directory (`$HOME`, symbolic links resolved), or
-/// `None` when it is unset, relative or does not exist.
+/// The canonical home directory (symbolic links resolved), or `None` when it
+/// is not known ([`entangle_fsutil::home_dir`]) or does not exist.
 pub(crate) fn canonical_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|h| h.is_absolute())
-        .and_then(|h| std::fs::canonicalize(h).ok())
+    std::fs::canonicalize(entangle_fsutil::home_dir().ok()?).ok()
 }
 
 /// Where keys, tokens and passwords are kept, relative to the home

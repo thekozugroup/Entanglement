@@ -54,12 +54,13 @@ impl Client {
         self.connect_timeout
     }
 
-    /// Return the default socket path: `$HOME/.entangle/sock`.
+    /// Return the default socket path, `~/.entangle/sock`
+    /// ([`entangle_fsutil::state_dir`]). It is empty if the home directory is
+    /// not known; every call then fails with the reason.
     pub fn default_socket() -> PathBuf {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
+        entangle_fsutil::state_dir()
+            .map(|dir| dir.join("sock"))
             .unwrap_or_default()
-            .join(".entangle/sock")
     }
 
     /// Low-level call: serialise `params`, send over UDS, deserialise result.
@@ -68,6 +69,9 @@ impl Client {
         method: &str,
         params: P,
     ) -> Result<R, RpcError> {
+        if self.socket_path.as_os_str().is_empty() {
+            entangle_fsutil::state_dir()?;
+        }
         if !self.socket_path.exists() {
             return Err(RpcError::DaemonNotRunning(self.socket_path.clone()));
         }

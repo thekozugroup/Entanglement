@@ -34,10 +34,9 @@ sudo systemctl daemon-reload && sudo systemctl enable --now entangled
 What the unit sets up:
 
 - **`User=entangle` / `Group=entangle`** — the daemon never runs as root.
-- **`Environment=HOME=/var/lib/entangle`** — required. The daemon has no
-  config-dir flag; it resolves its config, identity, keyring, and socket from
-  `$HOME/.entangle` (`crates/entangle-bin/src/config.rs`). Without `HOME` set,
-  a systemd service has no usable home and startup fails.
+- **`Environment=HOME=/var/lib/entangle`** — the daemon has no config-dir
+  flag; it resolves its config, identity, keyring, and socket from
+  `$HOME/.entangle` (§3).
 - **`StateDirectory=entangle`, `StateDirectoryMode=0700`** — systemd creates
   and owns `/var/lib/entangle` for you, mode `0700`, and keeps it writable
   under `ProtectSystem=strict` below.
@@ -224,19 +223,19 @@ Notes:
   thanks to `deny_unknown_fields`, not silently-ignored dead settings.
 - There is no daemon `--config` flag. The path is always
   `<default_config_dir>/config.toml`, where the default config dir is
-  `$HOME/.entangle` — see §3 for the exact resolution rules (the config dir
-  has no `$XDG_RUNTIME_DIR` fallback the way the socket path does; it hard-errors
-  if no home directory can be found at all).
+  `$HOME/.entangle` — see §3 for the exact resolution rules.
 
 ---
 
 ## 3. File / directory layout and required permissions
 
-All daemon and CLI state lives under one directory, resolved as
-`$HOME/.entangle` (falling back to `$XDG_RUNTIME_DIR/entangle` for the socket
-only, if `$HOME` can't be resolved — see `default_socket_path` in
-`crates/entangle-bin/src/config.rs`; there is deliberately no fallback to a
-world-writable path like `/tmp`).
+All daemon and CLI state lives under one directory, `$HOME/.entangle`. If `HOME`
+is unset or empty, both use the user's home directory in the password database.
+A `HOME` that is not an absolute path is an error, and so is a user without a
+home directory: there is no other fallback, in particular none to a
+world-writable path like `/tmp`. The socket path may have at most 107 bytes (103
+on macOS), a limit of the operating system; `entangled run --socket <path>` can
+use a shorter one.
 
 | Path | Contents | Required mode | Enforced by |
 |---|---|---|---|
@@ -678,7 +677,8 @@ Docker, `docker logs -f entangled` shows the same JSON stream; pass
 |---|---|---|
 | Daemon exits immediately with `ENTANGLE-E0050` in the log | `multi_node = true` in `config.toml` but `peers.toml` is absent or holds no trusted peer | Run `entangle pair` to add at least one trusted peer, then restart. See §5. |
 | Daemon fails to start with a TOML parse error mentioning an unknown field | A typo'd config key, or a key left over from an old schema (e.g. `[runtime] multi_node` or `[runtime] max_tier`, which moved to `[mesh]`/`[security]`) | Fix or remove the offending key — `deny_unknown_fields` means every section rejects keys it doesn't recognize. Cross-check against the schema table in §2. |
-| Daemon fails to start: "cannot resolve a private socket path" / "cannot resolve the config directory" | `$HOME` is unset (common in minimal container/service environments) and no absolute `$XDG_RUNTIME_DIR` is set either | Set `HOME` explicitly (systemd: `Environment=HOME=...`; Docker: `ENV HOME=...`, already done in the shipped image). The code deliberately refuses to fall back to a world-writable path like `/tmp`. |
+| `entangled` or `entangle` ends with "cannot resolve the home directory" | `HOME` is not an absolute path, or it is unset and the password database has no home directory for this user (a container that runs under a numeric user id) | Set `HOME` explicitly (systemd: `Environment=HOME=...`; Docker: `ENV HOME=...`, already done in the shipped image). See §3. |
+| Daemon fails to start: "the socket path … is … bytes long" | The path of `~/.entangle/sock` is longer than the operating system allows | Use a shorter `HOME`, or `entangled run --socket <path>` with a shorter path (`entangle` commands then do not find the daemon). See §3. |
 | Daemon exits immediately with `ENTANGLE-E0868` | A daemon already runs on this socket or state directory, often one that a service manager started | Use the running daemon (`entangled status`), or stop it (`systemctl stop entangled`, `brew services stop entangle`, or `kill <pid>` with the process id from the message) and start again. See §3. |
 | Daemon logs "socket … is group/world accessible; refusing to serve" | Something (or someone) loosened the permissions on an existing socket path before bind, or a very permissive umask affected the parent dir | Remove the stale socket / fix the parent directory to `0700`, then restart. The server will not serve on a socket it can't restrict to `0600`. |
 | `entangle`/`entangled` fail identity checks with "PEM parse failed" / corrupt key | `identity.key` truncated, corrupted, or edited by hand | Restore from backup (§7, `entangle restore`); if none exists, `entangle init` can generate a fresh identity — but every existing pairing must be redone via `entangle pair`. |

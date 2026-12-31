@@ -1,8 +1,6 @@
 //! `~/.entangle/config.toml` schema, load, and save helpers.
 //!
-//! Per spec §9.1, the canonical install path is `~/.entangle/`. We prefer
-//! `${HOME}/.entangle/` when `$HOME` is set; only fall back to the
-//! platform-specific `directories` path if `$HOME` is absent.
+//! The files are in `~/.entangle/` (spec §9.1).
 
 use std::path::{Path, PathBuf};
 
@@ -161,16 +159,16 @@ fn default_max_tier() -> u8 {
 // Paths
 // ---------------------------------------------------------------------------
 
-/// Returns `~/.entangle/` if `$HOME` is set, else uses the `directories`
-/// platform path. Spec §9.1 mandates `~/.entangle/` on Linux/macOS.
+/// `~/.entangle/` (spec §9.1), the directory the daemon uses too.
+///
+/// Ends the process with an error message if the home directory is not known.
+/// Every command that keeps files needs it first of all, so nothing has been
+/// changed by then.
 pub fn entangle_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".entangle");
-    }
-    // Fallback: use directories crate (Windows or missing $HOME).
-    directories::ProjectDirs::from("dev", "entanglement-dev", "entangle")
-        .map(|p| p.data_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from(".entangle"))
+    entangle_fsutil::state_dir().unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(1)
+    })
 }
 
 pub fn config_path() -> PathBuf {

@@ -26,7 +26,8 @@ Entanglement ships two binaries:
 Everything either binary reads or writes lives under `~/.entangle/`
 (`config.toml`, `identity.key`, `keyring.toml`, `peers.toml`, and the `sock`
 Unix socket). There is **no config-directory flag** — the daemon resolves that
-path from `$HOME`, so whatever runs `entangled` must have the same `$HOME` as
+path from `$HOME` (if it is unset, from the user's home directory in the
+password database), so whatever runs `entangled` must have the same `$HOME` as
 the user running `entangle`.
 
 ---
@@ -312,9 +313,9 @@ systemctl status entangled
 journalctl -u entangled -f
 ```
 
-`Environment=HOME=/var/lib/entangle` in the unit is **required** — the daemon
-has no config-dir flag and a system service otherwise has no usable home. State
-therefore lives in `/var/lib/entangle/.entangle/`. To run CLI commands against
+`Environment=HOME=/var/lib/entangle` in the unit names the state directory: the
+daemon has no config-dir flag, and without `HOME` it would use the home
+directory of the user in the password database. State therefore lives in `/var/lib/entangle/.entangle/`. To run CLI commands against
 that daemon, run them as the `entangle` user:
 
 ```bash
@@ -769,8 +770,9 @@ reorder `PATH`.
 `entangled run`, or pass `--allow-local` to run a throwaway in-process kernel
 (no persistent state; testing only).
 
-**Daemon fails to start under systemd or Docker** — almost always `$HOME`. The
-daemon resolves `~/.entangle` from `$HOME`; the unit sets
+**Daemon fails to start or uses another state directory under systemd or
+Docker** — almost always `$HOME`. The daemon resolves `~/.entangle` from
+`$HOME`, and from the password database if it is unset; the unit sets
 `Environment=HOME=/var/lib/entangle` and the image sets
 `ENV HOME=/var/lib/entangle` for exactly this reason. Don't remove them.
 

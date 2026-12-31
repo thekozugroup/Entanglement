@@ -144,7 +144,7 @@ exit 5
 "#;
 
 #[test]
-fn agent_run_codex_with_config_does_not_need_home() {
+fn agent_run_codex_with_config_does_not_need_a_codex_home() {
     let dir = TempDir::new().unwrap();
     let cfg = dir.path().join("codex.toml");
     fs::write(&cfg, "[mcp_servers.git]\ncommand = \"uvx\"\n").unwrap();
@@ -153,9 +153,8 @@ fn agent_run_codex_with_config_does_not_need_home() {
     write_executable(&agent, FAKE_CODEX);
     let sessions = dir.path().join("sessions");
     entangle(dir.path())
-        .env_remove("HOME")
-        // Without `HOME`, Entanglement's state directory is in here.
-        .env("XDG_DATA_HOME", dir.path().join("data"))
+        // Entanglement itself needs a home directory, for the audit file.
+        .env("HOME", dir.path().join("home"))
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .args(["agent", "run", "codex", "--config"])
         .arg(&cfg)
