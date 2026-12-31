@@ -1088,7 +1088,9 @@ loaded.
   node too, in every case: without a worker, without a transport, and for the
   replicas that no worker takes. Network bandwidth never excludes a node,
   because nothing measures it;
-* does not have the plugin loaded, as far as is known;
+* does not have the plugin loaded, as far as is known. A peer whose plugin
+  holds `host.docker-socket` counts as such a node, because it runs that plugin
+  only for callers of its own (§21a);
 * has a reputation for the integrity policy that is excluded, also when
   `--allow` names it;
 * is not on the allowlist of a `trusted-executor` task;
@@ -1161,7 +1163,8 @@ even a first try. Three faults in a row are enough.
 Spec §7.2. Every node asks its workers what they have and how busy they are:
 CPU cores, memory, GPU, NPU, cost, task slots, running tasks, free places for
 streams, and the loaded plugins with their digest (at most 256 plugins and
-48 KiB; the report says how many ids did not fit). A worker is asked
+48 KiB; the report says how many ids did not fit). Plugins that hold
+`host.docker-socket` are left out, because they run for no peer (§21a). A worker is asked
 
 * as soon as it is known, and then about every 20 s;
 * again at once when it refuses a task because the plugin is not loaded there;
@@ -1620,7 +1623,11 @@ stays refused until you lift the revocation:
 - The key cannot be added to a keyring. An entry that exists stays and counts
   for nothing; `entangle keyring list` marks it `REVOKED`.
 - A running daemon unloads all plugins of the key at once, one
-  `ENTANGLE-W0950` in its log for each. New calls fail from then on. Calls and
+  `ENTANGLE-W0950` in its log for each. New calls fail from then on. A new
+  `entangle compute dispatch` of such a plugin fails too (`ENTANGLE-E0951`,
+  or `plugin not loaded` when this node has no transport to a peer), also when
+  a peer has the plugin loaded, and a task that was sent does not go on to
+  another node. Calls and
   streams that are running have 10 seconds to finish, all at the same time;
   then they are stopped and fail with `ENTANGLE-E0951`, and the processes of a
   native plugin are killed. This includes versions that a hot reload replaced
@@ -1673,8 +1680,8 @@ its identity since the export has to export again.
 
 **What it does not reach.**
 
-- A task that this node sends to a peer is run by that peer under its own
-  keyring and revocations.
+- A task that a peer already runs for this node goes on there, and its result
+  is accepted. The peer applies its own keyring and revocations.
 - `entangle compute stream --local` checks the key when it loads the plugin,
   not while the stream runs.
 - Host work that cannot be interrupted, such as compiling a component, runs to
@@ -2319,7 +2326,9 @@ from: the peer's own report with its age, its mDNS record, or nothing, in which
 case one core is assumed. `report:` is the answer to the last question:
 `current`, `unsupported` (an older version), `other-version`, `not-authorized`
 (that peer does not trust this node), `failed` (no valid answer) or `none` (not
-asked yet). See §11, "Capability reports".
+asked yet). `plugins:` lists what is reported to peers, for this node too, so a
+plugin that holds `host.docker-socket` is missing from it. See §11, "Capability
+reports".
 
 `--probe` (with `--timeout-ms`, default 3000, at most 30000) measures a round
 trip per path, through the daemon, concurrently, each over its own transport

@@ -9,7 +9,7 @@ use entangle_types::peer_id::PeerId;
 use entangle_types::resource::ResourceSpec;
 use entangle_types::task::{IntegrityPolicy, OneShotTask};
 
-use super::{DispatchError, Dispatcher, SlotCtx};
+use super::{AttemptEnd, DispatchError, Dispatcher, SlotCtx};
 use crate::integrity::{deterministic_quorum, pair_count, ReplicaBytes, ReplicaResult};
 use crate::placement::{
     resource_gaps, ExcludedNode, Exclusion, NoMatch, PlacementChoice, PlacementError,
@@ -366,12 +366,8 @@ impl Dispatcher {
     }
 
     /// One attempt on this node's kernel.
-    pub(super) async fn local_attempt(
-        &self,
-        task: &OneShotTask,
-        ctx: &SlotCtx,
-    ) -> (ReplicaResult, Option<RetryCause>) {
-        let replica = if ctx.replicated {
+    pub(super) async fn local_attempt(&self, task: &OneShotTask, ctx: &SlotCtx) -> AttemptEnd {
+        let mut replica = if ctx.replicated {
             self.local_replica(task, &ctx.envelope).await
         } else {
             // Enforce the task's policy on the local kernel (TrustedExecutor
@@ -393,15 +389,89 @@ impl Dispatcher {
                 outcome,
             }
         };
-        // Unloaded since it was chosen. Without a description of this node
-        // it was not chosen for the plugin, and the error of the kernel stands.
-        let refused = self.local.is_some()
-            && matches!(
-                &replica.outcome,
-                Err(DispatchError::Runtime(
-                    entangle_runtime::RuntimeError::NotLoaded(_)
-                ))
-            );
-        (replica, refused.then_some(RetryCause::Refused))
+        // Unloaded since it was chosen. If a revocation did that, no other
+        // node gets the task. Without a description of this node it was not
+        // chosen for the plugin, and the error of the kernel stands.
+        let not_loaded = matches!(
+            &replica.outcome,
+            Err(DispatchError::Runtime(
+                entangle_runtime::RuntimeError::NotLoaded(_)
+            ))
+        );
+        let revoked = match self.kernel.check_publisher(&task.plugin) {
+            Err(revoked) if not_loaded => {
+                replica.outcome = Err(revoked.into());
+                true
+            }
+            _ => false,
+        };
+        let refused = not_loaded && !revoked && self.local.is_some();
+        AttemptEnd {
+            replica,
+            cause: refused.then_some(RetryCause::Refused),
+            not_started: revoked,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker::{WorkerInfo, WorkerPool};
+    use entangle_runtime::{Kernel, KernelConfig};
+    use entangle_signing::{IdentityKeyPair, Keyring, RevocationSet};
+
+    /// A task that was placed here just before the revocation unloaded its
+    /// plugin fails with that reason and does not move on.
+    #[tokio::test]
+    async fn a_task_that_a_revocation_overtakes_here_does_not_move_on() {
+        let publisher = IdentityKeyPair::generate();
+        let mut set = RevocationSet::new();
+        set.revoke(publisher.fingerprint(), "", 0, &IdentityKeyPair::generate())
+            .unwrap();
+        let mut keyring = Keyring::new();
+        keyring.apply_revocations(&set);
+        let kernel = Arc::new(Kernel::new(KernelConfig::default(), keyring).unwrap());
+        kernel.apply_revocations().await.unwrap();
+
+        let me = PeerId::from_public_key_bytes(&[1; 32]);
+        let info = WorkerInfo {
+            peer_id: me,
+            display_name: "me".into(),
+            cpu_cores: 1.0,
+            memory_bytes: 0,
+            gpu: None,
+            npu: None,
+            network_bandwidth_bps: 0,
+            rtt_ms: 0,
+            load: 0.0,
+            cost: 1.0,
+        };
+        let node = Arc::new(NodeCapabilities::new(Arc::clone(&kernel), info));
+        let d = Dispatcher::new(WorkerPool::new(), kernel, me).with_local(node);
+        let attempt = |publisher: String| {
+            let id = format!("{publisher}/demo@0.1.0").parse().unwrap();
+            let task = Arc::new(OneShotTask::with_defaults(id, Vec::new()));
+            let ctx = SlotCtx {
+                envelope: Arc::new(d.verifier.validate_submit(&task.integrity).unwrap()),
+                task,
+                deadline: Instant::now() + Duration::from_secs(60),
+                replicated: false,
+                holders: Arc::default(),
+                threshold: None,
+            };
+            let d = &d;
+            async move { d.local_attempt(&ctx.task, &ctx).await }
+        };
+
+        let end = attempt(publisher.fingerprint_hex()).await;
+        assert!(matches!(
+            end.replica.outcome,
+            Err(DispatchError::PublisherRevoked(_))
+        ));
+        assert_eq!((end.cause, end.not_started), (None, true));
+        // Unloaded for another reason, it does.
+        let end = attempt(IdentityKeyPair::generate().fingerprint_hex()).await;
+        assert_eq!(end.cause, Some(RetryCause::Refused));
     }
 }

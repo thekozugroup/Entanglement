@@ -26,6 +26,7 @@ use entangle_types::plugin_id::PluginId;
 use entangle_types::resource::{GpuBackend, GpuRequirement, NpuRequirement};
 use serde::{Deserialize, Serialize};
 
+use crate::host_only::host_only_capability;
 use crate::stream::StreamServer;
 use crate::worker::WorkerInfo;
 
@@ -384,13 +385,16 @@ impl NodeCapabilities {
         }
     }
 
-    /// The report as of now.
+    /// The report as of now. It leaves out the plugins that never run for a
+    /// peer ([`crate::host_only`]); [`NodeCapabilities::knows`], which this
+    /// node uses for its own tasks, has them.
     pub fn report(&self) -> WorkerReport {
         let hw = &self.hardware;
         let mut plugins: Vec<ReportedPlugin> = self
             .kernel
             .inventory()
             .into_iter()
+            .filter(|p| host_only_capability(&self.kernel, &p.id).is_none())
             .map(|p| ReportedPlugin {
                 id: p.id.to_string(),
                 digest: p.digest,

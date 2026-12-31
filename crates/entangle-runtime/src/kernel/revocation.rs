@@ -205,6 +205,12 @@ impl Kernel {
         })
     }
 
+    /// The error for `plugin` if its publisher is revoked: for work on it that
+    /// does not go through this kernel, such as a task sent to another node.
+    pub fn check_publisher(&self, plugin: &PluginId) -> Result<(), RevokedKey> {
+        self.revocation.check(plugin)
+    }
+
     /// Why a call on `plugin` was stopped: its unload, or the revocation that
     /// caused the unload.
     pub(super) fn stopped(&self, plugin: &PluginId) -> RuntimeError {

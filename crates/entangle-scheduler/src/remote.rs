@@ -399,6 +399,7 @@ impl RemoteDispatch {
             response,
             transport: kind,
             cause,
+            not_sent,
             ..
         } = self
             .dispatch_traced(task, peer, envelope)
@@ -435,6 +436,7 @@ impl RemoteDispatch {
             result,
             transport: kind,
             cause,
+            not_sent,
         }
     }
 
@@ -720,14 +722,17 @@ impl RemoteDispatch {
                     transport: attempt.get().unwrap_or(TransportKind::Iroh),
                     waited: own_time,
                 };
-                return RoundTrip::failed(
-                    DispatchError::RemoteTransport {
-                        peer,
-                        reason: error.to_string(),
-                    },
-                    error.transport(),
-                    None,
-                );
+                return RoundTrip {
+                    not_sent: true,
+                    ..RoundTrip::failed(
+                        DispatchError::RemoteTransport {
+                            peer,
+                            reason: error.to_string(),
+                        },
+                        error.transport(),
+                        None,
+                    )
+                };
             }
             // The task ran into its own timeout (plus the overhead): never
             // retryable — it would only run into it again.
@@ -789,6 +794,7 @@ impl RemoteDispatch {
                 };
                 return RoundTrip {
                     refusal,
+                    not_sent: matches!(e, RouteError::NoPlace { .. }),
                     ..RoundTrip::failed(
                         DispatchError::RemoteTransport {
                             peer,
@@ -829,6 +835,7 @@ impl RemoteDispatch {
             cause: None,
             other_version,
             refusal: None,
+            not_sent: false,
         }
     }
 
@@ -872,6 +879,8 @@ struct RoundTrip {
     /// What the peer said when it closed the connection without reading the
     /// request, if it did.
     refusal: Option<RefusalReason>,
+    /// See [`RemoteAttempt::not_sent`].
+    not_sent: bool,
 }
 
 impl RoundTrip {
@@ -886,6 +895,7 @@ impl RoundTrip {
             cause,
             other_version: None,
             refusal: None,
+            not_sent: false,
         }
     }
 }
@@ -900,6 +910,9 @@ pub struct RemoteAttempt {
     /// Why the failure may be retried; `None` for a success and for every
     /// failure the rule in [`crate::retry`] does not retry.
     pub cause: Option<RetryCause>,
+    /// No place for the request became free in time (`ENTANGLE-E0332`): the
+    /// peer never got it.
+    pub not_sent: bool,
 }
 
 /// One request as it goes out on each attempt: encoded once without a
