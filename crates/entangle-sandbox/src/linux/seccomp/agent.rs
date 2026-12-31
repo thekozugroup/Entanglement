@@ -384,9 +384,8 @@ mod tests {
 
     #[test]
     fn with_a_control_group_the_agent_schedules_only_itself() {
-        const PROCESS: u32 = libc::PRIO_PROCESS as u32;
-        const GROUP: u32 = libc::PRIO_PGRP as u32;
-        const USER: u32 = libc::PRIO_USER as u32;
+        const PRIO_PGRP: u32 = 1;
+        const PRIO_USER: u32 = 2;
         for arch in [X86_64, AARCH64] {
             for (group, other) in [(false, RET_ALLOW), (true, RET_EPERM)] {
                 let rules = AgentRules {
@@ -405,8 +404,8 @@ mod tests {
                     assert_eq!(call(nr, 1234, 1), other, "nr {nr}");
                 }
                 let nr = arch.nr.setpriority;
-                assert_eq!(call(nr, PROCESS, 0), RET_ALLOW);
-                for (which, who) in [(PROCESS, 1234), (GROUP, 0), (USER, 0)] {
+                assert_eq!(call(nr, PRIO_PROCESS, 0), RET_ALLOW);
+                for (which, who) in [(PRIO_PROCESS, 1234), (PRIO_PGRP, 0), (PRIO_USER, 0)] {
                     assert_eq!(call(nr, which, who), other, "which {which}, who {who}");
                 }
             }

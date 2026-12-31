@@ -653,12 +653,14 @@ fn the_agent_cannot_change_the_scheduling_of_this_program() {
     let before: Vec<_> = user.iter().map(String::as_str).collect();
     let mut child = session.start_on(&terminal, &unit, &before, &["--sandbox-cgroup"]);
     assert_eq!(code(&mut child), Some(0), "{}", terminal.text());
-    let read = |name| fs::read_to_string(session.file(name)).unwrap_or_default();
-    for name in ["renice", "taskset"] {
-        let text = read(name);
-        assert!(text.contains("Operation not permitted"), "{name}: {text}");
-        assert!(text.ends_with("\n1\n"), "{name}: {text}");
-    }
+    let refused = ["renice", "taskset"].map(|name| {
+        let text = fs::read_to_string(session.file(name)).unwrap_or_default();
+        (
+            text.contains("Operation not permitted") && text.ends_with("\n1\n"),
+            text,
+        )
+    });
+    assert!(refused.iter().all(|(refused, _)| *refused), "{refused:?}");
     assert!(session.file("itself").exists(), "{}", terminal.text());
     nothing_is_left(&session, &unit);
 }
