@@ -303,9 +303,9 @@ impl PeerStore {
     }
 
     /// The current on-disk record of `peer_id` (in-memory for a
-    /// non-persistent store).
+    /// non-persistent store), also a damaged one.
     fn record(&self, peer_id: &PeerId) -> Result<Option<TrustedPeer>, PeerStoreError> {
-        Ok(self.current()?.get(peer_id).cloned())
+        Ok(self.current()?.record(peer_id))
     }
 }
 

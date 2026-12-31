@@ -2229,6 +2229,7 @@ scrape_configs:
 | `entangle_remote_serve_total` | counter | `outcome`, `transport` | Frames this node answered for peers: `ok`, `ack`, `report` (a capability report), or the refusal code (`not-authorized`, `plugin-not-loaded`, ...), and `abandoned` for a request whose sender was gone before it was answered. `transport` is the one the frame arrived on: `iroh` (which includes LAN dialling, `local` on the sender's side) or `tailscale`. |
 | `entangle_remote_stream_opens_total` | counter | `outcome` (`ok`, `transport_error`, `no_route`), `transport` | Streams this node opened to peers through the transport router (§20). |
 | `entangle_remote_capability_checks_total` | counter | `path` (`task`, `stream`), `outcome` (`ok`, `tokenless_accepted`, or the reason of a refusal such as `expired` or `replayed`) | Capability-token checks on requests from peers (§21). |
+| `entangle_remote_stream_refusals_total` | counter | `reason` (`not-authorized`, `capability-required`, `plugin-not-loaded`, `busy`, ...), `transport` | Streams of peers that this node refused before the plugin ran. `transport` as for `entangle_remote_serve_total`. |
 | `entangle_integrity_verdicts_total` | counter | `policy`, `outcome` | One per `compute/dispatch`: `policy` is `none`, `deterministic`, `semantic-equivalent`, `trusted-executor` or `attested`; `outcome` is `accepted`, `rejected` (integrity refusal), `output_size_exceeded` or `failed` (placement/transport/execution). |
 | `entangle_integrity_spot_checks_total` | counter | `policy`, `outcome` (`confirmed`, `mismatch`, `inconclusive`, `skipped_saturated`, `skipped_no_checker`) | Layer-2 spot-checks (§11): finished re-runs by verdict (`mismatch` is an attestation failure, `ENTANGLE-E0319`), and sampled tasks that were not re-run. |
 | `entangle_integrity_spot_checks_inflight` | gauge | — | Spot-checks running right now (at most `[scheduler] spot_check_max_concurrent`). |
@@ -3856,8 +3857,16 @@ and the revocation set, and counts the outcome in
 
 The log gets one warning for each peer and reason at the first refusal, and
 then at most one a minute, whose `refusals` says how many it stands for. The
-counter counts every refusal. The same holds for requests of a peer that may
-not run work here (§21a), task or stream.
+same holds for requests of a peer that may not run work here (§21a), task or
+stream. Refusals after the last line of a peer are in the log only once this
+peer is refused again. When more than 1024 pairs of peer and reason are refused
+within a minute, the others get no line of their own, but one common line a
+minute that says how many they are. Peers that may not run work here (unknown
+ones, observers and revoked ones) are followed apart from those that may, so
+they never take the lines of the latter.
+The counters have every refusal at once: `entangle_remote_serve_total` those of
+tasks and `entangle_remote_stream_refusals_total` those of streams, whatever
+the reason, and `entangle_remote_capability_checks_total` those for the token.
 
 **When the token is attenuated, and late arrival.** The submitter
 attenuates its token per attempt, once that attempt's transport has
@@ -4016,6 +4025,13 @@ Exception: with `"local"` as the only entry of
 `[mesh] transports` that uses the iroh endpoint, losing the **last** trusted
 peer closes the endpoint and ends everything that runs on it (§20).
 `revoked-tokens.toml` is followed in the same way.
+
+An entry whose `public_key_hex` does not belong to its `peer_id` is damaged. It
+admits nobody: the peers that its id and its key name are refused like revoked
+ones, unless they have a correct entry of their own. The entry stays in the
+file, also when a command changes another one, and the CLI and the daemon warn
+about it, until you correct it, pair the peer again, or remove it with
+`entangle peers remove <peer-id>`.
 
 A missing `peers.toml` means that no peer is paired. A file that exists but
 cannot be read or parsed denies **every** peer until it is fixed, and so does

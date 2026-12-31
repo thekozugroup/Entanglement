@@ -613,6 +613,17 @@ mod admission_tests {
             [ask(1), ask(2), ask(3)],
             [(true, false), (false, true), (false, false)]
         );
+        // An entry whose key is damaged still names the peer, also after a
+        // change of another entry.
+        let file = std::fs::read_to_string(&path).unwrap();
+        let key = hex::encode([2; 32]);
+        assert!(file.contains(&key));
+        std::fs::write(&path, file.replace(&key, &key[1..])).unwrap();
+        assert_eq!([ask(1), ask(2)], [(true, false), (false, true)]);
+        let renamed = TrustedPeer::new(peer(1), hex::encode([1; 32]), "renamed".into());
+        store.add(renamed).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("renamed"));
+        assert_eq!([ask(1), ask(2)], [(true, false), (false, true)]);
         // A file that cannot be used could name any of them.
         std::fs::write(&path, "[[peer]\nnot toml").unwrap();
         assert_eq!([ask(1), ask(2), ask(3)], [(false, true); 3]);

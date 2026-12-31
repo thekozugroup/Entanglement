@@ -112,14 +112,14 @@ impl PeerStore {
     /// written.
     pub fn record_last_seen(&self, seen: &[(PeerId, u64)]) -> Result<usize, PeerStoreError> {
         // The cache logs why a store is unusable.
-        let Ok(peers) = self.current() else {
+        let Ok(list) = self.current() else {
             return Ok(0);
         };
         let latest = now_secs().saturating_add(AHEAD_SECS);
         let apply = |times: &mut Times| {
             let mut changed = 0;
             for (peer_id, at) in seen {
-                if !peers.contains_key(peer_id) {
+                if !list.peers.contains_key(peer_id) {
                     continue;
                 }
                 let due = times.get(peer_id).is_none_or(|old| {

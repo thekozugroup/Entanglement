@@ -68,7 +68,7 @@ use super::{StreamEvent, STREAM_TRACE_TARGET};
 use crate::capability::{stream_binding, Admission, CapabilityGate, GatePath};
 use crate::refusals::RefusalLog;
 use crate::remote::PeerAllowlist;
-use crate::transport::{FrameError, FrameSend, StreamIo};
+use crate::transport::{FrameError, FrameSend, StreamIo, TransportKind};
 use crate::work_unit::PolicyEnvelope;
 
 /// How long an authorized peer has to send its `Open` frame.
@@ -112,7 +112,10 @@ pub struct StreamServer {
     in_flight: InFlight,
     events: Option<mpsc::UnboundedSender<(PeerId, StreamEvent)>>,
     metrics: Option<entangle_observability::Registry>,
+    /// Of peers that may submit work, or could when their stream began.
     refusals: RefusalLog,
+    /// Of all others.
+    outsiders: RefusalLog,
 }
 
 impl std::fmt::Debug for StreamServer {
@@ -163,6 +166,7 @@ impl StreamServer {
             events: None,
             metrics: None,
             refusals: RefusalLog::default(),
+            outsiders: RefusalLog::default(),
         }
     }
 
@@ -197,7 +201,9 @@ impl StreamServer {
     }
 
     /// Count what the streams do into `registry` (the stalls, as `waited` in
-    /// `entangle_scheduler_streams_stalled_total`).
+    /// `entangle_scheduler_streams_stalled_total`) and the streams that are
+    /// refused (`entangle_remote_stream_refusals_total`, by [`Reason`] and
+    /// transport).
     #[must_use]
     pub fn with_metrics(mut self, registry: entangle_observability::Registry) -> Self {
         self.metrics = Some(registry);
@@ -267,7 +273,7 @@ impl StreamServer {
         // before reading a byte of the stream: an unauthorized peer gets
         // neither this node's frame decoder nor its kernel.
         if !self.allowlist.is_authorized(&peer) {
-            if let Some(refusals) = self.refusals.due(peer, "allowlist") {
+            if let Some(refusals) = self.outsiders.due(peer, "allowlist") {
                 tracing::warn!(
                     target: STREAM_TRACE_TARGET,
                     %peer,
@@ -281,7 +287,13 @@ impl StreamServer {
                 reason: Reason::NotAuthorized,
                 message: "peer is not in this node's trusted peer allowlist".into(),
             };
-            refuse(&mut send, Reason::NotAuthorized, &refusal.to_string()).await;
+            self.refuse(
+                &mut send,
+                transport,
+                Reason::NotAuthorized,
+                &refusal.to_string(),
+            )
+            .await;
             return Err(refusal);
         }
 
@@ -297,7 +309,8 @@ impl StreamServer {
                     declared: self.ceilings.max_input_bytes,
                     actual: declared.saturating_sub(OPEN_FRAME_OVERHEAD as u64),
                 };
-                refuse(&mut send, err.reason(), &err.to_string()).await;
+                self.refuse(&mut send, transport, err.reason(), &err.to_string())
+                    .await;
                 return Err(err);
             }
             Ok(Err(e)) => return Err(StreamError::Transport(e.to_string())),
@@ -305,7 +318,8 @@ impl StreamServer {
                 let err = StreamError::Timeout {
                     after_ms: OPEN_READ_TIMEOUT.as_millis() as u64,
                 };
-                refuse(&mut send, err.reason(), "no Open frame in time").await;
+                self.refuse(&mut send, transport, err.reason(), "no Open frame in time")
+                    .await;
                 return Err(err);
             }
         };
@@ -323,11 +337,13 @@ impl StreamServer {
                     by: Side::Submitter,
                     detail: format!("the first frame must be Open, got {}", other.name()),
                 };
-                refuse(&mut send, err.reason(), &err.to_string()).await;
+                self.refuse(&mut send, transport, err.reason(), &err.to_string())
+                    .await;
                 return Err(err);
             }
             Err(err) => {
-                refuse(&mut send, err.reason(), &err.to_string()).await;
+                self.refuse(&mut send, transport, err.reason(), &err.to_string())
+                    .await;
                 return Err(err);
             }
         };
@@ -370,7 +386,7 @@ impl StreamServer {
                 // A gate has logged its refusal; a server without one said so
                 // when it was made.
                 tracing::debug!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), %reason, "refused a stream: {message}");
-                refuse(&mut send, reason, &message).await;
+                self.refuse(&mut send, transport, reason, &message).await;
                 return Err(StreamError::PeerAborted {
                     by: Side::Executor,
                     reason,
@@ -391,7 +407,13 @@ impl StreamServer {
             if let Some(refusals) = self.refusals.due(peer, "trust-ended") {
                 tracing::warn!(target: STREAM_TRACE_TARGET, %peer, transport = transport.as_str(), refusals, "refused a stream: {ended}");
             }
-            refuse(&mut send, Reason::NotAuthorized, TRUST_ENDED_MESSAGE).await;
+            self.refuse(
+                &mut send,
+                transport,
+                Reason::NotAuthorized,
+                TRUST_ENDED_MESSAGE,
+            )
+            .await;
             return Err(ended);
         }
 
@@ -400,7 +422,13 @@ impl StreamServer {
             Ok(env) => env,
             Err(e) => {
                 let err = StreamError::Policy(e.to_string());
-                refuse(&mut send, Reason::PolicyHashMismatch, &err.to_string()).await;
+                self.refuse(
+                    &mut send,
+                    transport,
+                    Reason::PolicyHashMismatch,
+                    &err.to_string(),
+                )
+                .await;
                 return Err(err);
             }
         };
@@ -419,7 +447,8 @@ impl StreamServer {
         let limits = match checks {
             Ok(limits) => limits,
             Err(err) => {
-                refuse(&mut send, err.reason(), &err.to_string()).await;
+                self.refuse(&mut send, transport, err.reason(), &err.to_string())
+                    .await;
                 return Err(err);
             }
         };
@@ -430,14 +459,16 @@ impl StreamServer {
                     field: "plugin",
                     reason: format!("{:?}: {e}", open.plugin),
                 };
-                refuse(&mut send, err.reason(), &err.to_string()).await;
+                self.refuse(&mut send, transport, err.reason(), &err.to_string())
+                    .await;
                 return Err(err);
             }
         };
         let executor = match self.executor_for(&plugin) {
             Ok(executor) => executor,
             Err(message) => {
-                refuse(&mut send, Reason::PluginNotLoaded, &message).await;
+                self.refuse(&mut send, transport, Reason::PluginNotLoaded, &message)
+                    .await;
                 return Err(StreamError::PeerAborted {
                     by: Side::Executor,
                     reason: Reason::PluginNotLoaded,
@@ -465,7 +496,8 @@ impl StreamServer {
         if let Some(message) = busy {
             // Not running it: do not keep its input while refusing it.
             drop(open.input);
-            refuse(&mut send, Reason::Busy, message).await;
+            self.refuse(&mut send, transport, Reason::Busy, message)
+                .await;
             return Err(StreamError::PeerAborted {
                 by: Side::Executor,
                 reason: Reason::Busy,
@@ -540,6 +572,24 @@ impl StreamServer {
             drive_executor_with(machine, send, recv, driver_port, plugin_run, options).await;
         drop(in_flight);
         Ok(report)
+    }
+
+    /// Count a refused stream and tell the peer ([`refuse`]).
+    async fn refuse(
+        &self,
+        send: &mut Box<dyn FrameSend>,
+        transport: TransportKind,
+        reason: Reason,
+        message: &str,
+    ) {
+        if let Some(reg) = &self.metrics {
+            entangle_observability::catalog::remote_stream_refusal(
+                reg,
+                reason.as_str(),
+                transport.as_str(),
+            );
+        }
+        refuse(send, reason, message).await;
     }
 }
 
