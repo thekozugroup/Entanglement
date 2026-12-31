@@ -44,7 +44,10 @@ the full config schema and file layout.
 ## docker-compose (local dev)
 
 ```bash
-docker compose -f docker/docker-compose.yml up --build
+docker compose -f docker/docker-compose.yml build
+# Before the first start: identity, keyring and config.toml in the volume
+docker compose -f docker/docker-compose.yml run --rm --entrypoint entangle entangled init --non-interactive
+docker compose -f docker/docker-compose.yml up
 ```
 
 ## mDNS / network_mode: host

@@ -79,6 +79,8 @@ JSON log lines to `~/Library/Logs/entangled.log`, which the daemon rotates
 
 ```bash
 sudo install -m0755 entangled /usr/local/bin/entangled
+sudo install -m0755 entangle  /usr/local/bin/entangle
+entangle init                              # before the first start, as in §1a
 mkdir -p ~/Library/LaunchAgents ~/Library/Logs
 sed "s#__HOME__#$HOME#g" packaging/io.github.thekozugroup.entangled.plist \
   > ~/Library/LaunchAgents/io.github.thekozugroup.entangled.plist
@@ -299,7 +301,7 @@ then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 5. `peers` — the number of trusted, observer and revoked peers in `peers.toml`; **warns** if `multi_node = true` but the file is absent or holds no trusted peer (daemon will refuse to start — see §5); **fails** if the file cannot be read or parsed, because every peer is refused then (§21a). `revoked-tokens` — the same check of `revoked-tokens.toml`, without which every remote request is refused.
 6. `dir-perms` — `~/.entangle/` is `0700` (unix only).
 7. `rust-toolchain` — reports the compiler version used to build the binary.
-8. `wasm32-wasip2` — whether the Wasm target is installed (needed to build plugins, not to run the daemon).
+8. `wasm32-wasip2` — whether the Wasm target is installed for the Rust release that `plugins new` would pin in the current directory (needed to build plugins, not to run the daemon). For rustup a release is another toolchain than an installed `stable`, with targets of its own.
 9. `daemon-reachable` — connects to the RPC socket and calls `version`. **Only warns** (exit code stays 0) if the daemon is unreachable — it does not fail the overall check.
 10. `daemon-version-match` — compares the daemon's reported version to the CLI's own; skipped if the daemon isn't reachable.
 11. `OS sandbox` — the layers a tier-5 plugin without network access would run under on this host (e.g. `Landlock ABI 7 + seccomp + user/net namespace + Landlock TCP rules; network denied`), or why native plugins would be refused. Warns on reduced isolation. See §12.
@@ -510,7 +512,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0887` | Pairing: fingerprint mismatch — a hard error; nothing is stored. See [Fingerprint mismatch](#fingerprint-mismatch). |
 | `ENTANGLE-E0888` | Pairing: the other device could not be reached; the message lists each transport tried and why it failed, and suggests `entangle diag pair` (§28). |
 | `ENTANGLE-E0889` | `entangle init`: the tailnet is not usable for `mesh.tailscale` — binary not found (exit 64), not logged in or stopped (65), running but offline (75) (§27). |
-| `ENTANGLE-E0890` | `entangle uninstall --purge` refused: not confirmed, the daemon is running, or the directory does not look like Entanglement's (§30). |
+| `ENTANGLE-E0890` | `entangle uninstall --purge` refused: not confirmed, the daemon is running or that cannot be found out, or the directory does not look like Entanglement's (§30). |
 | `ENTANGLE-E0891` | The host `tailscale` (the CLI or tailscaled) is older than 1.62.0: `entangle init` refuses to enable `mesh.tailscale` (exit 69) and the daemon does not start the transport (§10, §27). |
 | `ENTANGLE-E0892` | `entangle uninstall`: the install checksum record is unreadable (§30). |
 | `ENTANGLE-E0893` | Neither `tailscale version` nor tailscaled's status reports a version, so the 1.62.0 floor cannot be checked: `entangle init` refuses `mesh.tailscale` (exit 69) and the daemon does not start the transport (§10, §27). |
@@ -3105,7 +3107,9 @@ cannot be read or parsed denies **every** peer until it is fixed: the daemon
 keeps running and serves local work. It logs `ENTANGLE-E0107` once per change
 of the file, and `entangle doctor` (`peers`, `revoked-tokens`) and
 `entangle diag mesh` show the reason. A daemon that is started with such a
-file does not start.
+file does not start. `entangle peers list` still lists the peers when only
+`revoked-tokens.toml` is damaged; it warns, and shows `unknown` in the column
+`ISSUED` (`"issued_token_revoked": null` with `--json`).
 
 ---
 
@@ -3692,7 +3696,7 @@ Only `sess-*` directories directly under these roots are removed, never through 
    never writes them, so a change was made by you or something else; the
    files are reported, never restored);
 4. keeps `~/.entangle` (identity, paired peers, keyrings, config, plugin data)
-   unless `--purge`. `--purge` refuses while the daemon is running, and when
+   unless `--purge`. `--purge` refuses while the daemon is running or when that cannot be found out, and when
    `~/.entangle` is a symbolic link (deleting it would remove only the link;
    the error names the real directory, to delete yourself) — both before
    anything else is changed. It reminds you to `entangle backup` first, and deletes the directory only when you type

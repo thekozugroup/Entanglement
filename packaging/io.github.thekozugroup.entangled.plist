@@ -7,6 +7,9 @@
   runs as you, with your home directory):
 
     sudo install -m0755 entangled /usr/local/bin/entangled
+    sudo install -m0755 entangle  /usr/local/bin/entangle
+    # Before the first start: the daemon reads config.toml only when it starts
+    entangle init
     mkdir -p ~/Library/LaunchAgents ~/Library/Logs
     sed "s#__HOME__#$HOME#g" packaging/io.github.thekozugroup.entangled.plist \
       > ~/Library/LaunchAgents/io.github.thekozugroup.entangled.plist
