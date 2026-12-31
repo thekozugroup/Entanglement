@@ -14,7 +14,7 @@ These matter if you ran an earlier build of this repository.
 Mesh
 - The scheduler wire version is 3. Update all nodes of a mesh together: nodes with different versions refuse each other's tasks (`ENTANGLE-E0330`).
 - Remote work needs a capability token. Run `entangle pair` again with each peer that holds none (`ENTANGLE-E0450`). While you migrate, `[trust] require_capability_tokens = false` accepts requests without a token.
-- Only peers with trust level `trusted` submit and run work. A `peers.toml` or `revoked-tokens.toml` that cannot be used denies every peer (`ENTANGLE-E0107`), and the daemon does not start with such a file.
+- Only peers with trust level `trusted` submit and run work. A `peers.toml` that cannot be used denies every peer (`ENTANGLE-E0107`), and the daemon does not start with it. With a `revoked-tokens.toml` that cannot be used the daemon starts, but accepts no capability token (`ENTANGLE-E0463`).
 - `[mesh] transports = ["local"]` now carries work. While at least one peer is trusted, the node listens on a UDP port (`[scheduler] bind`; by default a random port on all IPv4 interfaces). No relay is used.
 - The order of `[mesh] transports` is now the order of preference. Check lists that are not in the order local, tailscale, iroh. `preferred` and `[mesh.overrides]` still come first.
 - `mesh.tailscale` needs Tailscale 1.62.0 or later (`ENTANGLE-E0891`; `E0893` if no version can be read).
@@ -34,6 +34,7 @@ Agents
 - New or changed MCP servers, and the servers of project files, need consent (`--trust-new-servers`, `--trust-project-servers`, or the prompt).
 
 Plugin authors
+- `entangle plugins build` needs a committed `Cargo.lock` (`ENTANGLE-E0830`). Earlier scaffolds listed `Cargo.lock` in the generated `.gitignore`: remove that line and commit the file.
 - `entangle plugins build` needs an exact toolchain pin in `rust-toolchain.toml` that is the compiler in use, exact WIT versions, and no `RUSTC` override or compiler wrapper (`ENTANGLE-E0942`, `E0943`). Cargo settings from outside the plugin are cleared or refused (`E0970`).
 - Provenance schema 2: the same source can give a different component, archive and digest than before. Packages with schema 1 are still rebuilt by the earlier rules; an older `entangle` cannot rebuild-check new packages.
 
@@ -43,20 +44,20 @@ Transports and scheduling
 - `mesh.tailscale` transport: authenticated key exchange (X25519, Ed25519), ChaCha20-Poly1305 frames, tailnet-only source filter, connection caps, liveness polling; `acl-mode` `entangle-on-top` or `trust-tailnet` (alias `tailscale-only`). It serves one-shot tasks and streams.
 - A transport is chosen per peer, in the order of `[mesh] transports`, with `[mesh] preferred` and `[mesh.overrides]`. The next one is tried only if a connection fails. Metrics and diag name the transport.
 - Peer addresses may name a host, and may name a relay (`?relay=<url>`); `[scheduler] relay_urls` selects other relays than the public ones.
-- Hardware detection for scheduler adverts: memory, GPU backend and VRAM, NPU.
+- Hardware detection for scheduler adverts: memory, GPU backend and VRAM, NPU. Only mDNS adverts carry it. A peer known only from the tailnet or from `[scheduler] peers` counts as one core with no memory, GPU or NPU, so a task that states memory or an accelerator is not placed on it.
 - `entangle diag mesh [--probe]`, `entangle mesh routes`.
 
 Integrity
 - `SemanticEquivalent` with signed metric components (`entangle:integrity/metric`), run on the verifier, with an output size limit before the metric loads.
 - Policy hash envelope and `PolicyMutation` rejection; per-peer, per-policy reputation; majority hash quorum for `Deterministic` across distinct workers.
-- Replay spot-checks of accepted results (`[scheduler] spot_check_probability`, default 0.01; `spot_check_max_concurrent`; `ENTANGLE-E0319`).
+- Replay spot-checks of accepted results (`[scheduler] spot_check_probability`, default 0.01; `spot_check_max_concurrent`; `ENTANGLE-E0319`). They cover only `deterministic` and `semantic-equivalent` tasks, run after the result was returned, and do not change it.
 - Metric plugins `metric-bleu-4`, `metric-numerical-l2-relative`, `metric-embedding-cosine`, `metric-image-ssim` (PNG, JPEG) and `metric-logprob-kl`.
 - Submit-time determinism check (`ENTANGLE-E0470`); `TrustedExecutor` results record the component digest.
 
 Scheduler failure handling
 - Retries of one-shot tasks after a worker is lost, with a cancel to the lost attempt. No retry after a timeout, refusal, mismatch or plugin error.
 - Speculative backup copies (`[scheduler] speculation*`, off by default).
-- Streaming retry from the input, stall reactions and stall blame, `entangle_scheduler_streams_stalled_total`.
+- In the `entangle-scheduler` library only: streaming retry from the input, a choice of stall reaction, stall blame and the counter `entangle_scheduler_streams_stalled_total`. No command or configuration key turns them on. `entangle compute stream` waits on a stall and does not restart.
 - Workload presets `--workload a|b|b-federated|c`; NPU and measured round-trip time in placement.
 
 Streaming
@@ -69,8 +70,8 @@ Plugins and sandboxing
 - Runtime-kind check, and refusal to install above the tier ceiling.
 - Capability grants for wasm plugins, one-shot and stream: `/data`, `/shared` and `/shares/<n>` directories, `net.lan` and `net.wan` rules with pinned DNS, revocation while running, `deny_capabilities`.
 - `entangle perms list|revoke`.
-- Catalog plugins, among them `image-dehaze`, and the `native-echo` example.
-- `docker` plugin (tier 5): a fixed set of operations on the images that `docker.toml` allows, and on containers the plugin created.
+- New catalog plugins: `image-dehaze`, `stream-lines`, `docker` and the five `metric-*` plugins. New example: `native-echo`.
+- `docker` plugin (tier 5): a fixed set of operations on Docker. It runs only the images that `docker.toml` allows, and starts, stops and removes only containers it created. It lists up to 200 containers of the whole host and by default reads the logs of any of them (`logs = "own"` limits this). Without `docker.toml`, `list` and `logs` work and no image runs.
 - `entangle image dehaze`: dehazes PNG, JPEG and camera RAW photos (RAW needs `dcraw_emu`; not tested on macOS), with tiles spread over this machine and trusted peers that have the plugin.
 - Plugins can be named without a version when one loaded plugin matches (`ENTANGLE-E0762`, `E0763`).
 
@@ -78,7 +79,7 @@ Runtime lifecycle
 - A panic in core code exits `entangled` with status 70 (`ENTANGLE-E0787`); a panic in one plugin call is contained (`E0788`). launchd plist next to the systemd unit.
 - Loaded plugins and capability revocations survive restarts (`plugins.state.toml`).
 - On-disk cache of compiled components with a keyed MAC (`[runtime] aot_cache*`). Installed packages are precompiled while the daemon is idle (`[runtime] precompile_idle`).
-- Manifest `[lifecycle]`: eager or lazy activation, idle timeout.
+- Manifest `[lifecycle]`: eager or lazy activation, idle timeout. Lazy activation and the idle timeout apply to wasm plugins only; a native plugin that asks for them is refused (`ENTANGLE-E0780`).
 - Hot reload with drain-and-swap and an optional `migrate` export.
 
 Operations
@@ -87,7 +88,7 @@ Operations
 - `entangle init` wizard (`--single-node`, `--transport`, `--headless`, Tailscale detection); `entangle keys gen`.
 - Pairing: QR code, SHA-256 fingerprint, clearer expiry and mismatch messages, `entangle diag pair`, `pair --print-code`.
 - `entangle install`, `entangle uninstall`; `entangle plugins enable|disable`; `entangle peers list|remove`.
-- `entangle backup` and `entangle restore`: passphrase-encrypted archive of identity, keyring, paired peers and token revocations.
+- `entangle backup` and `entangle restore`: passphrase-encrypted archive of identity, publisher and release keyrings, paired peers and token revocations; `config.toml` only with `--include-config`. Publisher keys, plugin data and mirror keys are not in it.
 - `/metrics` endpoint (off by default, loopback by default), `entangle metrics`, OTLP/HTTP JSON trace export (`http://` only).
 - `entangle logs` and `entangle trace task <id>`, with redaction (`[logs]`, `[telemetry.trace_store]`).
 - `compute dispatch --raw` and `--output-file` deliver the output bytes alone.
@@ -97,8 +98,8 @@ Operations
 Agents
 - MCP gateway over HTTP with bearer authentication, allow and deny policy, limits, and stdio and Streamable HTTP downstream servers. Legacy `type: "sse"` servers are refused.
 - `entangle agent run` for claude-code, codex and opencode with a configuration per session.
-- A session has the MCP servers of every file the agent reads; disabled servers stay disabled, tool lists and timeouts are kept. Codex plugin servers and those in OpenCode's `/etc/opencode` run outside the gateway, and the gateway does not perform OAuth or helper-command logins.
-- Agent sandbox on Linux (Landlock, seccomp, `no_new_privs`, rlimits); `--require-sandbox` refuses to start without it. It does not restrict network connections.
+- A session has the MCP servers of every file the agent reads; disabled servers stay disabled, tool lists and timeouts are kept. MCP servers of Claude Code plugins and claude.ai connectors are turned off in a session. Codex plugin servers and those in OpenCode's `/etc/opencode` run outside the gateway, and the gateway does not perform OAuth or helper-command logins.
+- Agent sandbox on Linux (Landlock, seccomp, `no_new_privs`, rlimits); `--require-sandbox` refuses to start without it. It does not restrict network connections. On a kernel without Landlock the agent starts with a warning and no file confinement, unless `--require-sandbox` is given. MCP servers run outside the sandbox. macOS has no agent sandbox. The sandbox has been tried with test programs and `claude --version`, not with a full agent session.
 - One audit file per session, read with `entangle logs gateway`. Arguments and results are written only with `--audit-payloads`.
 - The original MCP configuration is copied at the start of a session; if the original changed during the session (`ENTANGLE-E0660`), the copy is kept until the first session after 30 days. `entangle agent host cleanup` removes session files.
 - `--entangle-tools` offers loaded plugins as MCP tools.
@@ -132,7 +133,7 @@ Tokens
 
 - Pairing: the final frame of the responder could be lost. Waiting for a pairing could outlast the code's expiry.
 - mDNS announces the bound address and follows interface changes; bad records are rejected; old sightings are removed. Advertised memory respects the cgroup limit.
-- Streams deliver what the executor sent before it went away, and no longer wait forever.
+- Streams: output that the executor sent before it closed the connection is delivered. Calls that read the next chunk, send input or finish input no longer wait forever when the stream ends at the same moment.
 - Changes to `config.toml` or the keyring made at the same time are all kept.
 - A native plugin with `host.docker-socket` starts when Docker is not running.
 - The `quickstart` sample input is valid, and a failed invocation fails the command.
@@ -143,7 +144,7 @@ Tokens
 ### Security
 
 - MCP gateway: a `tools/call` without an id is denied and audited; connections, header read time and audit size are limited.
-- Agent and native sandboxes: the child drops all capabilities, leaves the parent's keyrings and cannot create namespaces. `bwrap` is taken only from system directories.
+- Agent and native sandboxes: the child drops all capabilities and cannot create namespaces. A native plugin also leaves the parent's keyrings. `bwrap` is taken only from system directories.
 - The RPC socket requires a per-start token.
 - Project files and new user-level MCP servers need consent; so do all remote servers of a project.
 - Incoming connections are limited on iroh, LAN and tailnet; over iroh and LAN, a peer that is not paired is closed after the handshake. The number of dialled mDNS addresses is limited.
@@ -151,7 +152,7 @@ Tokens
 - Tokens with unknown or malformed content are refused; checks in a token may only compare the time.
 - Package files have size limits and must be regular files (`ENTANGLE-E0440`).
 - OCI: registry credentials from the environment are used only for `ENTANGLE_OCI_REGISTRY`.
-- Oversized answers count against integrity; streams cap the number of chunks.
+- An oversized answer lowers the reputation of the peer that sent it. Streams cap the number of chunks.
 - Exported traces leave out plugin output and error text unless `[telemetry.otlp] include_plugin_output` is set.
 - An imported identity key file is private from the start.
 - Dependencies updated within their version requirements.
@@ -162,9 +163,12 @@ Tokens
 - `Attested` integrity needs TEE hardware and returns `ENTANGLE-E0304`.
 - Native Windows.
 - The bubblewrap and Seatbelt paths have not been run on a real host.
-- No shared CPU or memory budget for the processes of a native plugin (no cgroups), no `RLIMIT_NPROC` or `RLIMIT_FSIZE`, no per-host `net.wan` allowlist.
+- No shared CPU or memory budget for the processes of a native plugin (no cgroups), no `RLIMIT_NPROC` or `RLIMIT_FSIZE`, no per-host `net.wan` allowlist for native plugins.
 - A capability revocation lasts until the plugin is unloaded and loaded again, or reloaded to another version.
-- Runtime lifecycle: a panic on the blocking pool exits the daemon; the `mesh.tailscale` accept loops are not supervised; no WIT `init`, `activate`, `idle` or `shutdown` exports; the old version's id answers with the new version after a hot reload.
+- A panic on the blocking pool exits the daemon.
+- The `mesh.tailscale` accept loops are not supervised.
+- No WIT `init`, `activate`, `idle` or `shutdown` exports.
+- After a hot reload, the old version's id answers with the new version.
 - Bridges, and requests from peers to the local inference server.
 - `entangle upgrade`.
 - `[node] data_dir` and `identity` (all files are under `~/.entangle`). `init` opens no firewall ports.
@@ -173,6 +177,7 @@ Tokens
 
 ### Earlier, before `43cdef5`
 
+- Runtime, `entangle` CLI, daemon, pairing, `mesh.local` discovery, one-shot tasks on a remote peer over iroh, and six catalog plugins (`compress`, `csv-stats`, `image-resize`, `json-query`, `markdown-html`, `qr-encode`).
 - Phase 1 architecture spec, tutorial, example plugins, Criterion benchmarks and the `.iterations/` sprint log.
 
 ## How releases work
