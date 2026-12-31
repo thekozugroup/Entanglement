@@ -59,7 +59,7 @@ each limit next to the measured time.
 | SIGKILL of the worker's daemon during a task, and a new start | 1.4 s | 0.4 s |
 | Restart of `tailscaled` | | 15.3 s |
 | 20 s without network | 0.1 s | 17.1 s |
-| `tailscale logout` and login of the worker | | 1.5 s |
+| `tailscale logout` and login of the worker | | 11.7 s |
 | Another IP address of the worker | 1.9 s | |
 | Restart of the relay (devices behind NAT) | 16.7 s | |
 

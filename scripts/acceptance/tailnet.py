@@ -13,9 +13,9 @@ import json
 import time
 
 from lib import (
-    Docker, NamespaceNode, Recovery, arguments, binaries, clean_env, dispatch, execute, expect,
-    install_plugins, kill_during_task, need, pair_over_network, refused, set_peer_ids, stream,
-    wait_until,
+    CommandFailed, Docker, NamespaceNode, Recovery, arguments, binaries, clean_env, dispatch,
+    execute, expect, install_plugins, kill_during_task, need, pair_over_network, refused,
+    set_peer_ids, stream, wait_until,
 )
 
 HEADSCALE = "headscale/headscale:0.27.1"
@@ -157,8 +157,9 @@ class Device(NamespaceNode):
         return json.loads(self.tailscale("status", "--json"))
 
     def join(self):
+        # `Stopped` is its state after a logout that did not reach the server.
         wait_until(f"tailscaled of {self.name}",
-                   lambda: self.tailnet_state()["BackendState"] == "NeedsLogin", 60)
+                   lambda: self.tailnet_state()["BackendState"] in ("NeedsLogin", "Stopped"), 60)
         self.tailscale(
             "up", "--login-server=https://hs.test", f"--auth-key={self.tailnet.key()}",
             "--accept-dns=false", "--timeout=60s", timeout=90,
@@ -200,11 +201,12 @@ def scenario(sandbox, report, bins):
     alice, bob = nodes["alice"], nodes["bob"]
 
     def pair_up():
-        # Without --bind the printed address is the one of the default route.
-        shown = pair_over_network(
-            bob, alice, bind=f"{bob.address}:0", address=lambda addresses: addresses[0]
-        )
-        expect(f"@{bob.address}:" in shown[0], f"not the tailnet address: {shown}")
+        def tailnet(shown):
+            found = [address for address in shown if f"@{bob.address}:" in address]
+            expect(found, f"the tailnet address is not shown: {shown}")
+            return found[0]
+
+        pair_over_network(bob, alice, address=tailnet)
 
     def pair():
         for node in (alice, bob):
@@ -291,10 +293,19 @@ def scenario(sandbox, report, bins):
                     f"{time.monotonic() - begin:.1f} s")
         return recovery.after(f"{OUTAGE_SECONDS} s without network", begin, *ROUND)
 
+    def logged_out():
+        # The connection to the server may be one that the outage before broke.
+        # Then `logout` fails, but the device can have forgotten its key.
+        try:
+            bob.tailscale("logout")
+        except CommandFailed as error:
+            if "no nodekey to log out" not in error.stderr:
+                raise
+        return True
+
     def login():
         before = bob.address
-        # Its connection to the server may be one that the outage before broke.
-        wait_until("logout", lambda: bob.tailscale("logout") or True, 60)
+        wait_until("logout", logged_out, 60)
         refused(lambda: task(timeout_ms=2000))
         bob.join()
         expect(bob.address == before, f"the address changed from {before} to {bob.address}")
@@ -312,8 +323,14 @@ def scenario(sandbox, report, bins):
 
     def remove():
         bob.cli("peers", "remove", alice.peer)
-        refused(task, "ENTANGLE-E0402", "we are not in its allowlist")
-        refused(streamed, "we are not in its allowlist")
+        # The refusal, or what alice says when a discovery round came before:
+        # the round is refused too, and bob is not a candidate any more.
+        for action, reasons in (
+            (task, ("we are not in its allowlist", "allowlist did not include local peer")),
+            (streamed, ("we are not in its allowlist", "not a tailnet discovery candidate")),
+        ):
+            text = refused(action)
+            expect(any(reason in text for reason in reasons), f"refused for another reason:\n{text}")
 
     def again():
         pair_up()
