@@ -15,7 +15,7 @@ use tracing::{debug, warn};
 
 use crate::admission::{refusal, Admitted, Gate, Slot, CLOSE_BUSY, CLOSE_IDLE};
 use crate::error::MeshIrohError;
-use crate::exchange::{self, Activity, ExchangeLimits, Progress, Watched};
+use crate::exchange::{self, Activity, ExchangeLimits, ProgressFor, Watched};
 use crate::framing::{read_frame, read_frame_within, write_frame, MIN_BODY_RATE};
 use crate::peer::IrohPeer;
 use crate::stream::FramedStream;
@@ -815,7 +815,7 @@ impl MeshRequest {
         std::mem::take(&mut self.payload)
     }
 
-    /// Send a frame that is not the answer (see [`Progress`]).
+    /// Send a frame that is not the answer (see [`Progress`](crate::Progress)).
     pub(crate) async fn send_progress(&mut self, frame: &[u8]) -> Result<(), MeshIrohError> {
         write_frame(&mut self.send, frame, self.max_frame_bytes).await
     }
@@ -864,14 +864,15 @@ where
 
 /// [`serve`] for handlers whose answer may take long.
 ///
-/// With `progress`, its frame is sent to the requester each time its
-/// interval passes before the handler is done, and the handler's future is
-/// dropped as soon as the requester is seen to be gone: the connection was
-/// closed or has timed out, or the requester gave the exchange up. The
-/// requester must expect the frame ([`ExchangeLimits::progress_frame`]).
+/// `progress` is asked for each request. With a [`Progress`](crate::Progress),
+/// its frame is sent to the requester each time its interval passes before
+/// the handler is done, and the handler's future is dropped as soon as the
+/// requester is seen to be gone: the connection was closed or has timed out,
+/// or the requester gave the exchange up. The requester must expect the frame
+/// ([`ExchangeLimits::progress_frame`]).
 pub async fn serve_with_progress<H, F>(
     transport: std::sync::Arc<MeshIroh>,
-    progress: Option<Progress>,
+    progress: Option<ProgressFor>,
     handler: H,
 ) where
     H: Fn(PeerId, Vec<u8>) -> F + Clone + Send + Sync + 'static,
@@ -895,6 +896,7 @@ pub async fn serve_with_progress<H, F>(
                     Ok(Some(mut req)) => {
                         served = served.saturating_add(1);
                         let peer = req.peer_id();
+                        let progress = progress.as_ref().and_then(|p| p(peer, req.payload()));
                         let work = handler(peer, req.take_payload());
                         if let Err(e) = exchange::answer(&conn, req, work, progress.as_ref()).await
                         {

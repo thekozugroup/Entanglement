@@ -31,6 +31,8 @@ struct Scripted {
     /// Never finishes connecting (a blackholed address): requests and
     /// stream opens neither answer nor fail.
     silent: bool,
+    /// Every request waits for one of this node's own places for ever.
+    full: bool,
     /// Connects at once, then takes this long to answer (a running task).
     runs_for: Option<Duration>,
     /// Takes this long to connect (a relayed dial), then answers.
@@ -60,6 +62,7 @@ impl Scripted {
             knows,
             script: Box::new(script),
             silent: false,
+            full: false,
             runs_for: None,
             connects_after: None,
             calls: AtomicUsize::new(0),
@@ -85,6 +88,13 @@ impl Scripted {
     fn silent(kind: TransportKind, knows: PeerId) -> Arc<Self> {
         Arc::new(Self {
             silent: true,
+            ..Arc::into_inner(Self::answering(kind, knows)).unwrap()
+        })
+    }
+
+    fn full(kind: TransportKind, knows: PeerId) -> Arc<Self> {
+        Arc::new(Self {
+            full: true,
             ..Arc::into_inner(Self::answering(kind, knows)).unwrap()
         })
     }
@@ -134,6 +144,10 @@ impl Link for Scripted {
         outbound: &Outbound<'_>,
     ) -> Result<Vec<u8>, LinkError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.full {
+            outbound.waiting_for_place(true);
+            std::future::pending::<()>().await;
+        }
         if self.silent {
             std::future::pending::<()>().await;
         }
@@ -287,6 +301,42 @@ async fn a_peer_known_on_several_transports_uses_the_negotiation_order() {
         .skipped
         .iter()
         .any(|s| s.transport == TransportKind::Local && s.reason.contains("not running")));
+}
+
+/// A request that only waits for one of this node's own places goes over the
+/// next transport after the connect deadline, and the first transport keeps
+/// its place in the order: it did not fail.
+#[tokio::test(start_paused = true)]
+async fn a_transport_without_a_free_place_is_not_demoted() {
+    let p = peer(1);
+    let local = Scripted::full(TransportKind::Local, p);
+    let ts = Scripted::answering(TransportKind::Tailscale, p);
+    let r = router(&[local.clone(), ts.clone()]);
+    for requests in 1..=2 {
+        let (_, kind) = r.request(p, b"x", None).await.unwrap();
+        assert_eq!(kind, TransportKind::Tailscale);
+        assert_eq!((local.calls(), ts.calls()), (requests, requests));
+    }
+    assert_eq!(r.plan(&p).candidates[0].transport, TransportKind::Local);
+}
+
+/// A link that reports that no place became free did not fail to connect.
+#[tokio::test]
+async fn a_shortage_of_places_is_not_reported_as_unreachable() {
+    let p = peer(1);
+    let waited = Duration::from_secs(30);
+    let full = Scripted::new(TransportKind::Iroh, p, move || {
+        Err(LinkError::NoPlace(waited))
+    });
+    let r = router(&[full]);
+    let err = r.request(p, b"x", None).await.unwrap_err();
+    assert_eq!(err.code(), "ENTANGLE-E0332", "{err}");
+    assert!(err.to_string().contains("within 30000ms"), "{err}");
+    let err = r
+        .open_stream(p, &stream_task(p), StreamOptions::default())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("ENTANGLE-E0332"), "{err}");
 }
 
 #[tokio::test]

@@ -16,10 +16,11 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
 
+use entangle_types::peer_id::PeerId;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
 
@@ -55,6 +56,11 @@ pub struct Progress {
     /// The frame. It must differ from every possible answer.
     pub frame: Vec<u8>,
 }
+
+/// Decides on the [`Progress`] of one request from who sent it and its
+/// payload, before the handler sees it. `None`: the requester hears nothing
+/// before the answer.
+pub type ProgressFor = Arc<dyn Fn(PeerId, &[u8]) -> Option<Progress> + Send + Sync>;
 
 /// The extra silence allowed after a request of `len` bytes was written: one
 /// second for each 256 KiB that can still be in send buffers, which hold a

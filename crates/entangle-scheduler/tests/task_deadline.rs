@@ -2,9 +2,10 @@
 //! missed deadline stops the work (spec §7.1 `deadline`, §7.6), over real
 //! `mesh.iroh` and `mesh.tailscale` transports on loopback.
 //!
-//! Every behaviour is checked on both transports. The intervals are scaled
-//! down: a worker says that it still runs a task every 250 ms (5 s in a
-//! daemon) and is taken for lost after 2 s of silence (20 s).
+//! Every behaviour is checked on both transports. In most tests the
+//! intervals are scaled down: a worker says that it still runs a task every
+//! 250 ms (1.5 s to 5 s in a daemon, by the timeout of the task) and is taken
+//! for lost after 2 s of silence (6 s to 20 s).
 //!
 //! A network that silently drops everything is, over `mesh.tailscale`, a proxy
 //! between the two nodes that stops forwarding and closes nothing. Over
@@ -27,7 +28,11 @@ use entangle_observability::catalog::names;
 use entangle_observability::Registry;
 use entangle_runtime::{Kernel, KernelConfig};
 use entangle_scheduler::transport::{DialTarget, Link, LinkError, Outbound, StreamIo};
-use entangle_scheduler::wire::{decode_response, encode_request, RemoteOutcome, RemoteRequest};
+use entangle_scheduler::wire::{
+    decode_request, decode_response, encode_request, encode_response, RemoteOutcome, RemoteRequest,
+    RemoteTaskResponse, RequestFrame,
+};
+use entangle_scheduler::work_unit::policy_hash;
 use entangle_scheduler::{
     CapabilityGate, DispatchError, Dispatcher, IrohLink, PeerDirectory, PolicyEnvelope,
     RemoteAttempt, RemoteDispatch, RemoteErrorCode, RemoteTaskServer, RetryCause, StaticAllowlist,
@@ -37,7 +42,7 @@ use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::errors::EntangleError;
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
-use entangle_types::task::{OneShotTask, RetryPolicy};
+use entangle_types::task::{IntegrityPolicy, OneShotTask, RetryPolicy, TaskId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
@@ -198,6 +203,16 @@ struct Worker {
 
 impl Worker {
     async fn start(via: Via, publisher: &IdentityKeyPair, submitter: PeerId) -> Self {
+        Self::start_with(via, publisher, submitter, Some(RUNNING)).await
+    }
+
+    /// [`Worker::start`] with another interval; `None`: the one of a daemon.
+    async fn start_with(
+        via: Via,
+        publisher: &IdentityKeyPair,
+        submitter: PeerId,
+        running: Option<Duration>,
+    ) -> Self {
         let public = publisher.public();
         let mut keyring = Keyring::new();
         keyring.add(TrustEntry {
@@ -217,15 +232,16 @@ impl Worker {
 
         let key = IdentityKeyPair::generate();
         let metrics = Registry::new();
-        let server = Arc::new(
-            RemoteTaskServer::new(
-                kernel,
-                Arc::new(StaticAllowlist::new().allow(submitter)),
-                Arc::new(CapabilityGate::for_identity(&key).expect("gate")),
-            )
-            .with_metrics(metrics.clone())
-            .with_running_interval(RUNNING),
-        );
+        let mut server = RemoteTaskServer::new(
+            kernel,
+            Arc::new(StaticAllowlist::new().allow(submitter)),
+            Arc::new(CapabilityGate::for_identity(&key).expect("gate")),
+        )
+        .with_metrics(metrics.clone());
+        if let Some(interval) = running {
+            server = server.with_running_interval(interval);
+        }
+        let server = Arc::new(server);
         let addr = serve(via, &key, Service::Tasks(Arc::clone(&server))).await;
         Self {
             peer_id: peer_of(&key),
@@ -356,11 +372,17 @@ impl Submitter {
         self.client_over(Arc::clone(&self.link))
     }
 
+    /// [`Submitter::client_over`] with the silence limit of [`SILENCE`].
     fn client_over(&self, link: Arc<dyn Link>) -> RemoteDispatch {
+        self.daemon_client_over(link).with_worker_silence(SILENCE)
+    }
+
+    /// A client with the settings of a daemon.
+    fn daemon_client_over(&self, link: Arc<dyn Link>) -> RemoteDispatch {
         let router = TransportRouter::new(self.peer_id)
             .with_link(link)
             .with_capability_tokens(Arc::new(self.tokens.clone()));
-        RemoteDispatch::with_router(Arc::new(router)).with_worker_silence(SILENCE)
+        RemoteDispatch::with_router(Arc::new(router))
     }
 }
 
@@ -531,6 +553,8 @@ over_both_transports!(
     a_task_may_run_longer_than_the_transports_request_timeout,
     a_silent_partition_is_noticed_and_may_be_retried,
     a_task_on_a_frozen_worker_is_retried_on_another,
+    a_lost_worker_leaves_time_for_a_retry_with_the_settings_of_a_daemon,
+    tasks_beyond_this_nodes_places_wait_and_control_frames_do_not,
     a_missed_deadline_stops_the_work,
     a_submitter_that_is_gone_stops_the_work,
     an_answer_is_read_up_to_the_tasks_own_limit,
@@ -592,7 +616,7 @@ async fn a_silent_partition_is_noticed_and_may_be_retried(via: Via) {
         Via::Tailscale => "ENTANGLE-E0329",
     };
     assert!(error.to_string().contains(code), "{error}");
-    assert_eq!(failed.cause, Some(RetryCause::LostAfterSend));
+    assert_eq!(failed.cause, Some(RetryCause::Silent));
     assert!(
         cut.elapsed() < Duration::from_secs(10),
         "{:?}",
@@ -603,9 +627,27 @@ async fn a_silent_partition_is_noticed_and_may_be_retried(via: Via) {
 /// A worker that took the task and then answers nothing at all is taken for
 /// lost, and the dispatcher runs the task on the other one.
 async fn a_task_on_a_frozen_worker_is_retried_on_another(via: Via) {
+    retried_after_a_frozen_worker(via, Some((RUNNING, SILENCE)), (10, 30_000)).await;
+}
+
+/// With the intervals that both sides compute from a timeout of 24 s, the
+/// frozen worker is given up after 8 s. That leaves enough of the timeout for
+/// a worker that needs 7 s, which is longer than it may be silent then.
+async fn a_lost_worker_leaves_time_for_a_retry_with_the_settings_of_a_daemon(via: Via) {
+    retried_after_a_frozen_worker(via, None, (7_000, 24_000)).await;
+}
+
+/// `scaled`: the running interval and the silence limit, `None` for those of
+/// a daemon. The task spins for `spin_ms` and has `timeout_ms`.
+async fn retried_after_a_frozen_worker(
+    via: Via,
+    scaled: Option<(Duration, Duration)>,
+    (spin_ms, timeout_ms): (u64, u64),
+) {
     let submitter = Submitter::start(via).await;
     let publisher = IdentityKeyPair::generate();
-    let worker = Worker::start(via, &publisher, submitter.peer_id).await;
+    let running = scaled.map(|(running, _)| running);
+    let worker = Worker::start_with(via, &publisher, submitter.peer_id, running).await;
 
     let frozen_key = IdentityKeyPair::generate();
     let asked = Arc::new(AtomicU64::new(0));
@@ -636,11 +678,11 @@ async fn a_task_on_a_frozen_worker_is_retried_on_another(via: Via) {
             cost,
         });
     }
-    let client = match via {
+    let link: Arc<dyn Link> = match via {
         Via::Iroh => {
             submitter.learn(&frozen_key, frozen).await;
             submitter.learn(&worker.key, worker.addr).await;
-            submitter.client()
+            Arc::clone(&submitter.link)
         }
         // One discovery round finds one of the two listeners, which differ
         // only by port, so each gets its own link behind a router.
@@ -652,13 +694,17 @@ async fn a_task_on_a_frozen_worker_is_retried_on_another(via: Via) {
                 .tokens
                 .paired_with(&worker.key, submitter.peer_id)
                 .expect("token");
-            submitter.client_over(Arc::new(EitherLink {
+            Arc::new(EitherLink {
                 first: Arc::clone(&submitter.link),
                 second: Arc::clone(&second.link),
                 _liveness: second._liveness,
-            }))
+            })
         }
     };
+    let mut client = submitter.daemon_client_over(link);
+    if let Some((_, silence)) = scaled {
+        client = client.with_worker_silence(silence);
+    }
     let metrics = Registry::new();
     let kernel = Arc::new(Kernel::new(KernelConfig::default(), Keyring::new()).expect("kernel"));
     let dispatcher = Dispatcher::new(pool, kernel, submitter.peer_id)
@@ -666,7 +712,7 @@ async fn a_task_on_a_frozen_worker_is_retried_on_another(via: Via) {
         .with_metrics(metrics.clone())
         .with_remote(Arc::new(client));
 
-    let mut task = spin(&worker.plugin, 10, 30_000);
+    let mut task = spin(&worker.plugin, spin_ms, timeout_ms);
     task.retry = RetryPolicy {
         max_attempts: 2,
         backoff_ms: 10,
@@ -687,6 +733,77 @@ async fn a_task_on_a_frozen_worker_is_retried_on_another(via: Via) {
         ),
         Some(1.0)
     );
+}
+
+/// A worker is busy with as many tasks as this node sends it at a time. A
+/// control frame still gets its answer at once. A further task waits: it runs
+/// when a place is free, and if its own deadline comes first, the error names
+/// this node's limit and does not take the worker for unreachable.
+async fn tasks_beyond_this_nodes_places_wait_and_control_frames_do_not(via: Via) {
+    let submitter = Submitter::start(via).await;
+    let key = IdentityKeyPair::generate();
+    let peer = peer_of(&key);
+    let running = Arc::new(AtomicU64::new(0));
+    let (finish, finished) = watch::channel(false);
+    let count = Arc::clone(&running);
+    let answer: RawAnswer = Arc::new(move |request| {
+        let (count, mut finished) = (Arc::clone(&count), finished.clone());
+        Box::pin(async move {
+            let answer = match decode_request(&request).expect("a request").frame {
+                RequestFrame::Control(control) => {
+                    RemoteTaskResponse::ack(control.task_id, policy_hash(&IntegrityPolicy::None))
+                }
+                RequestFrame::Task(task) => {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let _ = finished.wait_for(|finish| *finish).await;
+                    RemoteTaskResponse::ok(b"done".to_vec(), task.policy_hash)
+                }
+            };
+            encode_response(&answer).expect("encode")
+        })
+    });
+    let addr = serve(via, &key, Service::Raw(answer)).await;
+    submitter.learn(&key, addr).await;
+    // This worker sends no running frames.
+    let client = submitter.client().with_worker_silence(LIMIT);
+    let plugin: PluginId = "0123456789abcdef0123456789abcdef/demo@1.0.0"
+        .parse()
+        .expect("plugin id");
+    let start = |timeout_ms: u64| {
+        let (client, task) = (client.clone(), spin(&plugin, 0, timeout_ms));
+        tokio::spawn(async move { attempt(&client, &task, peer).await })
+    };
+
+    // Three quarters of the 16 connections that a peer accepts.
+    let busy: Vec<_> = (0..12).map(|_| start(60_000)).collect();
+    until("the places are taken", || {
+        running.load(Ordering::SeqCst) == 12
+    })
+    .await;
+
+    let late = start(2_000);
+    let patient = start(60_000);
+    client
+        .send_cancel(peer, TaskId::from_bytes([9; 16]), Duration::from_secs(10))
+        .await
+        .expect("a control frame does not wait behind tasks");
+
+    let late = within("the deadline", late).await.expect("no panic");
+    let error = late.result.expect_err("no place was free").to_string();
+    assert!(error.contains("ENTANGLE-E0332"), "{error}");
+    assert!(error.contains("this node's own limit"), "{error}");
+    assert_eq!(late.cause, None, "nothing is wrong with the worker");
+    assert_eq!(
+        running.load(Ordering::SeqCst),
+        12,
+        "no task was sent beyond the limit"
+    );
+
+    finish.send_replace(true);
+    for task in busy.into_iter().chain([patient]) {
+        let done = within("a task", task).await.expect("no panic");
+        assert_eq!(done.result.expect("an answer").output, b"done");
+    }
 }
 
 /// A link that waits a second before it connects for its first request, so
