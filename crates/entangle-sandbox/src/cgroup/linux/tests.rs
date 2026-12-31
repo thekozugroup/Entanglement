@@ -28,6 +28,28 @@ fn script(group: &InvocationGroup, script: &str) -> Command {
     cmd
 }
 
+/// A child of a group gets the default action back, whatever this process does.
+/// Needs no group: a plain file takes the place of `cgroup.procs`.
+#[test]
+fn a_child_does_not_inherit_the_ignored_sigttou() {
+    // SAFETY: as in `ignore_sigttou`, which needs a group.
+    unsafe { libc::signal(libc::SIGTTOU, libc::SIG_IGN) };
+    let ignored = |cmd: &mut Command| {
+        let out = cmd.args(["SigIgn", "/proc/self/status"]).output().unwrap();
+        let line = String::from_utf8(out.stdout).unwrap();
+        let mask = line.trim().strip_prefix("SigIgn:").unwrap().trim();
+        u64::from_str_radix(mask, 16).unwrap() & (1 << (libc::SIGTTOU - 1)) != 0
+    };
+    assert!(ignored(&mut Command::new("grep")));
+    let entry = GroupEntry {
+        procs: OpenOptions::new().write(true).open("/dev/null").unwrap(),
+    };
+    let mut child = Command::new("grep");
+    // SAFETY: `join` is async-signal-safe.
+    unsafe { child.pre_exec(move || entry.join()) };
+    assert!(!ignored(&mut child));
+}
+
 fn dir_of(group: &InvocationGroup) -> PathBuf {
     group.files().dir.clone()
 }

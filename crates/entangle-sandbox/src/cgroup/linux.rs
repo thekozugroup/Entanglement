@@ -587,6 +587,17 @@ impl InvocationGroup {
         self.files().kill();
     }
 
+    /// Ignore `SIGTTOU` in this process from now on, for a program that shares a
+    /// terminal with the group and counts its processor time. Which process
+    /// group is in the foreground, and whether a write from the background stops
+    /// the writer (`TOSTOP`), are settings of the terminal; with this the write
+    /// goes through. [`GroupEntry`] gives the child of a group the default
+    /// action back. Every other child inherits the setting.
+    pub fn ignore_sigttou(&self) {
+        // SAFETY: no handler is installed, and the arguments are valid.
+        unsafe { libc::signal(libc::SIGTTOU, libc::SIG_IGN) };
+    }
+
     fn cpu_limit_usec(&self) -> Option<u64> {
         Some(self.limits.cpu_time_secs?.saturating_mul(1_000_000))
     }
@@ -675,9 +686,11 @@ pub struct GroupEntry {
 }
 
 impl GroupEntry {
-    /// Move the calling process, a forked child, into the group.
-    /// Async-signal-safe.
+    /// Move the calling process, a forked child, into the group, and undo
+    /// [`InvocationGroup::ignore_sigttou`]. Async-signal-safe.
     pub(crate) fn join(&self) -> io::Result<()> {
+        // SAFETY: async-signal-safe, with valid arguments.
+        unsafe { libc::signal(libc::SIGTTOU, libc::SIG_DFL) };
         // SAFETY: a live descriptor and one byte; "0" is the writer itself.
         let n = unsafe { libc::write(self.procs.as_raw_fd(), c"0".as_ptr().cast(), 1) };
         match n {
