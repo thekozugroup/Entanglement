@@ -150,6 +150,10 @@ jobs:
             crates/entangle-host/fixtures-src/caps-probe
             crates/entangle-host/fixtures-src/stream-caps-probe
       # The docker plugin's tests use a fake Docker server, not the runner's.
+      # The tests of image-dehaze compare tiles with the whole image, which
+      # `entangle image` depends on. Its prebuilt component is not compared in this
+      # job, because it contains paths of the machine that built it. A test of
+      # `entangle image` checks that it was built from these sources.
       - name: Native tests of every catalog plugin
         run: |
           for manifest in plugins/*/Cargo.toml; do

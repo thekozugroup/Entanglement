@@ -7,6 +7,7 @@
 
 use std::io::{BufReader, Cursor, Read, Write};
 
+use entangle_types::task::OneShotTask;
 use png::{BitDepth, ColorType, ScaledFloat, SourceChromaticities};
 
 use super::error::{ImageError, Result};
@@ -118,10 +119,20 @@ impl Raster {
     /// The atmospheric light, by the definition in the README of the plugin:
     /// the brightest pixel among the 0.1 % with the highest dark channel.
     /// A histogram finds the lowest dark-channel value that still counts.
-    pub(super) fn atmosphere(&self) -> [u16; 3] {
+    ///
+    /// Pixels with an `alpha` of 0 are left out: nobody sees them, and their
+    /// colour is arbitrary.
+    pub(super) fn atmosphere(&self, alpha: Option<&[u16]>) -> [u16; 3] {
+        let visible = |index: usize| alpha.is_none_or(|a| a[index] != 0);
         let mut histogram = vec![0usize; 1 << 16];
-        self.visit_dark(|_, value| histogram[value as usize] += 1);
-        let mut left_at_cutoff = (self.samples.len() / 3 / 1000).max(1);
+        let mut count = 0;
+        self.visit_dark(|index, value| {
+            if visible(index) {
+                histogram[value as usize] += 1;
+                count += 1;
+            }
+        });
+        let mut left_at_cutoff = (count / 1000).max(1);
         let mut cutoff = 0;
         for (value, count) in histogram.into_iter().enumerate().rev() {
             if count >= left_at_cutoff {
@@ -132,7 +143,7 @@ impl Raster {
         }
         let mut best: Option<(u32, [u16; 3])> = None;
         self.visit_dark(|index, value| {
-            if value < cutoff || (value == cutoff && left_at_cutoff == 0) {
+            if !visible(index) || value < cutoff || (value == cutoff && left_at_cutoff == 0) {
                 return;
             }
             if value == cutoff {
@@ -295,6 +306,15 @@ impl Tile {
         let right = (self.x + self.width + border).min(self.image.0);
         let bottom = (self.y + self.height + border).min(self.image.1);
         (left, top, right - left, bottom - top)
+    }
+
+    /// The most bytes that a correct answer for this tile can have. The PNG
+    /// encoder stores pixels that do not shrink as they are, in blocks and
+    /// chunks whose headers take much less than the allowance.
+    pub(super) fn answer_limit(&self) -> u64 {
+        let (_, _, width, height) = self.with_border();
+        let pixels = (u64::from(width) * 6 + 1) * u64::from(height);
+        (pixels + pixels / 16 + 16 * 1024).min(OneShotTask::DEFAULT_MAX_OUTPUT_BYTES)
     }
 
     /// Read the answer of a machine and return the samples of the tile

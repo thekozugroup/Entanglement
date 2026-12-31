@@ -913,3 +913,22 @@ fn ci_tests_every_release_platform() {
         ]
     );
 }
+
+/// The plugins are not in the workspace, so their tests need a step. It covers
+/// every directory in `plugins/`; `entangle image` depends on the tests of one.
+#[test]
+fn ci_runs_the_tests_of_the_image_plugin() {
+    let doc = workflow("ci.yml");
+    let tests = step(
+        &doc["jobs"]["metric-plugins"],
+        "Native tests of every catalog plugin",
+    );
+    assert!(
+        tests.contains("for manifest in plugins/*/Cargo.toml; do")
+            && tests.contains("(cd \"$(dirname \"$manifest\")\" && cargo test --locked)"),
+        "{tests}"
+    );
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/image-dehaze/Cargo.toml");
+    assert!(manifest.is_file(), "{}", manifest.display());
+}

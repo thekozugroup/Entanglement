@@ -60,14 +60,14 @@ fn answer(raster: &Raster) -> Vec<u8> {
 fn the_atmosphere_matches_a_slow_reference_at_borders_and_with_ties() {
     for (w, h) in [(1, 1), (1, 23), (28, 1), (16, 15), (37, 81)] {
         let r = scene(w, h);
-        assert_eq!(r.atmosphere(), slow_atmosphere(&r), "{w} x {h}");
+        assert_eq!(r.atmosphere(None), slow_atmosphere(&r), "{w} x {h}");
     }
     // Two pixels count, all have the same dark channel: the first two are
     // taken, and the brighter of them wins.
     let mut r = Raster::new(50, 40, vec![12; 6000]).unwrap();
     r.samples[3] = 451;
     r.samples[6] = 65_535;
-    assert_eq!(r.atmosphere(), [451, 12, 12]);
+    assert_eq!(r.atmosphere(None), [451, 12, 12]);
 }
 
 /// Cutting an image into tiles with borders and putting the inner parts
@@ -84,6 +84,34 @@ fn tiles_put_together_give_the_image() {
         }
         assert_eq!(out, r, "tiles of {edge}");
     }
+}
+
+/// The limit that a worker gets for its answer. It has the encoder of the
+/// commands' own tiles, with the same settings.
+#[test]
+fn the_answer_limit_fits_the_largest_correct_answer() {
+    // Pixels that do not compress.
+    let mut state = 1u32;
+    let samples = (0..600 * 600 * 3)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u16
+        })
+        .collect();
+    let r = Raster::new(600, 600, samples).unwrap();
+    for edge in [16, 512, 600] {
+        let tile = r.tiles(edge)[0];
+        let answer = r.tile_request(&tile, [0; 3]).unwrap().len() as u64 - 10;
+        let limit = tile.answer_limit();
+        assert!(answer <= limit, "{edge}: {answer} of {limit}");
+        assert!(limit < answer * 9 / 8 + 20_000, "{edge}: {limit}");
+    }
+    // The largest tile stays within what every node accepts.
+    let r = Raster::new(1550, 1550, vec![0; 1550 * 1550 * 3]).unwrap();
+    let limit = r.tiles(raster::MAX_TILE_EDGE)[0].answer_limit();
+    assert!((1550 * 1550 * 6..=16 << 20).contains(&limit), "{limit}");
 }
 
 #[test]
@@ -209,7 +237,9 @@ fn a_png_comes_back_with_the_same_pixels_and_format() {
     let (info, data) = read_png(&photo.format.encode_png(&photo.raster).unwrap());
     assert_eq!((info.color_type, info.bit_depth), (Rgba, Eight));
     assert!(info.srgb.is_some());
-    assert_eq!(data, ramp);
+    // The first pixel has an alpha of 0: nobody sees its colour, which is white.
+    assert_eq!(data[..4], [255, 255, 255, 0]);
+    assert_eq!(data[4..], ramp[4..]);
 
     let deep: Vec<u8> = (0..=u16::MAX)
         .step_by(3)
@@ -233,12 +263,106 @@ fn a_png_comes_back_with_the_same_pixels_and_format() {
         .collect();
     assert_eq!(data, expected, "linear samples are not changed");
 
-    let profile = b"some profile".to_vec();
+    let profile = b"0123456789abcdefRGB and more".to_vec();
     let bytes = rgba.write(|i| i.icc_profile = Some(profile.clone().into()));
     let photo = Photo::decode(&bytes).unwrap();
     let (info, _) = read_png(&photo.format.encode_png(&photo.raster).unwrap());
     assert_eq!(info.icc_profile.as_deref(), Some(&profile[..]));
     assert!(info.srgb.is_none(), "it would contradict the profile");
+}
+
+/// A grey profile needs a grey image, and a profile that fits neither the
+/// source nor the result is left out.
+#[test]
+fn a_profile_is_kept_only_with_the_kind_of_image_it_describes() {
+    use png::{BitDepth::*, ColorType::*};
+    let ramp: Vec<u8> = (0..=255).flat_map(|v| [v, 255 - v]).collect();
+    let check = |color, data: &[u8], space: &[u8; 4], expected, kept: bool| {
+        let source = Png {
+            color,
+            depth: Eight,
+            size: ((data.len() / color.samples()) as u32, 1),
+            data,
+        };
+        let profile = [b"0123456789abcdef", &space[..], b" and more"].concat();
+        let bytes = source.write(|i| i.icc_profile = Some(profile.clone().into()));
+        let photo = Photo::decode(&bytes).unwrap();
+        let (info, out) = read_png(&photo.format.encode_png(&photo.raster).unwrap());
+        assert_eq!(info.color_type, expected, "{color:?}");
+        assert_eq!(info.icc_profile.as_deref(), kept.then_some(&profile[..]));
+        assert_eq!(info.srgb.is_none(), kept, "without a profile it is sRGB");
+        if expected == color {
+            assert_eq!(out, data);
+        }
+    };
+    check(Grayscale, &ramp, b"GRAY", Grayscale, true);
+    // Every pixel but the one with an alpha of 0, whose colour is not kept.
+    let visible = &ramp[..510];
+    check(GrayscaleAlpha, visible, b"GRAY", GrayscaleAlpha, true);
+    check(Grayscale, &ramp, b"RGB ", Rgb, true);
+    check(Grayscale, &ramp, b"CMYK", Rgb, false);
+    check(Rgb, &ramp[..510], b"GRAY", Rgb, false);
+}
+
+/// The chunk may stand before or after the pixels.
+#[test]
+fn the_orientation_of_a_png_is_found_wherever_it_is() {
+    let source = Png {
+        color: png::ColorType::Rgb,
+        depth: png::BitDepth::Eight,
+        size: (2, 1),
+        data: &[1, 2, 3, 4, 5, 6],
+    };
+    let exif = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    let before = source.write(|i| i.exif_metadata = Some(exif.to_vec().into()));
+    let mut after = source.write(|_| {});
+    let mut chunk = [b"eXIf", &exif[..]].concat();
+    chunk.extend(png_crc(&chunk).to_be_bytes());
+    chunk.splice(0..0, (exif.len() as u32).to_be_bytes());
+    // Before the last chunk, IEND, which has 12 bytes.
+    let end = after.len() - 12;
+    after.splice(end..end, chunk);
+    for bytes in [before, after] {
+        let raster = Photo::decode(&bytes).unwrap().raster;
+        assert_eq!((raster.width, raster.height), (1, 2));
+    }
+}
+
+/// What is under fully transparent pixels has no effect on those that can be
+/// seen.
+#[test]
+fn invisible_pixels_do_not_change_the_photo() {
+    let work = |hidden: [u8; 3]| {
+        let data: Vec<u8> = (0..64 * 64u32)
+            .flat_map(|i| match i % 64 {
+                x if x < 32 => [(x * 3) as u8, (i / 64) as u8, 90, 255],
+                _ => [hidden[0], hidden[1], hidden[2], 0],
+            })
+            .collect();
+        let source = Png {
+            color: png::ColorType::Rgba,
+            depth: png::BitDepth::Eight,
+            size: (64, 64),
+            data: &data,
+        };
+        let photo = Photo::decode(&source.write(|_| {})).unwrap();
+        let light = photo.raster.atmosphere(photo.format.alpha());
+        (photo.raster, light)
+    };
+    let (raster, light) = work([0, 0, 0]);
+    assert_eq!((raster, light), work([255, 255, 255]));
+    // The visible half by itself has the same light.
+    let half = work([7, 7, 7]).0;
+    let samples = half
+        .samples
+        .chunks(64 * 3)
+        .flat_map(|row| row[..32 * 3].to_vec())
+        .collect();
+    let half = Raster::new(32, 64, samples).unwrap();
+    assert_eq!(light, half.atmosphere(None));
+    // Nothing to see at all: any light will do.
+    let r = Raster::new(2, 1, vec![9; 6]).unwrap();
+    assert_eq!(r.atmosphere(Some(&[0, 0])), [0; 3]);
 }
 
 /// The middle grey of sRGB, 188, is half the light of white.
@@ -260,8 +384,12 @@ fn samples_are_converted_to_light() {
 /// The result has the profile, but none of the EXIF data.
 #[test]
 fn a_jpeg_is_turned_upright_and_loses_its_exif() {
-    let bytes = include_bytes!("../../../tests/fixtures/rotated.jpg");
-    let photo = Photo::decode(bytes).unwrap();
+    let mut bytes = include_bytes!("../../../tests/fixtures/rotated.jpg").to_vec();
+    // The text in place of a profile gets the mark of one for RGB images.
+    let text = b"not a real profile";
+    let at = bytes.windows(text.len()).position(|w| w == text).unwrap();
+    bytes[at + 16..at + 20].copy_from_slice(b"RGB ");
+    let photo = Photo::decode(&bytes).unwrap();
     let out = photo.format.encode_png(&photo.raster).unwrap();
     let (info, data) = read_png(&out);
     assert_eq!((info.width, info.height), (8, 16));
@@ -312,6 +440,48 @@ fn files_that_cannot_be_processed_are_refused_with_a_reason() {
     let mut crc = png_crc(&large[12..29]).to_be_bytes().to_vec();
     large.splice(29..33, crc.drain(..));
     refused(&large, "E0563");
+    // The same in a JPEG, where the size follows the frame marker: a side
+    // over the limit, and two sides that are allowed with too many pixels.
+    let frame = jpeg.windows(4).position(|w| w == [0xff, 0xc0, 0, 17]);
+    for size in [[0, 8, 0x9c, 0x40], [0x80, 0, 0x80, 0]] {
+        let mut large = jpeg.to_vec();
+        large[frame.unwrap() + 5..][..4].copy_from_slice(&size);
+        refused(&large, "E0563");
+    }
+}
+
+/// Names and messages of strangers do not reach the terminal as they are.
+#[test]
+fn control_characters_in_errors_are_escaped() {
+    let name = "x\u{1b}]0;title\u{7}\u{1b}[2K";
+    let io = || std::io::Error::other(name);
+    let errors = [
+        ImageError::Input(name.into()),
+        ImageError::Output(name.into()),
+        ImageError::Decode(name.into()),
+        ImageError::OutputExists {
+            path: name.into(),
+            reason: name.into(),
+        },
+        ImageError::RawConverter {
+            converter: name.into(),
+            reason: name.into(),
+        },
+        ImageError::Plugin(name.into()),
+        ImageError::Tile {
+            x: 0,
+            y: 0,
+            reason: name.into(),
+        },
+        ImageError::BadTile(name.into()),
+        ImageError::Busy(name.into()),
+        ImageError::io(Path::new(name))(io()),
+    ];
+    for error in errors {
+        let text = error.to_string();
+        assert!(!text.contains(char::is_control), "{text:?}");
+        assert!(text.contains("title"), "{text}");
+    }
 }
 
 /// CRC-32 as PNG uses it.
@@ -354,15 +524,15 @@ fn the_raw_converter_gets_the_photo_and_its_output_is_read() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let photo = tmp.path().join("a photo.nef");
-    std::fs::write(&photo, "sensor data\n").unwrap();
     // It must be able to read the photo, and it gets the documented options.
     let script = format!(
         r#"[ "$*" = "-4 -w -o 1 -Z - $7" ] || exit 3
+        case "$7" in *.nef) ;; *) exit 5 ;; esac
         read line < "$7" && [ "$line" = "sensor data" ] || exit 4
         {TWO_PIXELS}"#
     );
-    let raster = raw::develop(&converter(tmp.path(), &script), &photo).unwrap();
+    let converter = converter(tmp.path(), &script);
+    let raster = raw::develop(&converter, b"sensor data\n", Path::new("a photo.nef")).unwrap();
     assert_eq!((raster.width, raster.height), (2, 1));
     assert_eq!(raster.samples[0], u16::from_be_bytes(*b"ab"));
 }
@@ -375,22 +545,80 @@ fn the_raw_converter_is_confined() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let photo = tmp.path().join("photo.nef");
     let secret = tmp.path().join("identity.key");
-    std::fs::write(&photo, "x\n").unwrap();
     std::fs::write(&secret, "secret\n").unwrap();
     let blocked = |attack: &str| {
         let script = format!("{attack} 2>/dev/null && exit 9\n{TWO_PIXELS}");
-        raw::develop(&converter(tmp.path(), &script), &photo)
+        raw::develop(&converter(tmp.path(), &script), b"x\n", Path::new("p.nef"))
             .unwrap_or_else(|e| panic!("{attack} was possible: {e}"));
     };
     blocked(&format!("read line < '{}'", secret.display()));
     blocked("read line < /etc/passwd");
     blocked(&format!("(: > '{}/new')", tmp.path().display()));
-    blocked(&format!("(: >> '{}')", photo.display()));
+    blocked("(: >> \"$7\")");
     blocked("[ -n \"$HOME\" ]");
     assert!(!tmp.path().join("new").exists());
-    assert_eq!(std::fs::read(&photo).unwrap(), b"x\n");
+}
+
+/// What the converter prints as an error is bounded: only its beginning is
+/// kept, and none of it is written to a disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_flood_of_messages_from_the_raw_converter_is_dropped() {
+    use std::os::unix::fs::MetadataExt as _;
+    if no_sandbox() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let line = "m".repeat(4000);
+    let converter = converter(tmp.path(), &format!("while :; do echo {line} >&2; done"));
+    let work = std::thread::spawn(move || {
+        raw::develop_within(
+            &converter,
+            b"x\n",
+            Path::new("p.nef"),
+            Duration::from_secs(2),
+        )
+    });
+    // The largest file without a name that this process has open.
+    let mut largest = 0;
+    while !work.is_finished() {
+        for entry in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+            if let Ok(meta) = std::fs::metadata(entry.path()) {
+                if meta.is_file() && meta.nlink() == 0 {
+                    largest = largest.max(meta.len());
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let e = work.join().unwrap().unwrap_err().to_string();
+    assert!(e.contains("within 2 s"), "{e}");
+    assert!(largest < 100_000, "{largest} bytes in a file");
+}
+
+/// A converter from a package manager may read programs and libraries there,
+/// but not the data and the configuration that are next to them.
+#[test]
+fn a_raw_converter_may_read_only_the_program_parts_of_its_package_manager() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name);
+    for dir in ["Cellar/libraw/bin", "lib", "var/postgres", "etc", "real"] {
+        std::fs::create_dir_all(path(dir)).unwrap();
+    }
+    std::os::unix::fs::symlink(path("real"), path("opt")).unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let parts: &[&str] = &["bin", "lib", "opt", "Cellar"];
+    let converter = path("Cellar/libraw/bin/dcraw_emu");
+    assert_eq!(
+        raw::package_directories(&converter, &[("/elsewhere", &[]), (root, parts)]),
+        [path("lib"), path("Cellar")]
+    );
+    assert_eq!(
+        raw::package_directories(&converter, &[(root, &[])]),
+        [tmp.path()]
+    );
+    assert!(raw::package_directories(&converter, &[("/elsewhere", &[])]).is_empty());
 }
 
 #[test]
@@ -399,11 +627,10 @@ fn a_raw_converter_that_fails_is_reported() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let photo = tmp.path().join("photo.nef");
-    std::fs::write(&photo, "x\n").unwrap();
     let error = |script: &str, seconds: u64| {
         let converter = converter(tmp.path(), script);
-        raw::develop_within(&converter, &photo, Duration::from_secs(seconds))
+        let time = Duration::from_secs(seconds);
+        raw::develop_within(&converter, b"x\n", Path::new("p.nef"), time)
             .unwrap_err()
             .to_string()
     };
