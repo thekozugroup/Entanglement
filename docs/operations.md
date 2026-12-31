@@ -450,6 +450,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0050` | Multi-node mode with no trusted peer in `peers.toml` — daemon refuses to start (§5). |
 | `ENTANGLE-E0107` | `peers.toml` or `revoked-tokens.toml` exists but cannot be read or parsed. Until it is fixed, every peer (or every remote request) is refused (§21a). |
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
+| `ENTANGLE-E0214` | The artifact that this node has loaded under the plugin's id is not the component that the task names. Nothing ran. Load the same build on both nodes, or do not name a component. |
 | `ENTANGLE-E0218` | A task or a node states its resources wrongly (a number that is negative or not finite, more than 16 custom resources, a name that is not 1 to 64 characters of `a-z 0-9 . _ -`), or a task names more than 64 preferred nodes. |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
@@ -1182,6 +1183,11 @@ too. Both keys are optional; without them nothing is assumed. A key of the
 wrong type (`nondeterministic = "entropy"` instead of a list) does not stop
 the plugin from loading, but fails closed: `deterministic` is refused with
 E0470 naming the unreadable declaration.
+
+The hash maps of a plugin are not a source of differences: in a
+`deterministic` task `wasi:random/insecure-seed` returns a number that is
+computed from the input of the task, so a `HashMap` has the same order in
+every replica. In every other task the number is random.
 
 ### Workload presets
 

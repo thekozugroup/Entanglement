@@ -357,6 +357,11 @@ impl LoadedStreamPlugin {
         })
     }
 
+    /// The compiled component.
+    pub(crate) fn component(&self) -> &wasmtime::component::Component {
+        self.pre.instance_pre().component()
+    }
+
     pub(crate) fn migrate_pre(&self) -> Option<&crate::migrate::MigratePre> {
         self.migrate.as_ref()
     }
@@ -419,6 +424,7 @@ impl LoadedStreamPlugin {
             limits,
             &grants,
             self.caps.clone(),
+            None,
         )?;
         state.stream = Some(port);
         let watch = net_watch(self.caps.as_ref(), &self.plugin_id, &grants);

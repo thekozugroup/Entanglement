@@ -45,7 +45,7 @@ pub use engine::HostEngine;
 pub use errors::HostError;
 pub use metric::LoadedMetric;
 pub use migrate::MigrateOutcome;
-pub use plugin::{CompiledPlugin, LoadedPlugin, PluginRunResult};
+pub use plugin::{CompiledPlugin, LoadedPlugin, PluginRunResult, RunOptions};
 pub use runtime_kind::{check_runtime_kind, ArtifactKind, DeclaredRuntime};
 pub use state::HostState;
 pub use stream::{

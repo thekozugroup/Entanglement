@@ -83,6 +83,7 @@ pub(crate) async fn run(
         ResourceLimits::default(),
         &grants,
         caps.cloned(),
+        None,
     )?;
     let mut store = Store::new(engine.engine(), state);
     store.limiter(|s| &mut s.limits);

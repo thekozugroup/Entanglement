@@ -41,6 +41,20 @@ pub enum RuntimeError {
     )]
     PluginDisabled(PluginId),
 
+    /// The artifact loaded under this id is not the one the call asks for.
+    /// Nothing ran.
+    #[error(
+        "ENTANGLE-E0214: the artifact loaded here for {plugin} is not the component the call \
+         asks for ({}...)",
+        &hex::encode(expected)[..16]
+    )]
+    ComponentMismatch {
+        /// The plugin that was invoked.
+        plugin: PluginId,
+        /// The BLAKE3 digest the call asks for.
+        expected: [u8; 32],
+    },
+
     /// No plugin with this id is currently loaded.
     #[error("plugin not loaded: {0}")]
     NotLoaded(PluginId),
@@ -172,4 +186,59 @@ pub enum RuntimeError {
          finished when the drain time was over"
     )]
     Stopped(PluginId),
+}
+
+impl RuntimeError {
+    /// Whether the plugin itself failed: it returned an error, trapped, or
+    /// ended without an answer. A timeout, a resource limit, a call that was
+    /// stopped or refused, and a fault of the host are not its failure.
+    pub fn is_plugin_failure(&self) -> bool {
+        use crate::native::NativeError;
+        use entangle_host::HostError;
+        use entangle_sandbox::SupervisorError;
+        matches!(
+            self,
+            Self::Host(HostError::Trap(_) | HostError::PluginReturnedError(_))
+                | Self::Native(NativeError::Supervisor(
+                    SupervisorError::PluginError(_) | SupervisorError::NoResponse { .. }
+                ))
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use entangle_host::HostError;
+    use entangle_sandbox::SupervisorError;
+
+    #[test]
+    fn only_an_error_or_a_crash_is_a_failure_of_the_plugin() {
+        let native = |e: SupervisorError| RuntimeError::Native(e.into());
+        for (error, expected) in [
+            (HostError::PluginReturnedError("no".into()).into(), true),
+            (HostError::Trap(anyhow::anyhow!("unreachable")).into(), true),
+            (native(SupervisorError::PluginError("no".into())), true),
+            (
+                native(SupervisorError::NoResponse {
+                    status: "exit 1".into(),
+                    stderr_tail: String::new(),
+                }),
+                true,
+            ),
+            (HostError::Timeout(5).into(), false),
+            (
+                HostError::ResourceExhausted(anyhow::anyhow!("memory")).into(),
+                false,
+            ),
+            (
+                native(SupervisorError::Spawn(std::io::Error::other("no"))),
+                false,
+            ),
+            (native(SupervisorError::Protocol("no".into())), false),
+        ] {
+            let error: RuntimeError = error;
+            assert_eq!(error.is_plugin_failure(), expected, "{error}");
+        }
+    }
 }

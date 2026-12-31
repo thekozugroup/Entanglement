@@ -54,7 +54,7 @@
 //! On top of that the executor clamps what an authorized peer can ask for:
 //! the timeout is capped ([`MAX_REMOTE_TASK_TIMEOUT_MS`]) so a caller cannot
 //! pin a worker indefinitely, input and output sizes are capped, and the task
-//! always runs with [`IntegrityPolicy::None`] — exactly once — so a caller
+//! always runs exactly once, whatever its integrity policy is, so a caller
 //! cannot request N replicas and amplify one frame into N executions.
 //!
 //! # Integrity envelope (INV-INT-1)
@@ -82,7 +82,6 @@
 //!
 //! [`ALPN_SCHEDULER`]: entangle_mesh_iroh::ALPN_SCHEDULER
 //! [`MeshTransport`]: entangle_mesh_iroh::MeshTransport
-//! [`IntegrityPolicy::None`]: entangle_types::task::IntegrityPolicy::None
 //! [`TransportRouter`]: crate::transport::TransportRouter
 
 use std::collections::{HashMap, HashSet};
@@ -1545,8 +1544,15 @@ impl RemoteTaskServer {
             // Always exactly one execution. The caller's integrity policy is
             // *its* verification concern; honouring a peer-named policy here
             // would let one frame request N executions. The policy travelled
-            // only to be verified (INV-INT-1) and audited.
-            integrity: IntegrityPolicy::None,
+            // only to be verified (INV-INT-1) and audited. The one thing taken
+            // from it is that a `Deterministic` run gets the hash seed that
+            // every replica of the task gets.
+            integrity: match envelope.policy() {
+                IntegrityPolicy::Deterministic { .. } => {
+                    IntegrityPolicy::Deterministic { replicas: 1 }
+                }
+                _ => IntegrityPolicy::None,
+            },
             timeout_ms,
             // Retrying is the submitter's decision; one frame is one run.
             retry: entangle_types::task::RetryPolicy::never(),
@@ -1574,23 +1580,6 @@ impl RemoteTaskServer {
             "scheduler: executing task for remote peer"
         );
 
-        // The component that will answer for the plugin id (after a hot
-        // reload, the version that replaced it), recorded for the caller's
-        // audit when it asked.
-        let component = if report_component {
-            self.kernel
-                .resolve(&task.plugin)
-                .and_then(|id| self.kernel.loaded_source(&id))
-                .and_then(|source| {
-                    let mut digest = [0u8; 32];
-                    hex::decode_to_slice(&source.artifact_digest, &mut digest)
-                        .ok()
-                        .map(|()| digest)
-                })
-        } else {
-            None
-        };
-
         // A `Cancel` control frame from the caller stops the run at its
         // next await point.
         let result = tokio::select! {
@@ -1617,15 +1606,16 @@ impl RemoteTaskServer {
         }
 
         match result {
-            Ok(output) => {
-                let actual = output.len() as u64;
+            Ok(out) => {
+                let actual = out.output.len() as u64;
                 if actual > output_cap {
                     return RemoteTaskResponse::err(
                         RemoteErrorCode::OutputTooLarge,
                         format!("output of {actual} bytes exceeds the {output_cap} byte limit"),
                     );
                 }
-                RemoteTaskResponse::ok(output, observed).with_component(component)
+                RemoteTaskResponse::ok(out.output, observed)
+                    .with_component(report_component.then_some(out.component))
             }
             Err(RuntimeError::NotLoaded(id)) => RemoteTaskResponse::err(
                 RemoteErrorCode::PluginNotLoaded,

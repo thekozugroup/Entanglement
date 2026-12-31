@@ -1777,15 +1777,14 @@ impl Dispatcher {
     /// One replica on the local kernel: exactly one invocation, no policy
     /// applied (verification happens in the acceptance pipeline).
     async fn local_replica(&self, task: &OneShotTask, envelope: &PolicyEnvelope) -> ReplicaResult {
-        let component = self.local_component(&task.plugin);
         let outcome = self
             .kernel
-            .invoke(&task.plugin, &task.input, task.timeout_ms)
+            .invoke_once(task)
             .await
-            .map(|bytes| ReplicaBytes {
-                bytes,
+            .map(|out| ReplicaBytes {
+                bytes: out.output,
                 observed_policy_hash: envelope.recompute_hash(),
-                component,
+                component: Some(out.component),
             })
             .map_err(DispatchError::from);
         ReplicaResult {
@@ -1793,15 +1792,6 @@ impl Dispatcher {
             remote: false,
             outcome,
         }
-    }
-
-    /// BLAKE3 of the artifact this node's kernel would run for `plugin`
-    /// (the version answering for it after a hot reload).
-    fn local_component(&self, plugin: &entangle_types::plugin_id::PluginId) -> Option<[u8; 32]> {
-        let source = self.kernel.loaded_source(&self.kernel.resolve(plugin)?)?;
-        let mut digest = [0u8; 32];
-        hex::decode_to_slice(&source.artifact_digest, &mut digest).ok()?;
-        Some(digest)
     }
 
     /// One replica on `peer`. Only called when a transport is configured.

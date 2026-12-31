@@ -360,15 +360,14 @@ impl Dispatcher {
         } else {
             // Enforce the task's policy on the local kernel (TrustedExecutor
             // allowlist, Deterministic { 0 | 1 } as a single invocation).
-            let component = self.local_component(&task.plugin);
             let outcome = self
                 .kernel
                 .invoke_with_integrity(task, self.local_peer_id)
                 .await
-                .map(|bytes| ReplicaBytes {
-                    bytes,
+                .map(|out| ReplicaBytes {
+                    bytes: out.output,
                     observed_policy_hash: ctx.envelope.recompute_hash(),
-                    component,
+                    component: Some(out.component),
                 })
                 .map_err(DispatchError::from);
             ReplicaResult {
