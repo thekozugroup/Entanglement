@@ -57,6 +57,11 @@ docker exec entangled entangle config set mesh.local.enabled true
 docker restart entangled
 ```
 
+This does not pair any device. Pairing is a separate step, see
+[First steps](#first-steps); run the `entangle` command in the container. On Docker
+Desktop for macOS, discovery in the container does not reach the LAN; run `entangled`
+outside Docker there.
+
 `scripts/install.sh` and Homebrew install a published release, so they do not work
 yet. All install paths: [`docs/install.md`](./docs/install.md).
 

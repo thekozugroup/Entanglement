@@ -160,15 +160,25 @@ Each item has tests in the workspace. Details are in
   while running calls finish on the old one. Lazy activation, idle teardown and a
   cache of compiled components exist.
 - `entangle security set-max-tier` saves a new tier ceiling before it applies it.
-  Affected plugins get a drain time (10 s by default) and are then stopped.
+  Lowering it unloads the plugins above it, after a question or with
+  `--force-unload`. A call or stream of a wasm plugin that runs on a network grant is
+  stopped at once (`ENTANGLE-E0511`). Other running calls get a drain time (10 s by
+  default) and are then stopped. The unloaded plugins are added to
+  `[plugins] disabled`. To use one again, raise the ceiling, run
+  `entangle plugins enable` and load it.
 - Native plugins run in a Linux sandbox: Landlock, seccomp, user and network
   namespaces, `no_new_privs`, resource limits. A host without a sandbox primitive
   refuses them (`ENTANGLE-E0700`) unless the operator allows it.
 - `plugins/docker` lets an agent list containers, read logs, and run, start, stop
-  and remove its own containers from images that the operator named.
+  and remove its own containers from images that the operator named. Without a
+  `docker.toml` that names images, no image runs. By default the plugin may read the
+  logs of every container on the host; `logs = "own"` limits this to its own.
 - Installs work from the catalog, an OCI registry, a mirror, an `https://` URL, a
   file, or an offline pack (`entangle pack`). Downgrades need a flag.
-- The same source gives the same package bytes wherever the checkout is.
+- With the default build options, the same source and signing key give the same
+  package bytes wherever the checkout is. With `plugins build --cosign` the bytes
+  differ at every signing, and `--threads` above 1 can give other bytes than the
+  default. Packages built on different hosts have not been compared yet.
   `plugins verify --rebuild [--clone]` compares a rebuild with the package.
 
 ### Pairing and trust
@@ -219,6 +229,9 @@ Each item has tests in the workspace. Details are in
   most 3 attempts in all by default (`--max-attempts`). A task that a worker answered
   with an error, or that ran into its timeout, is not retried. A missed deadline
   cancels the work.
+- A peer listed in `[scheduler] peers` stays a candidate while it is switched off. A
+  task placed on it is retried on another worker and fails with `ENTANGLE-E0402` if
+  there is none.
 - Slow tasks can get a backup copy (`[scheduler] speculation`, off by default).
 - `--workload a|b|b-federated|c` sets presets for `compute dispatch`;
   `compute stream` accepts only `a`.
@@ -229,8 +242,11 @@ Each item has tests in the workspace. Details are in
 - Integrity policies: `Deterministic` (majority of equal hashes from distinct
   workers), `SemanticEquivalent` (a signed metric plugin compares the outputs) and
   `TrustedExecutor`. By default 1 % of the results accepted under the first
-  two are checked again. These checks can lower a peer's reputation; they never
-  change a result that was already returned.
+  two are selected to be checked again. These checks can lower a peer's reputation;
+  they never change a result that was already returned. There is no check if this
+  node's own plugin runtime produced the output or agreed with it, if no other
+  executor is available, or if 4 checks run already (the default of
+  `spot_check_max_concurrent`).
 
 ### Agents
 
@@ -265,7 +281,7 @@ Each item has tests in the workspace. Details are in
 | Faults | A panic in work that a plugin call handed to another thread, or in the host while a metric plugin compares results, stops the daemon instead of failing the call. The `tailscale` accept loops are not supervised |
 | Revocation | It is local: other nodes are not told. Removing a publisher key does not stop its loaded plugins. A task that runs when its submitter loses its trust runs to its end, and so does a stream over `local` or `iroh`. Over `tailscale` with the default `acl-mode`, a stream of a removed or revoked peer ends at the next record from that peer (`ENTANGLE-E0648`) |
 | Revocation of a capability | For wasm plugins, `capability.fetch` is refused at once and a running call that has network access is stopped within about 50 ms. Storage is withdrawn from the next call on. A native plugin is refused from its next call on; a call that already runs keeps its access. The grant returns when the plugin is loaded again; `deny_capabilities` denies for good |
-| Pairing | `entangle pair` over the network and `entangle diag pair` open their own endpoint with the default public relays of n0, the company behind iroh. `[mesh] transports`, `[scheduler] relay` and `relay_urls` do not change that; `entangle pair --manual` uses no network. Tokens from pairing have no expiry date. The tailnet is not searched for devices to pair; its address can be given with `--peer` |
+| Pairing | Each side is asked to confirm the fingerprints, unless `--yes` is given. A refusal in `entangle pair` is not sent to the other device; a pairing already stored there must be removed by hand with `entangle peers remove`. `entangle pair` over the network and `entangle diag pair` open their own endpoint with the default public relays of n0, the company behind iroh. `[mesh] transports`, `[scheduler] relay` and `relay_urls` do not change that; `entangle pair --manual` uses no network. Tokens from pairing have no expiry date. The tailnet is not searched for devices to pair; its address can be given with `--peer` |
 | `iroh` | A peer is found only by a configured address, not by its node id. The relay address is copied by hand. Relay fallback was tested with a local relay. By default the daemon uses the public relays of n0 while `iroh` is on; `relay_urls` names others and `relay = false` turns relays off. Pairing does not follow these settings, see above |
 | Placement | Load and cost of a peer are not measured. Peers known only from the tailnet or the configuration count as one core without memory or accelerators. The plugin must already be loaded on the worker |
 | Version mix | Nodes with different scheduler wire versions refuse each other's tasks (`ENTANGLE-E0330`); update them together |
@@ -279,7 +295,7 @@ Each item has tests in the workspace. Details are in
 | Backup | Plugins, their data and the publisher keys made with `entangle keys gen` (`~/.entangle/publishers/`) are not in the archive; `config.toml` is only with `--include-config` |
 | Logs and traces | The daemon's buffers are in memory and are empty after a restart |
 | Reproducible packages | Native packages are compared only on the same kind of host. WIT written inline in Rust macros is not checked for exact versions |
-| Tier ceiling | `config reload` applies only `max_tier_allowed`; other settings need a restart |
+| Changing settings | `config reload` applies only `max_tier_allowed`. `[plugins] disabled` is read again at each plugin load. Other daemon settings need a restart |
 | Windows | WSL2 only, and no CI job runs there |
 
 ## Not built yet
@@ -309,7 +325,9 @@ Planned. If a part of an item exists already, the item says so.
 
 **Mesh**
 
-- Pairing that either side can reject; device search on the tailnet
+- Telling the other device when a pairing is refused. Each side can refuse already,
+  but the other side may have stored the pairing
+- Device search on the tailnet when pairing
 - Expiry and renewal of pairing tokens; measured membership
 - Replacing the identity key of a node while keeping its pairings
 - Dialling a peer by node id through a lookup service that the operator chooses
