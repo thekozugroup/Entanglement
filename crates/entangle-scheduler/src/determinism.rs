@@ -83,7 +83,7 @@ pub(crate) fn judged_here(
 #[derive(Debug)]
 pub(crate) enum NotRun {
     /// It has not loaded what the task asks for.
-    Kernel(RuntimeError),
+    Kernel(Box<RuntimeError>),
     /// Two runs of what it has loaded may differ.
     Policy(SubmitError),
 }
@@ -92,10 +92,10 @@ impl NotRun {
     /// What a worker answers.
     pub fn code(&self) -> RemoteErrorCode {
         match self {
-            Self::Kernel(RuntimeError::ComponentMismatch { .. }) => {
-                RemoteErrorCode::ComponentMismatch
-            }
-            Self::Kernel(_) => RemoteErrorCode::PluginNotLoaded,
+            Self::Kernel(e) => match **e {
+                RuntimeError::ComponentMismatch { .. } => RemoteErrorCode::ComponentMismatch,
+                _ => RemoteErrorCode::PluginNotLoaded,
+            },
             Self::Policy(_) => RemoteErrorCode::Nondeterministic,
         }
     }
@@ -129,13 +129,14 @@ pub(crate) fn component_to_run(
         return Ok(component);
     }
     let Some(source) = judged_here(kernel, plugin, component.as_ref()) else {
-        return Err(NotRun::Kernel(match component {
+        let refusal = match component {
             Some(expected) if kernel.resolve(plugin).is_some() => RuntimeError::ComponentMismatch {
                 plugin: plugin.clone(),
                 expected,
             },
             _ => RuntimeError::NotLoaded(plugin.clone()),
-        }));
+        };
+        return Err(NotRun::Kernel(Box::new(refusal)));
     };
     check_declaration(plugin, &source).map_err(NotRun::Policy)?;
     if !assumed {

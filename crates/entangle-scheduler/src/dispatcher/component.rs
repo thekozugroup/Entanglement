@@ -13,7 +13,7 @@ use crate::integrity::ReplicaReport;
 impl From<NotRun> for DispatchError {
     fn from(refusal: NotRun) -> Self {
         match refusal {
-            NotRun::Kernel(e) => e.into(),
+            NotRun::Kernel(e) => (*e).into(),
             NotRun::Policy(e) => e.into(),
         }
     }
@@ -26,7 +26,7 @@ impl Dispatcher {
     pub(super) fn checked_here<'a>(
         &self,
         task: &'a OneShotTask,
-    ) -> Result<Cow<'a, OneShotTask>, DispatchError> {
+    ) -> Result<Cow<'a, OneShotTask>, NotRun> {
         let component = component_to_run(
             &self.kernel,
             &task.plugin,
