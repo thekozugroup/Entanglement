@@ -875,6 +875,10 @@ pub(crate) async fn ensure_initialised(
         println!("Already initialized at {}.", dir.display());
         return Ok(());
     }
+    // Before any question and any write.
+    for path in [&id_path, &cfg_path, &peers_path, &kr_path] {
+        is_present(path)?;
+    }
 
     // Every question (and every tailnet check), and the config.toml to
     // write checked as the daemon loads it, before anything is written. An
@@ -920,7 +924,7 @@ pub(crate) async fn ensure_initialised(
     println!("  {}", write_config(&answers, &cfg_path, &peers_path)?);
 
     // --- peers.toml ---
-    if !peers_path.exists() {
+    if !is_present(&peers_path)? {
         write_peers_stub(&peers_path)?;
         println!("  Wrote {} (empty)", peers_path.display());
     } else {
@@ -988,6 +992,21 @@ pub(crate) async fn ensure_initialised(
     }
 
     Ok(())
+}
+
+/// Whether there is a file at `path`. An error if that cannot be told, or if
+/// `path` is a link to a file that does not exist: the target can be on a
+/// volume that is not mounted, so init must not create a new file for it.
+fn is_present(path: &Path) -> anyhow::Result<bool> {
+    entangle_fsutil::FileStamp::of(path)
+        .map(|stamp| stamp.is_some())
+        .with_context(|| {
+            format!(
+                "init cannot use {}: bring its file back (is the volume mounted?) or remove it, \
+                 then run init again",
+                path.display()
+            )
+        })
 }
 
 /// The import arm: write `pem_path` as this device's identity, asking before
