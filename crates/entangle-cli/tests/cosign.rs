@@ -234,6 +234,47 @@ fn a_requirement_that_names_nobody_is_refused_not_ignored() {
     assert!(e.contains("ENTANGLE-E0231"), "{e}");
 }
 
+/// A config.toml that cannot be read, here a link that leads nowhere, may name
+/// another cosign program. The one from `PATH` is not run in its place.
+#[test]
+fn build_cosign_does_not_guess_the_program_of_a_config_it_cannot_read() {
+    let alice = IdentityKeyPair::from_seed(&[1; 32]);
+    let m = Machine::new(&alice, "");
+    let home = m.home.path();
+    std::fs::write(home.join("key.pem"), alice.to_pem()).unwrap();
+    std::fs::write(
+        home.join("entangle.toml"),
+        "[plugin]\nid = \"x/hello@0.1.0\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n",
+    )
+    .unwrap();
+    std::fs::write(home.join("hello.wasm"), b"\0asm\x01\x00\x00\x00 one").unwrap();
+    let mut path = vec![stand_in().parent().unwrap().to_owned()];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let path = std::env::join_paths(path).unwrap();
+    let build = || {
+        m.command(&["plugins", "build", "--cosign"])
+            .arg(home)
+            .arg("--key")
+            .arg(home.join("key.pem"))
+            .arg("--wasm")
+            .arg(home.join("hello.wasm"))
+            .env("SIGN_AS", format!("{IDENTITY} {ISSUER}"))
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    ok(&build());
+
+    let config = home.join(".entangle/config.toml");
+    std::fs::remove_file(&config).unwrap();
+    std::os::unix::fs::symlink("gone.toml", &config).unwrap();
+    let e = err(&build());
+    assert!(
+        e.contains("config.toml") && e.contains("symbolic link"),
+        "{e}"
+    );
+}
+
 #[test]
 fn build_cosign_puts_the_bundle_into_the_archive_and_a_changed_build_drops_it() {
     let script = stand_in();
@@ -288,45 +329,4 @@ fn build_cosign_puts_the_bundle_into_the_archive_and_a_changed_build_drops_it() 
     let e = err(&build(true, ""));
     assert!(e.contains("did not sign"), "{e}");
     assert!(!dist.join("plugin.wasm.sig.sigstore").exists());
-}
-
-/// A config.toml that cannot be read, here a link that leads nowhere, may name
-/// another cosign program. The one from `PATH` is not run in its place.
-#[test]
-fn build_cosign_does_not_guess_the_program_of_a_config_it_cannot_read() {
-    let alice = IdentityKeyPair::from_seed(&[1; 32]);
-    let m = Machine::new(&alice, "");
-    let home = m.home.path();
-    std::fs::write(home.join("key.pem"), alice.to_pem()).unwrap();
-    std::fs::write(
-        home.join("entangle.toml"),
-        "[plugin]\nid = \"x/hello@0.1.0\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n",
-    )
-    .unwrap();
-    std::fs::write(home.join("hello.wasm"), b"\0asm\x01\x00\x00\x00 one").unwrap();
-    let mut path = vec![stand_in().parent().unwrap().to_owned()];
-    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let path = std::env::join_paths(path).unwrap();
-    let build = || {
-        m.command(&["plugins", "build", "--cosign"])
-            .arg(home)
-            .arg("--key")
-            .arg(home.join("key.pem"))
-            .arg("--wasm")
-            .arg(home.join("hello.wasm"))
-            .env("SIGN_AS", format!("{IDENTITY} {ISSUER}"))
-            .env("PATH", &path)
-            .output()
-            .unwrap()
-    };
-    ok(&build());
-
-    let config = home.join(".entangle/config.toml");
-    std::fs::remove_file(&config).unwrap();
-    std::os::unix::fs::symlink("gone.toml", &config).unwrap();
-    let e = err(&build());
-    assert!(
-        e.contains("config.toml") && e.contains("symbolic link"),
-        "{e}"
-    );
 }

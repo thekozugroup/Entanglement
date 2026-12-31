@@ -275,7 +275,7 @@ connection counts only after it has presented the token. It has 10 seconds for
 that, its first line must be the token, and of more than 128 connections without
 the token the oldest is closed. So a process that can connect but cannot read the
 token cannot keep `entangle` commands out by holding connections open. While it
-opens new ones without pause, commands can still fail: they wait up to 2 seconds
+opens new ones without pause, commands can still fail: they wait a few seconds
 for a place in the queue of the socket, and their connection can be the oldest
 one that is closed. Stop that process and repeat the command.
 
