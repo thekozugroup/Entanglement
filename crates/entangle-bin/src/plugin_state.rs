@@ -50,7 +50,7 @@ use std::time::Duration;
 const RESTORE_COSIGN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// When [`retry_unchecked`] tries first; the wait doubles up to
-/// [`RETRY_MAX`].
+/// `RETRY_MAX`.
 pub const RETRY_FIRST: Duration = Duration::from_secs(30);
 
 /// The longest wait between two tries of [`retry_unchecked`].
