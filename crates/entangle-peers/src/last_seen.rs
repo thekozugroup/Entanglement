@@ -143,7 +143,7 @@ impl PeerStore {
         let mut times = read(&path);
         let changed = apply(&mut times);
         if changed > 0 {
-            times.retain(|peer_id, _| peers.contains_key(peer_id));
+            times.retain(|peer_id, _| list.peers.contains_key(peer_id));
             write(&path, &times)?;
         }
         Ok(changed)
