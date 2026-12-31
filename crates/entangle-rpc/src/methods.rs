@@ -571,9 +571,40 @@ pub struct CapabilityGrantInfo {
     /// Outstanding broker grant ids (`granted` only).
     #[serde(default)]
     pub grant_ids: Vec<u64>,
+    /// The same grants with the way each was given (`granted` only). Empty
+    /// when the daemon is older than this field.
+    #[serde(default)]
+    pub grants: Vec<GrantDetail>,
     /// Why the capability is denied (`denied` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+impl CapabilityGrantInfo {
+    /// Set the scope of every grant that the daemon left out because it is
+    /// the same as [`params`](Self::params).
+    pub fn fill_scopes(&mut self) {
+        for g in &mut self.grants {
+            if g.scope.is_none() {
+                g.scope = Some(self.params.clone());
+            }
+        }
+    }
+}
+
+/// One outstanding grant of a capability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantDetail {
+    /// Broker grant id, also in [`CapabilityGrantInfo::grant_ids`].
+    pub grant_id: u64,
+    /// How the grant was given: `load`, `fetch`, `capability-token` or
+    /// `host`. A newer daemon may send other names.
+    pub method: String,
+    /// What the grant covers. Left out on the wire when it equals
+    /// [`CapabilityGrantInfo::params`], because a plugin can hold many grants
+    /// of one capability with a long list of hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// Parameters for the `perms/revoke` RPC method.

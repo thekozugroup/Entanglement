@@ -105,6 +105,11 @@ async fn perms_list_shows_grants_denials_and_revocations() {
     assert_eq!(local_cap["state"], "granted", "{local_cap}");
     assert_eq!(local_cap["params"], "scope=plugin mode=rw");
     assert_eq!(local_cap["grant_ids"].as_array().unwrap().len(), 1);
+    // The method is named; the scope is left out because it equals `params`.
+    assert_eq!(
+        local_cap["grants"],
+        serde_json::json!([{ "grant_id": local_cap["grant_ids"][0], "method": "load" }])
+    );
     let wan = cap(p, "net.wan");
     assert_eq!(wan["state"], "denied", "{wan}");
     assert_eq!(wan["params"], "hosts=api.example.com:443");

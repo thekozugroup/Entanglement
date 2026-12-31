@@ -29,7 +29,39 @@ fn required(p: &Path, what: &str) -> Result<PathBuf, AgentSandboxError> {
 /// the Landlock ruleset builder of the native path is reused unchanged. Every
 /// path is canonical and exists (the builder treats profile paths as
 /// required).
+///
+/// No path of it, not even a system directory, reaches a control group file
+/// system: there the agent could lift the limits of its session, or leave its
+/// group.
 pub(crate) fn granted(profile: &AgentProfile) -> Result<SandboxProfile, AgentSandboxError> {
+    granted_outside(profile, crate::cgroup::overlaps_mount)
+}
+
+/// `cgroups` tells whether a resolved path reaches the control groups.
+fn granted_outside(
+    profile: &AgentProfile,
+    cgroups: impl Fn(&Path) -> bool,
+) -> Result<SandboxProfile, AgentSandboxError> {
+    let outside = |named: &Path, real: PathBuf| {
+        if cgroups(&real) {
+            return Err(AgentSandboxError::Path {
+                path: named.to_path_buf(),
+                reason: "it is, contains or lies in the cgroup file system, where the agent could \
+                         lift its limits"
+                    .into(),
+            });
+        }
+        Ok(real)
+    };
+    // The entries that exist, resolved.
+    let system = |paths: &[&str]| -> Result<Vec<PathBuf>, AgentSandboxError> {
+        paths
+            .iter()
+            .map(Path::new)
+            .filter_map(|path| Some((path, existing(path)?)))
+            .map(|(path, real)| outside(path, real))
+            .collect()
+    };
     // What the agent of an earlier session could write: a link there is not
     // followed to a grant.
     let roots = profile.link_roots();
@@ -46,21 +78,17 @@ pub(crate) fn granted(profile: &AgentProfile) -> Result<SandboxProfile, AgentSan
     }
     let program = required(&profile.program, "agent executable")?;
     let project = required(&profile.project_dir, "project directory")?;
+    let project = outside(&profile.project_dir, project)?;
     let mut p = SandboxProfile::new(program).network(Network::Open);
     p.resolved = true;
-    let mut rx: Vec<PathBuf> = Vec::new();
+    let mut rx = system(AGENT_SYSTEM_READ_EXEC)?;
     let mut rw: Vec<PathBuf> = vec![project.clone()];
-    rx.extend(
-        AGENT_SYSTEM_READ_EXEC
-            .iter()
-            .filter_map(|s| existing(Path::new(s))),
-    );
-    rw.extend(
-        AGENT_SYSTEM_READ_WRITE
-            .iter()
-            .filter_map(|s| existing(Path::new(s))),
-    );
-    rw.extend(temp_dirs(&roots).iter().filter_map(|t| existing(t)));
+    rw.extend(system(AGENT_SYSTEM_READ_WRITE)?);
+    for path in temp_dirs(&roots) {
+        if let Some(real) = existing(&path) {
+            rw.push(outside(&path, real)?);
+        }
+    }
     for (list, paths) in [
         (&mut rx, &profile.read_only),
         (&mut rw, &profile.read_write),
@@ -78,7 +106,8 @@ pub(crate) fn granted(profile: &AgentProfile) -> Result<SandboxProfile, AgentSan
             // Resolved once: between a check and a second look at the path, a
             // program of an earlier session could change it.
             match resolve_outside(path, &roots) {
-                Ok(real) => list.extend(real.exists().then_some(real)),
+                Ok(real) if real.exists() => list.push(outside(path, real)?),
+                Ok(_) => {}
                 Err(link) => {
                     return refuse(format!(
                         "{} is a symbolic link in a directory that agents can write; name the \
@@ -97,11 +126,7 @@ pub(crate) fn granted(profile: &AgentProfile) -> Result<SandboxProfile, AgentSan
         p.read_write.push(path.clone());
     }
     p.read_exec.extend(rx);
-    p.devices.extend(
-        AGENT_SYSTEM_DEVICES
-            .iter()
-            .filter_map(|s| existing(Path::new(s))),
-    );
+    p.devices.extend(system(AGENT_SYSTEM_DEVICES)?);
     Ok(p)
 }
 
@@ -142,6 +167,33 @@ mod tests {
             Network::Open,
             "name resolution files must be readable"
         );
+    }
+
+    /// Neither what the user named nor what every agent gets.
+    #[test]
+    fn no_entry_of_the_allowlist_reaches_a_control_group_mount() {
+        let dir = || tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let (project, read, write) = (dir(), dir(), dir());
+        let ap = AgentProfile::new("/bin/sh", project.path())
+            .read_only(read.path())
+            .read_write(write.path());
+        granted_outside(&ap, |_| false).unwrap();
+        for entry in ["/tmp", "/var/tmp", "/dev/shm", "/usr", "/dev/pts"]
+            .iter()
+            .map(Path::new)
+            .chain([project.path(), read.path(), write.path()])
+        {
+            let Some(real) = existing(entry) else {
+                continue;
+            };
+            let mount = real.join("groups");
+            let err = granted_outside(&ap, |p| mount.starts_with(p))
+                .unwrap_err()
+                .to_string();
+            let start = format!("ENTANGLE-E0682: agent sandbox path {}:", entry.display());
+            assert!(err.starts_with(&start), "{err}");
+            assert!(err.contains("cgroup file system"), "{err}");
+        }
     }
 
     /// A path in a directory that agents can write may have been replaced by

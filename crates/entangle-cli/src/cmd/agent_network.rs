@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use entangle_agent_host::adapters::Adapter;
 use entangle_sandbox::egress::{
     EgressHost, EgressLimits, EgressOptions, EgressScope, Refusals, UpstreamProxy,
@@ -32,13 +32,11 @@ pub(crate) enum Net {
 /// known yet. Checks every entry and the user's own proxy, so that a mistake
 /// is reported before anything is started.
 pub(crate) fn options(adapter: &dyn Adapter, flags: &[String]) -> Result<EgressOptions> {
-    let configured = match crate::config::load(&crate::config::config_path()) {
-        Ok(config) => config.agent.allow_hosts,
-        Err(e) => {
-            eprintln!("warning: [agent] allow_hosts is not used: {e:#}");
-            Vec::new()
-        }
-    };
+    let path = crate::config::config_path();
+    let configured = crate::config::load(&path)
+        .with_context(|| format!("reading [agent] allow_hosts from {}", path.display()))?
+        .agent
+        .allow_hosts;
     let (upstream, ignored) = UpstreamProxy::from_env(|name| std::env::var(name).ok())
         .map_err(|e| anyhow::anyhow!("{e}. Pass --net open to let the agent use it itself"))?;
     if !ignored.is_empty() {

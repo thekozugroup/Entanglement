@@ -52,6 +52,7 @@ pub mod mesh_iroh;
 pub mod mesh_tailnet;
 pub mod methods;
 pub mod metrics_server;
+pub mod native_limits;
 pub mod obs;
 pub mod ownership;
 pub mod perms;

@@ -124,6 +124,12 @@ pub enum ValidationError {
     /// [`crate::lifecycle`]).
     #[error("ENTANGLE-E0780: invalid [lifecycle]: {0}")]
     InvalidLifecycle(String),
+
+    /// ENTANGLE-E0967: the `[limits]` table has an unknown key, a value of the
+    /// wrong type or out of range, or belongs to a wasm plugin (see
+    /// [`crate::limits`]).
+    #[error("ENTANGLE-E0967: invalid [limits]: {0}")]
+    InvalidLimits(String),
 }
 
 // ── Public API ───────────────────────────────────────────────────────────────

@@ -2,7 +2,8 @@
 //! decision is audited and counted with its reason.
 
 use entangle_broker::{
-    AuditEvent, Broker, BrokerError, BrokerPolicy, CapabilityPattern, GrantState,
+    AuditEvent, Broker, BrokerError, BrokerPolicy, CapabilityPattern, GrantMethod, GrantRef,
+    GrantState,
 };
 use entangle_manifest::{schema::Manifest, validate::validate, ValidatedManifest};
 use entangle_observability::catalog::names;
@@ -114,11 +115,119 @@ fn grant_declared_grants_all_but_operator_denied_capabilities() {
                 "{status:?}"
             ),
             _ => assert!(
-                matches!(&status.state, GrantState::Granted { grant_ids } if grant_ids.len() == 1),
+                matches!(&status.state, GrantState::Granted { grants } if grants.len() == 1),
                 "{status:?}"
             ),
         }
     }
+}
+
+/// Every grant carries how it was given and what it covers, in the audit event
+/// and in the report that `entangle perms list` shows.
+#[test]
+fn a_grant_names_its_method_and_scope() {
+    let broker = Broker::new(BrokerPolicy::default());
+    let m = manifest(
+        "methods",
+        r#"
+"compute.cpu" = {}
+"net.wan" = { hosts = ["a.example.com:443", "b.example.com:8443"] }
+"#,
+    );
+    let id = m.plugin_id.clone();
+    let wan = m
+        .capabilities
+        .iter()
+        .find(|c| c.key() == "net.wan")
+        .unwrap()
+        .clone();
+    broker.register_plugin(m).unwrap();
+
+    let load = broker
+        .grant_declared(&id)
+        .unwrap()
+        .granted
+        .into_iter()
+        .find(|g| g.kind == wan)
+        .unwrap()
+        .grant_id;
+    let fetch = broker.grant_by_key(&id, "net.wan").unwrap().grant_id;
+    let host = broker.grant(&id, &wan).unwrap().grant_id;
+
+    let scope = "hosts=a.example.com:443,b.example.com:8443";
+    assert_eq!(scope, wan.params());
+    let expected = [
+        (load, GrantMethod::Load),
+        (fetch, GrantMethod::Fetch),
+        (host, GrantMethod::Host),
+    ]
+    .map(|(id, method)| GrantRef {
+        id,
+        method,
+        scope: scope.to_owned(),
+    });
+    let report = broker.capability_report(&id).unwrap();
+    let state = &report.iter().find(|s| s.capability == wan).unwrap().state;
+    assert_eq!(
+        *state,
+        GrantState::Granted {
+            grants: expected.to_vec()
+        }
+    );
+
+    let logged: Vec<GrantRef> = broker
+        .audit_log()
+        .snapshot()
+        .into_iter()
+        .filter_map(|e| match e {
+            AuditEvent::CapabilityGranted {
+                capability,
+                method,
+                scope,
+                grant_id: id,
+                ..
+            } if capability.starts_with("net.wan") => Some(GrantRef { id, method, scope }),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(logged, expected);
+}
+
+/// The log has the method and the scope as fields, not only in the text of the
+/// event.
+#[test]
+fn the_log_has_method_and_scope_as_fields() {
+    #[derive(Clone, Default)]
+    struct Out(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Out {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let out = Out::default();
+    let writer = out.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let broker = Broker::new(BrokerPolicy::default());
+        let m = manifest("logged", r#""storage.local" = { mode = "ro" }"#);
+        let id = m.plugin_id.clone();
+        broker.register_plugin(m).unwrap();
+        broker.grant_by_key(&id, "storage.local").unwrap();
+    });
+    let log = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+    let line = log
+        .lines()
+        .find(|l| l.contains("CapabilityGranted"))
+        .unwrap_or_else(|| panic!("no grant in {log}"));
+    assert!(line.contains(r#""method":"fetch""#), "{line}");
+    assert!(line.contains(r#""scope":"scope=plugin mode=ro""#), "{line}");
 }
 
 /// Family patterns deny every member; a direct grant of a denied capability
