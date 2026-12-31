@@ -36,7 +36,9 @@ pub mod listing_state;
 pub mod offline;
 pub mod package;
 pub mod reference;
+// For tests of this crate and of entangle-cli: no program is built with it.
 #[cfg(feature = "testing")]
+#[path = "../tests/support/testing.rs"]
 pub mod testing;
 pub mod types;
 

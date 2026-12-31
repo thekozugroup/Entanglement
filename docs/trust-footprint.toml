@@ -9,6 +9,9 @@
 #
 # Counted: non-blank, non-comment Rust lines under `<crate>/src`, excluding
 # `#[cfg(test)]` items, `tests.rs` files and anything under a `tests/` dir.
+# A module that only the tests of several crates use (`entangle_oci::testing`, a
+# registry for tests) lives under `tests/` too, behind a feature of its crate
+# that only `[dev-dependencies]` may turn on (tools/xtask/tests/loc_budget.rs).
 # Changing the budget or the crate list is a spec-level decision.
 
 budget = 25000

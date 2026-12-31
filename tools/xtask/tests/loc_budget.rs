@@ -110,3 +110,60 @@ fn missing_listed_crate_is_an_error() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("crates/zzz"));
 }
+
+/// Test support that several crates use is behind the feature `testing` and is
+/// not counted, so nothing but a test may turn that feature on.
+#[test]
+fn no_program_is_built_with_test_support() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let is_testing = |feature: &toml::Value| {
+        let feature = feature.as_str().unwrap();
+        feature == "testing" || feature.ends_with("/testing")
+    };
+    let any = |list: Option<&toml::Value>| {
+        list.and_then(toml::Value::as_array)
+            .is_some_and(|features| features.iter().any(is_testing))
+    };
+    let mut seen = 0;
+    let manifests = ["crates", "tools", "plugins"]
+        .into_iter()
+        .flat_map(|dir| std::fs::read_dir(root.join(dir)).unwrap())
+        .map(|entry| entry.unwrap().path().join("Cargo.toml"))
+        .chain([root.join("Cargo.toml")])
+        .filter(|path| path.is_file());
+    for path in manifests {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let manifest: toml::Table = text.parse().unwrap();
+        let mut tables = vec![&manifest];
+        tables.extend(manifest.get("workspace").and_then(toml::Value::as_table));
+        let targets = manifest.get("target").and_then(toml::Value::as_table);
+        let targets = targets.into_iter().flat_map(|t| t.values());
+        tables.extend(targets.filter_map(toml::Value::as_table));
+        for table in tables {
+            for key in ["dependencies", "build-dependencies"] {
+                let dependencies = table.get(key).and_then(toml::Value::as_table);
+                for (name, dependency) in dependencies.into_iter().flatten() {
+                    assert!(
+                        !any(dependency.get("features")),
+                        "{}: [{key}] {name}",
+                        path.display()
+                    );
+                }
+            }
+            let dev = table
+                .get("dev-dependencies")
+                .and_then(toml::Value::as_table);
+            seen += dev.map_or(0, |dev| {
+                dev.values().filter(|d| any(d.get("features"))).count()
+            });
+        }
+        let features = manifest.get("features").and_then(toml::Value::as_table);
+        for (name, list) in features.into_iter().flatten() {
+            assert!(!any(Some(list)), "{}: feature {name}", path.display());
+        }
+    }
+    assert!(
+        seen >= 2,
+        "the tests of entangle-oci and entangle-cli use it"
+    );
+}
