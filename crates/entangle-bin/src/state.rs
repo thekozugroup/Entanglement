@@ -78,6 +78,8 @@ pub struct DaemonState {
     /// The config.toml whose `[plugins] disabled` list is re-read before each
     /// plugin load; `None` (tests) keeps the kernel's startup list.
     pub config_path: Option<std::path::PathBuf>,
+    /// Why the last re-read of `config_path` failed; empty after a good one.
+    config_error: Arc<parking_lot::Mutex<String>>,
     /// The plugin-state file rewritten after every change to the loaded
     /// set (spec §2.1); `None` (tests) persists nothing.
     pub plugin_state: Option<Arc<crate::plugin_state::PluginStateStore>>,
@@ -117,6 +119,7 @@ impl DaemonState {
             diag: MeshDiagSources::default(),
             started_at: Instant::now(),
             config_path: None,
+            config_error: Arc::default(),
             plugin_state: None,
             logs: LogHub::default(),
             traces: TraceStore::default(),
@@ -165,16 +168,25 @@ impl DaemonState {
     /// Sync the kernel's disabled-plugin list with config.toml (see
     /// [`DaemonState::with_config_path`]). An unreadable or invalid file keeps
     /// the previous list: a broken edit never re-enables a disabled plugin.
+    /// Idle precompilation calls this every minute, so a failure is logged
+    /// once per cause.
     pub fn refresh_disabled_plugins(&self) {
         let Some(path) = &self.config_path else {
             return;
         };
-        match crate::config::load_config(path) {
-            Ok(cfg) => self.kernel.set_disabled_plugins(cfg.plugins.disabled),
-            Err(e) => tracing::warn!(
-                path = %path.display(), error = %e,
+        let error = match crate::config::load_config(path) {
+            Ok(cfg) => {
+                self.kernel.set_disabled_plugins(cfg.plugins.disabled);
+                String::new()
+            }
+            Err(e) => e.to_string(),
+        };
+        let previous = std::mem::replace(&mut *self.config_error.lock(), error.clone());
+        if !error.is_empty() && error != previous {
+            tracing::warn!(
+                path = %path.display(), %error,
                 "cannot re-read [plugins] disabled; keeping the previous list"
-            ),
+            );
         }
     }
 

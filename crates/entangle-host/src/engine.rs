@@ -63,14 +63,7 @@ impl HostEngine {
     /// sets its own store deadline. Fuel consumption is disabled in favour of
     /// wall-clock timeouts (spec §2).
     pub fn new() -> anyhow::Result<Self> {
-        let mut cfg = Config::new();
-        cfg.wasm_component_model(true);
-        // async_support is deprecated in wasmtime 43 (async is always on); omitted.
-        // We cap execution via epoch deadlines + a tokio backstop, not fuel (spec v6 §2).
-        cfg.consume_fuel(false);
-        cfg.epoch_interruption(true);
-        cfg.max_wasm_stack(MAX_WASM_STACK_BYTES);
-        let engine = Engine::new(&cfg).context("create wasmtime engine")?;
+        let engine = Engine::new(&Self::config()).context("create wasmtime engine")?;
 
         // Build the linker once: WASI p2 + entangle:plugin imports. This was
         // previously rebuilt per invocation and dominated invoke latency.
@@ -134,6 +127,26 @@ impl HostEngine {
             linker: Arc::new(linker),
             _epoch_ticker: Arc::new(EpochTickerGuard { stop }),
         })
+    }
+
+    fn config() -> Config {
+        let mut cfg = Config::new();
+        cfg.wasm_component_model(true);
+        // async_support is deprecated in wasmtime 43 (async is always on); omitted.
+        // We cap execution via epoch deadlines + a tokio backstop, not fuel (spec v6 §2).
+        cfg.consume_fuel(false);
+        cfg.epoch_interruption(true);
+        cfg.max_wasm_stack(MAX_WASM_STACK_BYTES);
+        cfg
+    }
+
+    /// An engine that generates the same code as [`HostEngine::engine`], on
+    /// the calling thread only. It is for compiling, not for running: nothing
+    /// advances its epoch.
+    pub(crate) fn single_threaded_compiler() -> wasmtime::Result<Engine> {
+        let mut cfg = Self::config();
+        cfg.parallel_compilation(false);
+        Engine::new(&cfg)
     }
 
     /// Returns a reference to the underlying [`Engine`].
