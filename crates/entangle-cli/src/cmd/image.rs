@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use entangle_rpc::{Client, RpcError};
+use entangle_scheduler::integrity::MAX_REPLICAS;
 use entangle_scheduler::{Dispatcher, WorkerPool};
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
@@ -35,7 +36,7 @@ use super::logs::escape_controls;
 use crate::{config, daemon_not_running_error};
 use batch::{Existing, Item, Items, Record, Records};
 use error::{ImageError, Result};
-use photo::Photo;
+use photo::{Format, Photo};
 use raster::{Raster, DEFAULT_TILE_EDGE, MAX_TILE_EDGE, MIN_TILE_EDGE};
 use workers::Workers;
 
@@ -104,10 +105,11 @@ struct DehazeArgs {
     #[arg(long = "allow", value_name = "PEER")]
     allow: Vec<String>,
 
-    /// Have every tile processed by this many machines, and accept it only if
-    /// most of them agree. The scheduler chooses the machines.
+    /// Have every tile processed by this many different machines, and accept
+    /// it only if most of them agree. The scheduler chooses the machines. A
+    /// photo fails if fewer are available.
     #[arg(long, value_name = "N", conflicts_with = "allow",
-          value_parser = clap::value_parser!(u8).range(2..))]
+          value_parser = clap::value_parser!(u8).range(2..=i64::from(MAX_REPLICAS)))]
     replicas: Option<u8>,
 
     /// Id of the image-dehaze plugin. Default: the one that is loaded.
@@ -442,13 +444,16 @@ async fn in_process(args: &DehazeArgs) -> anyhow::Result<Workers> {
 impl Job {
     /// Process one photo. `true` when an up-to-date result was kept.
     async fn process(&self, item: &Item) -> Result<(Record, bool)> {
-        let source = read_source(&item.input)?;
+        let (source, mode) = item.read()?;
+        let source_name = item.source()?;
         let input_blake3 = blake3::hash(&source).to_hex().to_string();
         let plugin = self.workers.plugin.to_string();
+        let mut outdated = None;
         if let Some(records) = &self.records {
-            match records.existing(item, self.resume, &plugin, &input_blake3)? {
+            match records.existing(item, self.resume, &plugin, &source_name, &input_blake3)? {
                 Existing::UpToDate(record) => return Ok((*record, true)),
-                Existing::Missing | Existing::Outdated => {}
+                Existing::Outdated(record) => outdated = Some(record),
+                Existing::Missing => {}
             }
         }
 
@@ -459,37 +464,43 @@ impl Job {
         {
             Some(converter) => {
                 let (converter, input) = (converter.clone(), item.input.clone());
-                blocking(move || raw::develop(&converter, &input).map(Photo::developed)).await?
+                blocking(move || raw::develop(&converter, &source, &input).map(Photo::developed))
+                    .await?
             }
             None => blocking(move || Photo::decode(&source)).await?,
         };
         let Photo { raster, format } = photo;
         let size = (raster.width, raster.height);
-        let (clear, workers) = self.render(raster).await?;
+        let format = Arc::new(format);
+        let (clear, workers) = self.render(raster, Arc::clone(&format)).await?;
         let result = blocking(move || format.encode_png(&clear)).await?;
 
         let record = Record::new(
             plugin,
-            &item.input,
-            &item.output,
+            item,
+            source_name,
             input_blake3,
             &result,
             size,
             workers,
         );
         match &self.records {
-            Some(records) => records.store(item, &record, &result)?,
-            None => batch::write_result(&item.output, &result)?,
+            Some(records) => records.store(item, &record, &result, mode, outdated.as_deref())?,
+            None => batch::write_result(item, &result, mode)?,
         }
         Ok((record, false))
     }
 
     /// Have all tiles processed; the result and the tiles per machine.
-    async fn render(&self, raster: Raster) -> Result<(Raster, BTreeMap<String, usize>)> {
+    async fn render(
+        &self,
+        raster: Raster,
+        format: Arc<Format>,
+    ) -> Result<(Raster, BTreeMap<String, usize>)> {
         let mut clear = Raster::new(raster.width, raster.height, vec![0; raster.samples.len()])?;
         let raster = Arc::new(raster);
         let source = Arc::clone(&raster);
-        let atmosphere = blocking(move || Ok(source.atmosphere())).await?;
+        let atmosphere = blocking(move || Ok(source.atmosphere(format.alpha()))).await?;
         let mut counts = BTreeMap::new();
         // Dropped on the first error, which ends the tiles still in work.
         let mut active = JoinSet::new();
@@ -513,13 +524,6 @@ impl Job {
             *counts.entry(done.peer).or_insert(0) += 1;
         }
     }
-}
-
-fn read_source(path: &Path) -> Result<Vec<u8>> {
-    entangle_fsutil::read_state_file(path, batch::MAX_FILE)
-        .and_then(|contents| contents.ok_or_else(|| std::io::ErrorKind::NotFound.into()))
-        .map(|contents| contents.bytes)
-        .map_err(ImageError::io(path))
 }
 
 /// Run `work` on a thread for blocking work. A panic in it, for example of an

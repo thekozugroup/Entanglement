@@ -7,7 +7,7 @@
 //! | Replace a file so a crash leaves the old or the new content | [`atomic_write`], [`write_private_atomically`] |
 //! | Change a file without losing another process's change | [`FileLock`] around read, change and write |
 //! | Notice that another process replaced a file | [`FileStamp`] |
-//! | Read a file whose size and type are not trusted | [`read_regular`], [`read_state_file`] |
+//! | Read a file whose size and type are not trusted | [`read_regular`], [`read_state_file`], [`read_open_file`] |
 //!
 //! The locks are advisory: they protect only against writers that take them
 //! too.
@@ -273,10 +273,18 @@ pub fn read_regular(path: &Path, max_len: u64) -> io::Result<Vec<u8>> {
 fn read_limited(path: &Path, max_len: u64, flags: libc::c_int) -> io::Result<Contents> {
     // O_NONBLOCK: opening a FIFO without a writer would wait for one. It has
     // no effect on a regular file.
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(flags | libc::O_NONBLOCK)
         .open(path)?;
+    read_open_file(file, path, max_len)
+}
+
+/// Read a file that the caller has opened, for example relative to a directory
+/// handle: at most `max_len` bytes, and only a regular file. `path` is only
+/// used in error messages. Open it with `O_NONBLOCK`, so that a FIFO does not
+/// block the caller before this check.
+pub fn read_open_file(mut file: File, path: &Path, max_len: u64) -> io::Result<Contents> {
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(refused(path, "is not a regular file"));
