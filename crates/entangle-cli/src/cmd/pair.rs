@@ -568,8 +568,16 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
     } else {
         eprintln!("\n(no mDNS beacon — on the LAN the other device needs --peer)");
     }
-    for addr in listener.node_addrs() {
-        eprintln!("  Direct address: entangle pair --peer {addr}");
+    let on_tailnet: Vec<String> = match &announced {
+        Some(Ok(a)) => a
+            .addresses
+            .iter()
+            .map(|ip| format_node_addr(&public_key, *ip))
+            .collect(),
+        _ => Vec::new(),
+    };
+    for line in direct_addresses(listener.node_addrs(), &on_tailnet) {
+        eprintln!("  Direct address: entangle pair --peer {line}");
     }
     if let Some(addr) = listener.temporary_addr() {
         eprintln!(
@@ -579,16 +587,10 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
     }
     // The beacon answers until the pairing is decided, or the time is up.
     let (beacon, tailnet_result) = match announced {
-        Some(Ok(announced)) => {
-            for addr in announced.addresses {
-                let addr = format_node_addr(&public_key, addr);
-                eprintln!("  Direct address: entangle pair --peer {addr}   (tailnet)");
-            }
-            match announced.beacon {
-                Ok(beacon) => (Some(beacon), "answering".to_owned()),
-                Err(e) => (None, format!("cannot be found by searching: {e}")),
-            }
-        }
+        Some(Ok(announced)) => match announced.beacon {
+            Ok(beacon) => (Some(beacon), "answering".to_owned()),
+            Err(e) => (None, format!("cannot be found by searching: {e}")),
+        },
         Some(Err(e)) => (None, format!("not used: {e}")),
         None => (None, "off (mesh.tailscale is not enabled)".to_owned()),
     };
@@ -1635,6 +1637,28 @@ fn finish_manual_responder(
     .map_err(|e| anyhow::anyhow!("pairing aborted: {e}"))
 }
 
+/// The addresses of the code screen, each once, with a mark on those of the
+/// tailnet. `on_tailnet` has them without a relay. The interfaces show them too,
+/// unless `tailscaled` runs without one.
+fn direct_addresses(own: Vec<String>, on_tailnet: &[String]) -> Vec<String> {
+    let bare = |addr: &str| addr.split('?').next().unwrap_or_default().to_owned();
+    let hidden: Vec<String> = on_tailnet
+        .iter()
+        .filter(|t| !own.iter().any(|addr| bare(addr) == **t))
+        .cloned()
+        .collect();
+    own.into_iter()
+        .chain(hidden)
+        .map(|addr| {
+            if on_tailnet.contains(&bare(&addr)) {
+                format!("{addr}   (tailnet)")
+            } else {
+                addr
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1647,6 +1671,32 @@ mod tests {
     struct Line {
         #[command(flatten)]
         args: PairArgs,
+    }
+
+    #[test]
+    fn a_tailnet_address_is_shown_once_and_marked() {
+        let own = [
+            "k@192.168.1.5:7?relay=https://r/",
+            "k@100.64.0.9:7?relay=https://r/",
+        ];
+        let own = || own.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let tailnet = ["k@100.64.0.9:7".to_owned()];
+        assert_eq!(
+            direct_addresses(own(), &tailnet),
+            [
+                "k@192.168.1.5:7?relay=https://r/",
+                "k@100.64.0.9:7?relay=https://r/   (tailnet)"
+            ]
+        );
+        // `tailscaled` without an interface.
+        assert_eq!(
+            direct_addresses(own()[..1].to_vec(), &tailnet),
+            [
+                "k@192.168.1.5:7?relay=https://r/",
+                "k@100.64.0.9:7   (tailnet)"
+            ]
+        );
+        assert_eq!(direct_addresses(own(), &[]), own());
     }
 
     #[test]

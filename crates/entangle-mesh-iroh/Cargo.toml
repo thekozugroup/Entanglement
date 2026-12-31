@@ -19,6 +19,7 @@ iroh = { workspace = true }
 async-trait = { workspace = true }
 ed25519-dalek = { workspace = true }
 hex = { workspace = true }
+if-addrs = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", "macros"] }
 tracing = { workspace = true }

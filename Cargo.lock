@@ -1724,6 +1724,7 @@ dependencies = [
  "entangle-signing",
  "entangle-types",
  "hex",
+ "if-addrs",
  "iroh",
  "iroh-relay",
  "thiserror 2.0.24",
