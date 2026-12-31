@@ -568,7 +568,14 @@ group:
   the background.
 
 The `entangle` process counts the CPU time and ends the group; the kernel enforces
-the other two limits by itself. On a kernel with Landlock below ABI 6 (before Linux
+the other two limits by itself. A thread of its own does this, and it never waits
+for the terminal. When the output of the terminal is suspended (Ctrl-S), the
+messages of `entangle` wait, but the limit still holds and the group still ends
+with the agent. In such a session `entangle` ignores the signal `SIGTTOU`, so
+`stty tostop` does not stop it when it writes from the background. MCP servers
+inherit this; the agent does not.
+
+On a kernel with Landlock below ABI 6 (before Linux
 6.12) nothing keeps the agent from stopping or ending that process. The CPU time then
 holds only for each process, and what runs in the background can go on after the
 session. A warning at the start says so.

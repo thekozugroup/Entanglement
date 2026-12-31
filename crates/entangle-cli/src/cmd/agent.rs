@@ -324,8 +324,8 @@ impl Stop {
 enum End {
     /// The agent ended by itself.
     Agent(std::io::Result<std::process::ExitStatus>),
-    /// At a limit of the session; the text for the user.
-    Limit(String),
+    /// At the CPU time of the session.
+    Limit,
     /// After a signal to this process; the exit status.
     Stopped(std::io::Result<i32>),
 }
@@ -831,6 +831,8 @@ async fn launch(
         eprintln!("{hosts}");
     }
     let mut child = cmd.spawn().with_context(not_found)?;
+    // The thread that counts does not wait for the terminal or this runtime.
+    let mut group = agent_limits::SessionGroup::watch(group, child.id())?;
 
     // Interactive agents use Ctrl-C to interrupt the current turn, not to
     // quit, so SIGINT never ends the session: the agent decides what it means
@@ -844,9 +846,9 @@ async fn launch(
     let end = loop {
         tokio::select! {
             status = child.wait() => break End::Agent(status),
-            text = agent_limits::cpu_used_up(group.as_ref()) => {
+            () = agent_limits::cpu_used_up(group.as_mut()) => {
                 let _ = child.kill().await;
-                break End::Limit(text);
+                break End::Limit;
             }
             stop = next_signal(stop) => {
                 if stop == Stop::Interrupt {
@@ -867,24 +869,29 @@ async fn launch(
     // First of all, on every way out of the loop: what the agent left running
     // shares the terminal with this process, and a write to it can block.
     // Nothing is written until the group is gone.
-    if let Some(group) = &group {
-        group.kill();
-    }
-    let (ended, note) = match end {
-        End::Agent(status) => {
+    let limit = group.as_mut().and_then(agent_limits::SessionGroup::end);
+    let (ended, note) = match (end, limit) {
+        // Whichever was seen first.
+        (_, Some(text)) => (agent_limits::ENDED, Some(text)),
+        (End::Limit, None) => (agent_limits::ENDED, None),
+        (End::Agent(status), None) => {
             let code = exit_code(status.context("waiting for agent")?);
-            let note = agent_limits::killed_at_cpu_limit(group.as_ref(), code)
+            let note = group
+                .as_ref()
+                .and_then(|group| group.killed_at_cpu_limit(code))
                 .or_else(|| {
                     agent_limits::own_limit_note(&opts.limits, group.is_some(), &engaged, code)
                 })
                 .or_else(|| agent_sandbox::exit_hint(&engaged, code));
             (code, note)
         }
-        End::Limit(text) => (agent_limits::ENDED, Some(text)),
-        End::Stopped(code) => (code.context("waiting for agent")?, None),
+        (End::Stopped(code), None) => (code.context("waiting for agent")?, None),
     };
     // Before the session directory is removed: nothing may still use it.
-    let memory = agent_limits::close(group).await;
+    let memory = match group {
+        Some(group) => group.close().await,
+        None => None,
+    };
     let network = proxy.and_then(|p| agent_network::summary(&p.refusals()));
     for text in [note, memory, network].into_iter().flatten() {
         eprintln!("{text}");
