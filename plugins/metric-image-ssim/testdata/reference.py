@@ -2,8 +2,8 @@
 """Reference values for src/ssim/tests.rs, from an independent implementation.
 
 Needs numpy, scikit-image and Pillow. Prints the expected distances and writes
-the JPEG files next to this script. The images are the integer formulas that
-the Rust tests use too.
+the PNG and JPEG files next to this script. The images are the integer formulas
+that the Rust tests use too.
 """
 import io
 import pathlib
@@ -51,6 +51,9 @@ def show(name, value):
 
 
 a = rgb(37, 29)
+# The host-path test of the committed component compares these two files.
+Image.fromarray(a.astype(np.uint8)).save(HERE / "pattern.png")
+Image.fromarray(noisy(a).astype(np.uint8)).save(HERE / "noisy.png")
 show("rgb_noise", distance(a, noisy(a)))
 show("rgb_inverted", distance(a, 255 - a))
 show("rgb_red_blue_swapped", distance(a, a[:, :, ::-1]))
@@ -61,6 +64,15 @@ show("one_window", distance(small, noisy(small)))
 alpha = pattern(37, 29, 3)[:, :, None]
 opaque = np.full_like(alpha, 255)
 show("alpha_only", distance(np.concatenate([a, opaque], axis=2), np.concatenate([a, alpha], axis=2)))
+# Gray with alpha is compared as its RGBA form: gray three times, then alpha.
+g = pattern(37, 29, 0)[:, :, None]
+show(
+    "gray_alpha",
+    distance(
+        np.concatenate([g, g, g, opaque], axis=2),
+        np.concatenate([noisy(g)] * 3 + [alpha], axis=2),
+    ),
+)
 # 16-bit samples are read as value / 257.
 deep = pattern(37, 29, 0) * 256 + pattern(37, 29, 1)
 show("gray_16_bit", distance(deep / 257.0, (pattern(37, 29, 0) * 257) / 257.0))
