@@ -514,3 +514,58 @@ fn a_pipe_in_place_of_the_config_file_is_refused() {
     let err = stderr(&mut f.run("codex", &[]), false);
     assert!(err.contains("is not a regular file"), "{err}");
 }
+
+/// The same for a file that `--config` names. In a directory that an agent can
+/// write (here the project, in the temporary directory), a pipe or a link to
+/// one is refused before it is opened, with and without the sandbox.
+#[test]
+fn a_pipe_that_an_agent_can_make_is_refused_as_the_config() {
+    let f = Fixture::new();
+    let fifo = f.path("repo/servers.json");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+    let link = f.path("repo/link.json");
+    std::os::unix::fs::symlink("/dev/fd/0", &link).unwrap();
+    for agent in ["claude-code", "codex", "opencode"] {
+        for path in [&fifo, &link] {
+            for sandbox in [&["--no-sandbox"][..], &[]] {
+                let mut cmd = f.entangle();
+                cmd.args(["agent", "run", agent, "--trust-new-servers", "--bin"])
+                    .arg(f.path("agent.sh"))
+                    .arg("--config")
+                    .arg(path)
+                    .args(sandbox)
+                    .write_stdin("");
+                let err = stderr(&mut cmd, false);
+                assert!(
+                    err.contains("ENTANGLE-E0684") && err.contains("leads to a pipe"),
+                    "{agent}: {err}"
+                );
+            }
+        }
+    }
+}
+
+/// `--config <(command)` names an open file, `/dev/fd/N`. It is one place in the
+/// record, whatever the process is.
+#[cfg(target_os = "linux")]
+#[test]
+fn sessions_with_a_pipe_share_one_record() {
+    let f = Fixture::new();
+    let run = |servers: &str, success| {
+        let mut cmd = f.run("claude-code", &["--config", "/dev/fd/0"]);
+        stderr(cmd.write_stdin(servers), success)
+    };
+    let servers = r#"{"mcpServers": {"a": {"command": "a"}}}"#;
+    let record = || {
+        let text = fs::read(f.path("home/.entangle/agent-host/approved-servers.json")).unwrap();
+        let v: Value = serde_json::from_slice(&text).unwrap();
+        v.as_object().unwrap().keys().cloned().collect::<Vec<_>>()
+    };
+    for _ in 0..2 {
+        run(servers, true);
+        assert_eq!(record(), ["claude-code /dev/fd/0"]);
+    }
+    let err = run(&servers.replace("\"a\"", "\"b\""), false);
+    assert!(err.contains("ENTANGLE-E0684"), "{err}");
+}

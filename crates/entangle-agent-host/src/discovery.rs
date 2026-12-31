@@ -158,7 +158,8 @@ pub(crate) fn read_copied(path: &Utf8Path) -> Result<Option<(Vec<u8>, CopiedFile
 
 /// The bytes of a file that the user named, empty when it does not exist. For
 /// a regular file also which one it was, as [`read_copied`] says. It may be a
-/// pipe (`--config <(command)`), of which only the size is limited.
+/// pipe (`--config <(command)`), of which only the size is limited. Reading one
+/// can block. The caller checks before that no agent can have put it there.
 pub(crate) fn read_named(path: &Utf8Path) -> Result<(Vec<u8>, Option<CopiedFile>), AdapterError> {
     use std::io::Read as _;
     let failed = |e: String| AdapterError::Io(format!("{path}: {e}"));

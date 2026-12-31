@@ -11,7 +11,7 @@ use entangle_agent_host::{
 };
 use entangle_sandbox::egress::EgressOptions;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Environment variable carrying the bearer token to the agent.
@@ -403,11 +403,30 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     } else {
         Some(agent_network::options(adapter.as_ref(), &args.allow_host)?)
     };
+    let link_roots = |project: &Path| -> Result<Vec<PathBuf>> {
+        Ok(agent_sandbox::link_roots(
+            project,
+            &adapter.sandbox_paths(),
+            &agent_sandbox::written_by_others()?,
+        ))
+    };
     let source = args.config.clone().map(utf8).transpose()?;
     if let Some(path) = &source {
         // The adapters read a missing file as an empty one, which is right only
         // for the agent's own default files.
-        std::fs::metadata(path).with_context(|| format!("reading --config {path}"))?;
+        let found = std::fs::metadata(path).with_context(|| format!("reading --config {path}"))?;
+        // Before it is opened: a pipe that nobody writes to blocks.
+        if !found.is_file() {
+            let project = match &project {
+                Some(dir) => dir.clone(),
+                None => agent_sandbox::current_project_dir()?,
+            };
+            agent_config_file::check_special(
+                path.as_std_path(),
+                found.file_type(),
+                &link_roots(&project)?,
+            )?;
+        }
     }
     // From here on, names and paths can come from the project's files.
     let mut session = AgentSession::prepare(&args.agent, source.as_deref())
@@ -419,11 +438,7 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         agent_config_file::confirm(
             session.agent(),
             session.discovery().copied.as_ref(),
-            &agent_sandbox::link_roots(
-                &project,
-                &session.sandbox_paths(),
-                &agent_sandbox::written_by_others()?,
-            ),
+            &link_roots(&project)?,
             args.trust_new_servers,
             std::io::stdin().is_terminal(),
         )?;

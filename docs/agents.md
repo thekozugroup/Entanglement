@@ -112,8 +112,10 @@ against Claude Code 2.1.357, Codex 0.180.0 and OpenCode 1.19.6.
   Codex would otherwise run itself.
   `--allow` and `--deny` patterns with either name apply to it.
 * **Files are read up to 64 MiB** and must be regular files (or links to one);
-  the file of `--config` may be a pipe. Anything else stops the session, except
-  for a file above the project, which is only noted.
+  the file of `--config` may be a pipe (`--config <(command)`, `/dev/stdin`).
+  Anything else stops the session, except for a file above the project, which is
+  only noted. See [below](#user-level-mcp-servers-need-consent-when-they-change)
+  for a pipe in a directory that agents can write.
 * **A linked git work tree** uses the servers that Claude Code keeps for its
   main repository, when the repository's `.git/worktrees` knows the work tree.
 
@@ -168,7 +170,8 @@ agent and config file (for `~/.claude.json`, also per project section) — in
 `~/.entangle/agent-host/approved-servers.json`, which the agent cannot reach.
 `${VAR}` and `{env:VAR}` count as written, not with their value. The record
 belongs to the path of the file: a symbolic link in its place does not start a
-new record.
+new record. A file `/dev/fd/N`, as `--config <(command)` gives, is recorded
+under that name.
 At session start, for each file that is not a project file:
 
 * the first session of an agent lists the servers once (name and command or
@@ -243,6 +246,12 @@ by symbolic links, so links there are not followed on trust:
   like a new server (`ENTANGLE-E0684`, `--trust-new-servers`). The first session
   accepts a link that is there already, for example into your dotfiles, except
   one to a place where credentials are kept.
+* A `--config` path that leads to a pipe, a device or anything else that is not
+  a regular file is refused (`ENTANGLE-E0684`), also with `--no-sandbox` or
+  `--trust-new-servers`, when it lies in a directory that an agent can write or
+  leads through a link there. This includes the temporary directories, so a named
+  pipe in `/tmp` cannot be used. `/dev/fd/N` (`--config <(command)`),
+  `/dev/stdin` and `/dev/null` are accepted.
 * A Codex profile (`<name>.config.toml`) that is a symbolic link is not
   available in a session; a note names it.
 
@@ -927,7 +936,8 @@ that cannot engage every layer, E0681 the sandbox could not be prepared,
 E0682 an unusable sandbox path, E0683 a sandboxed session whose project
 directory would expose the home directory, credentials or Entanglement's
 state, E0684 a new or changed user-level MCP
-server without consent, E0685 the daemon cannot be reached for
+server without consent, or a `--config` path that is not a regular file where
+an agent could have put it, E0685 the daemon cannot be reached for
 `--entangle-tools`, E0686 a plugin tool that does not exist (or bad tool
 arguments), E0687 the name `entangle` is already taken by a configured
 server, E0688 a plugin invocation failed, E0689 an agent whose adapter is
