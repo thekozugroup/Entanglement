@@ -960,6 +960,11 @@ async fn consume(
         }
     };
     let report = handle.finish().await;
+    let component = report.component.map(hex::encode);
+    if let (false, Some(component)) = (json, &component) {
+        // Stdout has only the output of the plugin.
+        eprintln!("Component: {component}");
+    }
     match terminal {
         ChunkPoll::Ended(end) => {
             for line in held {
@@ -972,6 +977,7 @@ async fn consume(
                         "status": "complete",
                         "executor": executor.to_hex(),
                         "transport": transport,
+                        "executed_component": component,
                         "chunks": end.chunks,
                         "bytes": end.bytes,
                         "transcript": hex::encode(end.transcript),
@@ -990,6 +996,7 @@ async fn consume(
                         "status": "interrupted",
                         "executor": executor.to_hex(),
                         "transport": transport,
+                        "executed_component": component,
                         "reason": error.reason().as_str(),
                         "error": error.to_string(),
                         "chunks": report.context.received_chunks,

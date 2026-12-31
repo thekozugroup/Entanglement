@@ -512,6 +512,8 @@ fn compute_stream_prints_chunks_as_they_arrive() {
     let tmp = TempDir::new().unwrap();
     let pkg = tmp.path().join("pkg");
     let id = install_stream_lines(&tmp, &pkg);
+    let wasm = std::fs::read(pkg.join("plugin.wasm")).unwrap();
+    let component = blake3::hash(&wasm).to_hex().to_string();
     entangle(&tmp)
         .args(["--allow-local", "compute", "stream", &id])
         .args([
@@ -524,7 +526,8 @@ fn compute_stream_prints_chunks_as_they_arrive() {
         .arg(&pkg)
         .assert()
         .success()
-        .stdout("alpha\nbeta\ngamma");
+        .stdout("alpha\nbeta\ngamma")
+        .stderr(predicate::str::contains(format!("Component: {component}")));
 
     let out = entangle(&tmp)
         .args(["--allow-local", "compute", "stream", &id, "--json"])
@@ -553,6 +556,23 @@ fn compute_stream_prints_chunks_as_they_arrive() {
     assert_eq!(lines[1]["seq"], 1);
     assert_eq!(lines[2]["status"], "complete");
     assert_eq!(lines[2]["chunks"], 2);
+    assert_eq!(lines[2]["executed_component"], component);
+
+    // An interrupted stream was run by something too.
+    let out = entangle(&tmp)
+        .args(["--allow-local", "compute", "stream", &id, "--json"])
+        .args(["--input", "one\ntwo\n", "--max-total-bytes", "5"])
+        .arg("--plugin-dir")
+        .arg(&pkg)
+        .assert()
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    let last: serde_json::Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    assert_eq!(last["status"], "interrupted", "{last}");
+    assert_eq!(last["executed_component"], component);
 }
 
 /// The executor in this process checks the component and the resources like
