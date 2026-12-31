@@ -1821,6 +1821,7 @@ name = "entangle-fsutil"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rustix 1.1.7",
  "tempfile",
 ]
 

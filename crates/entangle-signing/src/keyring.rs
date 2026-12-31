@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use entangle_fsutil::{read_state_file, resolve_symlink, write_private_atomically, FileLock};
+use entangle_fsutil::{
+    check_owner, read_state_file, resolve_symlink, write_private_atomically, FileLock,
+};
 use thiserror::Error;
 
 use crate::keypair::IdentityPublicKey;
@@ -176,14 +178,19 @@ impl Keyring {
     /// Nothing is written when `change` fails or leaves an existing file's
     /// entries as they were. A missing file is created. `change` runs with the
     /// lock held, so it must not wait for the user.
+    ///
+    /// Another user's keyring is refused ([`check_owner`]), whatever `change`
+    /// would do: its owner could not read the new file.
     pub fn edit<T, E: From<KeyringError>>(
         path: &Path,
         change: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
-        let _lock = FileLock::acquire(path).map_err(|source| KeyringError::Unwritable {
+        let unwritable = |source: io::Error| KeyringError::Unwritable {
             path: path.to_path_buf(),
             source,
-        })?;
+        };
+        check_owner(path).map_err(unwritable)?;
+        let _lock = FileLock::acquire(path).map_err(unwritable)?;
         let old = Self::load(path)?;
         let mut new = old.clone();
         let out = change(&mut new)?;
@@ -512,5 +519,39 @@ mod tests {
         .unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(count(&target), 1);
+    }
+
+    /// The replacement would belong to whoever runs the command, and the
+    /// owner's daemon could not read it any more.
+    #[test]
+    fn an_edit_of_another_users_keyring_is_refused_and_changes_nothing() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keyring.toml");
+        let mut kr = Keyring::new();
+        kr.add(entry(1));
+        kr.save(&path).unwrap();
+        // Only root can give a file away. Another user edits a file of root.
+        if std::os::unix::fs::chown(&path, Some(65534), None).is_err() {
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink("/etc/passwd", &path).unwrap();
+        }
+        let before = std::fs::metadata(&path).unwrap();
+
+        let err = Keyring::edit(&path, |kr| {
+            kr.add(entry(2));
+            Ok::<_, KeyringError>(())
+        })
+        .unwrap_err();
+        assert!(matches!(err, KeyringError::Unwritable { .. }), "{err}");
+        let text = err.to_string();
+        let owner = format!("sudo -u '#{}'", before.uid());
+        assert!(text.contains("E0439") && text.contains(&owner), "{text}");
+
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!((after.uid(), after.ino()), (before.uid(), before.ino()));
+        // A lock file of this user would shut the owner out as well.
+        assert!(!entangle_fsutil::lock_path(&path).exists());
     }
 }

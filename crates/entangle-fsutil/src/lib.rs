@@ -6,6 +6,7 @@
 //! |---|---|
 //! | Replace a file so a crash leaves the old or the new content | [`atomic_write`], [`write_private_atomically`] |
 //! | Change a file without losing another process's change | [`FileLock`] around read, change and write |
+//! | Leave a file to the user it belongs to | [`check_owner`] before the lock |
 //! | Notice that another process replaced a file | [`FileStamp`] |
 //! | Read a file whose size and type are not trusted | [`read_regular`], [`read_state_file`] |
 //!
@@ -59,6 +60,47 @@ pub fn atomic_write(path: &Path, bytes: &[u8], default_mode: u32) -> io::Result<
 /// directories are created; a symlink at `path` is replaced, not followed.
 pub fn write_private_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace(path, bytes, None)
+}
+
+/// Refuse to change the state file at `path` if that would take it away from
+/// its owner.
+///
+/// An atomic replacement belongs to whoever writes it, so a private file that
+/// root replaces in the state directory of a service is one that the service
+/// cannot read any more. Call this before [`FileLock::acquire`]: a lock file
+/// created by the wrong user shuts the owner out as well.
+///
+/// Refused is an existing file (a symlink is followed) of another user, and,
+/// for root, a new file in another user's directory. The owner is not kept
+/// with `chown` instead: in a directory that another user controls, root could
+/// be led to give away a file somewhere else.
+pub fn check_owner(path: &Path) -> io::Result<()> {
+    check_owner_as(path, rustix::process::geteuid().as_raw())
+}
+
+fn check_owner_as(path: &Path, user: u32) -> io::Result<()> {
+    let owner = match std::fs::metadata(path) {
+        Ok(file) => file.uid(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && user == 0 => {
+            match std::fs::metadata(parent_dir(path)) {
+                Ok(dir) => dir.uid(),
+                // The directory is created too.
+                Err(_) => return Ok(()),
+            }
+        }
+        // Whoever reads or creates the file gets this error.
+        Err(_) => return Ok(()),
+    };
+    if owner == user {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "it belongs to user id {owner}, who could not read it after a change by user id \
+             {user}; run the command as its owner, for example with `sudo -u '#{owner}'`"
+        ),
+    ))
 }
 
 fn replace(target: &Path, bytes: &[u8], mode: Option<std::fs::Permissions>) -> io::Result<()> {

@@ -92,6 +92,32 @@ fn a_failed_replacement_keeps_the_target_and_leaves_no_temp_file() {
     assert_eq!(file_names(d.path()), ["target"]);
 }
 
+/// The user ids are arguments here, so this needs no root.
+#[test]
+fn only_the_owner_may_change_a_state_file() {
+    let d = tempfile::tempdir().unwrap();
+    let (file, link) = (d.path().join("state"), d.path().join("link"));
+    std::fs::write(&file, "").unwrap();
+    symlink(&file, &link).unwrap();
+    let owner = std::fs::metadata(&file).unwrap().uid();
+    let other = owner + 1;
+    for path in [&file, &link] {
+        check_owner(path).unwrap();
+        check_owner_as(path, owner).unwrap();
+        let err = check_owner_as(path, other).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains(&format!("'#{owner}'")), "{err}");
+    }
+
+    // A new file: users may create one in a shared directory such as /tmp.
+    let new = d.path().join("new");
+    check_owner_as(&new, owner).unwrap();
+    check_owner_as(&new, other).unwrap();
+    // Root may not create one in the directory of somebody else.
+    assert_eq!(check_owner_as(&new, 0).is_ok(), owner == 0);
+    check_owner_as(&d.path().join("no-dir/new"), 0).unwrap();
+}
+
 // ── Advisory locks ───────────────────────────────────────────────────────────
 
 #[test]
