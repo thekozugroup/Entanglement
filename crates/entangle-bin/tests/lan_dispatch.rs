@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use entangle_biscuits::templates::mint_mesh_peer;
 use entangle_peers::{PeerStore, TrustedPeer};
-use entangle_rpc::methods::{ComputeDispatchParams, DiagMeshParams, DiagMeshResult};
+use entangle_rpc::methods::{
+    ComputeDispatchParams, ComputeIntegrity, DiagMeshParams, DiagMeshResult,
+};
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::peer_id::PeerId;
 
@@ -29,7 +31,8 @@ struct Node {
 }
 
 impl Node {
-    fn start(name: &str, plugin: &Package) -> Self {
+    /// `compute` is the `[compute]` part of the configuration.
+    fn start(name: &str, plugin: &Package, identity: IdentityKeyPair, compute: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join(".entangle");
         std::fs::create_dir_all(&dir).unwrap();
@@ -38,11 +41,10 @@ impl Node {
             dir.join("config.toml"),
             format!(
                 "[node]\nlabel = \"{name}\"\n\n[mesh]\ntransports = [\"local\"]\n\
-                 multi_node = false\n\n[security]\nmax_tier_allowed = 5\n"
+                 multi_node = false\n\n[security]\nmax_tier_allowed = 5\n\n{compute}"
             ),
         )
         .unwrap();
-        let identity = IdentityKeyPair::generate();
         let key = dir.join("identity.key");
         std::fs::write(&key, identity.to_pem()).unwrap();
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -169,9 +171,18 @@ fn package() -> Package {
 #[tokio::test(flavor = "multi_thread")]
 async fn paired_daemons_with_the_default_configuration_share_work() {
     let plugin = package();
+    let (key_a, key_b) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+    let id_b = PeerId::from_public_key_bytes(key_b.public().as_bytes()).to_hex();
+    // a trusts the results of b, and b offers a resource of its own.
+    let trusts_b = format!("[compute.peers]\ntrusted = [\"{id_b}\"]\n");
     let (a, b) = (
-        Node::start("node-a", &plugin),
-        Node::start("node-b", &plugin),
+        Node::start("node-a", &plugin, key_a, &trusts_b),
+        Node::start(
+            "node-b",
+            &plugin,
+            key_b,
+            "[compute.resources]\nscanner = 1\n",
+        ),
     );
     // Not paired: both run, and neither listens for the other.
     for node in [&a, &b] {
@@ -248,4 +259,53 @@ async fn paired_daemons_with_the_default_configuration_share_work() {
     let report = a.report().await.expect("a still answers");
     let route = report.peers[0].route.as_ref().expect("a route");
     assert_eq!(route.last_used.as_deref(), Some("local"));
+
+    let digest = done.executed_component.expect("b names its component");
+    a_task_says_what_it_needs(&a, &b, &plugin.id, &digest).await;
+}
+
+/// `node` has `worker` in its list of trusted executors, and only `worker`
+/// offers a scanner.
+async fn a_task_says_what_it_needs(node: &Node, worker: &Node, plugin: &str, component: &str) {
+    let task = || ComputeDispatchParams {
+        plugin_id: plugin.to_owned(),
+        input: b"x".to_vec(),
+        timeout_ms: 30_000,
+        ..Default::default()
+    };
+    let scanner = |amount: f32| [("scanner".to_owned(), amount)].into();
+    let done = node
+        .client()
+        .compute_dispatch(ComputeDispatchParams {
+            component: Some(component.to_owned()),
+            custom_resources: scanner(1.0),
+            integrity: ComputeIntegrity::TrustedExecutor { allowlist: vec![] },
+            prefer: vec![node.id().to_hex()],
+            ..task()
+        })
+        .await
+        .unwrap_or_else(|e| panic!("dispatch: {e}\n{}", worker.log()));
+    assert_eq!(done.chosen_peer, worker.id().to_hex());
+    assert_eq!(done.executed_component.as_deref(), Some(component));
+
+    for (params, reason) in [
+        (
+            ComputeDispatchParams {
+                custom_resources: scanner(2.0),
+                ..task()
+            },
+            "scanner",
+        ),
+        (
+            ComputeDispatchParams {
+                component: Some("00".repeat(32)),
+                ..task()
+            },
+            "another component",
+        ),
+    ] {
+        let refused = node.client().compute_dispatch(params).await;
+        let error = refused.expect_err(reason).to_string();
+        assert!(error.contains(reason), "{error}");
+    }
 }
