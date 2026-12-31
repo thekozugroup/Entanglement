@@ -26,7 +26,7 @@ fn iroh_config() -> MeshIrohConfig {
 }
 
 /// Write a signed package of the hello-pong component and return its id.
-fn write_package(dir: &Path, key: &IdentityKeyPair) -> String {
+fn write_package(dir: &Path, key: &IdentityKeyPair, tier: u8) -> String {
     let wasm = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../entangle-host/tests/fixtures/hello-pong.wasm"
@@ -34,7 +34,7 @@ fn write_package(dir: &Path, key: &IdentityKeyPair) -> String {
     .unwrap();
     let id = format!("{}/test-plugin@0.1.0", key.fingerprint_hex());
     let manifest = format!(
-        "[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n\
+        "[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = {tier}\nruntime = \"wasm\"\n\
          description = \"rpc error test\"\n"
     );
     std::fs::write(dir.join("entangle.toml"), &manifest).unwrap();
@@ -90,6 +90,100 @@ async fn a_cpu_request_that_is_not_a_finite_nonnegative_number_is_refused() {
     }
 }
 
+/// The refusal by the tier ceiling is one that a script has to recognise. The
+/// code is found behind the text that each layer puts in front of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_over_the_ceiling_is_refused_with_its_code() {
+    let publisher = IdentityKeyPair::generate();
+    let mut keyring = Keyring::new();
+    keyring.add(TrustEntry {
+        fingerprint: publisher.public().fingerprint(),
+        public_key: *publisher.public().as_bytes(),
+        publisher_name: "test".to_owned(),
+        added_at: 0,
+        note: String::new(),
+    });
+    let package = tempfile::tempdir().unwrap();
+    write_package(package.path(), &publisher, 2);
+    let config = KernelConfig {
+        max_tier_allowed: entangle_types::tier::Tier::try_from(1).unwrap(),
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(Kernel::new(config, keyring).unwrap());
+    let pool = WorkerPool::new();
+    let identity = IdentityKeyPair::generate();
+    let me = PeerId::from_public_key_bytes(identity.public().as_bytes());
+    let state = Arc::new(DaemonState::new(
+        kernel.clone(),
+        Arc::new(Dispatcher::new(pool.clone(), kernel, me)),
+        pool,
+        PeerStore::new(),
+        identity,
+        "node-a".into(),
+    ));
+    for (method, params, code) in [
+        (
+            "plugins/load",
+            serde_json::json!({ "dir": package.path() }),
+            "ENTANGLE-E0043",
+        ),
+        (
+            "security/apply-max-tier",
+            serde_json::json!({ "max_tier": 1, "unload": true, "confirmed": ["not an id"] }),
+            "ENTANGLE-E0201",
+        ),
+    ] {
+        let request =
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let response = methods::dispatch(request.to_string(), &state).await;
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(
+            response["error"]["data"]["code"], code,
+            "{method}: {response}"
+        );
+    }
+}
+
+/// A request line can be 64 MiB long and a task can run for minutes, so the
+/// line is not kept while the method runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_request_line_is_freed_before_the_method_runs() {
+    struct Line(String, Arc<std::sync::atomic::AtomicBool>);
+    impl AsRef<str> for Line {
+        fn as_ref(&self) -> &str {
+            &self.0
+        }
+    }
+    impl Drop for Line {
+        fn drop(&mut self) {
+            self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let kernel = Arc::new(Kernel::new(KernelConfig::default(), Keyring::new()).unwrap());
+    let pool = WorkerPool::new();
+    let identity = IdentityKeyPair::generate();
+    let me = PeerId::from_public_key_bytes(identity.public().as_bytes());
+    let state = Arc::new(DaemonState::new(
+        kernel.clone(),
+        Arc::new(Dispatcher::new(pool.clone(), kernel, me)),
+        pool,
+        PeerStore::new(),
+        identity,
+        "node-a".into(),
+    ));
+    let freed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // A long poll: it waits for a line that nobody logs.
+    let request = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "logs/read",
+        "params": {"source": "daemon", "after": 1_000_000, "wait_ms": 20_000},
+    });
+    let line = Line(request.to_string(), freed.clone());
+    let mut call = std::pin::pin!(methods::dispatch(line, &state));
+    let done = tokio::time::timeout(Duration::from_millis(100), &mut call).await;
+    assert!(done.is_err(), "the method did not wait: {done:?}");
+    assert!(freed.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refusal_by_the_other_node_carries_its_remote_code() {
     let publisher = IdentityKeyPair::generate();
@@ -102,7 +196,7 @@ async fn a_refusal_by_the_other_node_carries_its_remote_code() {
         note: String::new(),
     });
     let package = tempfile::tempdir().unwrap();
-    let plugin_id = write_package(package.path(), &publisher);
+    let plugin_id = write_package(package.path(), &publisher, 1);
 
     // Node B trusts nobody, so it refuses A's task.
     let (id_a, id_b) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());

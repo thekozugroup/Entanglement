@@ -18,9 +18,13 @@ pub(super) struct Head {
     pub method: String,
 }
 
-/// A request id: a string, a number or null. `None` for any other value,
-/// which is skipped and not stored (an array id could otherwise take as much
-/// memory as the whole request).
+/// The longest string that is taken as a request id.
+pub(super) const MAX_ID_BYTES: usize = 1024;
+
+/// A request id: a string of at most [`MAX_ID_BYTES`], a number or null.
+/// `None` for any other value, which is skipped and not stored: the id is kept
+/// until the reply is sent, and could otherwise take as much memory as the
+/// whole request.
 pub(super) struct Id(pub Option<Value>);
 
 impl<'de> Deserialize<'de> for Id {
@@ -45,7 +49,7 @@ impl<'de> Deserialize<'de> for Id {
                 Ok(Id(Some(v.into())))
             }
             fn visit_str<E>(self, v: &str) -> Result<Id, E> {
-                Ok(Id(Some(v.into())))
+                Ok(Id((v.len() <= MAX_ID_BYTES).then(|| v.into())))
             }
             fn visit_bool<E>(self, _: bool) -> Result<Id, E> {
                 Ok(Id(None))
@@ -70,12 +74,16 @@ const WRAPPERS: &[&str] = &[
     "loading metric",
     "invalid params",
     "invalid plugin id",
+    "invalid metric plugin id",
+    "invalid confirmed plugin id",
     "placement",
     "local kernel error",
     "manifest",
     "manifest validation",
+    "validation",
     "signature",
     "broker",
+    "policy",
     "host",
     "integrity",
     "native",

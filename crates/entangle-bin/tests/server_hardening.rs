@@ -167,12 +167,13 @@ async fn other_methods_have_the_small_limit() {
     assert_eq!(v["id"], 6, "the connection is still served: {v}");
 }
 
-/// A structured id is refused; it is not stored and echoed.
+/// A structured or very long id is refused; it is not stored and echoed.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_array_or_object_id_is_an_invalid_request() {
     let sock = tmp_sock("bad_id");
     let mut stream = BufReader::new(start_and_connect(&sock, make_state()).await);
-    for id in ["[1,2,3]", r#"{"a":[1]}"#, "true"] {
+    let long = format!("\"{}\"", "i".repeat(1025));
+    for id in ["[1,2,3]", r#"{"a":[1]}"#, "true", long.as_str()] {
         let req = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"version"}}"#);
         let v = round_trip(&mut stream, &req).await;
         assert_eq!(v["error"]["code"], -32600, "{id}: {v}");
@@ -216,7 +217,8 @@ async fn bad_task_parameters_are_refused() {
 }
 
 /// Before the token was presented the server reads no more than the small
-/// limit: a stranger cannot make it buffer a task-sized line.
+/// limit: a stranger cannot make it buffer a task-sized line. The answer names
+/// the token, because a line that long does not carry it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unauthenticated_connection_gets_the_small_limit() {
     use entangle_rpc::limits::MAX_CONTROL_REQUEST_BYTES as SMALL;
@@ -236,8 +238,41 @@ async fn an_unauthenticated_connection_gets_the_small_limit() {
     .expect("refused at the small cap, not after the read timeout")
     .unwrap();
     let v: serde_json::Value = serde_json::from_str(&line).expect("response must be valid JSON");
-    assert_eq!(v["error"]["code"], -32600, "{v}");
-    assert_eq!(v["error"]["data"]["code"], "ENTANGLE-E0604", "{v}");
+    assert_eq!(v["error"]["code"], -32001, "{v}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("token"),
+        "{v}"
+    );
+}
+
+/// The client reports the daemon's refusal of a request that it could not send
+/// to the end, and not only that the connection broke.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_request_without_the_token_is_reported_as_unauthorized() {
+    let sock = tmp_sock("no_token");
+    drop(start_and_connect(&sock, make_state()).await);
+    std::fs::remove_file(entangle_rpc::auth::token_path(&sock)).unwrap();
+    let client = entangle_rpc::Client::new(&sock);
+    for size in [10, 30_000, 2_000_000] {
+        let err = client
+            .plugins_invoke(
+                "0123456789abcdef0123456789abcdef/absent@0.1.0",
+                vec![7; size],
+                1,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                entangle_rpc::RpcError::Rpc {
+                    code: entangle_rpc::auth::UNAUTHORIZED,
+                    ..
+                }
+            ),
+            "{size}: {err}"
+        );
+    }
 }
 
 /// One byte over the cap gets a JSON-RPC `-32600` error and the connection
@@ -337,6 +372,22 @@ async fn stale_socket_is_replaced_and_served() {
     assert!(v["result"]["entangled"].is_string(), "bad response: {v}");
 }
 
+/// The confirmed plugins of a ceiling change are listed in the request; many
+/// of them fit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_list_of_confirmed_plugins_is_accepted() {
+    let sock = tmp_sock("many_ids");
+    drop(start_and_connect(&sock, make_state()).await);
+    let ids = (0..5000)
+        .map(|i| format!("0123456789abcdef0123456789abcdef/a-plugin-with-a-name-{i}@0.1.0"))
+        .collect();
+    let applied = entangle_rpc::Client::new(&sock)
+        .security_apply_max_tier(1, true, Some(ids), None)
+        .await
+        .unwrap();
+    assert_eq!(applied.new, 1);
+}
+
 // ── accept-loop permit recycling ──────────────────────────────────────────────
 
 /// Sequential short-lived connections must all be served: closing a
@@ -364,4 +415,30 @@ async fn sequential_connections_recycle_permits() {
         assert_eq!(v["id"], id, "connection {id} was not served");
         // Dropping the stream closes the connection and frees the permit.
     }
+}
+
+/// No more than `MAX_CONCURRENT_CLIENTS` authenticated connections are served
+/// at once; the next one is served when one of them closes.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_connection_over_the_limit_waits_for_a_place() {
+    let sock = tmp_sock("limit");
+    let mut open = vec![BufReader::new(start_and_connect(&sock, make_state()).await)];
+    while open.len() < server::MAX_CONCURRENT_CLIENTS {
+        open.push(BufReader::new(connect_with_retry(&sock).await));
+    }
+    let request = padded_request(1, "version", "", 100);
+    for stream in &mut open {
+        let v = round_trip(stream, &request).await;
+        assert!(v["result"].is_object(), "{v}");
+    }
+
+    let mut next = BufReader::new(connect_with_retry(&sock).await);
+    let mut answer = std::pin::pin!(round_trip(&mut next, &request));
+    let early = tokio::time::timeout(std::time::Duration::from_millis(500), &mut answer).await;
+    assert!(early.is_err(), "served over the limit: {early:?}");
+    drop(open.pop());
+    let v = tokio::time::timeout(std::time::Duration::from_secs(20), answer)
+        .await
+        .expect("a freed place is used");
+    assert!(v["result"].is_object(), "{v}");
 }

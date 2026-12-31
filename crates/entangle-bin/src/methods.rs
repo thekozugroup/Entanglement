@@ -151,7 +151,11 @@ fn ok_resp<T: Serialize>(id: serde_json::Value, result: T) -> String {
 
 /// Parse `line` as a JSON-RPC 2.0 request, dispatch to the appropriate handler,
 /// and return a serialized JSON-RPC 2.0 response string.
-pub async fn dispatch(line: &str, state: &Arc<DaemonState>) -> String {
+///
+/// `line` is dropped as soon as the parameters are decoded, before the method
+/// runs: a caller that passes an owned line does not hold it for the time of
+/// a task.
+pub async fn dispatch(line: impl AsRef<str>, state: &Arc<DaemonState>) -> String {
     let started = std::time::Instant::now();
     let record = |method: &str, resp: &str, id_json: &str| {
         entangle_observability::catalog::rpc_request(
@@ -163,7 +167,7 @@ pub async fn dispatch(line: &str, state: &Arc<DaemonState>) -> String {
     };
 
     // -32700: Parse error
-    let head: envelope::Head = match serde_json::from_str(line) {
+    let head: envelope::Head = match serde_json::from_str(line.as_ref()) {
         Ok(h) => h,
         Err(e) => {
             let resp = parse_error(serde_json::Value::Null, &e);
@@ -175,7 +179,10 @@ pub async fn dispatch(line: &str, state: &Arc<DaemonState>) -> String {
         let resp = error_resp(
             serde_json::Value::Null,
             -32600,
-            "invalid request: the id must be a string, a number or null",
+            format!(
+                "invalid request: the id must be a string of at most {} bytes, a number or null",
+                envelope::MAX_ID_BYTES
+            ),
         );
         record("unknown", &resp, "null");
         return resp;
@@ -188,14 +195,14 @@ pub async fn dispatch(line: &str, state: &Arc<DaemonState>) -> String {
     let id_json = serde_json::to_string(&req.id).unwrap_or_default();
 
     let limit = entangle_rpc::limits::max_request_bytes(&req.method);
-    if line.len() > limit {
+    let size = line.as_ref().len();
+    if size > limit {
         let resp = error_resp(
             req.id,
             -32600,
             format!(
-                "ENTANGLE-E0604: invalid request: {} bytes, over the {limit} byte limit of this \
-                 method",
-                line.len()
+                "ENTANGLE-E0604: invalid request: {size} bytes, over the {limit} byte limit of \
+                 this method"
             ),
         );
         record(&req.method, &resp, &id_json);
@@ -248,9 +255,12 @@ fn parse_error(id: serde_json::Value, error: &serde_json::Error) -> String {
 }
 
 /// The parameters of a method that carries task input, decoded straight into
-/// its type; the error response when they do not fit it.
-fn typed_params<P: DeserializeOwned>(id: &serde_json::Value, line: &str) -> Result<P, String> {
-    envelope::params(line).map_err(|e| {
+/// its type; the error response when they do not fit it. Consumes the line.
+fn typed_params<P: DeserializeOwned>(
+    id: &serde_json::Value,
+    line: impl AsRef<str>,
+) -> Result<P, String> {
+    envelope::params(line.as_ref()).map_err(|e| {
         if e.is_data() {
             error_resp(id.clone(), -32602, format!("invalid params: {e}"))
         } else {
@@ -259,36 +269,39 @@ fn typed_params<P: DeserializeOwned>(id: &serde_json::Value, line: &str) -> Resu
     })
 }
 
-async fn route(mut req: Req, line: &str, state: &Arc<DaemonState>) -> String {
+async fn route(mut req: Req, line: impl AsRef<str>, state: &Arc<DaemonState>) -> String {
     // Debug-build fault point: a panic in the RPC server (spec §2.1).
     entangle_core::fault::inject("rpc");
-    // The methods with task input decode their parameters into their own type
-    // below; a JSON value of them would hold one node for every input byte.
-    if !matches!(
-        req.method.as_str(),
-        method::PLUGINS_INVOKE | method::COMPUTE_DISPATCH
-    ) {
-        req.params = match envelope::params(line) {
-            Ok(params) => params,
-            Err(e) => return parse_error(req.id, &e),
-        };
+    // The methods with task input decode their parameters into their own type;
+    // a JSON value of them would hold one node for every input byte.
+    match req.method.as_str() {
+        method::PLUGINS_INVOKE => {
+            return match typed_params(&req.id, line) {
+                Ok(p) => handle_plugins_invoke(req.id, p, state).await,
+                Err(resp) => resp,
+            }
+        }
+        method::COMPUTE_DISPATCH => {
+            return match typed_params(&req.id, line) {
+                Ok(p) => handle_compute_dispatch(req.id, p, state).await,
+                Err(resp) => resp,
+            }
+        }
+        _ => {}
     }
+    req.params = match envelope::params(line.as_ref()) {
+        Ok(params) => params,
+        Err(e) => return parse_error(req.id, &e),
+    };
+    drop(line);
     match req.method.as_str() {
         m if m == method::VERSION => handle_version(req.id),
         m if m == method::TIME => handle_time(req.id),
         m if m == method::PLUGINS_LIST => handle_plugins_list(req.id, state),
         m if m == method::PLUGINS_LOAD => handle_plugins_load(req.id, req.params, state).await,
         m if m == method::PLUGINS_UNLOAD => handle_plugins_unload(req.id, req.params, state).await,
-        m if m == method::PLUGINS_INVOKE => match typed_params(&req.id, line) {
-            Ok(p) => handle_plugins_invoke(req.id, p, state).await,
-            Err(resp) => resp,
-        },
         m if m == method::MESH_PEERS => handle_mesh_peers(req.id, state).await,
         m if m == method::MESH_STATUS => handle_mesh_status(req.id, state).await,
-        m if m == method::COMPUTE_DISPATCH => match typed_params(&req.id, line) {
-            Ok(p) => handle_compute_dispatch(req.id, p, state).await,
-            Err(resp) => resp,
-        },
         m if m == method::SECURITY_PLAN_MAX_TIER => handle_security_plan(req.id, req.params, state),
         m if m == method::SECURITY_APPLY_MAX_TIER => {
             handle_security_apply(req.id, req.params, state).await
@@ -1207,6 +1220,18 @@ mod tests {
             (
                 "server error: host: ENTANGLE-E0508: x",
                 Some("ENTANGLE-E0508"),
+            ),
+            (
+                "dispatch error: local kernel error: broker: policy: ENTANGLE-E0043: x",
+                Some("ENTANGLE-E0043"),
+            ),
+            (
+                "invalid metric plugin id: ENTANGLE-E0201: x",
+                Some("ENTANGLE-E0201"),
+            ),
+            (
+                "server error: manifest: validation: ENTANGLE-E0042: x",
+                Some("ENTANGLE-E0042"),
             ),
             ("method not found: ENTANGLE-E0001", None),
             ("invalid plugin id: bad id ENTANGLE-E0001: x", None),
