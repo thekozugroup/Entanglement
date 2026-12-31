@@ -2400,7 +2400,7 @@ ATC-REL-2 (Shamir 2-of-3)
 ```
 ATC-BUS-1 (INV-BUS-1)
   GIVEN  the git log + CODEOWNERS at HEAD
-  WHEN   .github/workflows/bus-factor.yml runs `cargo xtask bus-factor` (weekly)
+  WHEN   .github/workflows/bus-factor.yml runs `cargo xtask bus-factor` (weekly; release.yml runs it too, but only warns)
   THEN   for every role in {core-runtime, mesh, agent, security, release},
          |active_holders(role)| ≥ 2 (active = ≥1 merge in trailing 60d)
   AND    if any role drops below 2, a P0 GitHub issue is opened

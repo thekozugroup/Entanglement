@@ -74,7 +74,8 @@ png               = { workspace = true }
 zune-jpeg         = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix            = { workspace = true }
+# `fs`: photos are opened relative to the directory that was searched.
+rustix            = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 yaml_serde        = { workspace = true }

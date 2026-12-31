@@ -4751,7 +4751,7 @@ entangle image dehaze --recursive ./photos --output-dir ./clear --resume
 | `-r, --recursive` | process directories; symbolic links in them are not followed |
 | `--resume` | keep results that are up to date, process the rest |
 | `--allow PEER` | machines that may work (repeatable); this machine only if it is listed |
-| `--replicas N` | process every tile on N machines, accept it if most agree |
+| `--replicas N` | process every tile on N different machines (2 to 16), accept it if most agree; a photo fails if fewer take part |
 | `--plugin ID` | which plugin, if several versions are loaded |
 | `--jobs N`, `--tile-edge N`, `--timeout-ms N` | tiles at once, tile side in pixels, time per tile |
 | `--raw-converter FILE` | path of `dcraw_emu` |
@@ -4760,26 +4760,44 @@ entangle image dehaze --recursive ./photos --output-dir ./clear --resume
 
 **Placement.** The command gives each tile to the machine with the fewest tiles
 in hand. A tile that fails goes to the next machine. A machine that fails three
-times in a row gets no more tiles in this run. Without `--allow` the machines are
-this one and all trusted peers. A worker receives pixels, but no file names and
-no metadata.
+times in a row gets no tiles for 30 seconds, and then one as a trial; tiles that
+are lost together count as one failure. Each trial that fails doubles the pause.
+The job ends early when every machine has failed in a trial. Without `--allow` the
+machines are this one and all trusted peers. A worker receives pixels, but no file
+names and no metadata.
 
 **Files.** PNG and JPEG (grey or RGB) are read directly, up to 1 GiB, 64 million
 pixels and 32,768 pixels a side. Results are PNG files with the bit depth,
-transparency and colour profile of the source. An image with an ICC profile is
-treated as if the profile had the sRGB tone curve. EXIF data is not copied; the
+transparency and colour profile of the source. A grey image becomes an RGB image,
+or a grey one if it has a grey ICC profile. A profile for another kind of image
+than its own is left out. An image with an ICC profile is treated as if the
+profile had the sRGB tone curve. Pixels that are fully transparent have no effect
+on the others, and their colour is not kept. EXIF data is not copied; the
 orientation in it is applied. Animated, CMYK and HDR (cICP) images are refused.
+
+A result has the permissions of its source, less what the umask takes away. It
+never replaces a file that appears while the photo is processed, and a link there
+is not followed. On a file system that has neither hard links nor a rename that
+does not replace, an interrupted run can leave an incomplete result. A photo in a
+directory is not read if it, or a directory above it, was replaced by a link after
+the search.
 
 **Resuming.** `.entangle-image/` in the output directory holds one record per
 result: hashes of source and result, plugin, and tiles per machine. `--resume`
 replaces a result only if the source or the plugin changed. It does not replace
-a file that was edited or that it did not write.
+a file that was edited or that it did not write, nor the result of another photo:
+photos with the same name from different directories need different output
+directories. A photo that was both moved and changed counts as another photo.
 
 **Camera RAW.** RAW files are recognised by their extension and need LibRaw's
 `dcraw_emu` on this machine (Debian and Ubuntu: `libraw-bin`, Homebrew:
-`libraw`). It runs in the OS sandbox of §12: it can read the photo and system
-libraries, write no files and use no network. Without a sandbox it is not run.
-On macOS this has not been tested.
+`libraw`). It runs in the OS sandbox of §12: it can read a copy of the photo,
+system libraries, and the programs and libraries of the package manager it came
+from (Homebrew and `/usr/local`: `bin`, `lib`, `opt` and `Cellar`; Nix and Guix:
+the whole store). It can write no files and use no network. Without a sandbox it
+is not run. The copy is a private file in the temporary directory (`TMPDIR`); it is
+removed after the photo, but a run that is killed can leave it. On macOS this has
+not been tested.
 
 ---
 
