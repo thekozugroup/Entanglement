@@ -3,7 +3,8 @@
 Entanglement is a Rust daemon and command line tool that runs signed plugins on
 your own computers and lets paired computers do work for each other. A plugin
 declares what it needs, the daemon grants nothing else, and two devices pair with a
-6-digit code. There is no account and no central server.
+6-digit code. There is no account and no central server; public relay servers can
+help with connections, see [Transports](#how-it-works).
 
 **Pre-release.** No version is published. The code builds and is tested on Linux;
 see [Status](#status) before you rely on it.
@@ -15,14 +16,22 @@ see [Status](#status) before you rely on it.
 - **Signed plugins.** Most plugins are WebAssembly components, some are native
   programs. The daemon loads a plugin only if its publisher's key is in your keyring.
 - **Tiers and capabilities.** Tier 1 is pure computation, tier 5 is a native program.
-  Storage, network and other access must be declared and granted, and you can revoke
-  it while the plugin runs. Native plugins run in an operating system sandbox.
+  A plugin gets only what its manifest declares, such as storage or network access.
+  Loading it grants all of that without a question, unless your configuration denies
+  it, so read the manifest first. Native plugins run in an operating system sandbox.
+- **Revoking access.** `entangle perms revoke` takes a capability away from a loaded
+  plugin. For a wasm plugin, network access ends at once, also in a running call, and
+  storage from the next call on. A native plugin is refused from its next call on; a
+  call that already runs keeps its access.
 - **Paired devices.** Only devices that you paired can give work to yours, and each
   request carries a capability token that your device issued.
-- **Transports.** `local` (the LAN, the default), `tailscale` (a tailnet you already
-  have) and `iroh` (QUIC to a configured address). With `iroh` turned on, public relay
-  servers of the company behind iroh are used by default; you can name your own or
-  turn relays off.
+- **Transports.** `local` (the LAN), `tailscale` (a tailnet you already have) and
+  `iroh` (QUIC to a configured address). `entangle init` turns on `local` unless you
+  choose otherwise. A daemon without a configuration file uses no transport.
+- **Public relays.** With `iroh` turned on, the daemon uses the public relay servers of
+  the company behind iroh by default; you can name your own or turn relays off.
+  `entangle pair` over the network can use these public servers whatever you
+  configured. `entangle pair --manual` uses no network.
 
 ## Install
 
@@ -39,7 +48,14 @@ The script checks the toolchain, offers to add the `wasm32-wasip2` target, insta
 `sudo`.
 
 With Docker instead: `docker compose -f docker/docker-compose.yml up --build` (see
-[`docker/README.md`](./docker/README.md)).
+[`docker/README.md`](./docker/README.md)). The container and the systemd unit start
+without a configuration, so other devices cannot give work to this daemon yet. To
+turn on the LAN transport in the container:
+
+```bash
+docker exec entangled entangle config set mesh.local.enabled true
+docker restart entangled
+```
 
 `scripts/install.sh` and Homebrew install a published release, so they do not work
 yet. All install paths: [`docs/install.md`](./docs/install.md).
@@ -87,10 +103,10 @@ the present commands.
 | `entangle perms list\|revoke` | What a loaded plugin may do |
 | `entangle security set-max-tier <N>` | Highest tier that may load |
 | `entangle pair`, `entangle peers list\|remove` | Pair devices, end a pairing |
-| `entangle compute dispatch\|stream` | Run a task or a streaming plugin on a paired device |
+| `entangle compute dispatch\|stream` | Run a task or a streaming plugin on a paired device; `dispatch` can run the task on this device if no paired one is available |
 | `entangle image dehaze` | Process photos on this machine and on paired ones |
 | `entangle agent run <agent>` | Run claude-code, codex or opencode with its MCP tools behind a gateway |
-| `entangle backup`, `entangle restore` | Encrypted copy of the identity, keys and pairings |
+| `entangle backup`, `entangle restore` | Encrypted copy of the identity, the keyrings and the pairings; not of publisher keys or plugins |
 | `entangle logs`, `trace task`, `metrics`, `diag mesh` | See what the daemon does |
 
 ## Plugins in this repository
@@ -125,9 +141,9 @@ compared results; sandboxed native plugins on Linux; the MCP gateway for agents.
   loaded on the device that is to run it.
 - Windows is not supported except through WSL2, which is not tested.
 
-**Not built yet**, among others: `entangle upgrade`, a consent step when a plugin is
-installed, revocations that reach other devices, sharing a language model with paired
-devices, and attestation by hardware.
+**Not built yet**, among others: `entangle upgrade`, a review of the capabilities when a
+plugin is first installed, revocations that reach other devices, sharing a language
+model with paired devices, and attestation by hardware.
 
 [`STATUS.md`](./STATUS.md) has the test results, the limits by area and the full list
 of what is missing.
