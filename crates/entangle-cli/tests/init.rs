@@ -64,6 +64,40 @@ fn init_idempotent_second_run_does_not_regenerate_identity() {
     assert_eq!(id1, id2, "identity.key was regenerated on second init");
 }
 
+/// A link to a file that does not exist is not a missing file: init stops
+/// before it writes anything, through the link or next to it.
+#[cfg(unix)]
+#[test]
+fn init_stops_at_a_link_whose_target_is_missing_and_writes_nothing() {
+    for name in ["identity.key", "config.toml", "peers.toml", "keyring.toml"] {
+        let tmp = TempDir::new().unwrap();
+        let dir = entangle_dir(&tmp);
+        // The mount point is there, the volume is not.
+        let mount = tmp.path().join("volume");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir(&mount).unwrap();
+        let link = dir.join(name);
+        std::os::unix::fs::symlink(mount.join(name), &link).unwrap();
+
+        entangle(&tmp)
+            .args(["init", "--non-interactive"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(link.to_str().unwrap()))
+            .stderr(predicate::str::contains("symbolic link"));
+
+        let left = |dir: &std::path::Path| -> Vec<_> {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect()
+        };
+        assert_eq!(left(&dir), [name], "{name}");
+        assert!(left(&mount).is_empty(), "{name}");
+        assert_eq!(std::fs::read_link(&link).unwrap(), mount.join(name));
+    }
+}
+
 /// If config.toml already exists, a second `--non-interactive` run preserves it.
 #[test]
 fn init_with_no_overwrite_default_preserves_existing_config() {

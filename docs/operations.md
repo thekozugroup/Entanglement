@@ -4279,6 +4279,10 @@ anything, because that user could not read the new files. Run the command as the
 owner of the directory. If the directory does not exist yet, it is created and
 belongs to the user who runs the command, whoever owns the home directory.
 
+If one of the four files is a symbolic link to a file that is not there (for
+example on a volume that is not mounted), init stops with an error before it
+writes anything.
+
 **Interactive** (the default) it asks, one plain line each (`question
 [default]:`, Enter takes the default; no cursor movement or menus, so it works
 the same under a screen reader, on `TERM=dumb` and with stdin piped):

@@ -213,23 +213,24 @@ fn check_peers() -> CheckResult {
 
     let multi_node = cfg.mesh.multi_node;
 
-    if !peers_path.exists() {
-        if multi_node {
-            return CheckResult::warn(
-                "peers",
-                "multi_node enabled but peers.toml absent",
-                "daemon will refuse to start — run `entangle pair` to add peers",
-            );
-        }
-        return CheckResult::ok("peers", "absent (single-node mode)");
-    }
-
+    // Opened first: `exists()` is also false for a link whose target is
+    // missing, and that is a file that cannot be used, not an absent one.
     match PeerStore::open(&peers_path) {
         Err(e) => CheckResult::fail(
             "peers",
             "peers.toml cannot be used: every peer is refused",
             format!("fix {}: {}", peers_path.display(), one_line(&e)),
         ),
+        Ok(_) if !peers_path.exists() => {
+            if multi_node {
+                return CheckResult::warn(
+                    "peers",
+                    "multi_node enabled but peers.toml absent",
+                    "daemon will refuse to start — run `entangle pair` to add peers",
+                );
+            }
+            CheckResult::ok("peers", "absent (single-node mode)")
+        }
         Ok(store) => {
             let trusted = store.trusted_count();
             let all = store.list();

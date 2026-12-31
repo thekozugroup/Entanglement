@@ -308,6 +308,36 @@ fn doctor_fails_on_a_damaged_trust_file() {
     );
 }
 
+/// A trust file that is a link to a file that does not exist is not absent.
+#[cfg(unix)]
+#[test]
+fn doctor_fails_on_a_trust_file_whose_link_has_no_target() {
+    for config in ["", "[mesh]\nmulti_node = true\n"] {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".entangle");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), config).unwrap();
+        let names = ["peers", "revoked-tokens", "keyring"];
+        for name in names {
+            let file = format!("{name}.toml");
+            std::os::unix::fs::symlink(home.path().join("volume").join(&file), dir.join(&file))
+                .unwrap();
+        }
+        let output = doctor_cmd(home.path()).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for name in names {
+            let shown = stdout
+                .lines()
+                .find(|l| l.split_whitespace().nth(1) == Some(name))
+                .unwrap_or_else(|| panic!("no {name} row in:\n{stdout}"));
+            assert!(
+                shown.contains("[fail]") && shown.contains("symbolic link"),
+                "{name}:\n{stdout}"
+            );
+        }
+    }
+}
+
 #[test]
 fn doctor_counts_only_trusted_peers() {
     use entangle_peers::{PeerStore, TrustLevel, TrustedPeer};
