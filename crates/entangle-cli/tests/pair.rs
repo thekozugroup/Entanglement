@@ -19,6 +19,12 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
+#[cfg(unix)]
+#[path = "../../../tests/support/fake_exe.rs"]
+mod fake_exe;
+#[cfg(unix)]
+use fake_exe::write_executable;
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -1076,7 +1082,9 @@ fn unreachable_device_lists_what_was_tried_and_diag_pair_shows_it() {
         "Transports tried:",
         "mesh.iroh (QUIC)",
         &dead.to_string(),
+        "code may have expired",
         "mesh.tailscale",
+        "blocks UDP, install Tailscale",
         "entangle diag pair",
     ] {
         assert!(stderr.contains(needle), "missing {needle:?}:\n{stderr}");
@@ -1129,6 +1137,106 @@ fn unreachable_device_lists_what_was_tried_and_diag_pair_shows_it() {
         .stdout(predicate::str::contains("Last pairing attempts"))
         .stdout(predicate::str::contains("enter-code"))
         .stdout(predicate::str::contains("QUIC endpoint"));
+}
+
+/// A `tailscale` that is up at 100.101.102.103 and leaves a mark when it is
+/// run.
+#[cfg(unix)]
+fn fake_tailscale(dir: &Path) -> PathBuf {
+    let cli = dir.join("tailscale");
+    let mark = dir.join("tailscale-was-run");
+    let status = r#"{"Version":"1.80.0","BackendState":"Running","Self":{"Online":true,"DNSName":"studio.ts.net.","TailscaleIPs":["100.101.102.103"]}}"#;
+    write_executable(
+        &cli,
+        format!(
+            "#!/bin/sh\ntouch '{}'\ncase \"$1\" in\n  version) echo 1.80.0 ;;\n  *) echo '{status}' ;;\nesac\n",
+            mark.display()
+        ),
+    );
+    cli
+}
+
+/// Write a config.toml that names that `tailscale`.
+#[cfg(unix)]
+fn tailnet_config(home: &TempDir, cli: &Path, enabled: bool) {
+    let dir = home.path().join(".entangle");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        format!(
+            "[mesh]\ntransports = [\"tailscale\"]\n[mesh.tailscale]\nenabled = {enabled}\n\
+             tailscale-cli = {:?}\n",
+            cli.display().to_string()
+        ),
+    )
+    .unwrap();
+}
+
+/// The code screen of a device on a tailnet names the address there, which
+/// works without a search.
+///
+/// Two processes cannot find each other over a fake tailnet: its addresses
+/// exist on no interface of this machine. The search and the beacon are
+/// tested on loopback in `entangle_pairing::tailnet`. Another program may
+/// hold the fixed port of the beacon here; then only a warning follows.
+#[cfg(unix)]
+#[test]
+fn the_code_screen_prints_the_tailnet_address() {
+    let home = TempDir::new().unwrap();
+    let work = TempDir::new().unwrap();
+    tailnet_config(&home, &fake_tailscale(work.path()), true);
+    let mut child = StdCommand::new(binary())
+        .args(["pair", "--no-mdns", "--no-qr", "--timeout", "60"])
+        .args(["--bind", "0.0.0.0:0"])
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut text = String::new();
+    while !text.contains("Relays:") {
+        assert!(stderr.read_line(&mut text).unwrap() > 0, "ended:\n{text}");
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let line = text
+        .lines()
+        .find(|l| l.contains("@100.101.102.103:"))
+        .unwrap_or_else(|| panic!("no tailnet address:\n{text}"));
+    assert!(line.contains("entangle pair --peer "), "{line}");
+}
+
+/// Spec §6.1.1: the tailnet is opt-in. Nothing runs `tailscale` before.
+#[cfg(unix)]
+#[test]
+fn the_tailscale_cli_is_not_run_when_the_transport_is_off() {
+    let home = TempDir::new().unwrap();
+    let work = TempDir::new().unwrap();
+    let cli = fake_tailscale(work.path());
+    let mark = work.path().join("tailscale-was-run");
+    let search = |enabled: bool| {
+        tailnet_config(&home, &cli, enabled);
+        entangle(&home)
+            .args(["pair", "--code", "123-456", "--peer", "studio"])
+            .args(["--no-mdns", "--discover-secs", "1"])
+            .timeout(Duration::from_secs(60))
+            .assert()
+            .failure()
+            .get_output()
+            .stderr
+            .clone()
+    };
+    search(false);
+    assert!(!mark.exists());
+    // The same search with the transport on does run it.
+    let text = String::from_utf8_lossy(&search(true)).into_owned();
+    assert!(mark.exists(), "{text}");
+    assert!(
+        text.contains("mesh.tailscale (tailnet)") && text.contains("none answered"),
+        "{text}"
+    );
 }
 
 /// The copy-paste channel's expiry says so with a stable code and the remedy.

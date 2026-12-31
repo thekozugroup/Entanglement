@@ -24,6 +24,10 @@ entangle-biscuits = { workspace = true }
 # no transport dependency of its own.
 entangle-mesh-iroh  = { workspace = true }
 entangle-mesh-local = { workspace = true }
+# Finding the far device over the tailnet (see `tailnet.rs`). Already in the
+# graph via entangle-scheduler: no new crates or features.
+entangle-mesh-tailscale = { workspace = true }
+async-trait = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 toml = { workspace = true }

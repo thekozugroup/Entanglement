@@ -244,7 +244,8 @@ pub async fn build(mdns_secs: u64, no_mdns: bool, bind: Option<&str>) -> Result<
         tailscale,
         pairing_port: "a random UDP port per run, printed by `entangle pair --print-code`; fix \
                        it with `entangle pair --print-code --bind 0.0.0.0:<port>` to allow it \
-                       through a firewall"
+                       through a firewall. With mesh.tailscale enabled, also TCP 41644 on the \
+                       tailnet, on which the devices find each other"
             .to_owned(),
         last_attempts,
         hints: Vec::new(),
@@ -285,11 +286,12 @@ fn hints(r: &PairDiag, ts: &crate::cmd::init::TsReport) -> Vec<String> {
     }
     if ts.active() && !r.tailscale_enabled {
         out.push(
-            "this host is on a tailnet: to pair across networks, give the other device's \
-             tailnet address to `entangle pair --peer`; to carry work over the tailnet: \
-             `entangle config set mesh.tailscale.enabled true`"
+            "this host is on a tailnet: `entangle config set mesh.tailscale.enabled true` on both \
+             devices lets them find each other there while pairing, and carry work over it"
                 .into(),
         );
+    } else if !r.tailscale_enabled {
+        out.push(crate::cmd::pairnet::UDP_BLOCKED_HINT.into());
     }
     if r.tailscale_enabled && !ts.active() {
         out.push(format!(

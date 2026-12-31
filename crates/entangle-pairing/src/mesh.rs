@@ -377,6 +377,11 @@ impl PairingListener {
         self.transport.node_addrs_with_relay()
     }
 
+    /// The socket the QUIC endpoint is bound to.
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        self.transport.local_addrs().first().copied()
+    }
+
     /// The relay this endpoint is connected to.
     pub fn relay_url(&self) -> Option<RelayUrl> {
         self.transport.relay_url()
@@ -729,10 +734,11 @@ fn refused(answer: PairingWire, wanted: &str) -> PairingMeshError {
 
 /// A device seen announcing itself as "waiting to pair".
 ///
-/// Everything here is unauthenticated: it is what an mDNS packet claimed. It
-/// becomes trustworthy only once the pairing exchange succeeds, and the
-/// `public_key` was already checked to derive to `peer_id` before it got here.
-#[derive(Clone, Debug)]
+/// Everything here is unauthenticated: it is what an mDNS packet or a node of
+/// the tailnet claimed (the latter proved that it holds the key). It becomes
+/// trustworthy only once the pairing exchange succeeds, and the `public_key`
+/// was already checked to derive to `peer_id` before it got here.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairingCandidate {
     /// Announced peer id (verified to be this key's fingerprint).
     pub peer_id: PeerId,
@@ -744,6 +750,9 @@ pub struct PairingCandidate {
     pub addrs: Vec<SocketAddr>,
     /// Advertised crate version.
     pub version: String,
+    /// Seen on the tailnet and not on the LAN. A tailnet may be shared with
+    /// people who are not in the room.
+    pub tailnet_only: bool,
 }
 
 impl PairingCandidate {
@@ -769,6 +778,7 @@ impl PairingCandidate {
             public_key: seen.public_key?,
             addrs: seen.dial_targets(),
             version: seen.version.clone(),
+            tailnet_only: false,
         })
     }
 }
@@ -807,12 +817,17 @@ pub async fn discover_pairing_hosts(
         .filter_map(PairingCandidate::from_sighting)
         .filter(|c| !c.addrs.is_empty())
         .collect();
-    out.sort_by(|a, b| {
+    sort_candidates(&mut out);
+    Ok(out)
+}
+
+/// By name, so that the numbers in the chooser are stable.
+pub(crate) fn sort_candidates(candidates: &mut [PairingCandidate]) {
+    candidates.sort_by(|a, b| {
         a.display_name
             .cmp(&b.display_name)
             .then_with(|| a.peer_id.to_hex().cmp(&b.peer_id.to_hex()))
     });
-    Ok(out)
 }
 
 #[cfg(test)]

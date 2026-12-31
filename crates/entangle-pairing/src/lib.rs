@@ -63,6 +63,8 @@ pub mod mesh;
 pub mod net;
 /// The record of the other device.
 pub mod session;
+/// Finding the device that shows the code over a tailnet.
+pub mod tailnet;
 
 pub use code::PairingCode;
 pub use confirm::{AcceptedPairing, ConfirmError, Granted, PendingPairing};

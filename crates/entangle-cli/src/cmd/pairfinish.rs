@@ -78,8 +78,13 @@ impl Issued<'_> {
         &self.token
     }
 
-    /// Store the peer with `received`, the token it sent.
-    pub fn store(mut self, received: Option<&[u8]>) -> Result<(), ConfirmError> {
+    /// Store the peer with `received`, the token it sent, and `address`, where
+    /// it can be reached later.
+    pub fn store(
+        mut self,
+        received: Option<&[u8]>,
+        address: Option<String>,
+    ) -> Result<(), ConfirmError> {
         let ids = &self.token.revocation_ids;
         let revoked = self.files.revocations.any_revoked(ids);
         if revoked.map_err(|e| ConfirmError::NotStored(e.to_string()))? {
@@ -89,7 +94,8 @@ impl Issued<'_> {
                     .into(),
             ));
         }
-        let peer = self.peer.clone().with_tokens(received, ids);
+        let mut peer = self.peer.clone().with_tokens(received, ids);
+        peer.address = address;
         self.files
             .peers
             .add_paired(peer, &self.files.revocations)
@@ -117,8 +123,9 @@ impl Drop for Issued<'_> {
     }
 }
 
-/// Exchange tokens with the other device and store it. `cancel` resolves when
-/// the user stops the command.
+/// Exchange tokens with the other device and store it. `address` is where this
+/// device can be reached later, and `usable` decides about the address that
+/// the other one sends. `cancel` resolves when the user stops the command.
 ///
 /// # Errors
 /// After every error but [`ConfirmError::NotConfirmed`] this device has not
@@ -128,6 +135,8 @@ pub async fn complete(
     identity: &IdentityKeyPair,
     mut accepted: AcceptedPairing,
     peer: TrustedPeer,
+    address: Option<String>,
+    usable: impl FnOnce(String) -> Option<String>,
     cancel: impl Future<Output = ()>,
 ) -> Result<(), ConfirmError> {
     tokio::pin!(cancel);
@@ -139,13 +148,15 @@ pub async fn complete(
         }
     };
     let exchange = async {
-        let granted = accepted.exchange(&issued.token().bytes, None).await?;
+        let granted = accepted.exchange(&issued.token().bytes, address).await?;
         accepted.before_store().await?;
         Ok::<Granted, ConfirmError>(granted)
     };
     let stored = tokio::select! {
         biased;
-        granted = exchange => granted.and_then(|g| issued.store(Some(&g.token))),
+        granted = exchange => granted.and_then(|g| {
+            issued.store(Some(&g.token), g.address.and_then(usable))
+        }),
         () = &mut cancel => {
             drop(issued);
             Err(ConfirmError::CancelledHere)
@@ -280,10 +291,28 @@ mod tests {
         let other = TrustFiles::open(&other_home.path().join("peers.toml")).unwrap();
         let (our_record, their_record) = (record(&t.ours), record(&t.theirs));
         let (us, them) = (their_record.peer_id, our_record.peer_id);
+        let key = hex::encode(t.our_id.public().as_bytes());
+        let sent = format!("{key}@192.0.2.1:41641?relay=https://relay.example/");
         let (a, b) = in_time(async {
             tokio::join!(
-                complete(&t.files, &t.our_id, t.ours, our_record, pending()),
-                complete(&other, &t.their_id, t.theirs, their_record, pending())
+                complete(
+                    &t.files,
+                    &t.our_id,
+                    t.ours,
+                    our_record,
+                    Some(sent.clone()),
+                    Some,
+                    pending()
+                ),
+                complete(
+                    &other,
+                    &t.their_id,
+                    t.theirs,
+                    their_record,
+                    None,
+                    Some,
+                    pending()
+                )
             )
         })
         .await;
@@ -296,6 +325,9 @@ mod tests {
             assert!(!stored.issued_token_revocation_ids.is_empty());
             assert!(files.revocations.is_empty().unwrap());
         }
+        // The device that has a relay can be found over it later.
+        assert_eq!(other.peers.get(&us).unwrap().address, Some(sent));
+        assert_eq!(t.files.peers.get(&them).unwrap().address, None);
     }
 
     /// The token went out, and `peers.toml` cannot be written any more.
@@ -307,7 +339,7 @@ mod tests {
             let peer = record(&t.ours);
             let (result, (ids, _)) = in_time(async {
                 tokio::join!(
-                    complete(&t.files, &t.our_id, t.ours, peer, pending()),
+                    complete(&t.files, &t.our_id, t.ours, peer, None, Some, pending()),
                     async {
                         let damage = |_: &[Vec<u8>]| std::fs::write(&peers, "[[peer]").unwrap();
                         let (ids, theirs) = other_side(t.theirs, t.their_id, damage).await;
@@ -342,7 +374,7 @@ mod tests {
         };
         let (result, _) = in_time(async {
             tokio::join!(
-                complete(&t.files, &t.our_id, t.ours, peer, pending()),
+                complete(&t.files, &t.our_id, t.ours, peer, None, Some, pending()),
                 other_side(t.theirs, t.their_id, revoke)
             )
         })
@@ -364,7 +396,7 @@ mod tests {
         let own = grant::issue(&t.their_id, theirs.peer().peer_id).unwrap();
         let (result, got) = in_time(async {
             tokio::join!(
-                complete(&t.files, &t.our_id, t.ours, peer, pending()),
+                complete(&t.files, &t.our_id, t.ours, peer, None, Some, pending()),
                 theirs.exchange(&own.bytes, None)
             )
         })
@@ -387,6 +419,8 @@ mod tests {
             &t.our_id,
             t.ours,
             peer,
+            None,
+            Some,
             tokio::time::sleep(Duration::from_millis(300)),
         ))
         .await;

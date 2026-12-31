@@ -3,8 +3,8 @@
 //! Two channels, one protocol (`entangle-pairing`):
 //!
 //! * **Over the network (default).** One device runs `entangle pair`: it binds
-//!   its own QUIC endpoint, announces itself over mDNS and shows a 6-digit
-//!   code. The other runs `entangle pair <code>` and picks the device from a
+//!   its own QUIC endpoint, announces itself over mDNS (and to the tailnet, if
+//!   `mesh.tailscale` is enabled) and shows a 6-digit code. The other runs `entangle pair <code>` and picks the device from a
 //!   list (or is given `--peer <long-address>`). Then both users compare the
 //!   fingerprints and confirm. No daemon is required on either side.
 //! * **Copy-paste (`--manual`).** The original flow: four text blobs —
@@ -43,13 +43,14 @@ use clap::Args;
 use entangle_pairing::confirm::CONFIRM_TIMEOUT;
 use entangle_pairing::grant;
 use entangle_pairing::mesh::{
-    dial_and_pair, discover_pairing_hosts, parse_node_addr, start_pairing_transport, IrohPeer,
-    PairingCandidate, PairingListener, PairingMeshError, PairingTransportExt as _,
-    DEFAULT_PAIRING_BIND,
+    dial_and_pair, discover_pairing_hosts, format_node_addr, parse_node_addr,
+    start_pairing_transport, IrohPeer, PairingCandidate, PairingListener, PairingMeshError,
+    PairingTransportExt as _, DEFAULT_PAIRING_BIND,
 };
 use entangle_pairing::net::{
     sanitize_display_name, AbortReason, HostConfig, PairingNetError, RejectReason,
 };
+use entangle_pairing::tailnet::merge_candidates;
 use entangle_pairing::{
     fingerprint_from_hex, make_code_commit, signing_payload, PairingAccept, PairingFinalize,
     PairingGrant, PairingRequest,
@@ -63,7 +64,7 @@ use entangle_types::peer_id::PeerId;
 
 use crate::cmd::pairfinish::{self, TrustFiles};
 use crate::cmd::pairlog::Tried;
-use crate::cmd::pairnet::PairNetwork;
+use crate::cmd::pairnet::{PairNetwork, UDP_BLOCKED_HINT};
 use crate::config::entangle_dir;
 use crate::identity::ensure_identity;
 
@@ -207,7 +208,8 @@ pub struct PairArgs {
     #[arg(long, value_name = "ADDR")]
     pub bind: Option<String>,
 
-    /// Skip mDNS entirely (useful in tests and on locked-down networks).
+    /// Skip mDNS (useful in tests and on locked-down networks). A tailnet is
+    /// still used if `mesh.tailscale` is enabled.
     #[arg(long, hide = true)]
     pub no_mdns: bool,
 
@@ -519,6 +521,11 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
         }
     };
 
+    let announced = match (&network.tailnet, listener.local_addr()) {
+        (Some(tailnet), Some(quic)) => Some(tailnet.announce(&kp, &display_name, quic).await),
+        _ => None,
+    };
+
     let code = listener.code();
     eprintln!("Waiting for another device to pair.\n");
     eprintln!(
@@ -545,10 +552,28 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
             code.display_grouped()
         );
     } else {
-        eprintln!("\n(no mDNS beacon — the other device needs --peer)");
+        eprintln!("\n(no mDNS beacon — on the LAN the other device needs --peer)");
     }
     for addr in listener.node_addrs() {
         eprintln!("  Direct address: entangle pair --peer {addr}");
+    }
+    // The beacon answers until the pairing is decided, or the time is up.
+    let (beacon, tailnet_result) = match announced {
+        Some(Ok(announced)) => {
+            for addr in announced.addresses {
+                let addr = format_node_addr(&public_key, addr);
+                eprintln!("  Direct address: entangle pair --peer {addr}   (tailnet)");
+            }
+            match announced.beacon {
+                Ok(beacon) => (Some(beacon), "answering".to_owned()),
+                Err(e) => (None, format!("cannot be found by searching: {e}")),
+            }
+        }
+        Some(Err(e)) => (None, format!("not used: {e}")),
+        None => (None, "off (mesh.tailscale is not enabled)".to_owned()),
+    };
+    if network.tailnet.is_some() && beacon.is_none() {
+        eprintln!("  warning: tailnet: {tailnet_result}");
     }
     eprintln!("  Relays: {}", network.describe_relays());
     if network.relays.is_on() && listener.relay_url().is_none() {
@@ -573,8 +598,14 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
                 "off (--no-mdns)"
             },
         ),
+        Tried::new(TAILNET, "pairing beacon", tailnet_result),
     ];
     let result = listener.wait().await;
+    let expired = matches!(result, Err(PairingMeshError::Timeout(_)));
+    if let (false, Some(beacon)) = (expired, &beacon) {
+        // Nobody else can use this code.
+        beacon.stop().await;
+    }
     let pending = match result {
         Ok(p) => p,
         Err(e) => {
@@ -597,7 +628,7 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
                 Some(format!("{err:#}")),
                 tried,
             );
-            if matches!(e, PairingMeshError::Timeout(_)) {
+            if expired {
                 let grace = ttl.min(EXPIRED_GRACE);
                 eprintln!(
                     "The code expired. For the next {}s a device that enters it is told so \
@@ -616,6 +647,8 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
         identity: &kp,
         files: &files,
         role: "show-code",
+        network: &network,
+        addresses: listener.node_addrs(),
         tried,
     };
     let result = decide_and_store(end, pending).await;
@@ -630,6 +663,9 @@ struct Ending<'a> {
     files: &'a TrustFiles,
     /// For the log of attempts.
     role: &'static str,
+    network: &'a PairNetwork,
+    /// What the pairing endpoint shows as its addresses.
+    addresses: Vec<String>,
     tried: Vec<Tried>,
 }
 
@@ -706,6 +742,8 @@ async fn decide(
         end.identity,
         accepted,
         record,
+        end.network.daemon_address(&end.addresses),
+        |address| end.network.accept_address(address),
         interrupt.pressed(),
     )
     .await
@@ -794,9 +832,12 @@ fn fingerprint_mismatch(detail: &str) -> anyhow::Error {
 // NETWORK INITIATOR — finds the device, types the code
 // ═════════════════════════════════════════════════════════════════════════════
 
+/// How the tailnet is named in the list of what was tried.
+const TAILNET: &str = "mesh.tailscale (tailnet)";
+
 /// Spec §6.3 "No reachability": which transports were tried and why each
 /// failed, what was not tried, and `entangle diag pair`.
-fn unreachable(tried: &[Tried], why: &str) -> anyhow::Error {
+fn unreachable(tried: &[Tried], why: &str, network: &PairNetwork) -> anyhow::Error {
     let mut msg = format!("ENTANGLE-E0888: {why}\nTransports tried:\n");
     for t in tried {
         msg.push_str(&format!(
@@ -804,11 +845,20 @@ fn unreachable(tried: &[Tried], why: &str) -> anyhow::Error {
             t.transport, t.target, t.result
         ));
     }
-    msg.push_str(
-        "Not tried:\n  - mesh.tailscale: pairing does not search the tailnet; if both devices \
-         are on one, run `entangle pair --peer <address>` with the tailnet address that \
-         `entangle pair --print-code` prints on the other device\n",
-    );
+    if network.tailnet.is_none() {
+        msg.push_str(&format!(
+            "Not searched:\n  - mesh.tailscale: it is not enabled here. If both devices are on a \
+             tailnet, enable it on both, or pass a tailnet address of the other device to \
+             --peer; {UDP_BLOCKED_HINT}\n"
+        ));
+    }
+    if !network.relays.is_on() {
+        msg.push_str(&format!(
+            "Relays: {}. Devices on different networks without a tailnet usually need one: \
+             `entangle config set mesh.iroh.enabled true` on both\n",
+            network.describe_relays()
+        ));
+    }
     msg.push_str("Run `entangle diag pair` on both devices to see what pairing can use on each.");
     anyhow::anyhow!(msg)
 }
@@ -821,7 +871,8 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
 
     let network = PairNetwork::load();
     let mut tried = Vec::new();
-    let (mut target, target_name) = match resolve_target(&args, local_peer_id, &mut tried).await {
+    let resolved = resolve_target(&args, &network, local_peer_id, &mut tried).await;
+    let (mut target, target_name) = match resolved {
         Ok(t) => t,
         Err(e) => {
             record_attempt(
@@ -849,7 +900,8 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
                 format!("bind {bind}"),
                 format!("failed: {e}"),
             ));
-            let err = unreachable(&tried, "could not bind a local QUIC endpoint for pairing.");
+            let why = "could not bind a local QUIC endpoint for pairing.";
+            let err = unreachable(&tried, why, &network);
             record_attempt(
                 &args,
                 "enter-code",
@@ -881,7 +933,7 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
         }
         Err(e) => {
             transport.shutdown().await;
-            let err = dial_error(&e, &target_name, dial_target, &mut tried);
+            let err = dial_error(&e, &target_name, dial_target, &network, &mut tried);
             record_attempt(
                 &args,
                 "enter-code",
@@ -899,6 +951,8 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
         identity: &kp,
         files: &files,
         role: "enter-code",
+        network: &network,
+        addresses: transport.node_addrs_with_relay(),
         tried,
     };
     let result = decide_and_store(end, pending).await;
@@ -912,13 +966,18 @@ fn dial_error(
     e: &PairingMeshError,
     target_name: &str,
     dial_target: String,
+    network: &PairNetwork,
     tried: &mut Vec<Tried>,
 ) -> anyhow::Error {
     const QUIC: &str = "mesh.iroh (QUIC)";
     match e {
         PairingMeshError::Transport(t) => {
             tried.push(Tried::new(QUIC, dial_target, format!("failed: {t}")));
-            unreachable(tried, &format!("could not reach {target_name}."))
+            let why = format!(
+                "could not reach {target_name}. Its code may have expired: a device stops \
+                 answering soon after that. If it still shows one, the network is in the way."
+            );
+            unreachable(tried, &why, network)
         }
         PairingMeshError::Net(PairingNetError::Rejected(RejectReason::Expired)) => {
             tried.push(Tried::new(QUIC, dial_target, "reached; code expired"));
@@ -1007,9 +1066,11 @@ async fn ask_user(args: &PairArgs) -> anyhow::Result<()> {
 }
 
 /// Work out which device to dial: an explicit `--peer`, or a chooser over what
-/// mDNS found. Each discovery step is added to `tried`.
+/// the searches found. Each search is added to `tried`. The code has no part
+/// in it (see `entangle_pairing::tailnet`).
 async fn resolve_target(
     args: &PairArgs,
+    network: &PairNetwork,
     local_peer_id: PeerId,
     tried: &mut Vec<Tried>,
 ) -> anyhow::Result<(IrohPeer, String)> {
@@ -1020,16 +1081,19 @@ async fn resolve_target(
             let name = format!("{} ({})", peer.addr, peer.peer_id.to_hex());
             return Ok((peer, name));
         }
-        if args.no_mdns {
+        if args.no_mdns && network.tailnet.is_none() {
             bail!("--peer must be a <pubkey-hex>@<host>:<port> long address when mDNS is off");
         }
-        let candidates = browse(args, local_peer_id, tried).await?;
+        let candidates = browse(args, network, local_peer_id, tried).await?;
         let matched: Vec<&PairingCandidate> = candidates
             .iter()
             .filter(|c| {
+                // Any node of a tailnet can take any name (see `usable`).
+                let by_name = !(args.yes && c.tailnet_only);
                 c.peer_id.to_hex().starts_with(spec)
-                    || c.display_name.eq_ignore_ascii_case(spec)
-                    || c.display_name.starts_with(spec)
+                    || by_name
+                        && (c.display_name.eq_ignore_ascii_case(spec)
+                            || c.display_name.starts_with(spec))
             })
             .collect();
         return match matched.as_slice() {
@@ -1037,6 +1101,7 @@ async fn resolve_target(
             [] => Err(unreachable(
                 tried,
                 &format!("no device in pairing mode matches '{spec}'."),
+                network,
             )),
             many => bail!(
                 "'{spec}' matches {} devices — use the full peer id or a long address",
@@ -1045,17 +1110,18 @@ async fn resolve_target(
         };
     }
 
-    if args.no_mdns {
+    if args.no_mdns && network.tailnet.is_none() {
         bail!("mDNS is disabled: pass --peer <pubkey-hex>@<host>:<port>");
     }
 
-    let candidates = browse(args, local_peer_id, tried).await?;
+    let candidates = usable(browse(args, network, local_peer_id, tried).await?, args.yes)?;
     match candidates.len() {
         0 => Err(unreachable(
             tried,
             "no devices are waiting to pair. Run `entangle pair --print-code` on the other \
              device, or pass its `--peer <pubkey-hex>@<host>:<port>` address if it is on \
              another network.",
+            network,
         )),
         1 => {
             let only = &candidates[0];
@@ -1079,39 +1145,86 @@ async fn resolve_target(
     }
 }
 
+/// With `--yes` nobody compares the fingerprints, and a tailnet may be shared
+/// with people who are not in the room. A device that was found only there is
+/// then used only if `--peer` names it.
+fn usable(found: Vec<PairingCandidate>, yes: bool) -> anyhow::Result<Vec<PairingCandidate>> {
+    if !yes {
+        return Ok(found);
+    }
+    let (far, near): (Vec<_>, Vec<_>) = found.into_iter().partition(|c| c.tailnet_only);
+    if near.is_empty() && !far.is_empty() {
+        let mut msg = String::from(
+            "--yes does not use a device that was found only on the tailnet, because nobody \
+             compares the fingerprints. Leave --yes out, or name the device:",
+        );
+        for c in &far {
+            for addr in &c.addrs {
+                let addr = format_node_addr(&c.public_key, *addr);
+                msg.push_str(&format!("\n  --peer {addr}   ({})", c.display_name));
+            }
+        }
+        bail!(msg);
+    }
+    Ok(near)
+}
+
+/// Search the LAN and, if it is on, the tailnet, at the same time.
 async fn browse(
     args: &PairArgs,
+    network: &PairNetwork,
     local_peer_id: PeerId,
     tried: &mut Vec<Tried>,
 ) -> anyhow::Result<Vec<PairingCandidate>> {
     let window = Duration::from_secs(args.discover_secs.clamp(1, 60));
-    eprintln!(
-        "Searching for devices in pairing mode ({}s)…",
-        window.as_secs()
-    );
-    let target = format!("devices in pairing mode on the LAN ({}s)", window.as_secs());
-    match discover_pairing_hosts(local_peer_id, window).await {
-        Ok(found) => {
-            tried.push(Tried::new(
-                "mesh.local (mDNS)",
-                target,
-                if found.is_empty() {
-                    "none answered".to_owned()
-                } else {
-                    format!("found {}", found.len())
-                },
-            ));
-            Ok(found)
+    let secs = window.as_secs();
+    eprintln!("Searching for devices in pairing mode ({secs}s)…");
+    let lan = async {
+        if args.no_mdns {
+            return None;
         }
-        Err(e) => {
-            tried.push(Tried::new(
-                "mesh.local (mDNS)",
-                target,
-                format!("failed: {e}"),
-            ));
-            Err(unreachable(tried, "mDNS discovery failed."))
+        let found = discover_pairing_hosts(local_peer_id, window).await;
+        Some(found.map_err(|e| e.to_string()))
+    };
+    let tailnet = async {
+        match &network.tailnet {
+            Some(tailnet) => Some(tailnet.search(local_peer_id, window).await),
+            None => None,
         }
+    };
+    let (lan, tailnet) = tokio::join!(lan, tailnet);
+    combine(lan, tailnet, secs, network, tried)
+}
+
+/// What the searches that ran gave, noted in `tried`. An error only if none
+/// of them worked.
+fn combine(
+    lan: Option<Result<Vec<PairingCandidate>, String>>,
+    tailnet: Option<Result<Vec<PairingCandidate>, String>>,
+    secs: u64,
+    network: &PairNetwork,
+    tried: &mut Vec<Tried>,
+) -> anyhow::Result<Vec<PairingCandidate>> {
+    let mut worked = false;
+    let mut note = |transport: &str, place: &str, result: Option<Result<Vec<_>, String>>| {
+        let result = result?;
+        let text = match &result {
+            Ok(found) if found.is_empty() => "none answered".to_owned(),
+            Ok(found) => format!("found {}", found.len()),
+            Err(e) => format!("failed: {e}"),
+        };
+        let target = format!("devices in pairing mode on the {place} ({secs}s)");
+        tried.push(Tried::new(transport, target, text));
+        worked |= result.is_ok();
+        result.ok()
+    };
+    let lan = note("mesh.local (mDNS)", "LAN", lan).unwrap_or_default();
+    let tailnet = note(TAILNET, "tailnet", tailnet).unwrap_or_default();
+    if !worked {
+        let why = "no search for the other device worked.";
+        return Err(unreachable(tried, why, network));
     }
+    Ok(merge_candidates(lan, tailnet))
 }
 
 /// One chooser line. The fingerprint is shown *before* dialing so the user can
@@ -1127,7 +1240,8 @@ fn describe(c: &PairingCandidate) -> String {
         .first()
         .map(|a| a.to_string())
         .unwrap_or_else(|| "?".into());
-    format!("{name}  {}  {addr}", c.fingerprint())
+    let place = if c.tailnet_only { "  (tailnet)" } else { "" };
+    format!("{name}  {}  {addr}{place}", c.fingerprint())
 }
 
 /// Read the 6-digit code from the command line or the terminal.
@@ -1249,7 +1363,7 @@ async fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
         Some(token) => token,
         None => read_grant(&args, &their_pubkey_arr, peer_id)?,
     };
-    issued.store(Some(&received))?;
+    issued.store(Some(&received), None)?;
     eprintln!("✓ added to {}", files.path().display());
     Ok(())
 }
@@ -1384,7 +1498,7 @@ async fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
         eprintln!("\nPaste this GRANT blob to the initiator:\n");
     }
     write_blob(args.emit_grant_file.as_deref(), &grant_blob)?;
-    issued.store(received.as_deref())?;
+    issued.store(received.as_deref(), None)?;
     eprintln!("\n✓ Paired with '{their_name}' ({their_fp})");
     eprintln!("✓ added to {}", files.path().display());
     eprintln!(
@@ -1440,6 +1554,10 @@ fn finish_manual_responder(
 mod tests {
     use super::*;
 
+    fn network(toml: &str) -> PairNetwork {
+        PairNetwork::from_config(&toml::from_str(toml).unwrap())
+    }
+
     #[derive(clap::Parser)]
     struct Line {
         #[command(flatten)]
@@ -1477,6 +1595,7 @@ mod tests {
             &PairingMeshError::Net(PairingNetError::Rejected(RejectReason::Expired)),
             "studio",
             "10.0.0.2:5000".into(),
+            &network(""),
             &mut tried,
         )
         .to_string();
@@ -1492,6 +1611,7 @@ mod tests {
                 &PairingMeshError::Net(PairingNetError::Identity("host key differs".into())),
                 "studio",
                 "10.0.0.2:5000".into(),
+                &network(""),
                 &mut tried,
             )
         );
@@ -1510,6 +1630,7 @@ mod tests {
                 &PairingMeshError::Timeout(Duration::from_secs(10)),
                 "studio",
                 "10.0.0.2:5000".into(),
+                &network(""),
                 &mut tried,
             )
         );
@@ -1527,16 +1648,78 @@ mod tests {
             ),
             Tried::new("mesh.iroh (QUIC)", "10.0.0.2:5000", "failed: timed out"),
         ];
-        let text = unreachable(&tried, "could not reach studio.").to_string();
+        let text = unreachable(&tried, "could not reach studio.", &network("")).to_string();
         for needle in [
             "ENTANGLE-E0888",
             "mesh.local (mDNS): devices in pairing mode -> none answered",
             "mesh.iroh (QUIC): 10.0.0.2:5000 -> failed: timed out",
             "mesh.tailscale",
+            "https://tailscale.com/download",
+            "entangle config set mesh.iroh.enabled true",
             "entangle diag pair",
         ] {
             assert!(text.contains(needle), "missing {needle:?}:\n{text}");
         }
+        let everything = network(
+            "[mesh]\ntransports = [\"tailscale\", \"iroh\"]\n[mesh.tailscale]\nenabled = true\n",
+        );
+        let text = unreachable(&tried, "nobody there.", &everything).to_string();
+        for needle in ["Not searched", "tailscale.com", "mesh.iroh.enabled"] {
+            assert!(!text.contains(needle), "{needle:?} in:\n{text}");
+        }
+    }
+
+    fn seen(key: u8, name: &str, addr: &str, tailnet_only: bool) -> PairingCandidate {
+        PairingCandidate {
+            peer_id: PeerId::from_public_key_bytes(&[key; 32]),
+            display_name: name.into(),
+            public_key: [key; 32],
+            addrs: vec![addr.parse().unwrap()],
+            version: String::new(),
+            tailnet_only,
+        }
+    }
+
+    #[test]
+    fn a_failed_search_does_not_hide_what_the_other_one_found() {
+        let studio = || vec![seen(1, "studio", "100.64.0.1:5000", true)];
+        let failed = || Some(Err("no multicast".to_owned()));
+        let mut tried = Vec::new();
+        let found = combine(failed(), Some(Ok(studio())), 4, &network(""), &mut tried).unwrap();
+        assert_eq!(found, studio());
+        assert_eq!(tried.len(), 2);
+        assert!(tried[0].result.contains("no multicast"));
+        assert_eq!(tried[1].result, "found 1");
+
+        let err = combine(failed(), None, 4, &network(""), &mut Vec::new()).unwrap_err();
+        let err = err.to_string();
+        assert!(
+            err.contains("ENTANGLE-E0888") && err.contains("no multicast"),
+            "{err}"
+        );
+        assert!(combine(
+            Some(Ok(Vec::new())),
+            failed(),
+            4,
+            &network(""),
+            &mut Vec::new()
+        )
+        .unwrap()
+        .is_empty());
+    }
+
+    #[test]
+    fn yes_does_not_pick_a_tailnet_device() {
+        let near = seen(1, "studio", "192.168.1.2:5000", false);
+        let far = seen(2, "attic", "100.64.0.2:6000", true);
+        let both = vec![near.clone(), far.clone()];
+        assert_eq!(usable(both.clone(), false).unwrap(), both);
+        assert_eq!(usable(both, true).unwrap(), [near]);
+        assert_eq!(usable(vec![far.clone()], false).unwrap(), [far.clone()]);
+        let err = usable(vec![far.clone()], true).unwrap_err().to_string();
+        let address = format_node_addr(&far.public_key, far.addrs[0]);
+        assert!(err.contains(&format!("--peer {address}")), "{err}");
+        assert!(usable(Vec::new(), true).unwrap().is_empty());
     }
 
     /// Known answers computed outside the implementation: SHA-256 of 32

@@ -2755,7 +2755,14 @@ relay_urls = ["https://relay.example"]   # your own relay; empty: the public one
 * The address names the relay the peer was connected to when you copied it.
   With several relays a device may choose another one later, for example after
   it moves. With one relay in `relay_urls` it cannot.
-* The mDNS announcement does not pass the relay on: copy the address by hand.
+* Two devices that both use relays learn each other's address with the relay
+  when they pair over the network (§28), and use it without an entry in
+  `[scheduler] peers`. `peers.toml` keeps it (`address`). With an entry, the
+  relay is added if the entry has none. A relay that this node's `relay_urls`
+  does not name is not used. If the peer moves to another relay later, pair
+  again, or put its new address into `[scheduler] peers`.
+* The mDNS announcement and the copy-paste channel of `entangle pair` do not
+  pass the relay on: copy the address by hand.
 * What the operator of a relay can see: the IP address and the public key of
   each device that is connected to it, which devices exchange data over it, and
   when and how much. The device is connected, and so visible, even while it
@@ -3580,6 +3587,30 @@ again.
 Over the network both devices need the same version of the pairing protocol.
 With another one nothing is stored (`ENTANGLE-E0707`).
 
+**On a tailnet.** With `mesh.tailscale` enabled on both devices (`entangle
+config set mesh.tailscale.enabled true`) they find each other there as on the
+LAN:
+
+- The device that shows a code answers on TCP port 41644 at its tailnet
+  addresses (all interfaces, or `[mesh.tailscale] bind-ip`; other sources are
+  closed unread) with its name, version and pairing port, and its code screen
+  has a direct address with the tailnet IP. The port is fixed. If it is taken,
+  or `tailscale` is missing, older than 1.62.0 or logged out, a warning says so
+  and pairing goes on without the search.
+- The device that enters the code asks the online nodes of the tailnet and
+  browses the LAN at the same time. In the list, `(tailnet)` marks a device
+  that was found only there. With `--yes` such a device is not used unless
+  `--peer` names it by address or peer id, because nobody compares the
+  fingerprints then, and a tailnet may be shared with other people.
+- The pairing itself runs over QUIC to the tailnet address. A Tailscale ACL
+  must allow TCP 41644 and the UDP port of the pairing endpoint (random; fix it
+  with `--bind 0.0.0.0:<port>`) on the device that shows the code.
+- Every node that the ACL lets connect can learn that the device is waiting to
+  pair, with its name and public key, as every host on the LAN can over mDNS.
+  Neither the question nor the answer contains anything about the code.
+
+Without `mesh.tailscale` no `tailscale` command is run.
+
 **Across networks, and relays.** `entangle pair` uses the relays that the
 daemon would use (§20), and prints which:
 
@@ -3594,6 +3625,10 @@ daemon would use (§20), and prints which:
   installation), no relay is contacted. Both devices then need a direct UDP
   path to each other: the same LAN, a forwarded port, or a tailnet. To use
   relays: `entangle config set mesh.iroh.enabled true`.
+- After two yes answers a device that is connected to a relay sends the other
+  one its address with that relay, so that the two daemons reach each other
+  later from any network (§20). The port in it is that of `[scheduler] bind` if
+  that is fixed; if not, only the relay leads to the daemon.
 - If `config.toml` cannot be read, no relay is used, and a warning says so.
 
 **Failure modes** (spec §6.3), each with a stable code:
@@ -3607,9 +3642,10 @@ daemon would use (§20), and prints which:
 - *Fingerprint mismatch* (`ENTANGLE-E0887`): see below.
 - *No reachability* (`ENTANGLE-E0888`): the error lists each transport tried —
   the mDNS browse (`mesh.local`), the QUIC dial (`mesh.iroh`, direct UDP and
-  the relay in the address, if it may be used) with its addresses — and why each failed,
-  says that the tailnet is not searched (pass the tailnet address the other
-  device prints to `--peer`), and suggests `entangle diag pair`.
+  the relay in the address, if it may be used) with its addresses, and the
+  search of the tailnet — and why each failed. It says what to do if the
+  network blocks UDP (install Tailscale on both devices), if no relay may be
+  used, and that the code may have expired, and suggests `entangle diag pair`.
 
 Every attempt is recorded (`~/.entangle/pairing-attempts.json`, last 20, no
 codes or tokens) with its outcome: `paired`, `failed`, `not-confirmed` (this
@@ -3674,7 +3710,9 @@ a prescriptive hint: the
 literal `entangle config set mesh.<transport>.enabled true` for each transport
 this node lacks, a configured transport that is not running, a stopped
 tailnet (`tailscale up`), the `[scheduler] peers` address `mesh.iroh` needs,
-or asking the peer to enable one of this node's transports.
+installing Tailscale on both devices if a network between them blocks UDP (when
+`mesh.tailscale` does not run here), or asking the peer to enable one of this
+node's transports.
 
 Transport bridging is not supported (deferred; spec §6.4 "Opt-in bridging"):
 a peer that shares no transport with this node cannot be reached through a

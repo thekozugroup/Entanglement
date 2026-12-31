@@ -109,6 +109,9 @@ fn hints_for(
             ));
         }
     }
+    if !has(running, "tailscale") {
+        out.push(crate::cmd::pairnet::UDP_BLOCKED_HINT.to_owned());
+    }
     if has(running, "local") {
         out.push(format!(
             "mesh.local: is {name} on this LAN, running entangled, with mDNS allowed, and paired \

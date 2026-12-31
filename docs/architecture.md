@@ -442,7 +442,7 @@ flowchart TB
 
 **Negotiation between modes:** for any peer pair where both nodes share more than one transport, Entanglement picks in order: `mesh.local` (cheapest) → `mesh.tailscale` (already on a trusted overlay) → `mesh.iroh` (last because of DERP latency). The chosen transport is recorded on the peer record. The user can force a transport via `[mesh] preferred = "tailscale"` or per-peer overrides. *Implementation note (deviation):* the choice is made per request (or stream) by the scheduler's transport router, trying candidates in the order of the `[mesh] transports` list (§9.4; `entangle init` writes it in the order above) and moving to the next only when *connecting* fails — a failure after the request may have been delivered, or any answer from the peer, is never retried elsewhere. `preferred` moves one transport to the front and keeps the others as fallbacks; a per-peer override (`[mesh.overrides] "<peer-id>" = "iroh"` or an ordered list) is exact, with no fallback outside it. "Recorded on the peer record" is the router's in-memory record of the transport that last carried traffic to the peer, shown by `entangle diag mesh` and as a `transport` metric label; it is not persisted to `peers.toml`. `mesh.local` candidates are mDNS sightings that advertise a key and a port. They are dialled over the same QUIC endpoint as `mesh.iroh`. With only `"local"` in `transports` that endpoint uses no relay and runs only while at least one peer is trusted, so a node that was never paired listens on no port. **Honestly unsupported configurations** (documented):
 
-- Networks blocking UDP outbound AND not running Tailscale AND with no LAN peers: not supported. Tell the user to install Tailscale.
+- Networks blocking UDP outbound AND not running Tailscale AND with no LAN peers: not supported. Tell the user to install Tailscale. *Implementation note: the hint is part of the error of `entangle pair` when the other device cannot be reached (`ENTANGLE-E0888`), of `entangle diag pair`, and of `entangle mesh routes` for a peer that no running transport reaches. Nothing detects blocked UDP as such; the hint is conditional. A relay (`mesh.iroh` with `[scheduler] relay = true`) needs only an outgoing HTTPS connection and is the other way out.*
 
 - Fully air-gapped meshes without any tailnet or LAN: use `entangle pack` and sneakernet (§3.6).
 
@@ -486,19 +486,21 @@ Scan QR (terminal): ▮▮▮... ▮▮▮
 
 On device B: `entangle pair 734-291`
 
-1. Device B uses the short code as a discriminator on a rendezvous bucket (LAN mDNS first; pkarr or MagicDNS-tailnet lookup if the two devices are on different networks but share `mesh.iroh` or `mesh.tailscale`).
+1. Device B uses the short code as a discriminator on a rendezvous bucket (LAN mDNS first; pkarr or MagicDNS-tailnet lookup if the two devices are on different networks but share `mesh.iroh` or `mesh.tailscale`). *Implementation note (deviation): the code does not select a device. Whatever is derived from a 6-digit code and shown to a whole network can be reversed by everybody on it. Device B lists the devices that are waiting to pair, with their fingerprints, and the user picks one if there are several. It searches the LAN over mDNS and, if `mesh.tailscale` is enabled, the tailnet: a device that shows a code then answers on TCP port 41644 there, and the online nodes of `tailscale status` are asked (no MagicDNS names are looked up). There is no pkarr lookup: across networks without a tailnet, device B needs an address that device A prints (`--peer`).*
 
 2. Both devices show each other's NodeId fingerprint and a human-readable label (hostname).
 
-3. User confirms on **both** sides (mutual TOFU). Either side can reject.
+3. User confirms on **both** sides (mutual TOFU). Either side can reject. *Implementation note: the answers travel over the connection on which the code was proved. A no, Ctrl-C, or 300 s without both answers ends the pairing on both devices, and neither stores anything. On the copy-paste channel (`entangle pair --manual`) entering the code is the yes of that device.*
 
 4. On accept, both sides mint long-lived biscuit tokens granting `mesh.peer` to each other and persist them.
+
+> **Implementation note (order).** The tokens are minted after both users have agreed. Each device records the revocation ids of its token in `peers.toml` before it sends the token, and revokes them if the pairing is not finished, so no valid token is unrecorded. The device that showed the code stores the other one first. On the copy-paste channel the responder's token travels in a fourth message (`ENT-GRANT-…`), because the message in which it would otherwise go (`ENT-ACC-…`) leaves the device before the other user has agreed.
 
 > **Implementation note (deviations).** The `mesh.peer` tokens minted here have no expiry: they live until revoked locally (`entangle peers remove`; §6.5 gossip is not implemented), not 24 h as §6.1.1 states. Per-request attenuations carry the 60 s expiry. Control frames carry no token, since they execute nothing; task frames and stream `Open`s do.
 
 5. Pairing is bidirectional and revocable: `entangle peers list`, `entangle peers remove <nodeid>`. *Implementation note: the daemon follows `peers.toml`, so pairing and revoking take effect on the next request without a restart. An unreadable file denies every peer (`ENTANGLE-E0107`).* **Failure modes (each with an explicit message):**
 
-- *Code expired*: B says "code expired; ask A to run `entangle pair` again."
+- *Code expired*: B says "code expired; ask A to run `entangle pair` again." *Implementation note: A answers for at most 60 s after the code expired. Later B cannot reach it and says that the code may have expired.*
 - *Fingerprint mismatch*: hard error with a link to "what this means" docs (probable MITM on rendezvous).
 
 - *No reachability*: B reports which transports it tried; suggests `entangle diag pair`. QR via terminal (Unicode block renderer) is offered as a convenience but the 6-digit code is canonical.

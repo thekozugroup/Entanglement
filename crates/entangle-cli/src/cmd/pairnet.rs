@@ -2,10 +2,28 @@
 //!
 //! Pairing opens its own endpoints and works without a daemon, but it obeys
 //! the settings of this node: a relay is contacted only if the daemon would
-//! contact it.
+//! contact it, and the tailnet is searched only if `mesh.tailscale` is on.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
 use entangle_bin::config::Config;
-use entangle_pairing::mesh::{IrohPeer, PairingRelays};
+use entangle_mesh_tailscale::{
+    check_versions, is_tailnet_ip, AddressPolicy, CliStatusSource, TailnetState, TailscaleStatus,
+};
+use entangle_pairing::mesh::{parse_node_addr, IrohPeer, PairingCandidate, PairingRelays};
+use entangle_pairing::tailnet::{discover_tailnet_hosts, TailnetBeacon, PAIRING_TAILNET_PORT};
+use entangle_signing::IdentityKeyPair;
+use entangle_types::peer_id::PeerId;
+
+/// How long `tailscale` may take. A CLI that hangs must not hold up the code.
+const CLI_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What to do where UDP is blocked and the tailnet transport is off (spec
+/// §6.1). Nothing here knows whether UDP is blocked, so it is an "if".
+pub const UDP_BLOCKED_HINT: &str = "if a network on the way blocks UDP, install Tailscale on both \
+     devices (https://tailscale.com/download) and run `entangle config set \
+     mesh.tailscale.enabled true` on both";
 
 /// The settings pairing uses.
 #[derive(Clone, Debug)]
@@ -14,6 +32,10 @@ pub struct PairNetwork {
     pub relays: PairingRelays,
     /// Why there are none (empty if there are some).
     no_relays: String,
+    /// The tailnet, if the `mesh.tailscale` transport is on.
+    pub tailnet: Option<Tailnet>,
+    /// `[scheduler] bind`, if it fixes a port: where the daemon listens.
+    daemon: Option<SocketAddr>,
 }
 
 impl PairNetwork {
@@ -31,6 +53,8 @@ impl PairNetwork {
                 Self {
                     relays: PairingRelays::None,
                     no_relays: "config.toml cannot be used".into(),
+                    tailnet: None,
+                    daemon: None,
                 }
             }
         }
@@ -55,7 +79,26 @@ impl PairNetwork {
                 format!("[scheduler] relay_urls cannot be used: {e}"),
             ),
         };
-        Self { relays, no_relays }
+        let section = &cfg.mesh.tailscale;
+        let tailnet = entangle_bin::tailscale::enabled(&cfg.mesh).then(|| Tailnet {
+            cli: if section.tailscale_cli.is_empty() {
+                "tailscale".to_owned()
+            } else {
+                section.tailscale_cli.clone()
+            },
+            bind_ip: section.bind_ip,
+        });
+        Self {
+            relays,
+            no_relays,
+            tailnet,
+            daemon: cfg
+                .scheduler
+                .bind
+                .parse()
+                .ok()
+                .filter(|a: &SocketAddr| a.port() != 0),
+        }
     }
 
     /// The relays in words, with the setting that turns them off.
@@ -67,6 +110,39 @@ impl PairNetwork {
         }
     }
 
+    /// Where the daemon of this device can be reached over a relay, to be sent
+    /// to the other device: `pairing`, the addresses of the pairing endpoint,
+    /// names the relay, and `[scheduler] bind` the port, if it is fixed. If
+    /// not, only the relay part leads to the daemon. `None` without a relay.
+    pub fn daemon_address(&self, pairing: &[String]) -> Option<String> {
+        let mut peer = pairing
+            .iter()
+            .filter_map(|a| parse_node_addr(a).ok())
+            .find(|p| p.relay.is_some())?;
+        if let Some(bind) = self.daemon {
+            let ip = match peer.addrs().next() {
+                Some(own) if bind.ip().is_unspecified() => own.ip(),
+                _ => bind.ip(),
+            };
+            peer.addr = SocketAddr::new(ip, bind.port()).into();
+        }
+        Some(peer.to_node_addr())
+    }
+
+    /// The address the other device sent, if its relay may be used here.
+    pub fn accept_address(&self, address: String) -> Option<String> {
+        let relay = parse_node_addr(&address).ok()?.relay?;
+        if self.relays.allows(&relay) {
+            return Some(address);
+        }
+        eprintln!(
+            "note: the other device can be reached over the relay {relay}, which this node may \
+             not use (it uses: {}), so its address is not stored",
+            self.describe_relays()
+        );
+        None
+    }
+
     /// Take a relay out of `peer` that this node may not use, and say so.
     pub fn restrict(&self, peer: &mut IrohPeer) {
         if let Some(url) = self.relays.restrict(peer) {
@@ -76,6 +152,105 @@ impl PairNetwork {
                 self.describe_relays()
             );
         }
+    }
+}
+
+/// How pairing uses the tailnet.
+#[derive(Clone, Debug)]
+pub struct Tailnet {
+    /// `[mesh.tailscale] tailscale-cli`, or `tailscale` on the `PATH`.
+    cli: String,
+    /// `[mesh.tailscale] bind-ip`.
+    bind_ip: Option<IpAddr>,
+}
+
+/// What a device that shows a code offers on the tailnet.
+pub struct Announced {
+    /// Where the QUIC listener can be dialled on the tailnet.
+    pub addresses: Vec<SocketAddr>,
+    /// The beacon, or why other devices cannot find this one by searching.
+    pub beacon: Result<TailnetBeacon, String>,
+}
+
+impl Tailnet {
+    /// The state of the tailnet, or why it cannot be used: `tailscale` is
+    /// missing, older than the supported minimum, or not connected.
+    async fn status(&self) -> Result<TailscaleStatus, String> {
+        let source = CliStatusSource::new(&self.cli).with_timeout(CLI_TIMEOUT);
+        let (status, version) = tokio::join!(source.fetch_status(), source.fetch_version());
+        let status = status.map_err(|e| e.to_string())?;
+        check_versions(version.map_err(|e| e.to_string()), status.parsed_version())
+            .map_err(|e| e.to_string())?;
+        match status.classify() {
+            TailnetState::Active => Ok(status),
+            other => Err(format!("the tailnet is not active ({other})")),
+        }
+    }
+
+    /// The devices of the tailnet that show a pairing code.
+    pub async fn search(
+        &self,
+        local: PeerId,
+        window: Duration,
+    ) -> Result<Vec<PairingCandidate>, String> {
+        let status = self.status().await?;
+        let policy = AddressPolicy::TailnetOnly;
+        discover_tailnet_hosts(local, &status, PAIRING_TAILNET_PORT, policy, window)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Let the devices of the tailnet find the QUIC listener on `quic`.
+    pub async fn announce(
+        &self,
+        identity: &IdentityKeyPair,
+        name: &str,
+        quic: SocketAddr,
+    ) -> Result<Announced, String> {
+        let status = self.status().await?;
+        let own = status.self_node.map(|n| n.ips).unwrap_or_default();
+        let addresses = reachable(&own, quic);
+        if addresses.is_empty() {
+            return Err(format!(
+                "the pairing endpoint on {quic} is not reachable at a tailnet address of this \
+                 device"
+            ));
+        }
+        let beacon = match beacon_ip(self.bind_ip, quic) {
+            Ok(ip) => {
+                let bind = SocketAddr::new(ip, PAIRING_TAILNET_PORT);
+                let policy = AddressPolicy::TailnetOnly;
+                TailnetBeacon::start(identity, name, quic.port(), bind, policy)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e),
+        };
+        Ok(Announced { addresses, beacon })
+    }
+}
+
+/// The addresses in `own` at which a socket bound to `quic` can be dialled.
+fn reachable(own: &[IpAddr], quic: SocketAddr) -> Vec<SocketAddr> {
+    own.iter()
+        .filter(|ip| is_tailnet_ip(**ip) && ip.is_ipv4() == quic.is_ipv4())
+        .filter(|ip| quic.ip().is_unspecified() || quic.ip() == **ip)
+        .map(|ip| SocketAddr::new(*ip, quic.port()))
+        .collect()
+}
+
+/// Where the beacon listens: `[mesh.tailscale] bind-ip`, or every interface
+/// (it answers tailnet addresses only). It leads to the QUIC listener, so it
+/// must be of the same address family.
+fn beacon_ip(configured: Option<IpAddr>, quic: SocketAddr) -> Result<IpAddr, String> {
+    match configured {
+        Some(ip) if ip.is_ipv4() == quic.is_ipv4() => Ok(ip),
+        Some(ip) => Err(format!(
+            "[mesh.tailscale] bind-ip = {ip} is of another address family than the pairing \
+             endpoint on {quic}; use --bind"
+        )),
+        None if quic.is_ipv4() => Ok(Ipv4Addr::UNSPECIFIED.into()),
+        None => Ok(Ipv6Addr::UNSPECIFIED.into()),
     }
 }
 
@@ -131,6 +306,82 @@ mod tests {
         for url in &want {
             assert!(own.describe_relays().contains(url));
         }
+    }
+
+    #[test]
+    fn addresses_for_later_name_the_daemons_port_and_an_allowed_relay() {
+        let key = "ab".repeat(32);
+        let shown = [
+            format!("{key}@10.0.0.2:7000?relay=https://a.example/"),
+            format!("{key}@127.0.0.1:7000?relay=https://a.example/"),
+        ];
+        let iroh = "[mesh]\ntransports = [\"iroh\"]\n[scheduler]\n";
+        let at = |bind: &str| {
+            network(&format!("{iroh}bind = \"{bind}\"\n"))
+                .daemon_address(&shown)
+                .unwrap()
+        };
+        let relay = "?relay=https://a.example/";
+        assert_eq!(at("0.0.0.0:0"), shown[0]);
+        assert_eq!(at("0.0.0.0:41641"), format!("{key}@10.0.0.2:41641{relay}"));
+        assert_eq!(at("10.9.9.9:41641"), format!("{key}@10.9.9.9:41641{relay}"));
+        let direct = [format!("{key}@10.0.0.2:7000")];
+        assert_eq!(network(iroh).daemon_address(&direct), None);
+
+        // What is received is kept only if this node may use the relay.
+        let kept = |toml: &str| network(toml).accept_address(shown[0].clone());
+        assert!(kept(iroh).is_some());
+        assert!(kept(&format!("{iroh}relay_urls = [\"https://a.example\"]")).is_some());
+        assert!(kept(&format!("{iroh}relay_urls = [\"https://b.example\"]")).is_none());
+        assert!(kept(&format!("{iroh}relay = false")).is_none());
+        assert!(kept("").is_none());
+    }
+
+    #[test]
+    fn the_tailnet_is_used_only_if_the_transport_is_on() {
+        for (toml, on) in [
+            ("", false),
+            ("[mesh]\ntransports = [\"tailscale\"]\n", false),
+            ("[mesh.tailscale]\nenabled = true\n", false),
+            (
+                "[mesh]\ntransports = [\"tailscale\"]\n[mesh.tailscale]\nenabled = true\n",
+                true,
+            ),
+        ] {
+            assert_eq!(network(toml).tailnet.is_some(), on, "{toml}");
+        }
+    }
+
+    #[test]
+    fn only_tailnet_addresses_that_reach_the_listener_are_shown() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let at = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let own = [
+            ip("100.101.102.103"),
+            ip("fd7a:115c:a1e0::1"),
+            ip("192.168.1.2"),
+        ];
+        assert_eq!(
+            reachable(&own, at("0.0.0.0:5000")),
+            [at("100.101.102.103:5000")]
+        );
+        assert_eq!(
+            reachable(&own, at("[::]:5000")),
+            [at("[fd7a:115c:a1e0::1]:5000")]
+        );
+        assert_eq!(
+            reachable(&own, at("100.101.102.103:5000")),
+            [at("100.101.102.103:5000")]
+        );
+        for elsewhere in ["127.0.0.1:5000", "192.168.1.2:5000", "100.64.0.9:5000"] {
+            assert!(reachable(&own, at(elsewhere)).is_empty(), "{elsewhere}");
+        }
+
+        let v4 = at("0.0.0.0:5000");
+        assert_eq!(beacon_ip(None, v4), Ok(ip("0.0.0.0")));
+        assert_eq!(beacon_ip(None, at("[::]:5000")), Ok(ip("::")));
+        assert_eq!(beacon_ip(Some(own[0]), v4), Ok(own[0]));
+        assert!(beacon_ip(Some(own[1]), v4).is_err());
     }
 
     /// The endpoint itself, not only its config: without a relay none is ever
