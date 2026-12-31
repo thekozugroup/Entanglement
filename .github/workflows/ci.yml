@@ -108,9 +108,9 @@ jobs:
   metric-plugins:
     name: metric-plugins
     # plugins/metric-* are stand-alone crates (own [workspace]), so
-    # `cargo test --workspace` never runs their math tests, and the committed
-    # scheduler fixtures are prebuilt blobs. Run the native tests and prove the
-    # committed .wasm files are exactly what the sources build to.
+    # `cargo test --workspace` never runs their math tests, and the test
+    # fixtures are prebuilt blobs. Run the native tests and prove that every
+    # committed .wasm file is exactly what its sources build to.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,8 +127,6 @@ jobs:
             plugins/metric-image-ssim
             plugins/metric-logprob-kl
             plugins/docker
-            crates/entangle-host/fixtures-src/caps-probe
-            crates/entangle-host/fixtures-src/stream-caps-probe
       - name: Native math tests
         run: |
           for d in metric-bleu-4 metric-numerical-l2-relative metric-embedding-cosine metric-image-ssim metric-logprob-kl; do
@@ -137,21 +135,20 @@ jobs:
       # Also a stand-alone crate. Uses a fake Docker server, not the runner's.
       - name: Docker plugin tests
         run: cd plugins/docker && cargo test --locked
-      - name: Rebuild fixtures and compare with the committed blobs
+      - name: Rebuild every committed component and compare
+        env:
+          # A new directory, so that nothing from the cache is reused.
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fixtures
         run: |
-          crates/entangle-scheduler/tests/fixtures/build.sh
-          git diff --exit-code --stat -- crates/entangle-scheduler/tests/fixtures \
-            || { echo "committed metric fixtures differ from a rebuild: run tests/fixtures/build.sh and commit"; exit 1; }
-      - name: Rebuild caps-probe and compare with the committed blob
-        run: |
+          crates/entangle-cli/tests/fixtures/build.sh
           crates/entangle-host/fixtures-src/caps-probe/build.sh
-          git diff --exit-code --stat -- crates/entangle-host/tests/fixtures/caps-probe.wasm \
-            || { echo "committed caps-probe.wasm differs from a rebuild: run fixtures-src/caps-probe/build.sh and commit"; exit 1; }
-      - name: Rebuild stream-caps-probe and compare with the committed blob
-        run: |
+          crates/entangle-host/fixtures-src/hello-pong/build.sh
+          crates/entangle-host/fixtures-src/lifecycle-probe/build.sh
           crates/entangle-host/fixtures-src/stream-caps-probe/build.sh
-          git diff --exit-code --stat -- crates/entangle-host/tests/fixtures/stream-caps-probe.wasm \
-            || { echo "committed stream-caps-probe.wasm differs from a rebuild: run fixtures-src/stream-caps-probe/build.sh and commit"; exit 1; }
+          crates/entangle-host/fixtures-src/stress/build.sh
+          crates/entangle-scheduler/tests/fixtures/build.sh
+          git diff --exit-code --stat -- crates/entangle-cli/tests/fixtures crates/entangle-host/tests/fixtures crates/entangle-scheduler/tests/fixtures \
+            || { echo "committed components differ from a rebuild: run the build.sh of the named files and commit"; exit 1; }
 
   deny:
     name: cargo-deny

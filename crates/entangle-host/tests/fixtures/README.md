@@ -1,5 +1,11 @@
 # Pre-built WASM test fixtures
 
+Each fixture is built by the `build.sh` of its source directory under
+`crates/entangle-host/fixtures-src/`. The script sources
+[`scripts/fixture-env.sh`](../../../../scripts/fixture-env.sh), so a rebuild gives
+the same bytes in every checkout and with every `CARGO_HOME`. CI compares the
+files with a rebuild on x86_64 Linux; a build on another system is not compared.
+
 ## hello-pong.wasm
 
 **Purpose**: Stable binary artifact used by `fixture_invoke.rs` integration tests.  
@@ -46,9 +52,6 @@ the top of its `src/lib.rs`.
 ```bash
 bash ../../fixtures-src/caps-probe/build.sh
 ```
-The build is reproducible: rebuilding from the committed source yields a
-byte-identical file.
-
 ## stream-caps-probe.wasm
 
 **Purpose**: The `stream-plugin`-world twin of `caps-probe.wasm`, used by
