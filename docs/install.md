@@ -557,32 +557,32 @@ entangle completions fish > ~/.config/fish/completions/entangle.fish
 
 ### Your first plugin
 
-The plugin subcommands available in this revision are `new`, `build`, `list`,
-`load`, `unload`, and `invoke`:
+Loaded plugins live in the daemon. Start it in a second terminal and leave it
+running:
+
+```bash
+entangled run
+```
+
+Then run these commands inside the clone:
 
 ```bash
 rustup target add wasm32-wasip2                 # once
-cargo xtask hello-world build                   # prints your publisher fingerprint
-entangle keyring add <fingerprint> --name self
-entangle plugins load examples/hello-world/dist/ --allow-local
+cargo xtask hello-world build                   # prints your public key and the next steps
+entangle keyring add <public_key_hex> --name self
+entangle plugins load examples/hello-world/dist
 entangle plugins invoke <fingerprint>/hello-world@0.1.0 --input world
 ```
 
-`entangle plugins new <name>` scaffolds a fresh plugin project that builds and
-loads as-is, and `entangle plugins build <dir>` builds and signs any plugin
-directory — not just the bundled examples.
+The keyring takes the public key (64 hex characters); a plugin id starts with
+the fingerprint (32 hex characters). The build prints both.
 
-> **Landing separately, not verified here.** A `entangle quickstart` command, an
-> `entangle plugins install <NAME>` / `entangle plugins available` pair, and a
-> plugin catalog resolved from `--catalog`, `$ENTANGLE_CATALOG`, `./plugins`, or
-> `~/.entangle/catalog` — plus a top-level `plugins/` directory of ready-made
-> plugins (json-query, csv-stats, markdown-html, image-resize, qr-encode,
-> compress) — are being added in parallel with this document. They did **not**
-> exist in the revision this page was written and tested against, so none of
-> those commands were run. Treat the intended flow as
-> `entangle quickstart` → `entangle plugins available` →
-> `entangle plugins install <NAME>`, and check `entangle plugins --help` for
-> what your build actually has.
+`entangle plugins new <name>` scaffolds a plugin project that builds and loads
+as it is, and `entangle plugins build <dir>` builds and signs any plugin
+directory, not only the examples of this repository. The directory `plugins/`
+of the clone holds more plugins: `entangle plugins available` lists them and
+`entangle plugins install <name>` installs one. A walkthrough with the output
+of each step is in [`tutorial.md`](./tutorial.md).
 
 ---
 
@@ -705,7 +705,7 @@ script's own error text lists both.
 
 **`error: failed to update submodule 'tools/graphify'`** (from
 `cargo install --git`) — a repository defect, not your setup. See
-[method 3](#3-cargo-install---git-currently-broken) for the cause and the
+[method 3](#3-cargo-install---git) for the cause and the
 workaround (clone, then `cargo install --path`).
 
 **`fatal: no submodule mapping found in .gitmodules for path 'tools/graphify'`**

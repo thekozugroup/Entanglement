@@ -376,7 +376,8 @@ ed25519 = "...sig over manifest+component..."
 error: plugin 'scheduler' declares tier=2 but uses capability 'mesh.peer'
        which requires tier >= 3 (declared at entangle:cap/mesh-peer@0.1.0). implied_tier = 3. Either:
          - raise [plugin] tier to 3 (you commit to the higher authority level), or
-         - drop the mesh.peer capability if not needed. ```
+         - drop the mesh.peer capability if not needed.
+```
 
 This is the headline soundness invariant from §4.3 and §11 #4. The build tool catches it locally; the daemon catches it again at install — defense in depth. **Case B — author over-declares (allowed; tier is a *ceiling*).** A plugin's manifest says `tier = 3` but declares only `compute.cpu` (`min_tier = 2`) and `storage.local` (`min_tier = 1`). `implied_tier = 2`. Declared `tier = 3` is **permitted**: the author has reserved future headroom (e.g. they intend to add `mesh.peer` in a 1.x release). The runtime treats this plugin as tier-3 for global-cap purposes (`max_tier_allowed`, see §9.4). Powerbox prompts show the *implied* tier so the user is not lied to:
 
@@ -550,7 +551,8 @@ bob-desktop                        def34... local, iroh                  3s ago 
 charlie-server                     ghi56... tailscale                    NOT REACHABLE — disjoint
                                                                                 hint: charlie advertises only mesh.tailscale,
                                                                                       but this node has tailscale disabled. Run: entangle config set mesh.tailscale.enabled true
-                                                                                      Or:  ask charlie to also enable mesh.iroh. diana-phone                        jkl78... tailscale (control surface)  12m ago (tailscale)
+                                                                                      Or:  ask charlie to also enable mesh.iroh.
+  diana-phone                        jkl78... tailscale (control surface)  12m ago (tailscale)
 ```
 
 The hint is *prescriptive*: it names which side needs a config change and gives the literal command. *Implementation note (deviation): nodes do not advertise their transport set, so `entangle mesh routes` cannot say which transports the peer has; for a peer no running transport reaches, it lists the literal `entangle config set mesh.<transport>.enabled true` for each transport this node lacks, plus a stopped tailnet, a missing `[scheduler] peers` address, or asking the peer to enable one of this node's transports, and states that bridging is not supported (the opt-in bridging below is not implemented).* This is the same UX philosophy as `entangle pair` failure modes (§6.3). **Opt-in bridging.** A node that participates in both `mesh.iroh` and `mesh.tailscale` MAY relay traffic between two peers that share no direct transport — a "transport bridge." This is **off by default** and requires three things:
@@ -576,7 +578,8 @@ check if time($t), $t <= 2026-04-28T15:00:00Z
 // (d) Lifetime byte cap — cumulative bytes across the cap's lifetime
 //     ( tightening alongside A-N1- task limits): a 1 MiB/s rate over
 //     a 1h TTL implies up to 3.6 GiB. The lifetime cap closes the open-ended
-//     amplification by capping the total at 1 GiB regardless of duration. check if relay_total_bytes_max($t), $t <= 1073741824  // 1 GiB ceiling
+//     amplification by capping the total at 1 GiB regardless of duration.
+check if relay_total_bytes_max($t), $t <= 1073741824  // 1 GiB ceiling
 
 // (e) Mandatory marker — recipients reject if absent
 fact bridge_cap(true)
@@ -676,7 +679,9 @@ This document pins three reference workloads. The scheduler must satisfy each at
 
 ### 7.1 Task model — one-shot AND streaming
 
-The task model has two variants. **One-shot** is the  design (submit-fetch-run-return). ```rust
+The task model has two variants. **One-shot** is the  design (submit-fetch-run-return).
+
+```rust
 enum Task {
   OneShot(OneShotTask),
   Streaming(StreamingTask),
@@ -692,9 +697,11 @@ struct OneShotTask {
   affinity: Affinity,
   retry: RetryPolicy,
   integrity: IntegrityPolicy,        // §7.5 — taxonomy
-  // DoS limits — declared by submitter, enforced by both worker and submitter. // (A-N1-): without max_output_bytes, a malicious worker can return
+  // DoS limits — declared by submitter, enforced by both worker and submitter.
+  // (A-N1-): without max_output_bytes, a malicious worker can return
   // arbitrarily large bytes and OOM the SemanticEquivalent verifier on the
-  // submitter (which runs the metric locally per §7.5 verifier-locality). max_input_bytes:  u64,             // default: 16 MiB; submitter-side guard
+  // submitter (which runs the metric locally per §7.5 verifier-locality).
+  max_input_bytes:  u64,             // default: 16 MiB; submitter-side guard
                                      //   on the work-unit envelope before dispatch
   max_output_bytes: u64,             // default: 16 MiB; worker truncates,
                                      //   submitter rejects oversize before metric
@@ -707,7 +714,8 @@ struct StreamingTask {
   resources: ResourceSpec,
   initial_inputs: Vec<InputRef>,     // prompt, system prompt, generation params
   // Bidirectional channel handling — opened over the `entangle/stream/1` ALPN
-  // upon task acceptance. channel: ChannelSpec {
+  // upon task acceptance.
+  channel: ChannelSpec {
     inbound:  ChunkSchema,           // submitter -> worker (e.g. additional turns)
     outbound: ChunkSchema,           // worker -> submitter (e.g. token chunks)
     backpressure: BackpressureMode,  // CreditBased { window: u32 } | Drop | Block
@@ -718,14 +726,16 @@ struct StreamingTask {
                                      //   closes with Reason::TotalBytesExceeded
                                      //   on overflow; submitter independently
                                      //   tracks and tears down at the same
-                                     //   threshold (defense-in-depth). idle_timeout: Duration,          // close stream if no chunk in this window
+                                     //   threshold (defense-in-depth).
+    idle_timeout: Duration,          // close stream if no chunk in this window
   },
   integrity: IntegrityPolicy,        // §7.5 — TrustedExecutor or None for streams;
                                      // SemanticEquivalent rejected at submit-time
                                      // because per-chunk semantic equivalence is
                                      // not the right granularity (see §7.5)
   partial_result: PartialResultPolicy {
-    // What does "result" mean if the stream is interrupted? accept_partial: bool,            // true for LLM (partial generation is useful)
+    // What does "result" mean if the stream is interrupted?
+    accept_partial: bool,            // true for LLM (partial generation is useful)
     minimum_useful_bytes: u32,       // below this, treat as failure for retry
   },
   retry: RetryPolicy,                // retries restart from initial_inputs only
@@ -796,7 +806,8 @@ loop {
         match timeout(task_timeout, await_credit_signal()).await {
             Ok(Credit { add }) => credits_remaining += add,
             Err(_) => {
-                // No credit issued before task_timeout elapsed. emit_event(StalledEvent {
+                // No credit issued before task_timeout elapsed.
+                emit_event(StalledEvent {
                     task_id, peer_id: self_id,
                     last_seq: last_emitted_chunk,
                     bytes_emitted, ts_now,
@@ -815,7 +826,9 @@ loop {
 }
 ```
 
-**Defaults and overrides.** `task_timeout` defaults to **30 minutes**, configurable per task via `StreamingTask.channel.credit_exhaustion_timeout`. Streams with `task_timeout == 0` are rejected at submit-time (would cause an immediate stall on the first credit underflow). **Heartbeat ping (mandatory).** Independent of `Credit` frames, both ends of the stream send a `Ping` frame every **5 seconds**. Three consecutive missed pings (15s) auto-close the channel with `Reason::PeerLost`. The `Ping` frame is a 16-byte fixed-size control frame on the same QUIC stream [Implementation: `Ping { seq, ts_ms }` is a small postcard-encoded control frame (varint fields, at most `CONTROL_FRAME_MAX` = 2 KiB, typically under 32 bytes), not fixed-size] — it is unaffected by application-level credit exhaustion (i.e. `Ping` flows even when data credits are 0). The implementation lives in `entangle-plugin-scheduler::stream::heartbeat`. ```
+**Defaults and overrides.** `task_timeout` defaults to **30 minutes**, configurable per task via `StreamingTask.channel.credit_exhaustion_timeout`. Streams with `task_timeout == 0` are rejected at submit-time (would cause an immediate stall on the first credit underflow). **Heartbeat ping (mandatory).** Independent of `Credit` frames, both ends of the stream send a `Ping` frame every **5 seconds**. Three consecutive missed pings (15s) auto-close the channel with `Reason::PeerLost`. The `Ping` frame is a 16-byte fixed-size control frame on the same QUIC stream [Implementation: `Ping { seq, ts_ms }` is a small postcard-encoded control frame (varint fields, at most `CONTROL_FRAME_MAX` = 2 KiB, typically under 32 bytes), not fixed-size] — it is unaffected by application-level credit exhaustion (i.e. `Ping` flows even when data credits are 0). The implementation lives in `entangle-plugin-scheduler::stream::heartbeat`.
+
+```
 Worker    -> Submitter: Ping { seq: 41, ts: 2026-04-28T11:23:55Z }
 Submitter -> Worker:    Pong { seq: 41, ts: 2026-04-28T11:23:55Z, rtt_estimate_ms: 18 }
 ```
@@ -846,7 +859,8 @@ struct SignedChunk {
     //   timestamp: ordering is the seq.
     // Verified by submitter on each chunk against the executor's
     // transport-authenticated key; chunks chain into a BLAKE3 transcript
-    // hash that the executor's signed End frame commits to. signature: Ed25519Sig,
+    // hash that the executor's signed End frame commits to.
+    signature: Ed25519Sig,
 }
 ```
 
@@ -876,7 +890,8 @@ Submitter `iroh-blobs put`s component → Cid; signs `(Cid, ResourceSpec, inputs
 
 ```rust
 enum IntegrityPolicy {
-  /// Hash-quorum. For pure CPU/GPU compute with fixed seeds and bit-stable kernels. /// Byzantine fault tolerance up to floor((N-1)/2). Rejected at submit if the
+  /// Hash-quorum. For pure CPU/GPU compute with fixed seeds and bit-stable kernels.
+  /// Byzantine fault tolerance up to floor((N-1)/2). Rejected at submit if the
   /// task's component manifest declares `pure: false` or uses non-deterministic
   /// host functions (system.entropy, system.clock with sub-second resolution, GPU
   /// floating-point kernels not flagged `bit-stable`).
@@ -887,7 +902,8 @@ enum IntegrityPolicy {
   /// executor its own (`ENTANGLE-E0470`).]
   /// [Implementation: `Deterministic { replicas }` — the quorum is not a field;
   /// it is always a strict majority, replicas / 2 + 1, which gives the stated
-  /// tolerance and the `{ 3, 2 }` default.] Deterministic { replication: u8, quorum: u8 },
+  /// tolerance and the `{ 3, 2 }` default.]
+  Deterministic { replication: u8, quorum: u8 },
 
   /// Replicate and compare via a plugin-supplied similarity metric. For LLM /
   /// vision / any non-deterministic-but-semantically-equivalent workload. The
@@ -908,7 +924,8 @@ enum IntegrityPolicy {
   /// symmetrised KL divergence.]
   /// Streaming tasks reject this policy at submit-time (chunk-level semantic
   /// equivalence is not well-defined; you'd compare two whole streams against
-  /// each other after both finish, which loses the streaming property). SemanticEquivalent {
+  /// each other after both finish, which loses the streaming property).
+  SemanticEquivalent {
     replication: u8,
     quorum: u8,
     metric: PluginRef,        // signed Wasm component implementing the metric
@@ -922,14 +939,16 @@ enum IntegrityPolicy {
   /// [Implementation: the result records the BLAKE3 digest of the component
   /// artifact the executor reports having run (plugins are addressed by id,
   /// not shipped by CID); `require_attested_inputs` is not implemented — it
-  /// needs attestation hardware.] TrustedExecutor {
+  /// needs attestation hardware.]
+  TrustedExecutor {
     allowlist: Vec<NodeId>,   // candidate executors; scheduler picks one
     require_attested_inputs: bool,  // require Ed25519-signed input refs
   },
 
   /// Future work: TEE attestation (SEV-SNP, TDX, Apple Secure Enclave for some
   /// workloads). Spec carries the variant so the wire format is forward-compatible
-  /// but the scheduler rejects it with `unsupported_in_phase` until Phase 4+. Attested { tee: TeeKind /* SevSnp | Tdx | AppleSe | NitroEnclave */ },
+  /// but the scheduler rejects it with `unsupported_in_phase` until Phase 4+.
+  Attested { tee: TeeKind /* SevSnp | Tdx | AppleSe | NitroEnclave */ },
 
   /// Explicit opt-out for cache-warming, best-effort jobs, fire-and-forget
   /// telemetry processing. The submitter accepts that any peer can return
@@ -953,8 +972,10 @@ enum IntegrityPolicy {
 ```
 error: task uses StreamingTask + Integrity::Deterministic
        Streaming tasks cannot be hash-replicated (chunked outputs do not
-       support quorum across replicas). Use Integrity::TrustedExecutor. hint: declare your own NodeIds in compute.peers.trusted, then submit
-             with --integrity trusted-executor=<nodeid>. ```
+       support quorum across replicas). Use Integrity::TrustedExecutor.
+ hint: declare your own NodeIds in compute.peers.trusted, then submit
+             with --integrity trusted-executor=<nodeid>.
+```
 
 The threat model (§11) names them separately. **SemanticEquivalent metric TCB — verifier-locality rule.** The  `SemanticEquivalent { metric, threshold }` policy referenced "plugin-supplied metrics" without nailing down trust. Left unconstrained, a malicious metric plugin could rubber-stamp poisoned outputs by always returning `distance < threshold`. **Rule 1 — Curated stdlib metrics signed by Entanglement's publisher key.** Entanglement ships a fixed, audited set of stdlib metrics signed by `ed25519:entangle-stdlib-metrics-2026` (the project's publisher key, distinct from any release key). These run in the broker's wasm sandbox at **tier 2** (no network, no fs):
 
@@ -1023,8 +1044,11 @@ Granted capabilities:          net.wan { hosts: ["api.anthropic.com"] }
                                agent.invoke
                                (proposed, can edit)
 Why this is tier-5:            Claude Code is a Node.js application that
-                               requires a native runtime; cannot run as Wasm. It runs in a per-OS sandbox; tool calls flow
-                               through Entanglement's MCP gateway and are audited. [Y]es / [n]o / [c]ustomize caps / [l]earn more
+                               requires a native runtime; cannot run as Wasm.
+                               It runs in a per-OS sandbox; tool calls flow
+                               through Entanglement's MCP gateway and are audited.
+
+  [Y]es / [n]o / [c]ustomize caps / [l]earn more
 ```
 
 ### 8.2 Per-OS sandboxing of the Node.js subprocess
@@ -1047,7 +1071,9 @@ Why this is tier-5:            Claude Code is a Node.js application that
 
 4. **Writes** the rewritten config to a session-scoped path (e.g. `$XDG_RUNTIME_DIR/entangle/sessions/<session>/.claude/settings.json`) and launches the agent with that path as its config root via the agent's documented mechanism (for Claude Code: the `--settings` flag where supported, or `CLAUDE_CONFIG_DIR` environment variable).
 
-5. **On session exit**, deletes the session-scoped path. The user's original config under `~/.claude/` is **never modified**. ```
+5. **On session exit**, deletes the session-scoped path. The user's original config under `~/.claude/` is **never modified**.
+
+```
 User runs: entangle agent run claude-code
                    |
                    v
@@ -1125,7 +1151,9 @@ Same as: local agent → local MCP gateway → A2A over `entangle/agent/1` ALPN 
 
 ### 8.5 Threat-model entry
 
-§11 #10 explicitly: "Tier-5 agent escapes sandbox via Node.js native module exploit." Mitigations: pinned Node version, supply-chain-pinned plugin manifest, OS sandbox primitives, MCP gateway interposition. Acknowledged residual risk: a Node 0day + a Landlock bypass is fatal. Documented honestly. *Implementation note: neither the Node version nor the agent's version is pinned. `entangle agent run` records the SHA-256 of the agent's executable and prints a notice when it changed. The MCP servers the gateway starts run outside the sandbox; see `docs/agents.md`.* ---
+§11 #10 explicitly: "Tier-5 agent escapes sandbox via Node.js native module exploit." Mitigations: pinned Node version, supply-chain-pinned plugin manifest, OS sandbox primitives, MCP gateway interposition. Acknowledged residual risk: a Node 0day + a Landlock bypass is fatal. Documented honestly. *Implementation note: neither the Node version nor the agent's version is pinned. `entangle agent run` records the SHA-256 of the agent's executable and prints a notice when it changed. The MCP servers the gateway starts run outside the sandbox. If the agent can write the program, script or package that the command of a server names, the change takes effect in every later session, and in the running one as long as the server was not started yet or is started again after it ended; see `docs/agents.md`.*
+
+---
 
 ## 9. Operations
 
@@ -1173,7 +1201,9 @@ entangle init
 entangle init --transport tailscale
 # Implemented: this sets `[mesh] transports` and `[mesh.tailscale] enabled = true` after the
 # §9.1.1 checks; the daemon then enumerates online tailnet peers and probes them (§6.1.1);
-# no SRV/TXT records are published. # No DERP, no pkarr, no firewall holes — Tailscale already solved that. ```
+# no SRV/TXT records are published.
+# No DERP, no pkarr, no firewall holes — Tailscale already solved that.
+```
 
 This is the recommended path for users who already have a tailnet — including Headscale users.
 
@@ -1229,7 +1259,8 @@ Interactive. makes the single-node-vs-multi-node split explicit and resolves the
 The daemon's startup check (in `entangle-core`) re-validates the invariant: any transport in `[mesh.iroh]` or `[mesh.tailscale]` `enabled = true` requires `[trust] entangle.peers` to contain at least one entry, otherwise startup fails with:
 
 ```
-error: multi-node transport configured (mesh.tailscale) but no peers trusted. Run 'entangle pair --print-code' or 'entangle init' to pair a peer. Or disable the transport: entangle config set mesh.tailscale.enabled false
+error: multi-node transport configured (mesh.tailscale) but no peers trusted. Run 'entangle pair --print-code' or 'entangle init' to pair a peer.
+Or disable the transport: entangle config set mesh.tailscale.enabled false
 ```
 
 This closes the §9.2 / §11 #16 contradiction — the invariant holds at every layer (init wizard, config validation, daemon start). A non-interactive `entangle init --headless --single-node --identity-label X` exists for Docker/CI; multi-node headless init requires `--peer <fingerprint>` to seed the allowlist. *Implementation note (deviation): there is no `--peer` flag (a fingerprint alone cannot authenticate a peer); headless init with multi-node transports writes them with `multi_node = false` and prints the `entangle pair` commands. Step 8's `entangle install <ref>` is `entangle plugins install <NAME>`; `entangle install` is the first-run path of §8.3.*
@@ -1282,24 +1313,26 @@ to `examples/hello-world/dist/plugin.wasm`, signs it with your identity key
 into `dist/plugin.wasm.sig`, and writes `dist/entangle.toml` with your real
 publisher fingerprint substituted into `[plugin] id`.
 
-**Step 4 — Trust your own publisher key** (the fingerprint was printed by
-Step 3):
+**Step 4 — Trust your own publisher key** (the public key, 64 hex characters;
+Step 3 printed it with the fingerprint):
 
 ```
-entangle keyring add <fingerprint_hex> --name self
+entangle keyring add <public_key_hex> --name self
 ```
 
 **Step 5 — Load and invoke the plugin:**
 
 ```
-entangle plugins load examples/hello-world/dist/ --allow-local
+entangled run                                   # in a second terminal
+entangle plugins load examples/hello-world/dist
 entangle plugins invoke <fingerprint_hex>/hello-world --input world
 # → Hello, world!
 ```
 
-`--allow-local` spins up a short-lived in-process kernel when no `entangled`
-daemon is running; once `entangled run` is up, drop the flag and the CLI
-talks to the daemon over its Unix socket instead. See
+The CLI talks to the daemon over its Unix socket. With `--allow-local` a command
+uses a short-lived kernel in its own process when no daemon is running; a plugin
+loaded that way is gone when the command ends, so it cannot be invoked by the
+next one. See
 `examples/hello-world/README.md` for the full walkthrough, including the
 end-to-end integration test
 (`cargo test -p entangle-runtime --test hello_world_e2e`), which builds the
@@ -1332,7 +1365,8 @@ The Homebrew tap is `entanglement-dev/tap` — registered to thekozugroup, redir
 ```
 entangle keys gen --label "alice"
 # writes ~/.config/entangle/publishers/alice.key (private, mode 0600)
-# prints: ed25519:abc... # also writes ~/.config/entangle/publishers/alice.pub (public)
+# prints: ed25519:abc...
+# also writes ~/.config/entangle/publishers/alice.pub (public)
 ```
 
 **Step 3 — Install `cargo-entangle` and scaffold:**
@@ -1344,7 +1378,9 @@ entangle keys gen --label "alice"
 | `cargo install cargo-entangle` (from `crates.io`) | You want the canonical Rust workflow. The crate is reserved at start-of-Phase-0 (see §0.1.1). |
 | `brew install entanglement-dev/tap/cargo-entangle` | You want a brew-tracked install with auto-update on `brew upgrade`. |
 
-**Pick the crates.io path as canonical** — it works on all platforms with a Rust toolchain and matches the rest of the Rust ecosystem's expectations. The Homebrew option is offered for consistency for users who installed `entangle` via brew. ```
+**Pick the crates.io path as canonical** — it works on all platforms with a Rust toolchain and matches the rest of the Rust ecosystem's expectations. The Homebrew option is offered for consistency for users who installed `entangle` via brew.
+
+```
 cargo install cargo-entangle               # canonical
 cargo entangle new hello-world
 cd hello-world
@@ -1365,16 +1401,20 @@ hello-world/
 ```wit
 package alice:hello-world@0.1.0;
 
-// Entanglement plugin lifecycle — every plugin imports this. // Defined in `entangle-wit` crate; published with the toolchain. world hello-world {
+// Entanglement plugin lifecycle — every plugin imports this.
+// Defined in `entangle-wit` crate; published with the toolchain.
+world hello-world {
   // Imports we use:
   import entangle:plugin/lifecycle@0.1.0;     // init/activate/idle/shutdown hooks
   import entangle:plugin/log@0.1.0;           // structured logging into journald/os_log
 
-  // Exports we provide: the well-known Echo interface, demonstrating a custom interface. export entangle:plugin/echo@0.1.0;          // an example user-facing interface
+  // Exports we provide: the well-known Echo interface, demonstrating a custom interface.
+  export entangle:plugin/echo@0.1.0;          // an example user-facing interface
 }
 
 // The custom interface this plugin implements (would normally live in a
-// shared `wit/` package; inlined here for clarity). package entangle:plugin@0.1.0 {
+// shared `wit/` package; inlined here for clarity).
+package entangle:plugin@0.1.0 {
   interface echo {
     // Round-trip a message — used by the test harness. say-hello: func(name: string) -> string;
   }
@@ -1431,13 +1471,16 @@ abi = "entangle:plugin@0.1.0"
 component = "hello_world.wasm"
 ```
 
-**Step 4 — Build, package, sign:** three explicit commands, three explicit outputs. ```
+**Step 4 — Build, package, sign:** three explicit commands, three explicit outputs.
+
+```
 cargo entangle build                        # uses cargo-component; produces target/wasm32-wasi/release/hello_world.wasm
 # Output: 'Built component: target/wasm32-wasi/release/hello_world.wasm (12,488 bytes)'
 
 cargo entangle sign --key alice
 # Output: 'Signed: target/entangle/hello-world-0.1.0.tar.zst.sig (64 bytes)'
-#         Detached Ed25519 signature over the SHA-256 of the.tar.zst. ```
+#         Detached Ed25519 signature over the SHA-256 of the.tar.zst.
+```
 
 The `.tar.zst` exists after `package`; `sign` produces a sibling `.sig` file. Both are needed for `install`. the confusion ("where did the `.tar.zst` come from?") is fixed by promoting `package` to a first-class step. **Reproducible packaging.** `cargo entangle package` MUST produce a **byte-identical** `.tar.zst` from the same source on the same toolchain. This makes signature verification meaningful: a verifier (or a third-party rebuilder) can rebuild from source and confirm the bytes match what was signed. Implementation requirements:
 
@@ -1522,7 +1565,10 @@ entangle.peers = ["ed25519:peer1...", "ed25519:peer2..."]   # mandatory for mult
 
 [security]
 max_tier_allowed = 5         # ceiling on plugin tiers loadable on this daemon (1..=5)
-                              # default: 5 (no cap). Set 3 to forbid native plugins entirely. # See §9.4.1 for use cases. [telemetry]
+                              # default: 5 (no cap). Set 3 to forbid native plugins entirely.
+                              # See §9.4.1 for use cases.
+
+[telemetry]
 opt_in   = false
 endpoint = "https://telemetry.entanglement.dev"
 ```
@@ -1626,7 +1672,7 @@ JSON off a TTY, level filter via `RUST_LOG`, default
 optional `/metrics` endpoint and over the `metrics/export` RPC (which
 `entangle metrics` prints); the built-in OTLP/HTTP exporter; `entangle diag
 mesh`, a mesh reachability report backed by the `diag/mesh` RPC; and `entangle
-doctor`, which runs 13 structured health checks (identity, config, keyring,
+doctor`, which runs structured health checks (identity, config, keyring,
 peers, daemon reachability, OS sandbox, disk space, clock skew, and more; see
 `crates/entangle-cli/src/cmd/doctor.rs`).
 
@@ -1650,7 +1696,9 @@ Apache-2.0 OR MIT (dual). Closes. ---
 
 *Implementation note: the tree below is the design. The crates as built are under `crates/`, plus `tools/xtask`; STATUS.md lists them. `entangle-aot` (the plugin AOT compilation cache, §2.1/§9.5) is a separate crate because it holds the one `unsafe` call Wasmtime requires to load a compiled artifact (`Component::deserialize`), which `entangle-host`'s `forbid(unsafe_code)` keeps out. None of the `entangle-plugin-*`, `entangle-agent-host-<agent>`, `entangle-sdk-rust`, `entangle-https-fetch`, `entangle-i18n` or `cargo-entangle` crates exist. The transports, scheduler, observability and MCP gateway are ordinary crates, not plugins; the claude-code, codex and opencode adapters are modules of `entangle-agent-host`; the metric plugins are the packages `entangle-metric-*` in `plugins/metric-*`, not in `metrics-plugins/`; each is a stand-alone package outside the workspace and is not published (`publish = false`). `entangled` and `entangle` are two programs from two crates, `entangle-bin` and `entangle-cli`; there is no selection by argv0. `entangle-wit` holds `entangle:plugin` and `entangle:integrity`, but no `entangle:cap` (§5). `docs/legal/name-audit.md` does not exist: the project name has not been audited.*
 
-Workspace re-shaped to honor the smaller-core decision  and the `entangle-*` crates.io prefix policy 1.1). **Every** first-party crate uses the `entangle-` prefix; no plugin crate names collide with the unprefixed `entangle` Bitcoin-Stratum crate. ```
+Workspace re-shaped to honor the smaller-core decision  and the `entangle-*` crates.io prefix policy 1.1). **Every** first-party crate uses the `entangle-` prefix; no plugin crate names collide with the unprefixed `entangle` Bitcoin-Stratum crate.
+
+```
 entanglement/                                    # the project (GitHub: thekozugroup/entanglement)
 ├── Cargo.toml                              # [workspace]
 ├── crates/

@@ -5,13 +5,16 @@ A minimal pure-compute Entanglement plugin: returns the BLAKE3 hex hash of its i
 Tier 2, zero declared capabilities. Pairs with the [hello-world](../hello-world/) example to show
 how tier and capability interact in `entangle.toml`.
 
-## Build
+## Build and run
 
 ```bash
-cargo xtask hash-it build
-entangle plugins load examples/hash-it/dist/
+entangle init                          # once: creates your key
+entangled run                          # in a second terminal; leave it running
+cargo xtask hash-it build              # prints your public key and fingerprint
+entangle keyring add <public_key_hex> --name self
+entangle plugins load examples/hash-it/dist
 entangle plugins invoke <fingerprint>/hash-it@0.1.0 --input "hello"
-# → 9d54... (BLAKE3 of "hello")
+# → ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f
 ```
 
 ## Files

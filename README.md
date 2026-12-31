@@ -91,8 +91,8 @@ entangle doctor
 
 To pair a second device, run `entangle pair --print-code` on one device and
 `entangle pair <code>` on the other, and compare the fingerprints.
-[`docs/tutorial.md`](./docs/tutorial.md) is a longer tour; parts of it are older than
-the present commands.
+[`docs/tutorial.md`](./docs/tutorial.md) is a longer tour with the output of each
+step.
 
 ## Commands
 
