@@ -214,7 +214,7 @@ async fn an_agent_manages_containers_through_the_gateway() {
     std::fs::write(
         data.join("docker.toml"),
         format!(
-            "images = [\"app:1\"]\nsocket = {socket:?}\n\
+            "images = [\"app:1\"]\nlogs = \"all\"\nsocket = {socket:?}\n\
              [[mounts]]\nname = \"work\"\nsource = {work:?}\ntarget = \"/work\"\n\
              [[mounts]]\nname = \"sock\"\nsource = {:?}\ntarget = \"/sock\"\n",
             socket.parent().unwrap()

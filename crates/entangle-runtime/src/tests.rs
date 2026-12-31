@@ -919,6 +919,49 @@ async fn lowering_stops_what_still_runs_at_the_drain_deadline() {
     assert_eq!(w0214, 2);
 }
 
+/// The drain time that a lowering gave to running calls holds: applying the
+/// same ceiling again, with a shorter time, does not touch them. Only an
+/// unload of the leaving version does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_change_does_not_cut_short_the_drain_of_an_earlier_one() {
+    let keypair = IdentityKeyPair::generate();
+    let kernel =
+        std::sync::Arc::new(Kernel::new(KernelConfig::default(), keyring_for(&keypair)).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin_package(dir.path(), &keypair, &stress_wasm(), 3);
+    let id = kernel.load_plugin_from_dir(dir.path()).await.unwrap();
+    let mut sub = kernel.bus().subscribe();
+    let (k, pid) = (kernel.clone(), id.clone());
+    let call = tokio::spawn(async move { k.invoke(&pid, b"spin:300000", 300_000).await });
+    wait_for_phase(&mut sub, LifecyclePhase::Activated).await;
+
+    let k = kernel.clone();
+    let first = tokio::spawn(async move {
+        k.change_max_tier(lowering(Tier::Sandboxed, LONG), |_| async { Ok(()) })
+            .await
+    });
+    while !kernel.list_plugins().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    for same_or_raised in [Tier::Sandboxed, Tier::Sandboxed, Tier::Networked] {
+        let again = kernel
+            .change_max_tier(lowering(same_or_raised, Duration::ZERO), |_| async {
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(again.drains.is_empty(), "{again:?}");
+    }
+    assert!(!call.is_finished() && !first.is_finished());
+
+    let shortened = kernel.unload_within(&id, Duration::ZERO).await.unwrap();
+    assert_eq!(shortened, report(&id, 0, 1));
+    assert!(stopped(&call.await.unwrap(), &id));
+    let first = first.await.unwrap().unwrap();
+    assert_eq!(first.unloaded, vec![id.clone()]);
+    assert!(kernel.broker().registered_tiers().is_empty());
+}
+
 /// `unload` has the same bound, and the plugin can be loaded again after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unload_stops_what_still_runs_at_its_deadline() {

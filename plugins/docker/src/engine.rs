@@ -17,6 +17,10 @@ use crate::http::{Client, Response};
 /// Label with the plugin that created a container (`<publisher>/<name>`).
 pub const PLUGIN_LABEL: &str = "dev.entanglement.plugin";
 
+/// Label with the installation that created a container. Several users or
+/// daemons on one Docker host can run the same published plugin.
+pub const INSTALLATION_LABEL: &str = "dev.entanglement.installation";
+
 /// Label with the name the container was created under. An image can carry
 /// labels too, and containers inherit them; an image cannot know the name of
 /// the container, so [`is_own`] compares the two.
@@ -74,6 +78,8 @@ pub struct ContainerConfig {
     pub labels: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub tty: bool,
+    #[serde(default)]
+    pub user: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,6 +90,15 @@ pub struct HostConfig {
     #[serde(default)]
     pub mounts: Option<Vec<ContainerMount>>,
     pub network_mode: String,
+    /// Bytes; 0 for no limit.
+    #[serde(default)]
+    pub memory: i64,
+    /// Billionths of a CPU; 0 for no limit.
+    #[serde(default)]
+    pub nano_cpus: i64,
+    /// 0, -1 or nothing for no limit.
+    #[serde(default)]
+    pub pids_limit: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -131,12 +146,23 @@ impl Listed {
     }
 }
 
-/// `true` when `labels` show that plugin `owner` created the container
-/// called `name`.
-pub fn is_own(labels: Option<&BTreeMap<String, String>>, name: &str, owner: &str) -> bool {
+/// Who creates containers: what the ownership labels say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owner {
+    /// `<publisher>/<name>`; the version is left out so that an upgrade
+    /// keeps the containers.
+    pub plugin: String,
+    /// `<uid>:<storage directory>` of the plugin.
+    pub installation: String,
+}
+
+/// `true` when `labels` show that `owner` created the container called
+/// `name`.
+pub fn is_own(labels: Option<&BTreeMap<String, String>>, name: &str, owner: &Owner) -> bool {
     let label = |key: &str| labels.and_then(|l| l.get(key)).map(String::as_str);
     name.starts_with(NAME_PREFIX)
-        && label(PLUGIN_LABEL) == Some(owner)
+        && label(PLUGIN_LABEL) == Some(&owner.plugin)
+        && label(INSTALLATION_LABEL) == Some(&owner.installation)
         && label(NAME_LABEL) == Some(name)
 }
 
@@ -236,12 +262,15 @@ impl Engine {
     }
 
     /// The containers, newest first; stopped ones too if `all`; only those
-    /// with `owner`'s label when given.
-    pub fn list(&self, all: bool, owner: Option<&str>) -> Result<Vec<Listed>, Error> {
+    /// with `owner`'s labels when given.
+    pub fn list(&self, all: bool, owner: Option<&Owner>) -> Result<Vec<Listed>, Error> {
         // No `limit` here: with one, Docker ignores `all=false`.
         let mut path = format!("/containers/json?all={all}");
         if let Some(owner) = owner {
-            let filters = json!({"label": [format!("{PLUGIN_LABEL}={owner}")]});
+            let filters = json!({"label": [
+                format!("{PLUGIN_LABEL}={}", owner.plugin),
+                format!("{INSTALLATION_LABEL}={}", owner.installation),
+            ]});
             path.push_str(&format!("&filters={}", encode(&filters.to_string())));
         }
         let r = self.call(
@@ -403,18 +432,22 @@ fn refused(action: &str, r: &Response) -> Error {
 /// choice of `mounts` come from the agent.
 pub fn create_spec(
     config: &Config,
-    owner: &str,
+    owner: &Owner,
     name: &str,
     image: &str,
     command: &[String],
     env: &BTreeMap<String, String>,
     mounts: &[&Mount],
 ) -> Value {
-    let memory = u64::from(config.memory_mb) * 1024 * 1024;
+    let memory = config.memory_bytes();
     let mut spec = json!({
         "Image": image,
         "Env": env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>(),
-        "Labels": { PLUGIN_LABEL: owner, NAME_LABEL: name },
+        "Labels": {
+            PLUGIN_LABEL: owner.plugin,
+            INSTALLATION_LABEL: owner.installation,
+            NAME_LABEL: name,
+        },
         "Tty": false,
         "OpenStdin": false,
         "HostConfig": {
@@ -442,8 +475,7 @@ pub fn create_spec(
             })).collect::<Vec<_>>(),
             "Memory": memory,
             "MemorySwap": memory,
-            // Bounded by `Config`, so the conversion is exact enough.
-            "NanoCpus": (config.cpus * 1e9) as i64,
+            "NanoCpus": config.nano_cpus(),
             "PidsLimit": config.pids,
             "RestartPolicy": { "Name": "no" },
             // Bounds what a container can write to the host's disk by
@@ -463,28 +495,52 @@ pub fn create_spec(
     spec
 }
 
-/// The text of a log stream. Without a terminal Docker sends frames of
-/// `stream (1 byte) | 0 0 0 | length (u32 big-endian) | data`.
-pub fn log_text(raw: &[u8], tty: bool) -> Result<String, Error> {
+/// What a log stream says.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LogText {
+    /// The output of the container.
+    pub text: String,
+    /// Why Docker could not read all of it, in Docker's words.
+    pub error: Option<String>,
+}
+
+/// Decode a log stream. Without a terminal Docker sends frames of
+/// `stream (1 byte) | 0 0 0 | length (u32 big-endian) | data`. Stream 3 is
+/// not output: Docker reports there that reading the logs failed after it had
+/// answered with status 200.
+pub fn log_text(raw: &[u8], tty: bool) -> Result<LogText, Error> {
+    let text = |data: &[u8]| String::from_utf8_lossy(data).into_owned();
     if tty {
-        return Ok(String::from_utf8_lossy(raw).into_owned());
+        return Ok(LogText {
+            text: text(raw),
+            error: None,
+        });
     }
+    let mut failure = Vec::new();
     let mut data = Vec::with_capacity(raw.len());
     let mut rest = raw;
     while !rest.is_empty() {
         let frame = rest.split_first_chunk::<8>().and_then(|(head, body)| {
-            let [0..=2, 0, 0, 0, a, b, c, d] = *head else {
+            let [stream @ 0..=3, 0, 0, 0, a, b, c, d] = *head else {
                 return None;
             };
-            body.split_at_checked(u32::from_be_bytes([a, b, c, d]) as usize)
+            let (chunk, next) = body.split_at_checked(u32::from_be_bytes([a, b, c, d]) as usize)?;
+            Some((stream, chunk, next))
         });
-        let Some((chunk, next)) = frame else {
+        let Some((stream, chunk, next)) = frame else {
             return Err(Error::BadResponse("a malformed log stream".into()));
         };
-        data.extend_from_slice(chunk);
+        if stream == 3 {
+            failure.extend_from_slice(chunk);
+        } else {
+            data.extend_from_slice(chunk);
+        }
         rest = next;
     }
-    Ok(String::from_utf8_lossy(&data).into_owned())
+    Ok(LogText {
+        text: text(&data),
+        error: (!failure.is_empty()).then(|| message(&failure)),
+    })
 }
 
 #[cfg(test)]
@@ -499,17 +555,36 @@ mod tests {
     }
 
     #[test]
-    fn ownership_needs_the_plugin_label_and_the_matching_name() {
-        let l = labels(&[(PLUGIN_LABEL, "p/docker"), (NAME_LABEL, "entangle-1")]);
-        assert!(is_own(Some(&l), "entangle-1", "p/docker"));
-        assert!(!is_own(Some(&l), "entangle-2", "p/docker"));
-        assert!(!is_own(Some(&l), "entangle-1", "other/docker"));
-        assert!(!is_own(None, "entangle-1", "p/docker"));
+    fn ownership_needs_all_labels_and_the_matching_name() {
+        let owner = |plugin: &str, installation: &str| Owner {
+            plugin: plugin.into(),
+            installation: installation.into(),
+        };
+        let me = owner("p/docker", "1000:/data");
+        let all = [
+            (PLUGIN_LABEL, "p/docker"),
+            (INSTALLATION_LABEL, "1000:/data"),
+            (NAME_LABEL, "entangle-1"),
+        ];
+        let l = labels(&all);
+        assert!(is_own(Some(&l), "entangle-1", &me));
+        assert!(!is_own(Some(&l), "entangle-2", &me));
+        for other in [
+            owner("other/docker", "1000:/data"),
+            owner("p/docker", "1001:/data"),
+            owner("p/docker", "1000:/other"),
+        ] {
+            assert!(!is_own(Some(&l), "entangle-1", &other), "{other:?}");
+        }
+        assert!(!is_own(None, "entangle-1", &me));
+        for missing in 0..all.len() {
+            let mut some = all.to_vec();
+            some.remove(missing);
+            assert!(!is_own(Some(&labels(&some)), "entangle-1", &me));
+        }
         // Labels baked into an image, on a container the user named.
-        let l = labels(&[(PLUGIN_LABEL, "p/docker"), (NAME_LABEL, "db")]);
-        assert!(!is_own(Some(&l), "db", "p/docker"));
-        let l = labels(&[(PLUGIN_LABEL, "p/docker")]);
-        assert!(!is_own(Some(&l), "entangle-1", "p/docker"));
+        let l = labels(&[all[0], all[1], (NAME_LABEL, "db")]);
+        assert!(!is_own(Some(&l), "db", &me));
     }
 
     #[test]
@@ -538,9 +613,17 @@ mod tests {
     #[test]
     fn log_frames_are_joined_and_malformed_streams_refused() {
         let raw = b"\x01\0\0\0\0\0\0\x03out\x02\0\0\0\0\0\0\x04err\xff";
-        assert_eq!(log_text(raw, false).unwrap(), "outerr\u{fffd}");
-        assert_eq!(log_text(b"plain", true).unwrap(), "plain");
-        assert_eq!(log_text(b"", false).unwrap(), "");
+        assert_eq!(log_text(raw, false).unwrap().text, "outerr\u{fffd}");
+        assert_eq!(log_text(b"plain", true).unwrap().text, "plain");
+        assert_eq!(log_text(b"", false).unwrap(), LogText::default());
+        let failed = b"\x01\0\0\0\0\0\0\x03out\x03\0\0\0\0\0\0\x03bad";
+        assert_eq!(
+            log_text(failed, false).unwrap(),
+            LogText {
+                text: "out".into(),
+                error: Some("bad".into()),
+            }
+        );
         for bad in [
             &b"plain text"[..],
             b"\x01\0\0\0\0\0\0\x04out",

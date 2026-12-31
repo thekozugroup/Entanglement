@@ -1558,14 +1558,30 @@ fn first_byte_difference(a: &[u8], b: &[u8]) -> String {
 }
 
 /// Load a package from a `.tar.zst` file or a build output directory.
-pub fn load_package(p: &Path) -> Result<PackageFiles> {
+pub fn load_package(p: &Path) -> Result<LoadedPackage> {
     if p.is_dir() {
-        return PackageFiles::read_dir(p).map_err(|e| anyhow::anyhow!("{e}"));
+        let files = PackageFiles::read_dir(p).map_err(|e| anyhow::anyhow!("{e}"))?;
+        return Ok(LoadedPackage {
+            files,
+            archive: None,
+        });
     }
     let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
-    entangle_oci::unpack(&bytes)
+    let files = entangle_oci::unpack(&bytes)
         .map_err(|e| anyhow::anyhow!("{e}"))
-        .with_context(|| format!("{} is not a plugin package", p.display()))
+        .with_context(|| format!("{} is not a plugin package", p.display()))?;
+    Ok(LoadedPackage {
+        files,
+        archive: Some(bytes),
+    })
+}
+
+/// A package as it was when it was read.
+pub struct LoadedPackage {
+    /// Its files.
+    pub files: PackageFiles,
+    /// The archive they came from; `None` for a package directory.
+    pub archive: Option<Vec<u8>>,
 }
 
 /// The source of `package` at the git commit that it records: a local clone,
@@ -1573,10 +1589,10 @@ pub fn load_package(p: &Path) -> Result<PackageFiles> {
 /// "re-clone the source at the recorded commit"). Returns the directory to
 /// keep and the project in it. `ENTANGLE-E0974` when there is no such source.
 pub fn clone_recorded_source(
-    package: &Path,
+    package: &PackageFiles,
     source: &Path,
 ) -> Result<(tempfile::TempDir, PathBuf)> {
-    let prov: Provenance = load_package(package)?
+    let prov: Provenance = package
         .provenance
         .as_deref()
         .map(serde_json::from_slice)
@@ -1699,18 +1715,16 @@ fn first_field_difference(recorded: &serde_json::Value, expected: &serde_json::V
 /// the recorded `SOURCE_DATE_EPOCH` and by the rules of the recorded
 /// [`Provenance::schema`].
 pub fn verify_rebuild(
-    package: &Path,
+    package: &LoadedPackage,
     source: &Path,
     keyring: Option<&entangle_signing::Keyring>,
     target: &str,
 ) -> Result<RebuildVerdict> {
     use RebuildVerdict::{Fail, Pass};
-    let archive_bytes = if package.is_dir() {
-        None
-    } else {
-        Some(std::fs::read(package).with_context(|| format!("reading {}", package.display()))?)
-    };
-    let files = load_package(package)?;
+    let LoadedPackage {
+        files,
+        archive: archive_bytes,
+    } = package;
     let Some(prov_bytes) = &files.provenance else {
         return Ok(Fail(format!(
             "ENTANGLE-E0831: package has no {FILE_PROVENANCE}; it was not built by a provenance-recording `entangle plugins build`"
@@ -1983,7 +1997,7 @@ pub fn verify_rebuild(
     };
     let packed =
         entangle_oci::pack_with_threads(&again, threads).map_err(|e| anyhow::anyhow!("{e}"))?;
-    if packed == bytes {
+    if packed == *bytes {
         notes.push(format!(
             "archive sha256 {}",
             hex::encode(Sha256::digest(&packed))
@@ -1997,7 +2011,7 @@ pub fn verify_rebuild(
     } else {
         return Ok(Fail(format!(
             "archive differs from the rebuilt one although its files are identical: {}",
-            first_byte_difference(&packed, &bytes)
+            first_byte_difference(&packed, bytes)
         )));
     }
     Ok(Pass(notes))

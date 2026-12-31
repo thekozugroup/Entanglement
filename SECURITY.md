@@ -102,7 +102,9 @@ is refused.
 
 A token proves *this key was paired with this node and has not been revoked
 here*. It does not prove the peer is well behaved, and it limits nothing the
-plugin capabilities do not already limit. The pairing tokens themselves have no
+plugin capabilities do not already limit: a trusted peer can run every loaded
+plugin, except one that holds `host.docker-socket`, which runs only for callers on
+this node. The pairing tokens themselves have no
 expiry: they stay valid until revoked, and revocation is local to the issuing
 node (no gossip), so a revoked peer keeps any access other nodes granted it.
 Whoever can read `peers.toml` holds the tokens this node presents (the file is

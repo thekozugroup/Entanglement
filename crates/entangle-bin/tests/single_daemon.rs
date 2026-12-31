@@ -407,3 +407,28 @@ fn the_plugins_are_back_before_a_transport_listens() {
         "{log}"
     );
 }
+
+/// A ceiling that was changed in the file, not with `entangle security
+/// set-max-tier`, is audited when a daemon starts with it.
+#[test]
+fn a_start_audits_a_ceiling_that_was_edited_in_the_file() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".entangle");
+    std::fs::create_dir(&dir).unwrap();
+    let trail = || std::fs::read_to_string(dir.join("audit.log")).unwrap_or_default();
+    for (ceiling, code) in [(2, "ENTANGLE-I0215"), (4, "ENTANGLE-I0217")] {
+        let config = format!("[security]\nmax_tier_allowed = {ceiling}\n");
+        std::fs::write(dir.join("config.toml"), config).unwrap();
+        // The second start with the same ceiling adds nothing.
+        for _ in 0..2 {
+            assert_eq!(Daemon::at_home(home.path()).terminate(), Some(0));
+        }
+        let last = trail().lines().last().unwrap_or_default().to_owned();
+        assert!(
+            last.contains(code) && last.contains(&format!("\"new_ceiling\":{ceiling}")),
+            "{}",
+            trail()
+        );
+    }
+    assert_eq!(trail().lines().count(), 2, "{}", trail());
+}

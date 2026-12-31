@@ -466,7 +466,8 @@ pub enum RemoteOutcome {
 #[non_exhaustive]
 pub enum RemoteErrorCode {
     /// The caller is not in the executor's trusted peer allowlist, or its
-    /// trust has been revoked. **No work was done.**
+    /// trust has been revoked, or the plugin runs only for callers on the
+    /// executor itself ([`crate::host_only`]). **No work was done.**
     NotAuthorized,
     /// The executor does not speak the caller's envelope version.
     UnsupportedVersion,

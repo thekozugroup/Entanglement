@@ -159,7 +159,19 @@ impl MaintenanceLoop {
         let precompile_every = Duration::from_secs(self.config.precompile_interval_secs.max(1));
         let mut precompile_tick = interval_at(Instant::now() + precompile_every, precompile_every);
         precompile_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut precompiler = self.precompiler.take();
+        let precompiler = self.precompiler.take();
+        // Next to the other tasks, not between them: a step can take as long
+        // as the cosign program runs.
+        let precompile = async move {
+            let Some(mut precompiler) = precompiler else {
+                return std::future::pending().await;
+            };
+            loop {
+                precompile_tick.tick().await;
+                precompiler.step().await;
+            }
+        };
+        tokio::pin!(precompile);
 
         // Debug-build fault points (spec §2.1): a panic in, or an early
         // return of, this supervised core task.
@@ -189,11 +201,7 @@ impl MaintenanceLoop {
                 _ = evict_tick.tick() => {
                     self.evict_stale_workers();
                 }
-                _ = precompile_tick.tick(), if precompiler.is_some() => {
-                    if let Some(p) = &mut precompiler {
-                        p.step().await;
-                    }
-                }
+                () = &mut precompile => {}
                 _ = shutdown.changed() => {
                     if *shutdown.borrow() {
                         break;

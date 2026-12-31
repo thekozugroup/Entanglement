@@ -96,8 +96,10 @@ the full hardening rundown (`read_only`, `cap_drop: ALL`,
 `no-new-privileges`, `tmpfs` for `/tmp`). In short:
 
 ```bash
-docker build -f docker/Dockerfile -t entangledev/entangle .
-docker run -d --name entangled -v ent:/var/lib/entangle entangledev/entangle
+docker build -f docker/Dockerfile -t localhost/entangle:dev . &&
+docker run -d --name entangled --pull=never -v ent:/var/lib/entangle localhost/entangle:dev
+docker exec entangled entangle init --non-interactive   # new volume only: writes config.toml
+docker restart entangled                                # the daemon reads it when it starts
 ```
 
 The image sets `ENV HOME=/var/lib/entangle`, so the daemon's `~/.entangle`
@@ -549,7 +551,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0973` | `plugins build`: the `Cargo.toml` in the given directory is not a package (a workspace root without `[package]`). Name the plugin's own directory (§19). |
 | `ENTANGLE-E0974` | `plugins verify --rebuild --clone`: the package records no git commit, or changes on top of it, or the repository holding `--source` does not have the commit. Fetch it, or verify without `--clone` (§19). |
 | `ENTANGLE-W0214` | **Warning (audit).** A plugin was unloaded and disabled because `max_tier_allowed` was lowered below its tier; one entry per plugin (§16). |
-| `ENTANGLE-I0215` | **Info (audit).** Summary written after a ceiling lowering completes (§16). |
+| `ENTANGLE-I0215` | **Info (audit).** Summary of a ceiling lowering (§16). |
 | `ENTANGLE-I0216` | **Info (audit).** The operator cancelled a ceiling lowering; the previous ceiling stays (§16). |
 | `ENTANGLE-I0217` | **Info (audit).** `max_tier_allowed` was raised (spec §9.4.1: raising is an audited operation) (§16). |
 
@@ -1176,7 +1178,7 @@ reported as *reduced* (UDP not isolated) rather than silently accepted.
 | `storage.share.<n>` | `~/.entangle/data/shares/<n>` (ro / rw / rw-scoped per mode) = `$ENTANGLE_SHARE_<N>`; `<n>` must match `[a-z0-9][a-z0-9_-]*`, so a share can never name a path outside `shares/` (`ENTANGLE-E0743`) |
 | `net.lan`, `net.wan` | IP networking as a whole (no per-host allowlist yet — wasm plugins get per-address rules, §18); an operator denial of either refuses both to a native plugin |
 | `compute.gpu` | read, write and ioctl on `/dev/dri`, `/dev/kfd`, `/dev/nvidia*` when present (ordinary scopes never get device ioctls) |
-| `host.docker-socket` | rw `/var/run/docker.sock` (when it exists at the time of the call) + `AF_UNIX` sockets |
+| `host.docker-socket` | rw `/var/run/docker.sock` (when it exists at the time of the call; a link is followed anew for each call) + `AF_UNIX` sockets; tasks of peers are refused (§21a) |
 
 **Where things live.** Verified binaries are staged (never run from the
 package directory) under `~/.entangle/native/entangle-native-<name>-<random>/`
@@ -2148,6 +2150,11 @@ Decision [u/c]:
   directories it had open until it ends. Afterwards a load above the
   ceiling fails with `ENTANGLE-E0043`. The plugin ids are added to
   `[plugins] disabled` in `config.toml`.
+- **Versions that are not loaded any more** but still run calls (a hot reload
+  replaced them, §25, or they are being unloaded) are listed too if the new
+  ceiling is below their tier, because the lowering stops these calls at the end
+  of its drain time. They are confirmed like the others; there is nothing to
+  disable for them.
 - An answer at the prompt covers exactly the plugins listed. If another
   plugin above the new ceiling was loaded while the prompt waited, the daemon
   refuses with `ENTANGLE-E0758` and nothing changes; re-run to see the current
@@ -2168,15 +2175,20 @@ Decision [u/c]:
   `config.toml` itself, under the file's lock (`config.toml.lock`), and only then
   applies them. If the file cannot be written, or the daemon would refuse to
   start with it, nothing changes (`ENTANGLE-E0875`). A crash in between leaves the
-  new ceiling saved, and it applies at the next start. The durable audit lines
-  are written last. The lock is advisory: an editor does not take it.
+  new ceiling saved, and it applies at the next start. One rule of the start is
+  not part of this check: with `[mesh] multi_node = true` and no trusted peer left,
+  the ceiling is lowered all the same, but the next start is refused with
+  `ENTANGLE-E0050` (`entangle config validate` tells). The lock is advisory: an
+  editor does not take it.
 - **`config reload`** first checks the whole file as the daemon does when it
   starts, including the multi-node rule (§5). A file the daemon would refuse is
   reported with `ENTANGLE-E0882` and nothing changes.
 - **Raising** (or lowering past every loaded plugin's tier) never unloads
   anything. Every change of the ceiling is audited: a raise as
-  `ENTANGLE-I0217`, a lowering as `ENTANGLE-I0215` — also when the daemon is
-  not running and only `config.toml` changes.
+  `ENTANGLE-I0217`, a lowering as `ENTANGLE-I0215` — with `set-max-tier` also when
+  the daemon is not running and only `config.toml` changes. A ceiling changed with
+  an editor or `entangle config set` is audited when it takes effect: at
+  `config reload`, or when a daemon starts with it.
 - The daemon is told over RPC (`security/plan-max-tier`, `security/apply-max-tier`,
   `security/cancel-max-tier`); only the ceiling is applied at runtime, every
   other config change needs a daemon restart.
@@ -2184,19 +2196,20 @@ Decision [u/c]:
   applies at the next start. The affected plugins are then the ones recorded in
   `plugins.state.toml` (§23) that the daemon would load again. `set-max-tier`
   lists, confirms, disables and audits them as above; `config validate` and
-  `config reload` list them and exit 1. Entries that failed at the last start or
-  are disabled do not count. If the state file cannot be read, the commands stop
-  with `ENTANGLE-E0878`. `set-max-tier` does not change a file that the daemon would
-  refuse to start with (`ENTANGLE-E0882`).
+  `config reload` list them and exit 1. Entries that failed at the last start count,
+  because the daemon tries them again; disabled ones do not. If the state file
+  cannot be read, the commands stop with `ENTANGLE-E0878`. `set-max-tier` does not
+  change a file that the daemon would refuse to start with (`ENTANGLE-E0882`).
 - **A daemon that does not serve `~/.entangle/sock`** is not a stopped one. While
   another process holds `sock.lock` (§3), `set-max-tier`, `config reload` and
   `plugins disable` wait up to 5 seconds for the socket: a daemon that is starting
   is then asked as usual. After that they stop with `ENTANGLE-E0879` and change
   nothing. The usual cause is a daemon started with another `--socket`, which these
   commands cannot reach: stop it, run the command, start it again. `config
-  validate` names such a daemon and checks `plugins.state.toml`. While
-  `set-max-tier` or `plugins disable` writes the file for a stopped daemon it holds
-  the lock itself, so a daemon that starts in this moment exits with
+  validate` names such a daemon and checks `plugins.state.toml`. A socket that a
+  killed daemon left behind counts as no daemon. While `set-max-tier` or `plugins
+  disable` works without a daemon it holds the lock itself, `set-max-tier` also
+  while its prompt waits. A daemon that starts in this time exits with
   `ENTANGLE-E0868`; its service manager starts it again.
 
 **Drain time.** A lowering and `plugins unload` give running calls and streams
@@ -2212,19 +2225,31 @@ already started. If such code takes longer, the plugin is
 unloaded all the same (it can start nothing new and has lost its grants), the call
 is reported and logged as still running, it is dropped as soon as that code
 returns, and a load of the same plugin version is refused with `ENTANGLE-E0790`
-until then. A lowering also stops calls that still run on a version above the
-new ceiling which a hot reload had replaced (§25). Two waits come before the
+until then. `plugins unload` also ends the calls that still run on versions of the
+plugin which a hot reload had replaced (§25). It accepts the id of a version that is
+only waiting for its calls, too: with a shorter `--drain-timeout` it ends a drain
+early. A later change of the ceiling does not: calls keep the drain time of the
+lowering that first put their plugin above the ceiling. Two waits come before the
 drain time: a lowering waits up to 10 s for a hot reload in progress and is then
 refused, and an unload waits for a load or reload of the same plugin to end.
 
+An unload is recorded in `plugins.state.toml` (§23) before its drain, so a daemon
+that stops meanwhile does not load the plugin again.
+
 **Audit trail.** Each outcome is written in two places: the daemon's in-memory
-broker audit log (`ENTANGLE-W0214` per unloaded plugin, `ENTANGLE-I0215`
+broker audit log, after the drain (`ENTANGLE-W0214` per unloaded plugin, `ENTANGLE-I0215`
 summary, `ENTANGLE-I0216` on cancel, `ENTANGLE-I0217` for a raise — the same log that records grants and
 releases, also emitted to the `entangle::audit` tracing target with the code in
 a `code` field — W-codes at WARN level, so `grep ENTANGLE-W0214` on the daemon
 log finds them), and the durable
 operator trail `~/.entangle/audit.log` (JSON lines, mode 0600), which survives
-daemon restarts and exists even when the daemon is down.
+daemon restarts and exists even when the daemon is down. The daemon writes the
+trail itself, as soon as the new ceiling is saved and before it waits for running
+calls; the CLI writes it only when no daemon runs, or when the daemon could not
+(then the command fails if it cannot either). Calls stopped at the end of the drain
+time follow as an `ENTANGLE-E0874` line per plugin. At its start the daemon compares
+its ceiling with the last one in the trail, or with the built-in default (5) if
+there is none, and records a difference.
 
 **Disabled plugins.** `[plugins] disabled` is enforced: the kernel (the
 daemon's and the `--allow-local` one) refuses to load a listed plugin id with
@@ -2247,11 +2272,12 @@ installed manifest under `~/.entangle/plugins/`, or from the tier recorded in
 `audit.log` when the lowering disabled it) is above the current
 `max_tier_allowed`; raise the ceiling first. A plugin whose tier cannot be
 found on disk is enabled, and the load re-checks the ceiling
-(`ENTANGLE-E0043`). A plugin that was disabled when the daemon started was not
-restored (§23), so load an enabled plugin explicitly. `disable` waits up to 5
-seconds for a daemon that is starting, because it has read the list already. If a
-daemon uses this state directory but does not serve `~/.entangle/sock`, `disable`
-changes nothing and fails with `ENTANGLE-E0879`.
+(`ENTANGLE-E0043`). A plugin that a running daemon unloaded must be loaded again
+explicitly. One that was disabled while the daemon was stopped is still recorded in
+`plugins.state.toml`: once enabled, the next start loads it (§23). `disable` waits
+up to 5 seconds for a daemon that is starting, because it has read the list already.
+If a daemon uses this state directory but does not serve `~/.entangle/sock`,
+`disable` changes nothing and fails with `ENTANGLE-E0879`.
 
 The Wasm runtime is capped at tier 3, so in practice the plugins a lowering to
 3 affects are native (tier 4–5) plugins; a lowering to 1 or 2 can also affect
@@ -2711,8 +2737,12 @@ entangle release verify download.tar.gz --tag v1.0.0               # or given ex
 Needs `<artifact>.ed25519` (from `entangle release sign`) and the cosign bundle
 `<artifact>.sigstore`, and verifies both; either failing fails the command. The release
 keyring is `~/.entangle/release-keyring.toml`, separate from the publisher keyring
-(`--release-key <hex>` trusts a single key instead). `cosign` must be on `PATH` (or
-`--cosign <path>`); if it is missing the command fails with `ENTANGLE-E0845`.
+(`--release-key <hex>` trusts a single key instead). The bundle must carry a certificate,
+as for plugins (§21). `cosign` must be on `PATH` (or
+`--cosign <path>`); if it is missing the command fails with `ENTANGLE-E0845`. It must be
+2.4.2 or newer: an older one cannot read the bundles of the releases, and the command then
+reports the signature as rejected (`ENTANGLE-E0846`), as it does when cosign cannot reach
+Sigstore. §21 names the versions to use.
 The cosign certificate identity is pinned to **one release**: the release workflow of this
 repository run on exactly `refs/tags/<tag>`, with `<tag>` from `--tag vX.Y.Z` or, when
 omitted, from an `entanglement-<tag>-<target>.tar.gz` file name. If neither is available the
@@ -3169,14 +3199,26 @@ cosign_issuer = 'https://token\.actions\.githubusercontent\.com'
   without them (`ENTANGLE-E0233`).
 - A missing program (`ENTANGLE-E0230`), a missing signature (`E0231`) and a
   signature that is refused or by another identity (`E0232`) refuse the plugin.
+- The bundle must be one that `cosign sign-blob --bundle` writes for a keyless
+  signature, with a certificate: identity and issuer are read from it. A bundle
+  with a public key, or with other fields, is refused (`E0232`) before cosign
+  runs. Use a cosign 2 release from 2.6.5 on or a cosign 3 release from 3.1.3 on.
+- An `.entanglepack` is installed only if every package in it passes.
 - The CLI reads the settings at each command, the daemon when it starts. The
   daemon looks `cosign` up in its own `PATH`; a service often has a short one,
   so give the absolute path there.
 - cosign may need the network for the Sigstore trust root. A machine without
   one must have it cached, or every plugin is refused.
-- Plugins you build yourself (`plugins install <NAME>`, `quickstart`) carry no
-  cosign signature and are refused too. Build them with
-  `entangle plugins build --cosign`.
+- One check may take 60 s. While the daemon starts it may take 10 s, and the
+  first one that cannot be made (`E0230`) ends the checks of all recorded
+  plugins, so that the RPC socket appears soon. The daemon tries those plugins
+  again after 30 s, then at growing intervals of at most 10 minutes, until
+  they are loaded or refused for another reason. A daemon that stops ends a
+  running check.
+- `plugins install <NAME>` and `quickstart` build on this machine, without a
+  cosign signature. They are refused (`E0231`) before anything is built or
+  written, so an installed plugin stays as it is. Build the plugin with
+  `entangle plugins build --cosign` and install the package that it writes.
 
 **Revoking.** `entangle peers remove <peer-id>` (and `mesh untrust` /
 `mesh revoke`) adds the revocation ids of the token this node issued to
@@ -3207,6 +3249,11 @@ that file.
 | `trusted` | yes | yes |
 | `observer` | yes | no (`not-authorized`; `ENTANGLE-E0108` in the CLI) |
 | `revoked` | no | no |
+
+A plugin that holds `host.docker-socket` never runs for a peer, whatever its
+level: the task is refused with `not-authorized` and a warning in the log. Such
+a plugin controls this host, and only callers on this node may use it. There is
+no setting that changes this.
 
 Pairing and `entangle mesh trust` write `trusted`; `entangle mesh revoke`
 writes `revoked`. No command writes `observer` yet: set `trust = "observer"`
@@ -3336,7 +3383,8 @@ disabled`, the runtime-kind check and the capability policy all run as for
   `entangle_plugin_restores_total{outcome="failed"|"disabled"}`
   (`"restored"` for the others). It **stays in the file** with `failed =
   "<reason>"`, so it is visible and is retried at every start (fix the
-  keyring, `entangle plugins enable` it, …). `entangle plugins unload <id>`
+  keyring, `entangle plugins enable` it, …). One whose cosign signature could
+  not be checked is retried sooner (§21). `entangle plugins unload <id>`
   removes such an entry; loading the plugin again replaces it.
 
 A plugin disabled with `entangle plugins disable` while the daemon is stopped
@@ -3493,7 +3541,7 @@ entangle plugins load ./fetcher-0.3.0 --allow-downgrade
 5. **Drain.** The old version is unloaded once its last call or stream has
    ended. Unlike `plugins unload`, a reload sets no drain time: each call is
    bounded only by its own timeout, unless a tier ceiling below the old
-   version stops it (§16). Then its
+   version, or an unload of the plugin or of the old id, stops it (§16). Then its
    grants are released and `Unloaded` is published for it. The
    `plugins load` reply does not wait for this.
 
@@ -4016,6 +4064,7 @@ disabled`, the tier ceiling, the signature over artifact and manifest against
 with `[trust] require_cosign` the cosign signature.
 A package that fails a signature check is not given to the compiler
 (`ENTANGLE-E0926`); an unreadable keyring stops all of it (`ENTANGLE-E0927`).
+When the cosign program cannot be used, nothing is compiled for 10 minutes.
 Each package is looked at once per daemon run and again when its files or the
 keyring change, so an entry the cache limits evict is not compiled again.
 

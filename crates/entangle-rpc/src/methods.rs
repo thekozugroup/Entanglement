@@ -624,7 +624,8 @@ pub struct MaxTierParams {
     pub max_tier: u8,
 }
 
-/// One loaded plugin a lowered ceiling would unload.
+/// One plugin that a lowered ceiling affects: a loaded one it would unload,
+/// or a version that is not loaded any more but still runs calls.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AffectedPlugin {
     /// Plugin id.
@@ -635,6 +636,10 @@ pub struct AffectedPlugin {
     pub native: bool,
     /// Seconds since it was loaded.
     pub uptime_secs: u64,
+    /// True for a version that a hot reload replaced, or that is being
+    /// unloaded, while calls still run on it: they would be stopped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draining: bool,
 }
 
 /// Result of `security/plan-max-tier`.
@@ -644,7 +649,8 @@ pub struct MaxTierPlan {
     pub current: u8,
     /// The requested ceiling.
     pub requested: u8,
-    /// Loaded plugins above the requested ceiling (empty when raising).
+    /// Loaded plugins above the requested ceiling, and versions above it
+    /// that still run calls (empty when raising).
     pub affected: Vec<AffectedPlugin>,
     /// Whether the daemon saves a new ceiling in its `config.toml` before
     /// it applies it. Absent (`false`) in the answer of a daemon that leaves
@@ -676,8 +682,9 @@ pub struct MaxTierCancelled {
 pub struct MaxTierApplyParams {
     /// The new ceiling (1..=5).
     pub max_tier: u8,
-    /// Unload plugins above the new ceiling. When `false` and any exist, the
-    /// call fails and changes nothing — the daemon never unloads silently.
+    /// Unload plugins above the new ceiling, and stop calls still running on
+    /// versions above it. When `false` and any exist, the call fails and
+    /// changes nothing — the daemon never does this silently.
     pub unload: bool,
     /// The plugin ids the operator was shown and agreed to unload. When set,
     /// any other plugin above the new ceiling (e.g. loaded while the prompt
@@ -706,6 +713,11 @@ pub struct MaxTierApplied {
     /// new ceiling that a hot reload had replaced.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drains: Vec<PluginDrain>,
+    /// Whether the daemon recorded the change in the durable trail
+    /// (`audit.log`), which it does before it waits for running calls. Absent
+    /// (`false`): it could not, or it leaves this to the client.
+    #[serde(default)]
+    pub audited: bool,
 }
 
 // ── logs/read ───────────────────────────────────────────────────────────────

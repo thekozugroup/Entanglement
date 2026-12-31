@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use entangle_bin::ownership::DaemonLock;
-use entangle_bin::plugin_state::{PluginStateStore, STATE_FILE};
+use entangle_bin::plugin_state::{PluginStateFile, PluginStateStore, STATE_FILE};
 use entangle_bin::{config as dcfg, server, state::DaemonState};
 use entangle_broker::AuditKind;
 use entangle_peers::PeerStore;
@@ -776,13 +776,13 @@ async fn a_lowering_stops_running_calls_and_reports_and_audits_them() {
     );
     let stopped = call.await.unwrap().unwrap_err();
     assert!(stopped.to_string().contains("ENTANGLE-E0874"), "{stopped}");
-    let audited = f
-        .audit_file("ENTANGLE-W0214")
-        .into_iter()
-        .find(|v| v["plugin"] == id.as_str())
-        .expect("audited");
-    assert_eq!(audited["calls_cancelled"], 1, "{audited}");
-    assert_eq!(audited["calls_finished"], 0, "{audited}");
+    let w = f.audit_file("ENTANGLE-W0214");
+    assert!(w.iter().any(|v| v["plugin"] == id.as_str()), "{w:?}");
+    let audited = f.audit_file("ENTANGLE-E0874");
+    assert_eq!(audited.len(), 1, "{audited:?}");
+    assert_eq!(audited[0]["plugin"], id.as_str());
+    assert_eq!(audited[0]["calls_cancelled"], 1, "{audited:?}");
+    assert_eq!(audited[0]["calls_finished"], 0, "{audited:?}");
     assert_eq!(f.loaded(), vec![f.id("tiny")]);
     // The daemon wrote both the ceiling and the disabled plugins, and its
     // plugin-state file no longer lists what it unloaded.
@@ -806,6 +806,124 @@ async fn plugins_unload_stops_running_calls_at_its_drain_timeout() {
     assert!(err.contains("1 running call stopped"), "{err}");
     let stopped = call.await.unwrap().unwrap_err();
     assert!(stopped.to_string().contains("ENTANGLE-E0874"), "{stopped}");
+}
+
+/// Start `entangle <args>` and wait until `done`, while it still runs.
+async fn while_running(f: &Fixture, args: &[&str], done: impl Fn() -> bool) -> std::process::Child {
+    let mut child = f.cmd(args).spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !done() {
+        assert_eq!(child.try_wait().unwrap(), None, "{args:?} ended early");
+        assert!(std::time::Instant::now() < deadline, "{args:?}: too late");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    child
+}
+
+/// The durable record does not wait for the running calls, nor for the CLI:
+/// it is there before the drain ends, and complete if the CLI is killed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lowering_is_audited_before_the_drain_ends_and_without_the_cli() {
+    let f = Fixture::new("", true).await;
+    let (id, call) = busy_plugin(&f).await;
+    let args = [
+        "security",
+        "set-max-tier",
+        "2",
+        "--force-unload",
+        "--drain-timeout",
+        "3600",
+    ];
+    let lowered = || !f.audit_file("ENTANGLE-I0215").is_empty();
+    let mut cli = while_running(&f, &args, lowered).await;
+    cli.kill().unwrap();
+    cli.wait().unwrap();
+    assert!(!call.is_finished(), "the call still has its drain time");
+    let w = f.audit_file("ENTANGLE-W0214");
+    assert_eq!(w.len(), 3, "{w:?}");
+    let busy = w.iter().find(|v| v["plugin"] == id.as_str()).unwrap();
+    assert_eq!(
+        (&busy["tier"], &busy["new_ceiling"]),
+        (&3.into(), &2.into())
+    );
+    assert_eq!(f.audit_file("ENTANGLE-I0215").len(), 1);
+
+    // The version that drains can be stopped earlier by name.
+    let (code, out, err) = run(&f, &["plugins", "unload", &id, "--drain-timeout", "0"]).await;
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(call.await.unwrap().is_err());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while f.audit_file("ENTANGLE-E0874").is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the stop is recorded");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(f.audit_file("ENTANGLE-W0214").len(), 3);
+}
+
+/// Calls on a version that is not loaded any more are affected too: named,
+/// confirmed and audited like a loaded plugin, but there is nothing to disable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lowering_names_versions_that_still_run_calls() {
+    let f = Fixture::new("", true).await;
+    for name in ["agent-host", "cuda-runner"] {
+        let id = f.id(name).parse().unwrap();
+        f.state.kernel.unload(&id).await.unwrap();
+    }
+    let (id, call) = busy_plugin(&f).await;
+    let (kernel, pid) = (f.state.kernel.clone(), id.parse().unwrap());
+    let hour = std::time::Duration::from_secs(3600);
+    tokio::spawn(async move { kernel.unload_within(&pid, hour).await });
+    while f.loaded().contains(&id) {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let (code, _, err) = run(&f, &["security", "set-max-tier", "2"]).await;
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("ENTANGLE-E0753") && err.contains(&id), "{err}");
+    assert!(!call.is_finished());
+    let (code, out, err) = run(
+        &f,
+        &[
+            "security",
+            "set-max-tier",
+            "2",
+            "--force-unload",
+            "--drain-timeout",
+            "0",
+        ],
+    )
+    .await;
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(call.await.unwrap().is_err());
+    let i = f.audit_file("ENTANGLE-I0215");
+    assert_eq!(i.len(), 1, "{i:?}");
+    assert_eq!(i[0]["draining"], serde_json::json!([id]), "{i:?}");
+    assert_eq!(f.audit_file("ENTANGLE-E0874").len(), 1);
+    assert!(f.audit_file("ENTANGLE-W0214").is_empty());
+    let cfg = dcfg::load_config(&f.config_path()).unwrap();
+    assert!(cfg.plugins.disabled.is_empty());
+}
+
+/// A daemon that stops while an unload waits for running calls must not load
+/// the plugin again at its next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unload_is_recorded_before_its_drain_ends() {
+    let f = Fixture::new("", true).await;
+    let (id, call) = busy_plugin(&f).await;
+    f.state.persist_plugins();
+    let recorded = || {
+        std::fs::read_to_string(f.home.join(".entangle").join(STATE_FILE))
+            .unwrap()
+            .contains(&id)
+    };
+    assert!(recorded());
+    let args = ["plugins", "unload", &id, "--drain-timeout", "3600"];
+    let mut cli = while_running(&f, &args, || !recorded()).await;
+    assert!(!call.is_finished(), "the call still has its drain time");
+    let (code, out, err) = run(&f, &["plugins", "unload", &id, "--drain-timeout", "0"]).await;
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(cli.wait().unwrap().success());
+    assert!(call.await.unwrap().is_err());
 }
 
 /// A daemon that does not save the ceiling itself would lose it at its next
@@ -883,6 +1001,17 @@ async fn a_daemon_without_the_default_socket_is_not_taken_for_a_stopped_one() {
     );
     assert_eq!(f.config(), before);
     assert!(f.audit_file("ENTANGLE-I0215").is_empty());
+
+    drop(lock);
+    for args in [
+        &["security", "set-max-tier", "3", "--force-unload"][..],
+        &["config", "reload"],
+        &["config", "validate"],
+    ] {
+        let (code, out, err) = run(&f, args).await;
+        assert_eq!(code, Some(0), "{args:?}: {out}{err}");
+    }
+    assert_eq!(f.audit_file("ENTANGLE-I0215").len(), 1);
 }
 
 /// Right after `systemctl restart` the daemon has no socket yet. The command
@@ -991,6 +1120,71 @@ async fn validate_and_reload_with_the_daemon_stopped_find_the_recorded_plugins()
         assert_eq!(code, Some(1), "{args:?}: {out}{err}");
         assert!(err.contains("ENTANGLE-E0878"), "{args:?}: {err}");
     }
+}
+
+/// No daemon can start with the old ceiling while the change is confirmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_daemon_starts_while_a_lowering_without_one_waits_for_an_answer() {
+    let f = Fixture::new("", false).await;
+    f.state.persist_plugins();
+    let (home, sock) = (f.home.clone(), f.home.join(".entangle/sock"));
+    let rt = tokio::runtime::Handle::current();
+    let t = tokio::task::spawn_blocking(move || {
+        let refused = || {
+            rt.block_on(DaemonLock::for_socket(&sock)).unwrap_err();
+        };
+        run_pty(
+            &home,
+            &["security", "set-max-tier", "3"],
+            true,
+            refused,
+            "u\n",
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(t.code, 0, "{}{}", t.stdout, t.stderr);
+    assert!(f.config().contains("max_tier_allowed = 3"));
+}
+
+/// A daemon that was killed leaves its socket behind. It is not running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dead_socket_is_no_daemon() {
+    let f = Fixture::new("", false).await;
+    let sock = f.home.join(".entangle/sock");
+    drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+    f.state.persist_plugins();
+    let args = ["security", "set-max-tier", "3", "--force-unload"];
+    let (code, out, err) = run(&f, &args).await;
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(f.config().contains("max_tier_allowed = 3"));
+    assert_eq!(f.audit_file("ENTANGLE-W0214").len(), 2);
+    let (code, out, err) = run(&f, &["config", "validate"]).await;
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
+/// The daemon retries an entry that failed at its last start, so a lowering
+/// covers it as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recorded_plugin_that_failed_to_load_is_affected_too() {
+    let f = Fixture::new("", false).await;
+    f.state.persist_plugins();
+    let path = f.home.join(".entangle").join(STATE_FILE);
+    let mut state = PluginStateFile::read(&path).unwrap();
+    let id = f.id("agent-host");
+    state.plugins.retain(|p| p.id == id);
+    state.plugins[0].failed = Some("disk not mounted\nmore".into());
+    state.write(&path).unwrap();
+
+    let (code, _, err) = run(&f, &["security", "set-max-tier", "3"]).await;
+    assert_eq!(code, Some(1), "{err}");
+    let line = err.lines().find(|l| l.contains(&id)).unwrap_or_default();
+    assert!(line.ends_with("last start: disk not mounted)"), "{err}");
+    let (code, _, err) = run(&f, &["security", "set-max-tier", "3", "--force-unload"]).await;
+    assert_eq!(code, Some(0), "{err}");
+    let cfg = dcfg::load_config(&f.config_path()).unwrap();
+    assert_eq!(cfg.plugins.disabled, [id]);
+    assert_eq!(f.audit_file("ENTANGLE-W0214").len(), 1);
 }
 
 /// With no daemon nothing is loaded: the config is edited, preserving

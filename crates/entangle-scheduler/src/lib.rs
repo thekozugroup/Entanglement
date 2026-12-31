@@ -52,6 +52,7 @@
 pub mod capability;
 pub mod dispatcher;
 pub mod errors;
+pub mod host_only;
 pub mod integrity;
 pub mod placement;
 pub mod remote;

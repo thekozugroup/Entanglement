@@ -40,7 +40,9 @@
 
 mod envelope;
 
+use crate::audit_trail;
 use crate::state::DaemonState;
+use anyhow::Context as _;
 use entangle_rpc::methods::{
     method, AffectedPlugin, ComputeDispatchParams, ComputeDispatchResult, ComputeIntegrity,
     DiagMeshParams, ErrorData, MaxTierApplied, MaxTierApplyParams, MaxTierCancelParams,
@@ -415,11 +417,11 @@ async fn handle_plugins_unload(
         Err(e) => return error_resp(id, -32602, format!("invalid plugin id: {e}")),
     };
     let drain = drain_time(p.drain_ms);
-    match state.kernel.unload_within(&plugin_id, drain).await {
-        Ok(report) => {
-            state.persist_plugins();
-            ok_resp(id, drain_wire(&report))
-        }
+    // Recorded before the running calls are waited for: a restart in that time
+    // must not bring the plugin back.
+    let taken_out = || state.persist_plugins();
+    match state.kernel.unload_with(&plugin_id, drain, taken_out).await {
+        Ok(report) => ok_resp(id, drain_wire(&report)),
         // An entry that failed to restore at startup is not loaded; unloading
         // its id forgets it (see `plugin_state`).
         Err(entangle_runtime::RuntimeError::NotLoaded(_))
@@ -491,6 +493,7 @@ fn affected_wire(infos: &[entangle_runtime::LoadedPluginInfo]) -> Vec<AffectedPl
             tier: i.tier as u8,
             native: i.native,
             uptime_secs: i.uptime.as_secs(),
+            draining: i.draining,
         })
         .collect()
 }
@@ -510,11 +513,7 @@ fn handle_security_plan(
         Err(resp) => return resp,
     };
     let current = state.kernel.max_tier_allowed();
-    let affected = if requested < current {
-        affected_wire(&state.kernel.plugins_above(requested))
-    } else {
-        Vec::new()
-    };
+    let affected = affected_wire(&state.kernel.affected_by(requested));
     ok_resp(
         id,
         MaxTierPlan {
@@ -554,7 +553,10 @@ async fn handle_security_apply(
     };
     let ids = |v: &[entangle_runtime::LoadedPluginInfo]| {
         v.iter()
-            .map(|a| a.plugin.to_string())
+            .map(|a| match a.draining {
+                true => format!("{} (calls still running)", a.plugin),
+                false => a.plugin.to_string(),
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -565,19 +567,48 @@ async fn handle_security_apply(
         drain: drain_time(p.drain_ms),
     };
     let path = state.config_path.clone();
-    let save = |affected: Vec<entangle_types::plugin_id::PluginId>| async move {
+    // The change is recorded in the durable trail as soon as it is saved: the
+    // calls still running can take long to end.
+    let audited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (kernel, recorded) = (Arc::clone(&state.kernel), Arc::clone(&audited));
+    let save = |unloaded: Vec<entangle_types::plugin_id::PluginId>| async move {
         let Some(path) = path else { return Ok(()) };
+        // No other change of the ceiling runs at the same time.
+        let old = kernel.max_tier_allowed();
+        let mut affected = affected_wire(&kernel.affected_by(new));
         config_change(move || {
-            let disabled: Vec<String> = affected.iter().map(ToString::to_string).collect();
-            crate::ceiling::save(&path, new, &disabled, crate::ceiling::LOCK_WAIT)
+            let disabled: Vec<String> = unloaded.iter().map(ToString::to_string).collect();
+            affected.retain(|a| a.draining || disabled.contains(&a.plugin_id));
+            crate::ceiling::save(&path, new, &disabled, crate::ceiling::LOCK_WAIT)?;
+            match trail_dir(&path).and_then(|dir| {
+                audit_trail::ceiling_changed(dir, old as u8, new as u8, &affected, "daemon")
+            }) {
+                Ok(()) => recorded.store(true, std::sync::atomic::Ordering::Release),
+                Err(e) => tracing::warn!(
+                    error = format!("{e:#}"),
+                    "cannot record the change of the tier ceiling in the audit trail"
+                ),
+            }
+            Ok(())
         })
         .await
-        .map(|_| ())
     };
     match state.kernel.change_max_tier(change, save).await {
         Ok(o) => {
             if !o.unloaded.is_empty() {
                 state.persist_plugins();
+            }
+            let drains: Vec<PluginDrain> = o.drains.iter().map(drain_wire).collect();
+            if let Some(path) = state.config_path.clone() {
+                let drains = drains.clone();
+                let recorded =
+                    config_change(move || audit_trail::calls_stopped(trail_dir(&path)?, &drains));
+                if let Err(e) = recorded.await {
+                    tracing::warn!(
+                        error = e,
+                        "cannot record the stopped calls in the audit trail"
+                    );
+                }
             }
             ok_resp(
                 id,
@@ -585,7 +616,8 @@ async fn handle_security_apply(
                     old: o.old as u8,
                     new: o.new as u8,
                     unloaded: o.unloaded.iter().map(|p| p.to_string()).collect(),
-                    drains: o.drains.iter().map(drain_wire).collect(),
+                    drains,
+                    audited: audited.load(std::sync::atomic::Ordering::Acquire),
                 },
             )
         }
@@ -593,7 +625,8 @@ async fn handle_security_apply(
             id,
             -32001,
             format!(
-                "ENTANGLE-E0750: lowering max_tier_allowed to {} would unload {} plugin(s): {}",
+                "ENTANGLE-E0750: lowering max_tier_allowed to {} would unload, or stop calls of, \
+                 {} plugin(s): {}",
                 p.max_tier,
                 affected.len(),
                 ids(&affected)
@@ -603,9 +636,9 @@ async fn handle_security_apply(
             id,
             -32001,
             format!(
-                "ENTANGLE-E0758: lowering max_tier_allowed to {} would also unload {} plugin(s) \
-                 that were not on the confirmed list (loaded since it was shown): {}; nothing \
-                 was changed",
+                "ENTANGLE-E0758: lowering max_tier_allowed to {} would also unload, or stop calls \
+                 of, {} plugin(s) that were not on the confirmed list (loaded since it was shown): \
+                 {}; nothing was changed",
                 p.max_tier,
                 unseen.len(),
                 ids(&unseen)
@@ -625,6 +658,11 @@ async fn handle_security_apply(
             ),
         ),
     }
+}
+
+/// The directory of the durable audit trail: the one of `config.toml`.
+fn trail_dir(config: &std::path::Path) -> anyhow::Result<&std::path::Path> {
+    config.parent().context("config.toml has no directory")
 }
 
 /// Run a change of `config.toml` on a blocking thread; the error is the

@@ -588,7 +588,16 @@ fn verify_release_script_tests_pass() {
     run_script_tests("test_verify_release.py");
 }
 
-/// `docker/Dockerfile`: the two stages fit together.
+/// `docs/`: the manual installation and the signing of a release stop when a
+/// check fails.
+#[cfg(unix)]
+#[test]
+fn document_block_tests_pass() {
+    run_script_tests("test_documents.py");
+}
+
+/// `docker/`: the two stages fit together, and no other image than the
+/// repository's own is started.
 #[cfg(unix)]
 #[test]
 fn container_file_tests_pass() {
@@ -619,7 +628,11 @@ fn verify_release_script_checks_ed25519_with_the_real_binary() {
         format!("{}\n", hex::encode(Sha256::digest(b"release bytes"))),
     )
     .unwrap();
-    std::fs::write(sidecar(".sigstore"), "bundle").unwrap();
+    std::fs::write(
+        sidecar(".sigstore"),
+        r#"{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","messageSignature":{"signature":"AAAA"},"verificationMaterial":{"certificate":{"rawBytes":"MII="}}}"#,
+    )
+    .unwrap();
     std::os::unix::fs::symlink("/usr/bin/true", dir.path().join("cosign")).unwrap();
 
     let generate = |name: &str| {
@@ -669,5 +682,6 @@ fn verify_release_script_checks_ed25519_with_the_real_binary() {
     ));
     verify(&other)
         .failure()
-        .stderr(predicate::str::contains("NOT verified"));
+        .stderr(predicate::str::contains("NOT verified"))
+        .stderr(predicate::str::contains("is not a release key you trust"));
 }

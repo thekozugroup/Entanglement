@@ -28,6 +28,6 @@ zeroize = { workspace = true }
 # anchors, and private copies of the bytes handed to the program.
 regex = { workspace = true }
 tempfile = { workspace = true }
-
-[dev-dependencies]
+# `cosign`: whether a bundle carries a certificate.
+base64 = { workspace = true }
 serde_json = { workspace = true }

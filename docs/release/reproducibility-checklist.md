@@ -110,7 +110,7 @@ build against a checkout at another path gives the same bytes.
 - [ ] `serial_double_build`: two builds on one Linux runner from different
       directories produce the same SHA-256.
 - [ ] `cross_host_matrix`: every host in the matrix (Ubuntu 22.04, Ubuntu 24.04
-      and macOS) built hello-world and uploaded its digest.
+      and macOS 15) built hello-world and uploaded its digest.
 - [ ] `compare`: one digest per matrix host was found and all are equal. The
       comparison runs **only** in CI; the local ATC-PKG-2 test checks the
       workflow's shape, not the result.

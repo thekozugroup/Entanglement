@@ -193,13 +193,18 @@ fn answer(s: &mut State, method: &str, path: &str, body: &Value) -> (u16, Vec<u8
             let filter: Value = param("filters")
                 .map(|f| serde_json::from_str(&f).unwrap())
                 .unwrap_or_default();
-            let label = filter["label"][0].as_str().and_then(|l| l.split_once('='));
+            let labels: Vec<(&str, &str)> = filter["label"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|l| l.as_str().unwrap().split_once('=').unwrap())
+                .collect();
             let all = param("all").as_deref() == Some("true");
             let list: Vec<Value> = s
                 .containers
                 .iter()
                 .filter(|c| all || c["State"]["Status"] == "running")
-                .filter(|c| label.is_none_or(|(k, v)| c["Config"]["Labels"][k] == *v))
+                .filter(|c| labels.iter().all(|(k, v)| c["Config"]["Labels"][k] == **v))
                 .map(|c| {
                     json!({
                         "Id": c["Id"],

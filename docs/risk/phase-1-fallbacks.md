@@ -82,9 +82,9 @@ be scheduled or cut for a 1.0.
 | Deliverable | State | Notes |
 |---|---|---|
 | `entangle-manifest` parses `entangle.toml` incl. `implied_tier` | Implemented | Includes `[lifecycle]`. The tier rule is covered by a 10 000-case property test (`crates/entangle-manifest/tests/tier_property.rs`). |
-| `entangle-signing`: Ed25519 + cosign + Rekor | Fell back | Ed25519 publisher signatures on every plugin package. Cosign and Rekor are used for **release** artifacts (`entangle release verify`, `release.yml`); for plugin packages cosign is optional (see the row below). |
+| `entangle-signing`: Ed25519 + cosign + Rekor | Fell back | Ed25519 publisher signatures on every plugin package. Cosign and Rekor are used for **release** artifacts (`entangle release verify`, `release.yml`) and, when `[trust] require_cosign` is on, for plugin packages (see the row below). Both run the `cosign` program. |
 | `entangle keys gen`, `entangle trust add` | Fell back | `entangle keys gen --label <NAME>` creates a separate publisher key (`docs/operations.md` §31), and `entangle init` the identity key. There is no `entangle trust`: `entangle keyring add/list/remove` is the trust root. |
-| §0.1.1 cosign defence-in-depth for plugins; `[trust] require_cosign` | Implemented | `entangle plugins build --cosign` puts a bundle in the package; `[trust] require_cosign = true` with `cosign_identity` and `cosign_issuer` makes it a condition for loading. Off by default. Tests use a stand-in for the `cosign` program. |
+| §0.1.1 cosign defence-in-depth for plugins; `[trust] require_cosign` | Implemented, off by default | `entangle plugins build --cosign` puts a bundle in the package. `[trust] require_cosign = true` with `cosign_identity` and `cosign_issuer` makes it a condition for installing and for every load (`docs/operations.md` §21). The tests use a stand-in for the `cosign` program; a real Rekor entry for a plugin has not been exercised. Release verification pins the cosign identity to the tag. |
 | Name-collision audit `docs/legal/name-audit.md` | Deferred | The file does not exist. |
 
 ### M3 — Capability broker + powerbox

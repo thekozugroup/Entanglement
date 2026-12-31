@@ -11,6 +11,7 @@
 
 use std::io::{self, Read, Write};
 
+use entangle_docker::error::Error;
 use entangle_docker::{handle, Context, MAX_REQUEST_BYTES};
 
 /// The next request, `None` at the end of input. One byte more than the
@@ -55,16 +56,17 @@ fn main() {
                 std::process::exit(2);
             }
         };
+        let report = |e: &Error| {
+            eprintln!("docker: {}", e.log_line());
+            e.to_string()
+        };
         let answer = match &context {
-            Ok(cx) => handle(cx, &request).map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
+            Ok(cx) => handle(cx, &request).map_err(|e| report(&e)),
+            Err(e) => Err(report(e)),
         };
         let written = match answer {
             Ok(output) => write_response(&mut out, 0, &output),
-            Err(e) => {
-                eprintln!("docker: {e}");
-                write_response(&mut out, 1, e.as_bytes())
-            }
+            Err(text) => write_response(&mut out, 1, text.as_bytes()),
         };
         if written.is_err() {
             return;

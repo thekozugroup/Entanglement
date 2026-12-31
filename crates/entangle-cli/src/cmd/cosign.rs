@@ -10,20 +10,38 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 use entangle_oci::VerifiedPackage;
-use entangle_signing::cosign::{bundle_path, CosignError, DEFAULT_COSIGN_PROGRAM};
+use entangle_signing::cosign::{bundle_path, CosignError, CosignPolicy, DEFAULT_COSIGN_PROGRAM};
 
 use crate::config;
 
-/// Refuse `package` if `[trust] require_cosign` is on and its cosign
-/// signature is missing, unacceptable or cannot be checked.
-pub(crate) fn require(package: &VerifiedPackage) -> Result<()> {
-    if let Some(policy) = config::cosign_policy()? {
+/// Refuse `package` if `policy` (`[trust] require_cosign`) is given and its
+/// cosign signature is missing, unacceptable or cannot be checked.
+pub(crate) fn require(package: &VerifiedPackage, policy: Option<&CosignPolicy>) -> Result<()> {
+    if let Some(policy) = policy {
         package
-            .check_cosign(&policy)
+            .check_cosign(policy)
             .with_context(|| format!("{} was NOT installed", package.plugin_id))?;
         println!(
             "      cosign signature accepted (identity {}, issuer {})",
             policy.identity, policy.issuer
+        );
+    }
+    Ok(())
+}
+
+/// Refuse to build `name` from the catalog into the plugin directory while
+/// `[trust] require_cosign` is on: such a build has no cosign signature, so
+/// this machine would not load it.
+pub(crate) fn refuse_unsigned_build(name: &str, source: &Path) -> Result<()> {
+    if config::cosign_policy()?.is_some() {
+        bail!(
+            "ENTANGLE-E0231: [trust] require_cosign is on, and a plugin that is built on this \
+             machine from the catalog has no cosign signature, so it could not be loaded. \
+             Nothing was built, signed or written.\n\
+             Build {name} with a cosign signature and install the package:\n  \
+             entangle plugins build {} --cosign\n  \
+             entangle plugins install <the .tar.zst file it writes>",
+            source.display()
         );
     }
     Ok(())

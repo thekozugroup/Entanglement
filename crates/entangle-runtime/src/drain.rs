@@ -47,6 +47,25 @@ pub struct DrainReport {
     pub still_running: u32,
 }
 
+impl DrainReport {
+    /// No calls were running on `plugin`.
+    pub(crate) fn none(plugin: &PluginId) -> Self {
+        Self {
+            plugin: plugin.clone(),
+            finished: 0,
+            cancelled: 0,
+            still_running: 0,
+        }
+    }
+
+    /// Count the calls of `other` too.
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.finished += other.finished;
+        self.cancelled += other.cancelled;
+        self.still_running += other.still_running;
+    }
+}
+
 /// The running calls of one loaded plugin.
 pub(crate) struct Inflight {
     running: watch::Sender<u32>,
@@ -114,17 +133,19 @@ pub(crate) struct InflightToken(Arc<Inflight>);
 
 impl InflightToken {
     /// Run `call` unless it is stopped first: then `call` is dropped and the
-    /// result is `None`. A result that is ready is always returned.
+    /// result is `None`. A call that was stopped before is not started; the
+    /// result of a started one is always returned when it is ready.
     pub(crate) async fn run<T>(&self, call: impl Future<Output = T>) -> Option<T> {
         let mut stop = self.0.stop.subscribe();
-        tokio::select! {
-            biased;
-            result = call => Some(result),
-            _ = stop.wait_for(|stop| *stop) => {
-                self.0.stopped.fetch_add(1, Ordering::Release);
-                None
+        if !*stop.borrow_and_update() {
+            tokio::select! {
+                biased;
+                result = call => return Some(result),
+                _ = stop.wait_for(|stop| *stop) => {}
             }
         }
+        self.0.stopped.fetch_add(1, Ordering::Release);
+        None
     }
 }
 
@@ -166,6 +187,19 @@ mod tests {
         assert_eq!(call.await.unwrap(), None);
         drop(stuck);
         inflight.idle().await;
+    }
+
+    /// A call has two parts, getting the instance and running it. The stop
+    /// can come during the first one, which may not be interruptible.
+    #[tokio::test]
+    async fn a_call_that_was_stopped_is_not_started() {
+        let inflight = Inflight::new();
+        let token = inflight.enter();
+        let report = inflight.drain(&id(), Instant::now(), Duration::ZERO).await;
+        assert_eq!(report.still_running, 1);
+        let mut ran = false;
+        let result = token.run(async { ran = true }).await;
+        assert_eq!((result, ran), (None, false));
     }
 
     #[tokio::test]
