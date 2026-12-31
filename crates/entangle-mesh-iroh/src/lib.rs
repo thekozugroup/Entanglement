@@ -81,6 +81,7 @@ mod admission;
 mod error;
 mod exchange;
 mod framing;
+mod interfaces;
 mod peer;
 mod stream;
 mod transport;

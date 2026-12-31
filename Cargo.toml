@@ -126,6 +126,8 @@ wit-parser = "0.245"
 
 # Networking
 mdns-sd = "0.19"
+# Interface addresses for the pairing screen. In Cargo.lock through mdns-sd.
+if-addrs = "0.15"
 # HTTP server for the MCP gateway (entangle-agent-host). Already in Cargo.lock.
 hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

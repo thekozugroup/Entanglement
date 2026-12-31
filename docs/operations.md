@@ -3544,6 +3544,14 @@ the direct addresses for `--peer`. After the exchange each side shows the
 other's short and SHA-256 fingerprints; compare them with the other screen
 before confirming.
 
+The direct addresses are, in this order: the one this device uses towards the
+internet, its tailnet address, those of its other interfaces that are up, and
+`127.0.0.1` for a second home directory on the same device. At most eight are
+shown, and no link-local ones. Take one that is on a network the two devices
+share. A `tailscaled` with userspace networking has no interface, so its address
+is not shown. `--bind <address>:<port>` listens on, and shows, one address only.
+`entangle diag pair` and `entangle diag mesh` list addresses by the same rule.
+
 **Failure modes** (spec §6.3), each with a stable code:
 
 - *Code expired* (`ENTANGLE-E0886`): the device that showed it says no device
