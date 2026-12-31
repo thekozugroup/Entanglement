@@ -133,6 +133,7 @@
 
 pub mod agent;
 pub mod bwrap;
+pub mod cgroup;
 pub mod egress;
 pub mod error;
 pub mod frame;
@@ -156,6 +157,7 @@ pub use agent::{
     agent_plan, confine_agent_command, seatbelt_agent_plan, AgentAccess, AgentFilesystem,
     AgentPlan, AgentProfile, AgentSandboxError,
 };
+pub use cgroup::{CgroupState, Controllers, GroupEntry, GroupLimits, GroupParent, InvocationGroup};
 pub use egress::{EgressChild, EgressEnforcement, EgressMode, EgressProxy, EgressScope};
 pub use error::{SandboxError, SupervisorError};
 pub use plan::{plan, Mechanism, NetworkIsolation, Plan, Policy};

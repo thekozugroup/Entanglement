@@ -77,6 +77,19 @@ pub enum SandboxError {
     #[error(transparent)]
     Egress(#[from] crate::egress::EgressError),
 
+    /// ENTANGLE-E0969: the group that limits this invocation could not be
+    /// made, limited or read. Nothing was started, or it was killed.
+    #[error(
+        "ENTANGLE-E0969: cannot use a cgroup for this invocation: {step}: {source}. It was not \
+         started, or was killed, because its limits would not hold"
+    )]
+    Cgroup {
+        /// What failed.
+        step: &'static str,
+        /// Underlying error.
+        source: std::io::Error,
+    },
+
     /// ENTANGLE-E0706: building the seccomp filter failed.
     #[error("ENTANGLE-E0706: seccomp filter: {0}")]
     Seccomp(String),

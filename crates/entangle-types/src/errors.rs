@@ -47,6 +47,8 @@
 //! | E0900       | I/O                            |
 //! | E0920–E0939 | Operator log and trace stores: `entangle logs`, `entangle trace` (`entangle_observability::QueryError`, `entangle-bin` RPC `logs/read`, `trace/get`; E0920–E0924 in use) |
 //! | E0940–E0949 | Plugin distribution, CLI side (`entangle-cli` `cmd::dist`, `cmd::pack`, `cmd::mirror`, `cmd::repro`): untrusted publisher keys in a pack (E0940), `entangle pack` inputs and output (E0941), floating WIT imports (E0942), unpinned or overridden Rust toolchain (E0943), damaged mirror setting (E0944), a package that is not what was asked for (E0945), a refused downgrade (E0946), an OCI publisher pin mismatch or damaged pin file (E0947), a `--trust-pack-keys` list that is not the pack's unknown keys (E0948), an `--out` that is not a package directory (E0949) |
+//! | E0967–E0969 | Limits of plugins: the manifest's `[limits]` (`entangle-manifest`, E0967), CPU time and cgroups of native plugins (`entangle_sandbox::SupervisorError`, E0968; `SandboxError`, E0969) |
+//! | E0990–E0994 | Limits, continued: `[native]` and `[agent]` in config.toml (E0990), memory of native plugins (`entangle_sandbox::SupervisorError`, E0991), CPU time of wasm plugins (E0992, reserved) and of agent sessions (`entangle-cli`, E0993) |
 //! | E9999       | Internal / unexpected          |
 //!
 //! Other crates layer their own codes into the gaps between these ranges —
