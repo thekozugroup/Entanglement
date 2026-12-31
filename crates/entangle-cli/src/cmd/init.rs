@@ -1004,7 +1004,9 @@ pub(crate) async fn ensure_initialised(
     if print_next_steps {
         println!();
         println!("Next steps:");
-        println!("  - Start the daemon:        entangled run");
+        if !daemon_runs {
+            println!("  - Start the daemon:        entangled run");
+        }
         println!("  - Pair another device:     entangle pair --print-code");
         println!("  - Install a plugin:        entangle plugins install <NAME>");
         println!("  - See what is available:   entangle plugins available");

@@ -28,8 +28,14 @@ sudo useradd --system --user-group --home /var/lib/entangle entangle
 sudo install -m0755 entangled /usr/local/bin/entangled
 sudo install -m0755 entangle  /usr/local/bin/entangle
 sudo install -m0644 packaging/entangled.service /etc/systemd/system/
+sudo install -d -m0700 -o entangle -g entangle /var/lib/entangle
+sudo -u entangle env HOME=/var/lib/entangle entangle init --non-interactive
 sudo systemctl daemon-reload && sudo systemctl enable --now entangled
 ```
+
+`entangle init` comes before the first start, here and in a container: the daemon
+reads `config.toml` when it starts, and without the file it has no transports. After a
+later `init`, restart the daemon (§27).
 
 What the unit sets up:
 
@@ -283,7 +289,7 @@ Two independent tools answer "is it working," at different levels:
 
 ### `entangle doctor` — structured pre-flight / ongoing diagnostics
 
-Runs 15 checks and prints one `[ok] / [warn] / [fail] / [skip]` line each,
+Runs the checks below and prints one `[ok] / [warn] / [fail] / [skip]` line each,
 then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 
 1. `identity` — `identity.key` present and parses as a valid Ed25519 keypair.
@@ -314,6 +320,9 @@ reachable: the agent sandbox is defence in depth, not a containment boundary. Se
 daemon's socket and **warns** if it is root: the daemon does not drop
 privileges, so run it as a user of its own. The daemon logs the same warning
 at start. The systemd unit and the container image set a user.
+`daemon-transports` compares the transports that the daemon runs with to `[mesh]
+transports` in `config.toml` and **warns** if they differ: the daemon reads them
+only when it starts. It is skipped when the daemon is not reachable.
 `tailscale` and `wrapper` are described in §10 and §15. `shell history` is
 informational (always `[ok]` or `[skip]`): it reports how many of the last
 500 entries of your shell history files (`$HISTFILE`, `~/.bash_history`,
@@ -3449,7 +3458,9 @@ prints the pairing commands (§28).
 
 `entangle init` sets up `~/.entangle`: the Ed25519 identity, `config.toml`,
 an empty `peers.toml` and `keyring.toml` (spec §9.2). With all four present it
-changes nothing.
+changes nothing. Run it before the first start of the daemon: when a daemon is
+running and `init` changes `config.toml`, it says that the daemon must be
+restarted.
 
 When `config.toml` already exists (`entangle config set`, `entangle wrapper
 enable` and `entangle security set-max-tier` create it), init keeps its

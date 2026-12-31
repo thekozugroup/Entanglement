@@ -221,6 +221,12 @@ From the **repository root** (the build context needs `crates/` and `Cargo.lock`
 ```bash
 docker build -f docker/Dockerfile -t entangledev/entangle .
 
+# Before the first start: identity, keyring and config.toml in the volume
+docker run --rm \
+  -v ent:/var/lib/entangle \
+  --entrypoint entangle \
+  entangledev/entangle init --non-interactive
+
 docker run -d \
   --name entangled \
   -v ent:/var/lib/entangle \
@@ -236,11 +242,14 @@ also opens one UDP port for work from that peer (`[scheduler] bind`, random by
 default). Adding `iroh` or `tailscale` to `transports`, or setting `[metrics]
 enabled = true`, opens a UDP or TCP port at once.
 
+The daemon reads `config.toml` when it starts. If you run `init` in a container
+that already runs, restart it afterwards (`docker restart entangled`): without
+the file the daemon has no transports.
+
 Run CLI commands inside the container (they share the volume, hence the same
 `~/.entangle`):
 
 ```bash
-docker exec -it entangled entangle init --non-interactive
 docker exec -it entangled entangle doctor
 docker exec -it entangled entangle mesh status
 ```
@@ -303,8 +312,16 @@ sudo install -m0755 target/release/entangled /usr/local/bin/entangled
 sudo install -m0755 target/release/entangle  /usr/local/bin/entangle
 sudo install -m0644 packaging/entangled.service /etc/systemd/system/
 sudo systemctl daemon-reload
+
+# Before the first start: identity, keyring and config.toml
+sudo install -d -m0700 -o entangle -g entangle /var/lib/entangle
+sudo -u entangle env HOME=/var/lib/entangle entangle init --non-interactive
+
 sudo systemctl enable --now entangled
 ```
+
+The daemon reads `config.toml` when it starts. After a later `init` or
+`entangle config set`, run `sudo systemctl restart entangled`.
 
 Check on it:
 
@@ -315,12 +332,13 @@ journalctl -u entangled -f
 
 `Environment=HOME=/var/lib/entangle` in the unit names the state directory: the
 daemon has no config-dir flag, and without `HOME` it would use the home
-directory of the user in the password database. State therefore lives in `/var/lib/entangle/.entangle/`. To run CLI commands against
-that daemon, run them as the `entangle` user:
+directory of the user in the password database. State therefore lives in
+`/var/lib/entangle/.entangle/`. To run CLI commands against that daemon, run
+them as the `entangle` user:
 
 ```bash
-sudo -u entangle env HOME=/var/lib/entangle entangle init --non-interactive
 sudo -u entangle env HOME=/var/lib/entangle entangle doctor
+sudo -u entangle env HOME=/var/lib/entangle entangle mesh status
 ```
 
 > `MemoryDenyWriteExecute` is deliberately **not** set: the daemon embeds the

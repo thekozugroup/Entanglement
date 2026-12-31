@@ -5,6 +5,8 @@
 #   sudo install -m0755 entangled /usr/local/bin/entangled
 #   sudo install -m0755 entangle  /usr/local/bin/entangle
 #   sudo install -m0644 packaging/entangled.service /etc/systemd/system/
+#   sudo install -d -m0700 -o entangle -g entangle /var/lib/entangle
+#   sudo -u entangle env HOME=/var/lib/entangle entangle init --non-interactive
 #   sudo systemctl daemon-reload && sudo systemctl enable --now entangled
 #
 # The `entangle` CLI is a per-user client; this unit runs only the daemon.
