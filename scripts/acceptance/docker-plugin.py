@@ -20,7 +20,6 @@ from lib import (
 
 IMAGE = "busybox:1.36.1"
 OWNER_LABEL = "dev.entanglement.plugin"
-NAME_LABEL = "dev.entanglement.container"
 USER = "1000:1000"
 # Compiling the plugin and its dependencies on a busy machine.
 BUILD_SECONDS = 1200
@@ -192,20 +191,22 @@ def scenario(sandbox, report, bins, plugin_binary):
         """Containers of others, also with copied labels or a new name."""
         allowed()
         other = docker.container("other", IMAGE, "sleep", "600")
-        copied = docker.container(
-            "copied", "--label", f"{OWNER_LABEL}={plugin.owner}",
-            "--label", f"{NAME_LABEL}=entangle-0000000000000000", IMAGE, "sleep", "600",
-        )
         own = run("sleep", "600")
+        # Every label of a container of the plugin, under another name.
+        labels = inspect(own)["Config"]["Labels"].items()
+        copied = docker.container(
+            "copied", *(arg for key, value in labels for arg in ("--label", f"{key}={value}")),
+            IMAGE, "sleep", "600",
+        )
         renamed = f"{docker.run_id}-renamed"
         docker("rename", own, renamed)
         for name in (other, copied, renamed):
             for op in ("start", "stop", "remove"):
                 plugin.refuses("E0253", op=op, container=name)
             expect(inspect(name)["State"]["Running"], f"{name} was changed")
-        plugin("logs", container=other)
-        allowed('logs = "own"')
         plugin.refuses("E0259", op="logs", container=other)
+        allowed('logs = "all"')
+        plugin("logs", container=other)
 
     def mounts():
         allowed(mounts=mount("link", link) + mount("socket", socket_path().parent, read_only=True)

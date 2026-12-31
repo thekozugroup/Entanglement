@@ -213,9 +213,9 @@ impl Plan {
 ///    ≥ 4) Landlock TCP rules — the last alone yields
 ///    [`NetworkIsolation::TcpOnly`] and is reported as degraded.
 /// 2. **bubblewrap** when Landlock is missing, or present but unable to
-///    isolate the network. Also when Landlock is below ABI 3 and the plugin
-///    has no network: a plugin could then truncate files it may only read, and
-///    with bubblewrap those files are read-only mounts. This only where
+///    isolate the network. Also when Landlock is below ABI 3 and the plugin has
+///    neither network nor Unix sockets: it could then truncate files it may
+///    only read, and with bubblewrap those files are read-only mounts. This only where
 ///    bubblewrap was seen to work ([`HostSupport::bubblewrap_runs`]), because
 ///    Landlock works in more places than the namespaces that it needs.
 /// 3. With [`Policy::allow_unsandboxed`]: Landlock with the network
