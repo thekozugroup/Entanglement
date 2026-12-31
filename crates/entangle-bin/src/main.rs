@@ -155,6 +155,10 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         );
     }
 
+    // A ceiling edited in the file takes effect now: audited like any other
+    // change of it (spec §9.4.1).
+    entangle_bin::audit_trail::daemon_started(&config_dir, cfg.security.max_tier_allowed);
+
     // ── 2. Load keyring ───────────────────────────────────────────────────────
     // Read here only to refuse a damaged file at start. The kernel gets the
     // path and reads the file again for each plugin or metric load, so
