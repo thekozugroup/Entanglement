@@ -12,6 +12,7 @@ Actions tab.
 | `lan.py` | Discovery with mDNS, pairing with the code, tasks and streams between devices on one LAN, recovery from faults, what works behind NAT, and a relay between two devices behind NAT | Linux, root, `ip`, `iptables`; the example `relay` of `entangle-mesh-iroh` | 4 min |
 | `tailnet.py` | Pairing, tasks and streams over `mesh.tailscale` and recovery from faults, with Headscale and two `tailscaled` containers | Linux, root, Docker, `/dev/net/tun`, `nsenter`, `openssl` | 2 min |
 | `docker-plugin.py` | Every operation of `plugins/docker` and what its `docker.toml` refuses | Linux, Docker, cargo | 1 min, plus the build of the plugin |
+| `vm.py` | Limits of native plugins and agent sessions by control groups, `packaging/entangled.service`, Ubuntu's restriction of user namespaces, and a kernel without Landlock, in a [virtual machine](#virtual-machine) | Linux on x86-64, root, `qemu-system-x86_64`, `mmdebstrap`, `mke2fs`, `rustc`; the test programs. KVM is used if it is there | 40 min without KVM |
 | `release-archive.py` | Checksums, content and programs of a release archive, and the steps of [tutorial.md](tutorial.md) with these programs | Linux, `readelf`, cargo with the `wasm32-wasip2` target; `b3sum` for the BLAKE3 file | 1 min, plus the build of the plugin |
 
 All need Python 3.11 or newer and nothing outside its standard library.
@@ -148,7 +149,45 @@ no task runs while the relay is stopped, and tasks run again after it has been
 started. Not tested: the public relays, a relay with TLS, streams over a relay,
 and whether the devices change to a direct path.
 
+## Virtual machine
+
+The control groups of a systemd unit, the unit itself, and a kernel without
+Landlock need a machine of their own. `vm.py` boots Ubuntu 24.04 in QEMU for each
+part. No workflow runs it.
+
+```bash
+sudo apt-get install qemu-system-x86 mmdebstrap e2fsprogs
+cargo build --locked -p entangle-cli -p entangle-bin
+cargo test --locked --no-run -p entangle-sandbox
+cargo test --locked --no-run -p entangle-runtime --test native_limits --test native_e2e
+cargo test --locked --no-run -p entangle-bin --test control_groups
+cargo test --locked --no-run -p entangle-cli --test agent_limits
+cargo build --manifest-path examples/native-echo/Cargo.toml --target-dir target/native-examples
+sudo env PATH="$PATH" scripts/acceptance/vm.py
+```
+
+| Part | What runs there |
+|------|-----------------|
+| `tests` | The test programs of the job `cgroup` in `.github/workflows/ci.yml`, as an ordinary user in a unit with `Delegate=pids memory`, with skipping forbidden; and once without delegation, where the tests must fail |
+| `unit` | The commands of [install.md §4](install.md#4-systemd-bare-metal-linux) as they are written, then calls of native plugins at each limit, and a restart and a stop of the unit with plugins loaded and while a call runs |
+| `ubuntu` | `entangle doctor`, a native plugin and an agent session with `kernel.apparmor_restrict_unprivileged_userns=1`, and with the profile of [operations.md §12](operations.md#12-native-tier-45-plugins-and-the-os-sandbox) |
+| `no-landlock` | The tests of the sandbox, of native plugins and of agent sessions on a kernel started without Landlock, and what the unit does there |
+| `newer-kernel` | `tests` on the newest kernel of Ubuntu 24.04 (only with `--part newer-kernel`). The standard kernel 6.8 has Landlock ABI 4; the CPU time of a whole agent session needs ABI 6 |
+
+`--part` chooses parts and can be repeated; `--only native_limits` runs one test
+program of a part. `--work-dir DIR` (default
+`target/acceptance-vm`) holds the image, which is built once and takes 2 GB, the
+log of each machine and, during a run, the disk with the programs. `--bin-dir`
+names the `target/debug` of a checkout. The machine has 2 GB of memory and no
+network, and its disks are thrown away after each part. The exit status is 2 if
+a tool or a program is missing.
+
+A test that fails is run three more times alone, because without KVM the machine
+is 10 to 20 times slower than its host; one that then passes each time is named
+in the report and is no failure. What a test skips is printed as a `NOTE`.
+
 ## Tests of the scripts
 
 `python3 -m unittest discover -s scripts/tests` tests the shared functions in
-`scripts/acceptance/lib.py` without a network or Docker.
+`scripts/acceptance/lib.py` and those of `vm.py` without a network, Docker or a
+machine.
