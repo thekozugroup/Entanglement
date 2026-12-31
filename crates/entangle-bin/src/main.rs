@@ -15,7 +15,7 @@ use entangle_mesh_iroh::MeshTransport;
 use entangle_mesh_local::{Discovery, DiscoveryConfig, HardwareAdvert, LocalPeer};
 use entangle_peers::PeerStore;
 use entangle_runtime::{Kernel, KeyringSource};
-use entangle_scheduler::{Dispatcher, PeerDirectory, RemoteDispatch, WorkerPool};
+use entangle_scheduler::{Dispatcher, PeerDirectory, RemoteDispatch};
 use entangle_signing::{IdentityKeyPair, Keyring};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -200,8 +200,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     );
 
     // ── 3b. Worker pool + Dispatcher ─────────────────────────────────────────
-    let executors = Arc::new(remote::PeerStoreAllowlist::new(peer_store.clone()));
-    let worker_pool = WorkerPool::new().with_allowlist(executors.clone());
+    let (worker_pool, outbound) = remote::outbound(&peer_store);
     let local_peer_id =
         entangle_types::peer_id::PeerId::from_public_key_bytes(identity.public().as_bytes());
 
@@ -263,10 +262,8 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         entangle_bin::mesh::RouterInputs {
             policy: route_policy,
             metrics: Some(registry.clone()),
-            capability_tokens: Some(Arc::new(remote::PeerStoreTokens::new(peer_store.clone()))),
-            allowlist: Some(executors),
             await_links: servers.is_some(),
-            ..Default::default()
+            ..outbound
         },
     )
     .map(Arc::new);

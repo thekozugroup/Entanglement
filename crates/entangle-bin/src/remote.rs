@@ -57,7 +57,10 @@ use entangle_mesh_iroh::{parse_node_addr, IrohPeer, MeshIroh};
 use entangle_peers::{PeerStore, RevocationStore};
 use entangle_runtime::Kernel;
 use entangle_scheduler::capability::{CapabilityGate, CapabilityTokens, HeldToken};
-use entangle_scheduler::{PeerAllowlist, PeerDirectory, RemoteTaskServer, StreamServer};
+use entangle_scheduler::transport::RouterInputs;
+use entangle_scheduler::{
+    PeerAllowlist, PeerDirectory, RemoteTaskServer, StreamServer, WorkerPool,
+};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 
@@ -98,6 +101,21 @@ impl PeerAllowlist for PeerStoreAllowlist {
     fn is_authorized(&self, peer: &PeerId) -> bool {
         self.store.may_execute(peer)
     }
+}
+
+/// The daemon's worker pool, and the router inputs that depend on the peer
+/// store: which peers may be given work and the tokens to present to them.
+/// Both gates ask `store` for every task, so a peer that lost its trust is
+/// neither chosen nor dialled, also before the pool is refreshed.
+pub fn outbound(store: &PeerStore) -> (WorkerPool, RouterInputs) {
+    let executors = Arc::new(PeerStoreAllowlist::new(store.clone()));
+    let pool = WorkerPool::new().with_allowlist(executors.clone());
+    let inputs = RouterInputs {
+        capability_tokens: Some(Arc::new(PeerStoreTokens::new(store.clone()))),
+        allowlist: Some(executors),
+        ..RouterInputs::default()
+    };
+    (pool, inputs)
 }
 
 /// The peers this node may contact at all: trusted ones and observers
