@@ -723,7 +723,9 @@ interfaces; and servers that the agent starts cannot listen on a chosen port. On
 an older kernel nothing keeps a program that ignores the proxy variables from
 the network. `--require-sandbox` refuses to start on such hosts. See
 [operations.md](operations.md#12-native-tier-45-plugins-and-the-os-sandbox) for an
-AppArmor profile; for agents it has to name the `entangle` program.
+AppArmor profile. For agents write the same profile with `entangle` and
+`/usr/local/bin/entangle` in place of `entangled` and `/usr/local/bin/entangled`;
+with it `--require-sandbox` starts on Ubuntu 24.04.
 
 ## Entanglement plugins as tools (`--entangle-tools`)
 
