@@ -37,6 +37,24 @@ fn atomic_write_keeps_permissions_and_follows_symlinks() {
 }
 
 #[test]
+fn only_a_link_at_the_path_itself_is_resolved() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("dir");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("file"), "").unwrap();
+    // A path through a linked directory that names no link stays as it is.
+    symlink(&dir, d.path().join("via")).unwrap();
+    let through = d.path().join("via/file");
+    assert_eq!(resolve_symlink(&through), through);
+    let link = d.path().join("link");
+    symlink(&through, &link).unwrap();
+    assert_eq!(
+        resolve_symlink(&link),
+        std::fs::canonicalize(dir.join("file")).unwrap()
+    );
+}
+
+#[test]
 fn atomic_write_creates_parents_and_uses_the_default_mode_for_a_new_file() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("a/b/c");
@@ -356,7 +374,9 @@ fn only_a_state_file_may_be_a_symlink() {
     assert_eq!(contents.bytes, b"x");
     assert_eq!(Some(contents.stamp), FileStamp::of(&link).unwrap());
     let err = read_regular(&link, 10).unwrap_err();
-    assert!(err.to_string().contains("symbolic link"), "{err}");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    let expected = format!("{} is a symbolic link", link.display());
+    assert_eq!(err.to_string(), expected);
 }
 
 /// A caller can tell which file it got when a link leads to it.
@@ -402,6 +422,22 @@ fn a_link_without_a_target_is_not_a_missing_file() {
     std::fs::remove_file(&link).unwrap();
     assert!(read_state_file(&link, 10).unwrap().is_none());
     assert!(FileStamp::of(&link).unwrap().is_none());
+}
+
+/// The target can be there: the error names the cause and does not say that
+/// it is missing.
+#[test]
+fn a_link_whose_target_cannot_be_looked_up_gives_the_cause() {
+    let d = tempfile::tempdir().unwrap();
+    let (file, link) = (d.path().join("file"), d.path().join("link"));
+    std::fs::write(&file, "").unwrap();
+    symlink(file.join("below"), &link).unwrap();
+    for err in [
+        read_state_file(&link, 10).unwrap_err(),
+        FileStamp::of(&link).unwrap_err(),
+    ] {
+        assert_eq!(err.kind(), io::ErrorKind::NotADirectory, "{err}");
+    }
 }
 
 #[test]

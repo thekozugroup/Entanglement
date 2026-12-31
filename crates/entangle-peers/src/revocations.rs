@@ -181,11 +181,7 @@ impl RevocationStore {
             }
             Backing::File(file) => file.path(),
         };
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
+        // Creates a missing directory with mode 0700.
         let _lock = FileLock::acquire(path)?;
         let mut entries = match read_state_file(path, MAX_FILE_BYTES)? {
             Some(contents) => parse(&contents.bytes)?.entries,
@@ -384,6 +380,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_set_is_empty_only_while_nothing_is_revoked_and_it_can_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(REVOCATIONS_FILE);
+        let store = RevocationStore::open(&path).unwrap();
+        assert!(store.is_empty().unwrap());
+        store.revoke(&[vec![1]], &peer(1).peer_id, "test").unwrap();
+        assert!(!store.is_empty().unwrap());
+        std::fs::write(&path, "not toml [").unwrap();
+        assert!(store.is_empty().is_err());
+    }
+
+    #[test]
+    fn revoking_what_is_already_revoked_does_not_write_the_file() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(REVOCATIONS_FILE);
+        let store = RevocationStore::open(&path).unwrap();
+        let p = peer(1).peer_id;
+        store.revoke(&[vec![1]], &p, "test").unwrap();
+        // A write replaces the file, which gives it another inode.
+        let inode = std::fs::metadata(&path).unwrap().ino();
+        assert_eq!(store.revoke(&[vec![1]], &p, "again").unwrap(), 0);
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+    }
+
+    #[test]
+    fn debug_output_names_the_file_and_no_token_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(REVOCATIONS_FILE);
+        let file = RevocationStore::open(&path).unwrap();
+        let memory = RevocationStore::new();
+        assert_eq!(file.path(), Some(path.as_path()));
+        assert_eq!(memory.path(), None);
+
+        let p = peer(1).peer_id;
+        let id = vec![0xde, 0xad, 0xbe, 0xef];
+        for store in [&file, &memory] {
+            store.revoke(std::slice::from_ref(&id), &p, "test").unwrap();
+            let text = format!("{store:?} {store:#?}");
+            assert!(text.contains("RevocationStore"), "{text}");
+            for secret in ["deadbeef", "222", &p.to_hex()] {
+                assert!(!text.contains(secret), "{text}");
+            }
+        }
+        assert!(format!("{file:?}").contains(path.to_str().unwrap()));
+    }
+
+    #[test]
+    fn a_file_of_16_mib_is_read_and_a_larger_one_is_refused() {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(REVOCATIONS_FILE);
+        // One entry, then a comment up to the wanted size.
+        let mut text = "[[revoked]]\nid = \"01\"\npeer_id = \"\"\nrevoked_at = 0\n#".to_owned();
+        text.push_str(&"x".repeat(LIMIT - text.len()));
+        std::fs::write(&path, &text).unwrap();
+        let store = RevocationStore::open(&path).unwrap();
+        assert!(store.any_revoked(&[vec![1]]).unwrap());
+
+        text.push('x');
+        std::fs::write(&path, &text).unwrap();
+        let err = RevocationStore::open(&path).unwrap_err().to_string();
+        assert!(err.contains("limit of 16777216 bytes"), "{err}");
+    }
+
     /// The file is linked to a volume that is unmounted while the store is
     /// in use.
     #[test]
@@ -479,6 +541,35 @@ mod tests {
         let got = store.get(&id).unwrap();
         assert_eq!(got.display_name, "renamed");
         assert_eq!(got.capability_token_bytes(), Some(vec![5]));
+        assert_eq!(got.issued_revocation_ids(), vec![vec![6]]);
+    }
+
+    #[test]
+    fn a_record_with_its_own_token_replaces_the_stored_token() {
+        let store = PeerStore::new();
+        store
+            .add(peer(8).with_tokens(Some(&[5]), &[vec![6]]))
+            .unwrap();
+        store
+            .add_keeping_tokens(peer(8).with_tokens(Some(&[9]), &[]))
+            .unwrap();
+        let got = store.get(&peer(8).peer_id).unwrap();
+        assert_eq!(got.capability_token_bytes(), Some(vec![9]));
+        assert_eq!(got.issued_revocation_ids(), vec![vec![6]]);
+    }
+
+    #[test]
+    fn re_trusting_a_revoked_peer_does_not_bring_back_the_token_it_presented() {
+        let store = PeerStore::new();
+        let p = peer(8).with_tokens(Some(&[5]), &[vec![6]]);
+        let id = p.peer_id;
+        store.add(p).unwrap();
+        store.revoke(&id).unwrap();
+        store.add_keeping_tokens(peer(8)).unwrap();
+        let got = store.get(&id).unwrap();
+        assert_eq!(got.trust, TrustLevel::Trusted);
+        assert!(!got.has_capability_token());
+        // What this node issued can still be revoked.
         assert_eq!(got.issued_revocation_ids(), vec![vec![6]]);
     }
 }
