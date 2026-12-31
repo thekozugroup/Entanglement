@@ -62,10 +62,11 @@ pub struct RouteRow {
     /// Transports the router would use for a path (address book, mDNS
     /// sighting) without a recent contact: configured, not known to work.
     pub configured: Vec<String>,
-    /// Whether the last question the daemon asked this peer got no answer,
-    /// and nothing was answered since. No path is reachable or configured
-    /// then (not set with `--probe`).
-    pub last_try_failed: bool,
+    /// Transports the router would use whose last try got no answer: not
+    /// reachable and not configured. When the daemon's last question for a
+    /// report failed, nothing was answered since and the daemon names no
+    /// transport, this is all of them. Not set with `--probe`.
+    pub failed: Vec<String>,
     /// Why the peer turned this node down: its answer to the daemon's last
     /// question or, with `--probe`, to the probe. No path is reachable or
     /// configured then.
@@ -281,23 +282,32 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                         && plan.last_used_secs.is_some_and(|s| s <= CONTACT_FRESH_SECS)
                 })
             };
-            // A later probe says more than the daemon's own last question, and
-            // so does a request that was answered after it: the router
-            // records every answer, also one that is no valid report. A
-            // question that had no route tried nothing.
-            let last_try_failed = !r.probed
-                && p.route.as_ref().is_some_and(|plan| {
-                    !plan.order.is_empty()
-                        && p.worker.as_ref().is_some_and(|w| {
-                            // Both ages are whole seconds, and the answer is
-                            // recorded just before the question ends.
-                            let answered_since = w
-                                .question_age_secs
-                                .zip(plan.last_used_secs)
-                                .is_some_and(|(asked, used)| used <= asked.saturating_add(1));
-                            w.report == "failed" && !answered_since
-                        })
-                });
+            // The daemon names the transports whose last try got no answer. A
+            // question that failed without one of them being named hides
+            // every path, unless a request was answered after it: the router
+            // records every answer, also one that is no valid report.
+            let question_failed = p.route.as_ref().is_some_and(|plan| {
+                p.worker.as_ref().is_some_and(|w| {
+                    // Both ages are whole seconds, and the answer is
+                    // recorded just before the question ends.
+                    let answered_since = w
+                        .question_age_secs
+                        .zip(plan.last_used_secs)
+                        .is_some_and(|(asked, used)| used <= asked.saturating_add(1));
+                    w.report == "failed" && !answered_since
+                })
+            });
+            // Only of a path the router plans: a probe tries all of them now,
+            // and an observer, which has no plan, is asked nothing.
+            let path_failed = |t: &str| {
+                !r.probed
+                    && p.route.as_ref().is_some_and(|plan| {
+                        plan.order.iter().any(|o| o == t)
+                            && (plan.unanswered.iter().any(|u| u == t)
+                                || (question_failed && plan.unanswered.is_empty()))
+                    })
+            };
+            let mut failed: Vec<String> = Vec::new();
             let refusal = refusal_of(p, r.probed);
             for path in &p.paths {
                 let t = if path.transport == "mdns" {
@@ -306,7 +316,13 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                     path.transport.as_str()
                 };
                 let answered = !r.probed || (path.rtt_ms.is_some() && path.probe_error.is_none());
-                if !answered || refusal.is_some() || (last_try_failed && usable(t)) {
+                if !answered || refusal.is_some() {
+                    continue;
+                }
+                if path_failed(t) {
+                    if !failed.iter().any(|x| x == t) {
+                        failed.push(t.to_owned());
+                    }
                     continue;
                 }
                 // A tailnet candidate answered the identity handshake of
@@ -334,10 +350,17 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                 Vec::new()
             } else if let Some(why) = refusal {
                 refusal_hints(&name, why, r.probed)
-            } else if last_try_failed {
+            } else if !configured.is_empty() {
+                vec![format!(
+                    "no contact with {name} over mesh.{} in the last {CONTACT_FRESH_SECS}s: \
+                     `entangle mesh routes --probe` tries it now",
+                    configured.join(", mesh.")
+                )]
+            } else if !failed.is_empty() {
                 let mut hints = vec![format!(
-                    "the last question to {name} got no answer: `entangle mesh routes --probe` \
-                     tries every path now"
+                    "the last try to reach {name} over mesh.{} got no answer: `entangle mesh \
+                     routes --probe` tries every path now",
+                    failed.join(", mesh.")
                 )];
                 hints.extend(hints_for(
                     &name,
@@ -349,12 +372,6 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                     tailnet,
                 ));
                 hints
-            } else if !configured.is_empty() {
-                vec![format!(
-                    "no contact with {name} over mesh.{} in the last {CONTACT_FRESH_SECS}s: \
-                     `entangle mesh routes --probe` tries it now",
-                    configured.join(", mesh.")
-                )]
             } else {
                 hints_for(
                     &name,
@@ -383,7 +400,7 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                 last_seen_secs,
                 reachable,
                 configured,
-                last_try_failed,
+                failed,
                 refusal: refusal.map(str::to_owned),
                 seen,
                 overridden,
@@ -442,7 +459,7 @@ pub fn offline(
                 display_name: p.display_name.clone(),
                 reachable: Vec::new(),
                 configured: Vec::new(),
-                last_try_failed: false,
+                failed: Vec::new(),
                 refusal: None,
                 seen: Vec::new(),
                 overridden: false,
@@ -514,10 +531,10 @@ pub fn reach_summary(p: &RouteRow) -> String {
         p.reachable.join(", ")
     } else if let Some(why) = &p.refusal {
         format!("NOT REACHABLE ({why})")
-    } else if p.last_try_failed {
-        "NOT REACHABLE (last try failed)".to_owned()
     } else if !p.configured.is_empty() {
         format!("configured: {} (no contact)", p.configured.join(", "))
+    } else if !p.failed.is_empty() {
+        "NOT REACHABLE (last try failed)".to_owned()
     } else if !p.seen.is_empty() {
         format!("NOT REACHABLE (seen: {})", p.seen.join(", "))
     } else {
@@ -621,6 +638,9 @@ pub fn render_text(r: &RoutesReport) -> String {
         if p.overridden {
             let _ = writeln!(out, "    route set by [mesh.overrides]");
         }
+        if !p.failed.is_empty() {
+            let _ = writeln!(out, "    last try failed: {}", p.failed.join(", "));
+        }
         for s in &p.skipped {
             let _ = writeln!(out, "    skipped {s}");
         }
@@ -716,6 +736,7 @@ mod tests {
                 last_used: order.first().map(|s| (*s).to_owned()),
                 last_used_secs: order.first().map(|_| 3),
                 overridden: false,
+                unanswered: Vec::new(),
             }),
             worker: None,
         }
@@ -891,7 +912,7 @@ mod tests {
         let r = from_diag(&d, &HashMap::new());
         let bob = &r.peers[0];
         assert!(bob.reachable.is_empty(), "{:?}", bob.reachable);
-        assert!(!bob.last_try_failed);
+        assert!(bob.failed.is_empty());
         assert!(!bob.hints.iter().any(|h| h.contains("got no answer")));
         assert_eq!(bob.seen, ["local", "iroh"]);
         assert!(bob.overridden);
@@ -951,7 +972,8 @@ mod tests {
         d.peers[0].route.as_mut().unwrap().last_used_secs = Some(30);
         let r = from_diag(&d, &HashMap::new());
         let bob = &r.peers[0];
-        assert!(bob.last_try_failed && bob.reachable.is_empty() && bob.configured.is_empty());
+        assert_eq!(bob.failed, ["iroh"]);
+        assert!(bob.reachable.is_empty() && bob.configured.is_empty());
         assert!(render_text(&r).contains("NOT REACHABLE (last try failed)"));
         // A probe that answered is a contact.
         d.probed = true;
@@ -971,7 +993,7 @@ mod tests {
         for (used, failed) in [(1, false), (10, false), (11, false), (12, true)] {
             d.peers[0].route.as_mut().unwrap().last_used_secs = Some(used);
             let bob = from_diag(&d, &HashMap::new()).peers.remove(0);
-            assert_eq!(bob.last_try_failed, failed, "used {used}s ago");
+            assert_eq!(!bob.failed.is_empty(), failed, "used {used}s ago");
             assert_eq!(bob.reachable.is_empty(), failed, "used {used}s ago");
             if failed {
                 assert!(bob.hints.iter().any(|h| h.contains("got no answer")));
@@ -983,6 +1005,55 @@ mod tests {
                 assert!(bob.hints.iter().any(|h| h.contains("is its address")));
             }
         }
+    }
+
+    /// A try that got no answer counts against its own transport: one that
+    /// was not tried keeps what is known about it.
+    #[test]
+    fn a_failed_try_hides_only_the_transport_it_used() {
+        let mut d = sample(
+            &["local", "iroh", "tailscale"],
+            &["local", "iroh", "tailscale"],
+        );
+        let paths = vec![("mdns", None), ("iroh", None), ("tailscale", None)];
+        d.peers[0] = peer("bb22", "bob", paths, &["iroh", "local", "tailscale"]);
+        d.peers[0].worker = Some(worker("failed", 10));
+        let route = d.peers[0].route.as_mut().unwrap();
+        // The last answer, over iroh, is older than the failed question.
+        route.last_used_secs = Some(30);
+        route.unanswered = vec!["iroh".into()];
+        let r = from_diag(&d, &HashMap::new());
+        let bob = &r.peers[0];
+        assert_eq!(bob.failed, ["iroh"]);
+        // The tailnet candidate answered discovery.
+        assert_eq!(bob.reachable, ["tailscale"]);
+        assert_eq!(bob.configured, ["local"]);
+        let text = render_text(&r);
+        assert!(text.contains("tailscale (configured: local)"), "{text}");
+        assert!(text.contains("last try failed: iroh"), "{text}");
+
+        // The same when the daemon's question itself went through.
+        d.peers[0].worker = Some(worker("current", 10));
+        let bob = from_diag(&d, &HashMap::new()).peers.remove(0);
+        assert_eq!(bob.failed, ["iroh"]);
+        assert_eq!(bob.reachable, ["tailscale"]);
+
+        // Nothing left to use: the peer is not reachable.
+        d.peers[0] = peer("bb22", "bob", vec![("iroh", None)], &["iroh"]);
+        d.peers[0].route.as_mut().unwrap().unanswered = vec!["iroh".into()];
+        let r = from_diag(&d, &HashMap::new());
+        let bob = &r.peers[0];
+        assert!(bob.reachable.is_empty() && bob.configured.is_empty());
+        let text = render_text(&r);
+        assert!(text.contains("NOT REACHABLE (last try failed)"), "{text}");
+        assert!(text.contains("over mesh.iroh got no answer"), "{text}");
+
+        // A probe tries the path now, and that is what counts.
+        d.probed = true;
+        d.peers[0].paths[0].rtt_ms = Some(2.0);
+        let bob = from_diag(&d, &HashMap::new()).peers.remove(0);
+        assert_eq!(bob.reachable, ["iroh"]);
+        assert!(bob.failed.is_empty());
     }
 
     /// A peer that turns this node down is not reachable, whether the daemon

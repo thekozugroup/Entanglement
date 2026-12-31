@@ -1224,8 +1224,23 @@ async fn diag_mesh_shows_the_chosen_transport_and_probes_the_tailnet_path() {
         Some(2.0),
         "the request and the probe both arrived over the tailnet"
     );
-    a_ts.shutdown().await;
+    assert!(b.route.as_ref().is_some_and(|r| r.unanswered.is_empty()));
+
+    // B is gone: the next routed request gets no answer, and the report names
+    // the transport it was tried on.
     b_ts.shutdown().await;
+    let frame = ControlFrame {
+        task_id: [2; 16],
+        action: ControlAction::Cancel,
+    };
+    let answer = remote
+        .send_control(peer(&id_b), frame, Duration::from_secs(2))
+        .await;
+    assert!(answer.is_err(), "{answer:?}");
+    let report = diag::mesh_report(&state, false, Duration::ZERO).await;
+    let route = report.peers[0].route.as_ref().expect("a route section");
+    assert_eq!(route.unanswered, ["tailscale"]);
+    a_ts.shutdown().await;
 }
 
 /// The daemon's own stream server counts the stalls of the streams it runs in

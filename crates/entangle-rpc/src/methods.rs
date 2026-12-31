@@ -483,6 +483,10 @@ pub struct DiagRoute {
     /// Whether a per-peer override (`[mesh.overrides]`) decides the order.
     #[serde(default)]
     pub overridden: bool,
+    /// Transports whose last try for this peer got no answer: no connection,
+    /// or nothing came back. Probes are not counted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unanswered: Vec<String>,
 }
 
 /// Result of the `diag/mesh` RPC method.

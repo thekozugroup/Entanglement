@@ -360,6 +360,11 @@ fn route_of(router: &TransportRouter, peer: &PeerId) -> DiagRoute {
             .and_then(|r| SystemTime::now().duration_since(r.at).ok())
             .map(|d| d.as_secs()),
         overridden: router.policy().has_override(peer),
+        unanswered: router
+            .unanswered(peer)
+            .iter()
+            .map(|k| k.as_str().to_owned())
+            .collect(),
     }
 }
 

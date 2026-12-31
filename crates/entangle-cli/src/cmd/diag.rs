@@ -375,6 +375,7 @@ mod tests {
                         skipped: vec!["tailscale: tailnet stopped (NeedsLogin)".into()],
                         last_used: Some("iroh".into()),
                         last_used_secs: Some(3),
+                        unanswered: Vec::new(),
                         overridden: false,
                     }),
                     worker: Some(DiagWorker {

@@ -3838,12 +3838,22 @@ mDNS sighting is shown as `configured: iroh (no contact)` (`configured` in the
 JSON). The daemon asks an observer nothing, so only `--probe` shows an
 observer's address-book entry or sighting as reachable.
 
-Two answers make a peer not reachable:
+A try that got no answer counts against its own transport only. That
+transport is left out of the reachable and configured lists and named in a
+`last try failed:` line (`failed` in the JSON), until a request over it is
+answered. A transport that was not tried keeps what is known about it. When the
+last report question failed, no request was answered after it and the daemon
+names no transport, all of them are left out. A task that ran out of its time
+does not count, and probes are not counted. The record is not kept over a
+restart of the daemon. A transport that stands behind one that answers is tried
+again only when that one fails to connect, so its line can be old. A peer that
+stops answering stays reachable until a try fails.
 
-- `NOT REACHABLE (last try failed)`: the last report question got no answer,
-  and no request was answered after it. The question is not tied to one
-  transport, so this covers every transport the router would use. A peer that
-  stops answering stays reachable until the question fails.
+Two cases make a peer not reachable:
+
+- `NOT REACHABLE (last try failed)`: the last try over every transport the
+  router would use got no answer (no connection, or nothing came back after the
+  request was sent).
 - `NOT REACHABLE (that peer does not accept work from this node)` or
   `(that peer speaks another protocol version)`: the peer answered the report
   question that way (`refusal` in the JSON). The daemon asks such a peer again
