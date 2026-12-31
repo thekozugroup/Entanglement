@@ -808,19 +808,34 @@ enum Cmd {
     Cancel,
 }
 
-/// The driver's answer to a command sent on `cmds`, or `None` if the driver
-/// ended without answering it.
+/// What became of a command sent to the driver.
+enum Answer<T> {
+    Given(T),
+    /// The driver dropped the command. There will be no answer, and the
+    /// receiver must not be polled again.
+    Dropped,
+    /// `cmds` is closed, but the driver may still hold the command and answer
+    /// it.
+    Open,
+}
+
+/// Wait for the driver's answer to a command sent on `cmds`, or until the
+/// channel is closed.
 ///
 /// Waiting on `rx` alone is not enough. A command sent at the moment the
 /// driver drops its receiver can land in the channel after tokio has emptied
 /// it. Nobody will read it, and it (with the reply sender inside) lives as
 /// long as `cmds` does, so `rx` would stay pending forever.
-async fn reply<C, T>(cmds: &mpsc::Sender<C>, rx: &mut oneshot::Receiver<T>) -> Option<T> {
+async fn reply<C, T>(cmds: &mpsc::Sender<C>, rx: &mut oneshot::Receiver<T>) -> Answer<T> {
     tokio::select! {
         biased;
-        answer = &mut *rx => answer.ok(),
+        answer = &mut *rx => answer.map_or(Answer::Dropped, Answer::Given),
         // An answer given just before the driver ended still counts.
-        () = cmds.closed() => rx.try_recv().ok(),
+        () = cmds.closed() => match rx.try_recv() {
+            Ok(answer) => Answer::Given(answer),
+            Err(oneshot::error::TryRecvError::Closed) => Answer::Dropped,
+            Err(oneshot::error::TryRecvError::Empty) => Answer::Open,
+        },
     }
 }
 
@@ -965,15 +980,20 @@ impl StreamHandle {
                         }
                     }
                     if let Some(rx) = &mut self.pending {
-                        if let Some(poll) = reply(cmds, rx).await {
-                            self.pending = None;
-                            return poll;
+                        match reply(cmds, rx).await {
+                            Answer::Given(poll) => {
+                                self.pending = None;
+                                return poll;
+                            }
+                            // The chunk, if there is one, is among those the
+                            // driver leaves behind.
+                            Answer::Dropped => self.pending = None,
+                            // The receiver stays: an earlier call that was
+                            // dropped while it joined the driver closes the
+                            // channel too, and the driver can still answer.
+                            Answer::Open => {}
                         }
                     }
-                    // No answer yet, and the command channel is closed. The
-                    // receiver stays: an earlier call that was dropped while
-                    // it joined the driver closes the channel too, and the
-                    // driver can still answer.
                 }
             }
             self.join_driver().await;
@@ -1038,7 +1058,7 @@ impl StreamHandle {
     ) -> Result<T, StreamError> {
         if let HandleState::Running { cmds, .. } = &self.state {
             if cmds.send(cmd).await.is_ok() {
-                if let Some(result) = reply(cmds, &mut rx).await {
+                if let Answer::Given(result) = reply(cmds, &mut rx).await {
                     return result;
                 }
             }
@@ -1488,7 +1508,7 @@ mod tests {
         let answer = tokio::time::timeout(Duration::from_secs(5), reply(&cmds, &mut rx))
             .await
             .expect("the driver is gone, so the wait ends");
-        assert_eq!(answer, None);
+        assert!(matches!(answer, Answer::Open));
     }
 
     /// An answer the driver gave before it went away is not lost.
@@ -1498,7 +1518,7 @@ mod tests {
         let (tx, mut rx) = oneshot::channel();
         tx.send(7).unwrap();
         drop(driver);
-        assert_eq!(reply(&cmds, &mut rx).await, Some(7));
+        assert!(matches!(reply(&cmds, &mut rx).await, Answer::Given(7)));
     }
 
     fn chunk(seq: u64) -> VerifiedChunk {
@@ -1554,6 +1574,54 @@ mod tests {
             );
         }
         assert!(matches!(handle.next().await, ChunkPoll::Closed(_)));
+    }
+
+    /// The driver ends without reading a request for the next chunk. A call
+    /// that has seen this and is dropped while it joins the driver leaves
+    /// nothing behind that the next call could not poll.
+    #[tokio::test]
+    async fn a_next_dropped_after_its_request_was_discarded_loses_no_chunk() {
+        let executor = PeerId::from_public_key_bytes(&[1; 32]);
+        let task_id = uuid::Uuid::new_v4();
+        let (cmds, mut cmd_rx) = mpsc::channel(8);
+        let (discarded, wait_for_discarded) = oneshot::channel::<()>();
+        let (go, wait_for_go) = oneshot::channel::<()>();
+        let join = tokio::spawn(async move {
+            drop(cmd_rx.recv().await);
+            drop(cmd_rx);
+            discarded.send(()).unwrap();
+            wait_for_go.await.unwrap();
+            let mut done = placeholder_finished(task_id, executor);
+            done.remaining.push_back(chunk(0));
+            done
+        });
+        let mut handle = StreamHandle {
+            state: HandleState::Running { cmds, join },
+            pending: None,
+            task_id,
+            executor,
+            conn: None,
+        };
+        {
+            let mut next = Box::pin(handle.next());
+            tokio::select! {
+                biased;
+                poll = &mut next => panic!("no chunk was given yet, got {poll:?}"),
+                done = wait_for_discarded => done.unwrap(),
+            }
+            // Polled once more, the call sees that there will be no answer
+            // and waits for the driver.
+            tokio::select! {
+                biased;
+                poll = &mut next => panic!("the driver still runs, got {poll:?}"),
+                () = std::future::ready(()) => {}
+            }
+        }
+        go.send(()).unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(10), handle.next())
+            .await
+            .expect("the driver has ended");
+        assert_eq!(next, ChunkPoll::Chunk(chunk(0)));
     }
 
     /// A `Ping` counts as a sign of life only while this end's own data is
