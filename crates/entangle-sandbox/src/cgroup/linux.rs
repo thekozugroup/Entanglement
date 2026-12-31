@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{FileExt as _, MetadataExt as _};
+use std::os::unix::fs::{FileExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -194,8 +194,10 @@ fn is_cgroup2(dir: &Path) -> bool {
 
 /// See [`super::discover`].
 pub(super) fn discover() -> Result<Arc<GroupParent>, String> {
-    let read = |path: &str| std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
-    let own = mounts::own_group(&read("/proc/self/mountinfo")?, &read("/proc/self/cgroup")?)?;
+    let mounts = mounts::read_mountinfo().map_err(|e| format!("/proc/self/mountinfo: {e}"))?;
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup")
+        .map_err(|e| format!("/proc/self/cgroup: {e}"))?;
+    let own = mounts::own_group(&mounts, &cgroup)?;
     GroupParent::open(&mounts::candidate(&own, has_mark)?)
 }
 
@@ -211,15 +213,29 @@ struct Leftover {
 pub struct GroupParent {
     dir: PathBuf,
     controllers: Controllers,
+    /// The permissions that this process needs to make a group and to let a
+    /// child enter it, as they were at the start.
+    modes: Vec<(PathBuf, u32)>,
     /// Never held together with another lock or across an await.
     leftovers: Mutex<Vec<Leftover>>,
 }
 
+fn mode(path: &Path) -> io::Result<u32> {
+    Ok(std::fs::metadata(path)?.permissions().mode() & 0o7777)
+}
+
 impl GroupParent {
     fn new(dir: &Path, controllers: Controllers) -> Self {
+        // The directory first: without it the file cannot be reached.
+        let modes = [dir.to_path_buf(), dir.join("cgroup.procs")]
+            .into_iter()
+            .filter_map(|path| Some((mode(&path).ok()?, path)))
+            .map(|(mode, path)| (path, mode))
+            .collect();
         Self {
             dir: dir.to_path_buf(),
             controllers,
+            modes,
             leftovers: Mutex::default(),
         }
     }
@@ -378,13 +394,42 @@ impl GroupParent {
         list.rotate_left(failed);
     }
 
+    /// Set the permissions of the parent back to those of the start. Its files
+    /// belong to the user that the invocations run as, so another process can
+    /// have changed them.
+    fn restore_modes(&self) {
+        for (path, want) in &self.modes {
+            if mode(path).is_ok_and(|now| now == *want) {
+                continue;
+            }
+            match std::fs::set_permissions(path, std::fs::Permissions::from_mode(*want)) {
+                Ok(()) => tracing::warn!(
+                    path = %path.display(),
+                    "the permissions of the control group had changed and were set back"
+                ),
+                Err(e) => tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "cannot set the permissions of the control group back"
+                ),
+            }
+        }
+    }
+
     /// Make the group of one invocation. An error means that no group is left
     /// and nothing may be started.
     pub fn create(self: &Arc<Self>, limits: &GroupLimits) -> Result<InvocationGroup, SandboxError> {
+        self.restore_modes();
         self.retry_leftovers(LEFTOVERS_PER_CREATE);
+        // Many invocations can end at once and leave more groups than one new
+        // invocation tries. Only those that really stay count.
         if self.leftovers().len() >= MAX_LEFTOVERS {
+            self.retry_leftovers(usize::MAX);
+        }
+        let left = self.leftovers().len();
+        if left >= MAX_LEFTOVERS {
             return Err(failed("remove earlier groups")(io::Error::other(format!(
-                "{MAX_LEFTOVERS} groups could not be removed yet"
+                "{left} groups could not be removed yet"
             ))));
         }
         Ok(InvocationGroup {
@@ -453,7 +498,7 @@ impl GroupParent {
 
 impl Drop for GroupParent {
     fn drop(&mut self) {
-        self.retry_leftovers(MAX_LEFTOVERS);
+        self.retry_leftovers(usize::MAX);
     }
 }
 

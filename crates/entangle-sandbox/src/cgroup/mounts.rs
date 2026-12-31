@@ -1,28 +1,28 @@
 //! Where the control group file systems are mounted, and which group of them
 //! can be the parent of ours.
 
+use std::io;
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 
 /// One line of `/proc/self/mountinfo`.
 #[derive(Debug)]
 struct Mount {
     /// The directory of the file system that is mounted.
-    root: String,
+    root: PathBuf,
     at: PathBuf,
     read_only: bool,
     kind: String,
 }
 
 /// The kernel writes blanks and backslashes as three octal digits.
-fn unescape(field: &str) -> PathBuf {
-    let bytes = field.as_bytes();
+fn unescape(bytes: &[u8]) -> PathBuf {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         let octal = (bytes[i] == b'\\')
-            .then(|| field.get(i + 1..i + 4))
+            .then(|| std::str::from_utf8(bytes.get(i + 1..i + 4)?).ok())
             .flatten()
             .and_then(|digits| u8::from_str_radix(digits, 8).ok());
         match octal {
@@ -39,26 +39,33 @@ fn unescape(field: &str) -> PathBuf {
     PathBuf::from(std::ffi::OsString::from_vec(out))
 }
 
+/// The text of the mounts of this process. Bytes, because the directory of a
+/// mount can have any name, also one that is not UTF-8.
+pub(super) fn read_mountinfo() -> io::Result<Vec<u8>> {
+    std::fs::read("/proc/self/mountinfo")
+}
+
 /// The mounts that can be seen: of several at the same place the last one,
 /// which covers the others.
-fn mounts(mountinfo: &str) -> Vec<Mount> {
+fn mounts(mountinfo: &[u8]) -> Vec<Mount> {
     let mut out: Vec<Mount> = Vec::new();
-    for line in mountinfo.lines() {
+    for line in mountinfo.split(|b| *b == b'\n') {
         // 36 35 98:0 /root /mounted/at rw,noatime master:1 - ext4 /dev/sda rw
-        let Some((left, right)) = line.split_once(" - ") else {
-            continue;
-        };
-        let left: Vec<&str> = left.split(' ').collect();
-        let (Some(root), Some(at), Some(options)) = (left.get(3), left.get(4), left.get(5)) else {
+        // The kernel escapes blanks, so a lone `-` is only the separator.
+        let mut fields = line.split(|b| *b == b' ');
+        let left: Vec<&[u8]> = fields.by_ref().take_while(|f| *f != b"-").collect();
+        let (Some(root), Some(at), Some(options), Some(kind)) =
+            (left.get(3), left.get(4), left.get(5), fields.next())
+        else {
             continue;
         };
         let at = unescape(at);
         out.retain(|m| m.at != at);
         out.push(Mount {
-            root: (*root).to_owned(),
+            root: unescape(root),
             at,
-            read_only: options.split(',').any(|o| o == "ro"),
-            kind: right.split(' ').next().unwrap_or_default().to_owned(),
+            read_only: options.split(|b| *b == b',').any(|o| o == b"ro"),
+            kind: String::from_utf8_lossy(kind).into_owned(),
         });
     }
     out
@@ -66,10 +73,10 @@ fn mounts(mountinfo: &str) -> Vec<Mount> {
 
 /// The directory of the group that this process is in, from the text of
 /// `/proc/self/mountinfo` and `/proc/self/cgroup`.
-pub(super) fn own_group(mountinfo: &str, cgroup: &str) -> Result<PathBuf, String> {
+pub(super) fn own_group(mountinfo: &[u8], cgroup: &str) -> Result<PathBuf, String> {
     let mounts: Vec<Mount> = mounts(mountinfo)
         .into_iter()
-        .filter(|m| m.kind == "cgroup2" && m.root == "/")
+        .filter(|m| m.kind == "cgroup2" && m.root == Path::new("/"))
         .collect();
     let mount = mounts
         .iter()
@@ -126,18 +133,37 @@ pub(super) fn candidate(own: &Path, marked: impl Fn(&Path) -> bool) -> Result<Pa
 
 /// Whether `path` is, contains or lies in a mounted cgroup file system of
 /// either version. Whoever can write there can lift the limits of a group,
-/// or leave it. `path` must be resolved. The mounts are read once.
+/// or leave it. `path` must be resolved. The mounts are read once; as long as
+/// they cannot be read, the answer is `true` for every path.
 pub fn overlaps_mount(path: &Path) -> bool {
     static MOUNTS: OnceLock<Vec<PathBuf>> = OnceLock::new();
-    let mounts = MOUNTS.get_or_init(|| {
-        std::fs::read_to_string("/proc/self/mountinfo")
-            .map(|text| cgroup_mounts(&text))
-            .unwrap_or_default()
-    });
-    overlaps(mounts, path)
+    overlaps_known(&MOUNTS, read_mountinfo, path)
 }
 
-fn cgroup_mounts(mountinfo: &str) -> Vec<PathBuf> {
+fn overlaps_known(
+    known: &OnceLock<Vec<PathBuf>>,
+    read: impl FnOnce() -> io::Result<Vec<u8>>,
+    path: &Path,
+) -> bool {
+    static WARNED: Once = Once::new();
+    if known.get().is_none() {
+        match read() {
+            Ok(text) => {
+                let _ = known.set(cgroup_mounts(&text));
+            }
+            Err(e) => WARNED.call_once(|| {
+                tracing::warn!(
+                    error = %e,
+                    "cannot read /proc/self/mountinfo: no path can be granted, because any of \
+                     them could lead to the cgroup file system"
+                );
+            }),
+        }
+    }
+    known.get().is_none_or(|mounts| overlaps(mounts, path))
+}
+
+fn cgroup_mounts(mountinfo: &[u8]) -> Vec<PathBuf> {
     mounts(mountinfo)
         .into_iter()
         .filter(|m| m.kind == "cgroup" || m.kind == "cgroup2")
@@ -165,7 +191,7 @@ mod tests {
     #[test]
     fn the_own_group_is_found_in_the_visible_mount() {
         let unit = "0::/system.slice/entangled.service/daemon\n";
-        let ok = |mountinfo: &str, cgroup: &str| own_group(mountinfo, cgroup).unwrap();
+        let ok = |mountinfo: &str, cgroup: &str| own_group(mountinfo.as_bytes(), cgroup).unwrap();
         assert_eq!(
             ok(V2, unit),
             Path::new("/sys/fs/cgroup/system.slice/entangled.service/daemon")
@@ -176,7 +202,7 @@ mod tests {
         );
         let read_only = V2.replace("rw,nosuid", "ro,nosuid");
         // The last mount at a place covers the ones before it.
-        assert!(own_group(&format!("{read_only}{V2}"), unit).is_ok());
+        assert!(own_group(format!("{read_only}{V2}").as_bytes(), unit).is_ok());
         for (mountinfo, cgroup, why) in [
             (format!("{V2}{read_only}"), unit, "read-only"),
             (read_only.clone(), unit, "read-only"),
@@ -199,7 +225,7 @@ mod tests {
             (V2.into(), "1:cpu:/x\n", "no group"),
             (String::new(), unit, "not mounted"),
         ] {
-            let err = own_group(&mountinfo, cgroup).unwrap_err();
+            let err = own_group(mountinfo.as_bytes(), cgroup).unwrap_err();
             assert!(err.contains(why), "{mountinfo} {cgroup}: {err}");
         }
     }
@@ -247,7 +273,7 @@ mod tests {
 
     #[test]
     fn paths_that_reach_a_cgroup_mount_are_told() {
-        let mounts = cgroup_mounts(HYBRID);
+        let mounts = cgroup_mounts(HYBRID.as_bytes());
         assert_eq!(
             mounts,
             [
@@ -268,7 +294,37 @@ mod tests {
         ] {
             assert_eq!(overlaps(&mounts, Path::new(path)), want, "{path}");
         }
-        let blank = "1 1 0:1 / /mnt/my\\040groups rw - cgroup2 none rw\n";
+        let blank = b"1 1 0:1 / /mnt/my\\040groups rw - cgroup2 none rw\n";
         assert_eq!(cgroup_mounts(blank), [Path::new("/mnt/my groups")]);
+    }
+
+    /// A directory of any name can carry a mount. The other lines count all
+    /// the same.
+    #[test]
+    fn a_mount_point_that_is_not_utf_8_hides_nothing() {
+        let mut text = b"9 1 0:9 / /mnt/other-\xff rw - fuse.x\xff x rw\n".to_vec();
+        text.extend_from_slice(HYBRID.as_bytes());
+        assert_eq!(cgroup_mounts(&text), cgroup_mounts(HYBRID.as_bytes()));
+        assert_eq!(cgroup_mounts(&text).len(), 2);
+        assert_eq!(
+            own_group(&text, "0::/a.service/daemon\n"),
+            Ok("/sys/fs/cgroup/unified/a.service/daemon".into())
+        );
+        // One of the groups themselves.
+        let groups = cgroup_mounts(b"9 1 0:9 / /mnt/\xff\\040g rw shared:1 - cgroup2 none rw\n");
+        let want = std::ffi::OsString::from_vec(b"/mnt/\xff g".to_vec());
+        assert_eq!(groups, [PathBuf::from(want)]);
+    }
+
+    #[test]
+    fn without_the_list_of_mounts_every_path_overlaps() {
+        let known = OnceLock::new();
+        let denied = || Err(io::ErrorKind::PermissionDenied.into());
+        assert!(overlaps_known(&known, denied, Path::new("/home")));
+        // The error is not kept, the list is.
+        let read = || Ok(HYBRID.as_bytes().to_vec());
+        assert!(!overlaps_known(&known, read, Path::new("/home")));
+        assert!(!overlaps_known(&known, denied, Path::new("/home")));
+        assert!(overlaps_known(&known, denied, Path::new("/sys")));
     }
 }

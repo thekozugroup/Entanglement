@@ -127,6 +127,52 @@ fn too_many_leftovers_refuse_a_new_group() {
     assert!(err.contains("128 groups"), "{err}");
 }
 
+/// Many invocations that end at once leave more groups than one call tries.
+#[test]
+fn leftovers_that_can_be_removed_refuse_nothing() {
+    let Some(test) = Delegated::new() else { return };
+    let parent = GroupParent::open(&test.dir).unwrap();
+    for _ in 0..MAX_LEFTOVERS + 2 * LEFTOVERS_PER_CREATE {
+        let files = parent.make(&NO_LIMITS).unwrap();
+        parent.leftovers().push(Leftover {
+            dir: files.dir,
+            kill: files.kill,
+        });
+    }
+    let group = parent.create(&NO_LIMITS).unwrap();
+    let name = dir_of(&group).file_name().unwrap().to_owned();
+    assert_eq!(test.groups(), [name.into_string().unwrap()]);
+}
+
+/// The group belongs to the user that the invocations run as, and permissions
+/// that one of them took away do not stop the next.
+#[test]
+fn changed_permissions_are_set_back() {
+    let Some(test) = Delegated::new() else { return };
+    let parent = GroupParent::open(&test.dir).unwrap();
+    let procs = test.dir.join("cgroup.procs");
+    let before = [&test.dir, &procs].map(|p| mode(p).unwrap());
+    for path in [&procs, &test.dir] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
+    }
+    // Root can go around permissions, so the thread gives that up. Only the
+    // thread has other capabilities then.
+    let entered = std::thread::spawn({
+        let parent = Arc::clone(&parent);
+        move || {
+            // SAFETY: changes only this thread, which ends.
+            unsafe { crate::linux::caps::drop_all() }.unwrap();
+            let group = parent.create(&NO_LIMITS).unwrap();
+            let status = script(&group, "true").status();
+            status.unwrap().success()
+        }
+    })
+    .join()
+    .unwrap();
+    assert!(entered);
+    assert_eq!([&test.dir, &procs].map(|p| mode(p).unwrap()), before);
+}
+
 /// A limit that cannot be set refuses the invocation, and nothing stays
 /// behind: here the parent counts on controllers that this group lacks.
 #[test]
