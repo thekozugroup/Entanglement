@@ -1048,7 +1048,9 @@ loaded.
   node too, in every case: without a worker, without a transport, and for the
   replicas that no worker takes. Network bandwidth never excludes a node,
   because nothing measures it;
-* does not have the plugin loaded, as far as is known;
+* does not have the plugin loaded, as far as is known. A peer whose plugin
+  holds `host.docker-socket` counts as such a node, because it runs that plugin
+  only for callers of its own (§21a);
 * has a reputation for the integrity policy that is excluded, also when
   `--allow` names it;
 * is not on the allowlist of a `trusted-executor` task;
@@ -1121,7 +1123,8 @@ even a first try. Three faults in a row are enough.
 Spec §7.2. Every node asks its workers what they have and how busy they are:
 CPU cores, memory, GPU, NPU, cost, task slots, running tasks, free places for
 streams, and the loaded plugins with their digest (at most 256 plugins and
-48 KiB; the report says how many ids did not fit). A worker is asked
+48 KiB; the report says how many ids did not fit). Plugins that hold
+`host.docker-socket` are left out, because they run for no peer (§21a). A worker is asked
 
 * as soon as it is known, and then about every 20 s;
 * again at once when it refuses a task because the plugin is not loaded there;
@@ -2214,7 +2217,9 @@ from: the peer's own report with its age, its mDNS record, or nothing, in which
 case one core is assumed. `report:` is the answer to the last question:
 `current`, `unsupported` (an older version), `other-version`, `not-authorized`
 (that peer does not trust this node), `failed` (no valid answer) or `none` (not
-asked yet). See §11, "Capability reports".
+asked yet). `plugins:` lists what is reported to peers, for this node too, so a
+plugin that holds `host.docker-socket` is missing from it. See §11, "Capability
+reports".
 
 `--probe` (with `--timeout-ms`, default 3000, at most 30000) measures a round
 trip per path, through the daemon, concurrently, each over its own transport

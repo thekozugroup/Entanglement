@@ -832,3 +832,36 @@ async fn a_lost_task_is_not_reported_as_never_sent() {
     assert!(err.to_string().contains("ENTANGLE-E0332"), "{err}");
     assert_eq!(w.sent("task"), 1);
 }
+
+/// A worker does not report a plugin that it runs for no peer. The task stays
+/// here also when this node is busier, and nobody is asked for it when only
+/// the worker has it. (`cat` answers `\0text` with the output `text`.)
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_with_the_docker_socket_is_not_reported_to_peers() {
+    let w = World::with_plugin(
+        1,
+        "tier = 5\nruntime = \"native\"\n[capabilities]\n\"host.docker-socket\" = {}\n",
+        "plugin.bin",
+        &std::fs::read("/bin/cat").expect("/bin/cat"),
+    );
+    w.load_on(&[0]).await;
+    let worker = &w.nodes[0];
+    let loaded = worker.kernel.inventory();
+    assert_eq!(loaded.len(), 1, "the worker has it");
+    let snapshot = w.pool.snapshot(TTL);
+    let (report, _) = snapshot[&worker.id].report.as_ref().expect("a report");
+    assert_eq!((report.plugins.len(), report.plugins_omitted), (0, 0));
+
+    let d = w.dispatcher(9.0);
+    let mut task = w.task();
+    task.input = b"\0hello".to_vec();
+    refused(d.dispatch_one_shot(task.clone()).await.unwrap_err());
+
+    w.load(&w.kernel).await;
+    let _busy = [w.pool.hold(w.me), w.pool.hold(w.me)];
+    let result = d.dispatch_one_shot(task).await.expect("runs here");
+    assert_eq!(output(&result), b"hello");
+    assert_eq!(result.chosen.peer_id, w.me);
+    assert_eq!(w.sent("task"), 0);
+}
