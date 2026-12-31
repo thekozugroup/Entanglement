@@ -13,7 +13,9 @@
 //! # Not covered
 //! Files that a build script reads without `cargo::rerun-if-changed`, that a
 //! procedural macro reads without telling the compiler, or that a registry
-//! crate reads. Files in version-control directories (`.git/HEAD`) are left
+//! crate reads. In a directory of the project that a build script names,
+//! symbolic links and the subdirectories that the source digest leaves out; a
+//! file in them that it names by itself is covered. Files in version-control directories (`.git/HEAD`) are left
 //! out on purpose: they differ between two checkouts of one commit. Nothing is
 //! compiled for a pre-built artifact, so only the manifests are looked at.
 

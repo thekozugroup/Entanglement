@@ -3308,8 +3308,10 @@ normalised and zstd uses fixed parameters.
   setting, or outside the repository; the build prints a warning);
   the toolchain, flags and epoch; and the zstd version and thread count of the archive.
   Not covered: files that a build script reads without `cargo::rerun-if-changed`, that a macro
-  reads without telling the compiler, or that a registry crate reads. `git_dirty` says nothing
-  about them. A symbolic link that the build does not use is not a change. For a pre-built
+  reads without telling the compiler, or that a registry crate reads. When a build script names
+  a directory of the project, symbolic links in it and subdirectories that hold a
+  `CACHEDIR.TAG` or a `plugin.*.sig` are not covered either: name such files one by one.
+  `git_dirty` says nothing about all of these. A symbolic link that the build does not use is not a change. For a pre-built
   artifact (`--wasm`, `--bin`) nothing is compiled, so `other_inputs` covers manifests only.
 * **`implied_tier`**, the tier that follows from the capabilities, is written into the signed
   `entangle.toml` and printed. A different value in the source manifest is replaced with a

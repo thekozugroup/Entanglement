@@ -151,7 +151,9 @@ Do not treat these as regressions, and do not claim more.
 - Environment variables that a build script or `env!` reads are inputs of the
   build that nothing records, except `RUSTFLAGS` and `SOURCE_DATE_EPOCH`.
 - Files that a build script reads without `cargo::rerun-if-changed`, or a macro
-  without telling the compiler, are not in the provenance.
+  without telling the compiler, are not in the provenance. Nor are symbolic links
+  and directories with a `CACHEDIR.TAG` or a `plugin.*.sig` inside a directory that
+  a build script names; name such files one by one.
 - A package assembled from a pre-built file (`--wasm`, `--bin`) has no build
   recipe and cannot be verified by rebuilding.
 - WIT passed inline to `wit_bindgen::generate!` is not checked for exact versions.
