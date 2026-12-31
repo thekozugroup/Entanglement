@@ -81,6 +81,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         Some(path) => path,
         None => config::default_socket_path().context("resolving default socket path")?,
     };
+    config::check_socket_path(&socket_path)?;
     let config_dir = config::default_config_dir().context("resolving config directory")?;
     let config_path = config_dir.join("config.toml");
     let keyring_path = config_dir.join("keyring.toml");
@@ -273,6 +274,19 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     )
     .map(Arc::new);
 
+    // ── 3a'. Plugin state (spec §2.1): reload what was loaded before the
+    // daemon stopped, through the normal load path. Before the transports
+    // start: a peer that asks meanwhile finds no endpoint and may go to another
+    // worker, and does not hear that a plugin is missing, which is final.
+    let plugin_state = Arc::new(entangle_bin::plugin_state::PluginStateStore::new(
+        config_dir.join(entangle_bin::plugin_state::STATE_FILE),
+    ));
+    tracing::info!(
+        "loading the plugins that were loaded before; the mesh transports and the RPC socket \
+         open after that"
+    );
+    entangle_bin::plugin_state::restore(&kernel, &plugin_state, Some(&registry)).await;
+
     // ── 3b'. The transports ──────────────────────────────────────────────────
     // Started before the shared state, so `diag/mesh` can see them. They all
     // serve the same task and stream servers.
@@ -296,6 +310,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             supervisor.watch("scheduler-server", tokio::spawn(server.run()));
         }
         if tailscale_on {
+            tracing::info!("starting mesh.tailscale; the start waits for the tailscale program");
             tailscale =
                 entangle_bin::mesh_tailnet::start(entangle_bin::mesh_tailnet::TailnetSetup {
                     mesh: cfg.mesh.clone(),
@@ -426,12 +441,6 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             .await
             .context("starting the metrics endpoint")?;
 
-    // ── 3e'. Plugin state (spec §2.1): reload what was loaded before the
-    // daemon stopped, through the normal load path, before serving RPC.
-    let plugin_state = Arc::new(entangle_bin::plugin_state::PluginStateStore::new(
-        config_dir.join(entangle_bin::plugin_state::STATE_FILE),
-    ));
-    entangle_bin::plugin_state::restore(&kernel, &plugin_state, Some(&registry)).await;
     daemon_state = daemon_state.with_plugin_state(plugin_state);
     daemon_state = daemon_state.with_observability(log_hub, trace_store);
 
@@ -459,18 +468,15 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // find the socket already on disk and registered, never create-after-
     // removal (a stale socket after a real fault). Only the files created here
     // are removed, by device and inode.
-    // A bind failure still ends the daemon as a core fault (status 70) through
-    // the rpc-server task below, as before.
-    let bound = server::bind(socket_lock)
-        .map_err(|e| tracing::error!(error = %e, "RPC server fatal error"))
-        .ok();
-    if bound.as_ref().is_some_and(|b| b.owner_uid() == 0) {
+    // A failure here is an error of the start (status 1), not a core fault.
+    let bound = server::bind(socket_lock).context("opening the RPC socket")?;
+    if bound.owner_uid() == 0 {
         tracing::warn!(
             "entangled runs as root and does not drop privileges; run it as a user of its own, \
              as packaging/entangled.service does"
         );
     }
-    let owned_files = bound.as_ref().map_or(Vec::new(), |b| b.files().to_vec());
+    let owned_files = bound.files().to_vec();
     for file in &owned_files {
         entangle_core::fault::remove_on_fault_exit(file.clone());
     }
@@ -490,7 +496,6 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     supervisor.spawn("maintenance", maint.run(shutdown_rx.clone()));
     let state_clone = state.clone();
     supervisor.spawn("rpc-server", async move {
-        let Some(bound) = bound else { return };
         if let Err(e) = server::serve_listener(bound, state_clone).await {
             tracing::error!(error = %e, "RPC server fatal error");
         }

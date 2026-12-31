@@ -3126,7 +3126,8 @@ and either the panic's `location`, `thread` and message (`panic`), or the
 
 **Supervised core tasks.** The RPC server, the maintenance loop and the
 `mesh.iroh` task and stream servers run under a supervisor: if one returns
-(for example, the RPC socket cannot be bound) while the daemon is running, the
+while the daemon is running (for example, the RPC server cannot accept
+connections any more), the
 daemon logs `ENTANGLE-E0787` with the task's name and exits 70. The
 `mesh.tailscale` accept loops are covered by the panic hook only.
 
