@@ -16,6 +16,7 @@ use entangle_rpc::methods::{DiagMeshParams, DiagMeshResult, DiagWorker};
 use entangle_rpc::{Client as RpcClient, RpcError};
 use std::fmt::Write as _;
 
+use crate::cmd::logs::escape_controls;
 use crate::daemon_not_running_error;
 
 /// Arguments for the `diag` top-level subcommand.
@@ -194,15 +195,16 @@ pub fn render_text(r: &DiagMeshResult) -> String {
                 "    {:<9}  {addr:<24}  {}",
                 path.transport, path.detail
             );
+            // The error can quote the words with which the peer hung up.
             match (path.rtt_ms, &path.probe_error) {
                 (Some(ms), None) => {
                     let _ = write!(out, "  rtt {ms:.1} ms");
                 }
                 (Some(ms), Some(why)) => {
-                    let _ = write!(out, "  rtt {ms:.1} ms, but: {why}");
+                    let _ = write!(out, "  rtt {ms:.1} ms, but: {}", escape_controls(why));
                 }
                 (None, Some(why)) => {
-                    let _ = write!(out, "  probe failed: {why}");
+                    let _ = write!(out, "  probe failed: {}", escape_controls(why));
                 }
                 (None, None) => {}
             }
@@ -408,6 +410,20 @@ mod tests {
         assert!(!render_text(&report).contains("mDNS name"));
         report.mdns_name_contested = true;
         assert!(render_text(&report).contains("answers for this node's mDNS name"));
+    }
+
+    #[test]
+    fn the_words_of_a_peer_cannot_control_the_terminal() {
+        let mut report = sample();
+        let why = "closed by peer: bye\n  desk2  [trusted]\u{1b}[2J";
+        for rtt_ms in [None, Some(4.25)] {
+            report.peers[0].paths[0].rtt_ms = rtt_ms;
+            report.peers[0].paths[0].probe_error = Some(why.into());
+            let text = render_text(&report);
+            let shown = r"closed by peer: bye\n  desk2  [trusted]\u{1b}[2J";
+            assert!(text.contains(shown), "{text}");
+            assert!(!text.contains('\u{1b}'), "{text}");
+        }
     }
 
     #[test]
