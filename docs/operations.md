@@ -1304,7 +1304,11 @@ What these limits do not do:
   reclaimed (`nr_dying_descendants` in `cgroup.stat` of the unit).
 
 A plugin is not loaded when one of its directories is, contains or lies in a
-cgroup file system (`ENTANGLE-E0704`). When memory runs out on the machine, the
+cgroup file system, or when the list of mounts cannot be read (`ENTANGLE-E0704`).
+The control group of the daemon belongs to the user that the plugins run as.
+Before each call the daemon sets the permissions of this directory and of its
+`cgroup.procs` back to those of its start, with a warning in the log if they had
+changed. When memory runs out on the machine, the
 kernel ends a plugin before the daemon (`oom_score_adj` 1000).
 
 **Where things live.** Verified binaries are staged (never run from the

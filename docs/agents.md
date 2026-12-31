@@ -391,9 +391,11 @@ What is enforced:
 * **No control groups.** `/sys/fs`, with the control groups in it, cannot be
   read, and a path that is, contains or lies in a cgroup file system (`/`, `/sys`)
   is refused by `--sandbox-read` and `--sandbox-write` (`ENTANGLE-E0682`): the agent
-  could lift its limits there. A `PATH` entry of that kind is skipped with a
-  warning. A program that looks there for its share of the machine (Go, Node.js
-  and Rust do) sees the whole machine instead.
+  could lift its limits there. A session is refused with the same code when a
+  cgroup file system is mounted below a directory that every agent gets, such as
+  `/tmp`, or when the list of mounts cannot be read. A `PATH` entry of that kind is
+  skipped with a warning. A program that looks there for its share of the machine
+  (Go, Node.js and Rust do) sees the whole machine instead.
 
 ### What the sandbox does not contain
 
@@ -492,6 +494,10 @@ group:
 MCP servers are started by the gateway, outside the group, and are not counted.
 Neither is a process that somebody else starts for the agent, which needs
 `--allow-unix-sockets`: the Docker daemon, or `systemd-run --user`.
+
+On a kernel without Landlock nothing limits the agent's access to files. It runs as
+the user that owns the control group, so it can lift these limits and leave the
+group. A warning at the start says so.
 
 The control group has to come from systemd (254 or later), in a unit that
 delegates one and runs the command in a group below it. For example (not tried

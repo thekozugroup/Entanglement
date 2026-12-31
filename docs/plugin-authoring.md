@@ -645,9 +645,10 @@ granted gets status 403 with `ENTANGLE-E0676`, or SOCKS5 reply 2. An operator
 who denies `net.lan` or `net.wan` (`[security] deny_capabilities`) denies a
 native plugin both.
 
-**Limits.** Every call has limits on memory, CPU time, processes and the size of
-each file it writes; the operator sets them (`docs/operations.md` §12, "Resource
-limits"). A manifest can say that the plugin needs less:
+**Limits.** Every call has limits on memory, processes and the size of each file
+it writes, which the operator sets (`docs/operations.md` §12, "Resource limits"),
+and on CPU time: the deadline of the call plus one second. A manifest can say that
+the plugin needs less:
 
 ```toml
 [limits]
@@ -703,7 +704,8 @@ alone with `= 4`).
 | `ENTANGLE-E0814: package verification failed` on `install oci://` | the signer is not in your keyring (`ENTANGLE-E0101`) or the package was altered; the registry is irrelevant |
 | `ENTANGLE-E0507: runtime kind mismatch` | the artifact is not what `runtime` says (an executable shipped as wasm, or the reverse); rebuild with `entangle plugins build` |
 | `ENTANGLE-E0967: invalid [limits]` | fix the key or the value; for a wasm plugin remove the table (see [Native plugins](#native-tier-45-plugins)) |
-| `ENTANGLE-E0968` / `E0991` when invoking a native plugin | it used up its CPU time or its memory, all its processes together; raise the value in `[limits]`, or ask the operator (`[native]` in config.toml) |
+| `ENTANGLE-E0968` when invoking a native plugin | all its processes together used up the CPU time of the call; raise or remove `cpu-time-secs` in `[limits]`, or call it with a longer deadline. No key in config.toml changes this limit |
+| `ENTANGLE-E0991` when invoking a native plugin | all its processes together used up their memory; raise `memory-mb` in `[limits]`, or ask the operator (`[native] memory_mb` in config.toml) |
 | `ENTANGLE-E0700` / `E0701` when loading a native plugin | the host has no OS sandbox (or cannot take the network away); see `entangle doctor` and `docs/operations.md` §12 |
 
 ## Reference
