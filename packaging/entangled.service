@@ -47,7 +47,6 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-PrivateDevices=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true
@@ -57,12 +56,27 @@ ProtectHostname=true
 ProtectProc=invisible
 RestrictSUIDSGID=true
 RestrictRealtime=true
-RestrictNamespaces=true
+# Native plugins get a user and a network namespace of their own
+# (docs/operations.md §12). The `bwrap` fallback, on kernels without Landlock,
+# would also need `mnt pid ipc uts cgroup` here and `SystemCallFilter=@mount`.
+RestrictNamespaces=user net
 LockPersonality=true
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+# @system-service does not contain Landlock, which confines native plugins.
+SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self
 SystemCallErrorNumber=EPERM
 UMask=0077
+
+# Devices: the usual harmless ones, and GPUs for plugins with `compute.gpu`.
+# PrivateDevices=true would hide the GPUs without a message. The user needs
+# access to the device nodes as well, on most distributions through these
+# groups:
+#SupplementaryGroups=video render
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+DeviceAllow=char-nvidia* rw
+DeviceAllow=char-kfd rw
 
 # Drop all capabilities — the daemon binds a Unix socket inside its own
 # StateDirectory and needs none.

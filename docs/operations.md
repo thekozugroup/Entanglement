@@ -43,12 +43,23 @@ What the unit sets up:
   under `ProtectSystem=strict` below.
 - **`Restart=on-failure`, `RestartSec=5`, `TimeoutStopSec=15`.**
 - **Hardening:** `NoNewPrivileges=true`, `ProtectSystem=strict`,
-  `ProtectHome=true`, `PrivateTmp=true`, `PrivateDevices=true`,
+  `ProtectHome=true`, `PrivateTmp=true`,
   `ProtectKernelTunables/Modules/Logs=true`, `ProtectControlGroups=true`,
   `ProtectClock=true`, `ProtectHostname=true`, `ProtectProc=invisible`,
-  `RestrictSUIDSGID=true`, `RestrictRealtime=true`, `RestrictNamespaces=true`,
+  `RestrictSUIDSGID=true`, `RestrictRealtime=true`,
   `LockPersonality=true`, `SystemCallFilter=@system-service`,
   `SystemCallErrorNumber=EPERM`, `UMask=0077`.
+- **What native plugins need (§12):** `RestrictNamespaces=user net`, so that each
+  gets a user and a network namespace, and the three `landlock_*` system calls,
+  which `@system-service` does not contain. Without them the daemon refuses
+  native plugins with network access, or all of them.
+- **GPUs:** `DevicePolicy=closed` with `DeviceAllow` for `char-drm`, `char-nvidia*`
+  and `char-kfd`. For plugins with `compute.gpu` also set
+  `SupplementaryGroups=video render`, or whatever groups own `/dev/dri` and
+  `/dev/kfd`. The daemon warns when such a plugin is loaded and no device node is
+  visible.
+- The unit was checked with `systemd-analyze verify`. It has not been run with a
+  native plugin under systemd yet.
 - **`CapabilityBoundingSet=` / `AmbientCapabilities=`** (both empty) — all
   capabilities dropped; the daemon only binds a Unix socket inside its own
   `StateDirectory` and needs none.
