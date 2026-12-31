@@ -22,13 +22,13 @@ Mesh
 - With `"iroh"` in `[mesh] transports` the daemon also listens on IPv6, and asks the router (UPnP, PCP, NAT-PMP) to forward a public UDP port to its endpoint. Turn these off with `[scheduler] bind = "0.0.0.0:0"` and `port_mapping = false`.
 
 Daemon and configuration
-- An older build refuses a `config.toml` with sections or keys it does not know, such as `[node]`, `[logs]`, `[trust]`, `[agent]`, `[runtime.inference]`, `[telemetry.trace_store]`, or `task_slots` and `cost` in `[scheduler]`. Remove them before you go back.
+- An older build refuses a `config.toml` with sections or keys it does not know, such as `[node]`, `[logs]`, `[trust]`, `[agent]`, `[native]`, `[runtime.inference]`, `[telemetry.trace_store]`, or `task_slots` and `cost` in `[scheduler]`. Remove them before you go back.
 - Update `entangle` and `entangled` together. Every RPC connection presents the token from `<socket>.token`, raw socket clients included. `security set-max-tier` and `config reload` do not change the tier ceiling of an older daemon (`ENTANGLE-E0877`).
 - A state file that is a symbolic link to a missing file counts as a file that cannot be read, not as an absent one. With such a `config.toml` the daemon does not start; such a trust file denies what it governs. A `config.toml` must be a regular file of at most 4 MiB.
 - The daemon removes the access of the group and of others from its state directory when it starts, and logs that. If another user needs to read that directory, change this before you update.
 - The daemon checks the whole `config.toml` when it starts, and does not start with one that `entangle config validate` refuses. Run that command before you restart the daemon.
 - The home directory is `HOME`, or without it the one in the password database. A `HOME` that is not an absolute path is an error, and the socket is no longer looked for in the runtime directory.
-- `entangle keyring` and `entangle trust` commands do not change a keyring or a set of revoked keys that belongs to another user, also not as root (`ENTANGLE-E0439`, `E0952`), because its owner could not read the new file. For a system service, run the command as the user of the service.
+- `entangle keyring` and `entangle trust` commands do not change a keyring or a set of revoked keys that belongs to another user, also not as root (`ENTANGLE-E0439`, `E0952`), because its owner could not read the new file. For a system service, run the command as the user of the service. `entangle init`, `install` and `quickstart` refuse the state directory of another user before they ask or write anything.
 
 Commands and scripts
 - `entangle plugins invoke` prints the output itself, without the `output: ` prefix.
@@ -83,9 +83,10 @@ Streaming
 
 Plugins and sandboxing
 - Tier-5 native plugins run in an OS sandbox: Landlock, namespaces, seccomp, `no_new_privs`, rlimits; bubblewrap and Seatbelt profiles. Without a sandbox they are refused unless `[security] allow_unsandboxed_native` is set.
+- Limits for each call of a native plugin: 2048 MiB of memory, 512 processes and threads, 4096 MiB for each file, and its CPU time (`[native]`; `[limits]` in the manifest can lower them; `ENTANGLE-E0967` to `E0969`, `E0990`, `E0991`). With systemd 254 or later and the new unit file each call has a control group, and the limits hold for all its processes together. Without one, memory and CPU time are limited for each process, and the number of processes only on Linux 5.14 or later for a daemon that does not run as root. An upgrade does not change a unit file that is already installed. The control group limits for memory and processes have not run on a kernel yet.
 - Runtime-kind check, and refusal to install above the tier ceiling.
 - Capability grants for wasm plugins, one-shot and stream: `/data`, `/shared` and `/shares/<n>` directories, `net.lan` and `net.wan` rules with pinned DNS, revocation while running, `deny_capabilities`.
-- `entangle perms list|revoke`.
+- `entangle perms list|revoke`. The list and the audit log say how each grant was given (`load`, `fetch`, `capability-token`, `host`) and with which scope.
 - New catalog plugins: `image-dehaze`, `stream-lines`, `docker` and the five `metric-*` plugins. New example: `native-echo`.
 - `docker` plugin (tier 5): a fixed set of operations on Docker. It runs only the images that `docker.toml` allows, and starts, stops and removes only containers it created. It lists up to 200 containers of the whole host, and reads the logs of its own containers only, unless `logs = "all"` is set. Without `docker.toml` no image runs. A plugin that holds `host.docker-socket` runs only for callers on its own node.
 - `entangle image dehaze`: dehazes PNG, JPEG and camera RAW photos (RAW needs `dcraw_emu`; not tested on macOS), with tiles spread over this machine and trusted peers that have the plugin.
@@ -118,6 +119,7 @@ Agents
 - A session has the MCP servers of every file the agent reads; disabled servers stay disabled, tool lists and timeouts are kept. MCP servers of Claude Code plugins and claude.ai connectors are turned off in a session. Codex plugin servers and those in OpenCode's `/etc/opencode` run outside the gateway, and the gateway does not perform OAuth logins.
 - A remote MCP server can get its request headers from a command (Claude Code `headersHelper`, Codex `http_headers_helper`). The gateway runs the command outside the sandbox (`ENTANGLE-E0744` to `E0747`). It needs the same consent as the server: your own servers are recorded at the first session without a question, later changes and servers of project files need consent.
 - Agent sandbox on Linux (Landlock, seccomp, `no_new_privs`, rlimits, a network namespace with a proxy that allows listed hosts); `--require-sandbox` refuses to start without it. Refused destinations are listed when the session ends. On a kernel without Landlock or a host without network namespaces the agent starts with a warning that names what is not enforced, unless `--require-sandbox` is given. MCP servers run outside the sandbox. On macOS the agent is confined only with `--require-sandbox`, by a Seatbelt profile that it can go around and that was not tried on a Mac. The sandbox has been tried with test programs and `claude --version`, not with a full agent session.
+- Optional limits for an agent session: `--sandbox-max-cpu-secs`, `--sandbox-max-processes`, and `--sandbox-cgroup`, which makes them and `--sandbox-max-memory-mb` hold for the whole session (`[agent] max_cpu_time_secs`, `max_processes`, `cgroup`; `ENTANGLE-E0993`).
 - At the end of a session `entangle agent run` names the settings, hooks and servers of the agent that changed during it.
 - One audit file per session, read with `entangle logs gateway`. Arguments and results are written only with `--audit-payloads`, and only until the file is half full. No tool call runs once the file is full (`ENTANGLE-E0661`).
 - The original MCP configuration is copied at the start of a session; if the original changed during the session (`ENTANGLE-E0660`), the copy is kept until the first session after 30 days. `entangle agent host cleanup` removes session files.

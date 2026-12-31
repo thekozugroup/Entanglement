@@ -78,7 +78,8 @@ The full threat model is in `docs/architecture.md` §11. Operator details are in
   broker granted.
 - **Native plugins** run as subprocesses in an OS sandbox (Landlock and seccomp
   on Linux, Seatbelt on macOS). `docs/operations.md` §12 lists the layers and
-  where the isolation is reduced. A plugin with a network grant reaches only the
+  where the isolation is reduced, and the limits on memory, processes, file size
+  and CPU time of a call. A plugin with a network grant reaches only the
   destinations it was granted, through a proxy of the daemon. A host with no
   sandbox primitive refuses native plugins, and a host that cannot enforce a
   network grant refuses the plugins that have one, unless `[security]

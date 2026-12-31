@@ -176,7 +176,8 @@ Each item has tests in the workspace. Details are in
   `[plugins] disabled`. To use one again, raise the ceiling, run
   `entangle plugins enable` and load it.
 - Native plugins run in a Linux sandbox: Landlock, seccomp, user and network
-  namespaces, `no_new_privs`, resource limits. With `net.lan` or `net.wan` they reach
+  namespaces, `no_new_privs`, limits on memory, processes, file size and CPU time
+  (`docs/operations.md` §12). With `net.lan` or `net.wan` they reach
   only the destinations that were granted, through a proxy of the daemon. A host
   without a sandbox primitive refuses them (`ENTANGLE-E0700`), and a host that cannot
   enforce a network grant refuses the plugins that have one (`ENTANGLE-E0672`), unless
@@ -308,7 +309,7 @@ Each item has tests in the workspace. Details are in
 |---|---|
 | Tested hosts | bubblewrap, Seatbelt and macOS log rotation have not run on a real host in this work. Hole punching between real home routers, and a real second machine, have not been tried |
 | Wasm plugins | Tier 1 to 3 only. The interface functions `init`, `activate`, `idle` and `shutdown` are not implemented. After a hot reload, calls to the old version's id run the new version |
-| Native plugins | A program that ignores the proxy variables has no network, and there is no UDP. The proxy does not look into TLS, and a granted host can be used to carry data out. Address space (2 GiB), CPU time and open files (256) are limited for each process. The number of processes, disk use and the sum over all processes of a plugin are not limited. One-shot calls only |
+| Native plugins | A program that ignores the proxy variables has no network, and there is no UDP. The proxy does not look into TLS, and a granted host can be used to carry data out. Memory, CPU time and the number of processes are limited for a whole call only where systemd gives the daemon a control group. Elsewhere memory and CPU time are limited for each process, and the number of processes only on Linux 5.14 or later for a daemon that does not run as root. The size of each file is limited, the disk use of all files together is not. The control group limits for memory and processes have not run on a kernel yet. One-shot calls only |
 | Installing plugins | There is no review of the capabilities when a plugin is loaded for the first time |
 | Faults | A panic in work that a plugin call handed to another thread, or in the host while a metric plugin compares results, stops the daemon instead of failing the call. If a background loop of the daemon ends, the daemon ends too, with status 70 |
 | Revocation | It is local: other nodes are not told; revoked publisher keys can be carried over as a signed file. `keyring remove` does not stop loaded plugins, `trust revoke` does. A task that runs when its submitter loses its trust runs to its end. A stream ends within seconds (`ENTANGLE-E0372`, or `ENTANGLE-E0648` over `tailscale`) |
@@ -344,11 +345,9 @@ Planned. If a part of an item exists already, the item says so.
   compares two versions
 - Grants that a plugin requests while it runs and the operator approves or denies
 - The lifecycle functions of the plugin interface, tier-4 wasm plugins, one memory
-  limit for all calls together, and `[limits]` in the manifest
-- Limits on the number of processes, on disk use, and on memory and CPU of all
-  processes of a native plugin or agent together. Limits for each process exist:
-  memory, CPU time and open files for native plugins; memory and open files for
-  agents, by flag
+  limit for all calls together, and `[limits]` in the manifest of wasm plugins
+- A limit on the disk use of all files of a native plugin, and a share of the CPU
+  time instead of a total
 - A list of allowed Unix sockets for agents. Today `--allow-unix-sockets` opens every
   socket that has a path
 - Streaming native plugins
