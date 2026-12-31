@@ -170,7 +170,7 @@ async fn an_agent_cannot_start_a_program_through_launchd() {
             .arg(&marker);
         if sandboxed {
             let profile = AgentProfile::new("/bin/launchctl", &project);
-            confine_agent_command(&mut cmd, &profile, &pl, None).unwrap();
+            confine_agent_command(&mut cmd, &profile, &pl, None, None).unwrap();
         }
         let _ = cmd.status().unwrap();
         let ran = (0..100).any(|_| {

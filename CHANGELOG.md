@@ -234,7 +234,7 @@ Tokens
 - `Attested` integrity needs TEE hardware and returns `ENTANGLE-E0304`.
 - Native Windows.
 - The bubblewrap and Seatbelt paths have not been run on a real host.
-- No shared CPU or memory budget for the processes of a native plugin (no cgroups), no `RLIMIT_NPROC` or `RLIMIT_FSIZE`.
+- Limits for all processes of a native plugin together exist only where systemd (254 or later) gives the daemon a control group. Nothing limits the total size of the files of a plugin.
 - A capability revocation lasts until the plugin is unloaded and loaded again, or reloaded to another version.
 - A panic on the blocking pool exits the daemon.
 - The `mesh.tailscale` accept loops are not supervised.

@@ -31,6 +31,7 @@ impl Session {
         // Its own repository, so that this checkout is not the project.
         fs::create_dir(s.project.path().join(".git")).unwrap();
         fs::write(s.project.path().join("script"), script).unwrap();
+        fs::write(s.project.path().join("mcp.json"), "{}").unwrap();
         write_executable(s.agent(), AGENT);
         s
     }
@@ -54,7 +55,7 @@ impl Session {
         let mut args: Vec<String> = ["agent", "run", "claude-code", "--config"]
             .map(str::to_owned)
             .to_vec();
-        args.push(self.project.path().join("none.json").display().to_string());
+        args.push(self.project.path().join("mcp.json").display().to_string());
         args.push("--bin".into());
         args.push(self.agent().display().to_string());
         args.extend(options.iter().map(|o| (*o).to_owned()));
