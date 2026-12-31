@@ -272,3 +272,39 @@ async fn the_preview_starts_with_the_keys_of_loaded_plugins() {
         assert!(node.ok(&["revocations"]).contains(&at.to_string()));
     });
 }
+
+/// The last line stands above the question. It must not hide a record that
+/// matters among many that do not, or claim to know what it does not.
+#[test]
+fn the_last_line_counts_the_keys_of_nodes_and_admits_what_is_unknown() {
+    let (node, issuer, peer) = (Node::new(1), kp(2), kp(3));
+    node.pair(&issuer, "issuer", TrustLevel::Trusted);
+    node.pair(&peer, "carol", TrustLevel::Trusted);
+    let mut keys: Vec<[u8; 16]> = (0..60).map(|n| [n; 16]).collect();
+    let file = node.save(&export_of(&issuer, &keys, 1));
+    let last = |out: &str| out.lines().last().unwrap().to_owned();
+    let import = ["import-revocations", &*file];
+    let out = node.fails(&import, "--yes");
+    assert_eq!(
+        last(&out),
+        "60 key(s) in all: 0 with loaded plugins, 0 in a keyring of this node, 0 of paired peers"
+    );
+
+    keys.extend([node.key.fingerprint(), peer.fingerprint()]);
+    node.save(&export_of(&issuer, &keys, 1));
+    // A daemon that serves another socket: nobody knows what it has loaded.
+    let lock = FileLock::try_acquire(&node.path("sock")).unwrap().unwrap();
+    let out = node.fails(&import, "--yes");
+    assert_eq!(
+        last(&out),
+        "62 key(s) in all: loaded plugins unknown, 0 in a keyring of this node, 1 of paired \
+         peers; this node's own key is among them"
+    );
+    assert!(out.contains("revocations that this peer issues are refused"));
+    drop(lock);
+
+    // The note is right.
+    node.ok(&["import-revocations", &file, "--yes"]);
+    let theirs = node.save(&export_of(&peer, &[[200; 16]], 1));
+    node.fails(&["import-revocations", &theirs, "--yes"], "ENTANGLE-E0954");
+}

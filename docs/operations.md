@@ -529,7 +529,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0953` | A revocation record is malformed or its signature is wrong. Nothing was imported (§13). |
 | `ENTANGLE-E0954` | A revocation was not issued by a node whose revocations are accepted here: the issuer is not a trusted peer or not the one given with `--from`, is this node itself, or has a key that is revoked here. Nothing was imported (§13). |
 | `ENTANGLE-E0955` | `entangle trust revoke` / `lift`: the argument names no key or several publishers, is not written in lower-case hex digits, or (`lift`) the key was never revoked. Nothing was changed (§13). |
-| `ENTANGLE-E0956` | `entangle trust`: the change is saved, but a running daemon did not apply it, or it is not known whether it did. The message says which and what to do; the exit code is 1 (§13). |
+| `ENTANGLE-E0956` | `entangle trust`: the change is saved, but a running daemon did not apply it, or it is not known whether it did, for example because it serves another socket (`--socket`). The message says which and what to do; the exit code is 1 (§13). |
 | `ENTANGLE-E0957` | A limit of the revocations is exceeded: the length of a reason, the records of a file or of one issuer, or the records of all other nodes together (§13). |
 | `ENTANGLE-E0970` | `plugins build`: a cargo configuration file above the project's workspace root, or in `$CARGO_HOME`, has a setting that would change the package and that the build cannot override (`[profile.release]`, `[patch]`, `paths`, the wasm target's `linker`, `build.target` for a native plugin). The message lists file and setting. Move it into the project or remove it (§19). A warning for `plugins install NAME`, `quickstart` and `verify --rebuild`. |
 | `ENTANGLE-E0971` | `plugins build`: `SOURCE_DATE_EPOCH` or `--source-date-epoch` is not a number of seconds since 1970 (or is after the year 9999). Nothing was built (§19). |
@@ -1243,7 +1243,9 @@ stays refused until you lift the revocation:
   streams that are running have 10 seconds to finish, all at the same time;
   then they are stopped and fail with `ENTANGLE-E0951`, and the processes of a
   native plugin are killed. This includes versions that a hot reload replaced
-  and that still finish their calls, and a `migrate` hook.
+  and that still finish their calls, plugins that `entangle plugins unload`
+  still waits for, and a `migrate` hook. The command names those with running
+  calls; `plugins unload` counts such a call as stopped.
 
 The command does not ask, because it is urgent and `trust lift` undoes it.
 After a lift the key is trusted again if it still has its keyring entry; the
@@ -1258,15 +1260,27 @@ then refuses every load and does not start (`ENTANGLE-E0950`) until you
 `chown` them to its user.
 
 **What the exit code says.** `0`: the key is saved, and the daemon has applied
-it or no daemon uses this home (the output says which). `1` with
+it or no daemon was found for this home (the output says which). `1` with
 `ENTANGLE-E0956`: the key is saved and this home accepts nothing from it, but
 a daemon that may be running did not confirm it. The message names the
-reason: no answer within 30 seconds, a daemon with another `--socket` or
-another home, one that is still starting, or an older version that does not
-know revocations. Repeat the command, which tells the daemon again, or restart
-the daemon. `1` with another code: nothing was saved and the key is **not**
-revoked. Until that is repaired, `entangle plugins unload` or stopping the
-daemon stops the plugins of the key.
+reason and what to do: no answer within 30 seconds, a daemon with another
+`--socket` or another home, one that is still starting, or an older version
+that does not know revocations. Repeating the command tells the daemon again.
+`1` without `ENTANGLE-E0956`: nothing new was saved. The message says whether
+the key is **not** revoked, or was revoked before and stays revoked (then the
+daemon is told again all the same). While a key is not revoked,
+`entangle plugins unload` or stopping the daemon stops its plugins.
+
+A daemon that was started with `entangled run --socket <PATH>` is told only if
+the command gets the same `--socket <PATH>`; `trust lift` and
+`trust import-revocations` have the option too. Without it the command ends
+with `ENTANGLE-E0956`, also after a restart of that daemon. A restart puts the
+saved revocations in force all the same.
+
+A daemon of a version from before the lock `sock.lock` (§3) that serves another
+`--socket` is not noticed: the command says that no daemon uses this home and
+exits with `0`. Restart such a daemon with this version. With its
+`--socket <PATH>` the command finds it and reports `ENTANGLE-E0956`.
 
 **Other nodes** are not told: there is no gossip. Carry the revocations there
 as a file:
@@ -1282,7 +1296,9 @@ reasons, but not the ones it imported. The other node accepts the file only if
 this node is one of its peers with the trust level `trusted` (§21a), if this
 node's own key is not revoked there as a publisher key, and if every signature
 is right; one wrong record refuses the whole file. It shows the keys first
-that have loaded plugins, then the other keys it knows, and asks. Without a terminal it only
+that have loaded plugins, then the other keys it knows. The last line counts
+the keys with loaded plugins, in a keyring and of paired peers, and says
+whether the key of this node itself is among them. Then it asks. Without a terminal it only
 shows them and exits with 1; `--yes` imports without the question, and a
 script that uses it gives the decision to its peers. A revocation that you
 lifted does not come back with the same file, only with a new record of the
@@ -1301,10 +1317,13 @@ its identity since the export has to export again.
 - On a host with neither seccomp nor bubblewrap, a process that a native
   plugin started with `setsid()` survives, as after a timeout (§12).
 - If the key is also the key of a paired peer, that peer can still connect
-  until `entangle mesh revoke`. The command warns about it.
+  until `entangle mesh revoke`, but revocations that it issues are refused here
+  from then on (`ENTANGLE-E0954`). The command and the question of an import
+  say so.
 - A version of entangle that does not know revocations ignores the file.
-  Before you go back to one, run `entangle keyring remove` for each revoked
-  key.
+  Before you go back to one, remove the revoked keys from all three files that
+  name trusted keys: `keyring.toml` with `entangle keyring remove`, and
+  `release-keyring.toml` and `mirror-keys.toml` with an editor.
 
 **A damaged `revoked-publishers.toml`** (`ENTANGLE-E0950`) stops every load and
 the start of the daemon, since nothing says any more which keys are revoked.
@@ -2267,7 +2286,8 @@ Decision [u/c]:
 a drain time to finish, 10 seconds by default (`--drain-timeout <SECS>` on
 `plugins unload`, `security set-max-tier` and `config reload`, 0 to 3600). One drain time covers
 all plugins of a lowering. A call that still runs after it is stopped and fails
-with `ENTANGLE-E0874`: a native plugin's process group is killed; a wasm guest is
+with `ENTANGLE-E0874` (or with `ENTANGLE-E0951` before that, if the publisher
+is revoked meanwhile, §13): a native plugin's process group is killed; a wasm guest is
 dropped, within about 50 ms if it computes without calling the host. The
 operation then waits at most 5 more seconds for the stopped calls to go away.
 Some code cannot be interrupted: the compilation of a lazily activated
