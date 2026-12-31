@@ -813,45 +813,42 @@ fn commit_all(repo: &Path) -> String {
 #[test]
 fn every_file_the_build_reads_is_covered_by_the_provenance() {
     let env = Env::new();
-    let make = |repo: PathBuf| {
-        let project = plugin_with_sdk(&repo);
-        write(
-            &repo.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"sdk\"]\nexclude = [\"plugin\"]\n\n\
-             [workspace.package]\nversion = \"0.1.0\"\n",
-        );
-        let manifest = repo.join("sdk/Cargo.toml");
-        let text = std::fs::read_to_string(&manifest).unwrap();
-        write(
-            &manifest,
-            &text.replace("version = \"0.1.0\"", "version.workspace = true"),
-        );
-        let sdk = repo.join("sdk/src/lib.rs");
-        let text = std::fs::read_to_string(&sdk).unwrap();
-        write(
-            &sdk,
-            &format!("{text}pub const N: &str = include_str!(\"../../wit/n.txt\");\n"),
-        );
-        write(&repo.join("wit/n.txt"), "1234");
-        write(
-            &repo.join("common/lib.rs"),
-            "#[no_mangle]\npub extern \"C\" fn tiny(x: u32) -> u32 { sdk::one(x) ^ \
-             sdk::N.as_bytes()[x as usize & 3] as u32 }\n",
-        );
-        std::fs::remove_file(project.join("src/lib.rs")).unwrap();
-        std::os::unix::fs::symlink("../../common/lib.rs", project.join("src/lib.rs")).unwrap();
-        commit_all(&repo);
-        project
-    };
     let repo = env.path("repo");
-    let project = make(repo.clone());
+    let project = plugin_with_sdk(&repo);
+    write(
+        &repo.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"sdk\"]\nexclude = [\"plugin\"]\n\n\
+             [workspace.package]\nversion = \"0.1.0\"\n",
+    );
+    let manifest = repo.join("sdk/Cargo.toml");
+    let was = std::fs::read_to_string(&manifest).unwrap();
+    write(
+        &manifest,
+        &was.replace("version = \"0.1.0\"", "version.workspace = true"),
+    );
+    let sdk = repo.join("sdk/src/lib.rs");
+    let was = std::fs::read_to_string(&sdk).unwrap();
+    write(
+        &sdk,
+        &format!("{was}pub const N: &str = include_str!(\"../../wit/n.txt\");\n"),
+    );
+    write(&repo.join("wit/n.txt"), "1234");
+    write(
+        &repo.join("common/lib.rs"),
+        "#[no_mangle]\npub extern \"C\" fn tiny(x: u32) -> u32 { sdk::one(x) ^ \
+             sdk::N.as_bytes()[x as usize & 3] as u32 }\n",
+    );
+    std::fs::remove_file(project.join("src/lib.rs")).unwrap();
+    std::os::unix::fs::symlink("../../common/lib.rs", project.join("src/lib.rs")).unwrap();
+    commit_all(&repo);
     let package = env.path("package.tar.zst");
     std::fs::copy(env.build(&project), &package).unwrap();
     let record = provenance(&package);
     assert_eq!(record["git_dirty"], false);
     let digest = record["other_inputs"].as_str().expect("other_inputs");
     // The place of the checkout is not in it.
-    env.passes(&package, &make(env.path("some/where/else")));
+    git(env.root.path(), &["clone", "-q", "repo", "some/where/else"]);
+    env.passes(&package, &env.path("some/where/else/plugin"));
 
     for file in ["wit/n.txt", "common/lib.rs", "Cargo.toml"] {
         let path = repo.join(file);
@@ -863,7 +860,12 @@ fn every_file_the_build_reads_is_covered_by_the_provenance() {
         assert!(text(&out.stderr).contains("not exactly git commit"));
         assert_ne!(changed["other_inputs"], digest, "{file}");
         assert_eq!(changed["source_digest"], record["source_digest"]);
-        env.fails(&package, &project, "files that the build reads outside");
+        // The manifest is known without a build, so git answers first.
+        let needle = match file {
+            "Cargo.toml" => "git commit differs",
+            _ => "files that the build reads outside",
+        };
+        env.fails(&package, &project, needle);
         write(&path, &before);
     }
     // The link itself, to a committed file with the same content.
