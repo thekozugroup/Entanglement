@@ -81,6 +81,7 @@ pub struct DaemonState {
     /// plugin load; `None` (tests) keeps the kernel's startup list.
     pub config_path: Option<std::path::PathBuf>,
     /// Why the last re-read of `config_path` failed; empty after a good one.
+    /// Locked during a whole re-read.
     config_error: Arc<parking_lot::Mutex<String>>,
     /// The plugin-state file rewritten after every change to the loaded
     /// set (spec §2.1); `None` (tests) persists nothing.
@@ -176,6 +177,9 @@ impl DaemonState {
         let Some(path) = &self.config_path else {
             return;
         };
+        // Held over the read and the update, so that the list of an earlier
+        // read never replaces that of a later one.
+        let mut last_error = self.config_error.lock();
         let error = match crate::config::load_config(path) {
             Ok(cfg) => {
                 self.kernel.set_disabled_plugins(cfg.plugins.disabled);
@@ -183,13 +187,13 @@ impl DaemonState {
             }
             Err(e) => e.to_string(),
         };
-        let previous = std::mem::replace(&mut *self.config_error.lock(), error.clone());
-        if !error.is_empty() && error != previous {
+        if !error.is_empty() && error != *last_error {
             tracing::warn!(
                 path = %path.display(), %error,
                 "cannot re-read [plugins] disabled; keeping the previous list"
             );
         }
+        *last_error = error;
     }
 
     /// Describe the mesh setup for `diag/mesh`.
