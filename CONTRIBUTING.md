@@ -60,6 +60,7 @@ PRs need 1 maintainer approval (per spec §12.1 role policy). Tier-5 / signing /
 - Unit tests in `src/<mod>.rs` `#[cfg(test)]`. Integration tests in `tests/<scenario>.rs`.
 - Tests set their own `HOME` and environment for the programs they start, and do not use the real home directory. A test that must change its own process's environment gets its own test program.
 - Prefer committed, pre-built components (e.g. `crates/entangle-host/tests/fixtures/hello-pong.wasm`) in tests. Some tests check the build itself and need the `wasm32-wasip2` target, and a few also the crates.io registry: `hello_world_e2e` in `entangle-runtime`, and `authoring`, `catalog`, `package_inputs` and `reproducible` in `entangle-cli`. The CI `test` job installs the target.
+- Behaviour on real networks, a real tailnet and a real Docker daemon: `scripts/acceptance`, see [docs/testing.md](docs/testing.md).
 
 ## Filing an issue
 
