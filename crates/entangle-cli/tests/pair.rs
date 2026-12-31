@@ -7,8 +7,8 @@
 //! what is under test is the exchange itself and both sides' persistence.
 //!
 //! The copy-paste (`--manual`) tests below cover the escape-hatch channel's
-//! error paths. The two full manual round-trips still need a two-process
-//! harness and remain `#[ignore]`d.
+//! round trip, its rule that both users agree before a token is sent, and its
+//! error paths.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -530,95 +530,240 @@ fn a_damaged_trust_file_stops_pairing_before_the_code() {
 // 2. Copy-paste channel (the escape hatch) still works.
 // ---------------------------------------------------------------------------
 
-#[test]
-#[ignore = "two-process harness required; run with: cargo test --test pair -- --ignored"]
-fn pair_round_trip_happy_path() {}
+/// The files of one copy-paste pairing between two processes.
+struct Manual {
+    homes: (TempDir, TempDir),
+    work: TempDir,
+}
 
-/// The copy-paste channel end to end, two processes: the initiator writes
-/// its REQUEST and FINALIZE blobs to files and reads the ACCEPT blob on
-/// stdin; the responder reads REQUEST from a file and FINALIZE on stdin. Both
-/// end holding the other's key and a `mesh.peer` token from it.
-#[test]
-fn pair_manual_round_trip_exchanges_capability_tokens() {
-    use std::io::Write as _;
-
-    let i_home = TempDir::new().unwrap();
-    let r_home = TempDir::new().unwrap();
-    let work = TempDir::new().unwrap();
-    let path = |n: &str| work.path().join(n);
-    let (i_peers, r_peers) = (path("i-peers.toml"), path("r-peers.toml"));
-    let (i_key, r_key) = (path("i-identity.key"), path("r-identity.key"));
-    let (req, acc, fin) = (path("req.blob"), path("acc.blob"), path("fin.blob"));
-    let s = |p: &Path| p.to_str().unwrap().to_string();
-
-    let mut initiator = StdCommand::new(binary())
-        .args(["pair", "--manual", "--display-name", "laptop"])
-        .args(["--emit-request-file", &s(&req)])
-        .args(["--emit-finalize-file", &s(&fin)])
-        .args(["--peers-file", &s(&i_peers)])
-        .args(["--identity-file", &s(&i_key)])
-        .env("HOME", i_home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("initiator starts");
-    // The code is printed before the REQUEST blob is written.
-    let mut i_err = BufReader::new(initiator.stderr.take().unwrap());
-    let mut code = None;
-    let mut line = String::new();
-    while code.is_none() {
-        line.clear();
-        assert!(i_err.read_line(&mut line).unwrap() > 0, "initiator exited");
-        if let Some(rest) = line.trim().strip_prefix("Code:") {
-            code = rest.split_whitespace().next().map(str::to_string);
+impl Manual {
+    fn new() -> Self {
+        Self {
+            homes: (TempDir::new().unwrap(), TempDir::new().unwrap()),
+            work: TempDir::new().unwrap(),
         }
     }
-    let code = code.unwrap();
-    wait_for_file(&req);
 
-    let mut responder = StdCommand::new(binary())
-        .args([
-            "pair",
-            "--responder",
-            "--manual",
-            "--display-name",
-            "studio",
-        ])
-        .args(["--request-file", &s(&req)])
-        .args(["--emit-accept-file", &s(&acc)])
-        .args(["--code", &code])
-        .args(["--peers-file", &s(&r_peers)])
-        .args(["--identity-file", &s(&r_key)])
-        .env("HOME", r_home.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("responder starts");
-    wait_for_file(&acc);
+    fn path(&self, name: &str) -> PathBuf {
+        self.work.path().join(name)
+    }
 
-    // The human carries ACCEPT to the initiator…
-    let accept = std::fs::read_to_string(&acc).unwrap();
-    writeln!(initiator.stdin.as_mut().unwrap(), "{}", accept.trim()).unwrap();
-    let i_ok = initiator
+    /// Start the device that shows the code. It writes REQUEST and FINALIZE
+    /// to files and reads the other two on stdin. Returns it with the code.
+    fn initiator(&self, extra: &[&str]) -> (std::process::Child, Stderr, String) {
+        let mut child = StdCommand::new(binary())
+            .args(["pair", "--manual", "--display-name", "laptop"])
+            .args(extra)
+            .arg("--emit-request-file")
+            .arg(self.path("req.blob"))
+            .arg("--emit-finalize-file")
+            .arg(self.path("fin.blob"))
+            .arg("--peers-file")
+            .arg(self.path("i/peers.toml"))
+            .arg("--identity-file")
+            .arg(self.path("i/identity.key"))
+            .env("HOME", self.homes.0.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("initiator starts");
+        // The code is printed before the REQUEST blob is written.
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        let code = loop {
+            line.clear();
+            assert!(stderr.read_line(&mut line).unwrap() > 0, "initiator exited");
+            if let Some(rest) = line.trim().strip_prefix("Code:") {
+                break rest.split_whitespace().next().unwrap().to_owned();
+            }
+        };
+        wait_for_file(&self.path("req.blob"));
+        (child, stderr, code)
+    }
+
+    /// Start the device that enters the code. It writes ACCEPT and GRANT to
+    /// files and reads FINALIZE on stdin.
+    fn responder(&self, code: &str) -> std::process::Child {
+        StdCommand::new(binary())
+            .args(["pair", "--responder", "--manual", "--code", code])
+            .args(["--display-name", "studio"])
+            .arg("--request-file")
+            .arg(self.path("req.blob"))
+            .arg("--emit-accept-file")
+            .arg(self.path("acc.blob"))
+            .arg("--emit-grant-file")
+            .arg(self.path("grant.blob"))
+            .arg("--peers-file")
+            .arg(self.path("r/peers.toml"))
+            .arg("--identity-file")
+            .arg(self.path("r/identity.key"))
+            .env("HOME", self.homes.1.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("responder starts")
+    }
+
+    /// Carry a blob from its file to the other process.
+    fn carry(&self, blob: &str, to: &mut std::process::Child) {
+        use std::io::Write as _;
+        let path = self.path(blob);
+        wait_for_file(&path);
+        let text = std::fs::read_to_string(path).unwrap();
+        writeln!(to.stdin.as_mut().unwrap(), "{}", text.trim()).unwrap();
+    }
+
+    fn peers(&self, side: &str) -> PathBuf {
+        self.path(side).join("peers.toml")
+    }
+}
+
+type Stderr = BufReader<std::process::ChildStderr>;
+
+/// Wait for `child` to end; its success and the rest of its stderr.
+fn ended(child: &mut std::process::Child, mut stderr: Stderr) -> (bool, String) {
+    drop(child.stdin.take());
+    let ok = child
         .wait_timeout(Duration::from_secs(60))
-        .expect("initiator exits");
+        .expect("the process ends");
     let mut rest = String::new();
-    std::io::Read::read_to_string(&mut i_err, &mut rest).unwrap();
-    assert!(i_ok, "initiator failed:\n{rest}");
+    std::io::Read::read_to_string(&mut stderr, &mut rest).unwrap();
+    (ok, rest)
+}
 
-    // …and FINALIZE to the responder.
-    let finalize = std::fs::read_to_string(&fin).unwrap();
-    writeln!(responder.stdin.as_mut().unwrap(), "{}", finalize.trim()).unwrap();
-    let r_ok = responder
-        .wait_timeout(Duration::from_secs(60))
-        .expect("responder exits");
-    let mut r_err = String::new();
-    std::io::Read::read_to_string(responder.stderr.as_mut().unwrap(), &mut r_err).unwrap();
-    assert!(r_ok, "responder failed:\n{r_err}");
+/// The JSON behind a blob.
+fn blob_json(path: &Path, prefix: &str) -> serde_json::Value {
+    use base64::Engine as _;
+    let text = std::fs::read_to_string(path).unwrap();
+    let body = text.trim().strip_prefix(prefix).expect("the prefix");
+    let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(body)
+        .unwrap();
+    serde_json::from_slice(&json).unwrap()
+}
 
-    assert_tokens_exchanged(&i_peers, &i_key, &r_peers, &r_key);
+/// The copy-paste channel end to end, two processes. Both end holding the
+/// other's key and a `mesh.peer` token from it, and the ACCEPT blob, which is
+/// sent before the initiator's user has agreed, carries none.
+#[test]
+fn pair_manual_round_trip_exchanges_capability_tokens() {
+    let m = Manual::new();
+    let (mut initiator, i_err, code) = m.initiator(&["--yes"]);
+    let mut responder = m.responder(&code);
+    let r_err = BufReader::new(responder.stderr.take().unwrap());
+    m.carry("acc.blob", &mut initiator);
+    let accept = blob_json(&m.path("acc.blob"), "ENT-ACC-");
+    assert!(accept.get("capability_token_hex").is_none(), "{accept}");
+    m.carry("fin.blob", &mut responder);
+    m.carry("grant.blob", &mut initiator);
+
+    let (r_ok, r_text) = ended(&mut responder, r_err);
+    assert!(r_ok, "responder failed:\n{r_text}");
+    let (i_ok, i_text) = ended(&mut initiator, i_err);
+    assert!(i_ok, "initiator failed:\n{i_text}");
+    assert!(i_text.contains("Their SHA-256:"), "{i_text}");
+    assert_tokens_exchanged(
+        &m.peers("i"),
+        &m.path("i/identity.key"),
+        &m.peers("r"),
+        &m.path("r/identity.key"),
+    );
+}
+
+/// Without `--yes` and without a terminal there is nobody to agree: no
+/// FINALIZE is written and nothing is stored.
+#[test]
+fn the_manual_initiator_asks_before_it_finalizes() {
+    let m = Manual::new();
+    let (mut initiator, i_err, code) = m.initiator(&[]);
+    let mut responder = m.responder(&code);
+    let r_err = BufReader::new(responder.stderr.take().unwrap());
+    m.carry("acc.blob", &mut initiator);
+    let (ok, text) = ended(&mut initiator, i_err);
+    assert!(!ok && text.contains("no terminal to confirm"), "{text}");
+    assert!(!m.path("fin.blob").exists());
+    // The other device gets no FINALIZE and stores nothing either.
+    let (ok, text) = ended(&mut responder, r_err);
+    assert!(!ok, "{text}");
+    for side in ["i", "r"] {
+        assert!(!m.peers(side).exists());
+    }
+    assert!(!m.path("grant.blob").exists());
+}
+
+/// FINALIZE went out with this device's token, and the GRANT never came.
+#[test]
+fn a_manual_pairing_without_a_grant_revokes_the_sent_token() {
+    let m = Manual::new();
+    let (mut initiator, i_err, code) = m.initiator(&["--yes"]);
+    let mut responder = m.responder(&code);
+    m.carry("acc.blob", &mut initiator);
+    wait_for_file(&m.path("fin.blob"));
+    let _ = responder.kill();
+    let (ok, text) = ended(&mut initiator, i_err);
+    assert!(!ok && text.contains("no GRANT blob"), "{text}");
+
+    let finalize = blob_json(&m.path("fin.blob"), "ENT-FIN-");
+    let token = finalize["capability_token_hex"].as_str().expect("a token");
+    let ids = token_ids(token, &m.path("i/identity.key"), &m.path("r/identity.key"));
+    let revoked =
+        entangle_peers::RevocationStore::open(m.path("i").join("revoked-tokens.toml")).unwrap();
+    for id in ids {
+        assert!(revoked.any_revoked(&[id]).unwrap());
+    }
+    let peers = entangle_peers::PeerStore::open(m.peers("i")).unwrap();
+    assert!(peers.list().is_empty(), "{:?}", peers.list());
+}
+
+fn identity(path: &Path) -> entangle_signing::IdentityKeyPair {
+    entangle_signing::IdentityKeyPair::from_pem(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The revocation ids of a token that `issuer` made for `holder`.
+fn token_ids(token_hex: &str, issuer: &Path, holder: &Path) -> Vec<Vec<u8>> {
+    let holder = identity(holder);
+    entangle_biscuits::templates::verify_mesh_peer_grant(
+        &hex::decode(token_hex).unwrap(),
+        identity(issuer).public().as_bytes(),
+        entangle_types::peer_id::PeerId::from_public_key_bytes(holder.public().as_bytes()),
+        entangle_biscuits::templates::now_unix_secs(),
+    )
+    .expect("a valid grant")
+    .revocation_ids
+}
+
+/// A device of the previous version puts its token into ACCEPT and prints no
+/// GRANT blob. The pairing still works.
+#[test]
+fn an_accept_blob_of_the_previous_version_still_pairs() {
+    use base64::Engine as _;
+    use std::io::Write as _;
+    let m = Manual::new();
+    let (mut initiator, i_err, code) = m.initiator(&["--yes"]);
+    let request: entangle_pairing::PairingRequest =
+        serde_json::from_value(blob_json(&m.path("req.blob"), "ENT-REQ-")).unwrap();
+    let old = entangle_signing::IdentityKeyPair::generate();
+    let old_id = entangle_types::peer_id::PeerId::from_public_key_bytes(old.public().as_bytes());
+    let token = entangle_pairing::grant::issue(&old, request.initiator_peer_id).unwrap();
+    let payload = entangle_pairing::signing_payload(code.parse().unwrap(), &request.nonce);
+    let accept = serde_json::json!({
+        "responder_peer_id": old_id,
+        "responder_pubkey_hex": hex::encode(old.public().as_bytes()),
+        "responder_display_name": "old",
+        "signature_hex": old.sign(&payload).to_hex(),
+        "created_at_secs": request.created_at_secs,
+        "capability_token_hex": entangle_pairing::grant::to_hex(&token),
+    });
+    let blob = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(accept.to_string());
+    writeln!(initiator.stdin.as_mut().unwrap(), "ENT-ACC-{blob}").unwrap();
+    let (ok, text) = ended(&mut initiator, i_err);
+    assert!(ok, "{text}");
+    let stored = entangle_peers::PeerStore::open(m.peers("i")).unwrap();
+    let stored = stored.get(&old_id).expect("the old device");
+    assert_eq!(stored.capability_token_bytes(), Some(token.bytes));
+    assert!(!stored.issued_token_revocation_ids.is_empty());
 }
 
 fn wait_for_file(p: &Path) {
@@ -633,9 +778,25 @@ fn wait_for_file(p: &Path) {
     }
 }
 
+/// The responder's user types another code than the one the initiator shows:
+/// no ACCEPT blob, nothing stored.
 #[test]
-#[ignore = "two-process harness required; run with: cargo test --test pair -- --ignored"]
-fn pair_wrong_code_aborts() {}
+fn a_manual_pairing_with_a_wrong_code_aborts() {
+    let m = Manual::new();
+    let (mut initiator, _, code) = m.initiator(&["--yes"]);
+    let wrong = if code == "111-111" {
+        "222-222"
+    } else {
+        "111-111"
+    };
+    let mut responder = m.responder(wrong);
+    let r_err = BufReader::new(responder.stderr.take().unwrap());
+    let (ok, text) = ended(&mut responder, r_err);
+    let _ = initiator.kill();
+    assert!(!ok && text.contains("code does not match"), "{text}");
+    assert!(!m.path("acc.blob").exists());
+    assert!(!m.peers("r").exists());
+}
 
 /// Tampered request blob (bad JSON payload) → error.
 #[test]

@@ -411,7 +411,7 @@ There are two channels:
   address that the code screen prints. If they have no direct path to each
   other, both also need the `iroh` transport, which allows relays (`entangle
   config set mesh.iroh.enabled true`); without it pairing contacts no relay.
-- **Copy-paste (`--manual`).** Three text blobs are carried between the devices
+- **Copy-paste (`--manual`).** Four text blobs are carried between the devices
   by hand. Use it on air-gapped hosts or where neither mDNS nor QUIC can
   cross. Any `--*-file` blob option also selects it.
 
@@ -482,31 +482,50 @@ the initiator.
 ### 11.3 Initiator receives the ACCEPT blob
 
 Paste `ENT-ACC-...` at the initiator's "Waiting for ACCEPT blob" prompt. It
-verifies the responder's signature and prints:
+verifies the responder's signature and asks you to compare the fingerprints
+(`--yes` answers for you):
 
 ```
-✓ Paired with peer 'bob-desktop' (b71e…04aa)
+✓ The codes match. The other device is 'bob-desktop'
+  Their fingerprint: b71e…04aa
+  Their SHA-256:     SHA256:5f0c…
+  Your fingerprint:  a3f9…c7d1
+  Verify BOTH lines appear, swapped, on the other device.
+Do both fingerprints match the other device's screen? [y/N] y
 
 Paste this FINALIZE blob to the other device:
 
 ENT-FIN-eyJzaWduYXR1cmVfaGV4IjoiLi4uIn0
 
-✓ added to /home/alice/.entangle/peers.toml
+Waiting for GRANT blob (the other device prints it after the FINALIZE blob):
+>
 ```
 
-Send the `ENT-FIN-...` blob back to the responder.
+Send the `ENT-FIN-...` blob back to the responder. If you answer no, there is
+no FINALIZE blob, and neither device stores anything.
 
 ### 11.4 Responder receives the FINALIZE blob
 
 Paste it at the responder's "Waiting for FINALIZE blob" prompt:
 
 ```
-✓ Paired with peer 'alice-laptop' (a3f9…c7d1)
+Paste this GRANT blob to the initiator:
+
+ENT-GRANT-eyJjYXBhYmlsaXR5X3Rva2VuX2hleCI6Ii4uLiJ9
+
+✓ Paired with 'alice-laptop' (a3f9…c7d1)
 ✓ added to /home/bob/.entangle/peers.toml
 ```
 
-Both devices now have the other's public key and display name in
-`peers.toml`. To trust plugins *published* by the other device's key, also
+Paste the `ENT-GRANT-...` blob at the initiator's prompt. It prints `✓ added
+to /home/alice/.entangle/peers.toml`, and both devices have the other's public
+key and display name in `peers.toml`.
+
+FINALIZE and GRANT carry the capability tokens of the two devices (see
+[operations.md §21](operations.md)): whoever gets one can use it only with the
+private key of the device it was made for. A device whose GRANT blob never
+arrives stores nothing when its command ends without it, and revokes its own
+token. To trust plugins *published* by the other device's key, also
 run `entangle keyring add <their_pubkey_hex> --name <label>` on each side —
 pairing and publisher trust are separate keyrings.
 
@@ -526,9 +545,17 @@ terminals on the same machine without hand-copying blobs:
 | `--code <CODE>` | responder | pass the 6-digit code non-interactively |
 | `--emit-accept-file <PATH>` | responder | write the ACCEPT blob to a file instead of stdout |
 | `--consume-finalize-file <PATH>` | responder | read the FINALIZE blob from a file instead of stdin |
+| `--emit-grant-file <PATH>` | responder | write the GRANT blob to a file instead of stdout |
+| `--consume-grant-file <PATH>` | initiator | read the GRANT blob from a file instead of stdin |
+| `--yes` | initiator | do not ask whether the fingerprints match |
+
+Without a terminal the initiator needs `--yes`; compare the fingerprints first.
+A `--consume-*-file` option reads its file at once, so the file must exist when
+the command gets there; to wait for the other device, leave the option out and
+write the blob to the command's stdin.
 
 In the copy-paste channel the blob exchange is manual (copy-paste, a shared
-file, or a QR code you generate yourself). See [architecture.md §8](architecture.md#8-pairing) for the
+file, or a QR code you generate yourself). See [architecture.md §6.3](architecture.md#63-pairing--the-user-facing-onboarding-flow) for the
 protocol's threat model.
 
 ---

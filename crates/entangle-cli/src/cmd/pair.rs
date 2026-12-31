@@ -7,9 +7,9 @@
 //!   and shows a 6-digit code. The other runs `entangle pair`, picks the
 //!   device from a list (or is given `--peer <long-address>`), types the code,
 //!   compares fingerprints, and confirms. No daemon is required on either side.
-//! * **Copy-paste (`--manual`).** The original flow: three text blobs —
-//!   `ENT-REQ-` / `ENT-ACC-` / `ENT-FIN-` — carried between the machines by
-//!   hand. It needs no connectivity at all, which is why it is kept: air-gapped
+//! * **Copy-paste (`--manual`).** The original flow: four text blobs —
+//!   `ENT-REQ-` / `ENT-ACC-` / `ENT-FIN-` / `ENT-GRANT-` — carried between the
+//!   machines by hand. It needs no connectivity at all, which is why it is kept: air-gapped
 //!   hosts, and networks where neither mDNS nor QUIC can cross.
 //!
 //! Both channels end the same way: each side stores the other's public key via
@@ -21,13 +21,12 @@
 //! identity key for the other, sends it, checks the one it receives, and
 //! stores it with the peer record (`peers.toml`, mode 0600) next to the
 //! revocation ids of the one it issued. Remote tasks and streams to that peer
-//! carry an attenuation of the stored token. Over the network that happens
-//! after both users have agreed, and the ids are on record before the token
-//! is sent (`cmd::pairfinish`); a token of a pairing that is not finished is
-//! revoked.
+//! carry an attenuation of the stored token. That happens after both users
+//! have agreed, and the ids are on record before the token is sent
+//! (`cmd::pairfinish`); a token of a pairing that is not finished is revoked.
 //!
 //! # Blob format (manual channel)
-//! `ENT-{REQ,ACC,FIN}-<base64url>`, where the payload is the JSON
+//! `ENT-{REQ,ACC,FIN,GRANT}-<base64url>`, where the payload is the JSON
 //! serialisation of the envelope struct. JSON keeps the blobs inspectable.
 
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -48,15 +47,17 @@ use entangle_pairing::mesh::{
     PairingCandidate, PairingListener, PairingMeshError, PairingTransportExt as _,
     DEFAULT_PAIRING_BIND,
 };
-use entangle_pairing::net::{AbortReason, HostConfig, PairingNetError, RejectReason};
+use entangle_pairing::net::{
+    sanitize_display_name, AbortReason, HostConfig, PairingNetError, RejectReason,
+};
 use entangle_pairing::{
     fingerprint_from_hex, make_code_commit, signing_payload, PairingAccept, PairingFinalize,
-    PairingRequest,
+    PairingGrant, PairingRequest,
 };
 use entangle_pairing::{
     ConfirmError, PairedPeer, PairingCode, PendingPairing, ShortFingerprint, DEFAULT_MAX_ATTEMPTS,
 };
-use entangle_peers::{PeerStore, RevocationStore, TrustedPeer, REVOCATIONS_FILE};
+use entangle_peers::TrustedPeer;
 use entangle_signing::{IdentityKeyPair, IdentityPublicKey, Signature};
 use entangle_types::peer_id::PeerId;
 
@@ -104,6 +105,8 @@ pub struct PairArgs {
             "request_file",
             "emit_accept_file",
             "consume_finalize_file",
+            "emit_grant_file",
+            "consume_grant_file",
         ]
     )]
     pub print_code: bool,
@@ -176,6 +179,14 @@ pub struct PairArgs {
     #[arg(long, value_name = "PATH")]
     pub consume_finalize_file: Option<PathBuf>,
 
+    /// (Responder) Write the GRANT blob to this file instead of stdout.
+    #[arg(long, value_name = "PATH")]
+    pub emit_grant_file: Option<PathBuf>,
+
+    /// (Initiator) Read the GRANT blob from this file instead of stdin.
+    #[arg(long, value_name = "PATH")]
+    pub consume_grant_file: Option<PathBuf>,
+
     /// Override the peers.toml path (useful in tests).
     #[arg(long, value_name = "PATH", hide = true)]
     pub peers_file: Option<PathBuf>,
@@ -209,6 +220,8 @@ impl PairArgs {
             || self.request_file.is_some()
             || self.emit_accept_file.is_some()
             || self.consume_finalize_file.is_some()
+            || self.emit_grant_file.is_some()
+            || self.consume_grant_file.is_some()
     }
 
     fn is_manual(&self) -> bool {
@@ -237,6 +250,7 @@ impl PairArgs {
 const PREFIX_REQ: &str = "ENT-REQ-";
 const PREFIX_ACC: &str = "ENT-ACC-";
 const PREFIX_FIN: &str = "ENT-FIN-";
+const PREFIX_GRANT: &str = "ENT-GRANT-";
 
 fn encode_blob<T: serde::Serialize>(prefix: &str, value: &T) -> anyhow::Result<String> {
     let json = serde_json::to_vec(value).context("serialise blob")?;
@@ -314,60 +328,6 @@ fn identity_path(args: &PairArgs) -> PathBuf {
         .unwrap_or_else(|| entangle_dir().join("identity.key"))
 }
 
-/// The capability-token revocation set next to the peer list (where the
-/// daemon reads both).
-fn revocations(args: &PairArgs) -> anyhow::Result<RevocationStore> {
-    crate::cmd::peers::revocations_at(&peers_path(args).with_file_name(REVOCATIONS_FILE))
-}
-
-/// Store a paired peer, validating that the recorded id really is the
-/// fingerprint of the recorded key, together with the token it issued this
-/// device (`received`) and the revocation ids of the token this device
-/// issued it (`issued`). A token this device issued to it in an earlier
-/// pairing is revoked (`PeerStore::add_paired`).
-fn persist(
-    args: &PairArgs,
-    peer_id: PeerId,
-    pubkey_hex: &str,
-    name: &str,
-    received: Option<&[u8]>,
-    issued: &[Vec<u8>],
-) -> anyhow::Result<()> {
-    let peer = TrustedPeer::new_validated(peer_id, pubkey_hex.to_string(), name.to_string())
-        .context("refusing to store a peer whose id does not match its public key")?
-        .with_tokens(received, issued);
-    let path = peers_path(args);
-    let store = PeerStore::open(&path)?;
-    store.add_paired(peer, &revocations(args)?)?;
-    eprintln!("✓ added to {}", path.display());
-    if received.is_some() {
-        eprintln!("✓ capability tokens exchanged (remote tasks and streams to it are authorised)");
-    } else {
-        eprintln!(
-            "warning: the other device sent no capability token (it runs an older version). \
-             It is paired, but this device's remote requests carry no token there; re-pair \
-             after upgrading it."
-        );
-    }
-    Ok(())
-}
-
-/// Revoke the token this device issued in a pairing that did not complete:
-/// it may already be in the other device's hands.
-fn revoke_issued(args: &PairArgs, peer_id: PeerId, issued: &[Vec<u8>], why: &str) {
-    if issued.is_empty() {
-        return;
-    }
-    let result = revocations(args).and_then(|r| Ok(r.revoke(issued, &peer_id, why)?));
-    if let Err(e) = result {
-        eprintln!(
-            "warning: could not revoke the capability token sent to {} ({e:#}); remove that \
-             peer with `entangle peers remove` if it is ever added",
-            peer_id.to_hex()
-        );
-    }
-}
-
 // ── Display name ──────────────────────────────────────────────────────────────
 
 /// `--display-name`, else `[node] label` from config.toml, else the host
@@ -403,6 +363,8 @@ pub async fn pair_from_wizard(label: &str) -> anyhow::Result<()> {
         request_file: None,
         emit_accept_file: None,
         consume_finalize_file: None,
+        emit_grant_file: None,
+        consume_grant_file: None,
         peers_file: None,
         identity_file: None,
         bind: None,
@@ -414,8 +376,8 @@ pub async fn pair_from_wizard(label: &str) -> anyhow::Result<()> {
 
 pub async fn run(args: PairArgs) -> anyhow::Result<()> {
     match (args.is_manual(), args.shows_code()) {
-        (true, true) => run_manual_responder(args),
-        (true, false) => run_manual_initiator(args),
+        (true, true) => run_manual_responder(args).await,
+        (true, false) => run_manual_initiator(args).await,
         (false, true) => run_responder(args).await,
         (false, false) => run_initiator(args).await,
     }
@@ -1147,7 +1109,8 @@ fn read_code(args: &PairArgs, target_name: &str) -> anyhow::Result<PairingCode> 
 // MANUAL INITIATOR (copy-paste channel)
 // ═════════════════════════════════════════════════════════════════════════════
 
-fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
+async fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
+    let files = TrustFiles::open(&peers_path(&args))?;
     let id_path = identity_path(&args);
     let kp = ensure_identity(&id_path)?;
     let pubkey_bytes = *kp.public().as_bytes();
@@ -1207,7 +1170,6 @@ fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
     let their_pubkey = IdentityPublicKey::from_bytes(&their_pubkey_arr)
         .map_err(|e| anyhow::anyhow!("invalid responder pubkey: {e}"))?;
 
-    let their_fp = ShortFingerprint::from_public_key(&their_pubkey_arr);
     let payload = signing_payload(code, &nonce);
     let sig = Signature::from_hex(&accept.signature_hex)
         .map_err(|_| anyhow::anyhow!("signature mismatch: malformed hex in ACCEPT"))?;
@@ -1215,60 +1177,76 @@ fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
         .verify(&payload, &sig)
         .map_err(|_| anyhow::anyhow!("signature verification failed — pairing aborted"))?;
 
-    // The responder's capability token (if it sent one) must be a mesh.peer
-    // grant from its key to this device; then mint ours for it.
-    let their_peer_id = PeerId::from_public_key_bytes(&their_pubkey_arr);
-    let received = grant::check_optional(
+    // A device of the previous version sends its token here, and no GRANT.
+    let early = grant::check_optional(
         accept.capability_token_hex.as_deref(),
         &their_pubkey_arr,
         peer_id,
     )
     .map_err(|e| anyhow::anyhow!("pairing aborted: {e}"))?;
-    let issued = grant::issue(&kp, their_peer_id).context("minting the capability token")?;
 
-    eprintln!(
-        "\n✓ Paired with peer '{}' ({})",
-        accept.responder_display_name, their_fp
-    );
+    // The other user agreed by entering the code. Now this one decides.
+    let paired = paired_peer(&their_pubkey_arr, &accept.responder_display_name);
+    report_pairing(&paired, fp, &their_pubkey_arr);
+    ask_user(&args).await?;
+    let issued = files.begin(&kp, peer_record(&paired)?)?;
 
     // Build and emit FINALIZE blob (initiator signs too).
     let my_sig = kp.sign(&payload);
     let finalize = PairingFinalize {
         signature_hex: my_sig.to_hex(),
         created_at_secs: now_secs(),
-        capability_token_hex: Some(grant::to_hex(&issued)),
+        capability_token_hex: Some(grant::to_hex(issued.token())),
     };
     let fin_blob = encode_blob(PREFIX_FIN, &finalize)?;
 
     if args.emit_finalize_file.is_none() {
         eprintln!("\nPaste this FINALIZE blob to the other device:\n");
     }
-    if let Err(e) = write_blob(args.emit_finalize_file.as_deref(), &fin_blob) {
-        revoke_issued(
-            &args,
-            their_peer_id,
-            &issued.revocation_ids,
-            "pairing failed",
-        );
-        return Err(e);
-    }
+    write_blob(args.emit_finalize_file.as_deref(), &fin_blob)?;
 
-    // Persist their peer.
-    persist(
-        &args,
-        their_peer_id,
-        &accept.responder_pubkey_hex,
-        &accept.responder_display_name,
-        received.as_deref(),
-        &issued.revocation_ids,
-    )
+    let received = match early {
+        Some(token) => token,
+        None => read_grant(&args, &their_pubkey_arr, peer_id)?,
+    };
+    issued.store(Some(&received))?;
+    eprintln!("✓ added to {}", files.path().display());
+    Ok(())
+}
+
+/// Read and check the GRANT blob: the responder's capability token for this
+/// device.
+fn read_grant(args: &PairArgs, issuer: &[u8; 32], own_id: PeerId) -> anyhow::Result<Vec<u8>> {
+    let raw = if args.consume_grant_file.is_some() {
+        read_blob_line(args.consume_grant_file.as_deref(), "")
+    } else {
+        eprintln!("\nWaiting for GRANT blob (the other device prints it after the FINALIZE blob):");
+        read_blob_line(None, "> ")
+    }
+    .context("no GRANT blob; the pairing was not finished and nothing was stored")?;
+    let message: PairingGrant =
+        decode_blob(PREFIX_GRANT, &raw).context("failed to decode GRANT blob")?;
+    grant::check(&message.capability_token_hex, issuer, own_id)
+        .map_err(|e| anyhow::anyhow!("pairing aborted: {e}"))
+}
+
+/// The other device of the copy-paste channel, whose signature over the code
+/// was checked with `key`.
+fn paired_peer(key: &[u8; 32], name: &str) -> PairedPeer {
+    PairedPeer {
+        peer_id: PeerId::from_public_key_bytes(key),
+        pubkey_hex: hex::encode(key),
+        display_name: sanitize_display_name(name),
+        fingerprint: ShortFingerprint::from_public_key(key),
+    }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
 // MANUAL RESPONDER (copy-paste channel)
 // ═════════════════════════════════════════════════════════════════════════════
 
-fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
+async fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
+    let files = TrustFiles::open(&peers_path(&args))?;
     let id_path = identity_path(&args);
     let kp = ensure_identity(&id_path)?;
     let pubkey_bytes = *kp.public().as_bytes();
@@ -1297,10 +1275,8 @@ fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
     // Show identities.
     let their_fp = fingerprint_from_hex(&request.initiator_pubkey_hex)
         .map_err(|e| anyhow::anyhow!("bad initiator pubkey: {e}"))?;
-    eprintln!(
-        "\nInitiator:             '{}'",
-        request.initiator_display_name
-    );
+    let their_name = sanitize_display_name(&request.initiator_display_name);
+    eprintln!("\nInitiator:             '{their_name}'");
     eprintln!("Initiator fingerprint: {}", their_fp);
     eprintln!("Your fingerprint:      {}", my_fp);
     eprintln!("\nVerify with the other device that BOTH fingerprints match what it shows.");
@@ -1334,20 +1310,18 @@ fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
     }
     eprintln!("✓ Code matches");
 
-    // Sign the payload and emit ACCEPT blob, with this device's capability
-    // token for the initiator (it proved it knows the code).
+    // Sign the payload and emit ACCEPT blob. It carries no capability token:
+    // the user of the initiator has not agreed yet.
     let payload = signing_payload(code, &request.nonce);
     let sig = kp.sign(&payload);
     let peer_id = PeerId::from_public_key_bytes(&pubkey_bytes);
-    let their_peer_id = PeerId::from_public_key_bytes(&their_pubkey_arr);
-    let issued = grant::issue(&kp, their_peer_id).context("minting the capability token")?;
     let accept = PairingAccept {
         responder_peer_id: peer_id,
         responder_pubkey_hex: hex::encode(pubkey_bytes),
         responder_display_name: display_name.clone(),
         signature_hex: sig.to_hex(),
         created_at_secs: now_secs(),
-        capability_token_hex: Some(grant::to_hex(&issued)),
+        capability_token_hex: None,
     };
     let acc_blob = encode_blob(PREFIX_ACC, &accept)?;
 
@@ -1356,36 +1330,35 @@ fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
     }
     write_blob(args.emit_accept_file.as_deref(), &acc_blob)?;
 
-    // From here on the ACCEPT blob, with this device's token, is out: a
-    // pairing that does not complete revokes it.
-    let finished = finish_manual_responder(&payload, &their_pubkey_arr, peer_id, &args);
-    let received = match finished {
-        Ok(received) => received,
-        Err(e) => {
-            revoke_issued(
-                &args,
-                their_peer_id,
-                &issued.revocation_ids,
-                "pairing failed",
-            );
-            return Err(e);
-        }
+    let received = finish_manual_responder(&payload, &their_pubkey_arr, peer_id, &args)?;
+
+    // Both users agreed: this one by entering the code, the other one by
+    // sending FINALIZE.
+    let paired = paired_peer(&their_pubkey_arr, &their_name);
+    let issued = files.begin(&kp, peer_record(&paired)?)?;
+    let message = PairingGrant {
+        capability_token_hex: grant::to_hex(issued.token()),
     };
-
+    let grant_blob = encode_blob(PREFIX_GRANT, &message)?;
+    if args.emit_grant_file.is_none() {
+        eprintln!("\nPaste this GRANT blob to the initiator:\n");
+    }
+    write_blob(args.emit_grant_file.as_deref(), &grant_blob)?;
+    issued.store(received.as_deref())?;
+    eprintln!("\n✓ Paired with '{their_name}' ({their_fp})");
+    eprintln!("✓ added to {}", files.path().display());
     eprintln!(
-        "\n✓ Paired with peer '{}' ({})",
-        request.initiator_display_name, their_fp
+        "If the other device did not ask for the GRANT blob, it runs an older version and holds \
+         no capability token of this one: upgrade it and pair again."
     );
-
-    // Persist their peer.
-    persist(
-        &args,
-        their_peer_id,
-        &request.initiator_pubkey_hex,
-        &request.initiator_display_name,
-        received.as_deref(),
-        &issued.revocation_ids,
-    )
+    if received.is_none() {
+        eprintln!(
+            "warning: the other device sent no capability token (it runs an older version). \
+             It is paired, but this device's remote requests carry no token there; re-pair \
+             after upgrading it."
+        );
+    }
+    Ok(())
 }
 
 /// Read and verify the FINALIZE blob: the initiator's signature over

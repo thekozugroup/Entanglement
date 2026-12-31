@@ -3567,8 +3567,18 @@ devices:
 - A code is used up by the first device that enters it, also if that pairing is
   then rejected. Show a new one with `entangle pair --print-code`.
 
-Both devices need the same version of the pairing protocol. With another one
-nothing is stored (`ENTANGLE-E0707`).
+On the copy-paste channel (`--manual`; the steps are in
+[tutorial.md §11](tutorial.md#11-pair-a-second-device)) the device that enters
+the code agrees by entering it, and the other one is asked (or needs `--yes`)
+before it writes the FINALIZE blob. Tokens travel in the last two blobs,
+FINALIZE and GRANT, under the same rules. If the other device runs an older
+version that prints no GRANT blob, its token arrives earlier and the pairing
+still works. An older version cannot read a GRANT blob: it then holds no token
+of this device, which `entangle peers list` shows there; upgrade it and pair
+again.
+
+Over the network both devices need the same version of the pairing protocol.
+With another one nothing is stored (`ENTANGLE-E0707`).
 
 **Across networks, and relays.** `entangle pair` uses the relays that the
 daemon would use (§20), and prints which:
