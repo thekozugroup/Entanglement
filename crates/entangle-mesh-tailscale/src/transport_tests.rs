@@ -1351,6 +1351,7 @@ async fn concurrent_inbound_connections_are_served_independently() {
 async fn a_requester_that_does_not_read_its_answer_is_given_up() {
     let mut sc = cfg(AclMode::TrustTailnet, None);
     sc.request_timeout = Duration::from_secs(1);
+    sc.max_frame_bytes = crate::MAX_FRAME_BYTES;
     let b = MeshTailscale::start(&IdentityKeyPair::generate(), sc)
         .await
         .unwrap();
@@ -1366,7 +1367,7 @@ async fn a_requester_that_does_not_read_its_answer_is_given_up() {
         request = served.accept_request() => request.unwrap().expect("a request"),
     };
     // More than the socket buffers of both sides hold.
-    let answer = vec![7u8; 32 * 1024 * 1024];
+    let answer = vec![7u8; 48 * 1024 * 1024];
     let err = timeout(Duration::from_secs(30), request.respond(&answer))
         .await
         .expect("the requester is given up")
