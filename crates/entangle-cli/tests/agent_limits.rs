@@ -279,11 +279,12 @@ fn a_group_limits_and_ends_the_whole_session() {
     let out = session.run_in(&unit, &options);
     assert_eq!(out.code, Some(137), "{out:?}");
     assert!(out.stderr.contains("ENTANGLE-E0993"), "{out:?}");
-    assert!(
-        out.stderr
-            .contains("1 s of CPU time for the agent and everything it starts"),
-        "{out:?}"
-    );
+    // Said to hold only where the agent cannot send signals to the program.
+    let scoped = entangle_sandbox::probe()
+        .landlock_abi
+        .is_some_and(|abi| abi >= 6);
+    let whole = "1 s of CPU time for the agent and everything it starts";
+    assert_eq!(out.stderr.contains(whole), scoped, "{out:?}");
     assert!(!runs(&session.project.path().join("background")), "{out:?}");
     assert_eq!(unit.groups(), ["cli"]);
     assert_eq!(fs::read_dir(session.sessions()).unwrap().count(), 0);
