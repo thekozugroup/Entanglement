@@ -1,0 +1,59 @@
+{
+  "node": {
+    "fingerprint": "4a78877c4a0926fc5d5cb282bb45c11c",
+    "pem": "-----BEGIN PRIVATE KEY-----\nMFECAQEwBQYDK2VwBCIEIBERERERERERERERERERERERERERERERERERERERERER\ngSEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PRIVATE KEY-----\n",
+    "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+    "signatures": [
+      {
+        "message": "",
+        "signature": "d893e31c5518c521925f89c9d9ebb7ee928a1bbc2be1393b6db3a2d46cae459b1da6ba81b22c482c471efddb2b87f5f4ec649329e2689f4ad6240d0d96bef100"
+      },
+      {
+        "message": "656e74616e676c65",
+        "signature": "ded7966ce6b3f1f68e9b6485e50cc78f198811920db658dc7fa306eb3d3b3d542a2739c4d322717362bcecb8397d9d87ca7bd8c6900c1a8dc1d5038f63c6ee02"
+      },
+      {
+        "message": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "signature": "7119fa71be62b42ea9d251e58c25c3070f90398b36a2c86017a063236f0eb39e2e736ff6497112e4fd394edbe4b1658283793744173391d9d52e7b4208402008"
+      }
+    ]
+  },
+  "peer": {
+    "fingerprint": "34a374a71ce45a64cef46deae14583ab",
+    "pem": "-----BEGIN PRIVATE KEY-----\nMFECAQEwBQYDK2VwBCIEICIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi\ngSEAoJql9HpnWYAv+VX43C0qFKXJnSO+l/hkEn/5ODRVpPA=\n-----END PRIVATE KEY-----\n",
+    "public_key": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+    "signatures": [
+      {
+        "message": "",
+        "signature": "422cd005fe03596845047e520947890f0136d531083d9a7ee8ded471305623c99fc6207342266b641a726b517e1ddfb0296533c2a944f82944485ace136e100f"
+      },
+      {
+        "message": "656e74616e676c65",
+        "signature": "461cfd9747b5eaf5b917c9940ecdfd435bc6d5da897ccf9cac28d56c9cd0a5a810e8088708892b4d1485f7b453344b220faacd58d899de91a34b6f85f6b1bd0b"
+      },
+      {
+        "message": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "signature": "2e7dc436571ee20c0da2f4cf262d76db3802461deb8bb43ba043eef5500b2491a78b935cf9bf63308dc7879e361c3898c6fde740b8f04629bc4c9358fb8d640e"
+      }
+    ]
+  },
+  "publisher": {
+    "fingerprint": "af3da09f0f0b45c64f3259fb3870249e",
+    "pem": "-----BEGIN PRIVATE KEY-----\nMFECAQEwBQYDK2VwBCIEIDMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMz\ngSEAF8t5+ytBIPKx7GXkGY1uCLKOgT/rAeSkAIObheGAgM4=\n-----END PRIVATE KEY-----\n",
+    "public_key": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+    "signatures": [
+      {
+        "message": "",
+        "signature": "4319c3f9a2835a3385f2c253e005cf045d5cd637c5e9ef3264e22c000881aedbca16cc9e33cfaf06a8d5bc075d03fb492b38836c30d353eff932918c8428ed05"
+      },
+      {
+        "message": "656e74616e676c65",
+        "signature": "a37a893142c106947b2e5b39d7bf392fa465226916c5066c00dbe0b1cfceb07b9582cb106c2070e37c15eb5335905074ae878654b57e5a3ba34f828f01e8a306"
+      },
+      {
+        "message": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "signature": "40ee4caa32fbb1603ae14ab5fdbc4d85dcf14facf49b225bedd56ad153441a950d1c88abc5958353258c701741658df400c7754d394c7fd129668d298938d50a"
+      }
+    ]
+  }
+}

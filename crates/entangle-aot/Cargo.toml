@@ -20,7 +20,7 @@ hex = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 # Per-node cache key.
-rand_core = { workspace = true, features = ["getrandom"] }
+getrandom = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 # O_NOFOLLOW for entry files.

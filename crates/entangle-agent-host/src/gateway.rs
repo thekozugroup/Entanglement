@@ -305,13 +305,11 @@ pub fn display_url(url: &str) -> String {
 /// Generate a fresh, opaque bearer token suitable for one MCP gateway session.
 ///
 /// The token is 256 bits drawn from the operating system's CSPRNG
-/// ([`rand_core::OsRng`], backed by `getrandom`), rendered as 64 lowercase
-/// hex characters. Callers may also use any other unguessable value.
+/// ([`getrandom::fill`]), rendered as 64 lowercase hex characters. Callers
+/// may also use any other unguessable value.
 pub fn generate_bearer_token() -> String {
-    use rand_core::{OsRng, RngCore};
-
     let mut b = [0u8; 32];
-    OsRng.fill_bytes(&mut b);
+    getrandom::fill(&mut b).expect("the operating system supplies random bytes");
     hex_encode(&b)
 }
 

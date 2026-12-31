@@ -61,7 +61,7 @@ directories       = "5"
 hex               = { workspace = true }
 base64            = { workspace = true }
 serde_json        = { workspace = true }
-rand_core         = { workspace = true, features = ["getrandom"] }
+getrandom         = { workspace = true }
 dialoguer         = { workspace = true }
 sha2              = { workspace = true }
 blake3            = { workspace = true }
@@ -78,7 +78,7 @@ zune-jpeg         = { workspace = true }
 rustix            = { workspace = true }
 
 [dev-dependencies]
-serde_yaml        = { workspace = true }
+yaml_serde        = { workspace = true }
 entangle-oci      = { workspace = true, features = ["testing"] }
 tokio             = { workspace = true, features = ["full"] }
 assert_cmd        = "2"

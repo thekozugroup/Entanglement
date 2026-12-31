@@ -1,18 +1,15 @@
 //! Biscuit minting and attenuation helpers (spec §6).
 //!
-//! [`mint`] creates a new root biscuit from a `biscuit_auth::KeyPair` and an initial [`ClaimSet`].
+//! [`mint`] creates a new root biscuit from a [`PrivateKey`] and an initial [`ClaimSet`].
 //! [`attenuate_biscuit`] appends an attenuation block signed by a fresh ephemeral key.
 
-use biscuit_auth::{builder::BlockBuilder, Biscuit, PublicKey};
+use biscuit_auth::{builder::BlockBuilder, Biscuit, PrivateKey, PublicKey};
 
-use crate::{claims::ClaimSet, errors::BiscuitError};
+use crate::{claims::ClaimSet, errors::BiscuitError, verifier::parse};
 
-/// Mint a new biscuit token from `root_keypair` with the given claim set as the
+/// Mint a new biscuit token from `root_key` with the given claim set as the
 /// authority block.
-pub fn mint(
-    root_keypair: &biscuit_auth::KeyPair,
-    claims: &ClaimSet,
-) -> Result<Vec<u8>, BiscuitError> {
+pub fn mint(root_key: &PrivateKey, claims: &ClaimSet) -> Result<Vec<u8>, BiscuitError> {
     let mut builder = Biscuit::builder();
     for claim in &claims.claims {
         builder = builder
@@ -20,7 +17,7 @@ pub fn mint(
             .map_err(|e| BiscuitError::Build(e.to_string()))?;
     }
     let biscuit = builder
-        .build(root_keypair)
+        .build(root_key)
         .map_err(|e| BiscuitError::Build(e.to_string()))?;
     biscuit
         .to_vec()
@@ -35,8 +32,7 @@ pub fn attenuate_biscuit(
     root_pubkey: &PublicKey,
     extra_claims: &ClaimSet,
 ) -> Result<Vec<u8>, BiscuitError> {
-    let biscuit = Biscuit::from(biscuit_bytes, root_pubkey)
-        .map_err(|e| BiscuitError::Parse(e.to_string()))?;
+    let biscuit = parse(biscuit_bytes, root_pubkey)?;
 
     let mut block = BlockBuilder::new();
     for claim in &extra_claims.claims {

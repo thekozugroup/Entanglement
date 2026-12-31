@@ -1,4 +1,3 @@
-use rand_core::{OsRng, RngCore};
 use std::fmt;
 use std::str::FromStr;
 
@@ -12,10 +11,10 @@ use std::str::FromStr;
 pub struct PairingCode(u32); // 100_000..=999_999
 
 impl PairingCode {
-    /// Generate a cryptographically random 6-digit code using [`OsRng`].
+    /// Generate a cryptographically random 6-digit code using [`getrandom::fill`].
     pub fn generate() -> Self {
         let mut buf = [0u8; 4];
-        OsRng.fill_bytes(&mut buf);
+        getrandom::fill(&mut buf).expect("the operating system supplies random bytes");
         let n = u32::from_le_bytes(buf) % 900_000 + 100_000;
         Self(n)
     }

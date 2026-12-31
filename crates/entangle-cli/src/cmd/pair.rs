@@ -1062,8 +1062,7 @@ fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
     // Generate pairing material.
     let code = PairingCode::generate();
     let mut nonce = [0u8; 32];
-    use rand_core::{OsRng, RngCore};
-    OsRng.fill_bytes(&mut nonce);
+    getrandom::fill(&mut nonce).expect("the operating system supplies random bytes");
     let code_commit = make_code_commit(code, &pubkey_bytes);
 
     eprintln!("Generating pairing material...");

@@ -1,6 +1,6 @@
 //! Integration tests for entangle-biscuits: roundtrip mint → verify scenarios.
 
-use biscuit_auth::KeyPair;
+use biscuit_auth::PrivateKey;
 use entangle_biscuits::{
     attenuate_biscuit, claims::ClaimSet, make_bridge_attenuation, mint, parse, verify,
     verify_bridge_cap, BridgeVerifyContext, VerifyContext,
@@ -28,7 +28,7 @@ fn now() -> i64 {
 
 #[test]
 fn mint_then_verify_happy_path() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let pubkey = kp.public();
 
     let claims = ClaimSet::new()
@@ -57,7 +57,7 @@ fn mint_then_verify_happy_path() {
 
 #[test]
 fn expired_token_rejected() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let pubkey = kp.public();
 
     let claims = ClaimSet::new()
@@ -85,7 +85,7 @@ fn expired_token_rejected() {
 
 #[test]
 fn wrong_peer_rejected() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let pubkey = kp.public();
 
     let claims = ClaimSet::new()
@@ -115,7 +115,7 @@ fn wrong_peer_rejected() {
 
 #[test]
 fn missing_required_capability_rejected() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let pubkey = kp.public();
 
     let claims = ClaimSet::new()
@@ -144,7 +144,7 @@ fn missing_required_capability_rejected() {
 
 #[test]
 fn attenuate_with_bridge_facts_extracts_5() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let pubkey = kp.public();
 
     // Mint a base cap for peer_a, the bridge.

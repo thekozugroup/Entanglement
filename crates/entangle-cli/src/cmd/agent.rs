@@ -207,9 +207,8 @@ pub(crate) fn sessions_root() -> PathBuf {
 const GATEWAY_REPLY_CAP: usize = 64 * 1024 * 1024;
 
 fn new_session_id() -> String {
-    use rand_core::{OsRng, RngCore};
     let mut b = [0u8; 8];
-    OsRng.fill_bytes(&mut b);
+    getrandom::fill(&mut b).expect("the operating system supplies random bytes");
     format!("sess-{}", hex::encode(b))
 }
 

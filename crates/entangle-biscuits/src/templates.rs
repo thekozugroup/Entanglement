@@ -66,11 +66,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 
 use biscuit_auth::builder::{Algorithm, BlockBuilder};
-use biscuit_auth::{Biscuit, KeyPair, PrivateKey, PublicKey, UnverifiedBiscuit};
+use biscuit_auth::{Biscuit, PrivateKey, PublicKey, UnverifiedBiscuit};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 
 use crate::quote::quoted;
+use crate::verifier::token_limits;
 
 // ─── Names and limits ───────────────────────────────────────────────────────
 
@@ -294,10 +295,10 @@ impl TokenError {
 
 // ─── Keys ───────────────────────────────────────────────────────────────────
 
-/// The biscuit root key pair of an Entanglement identity: the same Ed25519
+/// The biscuit root key of an Entanglement identity: the same Ed25519
 /// key, so a token rooted at it verifies under the node's public key (the
 /// key its `PeerId` is derived from).
-pub fn root_keypair(identity: &IdentityKeyPair) -> Result<KeyPair, TokenError> {
+pub fn root_keypair(identity: &IdentityKeyPair) -> Result<PrivateKey, TokenError> {
     // `IdentityKeyPair` deliberately does not expose its secret bytes; PKCS#8
     // PEM is the one serialization it offers, so round-trip through it (as
     // `entangle-mesh-iroh` does for its endpoint key). The seed is wiped as
@@ -307,9 +308,8 @@ pub fn root_keypair(identity: &IdentityKeyPair) -> Result<KeyPair, TokenError> {
     let signing = ed25519_dalek::SigningKey::from_pkcs8_pem(&pem)
         .map_err(|e| TokenError::Build(format!("identity key is not PKCS#8: {e}")))?;
     let seed = zeroize::Zeroizing::new(signing.to_bytes());
-    let private = PrivateKey::from_bytes(seed.as_slice(), Algorithm::Ed25519)
-        .map_err(|e| TokenError::Build(format!("identity key: {e}")))?;
-    Ok(KeyPair::from(&private))
+    PrivateKey::from_bytes(seed.as_slice(), Algorithm::Ed25519)
+        .map_err(|e| TokenError::Build(format!("identity key: {e}")))
 }
 
 /// A raw 32-byte Ed25519 public key as a biscuit root key.
@@ -485,9 +485,8 @@ pub fn present_for_request(
     binding: [u8; 32],
     now: i64,
 ) -> Result<Vec<u8>, TokenError> {
-    use rand_core::{OsRng, RngCore as _};
     let mut nonce = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce);
+    getrandom::fill(&mut nonce).expect("the operating system supplies random bytes");
     attenuate_for_request(
         token,
         issuer_public_key,
@@ -510,8 +509,11 @@ fn parse_under(token: &[u8], root: &PublicKey) -> Result<Biscuit, TokenError> {
             token.len()
         )));
     }
-    UnverifiedBiscuit::from(token).map_err(|e| TokenError::Malformed(e.to_string()))?;
-    Biscuit::from(token, *root).map_err(|e| TokenError::BadSignature(e.to_string()))
+    let limits = token_limits();
+    UnverifiedBiscuit::from_with_limits(token, &limits)
+        .map_err(|e| TokenError::Malformed(e.to_string()))?;
+    Biscuit::from_with_limits(token, *root, &limits)
+        .map_err(|e| TokenError::BadSignature(e.to_string()))
 }
 
 /// Everything the template facts of a token say, read strictly.

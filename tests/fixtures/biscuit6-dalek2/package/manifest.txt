@@ -1,0 +1,2 @@
+# the bytes of a manifest
+id = "af3da09f0f0b45c64f3259fb3870249e/old-crypto@1.0.0"

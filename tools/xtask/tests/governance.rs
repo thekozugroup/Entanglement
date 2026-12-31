@@ -648,10 +648,10 @@ fn atc_bus_1_workflow_runs_the_xtask_and_opens_a_p0_issue() {
 }
 
 /// `.github/workflows/bus-factor.yml`, parsed.
-fn bus_factor_workflow() -> serde_yaml::Value {
+fn bus_factor_workflow() -> yaml_serde::Value {
     let text =
         std::fs::read_to_string(repo_root().join(".github/workflows/bus-factor.yml")).unwrap();
-    serde_yaml::from_str(&text).unwrap()
+    yaml_serde::from_str(&text).unwrap()
 }
 
 /// What happened in one simulated run of the `invariant_check` job.

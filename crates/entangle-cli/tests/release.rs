@@ -499,7 +499,7 @@ fn atc_rel_1_release_workflow_signs_only_tag_runs_and_verifies_with_the_pinned_i
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml"),
     )
     .unwrap();
-    let doc: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    let doc: yaml_serde::Value = yaml_serde::from_str(&text).unwrap();
     let job = &doc["jobs"]["sigstore-attest"];
     assert_eq!(
         job["if"].as_str(),

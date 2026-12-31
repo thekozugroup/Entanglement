@@ -12,7 +12,7 @@
 //! Tests without an `atc_` prefix check other real bridge behaviour that has no
 //! spec ID of its own.
 
-use biscuit_auth::KeyPair;
+use biscuit_auth::PrivateKey;
 use entangle_biscuits::errors::BiscuitError;
 use entangle_biscuits::{
     attenuate_biscuit,
@@ -27,8 +27,8 @@ use entangle_types::peer_id::PeerId;
 
 // ─── Test fixtures ───────────────────────────────────────────────────────────
 
-fn root_keypair() -> KeyPair {
-    KeyPair::new()
+fn root_keypair() -> PrivateKey {
+    PrivateKey::new()
 }
 
 /// A deterministic peer derived from a fixed byte pattern.
@@ -46,7 +46,7 @@ fn bridge_peer() -> PeerId {
 }
 
 /// Mint a base capability biscuit (authority block only), issued to the bridge.
-fn base_biscuit(kp: &KeyPair) -> Vec<u8> {
+fn base_biscuit(kp: &PrivateKey) -> Vec<u8> {
     let claims = ClaimSet::new().issued_to(bridge_peer()).capability(CAP);
     mint(kp, &claims).expect("mint must succeed")
 }
@@ -54,7 +54,7 @@ fn base_biscuit(kp: &KeyPair) -> Vec<u8> {
 /// Build a full bridge-attenuated biscuit.
 fn full_bridge_biscuit(
     base: &[u8],
-    kp: &KeyPair,
+    kp: &PrivateKey,
     dest: PeerId,
     expires: i64,
     rate_bps: u64,
