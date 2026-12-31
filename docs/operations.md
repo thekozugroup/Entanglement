@@ -178,6 +178,7 @@ service_name = "entangled"
 | `[runtime]` | `precompile_idle` | bool | `true` | Compile installed packages into the AOT cache while the daemon is idle (§34). No effect with `aot_cache = false`. Daemon-only. |
 | `[runtime.inference]` | `enabled`, `endpoint`, `models` | bool, URL, array of strings | `false`, `http://127.0.0.1:8080`, `[]` | Daemon-only. An OpenAI-compatible inference server on this machine and the models to offer from it (§33). Only a loopback IP address is accepted (`ENTANGLE-E0580`, `E0581`), and at least one model must be named (`E0582`). Not checked while `enabled = false`. |
 | `[runtime.inference]` | `max_concurrent`, `max_request_bytes`, `max_response_bytes`, `max_tokens`, `timeout_secs` | integers | `2`, `1048576`, `16777216`, `4096`, `600` | Daemon-only. Limits of one inference request and of how many run at once; ranges in §33 (`ENTANGLE-E0583`). |
+| `[runtime.inference]` | `server_uid` | integer | absent | Daemon-only. User id that runs the inference server, if it is neither root nor the daemon's user. On Linux a server of another user gets no request (`ENTANGLE-E0594`, §33). |
 | `[mesh]` | `transports` | array of strings | `[]` | Active mesh transports: `"local"` (peers on the LAN, found with mDNS on `_entangle._udp.local`), `"iroh"` (peers whose address is in `[scheduler] peers`, and relays), `"tailscale"` (also needs `[mesh.tailscale] enabled = true`, §10). See §20 for how a transport is chosen per peer. |
 | `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the order of `transports` (§20). Anything else fails the load (`ENTANGLE-E0434`). |
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
@@ -416,7 +417,7 @@ canonical range table, maintained in
 | E0500–E0506 | Wasm host errors (`entangle-host`) |
 | E0507–E0519 | Host artifact checks — `E0507` runtime kind mismatch; realising capability grants — `E0508` storage grant without a data directory, `E0509` a storage directory could not be created or opened (e.g. it is a symbolic link), `E0510` a share name or plugin id that is not one safe path component; `E0511` an invocation or stream stopped because a network grant it relied on was revoked (or the plugin unloaded, or the tier ceiling lowered below it) while it ran (`entangle-host`) |
 | E0560–E0579 | `entangle image` (see §32): unusable arguments or no photos (E0560), unusable output directory (E0561), unreadable image (E0562), image over the size limits (E0563), a file is in the way of the result (E0564), no RAW converter installed (E0565), the RAW converter failed or could not be sandboxed (E0566), plugin not loaded or ambiguous (E0567), no machine could process a tile (E0568), a machine answered with something else than the tile (E0569), another run uses the output directory (E0570), some photos were not processed (E0571), a file could not be read or written (E0572) |
-| E0580–E0599 | Local inference server (`entangle_inference::InferenceError`; see §33): invalid `[runtime.inference]` settings (E0580–E0583), refused requests (E0584–E0587), no usable answer from the server (E0588–E0591), time limit (E0592), output not taken (E0593) |
+| E0580–E0599 | Local inference server (`entangle_inference::InferenceError`; see §33): invalid `[runtime.inference]` settings (E0580–E0583), refused requests (E0584–E0587), no usable answer from the server (E0588–E0591), time limit (E0592), output not taken (E0593), server of another local user (E0594) |
 | E0600–E0699 | Agent-host adapter (`entangle-agent-host`), except E0603–E0609: the local RPC between `entangle` and `entangled` |
 | E0700–E0719 | OS-sandbox engagement (`entangle-sandbox`) — see §12 |
 | E0720–E0739 | Native-plugin supervisor (`entangle-sandbox`) — see §12 |
@@ -460,6 +461,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0580`–`E0583` | `[runtime.inference]` at daemon start or `config set`: the endpoint is not `http://<loopback IP>:<port>` (E0580) or is on another machine (E0581), the list of models is empty or malformed (E0582), a limit is out of range (E0583). See §33. |
 | `ENTANGLE-E0584`–`E0587` | Inference request refused before it reaches the server: model not named in the config (E0584), `max_concurrent` requests already running (E0585), request too large (E0586) or in another format (E0587). See §33. |
 | `ENTANGLE-E0588`–`E0593` | Inference request failed: no answer from the server (E0588), an HTTP error status or a redirect (E0589), a response that is not a complete event stream (E0590) or is too large (E0591), the time limit passed (E0592), the receiver of the output went away (E0593). See §33. |
+| `ENTANGLE-E0594` | Inference request not sent: another local user runs the server at the configured endpoint, or the kernel does not show who does. If it is the right server, set `server_uid` in `[runtime.inference]`. See §33. |
 | `ENTANGLE-E0603` | The CLI got something that is not the response to its request (another JSON-RPC version or id, or both a result and an error). The CLI and the daemon are of different builds, or another program answers on the socket. |
 | `ENTANGLE-E0604` | A request on the daemon socket is longer than its method accepts: `compute/dispatch` and `plugins/invoke` (the methods that carry task input) take 64 MiB plus 64 KiB, every other method and the authentication line 64 KiB. The CLI refuses to send it; the daemon answers `-32600`. |
 | `ENTANGLE-E0605` | A number that means nothing: `--cpu-cores` or `compute/dispatch`'s `cpu_cores` negative, infinite or not a number, or `--gpu-vram-min-mib` too large to express in bytes. |
@@ -3787,6 +3789,17 @@ settings apply when the daemon restarts.
 | `max_response_bytes` | 16 MiB | 1 KiB–256 MiB | Bytes read from the server for one request. A server sends a few hundred bytes for each token. |
 | `max_tokens` | `4096` | 1–1000000 | Most tokens one request may ask for, and what a request that does not say gets. The server has to honour it. See below for models with a small context. |
 | `timeout_secs` | `600` | 1–3600 | Longest time for one request, including the time the receiver needs to take the output. |
+| `server_uid` | none | 0–4294967295 | User id that runs the server, if it is neither root nor the user of the daemon. |
+
+**Who runs the server.** A loopback address alone does not say whose server
+answers. On Linux the daemon therefore looks up the owner of the port in
+`/proc/net/tcp` and `/proc/net/tcp6` for every connection, before it sends the
+request. It accepts root, its own user and `server_uid`, and refuses any other
+(`ENTANGLE-E0594`). A server that runs as a user of its own, such as `ollama`
+with the Linux installer of Ollama, needs that user's id: `id -u ollama`. A
+port that is forwarded by firewall rules, without a listening process in the
+daemon's network namespace, is refused too. On macOS there is no such check:
+enable the section only on a Mac where you trust every user.
 
 **Token limit and context.** The adapter always sends `max_tokens`. Some
 servers, vLLM among them, refuse a request if the tokens of the prompt and

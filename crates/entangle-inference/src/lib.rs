@@ -10,6 +10,7 @@
 //! | Limit | Setting |
 //! |---|---|
 //! | Destination | a literal loopback IP address, dialled directly: no name lookup, no proxy, no redirect |
+//! | Server | on Linux: run by root, by the user of this process or by [`InferenceConfig::server_uid`] |
 //! | Models | only those named in [`InferenceConfig::models`]; the request cannot name one |
 //! | Requests at once | [`InferenceConfig::max_concurrent`]; a further one is refused, not queued |
 //! | Request size | [`InferenceConfig::max_request_bytes`] |
@@ -28,6 +29,7 @@
 //!
 //! Not covered: servers that need an API key, HTTPS, tool calls, images, and
 //! reasoning text that a server sends outside `content` (it is dropped).
+//! The user that runs the server is checked on Linux only.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -35,6 +37,8 @@
 mod adapter;
 mod config;
 mod error;
+#[cfg(target_os = "linux")]
+mod owner;
 mod request;
 mod sse;
 

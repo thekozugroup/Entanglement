@@ -295,6 +295,17 @@ pub const KEYS: &[KeySpec] = &[
         "longest time for one inference request (default 600)",
     ),
     plain(
+        "runtime.inference.server_uid",
+        INFERENCE,
+        "server_uid",
+        Kind::Int {
+            min: 0,
+            max: u32::MAX as i64,
+        },
+        R,
+        "user id that runs the inference server, if it is neither root nor the daemon's user",
+    ),
+    plain(
         "runtime.precompile_idle",
         &["runtime"],
         "precompile_idle",
@@ -1357,12 +1368,13 @@ mod tests {
                 let text = format!(
                     "[runtime.inference]\nenabled = true\nmodels = [\"m\"]\n{name} = {value}\n"
                 );
-                let cfg: entangle_bin::config::Config = toml::from_str(&text).unwrap();
-                assert_eq!(cfg.validate().is_ok(), ok, "{text}");
+                let accepted = toml::from_str::<entangle_bin::config::Config>(&text)
+                    .is_ok_and(|cfg| cfg.validate().is_ok());
+                assert_eq!(accepted, ok, "{text}");
                 assert_eq!(parse_value(k.key, k.kind, &value.to_string()).is_ok(), ok);
             }
         }
-        assert_eq!(checked, 5);
+        assert_eq!(checked, 6);
     }
 
     #[test]

@@ -47,6 +47,10 @@ pub struct InferenceConfig {
     /// Longest time one request may take, including the time the caller needs
     /// to accept the output.
     pub timeout: Duration,
+    /// User that runs the server, if it is neither root nor the user of this
+    /// process. A server of any other user gets no request. Checked on Linux
+    /// only.
+    pub server_uid: Option<u32>,
 }
 
 impl Default for InferenceConfig {
@@ -61,6 +65,7 @@ impl Default for InferenceConfig {
             max_response_bytes: 16 * 1024 * 1024,
             max_tokens: 4096,
             timeout: Duration::from_secs(600),
+            server_uid: None,
         }
     }
 }

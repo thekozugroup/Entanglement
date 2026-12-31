@@ -29,6 +29,9 @@ pub struct InferenceAdapter {
     config: InferenceConfig,
     addr: SocketAddr,
     slots: Semaphore,
+    /// The users whose server gets the requests.
+    #[cfg(target_os = "linux")]
+    server_uids: Vec<u32>,
 }
 
 /// One request.
@@ -108,6 +111,11 @@ impl InferenceAdapter {
         let addr = config.validate()?;
         Ok(Self {
             slots: Semaphore::new(config.max_concurrent),
+            #[cfg(target_os = "linux")]
+            server_uids: [0, rustix::process::geteuid().as_raw()]
+                .into_iter()
+                .chain(config.server_uid)
+                .collect(),
             addr,
             config,
         })
@@ -204,6 +212,8 @@ impl InferenceAdapter {
         let tcp = TcpStream::connect(self.addr)
             .await
             .map_err(|e| unavailable(&e))?;
+        #[cfg(target_os = "linux")]
+        self.check_owner(&tcp).await?;
         let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
             .max_buf_size(HTTP_BUFFER_BYTES)
             .handshake(TokioIo::new(tcp))
@@ -283,6 +293,19 @@ impl InferenceAdapter {
         // sending `[DONE]`, some of them without ending a chunked body. Without
         // `[DONE]` or a `finish_reason` the connection broke off.
         finish.ok_or_else(|| bad_response("it ended before the generation was complete"))
+    }
+
+    /// Refuse a server that another user of this machine runs, before it gets
+    /// the prompt.
+    #[cfg(target_os = "linux")]
+    async fn check_owner(&self, tcp: &TcpStream) -> Result<(), InferenceError> {
+        let refused = |reason: String| InferenceError::UntrustedServer { reason };
+        let (server, allowed) = (self.addr, self.server_uids.clone());
+        let client = tcp.local_addr().map_err(|e| refused(e.to_string()))?;
+        tokio::task::spawn_blocking(move || crate::owner::check(server, client, &allowed))
+            .await
+            .map_err(|e| refused(e.to_string()))?
+            .map_err(refused)
     }
 }
 
@@ -440,5 +463,40 @@ mod tests {
             let (text, finish) = parse_event(event.as_bytes()).unwrap();
             assert_eq!((text.as_str(), finish), expected, "{event}");
         }
+    }
+
+    /// The tests cannot start a server as another user, so this one changes
+    /// which users are accepted.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_server_of_another_user_does_not_get_the_request() {
+        use tokio::io::AsyncReadExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut adapter = InferenceAdapter::new(InferenceConfig {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            models: vec!["m".into()],
+            server_uid: Some(u32::MAX),
+            ..InferenceConfig::default()
+        })
+        .unwrap();
+        let own = rustix::process::geteuid().as_raw();
+        assert_eq!(adapter.server_uids, [0, own, u32::MAX]);
+        adapter.server_uids = vec![u32::MAX];
+        let call = Call {
+            model: "m",
+            input: br#"{"prompt":"hi"}"#,
+            max_chunk_bytes: 1024,
+            timeout: Duration::from_secs(30),
+        };
+        let err = adapter.run(call, |_| async { Ok(()) }).await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("ENTANGLE-E0594") && err.to_string().contains("server_uid"),
+            "{err}"
+        );
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let mut received = Vec::new();
+        // The adapter has closed the connection; an error is a reset.
+        let _ = tcp.read_to_end(&mut received).await;
+        assert!(received.is_empty(), "the server got {received:?}");
     }
 }
