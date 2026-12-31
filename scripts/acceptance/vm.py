@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -49,6 +50,16 @@ StandardError=journal+console
 
 [Install]
 WantedBy=default.target
+"""
+# The compiler in the machine. It compiles a source file only once, because that
+# takes a minute without KVM.
+RUSTC = """\
+#!/bin/sh
+for source; do :; done
+for word; do [ "$before" = -o ] && out=$word; before=$word; done
+known=/srv/programs/compiled/$(sha256sum < "$source" | cut -c 1-64)
+[ -f "$known" ] && exec cp "$known" "$out"
+/srv/programs/rust/bin/rustc "$@" && cp "$out" "$known.$$" && mv "$known.$$" "$known"
 """
 # The security modules of Ubuntu's kernel, without Landlock.
 NO_LANDLOCK = "lsm=lockdown,capability,yama,integrity,apparmor"
@@ -192,12 +203,22 @@ def programs_image(sandbox, root, bin_dir, tests):
     rust = Path(sandbox.run(["rustc", "--print", "sysroot"], cwd=REPO)[0].decode().strip())
     std = "lib/rustlib/x86_64-unknown-linux-gnu/lib"
     for path in [rust / "bin/rustc", *(rust / "lib").glob("*.so*"), *(rust / std).iterdir()]:
-        if path.is_file() and not (path.parent.name == "lib" and path.suffix == ".rlib"
-                                   and path.name.startswith("librustc_")):
+        # Without the second copy of LLVM and the sanitizers.
+        if path.is_file() and not (path.parent == rust / std
+                                   and re.match("libLLVM|librustc-", path.name)):
             copy(path, stage / "rust" / path.relative_to(rust))
+    for path in (rust / std).with_name("bin").rglob("*"):
+        if path.is_file():
+            copy(path, stage / "rust" / path.relative_to(rust))
+    (stage / "bin/rustc").write_text(RUSTC)
+    (stage / "bin/rustc").chmod(0o755)
+    (stage / "compiled").mkdir()
+    source = root / "crates/entangle-runtime/tests/fixtures/limits_plugin.rs"
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    sandbox.run(["rustc", "--edition=2021", "-o", stage / "compiled" / digest, source], cwd=REPO)
     copy(Path(vm_guest.__file__), stage / "vm_guest.py")
     (stage / "options.json").write_text(json.dumps({"root": str(root)}))
-    sandbox.run(["chown", "-R", "1000:1000", tree])
+    sandbox.run(["chown", "-R", "1000:1000", tree, stage / "compiled"])
     image = sandbox.dir / "programs.img"
     ext4(sandbox, stage, image, 600)
     shutil.rmtree(stage)
@@ -207,6 +228,8 @@ def programs_image(sandbox, root, bin_dir, tests):
 def boot(sandbox, report, name, base, programs, options):
     """Run one part in a machine of its own, and add its results to the report."""
     release, append, part = PARTS[name]
+    if options.only:
+        append = f"{append} acceptance.only={','.join(options.only)}"
     results = options.work_dir / f"{name}.jsonl"
     console = options.work_dir / f"{name}.console"
     results.write_text("")
@@ -216,7 +239,7 @@ def boot(sandbox, report, name, base, programs, options):
     shown = 0
     end = time.monotonic() + options.timeout * 60
     with console.open("wb") as out:
-        machine = sandbox.spawn(["nice", "-n", "15", *command], stdin=subprocess.DEVNULL,
+        machine = sandbox.spawn(command, stdin=subprocess.DEVNULL,
                                 stdout=out, stderr=out,
                                 env={**os.environ, "TMPDIR": str(sandbox.dir)})
         try:
@@ -281,6 +304,9 @@ def main():
                              "temporary files (default: target/acceptance-vm)")
     parser.add_argument("--part", action="append", choices=PARTS,
                         help="run only this part; can be repeated")
+    parser.add_argument("--only", action="append", metavar="PROGRAM",
+                        help="run only this test program in the parts that run tests, for "
+                             "example native_limits; can be repeated")
     parser.add_argument("--cpus", type=int, default=2)
     parser.add_argument("--memory", type=int, default=MEMORY_MB, metavar="MIB")
     parser.add_argument("--timeout", type=int, default=90, metavar="MINUTES",

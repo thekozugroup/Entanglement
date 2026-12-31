@@ -88,9 +88,10 @@ def documented_profile(markdown):
 
 
 class Guest:
-    def __init__(self, out, root):
+    def __init__(self, out, root, only=()):
         self.out = out
         self.root = root
+        self.only = only
         self.log = []
 
     def send(self, **record):
@@ -134,7 +135,9 @@ class Guest:
     def in_unit(self, argv, properties=(), env=None, cwd=None, timeout=1800):
         """Run a program as the ordinary user in a transient service, as the job
         `cgroup` does."""
-        env = {"PATH": f"{DISK}/bin:{DISK}/rust/bin:/usr/bin:/bin", "HOME": f"/home/{USER}",
+        env = {"PATH": f"{DISK}/bin:/usr/bin:/bin", "HOME": f"/home/{USER}",
+               # Cargo sets it for the tests of the CLI.
+               "CARGO_BIN_EXE_entangle": str(self.root / "target/debug/entangle"),
                **(env or {})}
         unit = f"acceptance-{time.monotonic_ns()}.service"
         command = ["systemd-run", "--quiet", "--wait", "--pipe", "--collect", f"--unit={unit}",
@@ -161,6 +164,9 @@ class Guest:
         expect(finished(text), "the test program did not come to its end")
         broken = []
         for test in failed:
+            if len(failed) > 5:  # not a matter of time
+                broken.append(test)
+                continue
             again = sum(parse_tests(run("--exact", test))[0] == [test] for _ in range(3))
             if again < 3:
                 broken.append(f"{test} (alone {again} of 3)")
@@ -179,6 +185,8 @@ class Guest:
     def test_programs(self, label, programs, properties, env):
         for crate, names in programs.items():
             for name in names:
+                if self.only and name not in self.only:
+                    continue
                 self.check(f"{label}: {crate} {name}",
                            lambda c=crate, n=name: self.test_program(c, n, properties, env))
 
@@ -211,6 +219,15 @@ class Guest:
     def journal(self):
         return self.run(["journalctl", "-u", "entangled", "--no-pager", "-o", "cat"])[1]
 
+    def warnings(self):
+        """What the last start of the daemon said about native plugins."""
+        lines = self.journal().split("entangled starting")[-1].splitlines()
+        found = []
+        for line in lines:
+            if '"level":"WARN"' in line or "limits of native" in line:
+                found.append(json.loads(line)["fields"])
+        return " | ".join(f"{f.get('message')} {f.get('sandbox', '')}".strip() for f in found)
+
     def answers(self):
         self.wait("the daemon answers",
                   lambda: self.service("plugins", "list", ok=False)[0] == 0)
@@ -242,13 +259,20 @@ class Guest:
 
     def packages(self):
         self.service("plugins", "load", self.example())
-        probe = Path(SERVICE_HOME) / "probe"
-        probe.mkdir()
-        (probe / "entangle.toml").write_text(
-            '[plugin]\nid = "PUBLISHER_PLACEHOLDER/probe@0.1.0"\nversion = "0.1.0"\n'
-            'tier = 5\nruntime = "native"\ndescription = "acceptance test"\n\n[capabilities]\n\n'
-            '[limits]\nmemory-mb = 256\nmax-processes = 20\ncpu-time-secs = 20\n')
-        self.service("plugins", "load", self.package("probe", "testchild"))
+        self.service("plugins", "load", self.testchild(
+            "probe", "\n[limits]\nmemory-mb = 256\nmax-processes = 20\ncpu-time-secs = 20\n"))
+
+    def networked(self):
+        return self.testchild("networked", '"net.wan" = { hosts = ["example.com:443"] }\n')
+
+    def testchild(self, name, tables):
+        """The helper program of the sandbox tests as a plugin."""
+        directory = Path(SERVICE_HOME) / name
+        directory.mkdir()
+        (directory / "entangle.toml").write_text(
+            f'[plugin]\nid = "PUBLISHER_PLACEHOLDER/{name}@0.1.0"\nversion = "0.1.0"\n'
+            f'tier = 5\nruntime = "native"\ndescription = "acceptance test"\n\n[capabilities]\n{tables}')
+        return self.package(name, "testchild")
 
     def call(self, plugin, request, ok=True, timeout_ms=120000):
         status, text = self.service("plugins", "invoke", plugin, "--input", request,
@@ -403,6 +427,7 @@ class Guest:
                    lambda: self.stop_during(["systemctl", "restart", "entangled"]))
         self.answers()
         self.check("B: stop while a call runs", self.stopped)
+        self.check("B: an agent session in a unit of the user", self.session_of_a_user)
 
     # The parts
 
@@ -422,8 +447,10 @@ class Guest:
                                    self.root / "crates/entangle-runtime")
             passed, failed, _ = parse_tests(text)
             expect(finished(text), "the test program did not come to its end")
-            expect("a_call_runs_in_a_group_or_not_at_all" in failed, f"passed: {passed}")
-            return f"{len(failed)} fail"
+            required = "ENTANGLE_REQUIRE_CGROUP_TESTS=1, but "
+            expect("a_call_runs_in_a_group_or_not_at_all" in failed and required in text,
+                   f"passed: {passed}")
+            return next(line for line in text.splitlines() if required in line)[:200]
         self.check("A: without delegation the tests fail and do not skip", without)
 
     def ubuntu_part(self):
@@ -445,7 +472,15 @@ class Guest:
                    lambda: expect("hello" in self.call("native-echo", "hello"), "no echo"))
         self.check("C: a call has a group with its limits", self.limits_of_a_call)
         self.check("C: doctor with the default of Ubuntu", lambda: say("restricted") and "")
+        net = self.networked()
+
+        def refused():
+            status, text = self.service("plugins", "load", net, ok=False)
+            expect(status != 0 and "ENTANGLE-E0672" in text, text)
+            return next(line for line in text.splitlines() if "ENTANGLE-E0672" in line)[:200]
+        self.check("C: a plugin with a network grant is refused", refused)
         self.check("C: an agent with the default of Ubuntu", lambda: self.agent("restricted"))
+        self.note("journal restricted", self.warnings())
 
         def profile():
             text = documented_profile((self.root / "docs/operations.md").read_text())
@@ -463,22 +498,54 @@ class Guest:
         self.check("C: doctor with the profile", lambda: say("with profile") and "")
         self.check("C: native-echo answers with the profile",
                    lambda: expect("hello" in self.call("native-echo", "hello"), "no echo"))
+        self.check("C: a plugin with a network grant loads with the profile",
+                   lambda: self.service("plugins", "load", net) and "")
         self.check("C: an agent with the profile", lambda: self.agent("with profile"))
-        self.check("C: journal of the unit", lambda: self.journal() and "")
+        self.note("journal with the profile", self.warnings())
 
-    def agent(self, where):
-        """`entangle agent run` with a shell script as the agent."""
-        home = Path(f"/home/{USER}")
-        project = home / f"project-{time.monotonic_ns()}"
+    def agent_command(self, script):
+        """A project of the ordinary user, and the command that starts a session
+        there with a shell script as the agent."""
+        project = Path(f"/home/{USER}/project-{time.monotonic_ns()}")
         project.mkdir()
         (project / ".git").mkdir()
         (project / "mcp.json").write_text("{}")
-        script = project / "agent.sh"
-        script.write_text("#!/bin/sh\necho agent-runs\nls /sys/class/net\n")
-        script.chmod(0o755)
+        agent = project / "agent.sh"
+        agent.write_text(f"#!/bin/sh\n{script}\n")
+        agent.chmod(0o755)
         self.run(["chown", "-R", USER, project])
-        argv = ["/usr/local/bin/entangle", "agent", "run", "claude-code",
-                "--config", project / "mcp.json", "--bin", script]
+        return project, ["/usr/local/bin/entangle", "agent", "run", "claude-code",
+                         "--config", project / "mcp.json", "--bin", agent]
+
+    def session_of_a_user(self):
+        """The command of docs/agents.md, "Limits of a session", without a
+        terminal: the user's own systemd gives the control group."""
+        # Two processes, each below the limit.
+        half = "head -c 80000000 /dev/zero | tail -c 80000000 | wc -c"
+        project, argv = self.agent_command(
+            f"setsid sleep 4242 &\necho agent-runs\n({half}) &\none=$!\n({half}) &\n"
+            "wait $one $!\nexit 0")
+        uid = os.stat(f"/home/{USER}").st_uid
+        self.run(["systemctl", "start", f"user@{uid}.service"])
+        _, text = self.run(
+            ["sudo", "-u", USER, "env", f"HOME=/home/{USER}", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+             "systemd-run", "--user", "--pipe", "--wait", "--quiet", "--same-dir",
+             "-p", "Delegate=pids memory", "-p", "DelegateSubgroup=cli",
+             *argv, "--sandbox-cgroup", "--sandbox-max-cpu-secs", "36000",
+             "--sandbox-max-memory-mb", "100", "--sandbox-max-processes", "50"], cwd=project)
+        expect("agent-runs" in text, text)
+        expect("no control group" not in text, text)
+        self.note("agent in a unit of the user", " | ".join(
+            line for line in text.splitlines() if line.startswith(("sandbox", "warning", "limits"))))
+        killed = next((line for line in text.splitlines() if "at its memory limit" in line), None)
+        expect(killed, "the session does not say that its memory limit was reached")
+        left = subprocess.run(["pgrep", "-f", "sleep 4242"], stdout=subprocess.PIPE, check=False)
+        expect(left.returncode == 1, "a process of the session still runs")
+        return killed[:200]
+
+    def agent(self, where):
+        """`entangle agent run` where the host has these settings."""
+        project, argv = self.agent_command("echo agent-runs\nls /sys/class/net")
         status, text = self.in_unit(argv, cwd=project)
         for line in text.splitlines():
             if line.startswith(("sandbox", "warning")):
@@ -508,7 +575,9 @@ PARTS = {"tests": Guest.tests_part, "unit": Guest.unit_part, "ubuntu": Guest.ubu
 
 def main():
     options = json.loads((DISK / "options.json").read_text())
-    parts = re.search(r"\bacceptance\.parts=(\S+)", Path("/proc/cmdline").read_text())[1]
+    line = Path("/proc/cmdline").read_text()
+    parts = re.search(r"\bacceptance\.parts=(\S+)", line)[1]
+    only = re.search(r"\bacceptance\.only=(\S+)", line)
     root = Path(options["root"])
     root.mkdir(parents=True, exist_ok=True)
     if root.parts[1] == "home":
@@ -518,7 +587,7 @@ def main():
         home.chmod(0o750)
     subprocess.run(["mount", "--bind", str(DISK / "tree"), str(root)], check=True)
     with PORT.open("w") as out:
-        guest = Guest(out, root)
+        guest = Guest(out, root, only[1].split(",") if only else ())
         guest.check("the machine starts", guest.facts)
         for part in parts.split(","):
             try:

@@ -124,7 +124,8 @@ sudo env PATH="$PATH" scripts/acceptance/vm.py
 | `no-landlock` | The tests of the sandbox, of native plugins and of agent sessions on a kernel started without Landlock, and what the unit does there |
 | `newer-kernel` | `tests` on the newest kernel of Ubuntu 24.04 (only with `--part newer-kernel`). The standard kernel 6.8 has Landlock ABI 4; the CPU time of a whole agent session needs ABI 6 |
 
-`--part` chooses parts and can be repeated. `--work-dir DIR` (default
+`--part` chooses parts and can be repeated; `--only native_limits` runs one test
+program of a part. `--work-dir DIR` (default
 `target/acceptance-vm`) holds the image, which is built once and takes 2 GB, the
 log of each machine and, during a run, the disk with the programs. `--bin-dir`
 names the `target/debug` of a checkout. The machine has 2 GB of memory and no
