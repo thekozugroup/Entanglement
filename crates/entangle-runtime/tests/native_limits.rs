@@ -328,10 +328,11 @@ async fn the_log_says_once_what_is_limited() {
 
     // A group without its controllers is no full limit either.
     let Some(test) = Delegated::new() else { return };
-    let parent = GroupParent::open(&test.dir).unwrap();
-    if parent.controllers().pids {
-        return;
-    }
+    // Nobody switches controllers on for the groups in the group of the test.
+    let inner = test.dir.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    assert!(support::mark(&inner));
+    let parent = GroupParent::open(&inner).unwrap();
     let log = log_of_two_loads(CgroupState::Ready(parent)).await;
     let line = log
         .lines()

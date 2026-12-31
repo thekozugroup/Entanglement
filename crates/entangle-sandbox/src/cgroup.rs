@@ -18,14 +18,16 @@
 //! ```text
 //! /sys/fs/cgroup/system.slice/entangled.service/   delegated, no processes
 //!   daemon/                                        this process
-//!   entangle.812.4711.17/                          one invocation
+//!   entangle.812.4026531836.4711.17/               one invocation
 //! ```
 //!
 //! # Names
-//! `entangle.<pid>.<start time>.<number>` names the process that owns the
-//! group. [`GroupParent::open`] removes the groups whose owner is gone, with
-//! everything that still runs in them. A group whose owner lives, or may live,
-//! stays, so two processes can share a parent.
+//! `entangle.<pid>.<PID namespace>.<start time>.<number>` names the process
+//! that owns the group. [`GroupParent::open`] removes the groups whose owner is
+//! gone, with everything that still runs in them. A group whose owner lives, or
+//! may live, stays, so two processes can share a parent. A process cannot tell
+//! whether one of another PID namespace lives, so those groups stay until the
+//! unit ends.
 //!
 //! # What it is not
 //! No limit on processor time per second (`cpu.max`), disk traffic or disk

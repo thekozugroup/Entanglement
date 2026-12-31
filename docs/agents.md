@@ -447,7 +447,8 @@ What is enforced:
   refused (it can create sockets unfiltered) and so is creating or joining
   namespaces, so tools that build their own sandbox from user namespaces
   (bubblewrap, Chromium's sandbox, rootless containers) do not work inside a
-  session.
+  session. A process can change its own resource limits (`ulimit`), but not those
+  of another one (`prlimit --pid`).
 * **Resource limits.** Core dumps are disabled. `--sandbox-max-memory-mb`
   (address space; off by default because JavaScript runtimes reserve very
   large virtual regions), `--sandbox-max-open-files`, `--sandbox-max-cpu-secs`
@@ -540,7 +541,8 @@ Flags:
 ### Limits of a session
 
 All of these are off by default. An option wins over its key in your own
-`~/.entangle/config.toml`; a file that cannot be read stops the session.
+`~/.entangle/config.toml`. A file that cannot be read, or has a section or a key
+that is not known, stops the session.
 
 | Option | Key in `[agent]` | Limit |
 |---|---|---|
@@ -564,6 +566,12 @@ group:
   the session; the end of the session says how many it ended;
 * every process ends with the session, also one that the agent left running in
   the background.
+
+The `entangle` process counts the CPU time and ends the group; the kernel enforces
+the other two limits by itself. On a kernel with Landlock below ABI 6 (before Linux
+6.12) nothing keeps the agent from stopping or ending that process. The CPU time then
+holds only for each process, and what runs in the background can go on after the
+session. A warning at the start says so.
 
 MCP servers are started by the gateway, outside the group, and are not counted.
 Neither is a process that somebody else starts for the agent, which needs

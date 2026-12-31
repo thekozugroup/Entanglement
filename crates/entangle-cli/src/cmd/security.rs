@@ -772,6 +772,14 @@ async fn silent_daemon() -> Option<String> {
 async fn validate() -> Result<i32> {
     // First the whole file, not just the tier ceiling.
     let cfg = checked_config()?;
+    // Not in `checked_config`: `config reload` changes what the daemon does, and
+    // the daemon ignores these values.
+    crate::cmd::agent_limits::SessionLimits::check(&cfg.agent).with_context(|| {
+        format!(
+            "`entangle agent run` would refuse {}",
+            config::config_path().display()
+        )
+    })?;
     let new = cfg.security.max_tier_allowed;
     let (affected, against) = match rpc_client().security_plan_max_tier(new as u8).await {
         Ok(p) => (

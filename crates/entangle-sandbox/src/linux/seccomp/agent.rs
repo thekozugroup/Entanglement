@@ -2,7 +2,7 @@
 //!
 //! Narrower than the native-plugin program in the parent module: an agent
 //! is an interactive tool that runs shells, so process groups, sessions,
-//! keyrings and resource calls are left alone. What it refuses:
+//! keyrings and priorities are left alone. What it refuses:
 //!
 //! ```text
 //!   arch != native            -> KILL_PROCESS   (no i386/x32 bypass)
@@ -11,6 +11,7 @@
 //!   nr == clone3              -> ERRNO(ENOSYS)  (libc falls back to clone)
 //!   nr == setns               -> ERRNO(EPERM)
 //!   nr == unshare|clone with a CLONE_NEW* flag -> ERRNO(EPERM)
+//!   nr == prlimit64 on pid != 0   -> ERRNO(EPERM)   (limits of other processes)
 //!   nr == ioctl:
 //!     request is TIOCSTI | TIOCLINUX  -> ERRNO(EPERM)   (terminal input injection)
 //!     otherwise                       -> ALLOW
@@ -34,9 +35,9 @@
 //! ```
 
 use super::{
-    deny, deny_fast_open, flags_block, guarded, jump, socket_block, stmt, Arch, Filter, Sockets,
-    CSIGNAL, JEQ_K, LD_W_ABS, NAMESPACE_FLAGS, NATIVE, OFF_ARCH, OFF_ARG1_LO, OFF_NR, RET_ALLOW,
-    RET_ENOSYS, RET_EPERM, RET_K, RET_KILL_PROCESS, X32_SYSCALL_BIT,
+    deny, deny_fast_open, flags_block, guarded, jump, self_only_block, socket_block, stmt, Arch,
+    Filter, Sockets, CSIGNAL, JEQ_K, LD_W_ABS, NAMESPACE_FLAGS, NATIVE, OFF_ARCH, OFF_ARG1_LO,
+    OFF_NR, RET_ALLOW, RET_ENOSYS, RET_EPERM, RET_K, RET_KILL_PROCESS, X32_SYSCALL_BIT,
 };
 
 const JGE_K: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
@@ -127,6 +128,9 @@ pub(crate) fn assemble(arch: Arch, sockets: AgentSockets) -> Vec<libc::sock_filt
     deny(&mut p, nr.setns, RET_EPERM);
     guarded(&mut p, nr.unshare, &flags_block(NAMESPACE_FLAGS));
     guarded(&mut p, nr.clone, &flags_block(NAMESPACE_FLAGS & !CSIGNAL));
+    // The process that counts the CPU time of the session runs as the same
+    // user, and Landlock does not hook this call. `ulimit` uses pid 0.
+    guarded(&mut p, nr.prlimit64, &self_only_block());
     guarded(&mut p, ioctl_nr(arch), &ioctl_block());
     let [socket, pair] = sockets.rules();
     guarded(&mut p, nr.socket, &socket_block(&socket));
@@ -347,18 +351,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn limits_of_other_processes_are_refused() {
+        for arch in [X86_64, AARCH64] {
+            let p = assemble(arch, AgentSockets::default());
+            let on = |pid: u32| run(&p, arch.audit_arch, arch.nr.prlimit64, pid, 0);
+            assert_eq!(on(0), RET_ALLOW);
+            assert_eq!(on(1234), RET_EPERM);
+        }
+    }
+
     /// Unlike the native-plugin program: job control and sessions work.
     #[test]
     fn process_groups_sessions_and_everything_else_are_allowed() {
         let a = X86_64;
         let p = assemble(a, AgentSockets::default());
-        for nr in [
-            a.nr.setsid,
-            a.nr.setpgid,
-            a.nr.keyctl,
-            a.nr.prlimit64,
-            a.nr.setpriority,
-        ] {
+        for nr in [a.nr.setsid, a.nr.setpgid, a.nr.keyctl, a.nr.setpriority] {
             assert_eq!(run(&p, a.audit_arch, nr, 1234, 0), RET_ALLOW, "nr {nr}");
         }
         assert_eq!(run(&p, a.audit_arch, 0, 0, 0), RET_ALLOW); // read

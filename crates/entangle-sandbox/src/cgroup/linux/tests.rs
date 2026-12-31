@@ -245,14 +245,17 @@ fn only_groups_of_dead_owners_are_swept() {
 
     let mut gone = Command::new("/bin/true").spawn().unwrap();
     gone.wait().unwrap();
-    let dead = format!("entangle.{}.1.0", gone.id());
+    let dead = format!("entangle.{}.{}.1.0", gone.id(), me.namespace);
     // The number of a dead process that a new process has now.
-    let reused = format!("entangle.{}.{}.0", me.pid, me.started + 1);
+    let reused = format!("entangle.{}.{}.{}.0", me.pid, me.namespace, me.started + 1);
     let stale = [dead.clone(), reused];
     let stay = [
-        format!("entangle.{}.{}.7", me.pid, me.started),
+        format!("entangle.{}.{}.{}.7", me.pid, me.namespace, me.started),
+        // Owners that this process cannot see.
+        format!("entangle.{}.{}.1.0", gone.id(), me.namespace + 1),
+        format!("entangle.{}.{}.1.0", me.pid, me.namespace + 1),
         "daemon".to_owned(),
-        "entangle.x.1.0".to_owned(),
+        "entangle.x.1.1.0".to_owned(),
         format!("{dead}.1"),
     ];
     for name in stale.iter().chain(&stay) {
@@ -395,27 +398,71 @@ fn only_the_own_limit_of_the_group_counts_as_its_memory_limit() {
 #[test]
 fn names_of_other_things_are_not_owners() {
     assert_eq!(
-        Owner::of("entangle.812.4711.17"),
+        Owner::of("entangle.812.4026531836.4711.17"),
         Some(Owner {
             pid: 812,
+            namespace: 4_026_531_836,
             started: 4711
         })
     );
     for name in [
         "daemon",
-        "entangle.812.4711",
-        "entangle.812.4711.17.1",
-        "entangle.812.4711.",
-        "entangle.+812.4711.1",
-        "entangle.-1.4711.1",
-        "entangle.0.4711.1",
-        "entangle.99999999999.1.1",
-        "entangle.1.2./",
-        "xentangle.812.4711.17",
+        "entangle.812.5.4711",
+        "entangle.812.5.4711.17.1",
+        "entangle.812.5.4711.",
+        "entangle.+812.5.4711.1",
+        "entangle.-1.5.4711.1",
+        "entangle.0.5.4711.1",
+        "entangle.812.x.4711.1",
+        "entangle.99999999999.5.1.1",
+        "entangle.1.5.2./",
+        "xentangle.812.5.4711.17",
         "..",
     ] {
         assert_eq!(Owner::of(name), None, "{name}");
     }
+}
+
+/// Needs no control group.
+#[test]
+fn an_owner_of_another_pid_namespace_is_never_gone() {
+    let me = Owner::this_process().unwrap();
+    let mut child = Command::new("/bin/true").spawn().unwrap();
+    child.wait().unwrap();
+    let dead = libc::pid_t::try_from(child.id()).unwrap();
+    for (pid, namespace, started, gone) in [
+        (me.pid, me.namespace, me.started, false),
+        (me.pid, me.namespace, me.started + 1, true),
+        (dead, me.namespace, 1, true),
+        (me.pid, me.namespace + 1, me.started + 1, false),
+        (dead, me.namespace + 1, 1, false),
+    ] {
+        let owner = Owner {
+            pid,
+            namespace,
+            started,
+        };
+        assert_eq!(owner.is_gone(), gone, "{owner:?}");
+    }
+}
+
+/// The number in the name tells two namespaces apart.
+#[test]
+fn a_new_pid_namespace_has_another_number() {
+    let inside = Command::new("unshare")
+        .args(["--user", "--map-current-user", "--pid", "--fork"])
+        .args(["--mount-proc", "stat", "-L", "-c", "%i"])
+        .arg("/proc/self/ns/pid")
+        .output();
+    let inside = match inside {
+        Ok(out) if out.status.success() => String::from_utf8(out.stdout).unwrap(),
+        other => {
+            eprintln!("skipping: no PID namespace can be made here: {other:?}");
+            return;
+        }
+    };
+    let inside: u64 = inside.trim().parse().unwrap();
+    assert_ne!(inside, Owner::this_process().unwrap().namespace);
 }
 
 #[test]

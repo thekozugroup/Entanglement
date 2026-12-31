@@ -583,8 +583,14 @@ fn group_limits(limits: &ResourceLimits, mechanism: &Mechanism) -> GroupLimits {
 /// differs between two plugins with the same plan and limits.
 ///
 /// `true` when a group limits processes and memory, or nobody asked for one
-/// and the processes are limited all the same.
-fn describe_limits(limits: &ResourceLimits, plan: &Plan, groups: &CgroupState) -> (bool, String) {
+/// and the processes are limited all the same. Only on `linux` is there a limit
+/// of the address space.
+fn describe_limits(
+    limits: &ResourceLimits,
+    plan: &Plan,
+    groups: &CgroupState,
+    linux: bool,
+) -> (bool, String) {
     let on = groups.parent().map(|p| p.controllers()).unwrap_or_default();
     let mib = |bytes: Option<u64>| match bytes {
         Some(b) => format!("{} MiB", b >> 20),
@@ -601,7 +607,9 @@ fn describe_limits(limits: &ResourceLimits, plan: &Plan, groups: &CgroupState) -
         "for each process, NOT for all processes of a call together"
     };
     let memory = mib(limits.address_space_bytes);
-    let mut out = if on.memory || groups.parent().is_none() {
+    let mut out = if !linux {
+        format!("{processes}; memory NOT limited; CPU time {whole}")
+    } else if on.memory || groups.parent().is_none() {
         format!("{processes}; {memory} of memory and the CPU time {whole}")
     } else {
         format!("{processes}; {memory} of memory for each process; CPU time {whole}")
@@ -754,7 +762,8 @@ impl NativePlugin {
             );
         }
         if !config.limits_logged.swap(true, Ordering::Relaxed) {
-            let (complete, text) = describe_limits(&node, &plan, &config.groups);
+            let (complete, text) =
+                describe_limits(&node, &plan, &config.groups, cfg!(target_os = "linux"));
             if complete {
                 tracing::info!("limits of native plugins: {text}");
             } else {
@@ -1054,7 +1063,8 @@ mod tests {
         let landlock = || Mechanism::Landlock { abi: 7 };
         let limits = ResourceLimits::default();
         // Without a request for groups the command line says nothing of them.
-        let (complete, text) = describe_limits(&limits, &plan(true, landlock()), &CgroupState::Off);
+        let (complete, text) =
+            describe_limits(&limits, &plan(true, landlock()), &CgroupState::Off, true);
         assert!(complete, "{text}");
         assert_eq!(
             text,
@@ -1063,14 +1073,24 @@ mod tests {
              for all files together"
         );
         let (complete, text) =
-            describe_limits(&limits, &plan(false, landlock()), &CgroupState::Off);
+            describe_limits(&limits, &plan(false, landlock()), &CgroupState::Off, true);
         assert!(
             !complete && text.starts_with("processes NOT limited"),
             "{text}"
         );
         let refused = CgroupState::Unavailable("why".into());
-        let (complete, text) = describe_limits(&limits, &plan(true, landlock()), &refused);
+        let (complete, text) = describe_limits(&limits, &plan(true, landlock()), &refused, true);
         assert!(!complete && text.ends_with("; no cgroup: why"), "{text}");
+
+        // macOS: no limit of the address space, no control group.
+        let (complete, text) = describe_limits(&limits, &plan(false, landlock()), &refused, false);
+        assert!(!complete, "{text}");
+        assert_eq!(
+            text,
+            "processes NOT limited; memory NOT limited; CPU time for each process, NOT for all \
+             processes of a call together; 4096 MiB for each file, NOT for all files together; no \
+             cgroup: why"
+        );
 
         let note = "number of processes NOT limited";
         assert!(!describe_sandbox(&plan(true, landlock()), &refused).contains(note));

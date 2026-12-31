@@ -596,6 +596,33 @@ async fn a_plan_that_engages_nothing_changes_nothing() {
     assert_eq!(out, b"hi");
 }
 
+/// The process that counts the CPU time of a session runs as the same user. An
+/// agent can change its own limits and not those of that process.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cannot_change_the_limits_of_another_process() {
+    let plan = agent_plan(probe(), AgentAccess::default());
+    if !plan.seccomp {
+        eprintln!("skipping: no seccomp on this host ({})", plan.describe());
+        return;
+    }
+    let mut victim = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let limits = || std::fs::read_to_string(format!("/proc/{}/limits", victim.id())).unwrap();
+    let before = limits();
+    let project = dir();
+    let profile = AgentProfile::new(testchild(), project.path());
+    let other = call(&profile, &plan, &format!("prlimit:{}", victim.id())).await;
+    let own = call(&profile, &plan, "prlimit:0").await;
+    let after = limits();
+    victim.kill().unwrap();
+    victim.wait().unwrap();
+    assert_eq!(after, before);
+    assert_eq!(errno(other), libc::EPERM);
+    assert_eq!(text(own), "set");
+}
+
 #[test]
 fn a_missing_project_directory_fails_before_spawn() {
     let access = AgentAccess {

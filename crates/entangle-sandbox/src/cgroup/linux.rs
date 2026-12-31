@@ -75,10 +75,13 @@ fn start_time(pid: &str) -> Option<u64> {
     rest.split_whitespace().nth(19)?.parse().ok()
 }
 
-/// The name of a group: `entangle.<pid>.<start time>.<number>`.
+/// The name of a group:
+/// `entangle.<pid>.<PID namespace>.<start time>.<number>`.
 #[derive(Debug, PartialEq, Eq)]
 struct Owner {
     pid: libc::pid_t,
+    /// The inode of the namespace that `pid` is a number in.
+    namespace: u64,
     started: u64,
 }
 
@@ -90,9 +93,14 @@ impl Owner {
         }
         let started = start_time("self")
             .ok_or_else(|| io::Error::other("cannot read the start time of this process"))?;
+        let namespace = std::fs::metadata("/proc/self/ns/pid")?.ino();
         // SAFETY: cannot fail.
         let pid = unsafe { libc::getpid() };
-        Ok(OWNER.get_or_init(|| Owner { pid, started }))
+        Ok(OWNER.get_or_init(|| Owner {
+            pid,
+            namespace,
+            started,
+        }))
     }
 
     fn of(name: &str) -> Option<Owner> {
@@ -102,6 +110,7 @@ impl Owner {
         };
         let mut parts = name.strip_prefix("entangle.")?.split('.');
         let pid = number(parts.next()?)?;
+        let namespace = number(parts.next()?)?;
         let started = number(parts.next()?)?;
         number(parts.next()?)?;
         if pid == 0 || parts.next().is_some() {
@@ -109,18 +118,29 @@ impl Owner {
         }
         Some(Owner {
             pid: libc::pid_t::try_from(pid).ok()?,
+            namespace,
             started,
         })
     }
 
     /// `true` only when it is certain.
     fn is_gone(&self) -> bool {
+        // The number means another process in another PID namespace.
+        let Ok(me) = Self::this_process() else {
+            return false;
+        };
+        if self.namespace != me.namespace {
+            return false;
+        }
         // SAFETY: signal 0 only checks whether the process exists.
         let r = unsafe { libc::kill(self.pid, 0) };
         if r != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
             return true;
         }
-        start_time(&self.pid.to_string()).is_some_and(|t| t != self.started)
+        // `/proc` can be mounted for another PID namespace.
+        let own_proc = std::fs::read_link("/proc/self")
+            .is_ok_and(|link| link.as_os_str() == me.pid.to_string().as_str());
+        own_proc && start_time(&self.pid.to_string()).is_some_and(|t| t != self.started)
     }
 }
 
@@ -443,8 +463,9 @@ impl GroupParent {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let owner = Owner::this_process().map_err(failed("name the group"))?;
         let dir = self.dir.join(format!(
-            "entangle.{}.{}.{}",
+            "entangle.{}.{}.{}.{}",
             owner.pid,
+            owner.namespace,
             owner.started,
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

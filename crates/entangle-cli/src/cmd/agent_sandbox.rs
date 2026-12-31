@@ -20,12 +20,12 @@ use entangle_sandbox::{
 use std::path::{Path, PathBuf};
 
 /// Diagnostic override: `no-landlock` makes this process plan as if the
-/// kernel had no Landlock, `no-netns` as if it had no network namespaces, so
-/// the degraded paths can be exercised (and tested) on a kernel that has
-/// them. It can only remove a layer, and the
-/// degraded warning is printed as on a real such host. Honoured in debug
-/// builds only: in a release build a project's `.envrc` could otherwise
-/// switch the filesystem allowlist off.
+/// kernel had no Landlock, `no-netns` as if it had no network namespaces,
+/// `no-scopes` as if its Landlock could not restrict signals, so the degraded
+/// paths can be exercised (and tested) on a kernel that has them. It can only
+/// remove a layer, and the degraded warning is printed as on a real such host.
+/// Honoured in debug builds only: in a release build a project's `.envrc` could
+/// otherwise switch the filesystem allowlist off.
 #[cfg(debug_assertions)]
 pub(crate) const PROBE_ENV: &str = "ENTANGLE_AGENT_SANDBOX_PROBE";
 
@@ -59,6 +59,7 @@ pub(crate) fn host_support() -> HostSupport {
     match std::env::var(PROBE_ENV).as_deref() {
         Ok("no-landlock") => host.landlock_abi = None,
         Ok("no-netns") => host.net_namespace = false,
+        Ok("no-scopes") => host.landlock_abi = host.landlock_abi.map(|abi| abi.min(5)),
         _ => {}
     }
     host

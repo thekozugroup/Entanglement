@@ -156,9 +156,20 @@ fn check_config() -> CheckResult {
     };
     let checked = toml::from_str::<entangle_bin::config::Config>(&text)
         .map_err(|e| e.to_string().trim_end().to_owned())
-        .and_then(|cfg| cfg.validate().map_err(|e| format!("{e:#}")));
+        .and_then(|cfg| match cfg.validate() {
+            Ok(()) => Ok(cfg.agent),
+            Err(e) => Err(format!("{e:#}")),
+        });
     match checked {
-        Ok(()) => CheckResult::ok("config", path.display().to_string()),
+        Ok(agent) => match crate::cmd::agent_limits::SessionLimits::check(&agent) {
+            Ok(()) => CheckResult::ok("config", path.display().to_string()),
+            // The daemon ignores these values.
+            Err(e) => CheckResult::fail(
+                "config",
+                "`entangle agent run` would refuse this file",
+                format!("{}: {e:#}", path.display()),
+            ),
+        },
         Err(e) => CheckResult::fail(
             "config",
             "ENTANGLE-E0882: the daemon would refuse this file",
