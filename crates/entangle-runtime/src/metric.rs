@@ -60,7 +60,9 @@ pub struct MetricEntry {
     pub metric: LoadedMetric,
 }
 
-/// The node's verified metric components, keyed by artifact BLAKE3.
+/// The node's verified metric components, keyed by their full reference: the
+/// same component signed by another publisher, or packaged under another
+/// version, is a metric of its own.
 ///
 /// Cheap to share behind an `Arc`; all methods take `&self`.
 pub struct MetricRegistry {
@@ -69,7 +71,7 @@ pub struct MetricRegistry {
     /// Created on first load so a node that never verifies a
     /// `SemanticEquivalent` task never pays for a second engine.
     engine: Mutex<Option<HostEngine>>,
-    metrics: RwLock<HashMap<[u8; 32], MetricEntry>>,
+    metrics: RwLock<HashMap<MetricRef, MetricEntry>>,
     timeout_ms: u64,
     limits: ResourceLimits,
     /// `[plugins] disabled`: metric packages with a listed id are refused
@@ -144,7 +146,8 @@ impl MetricRegistry {
 
     /// Load and verify a signed metric package from `dir`.
     ///
-    /// Idempotent: loading the same artifact again returns the same reference.
+    /// Idempotent: loading the same package again returns the same reference
+    /// and does not compile it again.
     /// Reads files and compiles, and runs the `cosign` program under a cosign
     /// policy: async callers use `spawn_blocking`.
     pub fn load_from_dir(&self, dir: &Path) -> Result<MetricRef, IntegrityError> {
@@ -268,8 +271,8 @@ impl MetricRegistry {
             publisher_key: entry.public_key,
             artifact_blake3: *blake3::hash(wasm).as_bytes(),
         };
-        if let Some(existing) = self.metrics.read().get(&reference.artifact_blake3) {
-            return Ok(existing.reference.clone());
+        if self.contains(&reference) {
+            return Ok(reference);
         }
 
         let engine = self.engine()?;
@@ -284,7 +287,7 @@ impl MetricRegistry {
 
         self.metrics
             .write()
-            .entry(reference.artifact_blake3)
+            .entry(reference.clone())
             .or_insert(MetricEntry {
                 reference: reference.clone(),
                 metric,
@@ -316,10 +319,7 @@ impl MetricRegistry {
     /// Whether a verified component with `metric`'s exact BLAKE3 (and plugin
     /// id and key) is loaded.
     pub fn contains(&self, metric: &MetricRef) -> bool {
-        self.metrics
-            .read()
-            .get(&metric.artifact_blake3)
-            .is_some_and(|e| e.reference == *metric)
+        self.metrics.read().contains_key(metric)
     }
 
     /// The loaded reference whose plugin id is `id`, if exactly one is loaded.
@@ -367,8 +367,7 @@ impl MetricRegistry {
         let loaded = self
             .metrics
             .read()
-            .get(&metric.artifact_blake3)
-            .filter(|e| e.reference == *metric)
+            .get(metric)
             .map(|e| e.metric.clone())
             .ok_or_else(|| IntegrityError::MetricUnavailable {
                 metric: metric.plugin.to_string(),
@@ -391,12 +390,12 @@ impl MetricRegistry {
         Ok(distance)
     }
 
-    /// How many times the component `metric` names has been instantiated on
-    /// this node (0 if it is not loaded).
+    /// How many times `metric` has been instantiated on this node (0 if it is
+    /// not loaded).
     pub fn instantiations(&self, metric: &MetricRef) -> u64 {
         self.metrics
             .read()
-            .get(&metric.artifact_blake3)
+            .get(metric)
             .map_or(0, |e| e.metric.instantiations())
     }
 

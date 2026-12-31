@@ -837,9 +837,10 @@ publisher key must be in the **submitter's** keyring (`entangle keyring list`);
 anything else is refused with `ENTANGLE-E0307` before a single replica is
 sent. The daemon reads `keyring.toml` again when it loads a metric, when it
 accepts a task and before each comparison, so a key added or removed counts
-without a restart. The metric runs only on the submitter, at tier 2 (no
-filesystem, no network, 256 MiB memory, 10 s per comparison) — workers never
-load it.
+without a restart. The same component signed by another publisher, or packaged
+under another version, is a metric of its own and can be used beside the first.
+The metric runs only on the submitter, at tier 2 (no filesystem, no network,
+256 MiB memory, 10 s per comparison) — workers never load it.
 
 ### What the verifier refuses
 
