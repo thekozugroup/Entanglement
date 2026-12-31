@@ -19,8 +19,56 @@ struct DiskFormat {
     peers: Vec<TrustedPeer>,
 }
 
-/// Every peer on the allowlist, by id.
-type PeerMap = HashMap<PeerId, TrustedPeer>;
+/// What the allowlist file holds.
+#[derive(Clone, Default)]
+pub(crate) struct Allowlist {
+    /// The usable entries, by id.
+    pub(crate) peers: HashMap<PeerId, TrustedPeer>,
+    /// The entries whose key does not belong to their id. They admit nobody.
+    /// They are kept, also when the file is written again, because they may
+    /// name a revoked peer.
+    damaged: Vec<TrustedPeer>,
+}
+
+impl Allowlist {
+    /// Whether the entry of `id` keeps it from connecting. A usable entry
+    /// decides. Without one, a damaged entry denies the peer that its id
+    /// names and the peer that its key belongs to, because either of the two
+    /// can be the damaged part.
+    fn denies(&self, id: &PeerId) -> bool {
+        let names = |p: &TrustedPeer| {
+            let key = p.public_key_bytes();
+            p.peer_id == *id || key.is_some_and(|k| PeerId::from_public_key_bytes(&k) == *id)
+        };
+        match self.peers.get(id) {
+            Some(peer) => !peer.trust.may_connect(),
+            None => self.damaged.iter().any(names),
+        }
+    }
+
+    /// The entry recorded under `id`, usable or damaged, for an operation
+    /// that replaces or removes it. If there is more than one, it carries the
+    /// revocation ids of all, so that no issued token is forgotten.
+    pub(crate) fn record(&self, id: &PeerId) -> Option<TrustedPeer> {
+        let damaged = self.damaged.iter().filter(|p| p.peer_id == *id);
+        let mut entries = self.peers.get(id).into_iter().chain(damaged);
+        let mut record = entries.next()?.clone();
+        for token in entries.flat_map(|p| &p.issued_token_revocation_ids) {
+            if !record.issued_token_revocation_ids.contains(token) {
+                record.issued_token_revocation_ids.push(token.clone());
+            }
+        }
+        Some(record)
+    }
+
+    /// Remove every entry recorded under `id`.
+    fn remove(&mut self, id: &PeerId) -> Option<TrustedPeer> {
+        let record = self.record(id);
+        self.peers.remove(id);
+        self.damaged.retain(|p| p.peer_id != *id);
+        record
+    }
+}
 
 /// Thread-safe, optionally-persistent peer allowlist.
 ///
@@ -38,8 +86,8 @@ pub struct PeerStore {
 
 enum Backing {
     /// In-memory only (useful in tests).
-    Memory(RwLock<Arc<PeerMap>>),
-    File(FileCache<PeerMap>),
+    Memory(RwLock<Arc<Allowlist>>),
+    File(FileCache<Allowlist>),
 }
 
 impl PeerStore {
@@ -66,7 +114,7 @@ impl PeerStore {
                 for skipped in &loaded.skipped {
                     tracing::warn!("{skipped}");
                 }
-                Ok(loaded.map)
+                Ok(loaded.list)
             }))),
         })
     }
@@ -80,16 +128,16 @@ impl PeerStore {
     }
 
     /// The allowlist as it is now, or [`PeerStoreError::Unusable`].
-    pub(crate) fn current(&self) -> Result<Arc<PeerMap>, PeerStoreError> {
+    pub(crate) fn current(&self) -> Result<Arc<Allowlist>, PeerStoreError> {
         match &*self.backing {
-            Backing::Memory(map) => Ok(Arc::clone(&map.read())),
+            Backing::Memory(list) => Ok(Arc::clone(&list.read())),
             Backing::File(file) => file.current(),
         }
     }
 
     /// [`PeerStore::current`], with nobody on it when the file is unusable
     /// (the cache has logged that).
-    fn current_or_deny(&self) -> Arc<PeerMap> {
+    fn current_or_deny(&self) -> Arc<Allowlist> {
         self.current().unwrap_or_default()
     }
 
@@ -105,6 +153,7 @@ impl PeerStore {
     /// peer and while the file is unusable.
     pub fn may_execute(&self, peer_id: &PeerId) -> bool {
         self.current_or_deny()
+            .peers
             .get(peer_id)
             .is_some_and(|p| p.trust.may_execute())
     }
@@ -114,23 +163,24 @@ impl PeerStore {
     /// the file is unusable.
     pub fn may_connect(&self, peer_id: &PeerId) -> bool {
         self.current_or_deny()
+            .peers
             .get(peer_id)
             .is_some_and(|p| p.trust.may_connect())
     }
 
-    /// Whether `peer_id` is listed as revoked. `true` also while the file is
-    /// unusable, because it could name the peer; `false` for an unknown peer.
+    /// Whether `peer_id` is listed as revoked. `true` also for a peer whose
+    /// only entry is damaged (its key does not belong to its id), and while
+    /// the file is unusable, because it could name the peer; `false` for an
+    /// unknown peer.
     pub fn is_revoked(&self, peer_id: &PeerId) -> bool {
-        self.current().map_or(true, |map| {
-            map.get(peer_id).is_some_and(|p| !p.trust.may_connect())
-        })
+        self.current().map_or(true, |list| list.denies(peer_id))
     }
 
     /// The record of `peer_id` if it may run work, else the reason why not
     /// ([`PeerStoreError::NotTrusted`], [`PeerStoreError::Unusable`]).
     pub fn require_executor(&self, peer_id: &PeerId) -> Result<TrustedPeer, PeerStoreError> {
-        let map = self.current()?;
-        let reason = match map.get(peer_id) {
+        let list = self.current()?;
+        let reason = match list.peers.get(peer_id) {
             Some(p) if p.trust.may_execute() => return Ok(p.clone()),
             Some(p) if p.trust.may_connect() => {
                 "it is paired as an observer, which may connect and be queried but not run work"
@@ -153,50 +203,62 @@ impl PeerStore {
     /// [`PeerStore::trusted_count`], or [`PeerStoreError::Unusable`]: for a
     /// caller that must tell "nobody is trusted" from "nobody can be".
     pub fn try_trusted_count(&self) -> Result<usize, PeerStoreError> {
-        let peers = self.current()?;
-        Ok(peers.values().filter(|p| p.trust.may_execute()).count())
+        let list = self.current()?;
+        Ok(list
+            .peers
+            .values()
+            .filter(|p| p.trust.may_execute())
+            .count())
     }
 
     /// Add or replace a peer (last-write-wins on `peer_id` collision).
     pub fn add(&self, peer: TrustedPeer) -> Result<(), PeerStoreError> {
-        self.locked_mutate(|map| {
-            map.insert(peer.peer_id, peer);
+        self.locked_mutate(|list| {
+            list.remove(&peer.peer_id);
+            list.peers.insert(peer.peer_id, peer);
             Ok(())
         })
     }
 
-    /// Remove a peer by id.  Returns the removed entry, if any.
+    /// Remove a peer by id, also one whose entry is damaged.  Returns the
+    /// removed entry, if any.
     pub fn remove(&self, peer_id: &PeerId) -> Result<Option<TrustedPeer>, PeerStoreError> {
-        self.locked_mutate(|map| Ok(map.remove(peer_id)))
+        self.locked_mutate(|list| Ok(list.remove(peer_id)))
     }
 
-    /// Retrieve a peer by id, whatever its trust level.
+    /// Retrieve a peer by id, whatever its trust level. A damaged entry is
+    /// not found.
     pub fn get(&self, peer_id: &PeerId) -> Option<TrustedPeer> {
-        self.current_or_deny().get(peer_id).cloned()
+        self.current_or_deny().peers.get(peer_id).cloned()
     }
 
     /// Return all peers in an unspecified order.
     pub fn list(&self) -> Vec<TrustedPeer> {
-        self.current_or_deny().values().cloned().collect()
+        self.current_or_deny().peers.values().cloned().collect()
     }
 
     /// `true` when no peers are present.
     pub fn is_empty(&self) -> bool {
-        self.current_or_deny().is_empty()
+        self.current_or_deny().peers.is_empty()
     }
 
     /// Number of peers in the store.
     pub fn len(&self) -> usize {
-        self.current_or_deny().len()
+        self.current_or_deny().peers.len()
     }
 
     /// Flip a peer's trust level to [`TrustLevel::Revoked`].
     pub fn revoke(&self, peer_id: &PeerId) -> Result<(), PeerStoreError> {
-        self.locked_mutate(|map| {
-            let entry = map
-                .get_mut(peer_id)
-                .ok_or_else(|| PeerStoreError::NotFound(peer_id.to_hex()))?;
-            entry.trust = TrustLevel::Revoked;
+        self.locked_mutate(|list| {
+            let damaged = list.damaged.iter_mut().filter(|p| p.peer_id == *peer_id);
+            let mut found = false;
+            for entry in list.peers.get_mut(peer_id).into_iter().chain(damaged) {
+                entry.trust = TrustLevel::Revoked;
+                found = true;
+            }
+            if !found {
+                return Err(PeerStoreError::NotFound(peer_id.to_hex()));
+            }
             Ok(())
         })
     }
@@ -205,8 +267,8 @@ impl PeerStore {
     ///
     /// No-ops (without error) if the peer is not in the store.
     pub fn touch_last_seen(&self, peer_id: &PeerId) -> Result<(), PeerStoreError> {
-        self.locked_mutate(|map| {
-            if let Some(entry) = map.get_mut(peer_id) {
+        self.locked_mutate(|list| {
+            if let Some(entry) = list.peers.get_mut(peer_id) {
                 entry.last_seen_at = Some(
                     SystemTime::now()
                         .duration_since(SystemTime::UNIX_EPOCH)
@@ -230,20 +292,20 @@ impl PeerStore {
     /// changes (each `save` rewrites the whole file). The cache follows the
     /// saved file, so a failed save changes nothing. The file of another user
     /// is refused ([`PeerStoreError::Unwritable`]). For in-memory stores it
-    /// simply mutates the map.
+    /// simply mutates the list.
     pub(crate) fn locked_mutate<F, R>(&self, f: F) -> Result<R, PeerStoreError>
     where
-        F: FnOnce(&mut PeerMap) -> Result<R, PeerStoreError>,
+        F: FnOnce(&mut Allowlist) -> Result<R, PeerStoreError>,
     {
         let path = match &*self.backing {
-            Backing::Memory(map) => return f(Arc::make_mut(&mut map.write())),
+            Backing::Memory(list) => return f(Arc::make_mut(&mut list.write())),
             Backing::File(file) => file.path(),
         };
         // Serialize concurrent writers; released when `_lock` drops.
         let _lock = lock_own_file(path)?;
-        let mut map = load(path)?.map;
-        let result = f(&mut map)?;
-        save_map(path, &map)?;
+        let mut list = load(path)?.list;
+        let result = f(&mut list)?;
+        save(path, &list)?;
         Ok(result)
     }
 }
@@ -264,11 +326,10 @@ pub(crate) fn lock_own_file(path: &Path) -> Result<FileLock, PeerStoreError> {
         })
 }
 
-/// The usable entries of an allowlist file, and one message per entry that
-/// was skipped.
+/// An allowlist file, and one message per damaged entry.
 #[derive(Default)]
 struct Loaded {
-    map: PeerMap,
+    list: Allowlist,
     skipped: Vec<String>,
 }
 
@@ -283,8 +344,8 @@ fn load(path: &Path) -> Result<Loaded, PeerStoreError> {
 /// Parse and validate an allowlist.
 ///
 /// Entries whose `public_key_hex` does not decode to a 32-byte key that
-/// derives to their recorded `peer_id` are skipped rather than failing the
-/// whole load, so a single corrupt entry denies only the peer it names.
+/// derives to their recorded `peer_id` do not fail the whole load: they are
+/// kept apart, so a single corrupt entry denies only the peers it names.
 /// Malformed TOML is [`PeerStoreError::Parse`].
 fn parse(bytes: &[u8]) -> Result<Loaded, PeerStoreError> {
     let parsed: DiskFormat = from_toml(bytes)?;
@@ -292,12 +353,17 @@ fn parse(bytes: &[u8]) -> Result<Loaded, PeerStoreError> {
     for peer in parsed.peers {
         match peer.validate() {
             Ok(()) => {
-                loaded.map.insert(peer.peer_id, peer);
+                loaded.list.peers.insert(peer.peer_id, peer);
             }
-            Err(e) => loaded.skipped.push(format!(
-                "skipping peer {} with invalid id/key: {e}",
-                peer.peer_id.to_hex()
-            )),
+            Err(e) => {
+                let id = peer.peer_id.to_hex();
+                loaded.skipped.push(format!(
+                    "skipping peer {id} with invalid id/key: {e}. It is refused like a revoked \
+                     peer: correct the entry, pair the peer again, or remove it with \
+                     `entangle peers remove {id}`"
+                ));
+                loaded.list.damaged.push(peer);
+            }
         }
     }
     Ok(loaded)
@@ -321,9 +387,11 @@ pub(crate) fn from_toml<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<
     })
 }
 
-/// Serialize `map` to TOML and write it durably over `path`.
-fn save_map(path: &Path, map: &PeerMap) -> Result<(), PeerStoreError> {
-    let mut peers: Vec<_> = map.values().cloned().collect();
+/// Serialize `list` to TOML, damaged entries included, and write it durably
+/// over `path`.
+fn save(path: &Path, list: &Allowlist) -> Result<(), PeerStoreError> {
+    let entries = list.peers.values().chain(&list.damaged);
+    let mut peers: Vec<_> = entries.cloned().collect();
     // Deterministic ordering for stable diffs.
     peers.sort_by_key(|p| p.peer_id.to_hex());
     let disk = DiskFormat { peers };
@@ -603,6 +671,71 @@ mod tests {
         assert!(store.get(&bad_id).is_none());
     }
 
+    /// Entries 1 (revoked) and 2 (trusted) are intact, 3 (revoked) has
+    /// another key, 4 (trusted) another id.
+    #[test]
+    fn a_damaged_entry_denies_the_peers_it_names_and_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let id = |seed: u8| PeerId::from_public_key_bytes(&[seed; 32]);
+        let mut wrong_key = at_level(3, TrustLevel::Revoked);
+        wrong_key.public_key_hex.pop();
+        wrong_key.issued_token_revocation_ids = vec!["aa".into()];
+        let mut wrong_id = make_peer(4, "p");
+        wrong_id.peer_id = id(40);
+        let peers = vec![
+            at_level(1, TrustLevel::Revoked),
+            make_peer(2, "p"),
+            wrong_key,
+            wrong_id,
+        ];
+        std::fs::write(&path, toml::to_string(&DiskFormat { peers }).unwrap()).unwrap();
+
+        let store = PeerStore::open(&path).unwrap();
+        let revoked = |store: &PeerStore| [1, 2, 3, 4, 40, 9].map(|n| store.is_revoked(&id(n)));
+        assert_eq!(revoked(&store), [true, false, true, true, true, false]);
+        for n in [3, 4, 40] {
+            assert!(!store.may_connect(&id(n)) && store.get(&id(n)).is_none());
+        }
+        assert_eq!(store.len(), 2);
+
+        // A change of another entry keeps them.
+        store.add(make_peer(5, "p")).unwrap();
+        store.revoke(&id(2)).unwrap();
+        let store = PeerStore::open(&path).unwrap();
+        assert_eq!(revoked(&store), [true, true, true, true, true, false]);
+
+        // They can be revoked, removed and replaced by the id they record.
+        // What their token needs to be revoked is not lost.
+        store.revoke(&id(40)).unwrap();
+        assert!(store.remove(&id(40)).unwrap().is_some());
+        assert!(!store.is_revoked(&id(40)) && !store.is_revoked(&id(4)));
+        let tokens = crate::RevocationStore::new();
+        store.add_paired(make_peer(3, "p"), &tokens).unwrap();
+        assert!(tokens.any_revoked(&[vec![0xaa]]).unwrap());
+        assert!(store.may_execute(&id(3)) && !store.is_revoked(&id(3)));
+        assert_eq!(load(&path).unwrap().list.damaged.len(), 0);
+    }
+
+    #[test]
+    fn a_usable_entry_decides_over_a_damaged_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let mut damaged = at_level(1, TrustLevel::Revoked);
+        damaged.public_key_hex.pop();
+        damaged.issued_token_revocation_ids = vec!["aa".into()];
+        let peers = vec![make_peer(1, "p"), damaged];
+        std::fs::write(&path, toml::to_string(&DiskFormat { peers }).unwrap()).unwrap();
+        let store = PeerStore::open(&path).unwrap();
+        let id = make_peer(1, "p").peer_id;
+        assert!(store.may_connect(&id) && !store.is_revoked(&id));
+
+        let tokens = crate::RevocationStore::new();
+        store.remove_revoking(&id, &tokens).unwrap().unwrap();
+        assert!(tokens.any_revoked(&[vec![0xaa]]).unwrap());
+        assert!(load(&path).unwrap().list.damaged.is_empty());
+    }
+
     #[test]
     fn concurrent_writers_do_not_clobber() {
         // Two stores backed by the same file, writing different peers. Because
@@ -721,7 +854,7 @@ mod tests {
 
         let store = PeerStore {
             backing: Arc::new(Backing::File(FileCache::new(&peers, |b| {
-                parse(b).map(|l| l.map)
+                parse(b).map(|l| l.list)
             }))),
         };
         let revocations = crate::RevocationStore::at(&tokens);
@@ -772,7 +905,7 @@ mod tests {
                 PeerStore::open(&path).err().unwrap(),
                 PeerStore {
                     backing: Arc::new(Backing::File(FileCache::new(&path, |b| {
-                        parse(b).map(|l| l.map)
+                        parse(b).map(|l| l.list)
                     }))),
                 }
                 .check()
@@ -793,8 +926,8 @@ mod tests {
         let path = dir.path().join("peers.toml");
         let store = PeerStore::open(&path).unwrap();
         store.add(make_peer(1, "a")).unwrap();
-        let result: Result<(), _> = store.locked_mutate(|map| {
-            map.clear();
+        let result: Result<(), _> = store.locked_mutate(|list| {
+            list.peers.clear();
             Err(PeerStoreError::Hex("no".into()))
         });
         assert!(result.is_err());

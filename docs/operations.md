@@ -3927,6 +3927,13 @@ Exception: with `"local"` as the only entry of
 peer closes the endpoint and ends everything that runs on it (§20).
 `revoked-tokens.toml` is followed in the same way.
 
+An entry whose `public_key_hex` does not belong to its `peer_id` is damaged. It
+admits nobody: the peers that its id and its key name are refused like revoked
+ones, unless they have a correct entry of their own. The entry stays in the
+file, also when a command changes another one, and the CLI and the daemon warn
+about it, until you correct it, pair the peer again, or remove it with
+`entangle peers remove <peer-id>`.
+
 A missing `peers.toml` means that no peer is paired. A file that exists but
 cannot be read or parsed denies **every** peer until it is fixed, and so does
 a symbolic link to a file that is not there (for example on a volume that is

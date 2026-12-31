@@ -35,8 +35,8 @@ impl PeerStore {
         peer: &TrustedPeer,
         issued: &[Vec<u8>],
     ) -> Result<(), PeerStoreError> {
-        self.locked_mutate(|map| {
-            let record = map.entry(peer.peer_id).or_insert_with(|| {
+        self.locked_mutate(|list| {
+            let record = list.peers.entry(peer.peer_id).or_insert_with(|| {
                 let mut pending = peer.clone().with_tokens(None, &[]);
                 pending.trust = TrustLevel::Revoked;
                 pending.note = PENDING_NOTE.to_owned();
@@ -63,8 +63,8 @@ impl PeerStore {
         revocations: &RevocationStore,
     ) -> Result<(), PeerStoreError> {
         revocations.revoke(issued, peer_id, "pairing not finished")?;
-        self.locked_mutate(|map| {
-            let Some(record) = map.get_mut(peer_id) else {
+        self.locked_mutate(|list| {
+            let Some(record) = list.peers.get_mut(peer_id) else {
                 return Ok(());
             };
             let dead: Vec<String> = issued.iter().map(hex::encode).collect();
@@ -76,7 +76,7 @@ impl PeerStore {
                 && record.note == PENDING_NOTE
                 && record.issued_token_revocation_ids.is_empty()
             {
-                map.remove(peer_id);
+                list.peers.remove(peer_id);
             }
             Ok(())
         })
