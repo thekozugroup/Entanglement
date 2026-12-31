@@ -13,8 +13,11 @@
 //!    ([`crate::cmd::catalog::prepare`], the same pipeline `plugins build` uses).
 //! 5. **load** — into the daemon if one is running, otherwise into a temporary
 //!    in-process kernel that lives for the rest of this command.
-//! 6. **invoke** — with a sample input, printing the real output. A failed
-//!    invocation fails the command.
+//! 6. **invoke** — with `--input` or the starter's sample, printing the real
+//!    output. A failed invocation fails the command. A plugin with neither is
+//!    not invoked.
+//!
+//! A plugin whose world has no `run` export is refused before the build.
 //!
 //! # Idempotency
 //! Running it twice must be safe, so every mutating step is a no-op the second
@@ -22,7 +25,7 @@
 //! key alone, the build overwrites its own output directory, and a plugin that
 //! is already loaded is reported rather than treated as a failure.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
 use clap::Args;
@@ -73,8 +76,8 @@ pub struct QuickstartArgs {
     #[arg(long)]
     pub plugin: Option<String>,
 
-    /// Input to invoke the starter plugin with. Defaults to a sample suited to
-    /// the chosen plugin.
+    /// Input to invoke the plugin with. The recommended starters have a
+    /// sample; any other plugin is loaded but not invoked without this.
     #[arg(long)]
     pub input: Option<String>,
 
@@ -99,24 +102,47 @@ fn sample_input_for(name: &str) -> Option<&'static str> {
         .map(|(_, input)| *input)
 }
 
+/// Why `entry` cannot be the demo, when its WIT world has no `run` export:
+/// the sentence says what to do with it instead.
+fn without_run_export(entry: &CatalogEntry) -> Option<String> {
+    // `ns:pkg@1.0.0/world` or `ns:pkg/world@1.0.0`.
+    let world = entry.wit_world.as_deref()?;
+    let world = world.rsplit('/').next()?.split('@').next()?;
+    let name = &entry.name;
+    let instead = if entry.is_metric() {
+        format!(
+            "it is a metric component; `entangle plugins install {name}` builds it and says \
+             how to use it"
+        )
+    } else if world.ends_with("stream-plugin") {
+        format!(
+            "it is a streaming plugin; install it with `entangle plugins install {name}` and \
+             run it with `entangle compute stream`"
+        )
+    } else if world == "migrate-hook" {
+        "it only migrates state".to_owned()
+    } else {
+        return None;
+    };
+    Some(instead)
+}
+
 /// Choose which catalog entry to demo.
 ///
 /// Prefers [`STARTERS`] order, then any wasm plugin, then whatever is first —
-/// the six bundled plugins are not assumed to exist.
+/// the six bundled plugins are not assumed to exist. Plugins without a `run`
+/// export are passed over.
 pub fn pick_starter(entries: &[CatalogEntry]) -> Result<&CatalogEntry> {
+    let runnable = || entries.iter().filter(|e| without_run_export(e).is_none());
     for (name, _) in STARTERS {
-        if let Some(e) = entries.iter().find(|e| e.name.eq_ignore_ascii_case(name)) {
+        if let Some(e) = runnable().find(|e| e.name.eq_ignore_ascii_case(name)) {
             return Ok(e);
         }
     }
-    // A metric component has no `run` export, so it cannot be the demo.
-    if let Some(e) = entries
-        .iter()
-        .find(|e| e.runtime == "wasm" && !e.is_metric())
-    {
+    if let Some(e) = runnable().find(|e| e.runtime == "wasm") {
         return Ok(e);
     }
-    entries.iter().find(|e| !e.is_metric()).ok_or_else(|| {
+    runnable().next().ok_or_else(|| {
         anyhow::anyhow!(
             "the catalog contains no plugin projects, so there is nothing to demo.\n\n\
              A catalog is a directory whose subdirectories each hold an entangle.toml.\n\
@@ -188,6 +214,14 @@ pub async fn run(args: QuickstartArgs) -> Result<()> {
         );
     }
 
+    // Before the slow build: the last step calls `run`.
+    if let Some(instead) = without_run_export(&entry) {
+        bail!(
+            "ENTANGLE-E0764: quickstart cannot invoke {}: {instead}. Nothing was built.",
+            entry.name
+        );
+    }
+
     // -- 4. build + sign -------------------------------------------------
     println!();
     println!("[4/6] build and sign");
@@ -226,15 +260,29 @@ pub async fn run(args: QuickstartArgs) -> Result<()> {
     let input = args
         .input
         .clone()
-        .or_else(|| sample_input_for(&entry.name).map(|s| s.to_owned()))
-        .unwrap_or_default();
+        .or_else(|| sample_input_for(&entry.name).map(|s| s.to_owned()));
+    let next = NextSteps {
+        args: &args,
+        name: &entry.name,
+        id: &report.id,
+        dist: &prepared.outcome.dist,
+        via_daemon: session.is_daemon(),
+    };
 
     println!();
     println!("[6/6] invoke");
-    println!(
-        "      entangle plugins invoke {} --input {:?}",
-        report.id, input
-    );
+    let Some(input) = input else {
+        println!(
+            "      not invoked: there is no sample input for {}",
+            entry.name
+        );
+        if let Ok(readme) = readme_hint(&entry) {
+            println!("      Input format: {readme}");
+        }
+        print_summary(&prepared, &next, None);
+        return Ok(());
+    };
+    println!("      {}", invoke_line(&report.id, &input));
     let output = match session
         .invoke_bytes(&report.id, input.as_bytes(), INVOKE_TIMEOUT_MS)
         .await
@@ -243,14 +291,12 @@ pub async fn run(args: QuickstartArgs) -> Result<()> {
         Err(e) => {
             // The install succeeded: say so, and hand back a command to retry.
             eprintln!(
-                "{} is installed, signed, and trusted; only its invocation failed.",
+                "{} is built, signed, and trusted; only its invocation failed.",
                 report.id
             );
-            eprintln!("Try your own input:");
-            eprintln!(
-                "  entangle plugins invoke {} --input '<your input>'",
-                report.id
-            );
+            for line in next.retry() {
+                eprintln!("{line}");
+            }
             if let Ok(readme) = readme_hint(&entry) {
                 eprintln!("Input format: {readme}");
             }
@@ -259,9 +305,91 @@ pub async fn run(args: QuickstartArgs) -> Result<()> {
     };
     println!();
     println!("{}", render_output(&output));
-    print_summary(&prepared, &report.id, &input, session.is_daemon());
+    print_summary(&prepared, &next, Some(&input));
 
     Ok(())
+}
+
+/// Stands for the input in a command the user has to complete.
+const INPUT_PLACEHOLDER: &str = "<your input>";
+
+/// `word` as one POSIX shell word, so that a printed command does what is shown
+/// when it is pasted.
+fn sh_quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// A path as a shell word, quoted only when it has to be.
+fn sh_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text
+    } else {
+        sh_quote(&text)
+    }
+}
+
+fn invoke_line(id: &str, input: &str) -> String {
+    format!("entangle plugins invoke {id} --input {}", sh_quote(input))
+}
+
+/// What the commands printed after the load depend on.
+struct NextSteps<'a> {
+    args: &'a QuickstartArgs,
+    name: &'a str,
+    id: &'a str,
+    dist: &'a Path,
+    via_daemon: bool,
+}
+
+impl NextSteps<'_> {
+    /// The commands that invoke the plugin. Without a daemon the load of this
+    /// command ends with it, so the daemon has to load the package first.
+    fn invoke(&self) -> Vec<String> {
+        let invoke = invoke_line(self.id, INPUT_PLACEHOLDER);
+        if self.via_daemon {
+            return vec![invoke];
+        }
+        vec![
+            "entangled run                  # in another terminal".to_owned(),
+            format!("entangle plugins load {}", sh_path(self.dist)),
+            invoke,
+        ]
+    }
+
+    /// `quickstart` again, with the user's own input.
+    fn quickstart(&self) -> String {
+        let mut cmd = format!(
+            "entangle quickstart --plugin {} --input {}",
+            self.name,
+            sh_quote(INPUT_PLACEHOLDER)
+        );
+        for (flag, value) in [("--catalog", &self.args.catalog), ("--key", &self.args.key)] {
+            if let Some(value) = value {
+                cmd.push_str(&format!(" {flag} {}", sh_path(value)));
+            }
+        }
+        cmd
+    }
+
+    /// What to print when the invocation failed.
+    fn retry(&self) -> Vec<String> {
+        let indented = |line: String| format!("  {line}");
+        let mut lines = Vec::new();
+        if self.via_daemon {
+            lines.push("Try your own input:".to_owned());
+        } else {
+            lines.push(
+                "No daemon is running, so the plugin was loaded for this command only.".to_owned(),
+            );
+            lines.push("Try your own input:".to_owned());
+            lines.push(indented(self.quickstart()));
+            lines.push("Or keep the plugin loaded in the daemon:".to_owned());
+        }
+        lines.extend(self.invoke().into_iter().map(indented));
+        lines
+    }
 }
 
 /// Point at the plugin's README for the expected input format, if it has one.
@@ -275,7 +403,7 @@ fn readme_hint(entry: &CatalogEntry) -> Result<String> {
 }
 
 /// The closing "what just happened" + "what next" banner.
-fn print_summary(prepared: &catalog::Prepared, plugin_id: &str, input: &str, via_daemon: bool) {
+fn print_summary(prepared: &catalog::Prepared, next: &NextSteps<'_>, input: Option<&str>) {
     let dir = config::entangle_dir();
     println!();
     println!("What just happened");
@@ -295,22 +423,32 @@ fn print_summary(prepared: &catalog::Prepared, plugin_id: &str, input: &str, via
         prepared.entry.dir.display(),
         prepared.outcome.dist.display()
     );
-    println!("  4. loaded    {plugin_id}");
-    println!("  5. invoked   it with --input {input:?} and printed the output above.");
+    println!("  4. loaded    {}", next.id);
+    match input {
+        Some(input) => println!(
+            "  5. invoked   it with --input {} and printed the output above.",
+            sh_quote(input)
+        ),
+        None => println!("  5. not invoked: it needs an input of yours."),
+    }
 
-    if !via_daemon {
+    if !next.via_daemon {
         println!();
         println!("  No daemon was running, so steps 4-5 used a temporary in-process kernel that");
         println!("  ended with this command. Everything on disk (identity, keyring, the signed");
-        println!("  package) persists. Start the daemon to keep plugins loaded between commands:");
-        println!("    entangled run");
+        println!("  package) persists. The daemon keeps plugins loaded between commands.");
     }
 
     println!();
     println!("What to try next");
+    if input.is_none() && !next.via_daemon {
+        println!("  {}", next.quickstart());
+    }
+    for line in next.invoke() {
+        println!("  {line}");
+    }
     println!("  entangle plugins available                     # every plugin in the catalog");
     println!("  entangle plugins install <NAME>                # install another one");
-    println!("  entangle plugins invoke {plugin_id} --input '...'");
     println!("  entangle plugins list                          # what is loaded right now");
     println!("  entangle doctor                                # check identity, keyring, daemon");
 }
@@ -346,6 +484,40 @@ mod tests {
             pick_starter(&[metric]).is_err(),
             "only metrics: nothing to demo"
         );
+    }
+
+    #[test]
+    fn a_world_without_a_run_export_is_never_the_starter() {
+        let in_world = |name: &str, world: &str| {
+            let mut e = entry(name, "wasm");
+            e.wit_world = Some(world.to_owned());
+            e
+        };
+        let stream = in_world("compress", "entangle:plugin@0.1.0/stream-plugin");
+        let hook = in_world("hook", "entangle:plugin/migrate-hook@0.1.0");
+        let plain = in_world("zzz", "entangle:plugin@0.1.0/plugin");
+        let entries = vec![stream.clone(), hook.clone(), plain.clone()];
+        assert_eq!(pick_starter(&entries).unwrap().name, "zzz");
+        assert!(pick_starter(&[stream, hook]).is_err());
+        assert!(without_run_export(&plain).is_none());
+        let migratable = in_world("m", "entangle:plugin@0.1.0/migratable-plugin");
+        assert!(without_run_export(&migratable).is_none());
+    }
+
+    /// The command shown is the command that ran: a shell reads the printed
+    /// word back as the input, byte for byte.
+    #[cfg(unix)]
+    #[test]
+    fn a_printed_input_is_read_back_by_the_shell_as_it_is() {
+        let awkward = "it's $HOME `id` \\n \"x\"\nsecond line\n";
+        for input in STARTERS.iter().map(|(_, i)| *i).chain([awkward, ""]) {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("printf %s {}", sh_quote(input)))
+                .output()
+                .unwrap();
+            assert_eq!(out.stdout, input.as_bytes(), "{input:?}");
+        }
     }
 
     #[test]
