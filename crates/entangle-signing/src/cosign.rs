@@ -22,15 +22,27 @@
 //! operator's two patterns. cosign searches a pattern anywhere in the text,
 //! so both are anchored here: a pattern must match the whole value.
 //!
+//! Identity and issuer are read from the certificate in the bundle, so the
+//! bundle must carry one. That is checked here, before the program runs, and
+//! does not depend on the program's version: a bundle that holds a bare
+//! public key, or fields that `cosign sign-blob` does not write for a
+//! certificate, is refused. The program gets the parsed bundle written out
+//! again, so it cannot read the document in another way.
+//!
 //! Everything that is not a clear acceptance is a refusal: a program that is
 //! missing, cannot run or does not finish in time, a package without a
 //! bundle, and settings that name no identity or issuer.
 
 use std::ffi::OsStr;
-use std::io::{Read as _, Seek as _};
+use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use serde_json::Value;
 
 /// Appended to the signature file's name to get the bundle's name
 /// (`plugin.wasm.sig.sigstore`).
@@ -94,8 +106,114 @@ pub enum BlobFailure {
     NotRunnable(std::io::Error),
     /// It did not finish in the time given, and was stopped.
     TimedOut(Duration),
-    /// It ran and reported failure; the text is its standard error.
+    /// [`StopFlag::stop`] was called while it ran.
+    Stopped,
+    /// It ran and reported failure (the text is its standard error), or it
+    /// was not run because the bundle carries no certificate.
     Rejected(String),
+}
+
+/// Ends the checks that hold a clone of it: the running program is stopped
+/// and its signature is not accepted, and later checks fail at once. For a
+/// process that is about to exit.
+#[derive(Clone, Debug, Default)]
+pub struct StopFlag(Arc<AtomicBool>);
+
+impl StopFlag {
+    /// Stop the running checks and refuse later ones.
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// The flag is not a setting, so it does not take part in comparing two
+/// [`CosignPolicy`] values.
+impl PartialEq for StopFlag {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for StopFlag {}
+
+/// `bundle`, parsed and written out again, if it is a bundle that
+/// `cosign sign-blob --bundle` writes for a keyless signature: cosign's own
+/// format, or the Sigstore bundle format. Both must carry a certificate.
+///
+/// Every field name at the levels that decide what verifies the signature
+/// must be a known one, spelled exactly. cosign ignores the case of names in
+/// its own format and accepts a second spelling in the other one, and the
+/// program must not find a key where this function found none.
+fn with_certificate(bundle: &[u8]) -> Result<Vec<u8>, String> {
+    // A name given twice keeps its last value here, and only that is written.
+    let doc: Value = serde_json::from_slice(bundle)
+        .map_err(|e| format!("the bundle is not a JSON document: {e}"))?;
+    let only = |value: &Value, known: &[&str]| match value.as_object() {
+        None => Err("the bundle is not one that `cosign sign-blob` writes".to_owned()),
+        Some(fields) => match fields.keys().find(|k| !known.contains(&k.as_str())) {
+            Some(other) => Err(format!(
+                "the bundle has a field {other:?} that `cosign sign-blob` does not write for a \
+                 signature with a certificate"
+            )),
+            None => Ok(()),
+        },
+    };
+    let der = |value: &Value| {
+        value
+            .get("rawBytes")
+            .and_then(Value::as_str)
+            .is_some_and(|b| !b.is_empty())
+    };
+    let certified = if let Some(material) = doc.get("verificationMaterial") {
+        only(
+            &doc,
+            &["mediaType", "verificationMaterial", "messageSignature"],
+        )?;
+        only(
+            material,
+            &[
+                "certificate",
+                "x509CertificateChain",
+                "tlogEntries",
+                "timestampVerificationData",
+            ],
+        )?;
+        let chain = material
+            .get("x509CertificateChain")
+            .and_then(|c| c.get("certificates"))
+            .and_then(Value::as_array);
+        material.get("certificate").is_some_and(der)
+            || chain.is_some_and(|c| !c.is_empty() && c.iter().all(der))
+    } else {
+        only(&doc, &["base64Signature", "cert", "rekorBundle"])?;
+        doc.get("cert").and_then(Value::as_str).is_some_and(|c| {
+            base64::engine::general_purpose::STANDARD
+                .decode(c)
+                .is_ok_and(|pem| is_certificate_pem(&pem))
+        })
+    };
+    if !certified {
+        return Err("the bundle carries no certificate, so nothing says who signed".into());
+    }
+    serde_json::to_vec(&doc).map_err(|e| e.to_string())
+}
+
+/// Whether `pem` starts with a certificate block and has no block of another
+/// kind, such as a public key.
+fn is_certificate_pem(pem: &[u8]) -> bool {
+    const BEGIN: &str = "-----BEGIN ";
+    let Ok(text) = std::str::from_utf8(pem) else {
+        return false;
+    };
+    text.starts_with(BEGIN)
+        && text
+            .split(BEGIN)
+            .skip(1)
+            .all(|block| block.starts_with("CERTIFICATE-----"))
 }
 
 /// The OIDC issuer a certificate must name.
@@ -107,18 +225,26 @@ pub enum Issuer<'a> {
     Regexp(&'a str),
 }
 
-/// Run `cosign verify-blob` for `blob` and its `bundle`.
+/// Run `cosign verify-blob` for the file `blob` and the bytes of its
+/// `bundle`, which must carry a certificate (see the module docs).
 ///
 /// Only a zero exit status is an acceptance. The identity expression is
-/// passed as it is: anchor it.
+/// passed as it is: anchor it. Blocks until the program ends, its time is up
+/// or `stop` is set.
 pub fn verify_blob(
     program: &Path,
     blob: &Path,
-    bundle: &Path,
+    bundle: &[u8],
     identity_regexp: &str,
     issuer: Issuer<'_>,
     timeout: Duration,
+    stop: &StopFlag,
 ) -> Result<(), BlobFailure> {
+    let checked = with_certificate(bundle).map_err(BlobFailure::Rejected)?;
+    let mut bundle = tempfile::NamedTempFile::new().map_err(BlobFailure::NotRunnable)?;
+    bundle
+        .write_all(&checked)
+        .map_err(BlobFailure::NotRunnable)?;
     let (issuer_flag, issuer) = match issuer {
         Issuer::Exact(i) => ("--certificate-oidc-issuer", i),
         Issuer::Regexp(i) => ("--certificate-oidc-issuer-regexp", i),
@@ -129,7 +255,7 @@ pub fn verify_blob(
     let mut child = Command::new(program)
         .arg("verify-blob")
         .arg("--bundle")
-        .arg(bundle)
+        .arg(bundle.path())
         .arg("--certificate-identity-regexp")
         .arg(identity_regexp)
         .arg(issuer_flag)
@@ -144,7 +270,7 @@ pub fn verify_blob(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
+            Ok(None) if Instant::now() < deadline && !stop.is_stopped() => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             outcome => {
@@ -152,6 +278,7 @@ pub fn verify_blob(
                 let _ = child.wait();
                 return Err(match outcome {
                     Err(e) => BlobFailure::NotRunnable(e),
+                    _ if stop.is_stopped() => BlobFailure::Stopped,
                     _ => BlobFailure::TimedOut(timeout),
                 });
             }
@@ -183,6 +310,9 @@ pub struct CosignPolicy {
     pub issuer: String,
     /// How long the program may run.
     pub timeout: Duration,
+    /// Shared by all clones of this policy. A daemon sets it when it stops,
+    /// so that it does not wait for the program.
+    pub stop: StopFlag,
 }
 
 impl CosignPolicy {
@@ -194,6 +324,7 @@ impl CosignPolicy {
             identity: identity.into(),
             issuer: issuer.into(),
             timeout: COSIGN_TIMEOUT,
+            stop: StopFlag::default(),
         }
     }
 
@@ -234,7 +365,8 @@ impl CosignPolicy {
     /// has the bytes `signature_file`. `bundle` is the content of its
     /// `.sigstore` file, `None` when the package has none.
     ///
-    /// Blocks until the program ends or its time is up.
+    /// Blocks until the program ends, its time is up or [`Self::stop`] is
+    /// set.
     pub fn verify(&self, signature_file: &[u8], bundle: Option<&[u8]>) -> Result<(), CosignError> {
         self.check()?;
         let bundle = bundle.ok_or(CosignError::Missing)?;
@@ -242,25 +374,20 @@ impl CosignPolicy {
             program: self.program.clone(),
             reason,
         };
-        // Private copies (the directory has mode 0700): the program must see
-        // the bytes that the publisher signature was checked on, whatever
-        // happens to the package's files meanwhile.
-        let dir = tempfile::tempdir().map_err(|e| unusable(format!("temporary directory: {e}")))?;
-        let write = |name: &str, bytes: &[u8]| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, bytes)
-                .map(|()| path)
-                .map_err(|e| unusable(format!("temporary copy: {e}")))
-        };
-        let blob = write("plugin.sig", signature_file)?;
-        let bundle = write("plugin.sig.sigstore", bundle)?;
+        // A private copy (mode 0600): the program must see the bytes that the
+        // publisher signature was checked on, whatever happens to the
+        // package's files meanwhile.
+        let blob = tempfile::NamedTempFile::new()
+            .and_then(|mut f| f.write_all(signature_file).map(|()| f))
+            .map_err(|e| unusable(format!("temporary copy: {e}")))?;
         verify_blob(
             &self.program,
-            &blob,
-            &bundle,
+            blob.path(),
+            bundle,
             &anchored(&self.identity),
             Issuer::Regexp(&anchored(&self.issuer)),
             self.timeout,
+            &self.stop,
         )
         .map_err(|e| match e {
             BlobFailure::NotRunnable(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -270,6 +397,7 @@ impl CosignPolicy {
             BlobFailure::TimedOut(t) => {
                 unusable(format!("it did not finish within {} s", t.as_secs_f32()))
             }
+            BlobFailure::Stopped => unusable("the check was stopped".into()),
             BlobFailure::Rejected(stderr) => CosignError::Rejected {
                 identity: self.identity.clone(),
                 issuer: self.issuer.clone(),
@@ -323,12 +451,89 @@ mod tests {
         policy(Path::new("/usr/bin/cosign")).check().unwrap();
     }
 
+    fn b64(bytes: &str) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    const CERT: &str = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+
+    /// A bundle in cosign's own format with a certificate.
+    fn bundle_with(signature: &str) -> Vec<u8> {
+        serde_json::json!({
+            "base64Signature": signature,
+            "cert": b64(CERT),
+            "rekorBundle": {"SignedEntryTimestamp": "AAAA", "Payload": {"logIndex": 1}},
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_bundle_must_carry_a_certificate_and_nothing_else_that_verifies() {
+        with_certificate(&bundle_with("s")).unwrap();
+        let chained = b64(&format!("{CERT}{CERT}"));
+        with_certificate(format!(r#"{{"base64Signature":"s","cert":"{chained}"}}"#).as_bytes())
+            .unwrap();
+        let sigstore = |material: &str| {
+            format!(
+                r#"{{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json",
+                    "verificationMaterial":{material},
+                    "messageSignature":{{"messageDigest":{{}},"signature":"s"}}}}"#
+            )
+        };
+        for material in [
+            r#"{"certificate":{"rawBytes":"MII="},"tlogEntries":[],"timestampVerificationData":{}}"#,
+            r#"{"x509CertificateChain":{"certificates":[{"rawBytes":"MII="}]},"tlogEntries":[]}"#,
+        ] {
+            with_certificate(sigstore(material).as_bytes()).unwrap();
+        }
+
+        let key = "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n";
+        let (cert, key_only) = (b64(CERT), b64(key));
+        let mixed = b64(&format!("{key}{CERT}"));
+        let after = b64(&format!("{CERT}{key}"));
+        for bad in [
+            "bundle".to_owned(),
+            "[]".to_owned(),
+            "{}".to_owned(),
+            r#"{"base64Signature":"s"}"#.to_owned(),
+            format!(r#"{{"base64Signature":"s","cert":"{key_only}"}}"#),
+            format!(r#"{{"base64Signature":"s","cert":"{mixed}"}}"#),
+            format!(r#"{{"base64Signature":"s","cert":"{after}"}}"#),
+            // The same field in another spelling, and given twice.
+            format!(r#"{{"base64Signature":"s","cert":"{cert}","Cert":"{key_only}"}}"#),
+            format!(r#"{{"base64Signature":"s","cert":"{cert}","\u0063erT":"{key_only}"}}"#),
+            format!(r#"{{"base64Signature":"s","cert":"{cert}","cert":"{key_only}"}}"#),
+            // Both formats in one document.
+            format!(
+                r#"{{"cert":"{key_only}",
+                    "verificationMaterial":{{"certificate":{{"rawBytes":"MII="}}}}}}"#
+            ),
+            sigstore("{}"),
+            sigstore(r#"{"certificate":null}"#),
+            sigstore(r#"{"certificate":{"rawBytes":""}}"#),
+            sigstore(r#"{"x509CertificateChain":{"certificates":[]}}"#),
+            sigstore(r#"{"publicKey":{"hint":"x"}}"#),
+            sigstore(r#"{"certificate":{"rawBytes":"MII="},"publicKey":{"hint":"x"}}"#),
+            sigstore(r#"{"certificate":{"rawBytes":"MII="},"public_key":{"hint":"x"}}"#),
+        ] {
+            let result = with_certificate(bad.as_bytes());
+            assert!(result.is_err(), "{bad}");
+        }
+
+        // Given twice with the certificate last: only the certificate is
+        // passed on.
+        let twice = format!(r#"{{"cert":"{key_only}","cert":"{cert}"}}"#);
+        let passed = String::from_utf8(with_certificate(twice.as_bytes()).unwrap()).unwrap();
+        assert!(!passed.contains(&key_only), "{passed}");
+    }
+
     #[test]
     fn a_missing_program_or_bundle_is_a_refusal() {
         let d = tempfile::tempdir().unwrap();
         let p = policy(&d.path().join("no-such-program"));
         assert!(matches!(p.verify(b"sig", None), Err(CosignError::Missing)));
-        let e = p.verify(b"sig", Some(b"bundle")).unwrap_err();
+        let e = p.verify(b"sig", Some(&bundle_with("s"))).unwrap_err();
         assert!(matches!(e, CosignError::Program { .. }));
         assert!(e.to_string().contains("not found"), "{e}");
     }
@@ -339,10 +544,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         use std::sync::OnceLock;
 
-        /// A stand-in cosign. It accepts a bundle that reads
+        /// A stand-in cosign. It accepts a bundle whose signature field reads
         /// `<identity> <issuer> <cksum of the blob>` and whose identity and
-        /// issuer match the expressions given. `HANG` in a bundle makes it
-        /// wait.
+        /// issuer match the expressions given. `HANG` as the identity makes
+        /// it wait.
         ///
         /// Written once per process, before anything is started: a process
         /// forked while the file is still open for writing would make its
@@ -356,7 +561,9 @@ mod tests {
                     &bin,
                     r#"#!/bin/sh
 [ "$1 $2 $4 $6 $#" = "verify-blob --bundle --certificate-identity-regexp --certificate-oidc-issuer-regexp 8" ] || { echo "bad arguments: $*" >&2; exit 64; }
-read -r id issuer sum < "$3"
+read -r id issuer sum <<FIELDS
+$(sed -n 's/.*"base64Signature":"\([^"]*\)".*/\1/p' "$3")
+FIELDS
 [ "$id" != HANG ] || { echo waiting >&2; exec sleep 30; }
 printf '%s\n' "$id" | grep -Eq -- "$(printf %s "$5" | sed 's/(?:/(/')" || { echo "no identity matched" >&2; exit 1; }
 printf '%s\n' "$issuer" | grep -Eq -- "$(printf %s "$7" | sed 's/(?:/(/')" || { echo "no issuer matched" >&2; exit 1; }
@@ -370,7 +577,7 @@ printf '%s\n' "$issuer" | grep -Eq -- "$(printf %s "$7" | sed 's/(?:/(/')" || { 
         }
 
         fn bundle(identity: &str, issuer: &str, sum: &str) -> Vec<u8> {
-            format!("{identity} {issuer} {sum}\n").into_bytes()
+            bundle_with(&format!("{identity} {issuer} {sum}"))
         }
 
         fn sum_of(bytes: &[u8]) -> String {
@@ -420,8 +627,41 @@ printf '%s\n' "$issuer" | grep -Eq -- "$(printf %s "$7" | sed 's/(?:/(/')" || { 
             let mut p = policy(stand_in());
             p.timeout = Duration::from_millis(300);
             let start = Instant::now();
-            let e = p.verify(b"sig", Some(b"HANG x y")).unwrap_err();
+            let e = p
+                .verify(b"sig", Some(&bundle("HANG", "x", "y")))
+                .unwrap_err();
             assert!(e.to_string().contains("did not finish"), "{e}");
+            assert!(start.elapsed() < Duration::from_secs(20));
+        }
+
+        #[test]
+        fn a_bundle_without_a_certificate_is_refused_though_the_program_accepts_it() {
+            // `true` stands for a program that accepts everything.
+            let p = policy(Path::new("true"));
+            p.verify(b"sig", Some(&bundle_with("s"))).unwrap();
+            let key = b64("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n");
+            let bare = format!(r#"{{"base64Signature":"s","cert":"{key}"}}"#);
+            let e = p.verify(b"sig", Some(bare.as_bytes())).unwrap_err();
+            assert!(matches!(e, CosignError::Rejected { .. }), "{e}");
+            assert!(e.to_string().contains("no certificate"), "{e}");
+        }
+
+        #[test]
+        fn setting_the_stop_flag_ends_running_and_later_checks() {
+            let p = policy(stand_in());
+            let start = Instant::now();
+            let clone = p.clone();
+            let check = std::thread::spawn(move || {
+                clone
+                    .verify(b"sig", Some(&bundle("HANG", "x", "y")))
+                    .unwrap_err()
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            p.stop.stop();
+            let e = check.join().unwrap();
+            assert!(e.to_string().contains("was stopped"), "{e}");
+            let e = p.verify(b"sig", Some(&bundle("HANG", "x", "y")));
+            assert!(e.unwrap_err().to_string().contains("was stopped"));
             assert!(start.elapsed() < Duration::from_secs(20));
         }
     }
