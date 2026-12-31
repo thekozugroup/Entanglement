@@ -36,6 +36,7 @@ pub mod output;
 pub mod plugin;
 pub mod precompile;
 pub mod runtime_kind;
+mod socket_create;
 pub mod state;
 pub mod storage;
 pub mod stream;
