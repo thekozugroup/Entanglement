@@ -420,6 +420,8 @@ An earlier draft answered this with a custom `entangle-mesh-https` WebSocket-ren
 | **B — `mesh.iroh`** | `entangle-mesh-iroh` | WAN-capable. QUIC over direct UDP, hole-punched UDP, DERP-relayed TCP. Implemented on `iroh = "1.0"` (the 0.34 pin predated iroh's 1.0 release; 0.95 is unbuildable — it hard-pins a prerelease `ed25519-dalek` that no longer compiles). *Implementation note: a relay is used only for a peer whose address in `[scheduler] peers` names it (`?relay=<url>`), and hole punching starts from such a relayed connection. Without it only direct addresses are dialled. `docs/operations.md` §20 says what a relay operator can see.* | Prosumer multi-site without a tailnet | 1 |
 | **C — `mesh.tailscale`** | `entangle-mesh-tailscale` | WAN-capable via the user's existing tailnet. Plain TCP/QUIC between MagicDNS hostnames; NAT/firewall handled by Tailscale. | Users already on Tailscale (most common in our target audience); locked-down corporate networks where UDP is dead | 2 |
 
+*Implementation note: the three transports are not plugins. They are ordinary crates that are linked into `entangled` and `entangle`. Enable them with `[mesh] transports`; they cannot be installed or replaced on their own.*
+
 **When a node uses which** (mermaid):
 
 ```mermaid
@@ -465,6 +467,8 @@ On transition `* → tailnet-active`, the plugin re-attaches by re-running the p
 
 - `[mesh.tailscale] acl-mode = "entangle-on-top"` (default, recommended): Entanglement enforces its own peer allowlist + biscuits regardless of what the tailnet ACL allows. We strongly recommend `entangle-on-top` unless the user controls the tailnet end-to-end. Documented in the install wizard.
 
+*Implementation note: there is no `[trust] entangle.peers` key, and the daemon refuses a file that contains it. The allowlist is the file `peers.toml`, which `entangle pair` and `entangle mesh trust` write. `acl-mode` decides only which tailnet nodes may open a connection. In both modes the task and stream servers require a trusted entry in `peers.toml` before they decode a request, and then check the token. For `trust-tailnet` this is stricter than the text above.*
+
 ### 6.2 Discovery
 
 - **LAN-fast-path (`mesh.local`):** mDNS via `mdns-sd` on `_entangle._udp.local`.
@@ -487,6 +491,8 @@ Scan QR (terminal): ▮▮▮... ▮▮▮
 On device B: `entangle pair 734-291`
 
 1. Device B uses the short code as a discriminator on a rendezvous bucket (LAN mDNS first; pkarr or MagicDNS-tailnet lookup if the two devices are on different networks but share `mesh.iroh` or `mesh.tailscale`).
+
+   *Implementation note (deviation): the code does not select the device. `entangle pair` lists the devices in pairing mode that it finds over mDNS, takes the only one or asks which one, and `--peer` names a device directly. The code is only the proof in the exchange that follows. A value derived from a 6-digit code could be tried out offline by anybody who receives it, so none is announced (see `crates/entangle-pairing/src/net.rs`).*
 
 2. Both devices show each other's NodeId fingerprint and a human-readable label (hostname).
 
@@ -588,6 +594,8 @@ Entanglement commits to **chitchat layered on iroh-gossip** rather than plain SW
 
 `NodeId` = SHA-256(Ed25519 pubkey), stored at `$data_dir/identity.key`..:
 
+*Implementation note (deviation): the code calls it `PeerId`: the first 16 bytes of the BLAKE3 hash of the public key, written as 32 hex characters (`crates/entangle-types/src/peer_id.rs`). Publisher fingerprints are made in the same way. A SHA-256 of the public key exists only as an additional fingerprint that `entangle pair` shows. The file `identity.key` holds the private key and is always in `~/.entangle`.*
+
 - **Backup:** `entangle backup --to <path>` exports identity + trust keyring + paired-peer list, encrypted with a passphrase (Argon2id + XChaCha20-Poly1305).
 
 - **Restore:** `entangle restore --from <path>` imports on a new device. Existing biscuits remain valid.
@@ -603,6 +611,8 @@ Biscuits unchanged in semantics. Two additions:
 - **Revocation gossip** as above (§6.5).
 
 - **Datalog complexity mitigation:** Entanglement ships a curated set of biscuit *templates* (`mesh.peer`, `compute.gpu-job`, `agent.session`) in the SDK. Plugin authors compose templates rather than writing Datalog from scratch. Power-users can drop to raw Datalog. Acknowledged: this caps expressiveness in exchange for debuggability —. *Implementation note (deviation): raw Datalog in tokens is not accepted. The per-request verifier (`entangle_biscuits::templates`) accepts only the facts of the templates. The verifiers for direct grants and bridge tokens (`entangle_biscuits::verifier`, `::bridge`) refuse rules, unknown facts, `trusting` scopes and third-party blocks (`ENTANGLE-E0130`); they evaluate checks over `time`, the only fact this node states, and refuse checks over anything else.*
+
+*Implementation note (deviation): the three templates are in the host-side crate `entangle-biscuits` (`templates.rs`), not in the SDK. `entangle-sdk` has no token functions, and there is no interface through which a plugin creates or restricts a token.*
 
 ### 6.7 ALPN multiplexing
 
@@ -736,6 +746,8 @@ fn accept_result(env: ResultEnvelope, task: &OneShotTask) -> Result<RawOutput> {
 
 The metric (a Wasm component) is **never instantiated** for an oversized result. This bounds the verifier's worst-case memory at `N × max_output_bytes` regardless of worker behavior. *Implementation note: the submitter reads at most `max_output_bytes` + 64 KiB of an answer, checked against the declared length before anything is allocated. While it decodes an answer it holds both the frame and the output, so up to twice that for a moment.* **Tightening pass — parallel limit audit.** While addressing `A-N1-`,  audited every task-shaped surface for the parallel "missing limit" defect:
 
+  *Implementation note (deviation): a `ResultEnvelope` has no `truncated` flag. A worker whose output is larger than the limit returns the error `OutputTooLarge` and no output at all. The submitter checks the size again before it starts the metric, rejects the replica (`ENTANGLE-E0300`) and lowers the worker's reputation.*
+
 - **`max_input_bytes` (OneShotTask):** added (default 16 MiB). Without this, a malicious *submitter* could ask 100 honest workers to fetch 100-GiB blobs and consume their bandwidth — a reverse-direction DoS. Worker validates before fetching `InputRef` blobs from `iroh-blobs`.
 
 - **`max_total_bytes` (StreamingTask):** added (default 256 MiB). capped per-chunk size but had no lifetime cap — a worker could send 16 MiB chunks forever. Both ends track and tear down at the threshold.
@@ -751,6 +763,8 @@ Submitter -> Worker:    Credit { add: 32 }                # backpressure window 
 Worker    -> Submitter: Chunk { seq: 2, bytes: "!" }
 Worker    -> Submitter: StreamClosed { reason: EndOfGeneration, total_bytes: 4827, tokens: 1024 }
 ```
+
+*Implementation note (deviation): the frames are in `crates/entangle-scheduler/src/stream/frame.rs` and carry less than the examples here and below. The accepted frame has no `first_token_eta_ms`; it returns the policy hash, the channel, the input window and the timeout. The end frame carries the number of chunks and bytes, the transcript hash and a signature, but no token count and no reason: it exists only for a normal end. `Pong` returns the sequence number and time of the `Ping`; the round-trip time is measured by the side that sent the `Ping` and is not sent. A chunk frame has no `ts` and no `executor_node_id`: the executor is the peer that the transport authenticated.*
 
 `Credit` flow control implements the `BackpressureMode::CreditBased { window: 32 }` channel spec. Backpressure is end-to-end: a slow-reading submitter does not OOM the worker. The `chunk` envelope carries a per-task biscuit (so a misbehaving submitter cannot inject extra turns into someone else's stream); biscuits are minted at task acceptance and attenuated for the stream lifetime. **Credit-exhaustion deadlock — explicit behavior.** When the producer (worker) saturates the credit window and the consumer (submitter) issues no further `Credit { add: N }` frame, the worker MUST NOT spin-wait or block forever. The runtime defines the following sequence:
 
@@ -820,6 +834,8 @@ Submitter accumulates the signed chain locally. On stall, disconnect, or `Cancel
 - The partial transcript is cryptographically attributable to the named executor — useful for **billing** (federated mesh: pay-per-token), **audit** (which peer produced the half-completed answer), and **blame** (a peer that consistently stalls after 50% completion is reputation-downranked separately from peers that fail-fast).
 
 - The chunk-signature transcript is also the input to the §11 #19 **false-attribution attack** mitigation: a submitter cannot fabricate "this peer gave me bad output" without forging a chain of valid signatures (which the threat model treats as equivalent to key compromise, handled by §6.5 revocation gossip). The chunk-signing overhead is amortized: signing happens on the executor at chunk-emission time (~50µs per chunk on commodity hardware); verification on the submitter is async and does not gate UI rendering for `accept_partial: true` workloads. Streams with `accept_partial: false` block on signature-chain validity before marking the result complete. **False-attribution closure.** §11 gains threat-model entry #19: "Submitter fabricates partial-output blame against an executor." Closed by chunk signing: the executor's pubkey is the only entity that can produce a valid `SignedChunk`; absent key compromise, attribution is provable.
+
+*Implementation note: the submitter checks the signature of every chunk before it delivers the chunk, also with `accept_partial: true`. The code is in `crates/entangle-scheduler/src/stream/submitter.rs`. The threat table in §11 ends at #18; the entry #19 named above is not in it.*
 
 ### 7.2 Resource advertising
 
@@ -919,7 +935,10 @@ enum IntegrityPolicy {
 error: task uses StreamingTask + Integrity::Deterministic
        Streaming tasks cannot be hash-replicated (chunked outputs do not
        support quorum across replicas). Use Integrity::TrustedExecutor. hint: declare your own NodeIds in compute.peers.trusted, then submit
-             with --integrity trusted-executor=<nodeid>. ```
+             with --integrity trusted-executor=<nodeid>.
+```
+
+*Implementation note: there is no configuration key `compute.peers.trusted`, and the daemon refuses a file that contains it. The allowed executors belong to the task: `--integrity trusted-executor --allow <peer-id>`. Other devices in the list must also be trusted in `peers.toml`.*
 
 The threat model (§11) names them separately. **SemanticEquivalent metric TCB — verifier-locality rule.** The  `SemanticEquivalent { metric, threshold }` policy referenced "plugin-supplied metrics" without nailing down trust. Left unconstrained, a malicious metric plugin could rubber-stamp poisoned outputs by always returning `distance < threshold`. **Rule 1 — Curated stdlib metrics signed by Entanglement's publisher key.** Entanglement ships a fixed, audited set of stdlib metrics signed by `ed25519:entangle-stdlib-metrics-2026` (the project's publisher key, distinct from any release key). These run in the broker's wasm sandbox at **tier 2** (no network, no fs):
 
@@ -929,6 +948,8 @@ The threat model (§11) names them separately. **SemanticEquivalent metric TCB �
 | `entangle-metric-embedding-cosine` | Cosine over a pinned sentence-embedding model | Semantic equivalence of free-text outputs. [Implementation: the pinned model is a self-contained feature-hashing embedding (words and character trigrams into 512 signed buckets), not a neural sentence-embedding model; numeric outputs are compared as embeddings directly.] |
 | `entangle-metric-numerical-l2-relative` | Relative L2 over numeric tensors | Numerical workloads (matrix multiply, simulation). |
 | `entangle-metric-image-ssim` | SSIM over images | Vision pipelines; fixed reference impl. [Implementation: `plugins/metric-image-ssim` compares PNG or JPEG outputs of equal size, decoded inside the component with size limits; the distance is `1 - SSIM`.] |
+
+*Implementation note (deviation): the project has no separate publisher key for metrics. The metrics are source packages (`plugins/metric-*`), and whoever builds one signs it with their own key. Rule 2 therefore applies to them as well.*
 
 The stdlib set is deliberately small and is curated by the `security-lead` role (§12.1). New entries require the same review as any L2 crate addition. **Rule 2 — Custom metrics MUST be signed by a key on the SUBMITTER's keyring (not the worker's).** A custom metric plugin (e.g. `acme-metric-domain-specific-similarity`) can be used iff:
 
@@ -963,9 +984,15 @@ The metric CID flows in the envelope so workers know **which** metric the submit
 
 > **INV-INT-2:** The verifier (metric runner on the submitter) MUST enforce `max_output_bytes` before instantiating the metric component. Oversized `ResultEnvelope` short-circuits to result rejection + reputation penalty without invoking `metric.compare(...)`. Equivalently: in the submitter's result-acceptance pipeline, `env.actual_bytes > task.max_output_bytes` is a terminal `Err(OutputSizeExceeded)` branch above the metric load site, and `OutputSizeExceededWarning { peer_id, declared, actual }` is emitted to telemetry on every trip. Enforced in `entangle-plugin-scheduler::integrity::semantic_equivalent::accept_result` and tested by `tests::integrity::oversized_output_short_circuits` (asserts via wasmtime trace that no metric component is instantiated when `actual_bytes > max_output_bytes`).
 
+*Implementation note (deviation): the policy envelope has no signature of its own. The worker checks SHA-256(policy) against `policy_hash` before it runs the task and computes the hash again for the result. What protects the envelope is the authenticated connection and the submitter's capability token, which covers the task id, the plugin id, the BLAKE3 hash of the input and `policy_hash`. A request without a token, possible only with `[trust] require_capability_tokens = false`, has no such binding; it relies on the connection and the list of trusted peers. The worker checks that the metric's publisher key matches its plugin id; whether that key is trusted is decided by the submitter, against its own keyring.*
+
+*Implementation note: the paths `entangle-plugin-scheduler::…` in this section are design names. The code is in `crates/entangle-scheduler` (`work_unit.rs`, `integrity.rs`, `stream/heartbeat.rs`), the tests are `crates/entangle-scheduler/tests/integrity_atc.rs` and `stream_atc.rs`.*
+
 ### 7.6 Failure handling
 
 Crash → retry per policy. Partition → SWIM marks `dead` after `home`-profile timeout, in-flight tasks reassigned. Deadline miss → cancel. Speculative execution + stragglers are documented in §7.5.
+
+*Implementation note: §7.5 does not describe them. A second copy of a slow one-shot task is started according to `[scheduler] speculation` (`off`, `fixed` or `median`; default `off`), see "Failure handling" in docs/operations.md §11.*
 
 *Implementation note: there is no SWIM membership, so no peer is marked `dead`. A partition is noticed per one-shot task instead: the worker sends a "still running" frame every 5 s on the task's exchange, and after 20 s without any byte the submitter takes it for lost and retries under the task's policy. When the deadline passes, the submitter closes the exchange and sends a `Cancel` frame on a new connection. A worker stops a task whose submitter's connection has ended; behind a silent partition it notices after the QUIC idle timeout (30 s) over `mesh.iroh`, but over `mesh.tailscale` only when the operating system gives up the TCP connection, or at the task's own timeout.*
 
@@ -991,6 +1018,8 @@ Why this is tier-5:            Claude Code is a Node.js application that
                                requires a native runtime; cannot run as Wasm. It runs in a per-OS sandbox; tool calls flow
                                through Entanglement's MCP gateway and are audited. [Y]es / [n]o / [c]ustomize caps / [l]earn more
 ```
+
+*Implementation note (deviation): an agent is not a plugin. `entangle agent run <agent>` starts the program that is already installed, in the agent sandbox and behind the gateway. It has no package, manifest or tier, so there is no install prompt like the one above, and `max_tier_allowed` does not apply to it.*
 
 ### 8.2 Per-OS sandboxing of the Node.js subprocess
 
@@ -1082,7 +1111,7 @@ User runs: entangle agent run claude-code
 | Cline | `entangle-agent-host-cline` | VSCode workspace config | Phase 5 (stretch) |
 | Continue | `entangle-agent-host-continue` | `~/.continue/config.json` | Phase 5 (stretch) |
 
-Each adapter is its own crate and each ships its own snapshot/rewrite/cleanup logic. Adding a new agent host is a self-contained PR with a known shape. *Implementation note (deviation): the Aider, Cline and Continue adapters are deferred. Their MCP server formats and session-config mechanisms could not be confirmed from material available offline, and a guessed format would leave tool calls outside the gateway; `entangle agent run aider|cline|continue` refuses with `ENTANGLE-E0689` and the reason, and no wrapper shim is installed for them. OpenCode does not read `.opencode/config.json` (checked with 1.19.6); the adapter reads the files OpenCode merges, among them `.opencode/opencode.json(c)`, and passes the session config in `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT`. For Codex the session config is a `config.toml` in a session-scoped `CODEX_HOME`, with one `-c` argument for the servers of other files.*
+Each adapter is its own crate and each ships its own snapshot/rewrite/cleanup logic. Adding a new agent host is a self-contained PR with a known shape. *Implementation note (deviation): the adapters are modules of one crate, `crates/entangle-agent-host/src/adapters/` (`claude_code.rs`, `codex.rs`, `opencode.rs`), and share the snapshot and cleanup code in `session.rs`. Claude Code gets its session servers through `--mcp-config` with `--strict-mcp-config`, not through `CLAUDE_CONFIG_DIR`.* *Implementation note (deviation): the Aider, Cline and Continue adapters are deferred. Their MCP server formats and session-config mechanisms could not be confirmed from material available offline, and a guessed format would leave tool calls outside the gateway; `entangle agent run aider|cline|continue` refuses with `ENTANGLE-E0689` and the reason, and no wrapper shim is installed for them. OpenCode does not read `.opencode/config.json` (checked with 1.19.6); the adapter reads the files OpenCode merges, among them `.opencode/opencode.json(c)`, and passes the session config in `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT`. For Codex the session config is a `config.toml` in a session-scoped `CODEX_HOME`, with one `-c` argument for the servers of other files.*
 
 ### 8.4 Cross-device A2A
 
