@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use entangle_types::peer_id::PeerId;
-use iroh::RelayUrl;
+use iroh::{RelayMode, RelayUrl};
 use tokio::task::JoinSet;
 
 use crate::error::MeshIrohError;
@@ -152,6 +152,20 @@ impl IrohPeer {
         }
     }
 
+    /// The address `sent` that the device `peer_id` gave as its own, if this
+    /// node may use it: it has the key of that device, names an IP address and
+    /// not a host that this node would look up, and names a relay that
+    /// `relay_urls` allows ([`relay_allowed`]).
+    ///
+    /// An address that the operator wrote needs none of this.
+    pub fn sent_by(peer_id: PeerId, sent: &str, relay_urls: &[RelayUrl]) -> Option<Self> {
+        let given = parse_node_addr(sent).ok()?;
+        let usable = given.peer_id == peer_id
+            && matches!(given.addr, HostAddr::Ip(_))
+            && relay_allowed(relay_urls, given.relay.as_ref()?);
+        usable.then_some(given)
+    }
+
     /// Say which relay the peer is connected to.
     #[must_use]
     pub fn with_relay(mut self, relay: RelayUrl) -> Self {
@@ -291,6 +305,22 @@ pub fn parse_relay_url(s: &str) -> Result<RelayUrl, MeshIrohError> {
         ));
     }
     Ok(url)
+}
+
+/// The public relays of n0, the company behind iroh: what
+/// [`crate::MeshIrohConfig::relay_urls`] means when it is empty.
+pub fn public_relays() -> Vec<RelayUrl> {
+    RelayMode::Default.relay_map().urls()
+}
+
+/// Whether a node with these `relay_urls` may use `relay`, which another
+/// device named: it is one of them or, if there are none, one of
+/// [`public_relays`]. The whole URL is compared.
+pub fn relay_allowed(relay_urls: &[RelayUrl], relay: &RelayUrl) -> bool {
+    if relay_urls.is_empty() {
+        return RelayMode::Default.relay_map().contains(relay);
+    }
+    relay_urls.contains(relay)
 }
 
 /// Render a `<pubkey-hex>@<host>:<port>` long address.
@@ -472,6 +502,49 @@ mod tests {
             .with_addr(other)
             .with_addr(base);
         assert_eq!(peer.resolve_addrs(false).await.unwrap(), [base, other]);
+    }
+
+    /// Without `relay_urls` only the public relays may be used, whatever
+    /// another device names.
+    #[test]
+    fn an_address_that_a_device_sent_names_an_allowed_relay_and_an_ip() {
+        let key = [7u8; 32];
+        let id = PeerId::from_public_key_bytes(&key);
+        let own = [parse_relay_url("https://relay.example").unwrap()];
+        let public = public_relays();
+        assert!(!public.is_empty());
+        let sent =
+            |host: &str, relay: &str| format!("{}@{host}:41641?relay={relay}", hex::encode(key));
+        let used = |sent: &str, urls: &[RelayUrl]| IrohPeer::sent_by(id, sent, urls).is_some();
+        for relay in &public {
+            let sent = sent("192.0.2.1", relay.as_str());
+            assert!(used(&sent, &[]), "{relay}");
+            assert!(!used(&sent, &own), "{relay}");
+            assert_eq!(
+                IrohPeer::sent_by(id, &sent, &[]).unwrap().to_node_addr(),
+                sent
+            );
+            let http = sent.replace("https://", "http://");
+            assert!(!used(&http, &[]), "{http}");
+            let port = format!("{}:444/", sent.trim_end_matches('/'));
+            assert!(!used(&port, &[]), "{port}");
+        }
+        for relay in [
+            "https://relay.example/",
+            "http://relay.example/",
+            "http://127.0.0.1:8080/",
+            "http://169.254.169.254/",
+            "https://192.168.1.1/",
+        ] {
+            assert!(!used(&sent("192.0.2.1", relay), &[]), "{relay}");
+        }
+        let listed = sent("192.0.2.1", "https://relay.example/");
+        assert!(used(&listed, &own));
+        assert!(!used(&sent("host.example", "https://relay.example/"), &own));
+        assert!(!used(listed.split('?').next().unwrap(), &own), "no relay");
+        let other = PeerId::from_public_key_bytes(&[8; 32]);
+        assert_eq!(IrohPeer::sent_by(other, &listed, &own), None);
+        assert_eq!(IrohPeer::sent_by(id, "nonsense", &own), None);
     }
 
     #[tokio::test]

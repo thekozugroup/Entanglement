@@ -784,6 +784,12 @@ fn print_firewall_notes(transports: &[String]) {
         "  pairing         a random UDP port, shown by `entangle pair --print-code` (fix it with \
          --bind 0.0.0.0:<port>)"
     );
+    if transports.iter().any(|t| t == "tailscale") {
+        println!(
+            "                  and, over the tailnet, TCP {} (allow both in a Tailscale ACL)",
+            entangle_pairing::tailnet::PAIRING_TAILNET_PORT
+        );
+    }
 }
 
 /// The spec §9.1.1 shared-tailnet note, the trust dependency of §11 #17 and

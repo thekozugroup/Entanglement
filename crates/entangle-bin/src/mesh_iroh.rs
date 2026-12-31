@@ -19,17 +19,19 @@
 //! again with a growing pause ([`Backoff`]). The links appear in the router,
 //! and the address in the mDNS announcement, when it runs.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use entangle_mesh_iroh::{
-    MeshIroh, MeshIrohConfig, MeshTransport, PeerAdmission, ALPN_SCHEDULER, ALPN_STREAM,
+    IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, PeerAdmission, RelayUrl, ALPN_SCHEDULER,
+    ALPN_STREAM,
 };
 use entangle_mesh_local::{Discovery, DiscoveryError};
-use entangle_peers::PeerStore;
+use entangle_peers::{PeerStore, TrustedPeer};
 use entangle_scheduler::transport::iroh_links;
-use entangle_scheduler::{PeerDirectory, TransportKind, TransportRouter};
+use entangle_scheduler::{PeerAddressBook, PeerDirectory, TransportKind, TransportRouter};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 use tokio::sync::watch;
@@ -119,9 +121,9 @@ impl PeerAdmission for StoreAdmission {
     }
 }
 
-/// The daemon's QUIC endpoint for the peers `admission` lets connect. Only
-/// with `iroh` (that transport is active) may it use what lies outside the
-/// local network: relays, and a port of the router.
+/// The settings of the daemon's QUIC endpoint, for the peers `admission` lets
+/// connect. Only with `iroh` (that transport is active) may it use what lies
+/// outside the local network: relays, and a port of the router.
 ///
 /// Bound to [`SchedulerConfig::bind_addrs`] and speaking [`ALPN_SCHEDULER`], plus
 /// [`ALPN_STREAM`] for streaming tasks on the same socket, but never
@@ -147,27 +149,14 @@ pub fn endpoint_config(
     })
 }
 
-/// Start an endpoint like the daemon's, with `relay` in place of the relay
-/// setting of `cfg`, that never asks the router for a port.
+/// Start the daemon's QUIC endpoint, with the settings of [`endpoint_config`].
 pub async fn start_endpoint(
     cfg: &SchedulerConfig,
     identity: &IdentityKeyPair,
     admission: Option<Arc<dyn PeerAdmission>>,
-    relay: bool,
+    iroh: bool,
 ) -> anyhow::Result<Arc<MeshIroh>> {
-    let config = MeshIrohConfig {
-        allow_derp_relay: relay,
-        port_mapping: false,
-        ..endpoint_config(cfg, admission, true)?
-    };
-    start_with(config, identity).await
-}
-
-async fn start_with(
-    config: MeshIrohConfig,
-    identity: &IdentityKeyPair,
-) -> anyhow::Result<Arc<MeshIroh>> {
-    let transport = MeshIroh::start(config, identity).await?;
+    let transport = MeshIroh::start(endpoint_config(cfg, admission, iroh)?, identity).await?;
 
     tracing::info!(
         peer_id = %transport.local_peer_id(),
@@ -193,7 +182,8 @@ pub struct IrohSetup {
     pub servers: SchedulerServers,
     /// Where the `local` and `iroh` links go while the endpoint runs.
     pub router: Arc<TransportRouter>,
-    /// The address book of the `iroh` link (only with `"iroh"`).
+    /// The address book of the `iroh` link (only with `"iroh"`): the entries
+    /// of `[scheduler] peers`. [`IrohServer`] adds the addresses in the store.
     pub book: Option<PeerDirectory>,
     /// The address book of the `local` link (only with `"local"`).
     pub sightings: Option<PeerDirectory>,
@@ -206,6 +196,63 @@ pub struct IrohServer {
     running: Option<Running>,
     backoff: Backoff,
     retry_at: Option<Instant>,
+    paired: PairedAddresses,
+}
+
+/// The addresses that peers sent while pairing ([`TrustedPeer::address`]) in
+/// the address book, besides the entries of `[scheduler] peers`.
+#[derive(Default)]
+struct PairedAddresses(HashMap<PeerId, PairedAddress>);
+
+struct PairedAddress {
+    sent: String,
+    /// The entry of `[scheduler] peers`, if there is one.
+    configured: Option<IrohPeer>,
+}
+
+impl PairedAddresses {
+    /// Make `book` follow `peers`. `allowed` are the relays of `[scheduler]
+    /// relay_urls`; empty stands for the public relays
+    /// ([`IrohPeer::sent_by`]).
+    fn update(&mut self, book: &PeerDirectory, peers: &[TrustedPeer], allowed: &[RelayUrl]) {
+        let now: HashMap<PeerId, (&String, IrohPeer)> = peers
+            .iter()
+            .filter(|p| p.trust.may_connect())
+            .filter_map(|p| {
+                let sent = p.address.as_ref()?;
+                let given = IrohPeer::sent_by(p.peer_id, sent, allowed)?;
+                Some((p.peer_id, (sent, given)))
+            })
+            .collect();
+        self.0.retain(|id, old| {
+            let kept = now.contains_key(id);
+            if !kept {
+                match old.configured.take() {
+                    Some(configured) => book.insert(configured),
+                    None => drop(book.remove(id)),
+                }
+            }
+            kept
+        });
+        for (id, (sent, given)) in now {
+            let configured = match self.0.get(&id) {
+                Some(known) if known.sent == *sent => continue,
+                Some(known) => known.configured.clone(),
+                None => book.lookup(&id),
+            };
+            let entry = match configured.clone() {
+                Some(mut entry) => {
+                    entry.merge(given);
+                    entry
+                }
+                None => given,
+            };
+            tracing::info!(peer_id = %id, relay = ?entry.relay, "using the address that the peer sent while pairing");
+            book.insert(entry);
+            let sent = sent.clone();
+            self.0.insert(id, PairedAddress { sent, configured });
+        }
+    }
 }
 
 struct Running {
@@ -222,6 +269,7 @@ impl IrohServer {
             running: None,
             backoff: Backoff::default(),
             retry_at: None,
+            paired: PairedAddresses::default(),
         }
     }
 
@@ -233,6 +281,11 @@ impl IrohServer {
     /// Start or stop the endpoint if that is due. A failed start is logged
     /// and tried again by a later call.
     pub async fn update(&mut self) {
+        let s = &self.setup;
+        // Such an address leads over a relay, so without relays it is no use.
+        if let (Some(book), true, Ok(relays)) = (&s.book, s.scheduler.relay, s.scheduler.relays()) {
+            self.paired.update(book, &s.store.list(), &relays);
+        }
         let trusted = self.setup.store.try_trusted_count();
         let wanted = self.setup.iroh
             || match &trusted {
@@ -259,11 +312,7 @@ impl IrohServer {
     async fn start(&mut self) {
         let s = &self.setup;
         let admission = Arc::new(StoreAdmission(s.store.clone()));
-        let started = async {
-            let config = endpoint_config(&s.scheduler, Some(admission), s.iroh)?;
-            start_with(config, &s.identity).await
-        };
-        match started.await {
+        match start_endpoint(&s.scheduler, &s.identity, Some(admission), s.iroh).await {
             Ok(transport) => {
                 let loops = serve_on_iroh(&transport, &s.servers);
                 for link in iroh_links(&transport, s.book.clone(), s.sightings.clone()) {
@@ -382,6 +431,102 @@ async fn follow<T: Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use entangle_mesh_iroh::{parse_node_addr, parse_relay_url, public_relays};
+
+    /// The relay a peer named while pairing is used, also beside an entry of
+    /// `[scheduler] peers`, follows a new pairing, and goes with the peer.
+    #[test]
+    fn addresses_from_pairing_follow_the_peer_store() {
+        let peer = |seed: u8, relay: Option<&str>| {
+            let key = [seed; 32];
+            let mut p = TrustedPeer::new(
+                PeerId::from_public_key_bytes(&key),
+                hex::encode(key),
+                "p".into(),
+            );
+            let key = hex::encode(key);
+            p.address = relay.map(|r| format!("{key}@192.0.2.{seed}:5000?relay={r}"));
+            p
+        };
+        let relay_of = |book: &PeerDirectory, p: &TrustedPeer| {
+            Some(book.lookup(&p.peer_id)?.relay?.to_string())
+        };
+        const A: &str = "https://a.example/";
+        const B: &str = "https://b.example/";
+
+        let (one, two) = (peer(1, Some(A)), peer(2, Some(A)));
+        let book = PeerDirectory::new();
+        let configured = parse_node_addr(&format!("{}@198.51.100.2:41641", hex::encode([2; 32])));
+        let configured = configured.unwrap();
+        book.insert(configured.clone());
+        let mut paired = PairedAddresses::default();
+        let both = [A, B].map(|url| parse_relay_url(url).unwrap());
+        paired.update(&book, &[one.clone(), two.clone(), peer(3, None)], &both);
+        assert_eq!(relay_of(&book, &one).as_deref(), Some(A));
+        assert_eq!(relay_of(&book, &two).as_deref(), Some(A));
+        assert_eq!(book.lookup(&two.peer_id).unwrap().addr, configured.addr);
+        assert_eq!(book.len(), 2);
+
+        // Paired again, now with another relay.
+        paired.update(&book, &[peer(1, Some(B)), peer(2, Some(B))], &both);
+        assert_eq!(relay_of(&book, &one).as_deref(), Some(B));
+        assert_eq!(relay_of(&book, &two).as_deref(), Some(B));
+
+        // `relay_urls` names the only relays that may be used.
+        let only_a = [parse_relay_url(A).unwrap()];
+        paired.update(&book, &[peer(1, Some(B)), two.clone()], &only_a);
+        assert_eq!(relay_of(&book, &one), None);
+        assert_eq!(relay_of(&book, &two).as_deref(), Some(A));
+
+        // Revoked or removed: only the configured entry is left.
+        let mut revoked = one.clone();
+        revoked.trust = entangle_peers::TrustLevel::Revoked;
+        paired.update(&book, &[revoked], &both);
+        assert!(book.lookup(&one.peer_id).is_none());
+        assert_eq!(book.lookup(&two.peer_id), Some(configured));
+
+        // An address of another key is not used.
+        let mut wrong = peer(4, None);
+        wrong.address = one.address.clone();
+        paired.update(&book, &[wrong], &both);
+        assert_eq!(book.len(), 1);
+
+        // Without `relay_urls` only the public relays are used.
+        let public = public_relays()[0].to_string();
+        paired.update(&book, &[peer(1, Some(&public)), peer(5, Some(A))], &[]);
+        assert_eq!(relay_of(&book, &one), Some(public));
+        assert_eq!(book.len(), 2);
+        for relay in ["http://127.0.0.1:8080/", "http://a.example/"] {
+            paired.update(&book, &[peer(1, Some(relay))], &[]);
+            assert_eq!(relay_of(&book, &one), None, "{relay}");
+        }
+    }
+
+    /// Relays and port mapping belong to the `iroh` transport, and each has
+    /// its own switch.
+    #[test]
+    fn a_lan_endpoint_uses_neither_relay_nor_router() {
+        let set = |relay, port_mapping| SchedulerConfig {
+            relay,
+            port_mapping,
+            ..SchedulerConfig::default()
+        };
+        let on = SchedulerConfig::default();
+        assert!(on.relay && on.port_mapping, "the defaults");
+        for (cfg, iroh, relay, port_mapping) in [
+            (on.clone(), true, true, true),
+            (on, false, false, false),
+            (set(false, true), true, false, true),
+            (set(true, false), true, true, false),
+        ] {
+            let c = endpoint_config(&cfg, None, iroh).unwrap();
+            assert_eq!(
+                (c.allow_derp_relay, c.port_mapping),
+                (relay, port_mapping),
+                "iroh = {iroh}, {cfg:?}"
+            );
+        }
+    }
 
     /// With `"local"` only, nothing outside the network is contacted, whatever
     /// `[scheduler]` says.

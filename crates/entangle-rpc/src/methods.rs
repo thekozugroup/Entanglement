@@ -172,10 +172,11 @@ pub struct MeshStatusResult {
     /// Empty while it does not run.
     #[serde(default)]
     pub endpoint: Vec<String>,
-    /// Whether the daemon asks the router for a public port for its iroh
-    /// endpoint (`[scheduler] port_mapping`, only while `iroh` is running).
-    #[serde(default)]
-    pub port_mapping: bool,
+    /// Whether the endpoint asks the router for a public port (`[scheduler]
+    /// port_mapping`, only while `iroh` is running). `None`: no endpoint
+    /// runs, or the daemon does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_mapping: Option<bool>,
     /// Number of peers seen via discovery (may include untrusted peers).
     pub seen_peer_count: usize,
     /// Number of peers in the local PeerStore that may run work (not

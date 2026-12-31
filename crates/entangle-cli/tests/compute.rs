@@ -508,6 +508,64 @@ fn compute_stream_keep_signed_needs_json() {
         .stderr(predicate::str::contains("--json"));
 }
 
+/// While the daemon of this node runs, the command leaves the relay to it,
+/// and the error of a stream that cannot be opened says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn compute_stream_names_the_relay_that_it_left_to_a_running_daemon() {
+    use entangle_mesh_iroh::{MeshIroh, MeshIrohConfig};
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join(".entangle");
+    std::fs::create_dir_all(&dir).unwrap();
+    let identity = entangle_signing::IdentityKeyPair::generate();
+    std::fs::write(dir.join("identity.key"), identity.to_pem()).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        "[mesh]\ntransports = [\"iroh\"]\n[scheduler]\nrelay_urls = [\"http://127.0.0.1:9\"]\n",
+    )
+    .unwrap();
+    // It answers, and speaks another protocol than streams: refused at once.
+    let peer_key = entangle_signing::IdentityKeyPair::generate();
+    let peer = MeshIroh::start(MeshIrohConfig::loopback(), &peer_key)
+        .await
+        .unwrap();
+    let peer = std::sync::Arc::new(peer);
+    tokio::spawn(entangle_mesh_iroh::serve(
+        std::sync::Arc::clone(&peer),
+        |_peer, bytes| async move { bytes },
+    ));
+    entangle_peers::PeerStore::open(dir.join("peers.toml"))
+        .unwrap()
+        .add(entangle_peers::TrustedPeer::new(
+            entangle_types::peer_id::PeerId::from_public_key_bytes(peer_key.public().as_bytes()),
+            hex::encode(peer_key.public().as_bytes()),
+            "studio".into(),
+        ))
+        .unwrap();
+    let address = format!("{}?relay=http://127.0.0.1:9/", peer.node_addrs()[0]);
+    let error = || {
+        let out = entangle(&tmp)
+            .args(["compute", "stream", PLUGIN, "--peer", &address])
+            .timeout(std::time::Duration::from_secs(60))
+            .assert()
+            .failure()
+            .get_output()
+            .stderr
+            .clone();
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    let alone = error();
+    assert!(!alone.contains("daemon of this device"), "{alone}");
+    let _daemon = entangle_bin::ownership::DaemonLock::for_socket(&dir.join("sock"))
+        .await
+        .unwrap();
+    let beside = error();
+    assert!(
+        beside.contains("the relay http://127.0.0.1:9/ was not used")
+            && beside.contains("the daemon of this device runs"),
+        "{beside}"
+    );
+}
+
 /// Without --peer the command needs --allow-local; an unpaired peer is
 /// refused before it is dialled.
 #[test]

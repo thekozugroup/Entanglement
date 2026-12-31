@@ -435,19 +435,21 @@ out-of-band) plus a fingerprint comparison.
 
 There are two channels:
 
-- **Over the network (default).** On device B run `entangle pair
-  --print-code` (the older spelling `--responder` still works). It binds a
+- **Over the network (default).** On device B run `entangle pair`. It binds a
   QUIC endpoint, announces itself over mDNS and shows a 6-digit code, its
   fingerprint (short and full SHA-256) and a QR code. On device A run
-  `entangle pair <code>` (or just `entangle pair` and type the code), pick
-  device B from the list if several are waiting (or pass `--peer
-  <pubkey-hex>@<host>:<port>`), then compare the fingerprints and confirm on
-  both devices. Neither side needs a running daemon. If it fails, the error says whether the code
+  `entangle pair <code>` and pick device B from the list if several are waiting
+  (or pass `--peer <address>` with an address that B shows). Then compare the
+  fingerprints and confirm on both devices. If one of them says no, neither
+  stores anything. Neither side needs a running daemon. If it fails, the error says whether the code
   expired, the fingerprints did not match (see [operations.md, "Fingerprint
   mismatch"](operations.md#fingerprint-mismatch)) or the device could not be
   reached (with each transport tried); `entangle diag pair` shows what pairing
-  can use on each device.
-- **Copy-paste (`--manual`).** Three text blobs are carried between the devices
+  can use on each device. Devices on different networks need `--peer` with the
+  address that the code screen prints. If they have no direct path to each
+  other, both also need the `iroh` transport, which allows relays (`entangle
+  config set mesh.iroh.enabled true`); without it pairing contacts no relay.
+- **Copy-paste (`--manual`).** Four text blobs are carried between the devices
   by hand. Use it on air-gapped hosts or where neither mDNS nor QUIC can
   cross. Any `--*-file` blob option also selects it.
 
@@ -520,33 +522,51 @@ the initiator.
 ### 11.3 Initiator receives the ACCEPT blob
 
 Paste `ENT-ACC-...` at the initiator's "Waiting for ACCEPT blob" prompt. It
-verifies the responder's signature and prints:
+verifies the responder's signature and asks you to compare the fingerprints
+(`--yes` answers for you):
 
 ```
-✓ Paired with peer 'bob-desktop' (3086-5ded-abe8-31b2)
+✓ The codes match. The other device is 'bob-desktop'
+  Their fingerprint: 3086-5ded-abe8-31b2
+  Their SHA-256:     SHA256:5f0c…
+  Your fingerprint:  13b6-3cd6-538d-eeb2
+  Verify BOTH lines appear, swapped, on the other device.
+Do both fingerprints match the other device's screen? [y/N] y
 
 Paste this FINALIZE blob to the other device:
 
 ENT-FIN-eyJzaWduYXR1cmVfaGV4IjoiMTVhNmZk…
 
-✓ added to /home/alice/.entangle/peers.toml
-✓ capability tokens exchanged (remote tasks and streams to it are authorised)
+Waiting for GRANT blob (the other device prints it after the FINALIZE blob):
+>
 ```
 
-Send the `ENT-FIN-...` blob back to the responder.
+Send the `ENT-FIN-...` blob back to the responder. If you answer no, there is
+no FINALIZE blob, and neither device stores anything.
 
 ### 11.4 Responder receives the FINALIZE blob
 
 Paste it at the responder's "Waiting for FINALIZE blob" prompt:
 
 ```
-✓ Paired with peer 'alice-laptop' (13b6-3cd6-538d-eeb2)
+Paste this GRANT blob to the initiator:
+
+ENT-GRANT-eyJjYXBhYmlsaXR5X3Rva2VuX2hleCI6Ii4uLiJ9
+
+✓ Paired with 'alice-laptop' (13b6-3cd6-538d-eeb2)
 ✓ added to /home/bob/.entangle/peers.toml
 ✓ capability tokens exchanged (remote tasks and streams to it are authorised)
 ```
 
-Both devices now have the other's public key and display name in
-`peers.toml`. To trust plugins *published* by the other device's key, also
+Paste the `ENT-GRANT-...` blob at the initiator's prompt. It prints `✓ added
+to /home/alice/.entangle/peers.toml`, and both devices have the other's public
+key and display name in `peers.toml`.
+
+FINALIZE and GRANT carry the capability tokens of the two devices (see
+[operations.md §21](operations.md)): whoever gets one can use it only with the
+private key of the device it was made for. A device whose GRANT blob never
+arrives stores nothing when its command ends without it, and revokes its own
+token. To trust plugins *published* by the other device's key, also
 run `entangle keyring add <their_public_key_hex> --name <label>` on each side —
 pairing and publisher trust are separate keyrings.
 
@@ -566,6 +586,14 @@ terminals on the same machine without hand-copying blobs:
 | `--code <CODE>` | responder | pass the 6-digit code non-interactively |
 | `--emit-accept-file <PATH>` | responder | write the ACCEPT blob to a file instead of stdout |
 | `--consume-finalize-file <PATH>` | responder | read the FINALIZE blob from a file instead of stdin |
+| `--emit-grant-file <PATH>` | responder | write the GRANT blob to a file instead of stdout |
+| `--consume-grant-file <PATH>` | initiator | read the GRANT blob from a file instead of stdin |
+| `--yes` | initiator | do not ask whether the fingerprints match |
+
+Without a terminal the initiator needs `--yes`; compare the fingerprints first.
+A `--consume-*-file` option reads its file at once, so the file must exist when
+the command gets there; to wait for the other device, leave the option out and
+write the blob to the command's stdin.
 
 In the copy-paste channel the blob exchange is manual (copy-paste, a shared
 file, or a QR code you generate yourself). See [architecture.md §6.3](architecture.md#63-pairing--the-user-facing-onboarding-flow)
@@ -620,7 +648,7 @@ error reference in [operations.md §6](operations.md#6-reading-entangle-exxxx-er
 | `entangle logs <plugin\|scheduler\|mesh\|daemon> [--follow]` | Read the daemon's log buffers |
 | `entangle logs gateway` | Read the audit files of agent sessions |
 | `entangle trace task <id>` | Show a dispatched task's span tree |
-| `entangle pair --print-code` | Show a pairing code and wait (same as `--responder`) |
+| `entangle pair` | Show a pairing code and wait (same as `--print-code`) |
 | `entangle pair <code>` | Enter the code shown on the other device |
 | `entangle pair --manual` | Pair by copy-paste blobs instead of the network |
 | `entangle diag pair` | What pairing can use on this host, and the last attempts |

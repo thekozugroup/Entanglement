@@ -217,12 +217,11 @@ async fn start() -> std::process::ExitCode {
     // which the user can act on — relays are a WAN fallback, and LAN pairing
     // works without them. Silenced to `error` so genuine relay failures still
     // surface; `RUST_LOG` overrides this whole string when debugging.
+    //
     // The audit events of an agent session go to its audit file. On the terminal
     // that the agent uses, any local process could print lines with them by
     // sending requests that the gateway refuses.
-    entangle_observability::init_with_filter(
-        "warn,entangle=info,entangle::audit=off,iroh::net_report=error",
-    );
+    entangle_observability::init_with_filter(default_log_filter(std::env::args_os().skip(1)));
 
     match run().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -246,6 +245,21 @@ fn error_report(e: &anyhow::Error) -> String {
         out.push_str(&format!("\n  caused by: {cause}"));
     }
     cmd::logs::escape_controls_in_lines(&out)
+}
+
+/// What is logged to stderr if `RUST_LOG` does not say it.
+///
+/// The commands that open a pairing endpoint talk with a person, and report
+/// every failure themselves. There the libraries stay silent: they log errors
+/// for normal events, such as the end of an endpoint without a relay.
+fn default_log_filter(args: impl Iterator<Item = std::ffi::OsString>) -> &'static str {
+    let command = args
+        .filter_map(|a| a.into_string().ok())
+        .find(|a| !a.starts_with('-'));
+    match command.as_deref() {
+        Some("pair" | "init" | "diag") => "off,entangle=info,entangle::audit=off",
+        _ => "warn,entangle=info,entangle::audit=off,iroh::net_report=error",
+    }
 }
 
 /// Parse arguments and dispatch the selected subcommand.

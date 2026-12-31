@@ -266,6 +266,8 @@ pub(crate) struct Admitted {
 pub(crate) struct Gate {
     limits: ServerLimits,
     admission: Option<Arc<dyn PeerAdmission>>,
+    /// [`MeshIrohConfig::receive_window`].
+    receive_window: Option<u32>,
     handshakes: Arc<Counts<Claim>>,
     established: Vec<(Vec<u8>, Arc<Counts<PeerId>>)>,
 }
@@ -275,6 +277,7 @@ impl Gate {
         Self {
             limits: config.limits,
             admission: config.admission.clone(),
+            receive_window: config.receive_window,
             handshakes: Arc::default(),
             established: config
                 .accepted_alpns()
@@ -371,7 +374,7 @@ impl Gate {
             conn.close(CLOSE_BUSY.into(), b"entangle: busy");
             return None;
         };
-        crate::transport::open_window(&conn);
+        crate::transport::open_window(&conn, self.receive_window);
         Some(Admitted { conn, slot })
     }
 }

@@ -72,6 +72,8 @@ pub(crate) async fn is_in_use() -> bool {
     (lock_path(&socket).exists() || socket.exists())
         && matches!(
             DaemonLock::for_socket(&socket).await,
-            Err(OwnershipError::InUse { .. } | OwnershipError::Probe { .. })
+            Err(OwnershipError::InUse { .. }
+                | OwnershipError::Probe { .. }
+                | OwnershipError::Lock { .. })
         )
 }
