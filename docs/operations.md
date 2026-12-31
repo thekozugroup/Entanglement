@@ -2858,7 +2858,14 @@ the same `config.toml`: the order of `[mesh] transports`, with
 `[mesh] preferred` first and a `[mesh.overrides]` entry as the exact list
 for that peer; a candidate that fails to connect or refuses this node falls back
 to the next, and nothing is retried once the stream's `Open` frame may have reached the peer.
-Being its own process, it starts only what that order can use for the peer:
+
+Over `local` and `iroh` a refusal arrives only after the connection is up, so the
+command waits for it for two round trips, at least 10 ms and at most 500 ms. When
+the refusal arrives later (a round trip above about 500 ms, or a lost packet), no
+other transport is tried and the stream ends with `ENTANGLE-E0320` inside
+`ENTANGLE-E0363`.
+
+Being its own process, the command starts only what that order can use for the peer:
 
 * `local` (`"local"` in `[mesh] transports`): it listens on mDNS for up to
   1.5 s for the peer's LAN sighting (which can be dialled only while the
@@ -3691,7 +3698,8 @@ connect, with `ENTANGLE-E0431` (naming each attempt). Both arrive inside
 `ENTANGLE-E0402` (`compute/dispatch`) or `ENTANGLE-E0363` (streams).
 
 `entangle compute stream` builds its router with the same code from the
-same settings (§17), so a stream it opens follows these rules too.
+same settings (§17), so a stream it opens follows these rules too. §17 says how
+long a stream waits for a refusal before no other transport is tried.
 
 The transport that carried the last successful request or stream to a peer
 is recorded (in memory, per peer), logged at info when it changes
