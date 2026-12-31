@@ -23,14 +23,19 @@
 //!   Finalize { Sign_h(nonce ‖ code) }  ────>
 //!                                            (dialer verifies with the
 //!                                             code the user typed)
+//!        <───────────────  Verified
+//!   ── both users compare the fingerprints ──
+//!   Decision  <────────────────────────────>  Decision
+//!   Grant     <────────────────────────────>  Grant
+//!   Stored    ─────────────────────────────>
+//!        <───────────────  Stored
 //! ```
 //!
-//! `Accept` and `Finalize` also carry each side's `mesh.peer` capability token
-//! for the other ([`crate::grant`], spec §6.3 step 4): the dialer's is minted
-//! for the host it dialled (the key QUIC authenticated), the host's only
-//! once the dialer's proof of the code has verified. Each side checks the
-//! token it receives against the other's authenticated key before the
-//! exchange counts as complete.
+//! The first four frames are two request/response exchanges, and this module
+//! decides them. The rest goes over one stream of the same connection and is
+//! [`crate::confirm`]. No capability token ([`crate::grant`], spec §6.3 step
+//! 4) is minted or sent before both users have said yes, so an `Accept` or a
+//! `Finalize` that carries one is refused.
 //!
 //! The signed payload, the fingerprints and the TOFU outcome are the same ones
 //! [`crate::session`] produces — [`envelope::signing_payload`] is the single
@@ -68,9 +73,8 @@
 //! mandatory fingerprint comparison is for, and only a PAKE (e.g. SPAKE2)
 //! would remove it. Documented in `docs/architecture.md` §11.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-
-use crate::grant::{self, MintedToken};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -83,7 +87,9 @@ use crate::{PairedPeer, PairingCode, ShortFingerprint};
 
 /// Wire-protocol version. Bumped when the frame grammar changes; a mismatch is
 /// refused rather than guessed at.
-pub const PAIRING_PROTOCOL_VERSION: u16 = 1;
+///
+/// Version 2: both users decide before any capability token is sent.
+pub const PAIRING_PROTOCOL_VERSION: u16 = 2;
 
 /// Hard cap on one pairing frame. The largest legal frame is an `Accept`
 /// (two hex keys, a hex signature, a display name) — a few hundred bytes — so
@@ -138,13 +144,53 @@ pub enum PairingWire {
     Offer(PairingOffer),
     /// Dialer → host: identity + proof of knowledge of the code.
     Accept(PairingAccept),
-    /// Host → dialer: its own proof; the exchange is complete.
+    /// Host → dialer: its own proof.
     Finalize(PairingFinalize),
     /// Host → dialer: refusal, with a machine-readable reason.
     Rejected {
         /// Why the frame was refused.
         reason: RejectReason,
+        /// The protocol version of the host, if the dialer's is another one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u16>,
     },
+    /// Dialer → host: the `Finalize` arrived and its proof is valid.
+    Verified,
+    /// Both ways, once: what the user answered.
+    Decision {
+        /// The user confirmed the fingerprints.
+        accept: bool,
+    },
+    /// Both ways, once, after two yes answers.
+    Grant {
+        /// Hex of the sender's `mesh.peer` token for the receiver.
+        capability_token_hex: String,
+        /// Where the sender can be reached later, if it is connected to a
+        /// relay: a long address with that relay (`<key>@<host>:<port>?relay=<url>`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
+    },
+    /// Host → dialer, then dialer → host: the sender stored the receiver.
+    Stored,
+    /// Both ways, at any time after `Verified`: the sender gives up.
+    Abort {
+        /// Why.
+        reason: AbortReason,
+    },
+}
+
+/// Why a device gave up a pairing that both had agreed to discuss.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbortReason {
+    /// Nobody answered in time.
+    TimedOut,
+    /// The user stopped the command.
+    Cancelled,
+    /// Something went wrong on that device. Also what a reason reads as that
+    /// this version does not know.
+    #[serde(other)]
+    Failed,
 }
 
 impl PairingWire {
@@ -156,6 +202,22 @@ impl PairingWire {
             return Err(PairingNetError::Protocol("frame too large".into()));
         }
         Ok(bytes)
+    }
+
+    /// The name of this frame on the wire, for error messages.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Hello { .. } => "hello",
+            Self::Offer(_) => "offer",
+            Self::Accept(_) => "accept",
+            Self::Finalize(_) => "finalize",
+            Self::Rejected { .. } => "rejected",
+            Self::Verified => "verified",
+            Self::Decision { .. } => "decision",
+            Self::Grant { .. } => "grant",
+            Self::Stored => "stored",
+            Self::Abort { .. } => "abort",
+        }
     }
 
     /// Decode a frame, refusing anything over [`MAX_PAIRING_FRAME_BYTES`]
@@ -270,11 +332,43 @@ pub enum SessionEnd {
     AttemptsExhausted,
 }
 
+/// What [`HostSession::handle`] did with one frame.
+#[derive(Clone, Debug)]
+pub struct Handled {
+    /// The frame to send back.
+    pub reply: Vec<u8>,
+    /// Set if this frame, and not an earlier one, ended the session. With
+    /// several connections open, only the one that sent it has to report the
+    /// end.
+    pub ended: Option<SessionEnd>,
+    /// Why the frame was refused, if it was.
+    pub refused: Option<RejectReason>,
+}
+
+/// A refusal on its way into a `Rejected` frame.
+struct Refusal {
+    reason: RejectReason,
+    version: Option<u16>,
+    ended: Option<SessionEnd>,
+}
+
+impl From<RejectReason> for Refusal {
+    fn from(reason: RejectReason) -> Self {
+        Self {
+            reason,
+            version: None,
+            ended: None,
+        }
+    }
+}
+
 /// The waiting side of a networked pairing: it generates the code, shows it to
 /// a human, and answers frames until someone proves they can read that screen.
 ///
 /// Thread-safe and shareable: [`HostSession::handle`] takes `&self` so one
-/// session can be driven from an accept loop.
+/// session can be driven from an accept loop. Checking a proof, counting a
+/// failure and ending the session are one step under the session's lock, so
+/// frames that arrive at the same time cannot exceed the attempt limit.
 pub struct HostSession {
     keypair: IdentityKeyPair,
     display_name: String,
@@ -286,6 +380,8 @@ pub struct HostSession {
     ttl: Duration,
     max_attempts: u32,
     state: Mutex<HostState>,
+    /// The warning about a device with another protocol version was given.
+    warned_version: AtomicBool,
 }
 
 #[derive(Default)]
@@ -324,6 +420,7 @@ impl HostSession {
             ttl: config.ttl,
             max_attempts: config.max_attempts.max(1),
             state: Mutex::new(HostState::default()),
+            warned_version: AtomicBool::new(false),
         }
     }
 
@@ -382,6 +479,12 @@ impl HostSession {
         self.ended().is_some() || self.expire_if_due()
     }
 
+    /// End the session as expired, unless it has ended already. Returns how
+    /// it ended.
+    pub fn expire(&self) -> SessionEnd {
+        *self.lock().ended.get_or_insert(SessionEnd::Expired)
+    }
+
     /// Process one inbound frame and produce the frame to send back.
     ///
     /// `remote_key` is the peer's **transport-authenticated** public key — for
@@ -391,50 +494,88 @@ impl HostSession {
     /// identity would then disagree with the key on its own connection.
     ///
     /// Always returns a frame; refusals are [`PairingWire::Rejected`].
-    pub fn handle(&self, remote_key: [u8; 32], frame: &[u8]) -> Vec<u8> {
-        let response = match self.handle_inner(remote_key, frame) {
-            Ok(wire) => wire,
-            Err(reason) => PairingWire::Rejected { reason },
+    pub fn handle(&self, remote_key: [u8; 32], frame: &[u8]) -> Handled {
+        let (wire, ended, refused) = match self.handle_inner(remote_key, frame) {
+            Ok(wire) => {
+                let paired = matches!(wire, PairingWire::Finalize(_));
+                (wire, paired.then_some(SessionEnd::Paired), None)
+            }
+            Err(r) => {
+                let wire = PairingWire::Rejected {
+                    reason: r.reason,
+                    version: r.version,
+                };
+                (wire, r.ended, Some(r.reason))
+            }
         };
-        response.encode().unwrap_or_else(|_| {
+        let reply = wire.encode().unwrap_or_else(|_| {
             // Encoding a `Rejected` cannot overflow the cap; this is belt and
             // braces so the accept loop always has something to send.
             br#"{"msg":"rejected","reason":"malformed"}"#.to_vec()
-        })
+        });
+        Handled {
+            reply,
+            ended,
+            refused,
+        }
     }
 
-    fn handle_inner(
-        &self,
-        remote_key: [u8; 32],
-        frame: &[u8],
-    ) -> Result<PairingWire, RejectReason> {
-        if self.expire_if_due() {
-            return Err(RejectReason::Expired);
+    fn handle_inner(&self, remote_key: [u8; 32], frame: &[u8]) -> Result<PairingWire, Refusal> {
+        let mut state = self.lock();
+        if state.ended.is_none() && self.started.elapsed() > self.ttl {
+            state.ended = Some(SessionEnd::Expired);
         }
-        if let Some(end) = self.ended() {
-            return Err(match end {
+        if let Some(end) = state.ended {
+            return Err(Refusal::from(match end {
                 SessionEnd::Paired => RejectReason::AlreadyPaired,
                 SessionEnd::Expired => RejectReason::Expired,
                 SessionEnd::AttemptsExhausted => RejectReason::TooManyAttempts,
-            });
+            }));
         }
 
         let wire = PairingWire::decode(frame).map_err(|_| RejectReason::Malformed)?;
         match wire {
-            PairingWire::Hello { version } => {
-                if version != PAIRING_PROTOCOL_VERSION {
-                    return Err(RejectReason::Malformed);
-                }
-                Ok(PairingWire::Offer(self.offer()))
+            PairingWire::Hello { version } if version != PAIRING_PROTOCOL_VERSION => {
+                self.warn_about_version(version);
+                Err(Refusal {
+                    version: Some(PAIRING_PROTOCOL_VERSION),
+                    ..RejectReason::Malformed.into()
+                })
             }
+            PairingWire::Hello { .. } => Ok(PairingWire::Offer(self.offer())),
             PairingWire::Accept(accept) => match self.verify_accept(remote_key, &accept) {
-                Ok(finalize) => Ok(PairingWire::Finalize(finalize)),
-                Err(reason) => Err(self.record_failed_attempt(reason)),
+                Ok((paired, finalize)) => {
+                    state.outcome = Some(paired);
+                    state.ended = Some(SessionEnd::Paired);
+                    Ok(PairingWire::Finalize(finalize))
+                }
+                Err(reason) => {
+                    state.attempts = state.attempts.saturating_add(1);
+                    if state.attempts < self.max_attempts {
+                        return Err(reason.into());
+                    }
+                    state.ended = Some(SessionEnd::AttemptsExhausted);
+                    Err(Refusal {
+                        ended: state.ended,
+                        ..RejectReason::TooManyAttempts.into()
+                    })
+                }
             },
-            // A dialer has no business sending these.
-            PairingWire::Offer(_) | PairingWire::Finalize(_) | PairingWire::Rejected { .. } => {
-                Err(RejectReason::Malformed)
-            }
+            // A dialer has no business sending any other frame here.
+            _ => Err(RejectReason::Malformed.into()),
+        }
+    }
+
+    /// Tell the user once: the other device cannot, and any device may send
+    /// as many of these frames as it likes.
+    fn warn_about_version(&self, theirs: u16) {
+        if !self.warned_version.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                theirs,
+                ours = PAIRING_PROTOCOL_VERSION,
+                "ENTANGLE-E0707: a device with another version of Entanglement tried to pair; \
+                 install the same version on both"
+            );
         }
     }
 
@@ -448,12 +589,13 @@ impl HostSession {
         }
     }
 
-    /// The whole security decision of the host side.
+    /// The whole security decision of the host side. The caller holds the
+    /// session's lock and records the result.
     fn verify_accept(
         &self,
         remote_key: [u8; 32],
         accept: &PairingAccept,
-    ) -> Result<PairingFinalize, RejectReason> {
+    ) -> Result<(PairedPeer, PairingFinalize), RejectReason> {
         // 1. The claimed key must be the one QUIC authenticated. Anything else
         //    is a relay or a forged envelope.
         let claimed = decode_key(&accept.responder_pubkey_hex).ok_or(RejectReason::BadCode)?;
@@ -476,59 +618,26 @@ impl HostSession {
             .verify(&payload, &sig)
             .map_err(|_| RejectReason::BadCode)?;
 
-        // 4. The dialer's capability token, if it sent one, must be a
-        //    mesh.peer grant from its (QUIC-authenticated) key to us. Only now,
-        //    with the proof verified, do we mint ours for it.
-        let received = grant::check_optional(
-            accept.capability_token_hex.as_deref(),
-            &claimed,
-            self.local_peer_id(),
-        )
-        .map_err(|e| {
-            tracing::warn!(error = %e, "pairing: the dialer's capability token was refused");
-            RejectReason::Malformed
-        })?;
-        let issued = grant::issue(&self.keypair, accept.responder_peer_id).map_err(|e| {
-            tracing::error!(error = %e, "pairing: could not mint this device's capability token");
-            RejectReason::Malformed
-        })?;
+        // 4. No token travels before both users agreed.
+        if accept.capability_token_hex.is_some() {
+            return Err(RejectReason::Malformed);
+        }
 
-        // 5. Proven. Record the peer and counter-sign so the dialer can verify
-        //    that *we* know the code too (mutual proof, mutual TOFU).
+        // 5. Proven. Counter-sign so the dialer can verify that *we* know the
+        //    code too (mutual proof, mutual TOFU).
         let paired = PairedPeer {
             peer_id: accept.responder_peer_id,
             pubkey_hex: hex::encode(claimed),
             display_name: sanitize_display_name(&accept.responder_display_name),
             fingerprint: ShortFingerprint::from_public_key(&claimed),
-            capability_token: received,
-            issued_revocation_ids: issued.revocation_ids.clone(),
         };
         let our_sig = self.keypair.sign(&payload);
-
-        let mut state = self.lock();
-        if state.ended.is_some() {
-            return Err(RejectReason::AlreadyPaired);
-        }
-        state.outcome = Some(paired);
-        state.ended = Some(SessionEnd::Paired);
-        drop(state);
-
-        Ok(PairingFinalize {
+        let finalize = PairingFinalize {
             signature_hex: hex::encode(our_sig.as_bytes()),
             created_at_secs: now_secs(),
-            capability_token_hex: Some(grant::to_hex(&issued)),
-        })
-    }
-
-    /// Count a failed attempt and destroy the session once the cap is hit.
-    fn record_failed_attempt(&self, reason: RejectReason) -> RejectReason {
-        let mut state = self.lock();
-        state.attempts = state.attempts.saturating_add(1);
-        if state.attempts >= self.max_attempts && state.ended.is_none() {
-            state.ended = Some(SessionEnd::AttemptsExhausted);
-            return RejectReason::TooManyAttempts;
-        }
-        reason
+            capability_token_hex: None,
+        };
+        Ok((paired, finalize))
     }
 
     /// Mark the session expired if its TTL has elapsed. Returns whether it is
@@ -558,10 +667,6 @@ pub struct Dialer<'a> {
     keypair: &'a IdentityKeyPair,
     display_name: String,
     code: PairingCode,
-    /// A token minted by the caller for the host (see [`Dialer::with_grant`]).
-    grant: Option<MintedToken>,
-    /// Revocation ids of the token sent in the last [`Dialer::accept_for`].
-    issued: Mutex<Vec<Vec<u8>>>,
 }
 
 impl std::fmt::Debug for Dialer<'_> {
@@ -583,30 +688,7 @@ impl<'a> Dialer<'a> {
             keypair,
             display_name: sanitize_display_name(&display_name.into()),
             code,
-            grant: None,
-            issued: Mutex::new(Vec::new()),
         }
-    }
-
-    /// Send `grant` — a `mesh.peer` token this device minted for the host it
-    /// is about to dial ([`grant::issue`]) — instead of minting one in
-    /// [`Dialer::accept_for`]. A caller that persists revocations mints the
-    /// token itself so that it can revoke it when the exchange fails after
-    /// the token went out (see [`crate::grant`]).
-    #[must_use]
-    pub fn with_grant(mut self, grant: MintedToken) -> Self {
-        self.grant = Some(grant);
-        self
-    }
-
-    /// Revocation ids of the token sent to the host by the last
-    /// [`Dialer::accept_for`] (empty before it). Revoke these if the pairing
-    /// is not completed and confirmed.
-    pub fn issued_revocation_ids(&self) -> Vec<Vec<u8>> {
-        self.issued
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
     }
 
     /// The opening frame.
@@ -647,36 +729,19 @@ impl<'a> Dialer<'a> {
         Ok(())
     }
 
-    /// Build the proof-of-code frame for `offer`, carrying this device's
-    /// `mesh.peer` token for the host (the one given to
-    /// [`Dialer::with_grant`], or a fresh one).
-    ///
-    /// Call it only for an offer [`Dialer::check_offer`] accepted: the token
-    /// is issued to `offer.host_peer_id`.
-    ///
-    /// # Errors
-    /// [`PairingNetError::Pairing`] when no token can be minted, or the one
-    /// given to [`Dialer::with_grant`] is not a grant to this host.
-    pub fn accept_for(&self, offer: &PairingOffer) -> Result<PairingAccept, PairingNetError> {
-        let host = offer.host_peer_id;
-        let token = match &self.grant {
-            Some(g) => {
-                grant::verify(&g.bytes, self.keypair.public().as_bytes(), host)?;
-                g.clone()
-            }
-            None => grant::issue(self.keypair, host)?,
-        };
-        *self.issued.lock().unwrap_or_else(|e| e.into_inner()) = token.revocation_ids.clone();
+    /// Build the proof-of-code frame for `offer`. Call it only for an offer
+    /// [`Dialer::check_offer`] accepted.
+    pub fn accept_for(&self, offer: &PairingOffer) -> PairingAccept {
         let payload = signing_payload(self.code, &offer.nonce);
         let sig = self.keypair.sign(&payload);
-        Ok(PairingAccept {
+        PairingAccept {
             responder_peer_id: PeerId::from_public_key_bytes(self.keypair.public().as_bytes()),
             responder_pubkey_hex: hex::encode(self.keypair.public().as_bytes()),
             responder_display_name: self.display_name.clone(),
             signature_hex: hex::encode(sig.as_bytes()),
             created_at_secs: now_secs(),
-            capability_token_hex: Some(grant::to_hex(&token)),
-        })
+            capability_token_hex: None,
+        }
     }
 
     /// Verify the host's counter-signature and produce the peer record.
@@ -700,20 +765,16 @@ impl<'a> Dialer<'a> {
             .verify(&payload, &sig)
             .map_err(|_| PairingNetError::VerifyFailed)?;
 
-        // The host's token, if it sent one, must be a mesh.peer grant from
-        // its authenticated key to this device.
-        let received = grant::check_optional(
-            finalize.capability_token_hex.as_deref(),
-            &remote_key,
-            PeerId::from_public_key_bytes(self.keypair.public().as_bytes()),
-        )?;
+        if finalize.capability_token_hex.is_some() {
+            return Err(PairingNetError::Protocol(
+                "the other device sent a capability token before both users agreed".into(),
+            ));
+        }
         Ok(PairedPeer {
             peer_id: offer.host_peer_id,
             pubkey_hex: hex::encode(remote_key),
             display_name: sanitize_display_name(&offer.host_display_name),
             fingerprint: ShortFingerprint::from_public_key(&remote_key),
-            capability_token: received,
-            issued_revocation_ids: self.issued_revocation_ids(),
         })
     }
 }
@@ -784,18 +845,18 @@ mod tests {
         let host_key = host.local_public_key();
 
         let reply = host.handle(dialer_key, &dialer.hello().encode().unwrap());
-        let offer = match PairingWire::decode(&reply)? {
+        let offer = match PairingWire::decode(&reply.reply)? {
             PairingWire::Offer(o) => o,
-            PairingWire::Rejected { reason } => return Err(PairingNetError::Rejected(reason)),
+            PairingWire::Rejected { reason, .. } => return Err(PairingNetError::Rejected(reason)),
             other => return Err(PairingNetError::Protocol(format!("{other:?}"))),
         };
         dialer.check_offer(host_key, &offer)?;
 
-        let accept = PairingWire::Accept(dialer.accept_for(&offer)?);
+        let accept = PairingWire::Accept(dialer.accept_for(&offer));
         let reply = host.handle(dialer_key, &accept.encode().unwrap());
-        let finalize = match PairingWire::decode(&reply)? {
+        let finalize = match PairingWire::decode(&reply.reply)? {
             PairingWire::Finalize(f) => f,
-            PairingWire::Rejected { reason } => return Err(PairingNetError::Rejected(reason)),
+            PairingWire::Rejected { reason, .. } => return Err(PairingNetError::Rejected(reason)),
             other => return Err(PairingNetError::Protocol(format!("{other:?}"))),
         };
         dialer.finish(host_key, &offer, &finalize)
@@ -910,11 +971,11 @@ mod tests {
             *honest.public().as_bytes(),
             &dialer.hello().encode().unwrap(),
         );
-        let offer = match PairingWire::decode(&reply).unwrap() {
+        let offer = match PairingWire::decode(&reply.reply).unwrap() {
             PairingWire::Offer(o) => o,
             other => panic!("expected Offer, got {other:?}"),
         };
-        let accept = PairingWire::Accept(dialer.accept_for(&offer).unwrap())
+        let accept = PairingWire::Accept(dialer.accept_for(&offer))
             .encode()
             .unwrap();
 
@@ -922,9 +983,10 @@ mod tests {
         let attacker_key = *IdentityKeyPair::generate().public().as_bytes();
         let reply = h.handle(attacker_key, &accept);
         assert!(matches!(
-            PairingWire::decode(&reply).unwrap(),
+            PairingWire::decode(&reply.reply).unwrap(),
             PairingWire::Rejected {
-                reason: RejectReason::BadCode
+                reason: RejectReason::BadCode,
+                ..
             }
         ));
         assert!(h.outcome().is_none(), "a relayed proof must not pair");
@@ -937,7 +999,7 @@ mod tests {
         let kp = IdentityKeyPair::generate();
         let dialer = Dialer::new(&kp, "laptop", h.code());
         let reply = h.handle(*kp.public().as_bytes(), &dialer.hello().encode().unwrap());
-        let offer = match PairingWire::decode(&reply).unwrap() {
+        let offer = match PairingWire::decode(&reply.reply).unwrap() {
             PairingWire::Offer(o) => o,
             other => panic!("expected Offer, got {other:?}"),
         };
@@ -961,7 +1023,7 @@ mod tests {
             .encode()
             .unwrap(),
         );
-        let json: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&reply.reply).unwrap();
         let obj = json.as_object().expect("offer is a JSON object");
         let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
         keys.sort_unstable();
@@ -981,7 +1043,7 @@ mod tests {
         );
 
         // Belt and braces: the digits themselves never appear either.
-        let text = String::from_utf8_lossy(&reply);
+        let text = String::from_utf8_lossy(&reply.reply);
         assert!(!text.contains(&h.code().as_u32().to_string()));
     }
 
@@ -992,17 +1054,19 @@ mod tests {
         assert!(PairingWire::decode(&huge).is_err());
         let reply = h.handle([1u8; 32], &huge);
         assert!(matches!(
-            PairingWire::decode(&reply).unwrap(),
+            PairingWire::decode(&reply.reply).unwrap(),
             PairingWire::Rejected {
-                reason: RejectReason::Malformed
+                reason: RejectReason::Malformed,
+                ..
             }
         ));
 
         let reply = h.handle([1u8; 32], b"{not json");
         assert!(matches!(
-            PairingWire::decode(&reply).unwrap(),
+            PairingWire::decode(&reply.reply).unwrap(),
             PairingWire::Rejected {
-                reason: RejectReason::Malformed
+                reason: RejectReason::Malformed,
+                ..
             }
         ));
         assert_eq!(h.attempts(), 0, "malformed frames are not code guesses");
@@ -1017,9 +1081,10 @@ mod tests {
         .encode()
         .unwrap();
         assert!(matches!(
-            PairingWire::decode(&h.handle([1u8; 32], &frame)).unwrap(),
+            PairingWire::decode(&h.handle([1u8; 32], &frame).reply).unwrap(),
             PairingWire::Rejected {
-                reason: RejectReason::Malformed
+                reason: RejectReason::Malformed,
+                ..
             }
         ));
     }
@@ -1042,5 +1107,77 @@ mod tests {
         let h = host(DEFAULT_SESSION_TTL, DEFAULT_MAX_ATTEMPTS);
         let text = format!("{h:?}");
         assert!(!text.contains(&h.code().as_u32().to_string()));
+    }
+
+    /// Frames that arrive at the same time, each a wrong guess: the session
+    /// still ends at the limit, and every guess up to it was counted.
+    #[test]
+    fn parallel_wrong_codes_cannot_pass_the_attempt_limit() {
+        const LIMIT: u32 = 5;
+        for _ in 0..20 {
+            let h = host(DEFAULT_SESSION_TTL, LIMIT);
+            let wrong = other_code(h.code());
+            let offer = h.offer();
+            let start = std::sync::Barrier::new(16);
+            let refusals: Vec<Handled> = std::thread::scope(|scope| {
+                let guesses: Vec<_> = (0..16)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let kp = IdentityKeyPair::generate();
+                            let accept = Dialer::new(&kp, "x", wrong).accept_for(&offer);
+                            let frame = PairingWire::Accept(accept).encode().unwrap();
+                            start.wait();
+                            h.handle(*kp.public().as_bytes(), &frame)
+                        })
+                    })
+                    .collect();
+                guesses.into_iter().map(|g| g.join().unwrap()).collect()
+            });
+            assert_eq!(h.attempts(), LIMIT);
+            let count = |r: RejectReason| refusals.iter().filter(|h| h.refused == Some(r)).count();
+            assert_eq!(count(RejectReason::BadCode), LIMIT as usize - 1);
+            assert_eq!(count(RejectReason::TooManyAttempts), 16 - 4);
+            // One connection reports the end.
+            assert_eq!(refusals.iter().filter(|h| h.ended.is_some()).count(), 1);
+        }
+    }
+
+    /// Tokens belong after the decisions of both users.
+    #[test]
+    fn a_token_in_the_exchange_is_refused_on_both_sides() {
+        let h = host(DEFAULT_SESSION_TTL, DEFAULT_MAX_ATTEMPTS);
+        let kp = IdentityKeyPair::generate();
+        let key = *kp.public().as_bytes();
+        let dialer = Dialer::new(&kp, "laptop", h.code());
+        let offer = h.offer();
+
+        let mut accept = dialer.accept_for(&offer);
+        assert!(accept.capability_token_hex.is_none());
+        accept.capability_token_hex = Some("00".into());
+        let early = PairingWire::Accept(accept).encode().unwrap();
+        let handled = h.handle(key, &early);
+        assert_eq!(handled.refused, Some(RejectReason::Malformed));
+        assert!(h.outcome().is_none());
+
+        let good = PairingWire::Accept(dialer.accept_for(&offer))
+            .encode()
+            .unwrap();
+        let reply = PairingWire::decode(&h.handle(key, &good).reply).unwrap();
+        let PairingWire::Finalize(mut finalize) = reply else {
+            panic!("expected a finalize, got {reply:?}");
+        };
+        assert!(finalize.capability_token_hex.is_none());
+        finalize.capability_token_hex = Some("00".into());
+        assert!(dialer
+            .finish(h.local_public_key(), &offer, &finalize)
+            .is_err());
+    }
+
+    /// A reason this version does not know reads as `failed`.
+    #[test]
+    fn an_unknown_abort_reason_is_a_failure() {
+        let wire = PairingWire::decode(br#"{"msg":"abort","reason":"bored"}"#).unwrap();
+        let expected = AbortReason::Failed;
+        assert!(matches!(wire, PairingWire::Abort { reason } if reason == expected));
     }
 }

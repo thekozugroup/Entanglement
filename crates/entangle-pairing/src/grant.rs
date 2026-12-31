@@ -3,10 +3,8 @@
 //! `mesh.peer` to each other and persist them").
 //!
 //! Each side mints a token rooted at **its own** identity key and issued to
-//! the other device ([`issue`](crate::grant::issue)), and sends it inside the
-//! exchange it already signs: the side that verifies the other's proof of the
-//! code first puts its token in its reply, the other side in the frame that
-//! answers it. Each side checks the token it receives
+//! the other device ([`issue`](crate::grant::issue)), and sends it once both
+//! users have agreed to the pairing. Each side checks the token it receives
 //! ([`check`](crate::grant::check)): it must verify under the other device's
 //! (transport- or signature-authenticated) key, name this device as its
 //! holder, grant `mesh.peer`, carry no expiry it has already passed and
@@ -14,18 +12,14 @@
 //! to the other one with every remote request; the revocation ids of the
 //! token it issued are what `entangle peers remove` revokes.
 //!
-//! A device built before tokens existed sends none. The pairing still
-//! completes, without a token in that direction ([`crate::PairedPeer`]'s
-//! `capability_token` is `None`); a token that *is* sent but does not check
-//! out fails the pairing.
+//! The caller records the revocation ids of the token it issues before it
+//! sends it (`PeerStore::begin_pairing`), and revokes them if the pairing is
+//! not finished (`PeerStore::abort_pairing`). A token that left this device is
+//! thus always either revocable by hand or revoked.
 //!
-//! The tokens are minted when the cryptographic exchange completes, before
-//! the humans have compared fingerprints. A caller that then stops (the
-//! fingerprints did not match, or the exchange failed after its token was
-//! sent) must revoke what it issued — [`crate::PairedPeer`] and
-//! [`crate::net::Dialer::issued_revocation_ids`] say what that is — so a token
-//! handed to a device that never became a peer stays dead even if that
-//! device is later put on the allowlist by hand.
+//! On the copy-paste channel a device built before tokens existed sends none.
+//! The pairing still completes, without a token in that direction; a token
+//! that *is* sent but does not check out fails the pairing.
 
 use entangle_biscuits::templates::{self, MAX_TOKEN_BYTES};
 use entangle_signing::IdentityKeyPair;

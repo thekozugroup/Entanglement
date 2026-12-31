@@ -12,27 +12,41 @@
 //!   │   ├─ MeshIroh on ALPN_CONTROL          ├─ user picks a device
 //!   │   └─ mDNS beacon (key + port)          ├─ user types the code
 //!   └─ .wait()  ────────── QUIC ─────────────┴─ dial_and_pair()
+//!        │                                        │
+//!        └────────── PendingPairing::confirm ─────┘   (both users decide)
 //! ```
+//!
+//! # What a stranger can hold
+//!
+//! Anybody who reaches the UDP port of a listener can connect to it. Eight
+//! connections are served at the same time, two for one key, each with 64 KiB
+//! of buffers; they must send their first request within 10 s and have proved
+//! the code within 60 s. Handshakes have their own limits, so one that stalls
+//! does not hold up the others. Not covered: a host with many keys can keep
+//! all eight places busy. It gains no additional guesses, and the user sees a
+//! timeout; `entangle pair --manual` needs no listener.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use entangle_mesh_iroh::{MeshConn, MeshIroh, MeshIrohConfig, MeshIrohError, MeshTransport};
+use entangle_mesh_iroh::{
+    MeshConn, MeshIroh, MeshIrohConfig, MeshIrohError, MeshTransport, ServerLimits,
+};
 use entangle_mesh_local::{
     Discovery, DiscoveryConfig, DiscoveryError, LocalPeer, PeerSeen, PAIRING_SERVICE_TYPE,
 };
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
-use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+use tokio::sync::{mpsc, watch, Mutex};
+use tokio::task::JoinSet;
 use tokio::time::Instant as TokioInstant;
 use tracing::{debug, warn};
 
+use crate::confirm::{ConfirmError, PendingPairing};
 use crate::net::{
-    Dialer, HostConfig, HostSession, PairingNetError, PairingWire, SessionEnd,
-    MAX_PAIRING_FRAME_BYTES,
+    Dialer, HostConfig, HostSession, PairingNetError, PairingWire, RejectReason, SessionEnd,
+    MAX_PAIRING_FRAME_BYTES, PAIRING_PROTOCOL_VERSION,
 };
 use crate::{PairedPeer, PairingCode, ShortFingerprint};
 
@@ -67,13 +81,23 @@ const ROUND_TRIP_TIMEOUT: Duration = Duration::from_secs(20);
 /// the frame anyway, and anything shorter (the close wait was 3 s) cuts off a
 /// dialer on a loaded machine or a lossy link that is still inside its budget.
 const DELIVERY_TIMEOUT: Duration = ROUND_TRIP_TIMEOUT;
-/// [`PairingListener::wait`]'s own limit on waiting for the frame that ended
-/// the session to be delivered, counted from when it sees the session end.
-///
-/// A backstop only: the accept loop already gives up on a delivery after
-/// [`DELIVERY_TIMEOUT`], and this is twice that so it never cuts a delivery
-/// short. It keeps `wait` bounded even if that loop someday is not.
-const WAIT_DELIVERY_BACKSTOP: Duration = Duration::from_secs(2 * DELIVERY_TIMEOUT.as_secs());
+/// How long one connection may take from its handshake to a verified proof.
+/// The dialer's own budget is two round trips.
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Connections whose handshake runs at the same time.
+const ACCEPT_TASKS: usize = 4;
+/// What strangers can hold on a pairing endpoint. See the module docs.
+const LIMITS: ServerLimits = ServerLimits {
+    max_connections: 8,
+    max_connections_per_peer: 2,
+    max_handshakes: ACCEPT_TASKS,
+    max_handshakes_per_source: 2,
+    handshake_timeout: Duration::from_secs(5),
+    opening_timeout: Duration::from_secs(10),
+    idle_timeout: Duration::from_secs(30),
+};
+/// Bytes one connection may have buffered here.
+const RECEIVE_WINDOW: u32 = 64 * 1024;
 /// Frames one connection may send before it is dropped.
 const MAX_FRAMES_PER_CONNECTION: usize = 8;
 
@@ -86,6 +110,10 @@ pub enum PairingMeshError {
     /// Protocol or verification failure.
     #[error(transparent)]
     Net(#[from] PairingNetError),
+    /// The pairing ended after the code was proved, or the other device
+    /// speaks another protocol version.
+    #[error(transparent)]
+    Confirm(#[from] ConfirmError),
     /// mDNS failure.
     #[error("discovery: {0}")]
     Discovery(#[from] DiscoveryError),
@@ -177,6 +205,8 @@ pub fn pairing_transport_config(bind: SocketAddr, relays: &PairingRelays) -> Mes
         connect_timeout: DIAL_TIMEOUT,
         request_timeout: ROUND_TRIP_TIMEOUT,
         max_frame_bytes: MAX_PAIRING_FRAME_BYTES,
+        receive_window: Some(RECEIVE_WINDOW),
+        limits: LIMITS,
         ..MeshIrohConfig::default()
     }
 }
@@ -191,6 +221,8 @@ pub fn loopback_pairing_config() -> MeshIrohConfig {
         connect_timeout: DIAL_TIMEOUT,
         request_timeout: ROUND_TRIP_TIMEOUT,
         max_frame_bytes: MAX_PAIRING_FRAME_BYTES,
+        receive_window: Some(RECEIVE_WINDOW),
+        limits: LIMITS,
         ..MeshIrohConfig::loopback()
     }
 }
@@ -224,12 +256,16 @@ pub struct PairingListener {
     transport: Arc<MeshIroh>,
     session: Arc<HostSession>,
     beacon: Option<Discovery>,
-    /// What the accept loop tells [`PairingListener::wait`].
-    progress: Arc<Progress>,
-    /// The accept loop. It keeps answering (with refusals) after the session
-    /// ends, so a late dialer is told *why* rather than left hanging, and it
-    /// stops when the endpoint is shut down.
-    server: JoinHandle<()>,
+    /// Filled by the one connection that ended the session.
+    ended: Mutex<mpsc::Receiver<End>>,
+    /// Whether a dialer was told that the code expired, and has read it.
+    told_expired: watch::Receiver<bool>,
+    exchange_timeout: Duration,
+    /// The accept loops, which own the tasks of their connections. They keep
+    /// answering (with refusals) after the session ends, so a late dialer is
+    /// told *why* rather than left hanging, and stop when the endpoint is
+    /// shut down.
+    servers: JoinSet<()>,
 }
 
 impl PairingListener {
@@ -269,6 +305,16 @@ impl PairingListener {
         config: HostConfig,
         announce: bool,
     ) -> Result<Self, PairingMeshError> {
+        Self::with_exchange_timeout(transport, identity, config, announce, EXCHANGE_TIMEOUT)
+    }
+
+    fn with_exchange_timeout(
+        transport: Arc<MeshIroh>,
+        identity: IdentityKeyPair,
+        config: HostConfig,
+        announce: bool,
+        exchange_timeout: Duration,
+    ) -> Result<Self, PairingMeshError> {
         if transport.local_public_key() != *identity.public().as_bytes() {
             return Err(PairingNetError::Identity(
                 "pairing transport is not bound to this device's identity key".into(),
@@ -287,18 +333,27 @@ impl PairingListener {
         } else {
             None
         };
-        let progress = Arc::new(Progress::default());
-        let server = tokio::spawn(serve_loop(
-            Arc::clone(&transport),
-            Arc::clone(&session),
-            Arc::clone(&progress),
-        ));
+        // One message: a session ends once.
+        let (ended_tx, ended) = mpsc::channel(1);
+        let (told_tx, told_expired) = watch::channel(false);
+        let server = Server {
+            session: Arc::clone(&session),
+            ended: ended_tx,
+            told_expired: told_tx,
+            exchange_timeout,
+        };
+        let mut servers = JoinSet::new();
+        for _ in 0..ACCEPT_TASKS {
+            servers.spawn(server.clone().accept_loop(Arc::clone(&transport)));
+        }
         Ok(Self {
             transport,
             session,
             beacon,
-            progress,
-            server,
+            ended: Mutex::new(ended),
+            told_expired,
+            exchange_timeout,
+            servers,
         })
     }
 
@@ -337,220 +392,217 @@ impl PairingListener {
         &self.session
     }
 
-    /// Wait for a device to pair, or for the session to end.
+    /// Wait for a device to prove that it knows the code, or for the session
+    /// to end.
     ///
-    /// The accept loop runs in the background from construction; this only
-    /// observes it. Returns the peer that proved knowledge of the code.
+    /// The accept loops run in the background from construction; this only
+    /// observes them. A connection that did not end the session never holds
+    /// this up. If a wrong code ended it, this returns once the dialer has
+    /// read the refusal, or the bound on that ran out, so that the caller may
+    /// shut down at once.
     ///
-    /// When a frame ends the session, this returns only once that frame has
-    /// been delivered: the dialer closed the connection after reading it, or
-    /// the listener's bound on that (the dialer's own round-trip timeout) ran
-    /// out. A caller may therefore shut the listener down, or exit, the moment
-    /// this returns without discarding the dialer's `Finalize`. The session
-    /// records the peer *before* that frame is even written, so returning on
-    /// the session state alone leaves the dialer without it whenever the
-    /// shutdown overtakes the frame (a loaded machine, a lossy link).
-    ///
-    /// Always bounded: at most the session's TTL, or, once a frame has ended
-    /// the session, that frame's delivery bound. A frame that did not end the
-    /// session never holds this up, however long its answer takes to deliver.
-    pub async fn wait(&self) -> Result<PairedPeer, PairingMeshError> {
+    /// Always bounded: by the session's TTL, plus the time one connection may
+    /// take if it proved the code just before that.
+    pub async fn wait(&self) -> Result<PendingPairing, PairingMeshError> {
         let ttl = self.session.ttl();
-        let deadline = TokioInstant::now() + self.session.time_remaining();
-        // Set when this first sees the session over with its last frame still
-        // being delivered.
-        let mut give_up_on_delivery = None;
-        loop {
-            // Register before checking so a wake-up between the check and the
-            // await cannot be lost.
-            let woken = self.progress.notify.notified();
-            // `is_finished` also records an expiry that has come due.
-            if self.session.is_finished() {
-                let now = TokioInstant::now();
-                let give_up = *give_up_on_delivery.get_or_insert(now + WAIT_DELIVERY_BACKSTOP);
-                let delivered = !self.progress.frame_in_flight();
-                if !delivered && now >= give_up {
-                    warn!(
-                        "pairing listener: the session's last frame was still being delivered \
-                         {WAIT_DELIVERY_BACKSTOP:?} after it ended; reporting the end anyway"
-                    );
+        let mut ended = self.ended.lock().await;
+        let end = tokio::select! {
+            biased;
+            end = ended.recv() => end,
+            () = tokio::time::sleep(self.session.time_remaining()) => {
+                if self.session.expire() == SessionEnd::Expired {
+                    return Err(PairingMeshError::Timeout(ttl));
                 }
-                if delivered || now >= give_up {
-                    return self
-                        .session
-                        .outcome()
-                        .ok_or_else(|| finished_error(&self.session, ttl));
-                }
-                // The frame that ended the session is still being delivered.
-                // The accept loop bounds that by `DELIVERY_TIMEOUT` and wakes
-                // this when it is done; `give_up` is the backstop.
-                tokio::select! {
-                    () = woken => {}
-                    () = tokio::time::sleep_until(give_up) => {}
-                }
-                continue;
+                // A connection ended the session before the time was up and
+                // reports as soon as it is done.
+                tokio::time::timeout(self.exchange_timeout + DELIVERY_TIMEOUT, ended.recv())
+                    .await
+                    .unwrap_or_default()
             }
-            tokio::select! {
-                () = woken => {}
-                () = tokio::time::sleep_until(deadline) => {
-                    // A frame may have ended the session at the same instant;
-                    // if so, go round and wait for it to be delivered.
-                    if !self.session.is_finished() {
-                        return Err(PairingMeshError::Timeout(ttl));
-                    }
-                }
+        };
+        match end {
+            Some(End::Pending(pending)) => {
+                // Nobody else can use this code.
+                self.stop_announcing();
+                Ok(*pending)
             }
+            Some(End::AttemptsExhausted) => {
+                Err(PairingNetError::Rejected(RejectReason::TooManyAttempts).into())
+            }
+            Some(End::Lost) => Err(ConfirmError::Lost(
+                "the other device entered the right code and then went away".into(),
+            )
+            .into()),
+            None => Err(PairingNetError::NoPeer.into()),
         }
     }
 
-    /// Tear down the beacon, the accept loop, and the endpoint.
-    pub async fn shutdown(self) {
+    /// After [`PairingMeshError::Timeout`]: stay reachable for at most
+    /// `limit`, so that a device that enters the code late is told that it
+    /// expired. Returns early once one device has read that. The code is
+    /// refused all the time.
+    pub async fn linger(&self, limit: Duration) {
+        let mut told = self.told_expired.clone();
+        let _ = tokio::time::timeout(limit, told.wait_for(|told| *told)).await;
+    }
+
+    fn stop_announcing(&self) {
         if let Some(beacon) = &self.beacon {
             let _ = beacon.shutdown();
         }
-        // Closing the endpoint makes `accept()` yield `None`, which ends the
-        // serve loop on its own; the abort is the backstop.
+    }
+
+    /// Tear down the beacon, the accept loops with their connections, and the
+    /// endpoint. A pairing that [`PairingListener::wait`] returned uses the
+    /// endpoint too: finish it first.
+    pub async fn shutdown(mut self) {
+        self.stop_announcing();
         self.transport.shutdown().await;
-        self.server.abort();
+        self.servers.shutdown().await;
     }
 }
 
-/// What the accept loop tells [`PairingListener::wait`].
-#[derive(Default)]
-struct Progress {
-    /// Woken whenever a frame has been fully handled, so `wait` observes
-    /// state changes immediately instead of polling.
-    notify: Notify,
-    /// Frames that may end the session and have not yet been delivered. The
-    /// session can end inside [`HostSession::handle`], before the frame that
-    /// ends it is written; while this is non-zero `wait` must not report the
-    /// end, or a caller that shuts down right after would discard that frame.
+/// How a connection ended the session.
+enum End {
+    /// Its proof was right, and it confirmed the listener's.
+    Pending(Box<PendingPairing>),
+    /// Its wrong proof used up the last attempt.
+    AttemptsExhausted,
+    /// Its proof was right, but it was gone before it confirmed the
+    /// listener's.
+    Lost,
+}
+
+/// What the tasks of a listener share.
+#[derive(Clone)]
+struct Server {
+    session: Arc<HostSession>,
+    ended: mpsc::Sender<End>,
+    told_expired: watch::Sender<bool>,
+    exchange_timeout: Duration,
+}
+
+impl Server {
+    /// Take connections until the endpoint closes, each on its own task.
     ///
-    /// A frame counts from before it reaches a live session. If the session
-    /// outlives it, it stops counting as soon as `handle` returns; only the
-    /// frame that ends the session counts until delivered (within
-    /// [`DELIVERY_TIMEOUT`]). Frames arriving after the end are not counted:
-    /// they cannot change the outcome, and counting them would let late or
-    /// hostile dialers hold `wait` open.
-    in_flight: AtomicUsize,
-}
-
-impl Progress {
-    /// Mark a frame as being handled until the returned guard is dropped.
-    ///
-    /// Taken *before* the frame reaches the session, so anyone who sees the
-    /// session state that frame produced also sees it in flight.
-    fn frame(&self) -> FrameInFlight<'_> {
-        self.in_flight.fetch_add(1, Ordering::SeqCst);
-        FrameInFlight(self)
-    }
-
-    fn frame_in_flight(&self) -> bool {
-        self.in_flight.load(Ordering::SeqCst) > 0
-    }
-}
-
-/// One frame being handled; see [`Progress::frame`]. Dropping it — including
-/// when the accept loop is aborted mid-delivery — wakes `wait`.
-struct FrameInFlight<'a>(&'a Progress);
-
-impl Drop for FrameInFlight<'_> {
-    fn drop(&mut self) {
-        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
-        self.0.notify.notify_waiters();
-    }
-}
-
-/// Answer pairing frames on every inbound connection until the endpoint closes.
-///
-/// Connections are served one at a time. The protocol is two round-trips long
-/// and a pairing listener has exactly one job, so serialising them also bounds
-/// how fast a hostile peer can spend the session's attempt budget.
-async fn serve_loop(transport: Arc<MeshIroh>, session: Arc<HostSession>, progress: Arc<Progress>) {
-    loop {
-        match transport.accept().await {
-            Ok(Some(conn)) => serve_connection(&session, &conn, &progress).await,
-            // The endpoint was shut down.
-            Ok(None) => return,
-            Err(e) => {
+    /// The number of connections and handshakes is bounded by the endpoint
+    /// ([`LIMITS`]), the number of code guesses by [`HostSession`].
+    async fn accept_loop(self, transport: Arc<MeshIroh>) {
+        let mut connections = JoinSet::new();
+        loop {
+            // Not in a `select!`: `accept` runs the handshake, and dropping
+            // it halfway would lose the connection.
+            match transport.accept().await {
+                Ok(Some(conn)) => {
+                    connections.spawn(self.clone().serve(conn));
+                }
+                // The endpoint was shut down.
+                Ok(None) => break,
                 // A failed handshake is the dialer's problem, not ours.
-                debug!(error = %e, "pairing listener: dropped an inbound connection");
+                Err(e) => {
+                    debug!(error = %e, "pairing listener: dropped an inbound connection");
+                }
             }
+            while connections.try_join_next().is_some() {}
         }
+        connections.shutdown().await;
     }
-}
 
-/// Answer frames on one connection until it closes.
-async fn serve_connection(session: &HostSession, conn: &MeshConn, progress: &Progress) {
-    let remote_key = conn.remote_public_key();
-    // One honest exchange is two frames. The cap stops a single connection
-    // from being an unbounded work source; the attempt cap in `HostSession`
-    // is what bounds code guesses.
-    for _ in 0..MAX_FRAMES_PER_CONNECTION {
-        let request = match conn.accept_request().await {
-            Ok(Some(req)) => req,
-            Ok(None) => break,
-            Err(e) => {
-                debug!(error = %e, "pairing listener: inbound frame failed");
-                break;
+    /// Serve one connection and report the end of the session if this
+    /// connection caused it.
+    async fn serve(self, conn: MeshConn) {
+        let mut caused = None;
+        let served = tokio::time::timeout(
+            self.exchange_timeout,
+            self.exchange(conn.clone(), &mut caused),
+        )
+        .await;
+        let end = match (served, caused) {
+            (Ok(Some(pending)), _) => End::Pending(Box::new(pending)),
+            (_, Some(SessionEnd::Paired)) => End::Lost,
+            (_, Some(SessionEnd::AttemptsExhausted)) => End::AttemptsExhausted,
+            (_, Some(SessionEnd::Expired) | None) => {
+                conn.close();
+                return;
             }
         };
-        // Tracked only while the session is live: this may be the frame that
-        // ends it, and `wait` must then wait for its delivery.
-        let mut in_flight = (!session.is_finished()).then(|| progress.frame());
-        let response = session.handle(remote_key, request.payload());
-        let finished = session.is_finished();
-        if !finished {
-            // The session outlived this frame, so its answer cannot change
-            // what `wait` reports. Holding `wait` for that delivery would let
-            // a dialer that never takes the answer keep it past the TTL.
-            drop(in_flight.take());
+        if !matches!(end, End::Pending(_)) {
+            conn.close();
         }
-        // The dialer must grant stream credit for the answer to be written at
-        // all; one that never does must not stall the loop (or, for the final
-        // frame, `wait`) indefinitely.
-        let deliver_by = TokioInstant::now() + DELIVERY_TIMEOUT;
-        match tokio::time::timeout_at(deliver_by, request.respond(&response)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                debug!(error = %e, "pairing listener: response failed");
-                break;
-            }
-            Err(_elapsed) => {
-                debug!(
-                    "pairing listener: the dialer did not take the response within \
-                     {DELIVERY_TIMEOUT:?}"
-                );
-                break;
-            }
-        }
-        if finished {
-            // This was the session's last frame (a `Finalize`, or the refusal
-            // that burned the session) and the dialer reads it last. Writing
-            // it only queued it: wait for the dialer to close — its sign that
-            // the frame arrived — before letting go, or the close (and the
-            // endpoint shutdown that `wait` returning allows) discards it.
-            // Writing and this wait share the one delivery budget.
-            let grace = deliver_by.saturating_duration_since(TokioInstant::now());
-            if !conn.close_when_peer_done(grace).await {
-                debug!(
-                    "pairing listener: the dialer did not close within {DELIVERY_TIMEOUT:?} \
-                     of the final frame"
-                );
-            }
-            return;
-        }
+        // The channel holds the one end a session has.
+        let _ = self.ended.try_send(end);
     }
-    conn.close();
-}
 
-fn finished_error(session: &HostSession, ttl: Duration) -> PairingMeshError {
-    match session.ended() {
-        Some(SessionEnd::AttemptsExhausted) => {
-            PairingNetError::Rejected(crate::net::RejectReason::TooManyAttempts).into()
+    /// Answer requests on one connection. Returns a pairing if it proved that
+    /// it knows the code; `caused` says how it ended the session, if it did.
+    async fn exchange(
+        &self,
+        conn: MeshConn,
+        caused: &mut Option<SessionEnd>,
+    ) -> Option<PendingPairing> {
+        let remote_key = conn.remote_public_key();
+        // One honest exchange is two requests. The cap stops a single
+        // connection from being an unbounded work source.
+        for served in 0..MAX_FRAMES_PER_CONNECTION {
+            let request = match conn.accept_request_in_time(served).await {
+                Ok(Some(request)) => request,
+                Ok(None) => return None,
+                Err(e) => {
+                    debug!(error = %e, "pairing listener: inbound frame failed");
+                    return None;
+                }
+            };
+            let handled = self.session.handle(remote_key, request.payload());
+            *caused = handled.ended;
+            // The dialer must grant stream credit for the answer to be
+            // written at all, and one may never do that.
+            let deliver_by = TokioInstant::now() + DELIVERY_TIMEOUT;
+            match tokio::time::timeout_at(deliver_by, request.respond(&handled.reply)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    debug!(error = %e, "pairing listener: response failed");
+                    return None;
+                }
+                Err(_elapsed) => {
+                    debug!(
+                        "pairing listener: the dialer did not take the response within \
+                         {DELIVERY_TIMEOUT:?}"
+                    );
+                    return None;
+                }
+            }
+            let last = match (handled.ended, handled.refused) {
+                (Some(SessionEnd::Paired), _) => return self.verified(conn).await,
+                (Some(_), _) => true,
+                (None, Some(RejectReason::Expired)) => true,
+                (None, _) => false,
+            };
+            if last {
+                // The dialer reads this answer last, and closes once it has.
+                // Closing first could discard it.
+                let grace = deliver_by.saturating_duration_since(TokioInstant::now());
+                let read = conn.close_when_peer_done(grace).await;
+                if read && handled.refused == Some(RejectReason::Expired) {
+                    self.told_expired.send_replace(true);
+                }
+                return None;
+            }
         }
-        Some(SessionEnd::Paired) => PairingNetError::NoPeer.into(),
-        _ => PairingMeshError::Timeout(ttl),
+        None
+    }
+
+    /// After the listener's proof was sent: wait until the dialer says that
+    /// it is valid. Whoever does not know the code never gets here.
+    async fn verified(&self, conn: MeshConn) -> Option<PendingPairing> {
+        let peer = self.session.outcome()?;
+        let mut stream = conn.accept_stream_in_time(true).await.ok()??;
+        let frame = stream.recv().await.ok()??;
+        match PairingWire::decode(&frame) {
+            Ok(PairingWire::Verified) => {}
+            _ => return None,
+        }
+        let own_id = self.session.local_peer_id();
+        Some(PendingPairing::host(conn, stream, peer, own_id))
     }
 }
 
@@ -589,51 +641,21 @@ fn announce_beacon(
 
 // ── Dialer (the device that types the code) ──────────────────────────────────
 
-/// Run the full exchange against `peer` with the code the user typed.
+/// Prove to `peer` that the user typed its code, and check that it knows the
+/// code too.
 ///
-/// On success both devices have signed over `nonce ‖ code`, exchanged
-/// `mesh.peer` capability tokens ([`crate::grant`]), and this side holds the
-/// other's key and token. Nothing is persisted here — the caller shows the
-/// fingerprints and asks for confirmation first.
-///
-/// This side's token for `peer` is minted here; a caller that must be able
-/// to revoke it when the exchange fails uses [`dial_and_pair_with_grant`].
+/// On success both devices have signed over `nonce ‖ code`. Nothing is stored
+/// and no capability token exists yet: the caller shows the fingerprints and
+/// goes on with [`PendingPairing::confirm`]. `transport` must live until the
+/// pairing has ended.
 pub async fn dial_and_pair(
     transport: &MeshIroh,
     peer: &IrohPeer,
     identity: &IdentityKeyPair,
     display_name: &str,
     code: PairingCode,
-) -> Result<PairedPeer, PairingMeshError> {
-    dial(transport, peer, Dialer::new(identity, display_name, code)).await
-}
-
-/// [`dial_and_pair`], sending `grant` — a `mesh.peer` token the caller minted
-/// for `peer` with [`crate::grant::issue`] — as this side's token. The caller
-/// knows its revocation ids before dialing, so it can revoke the token when
-/// the exchange fails after the token was sent, or when the user does not
-/// confirm the fingerprints.
-pub async fn dial_and_pair_with_grant(
-    transport: &MeshIroh,
-    peer: &IrohPeer,
-    identity: &IdentityKeyPair,
-    display_name: &str,
-    code: PairingCode,
-    grant: crate::grant::MintedToken,
-) -> Result<PairedPeer, PairingMeshError> {
-    dial(
-        transport,
-        peer,
-        Dialer::new(identity, display_name, code).with_grant(grant),
-    )
-    .await
-}
-
-async fn dial(
-    transport: &MeshIroh,
-    peer: &IrohPeer,
-    dialer: Dialer<'_>,
-) -> Result<PairedPeer, PairingMeshError> {
+) -> Result<PendingPairing, PairingMeshError> {
+    let dialer = Dialer::new(identity, display_name, code);
     let conn = transport.connect(peer).await?;
     let remote_key = conn.remote_public_key();
 
@@ -646,9 +668,15 @@ async fn dial(
         .into());
     }
 
-    let result = run_exchange(&conn, &dialer, remote_key).await;
-    conn.close();
-    result
+    let paired = match run_exchange(&conn, &dialer, remote_key).await {
+        Ok(paired) => paired,
+        Err(e) => {
+            conn.close();
+            return Err(e);
+        }
+    };
+    let own_id = PeerId::from_public_key_bytes(identity.public().as_bytes());
+    Ok(PendingPairing::dialer(conn, paired, own_id).await?)
 }
 
 async fn run_exchange(
@@ -656,52 +684,44 @@ async fn run_exchange(
     dialer: &Dialer<'_>,
     remote_key: [u8; 32],
 ) -> Result<PairedPeer, PairingMeshError> {
-    let reply = conn
-        .request(&dialer.hello().encode().map_err(PairingMeshError::from)?)
-        .await?;
-    let offer = match PairingWire::decode(&reply).map_err(PairingMeshError::from)? {
+    let offer = match round_trip(conn, &dialer.hello()).await? {
         PairingWire::Offer(offer) => offer,
-        PairingWire::Rejected { reason } => {
-            return Err(PairingNetError::Rejected(reason).into());
-        }
-        other => {
-            return Err(PairingNetError::Protocol(format!(
-                "expected an offer, got {}",
-                wire_name(&other)
-            ))
-            .into())
-        }
+        // A host of version 1 does not name its version.
+        PairingWire::Rejected {
+            reason: RejectReason::Malformed,
+            version,
+        } => return Err(ConfirmError::Version { theirs: version }.into()),
+        other => return Err(refused(other, "an offer")),
     };
     dialer.check_offer(remote_key, &offer)?;
 
-    let accept = PairingWire::Accept(dialer.accept_for(&offer)?)
-        .encode()
-        .map_err(PairingMeshError::from)?;
-    let reply = conn.request(&accept).await?;
-    let finalize = match PairingWire::decode(&reply).map_err(PairingMeshError::from)? {
+    let accept = PairingWire::Accept(dialer.accept_for(&offer));
+    let finalize = match round_trip(conn, &accept).await? {
         PairingWire::Finalize(f) => f,
-        PairingWire::Rejected { reason } => {
-            return Err(PairingNetError::Rejected(reason).into());
-        }
-        other => {
-            return Err(PairingNetError::Protocol(format!(
-                "expected a finalize, got {}",
-                wire_name(&other)
-            ))
-            .into())
-        }
+        other => return Err(refused(other, "a finalize")),
     };
-
     Ok(dialer.finish(remote_key, &offer, &finalize)?)
 }
 
-fn wire_name(wire: &PairingWire) -> &'static str {
-    match wire {
-        PairingWire::Hello { .. } => "hello",
-        PairingWire::Offer(_) => "offer",
-        PairingWire::Accept(_) => "accept",
-        PairingWire::Finalize(_) => "finalize",
-        PairingWire::Rejected { .. } => "rejected",
+async fn round_trip(conn: &MeshConn, wire: &PairingWire) -> Result<PairingWire, PairingMeshError> {
+    let reply = conn.request(&wire.encode()?).await?;
+    Ok(PairingWire::decode(&reply)?)
+}
+
+/// The error for an answer that is not the `wanted` one.
+fn refused(answer: PairingWire, wanted: &str) -> PairingMeshError {
+    match answer {
+        PairingWire::Rejected {
+            version: Some(theirs),
+            ..
+        } if theirs != PAIRING_PROTOCOL_VERSION => ConfirmError::Version {
+            theirs: Some(theirs),
+        }
+        .into(),
+        PairingWire::Rejected { reason, .. } => PairingNetError::Rejected(reason).into(),
+        other => {
+            PairingNetError::Protocol(format!("expected {wanted}, got {}", other.name())).into()
+        }
     }
 }
 
@@ -793,4 +813,42 @@ pub async fn discover_pairing_hosts(
             .then_with(|| a.peer_id.to_hex().cmp(&b.peer_id.to_hex()))
     });
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dialer that opens the exchange and does not go on is cut off, and
+    /// the listener keeps waiting for another one.
+    #[tokio::test]
+    async fn a_slow_exchange_is_ended() {
+        let identity = IdentityKeyPair::generate();
+        let bound = start_pairing_transport_with(&identity, loopback_pairing_config())
+            .await
+            .unwrap();
+        let peer = IrohPeer::new(bound.local_public_key(), bound.local_addrs()[0]);
+        let host = PairingListener::with_exchange_timeout(
+            bound,
+            identity,
+            HostConfig::new("studio"),
+            false,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+
+        let id = IdentityKeyPair::generate();
+        let dialer = start_pairing_transport_with(&id, loopback_pairing_config())
+            .await
+            .unwrap();
+        let conn = dialer.connect(&peer).await.unwrap();
+        let hello = Dialer::new(&id, "x", host.code()).hello();
+        round_trip(&conn, &hello).await.unwrap();
+        // Well below the idle limit, which would close it too.
+        tokio::time::timeout(Duration::from_secs(15), conn.closed())
+            .await
+            .expect("cut off");
+        assert_eq!(host.session().ended(), None);
+        host.shutdown().await;
+    }
 }

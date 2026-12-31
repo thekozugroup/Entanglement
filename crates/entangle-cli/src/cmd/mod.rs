@@ -30,6 +30,7 @@ pub mod oci;
 pub mod pack;
 pub mod package;
 pub mod pair;
+pub(crate) mod pairfinish;
 pub mod pairlog;
 pub(crate) mod pairnet;
 pub mod peers;

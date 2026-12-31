@@ -37,10 +37,10 @@ pub struct PairingAccept {
     pub signature_hex: String,
     /// Unix timestamp (seconds) when this accept was created.
     pub created_at_secs: u64,
-    /// Hex of the `mesh.peer` capability token the responder mints for the
-    /// initiator (spec §6.3 step 4; see [`crate::grant`]). Absent from a
-    /// device built before tokens existed: the pairing then completes
-    /// without one.
+    /// Hex of a `mesh.peer` capability token for the initiator. Only devices
+    /// of the previous version send one here, on the copy-paste channel; this
+    /// version sends it in a [`PairingGrant`], after the initiator agreed.
+    /// Over the network a message with this field is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability_token_hex: Option<String>,
 }
@@ -52,11 +52,23 @@ pub struct PairingFinalize {
     pub signature_hex: String,
     /// Unix timestamp (seconds) when this finalization was created.
     pub created_at_secs: u64,
-    /// Hex of the `mesh.peer` capability token the finalizing side mints for
-    /// the other (spec §6.3 step 4; see [`crate::grant`]). Absent from a
-    /// device built before tokens existed.
+    /// Copy-paste channel only: hex of the `mesh.peer` capability token the
+    /// initiator mints for the responder (spec §6.3 step 4; see
+    /// [`crate::grant`]). By then both users have agreed: the responder by
+    /// entering the code, the initiator by confirming the fingerprints.
+    /// Absent from a device built before tokens existed. Over the network a
+    /// message with this field is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability_token_hex: Option<String>,
+}
+
+/// Copy-paste channel only: the responder's `mesh.peer` capability token for
+/// the initiator, the last blob. The responder makes it when the initiator's
+/// [`PairingFinalize`] has shown that both users agreed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PairingGrant {
+    /// Hex of the token.
+    pub capability_token_hex: String,
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────

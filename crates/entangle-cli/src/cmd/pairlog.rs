@@ -49,7 +49,9 @@ pub struct Attempt {
     pub at_unix: u64,
     /// `show-code` (this device showed the code) or `enter-code`.
     pub role: String,
-    /// `paired`, `failed` or `not-confirmed`.
+    /// `paired`; `not-confirmed` (this user said no), `rejected` (the other
+    /// one did), `timed-out` (not both answered), `not-finished` (it broke off
+    /// after the code was proved); else `failed`.
     pub outcome: String,
     /// The other device, when known (name and peer id).
     #[serde(default, skip_serializing_if = "Option::is_none")]

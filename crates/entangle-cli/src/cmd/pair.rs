@@ -18,13 +18,13 @@
 //!
 //! Both channels also exchange `mesh.peer` capability tokens (spec §6.3 step
 //! 4, [`entangle_pairing::grant`]): each side mints one rooted at its own
-//! identity key for the other, sends it inside the exchange, checks the one
-//! it receives, and stores it with the peer record (`peers.toml`, mode
-//! 0600) next to the revocation ids of the one it issued. Remote tasks and
-//! streams to that peer carry an attenuation of the stored token. A token
-//! that went out for a pairing that then fails or is not confirmed is
-//! revoked locally (`revoked-tokens.toml`), so it stays dead even if that
-//! device is put on the allowlist by hand later.
+//! identity key for the other, sends it, checks the one it receives, and
+//! stores it with the peer record (`peers.toml`, mode 0600) next to the
+//! revocation ids of the one it issued. Remote tasks and streams to that peer
+//! carry an attenuation of the stored token. Over the network that happens
+//! after both users have agreed, and the ids are on record before the token
+//! is sent (`cmd::pairfinish`); a token of a pairing that is not finished is
+//! revoked.
 //!
 //! # Blob format (manual channel)
 //! `ENT-{REQ,ACC,FIN}-<base64url>`, where the payload is the JSON
@@ -33,28 +33,34 @@
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use clap::Args;
+use entangle_pairing::confirm::CONFIRM_TIMEOUT;
 use entangle_pairing::grant;
 use entangle_pairing::mesh::{
-    dial_and_pair_with_grant, discover_pairing_hosts, parse_node_addr, start_pairing_transport,
-    IrohPeer, PairingCandidate, PairingListener, PairingMeshError, PairingTransportExt as _,
+    dial_and_pair, discover_pairing_hosts, parse_node_addr, start_pairing_transport, IrohPeer,
+    PairingCandidate, PairingListener, PairingMeshError, PairingTransportExt as _,
     DEFAULT_PAIRING_BIND,
 };
-use entangle_pairing::net::{HostConfig, PairingNetError, RejectReason};
+use entangle_pairing::net::{AbortReason, HostConfig, PairingNetError, RejectReason};
 use entangle_pairing::{
     fingerprint_from_hex, make_code_commit, signing_payload, PairingAccept, PairingFinalize,
     PairingRequest,
 };
-use entangle_pairing::{PairedPeer, PairingCode, ShortFingerprint, DEFAULT_MAX_ATTEMPTS};
+use entangle_pairing::{
+    ConfirmError, PairedPeer, PairingCode, PendingPairing, ShortFingerprint, DEFAULT_MAX_ATTEMPTS,
+};
 use entangle_peers::{PeerStore, RevocationStore, TrustedPeer, REVOCATIONS_FILE};
-use entangle_signing::{IdentityPublicKey, Signature};
+use entangle_signing::{IdentityKeyPair, IdentityPublicKey, Signature};
 use entangle_types::peer_id::PeerId;
 
+use crate::cmd::pairfinish::{self, TrustFiles};
 use crate::cmd::pairlog::Tried;
 use crate::cmd::pairnet::PairNetwork;
 use crate::config::entangle_dir;
@@ -362,18 +368,6 @@ fn revoke_issued(args: &PairArgs, peer_id: PeerId, issued: &[Vec<u8>], why: &str
     }
 }
 
-/// Persist a pairing produced by `entangle-pairing` (the network channel).
-fn persist_paired(args: &PairArgs, paired: &PairedPeer) -> anyhow::Result<()> {
-    persist(
-        args,
-        paired.peer_id,
-        &paired.pubkey_hex,
-        &paired.display_name,
-        paired.capability_token.as_deref(),
-        &paired.issued_revocation_ids,
-    )
-}
-
 // ── Display name ──────────────────────────────────────────────────────────────
 
 /// `--display-name`, else `[node] label` from config.toml, else the host
@@ -489,6 +483,7 @@ fn record_attempt(
 }
 
 async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
+    let files = TrustFiles::open(&peers_path(&args))?;
     let kp = ensure_identity(&identity_path(&args))?;
     let public_key = *kp.public().as_bytes();
     let display_name = resolve_display_name(&args);
@@ -497,7 +492,7 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
     let network = PairNetwork::load();
 
     let listener = PairingListener::start(
-        kp,
+        kp.clone(),
         HostConfig {
             display_name: display_name.clone(),
             ttl,
@@ -587,7 +582,7 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
         ),
     ];
     let result = listener.wait().await;
-    let paired = match result {
+    let pending = match result {
         Ok(p) => p,
         Err(e) => {
             listener.shutdown().await;
@@ -614,57 +609,174 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
         }
     };
 
+    let end = Ending {
+        args: &args,
+        identity: &kp,
+        files: &files,
+        role: "show-code",
+        tried,
+    };
+    let result = decide_and_store(end, pending).await;
+    listener.shutdown().await;
+    result
+}
+
+/// What the end of a pairing needs, on either device.
+struct Ending<'a> {
+    args: &'a PairArgs,
+    identity: &'a IdentityKeyPair,
+    files: &'a TrustFiles,
+    /// For the log of attempts.
+    role: &'static str,
+    tried: Vec<Tried>,
+}
+
+/// Both devices proved that they know the code: let the two users decide,
+/// and store the other device if both agree. The endpoint of `pending` must
+/// stay open until this returns.
+async fn decide_and_store(end: Ending<'_>, pending: PendingPairing) -> anyhow::Result<()> {
+    let paired = pending.peer().clone();
+    let interrupt = Interrupt::install();
+    let result = decide(&end, &paired, pending, &interrupt).await;
+    interrupt.pairing_ended();
+
+    let (outcome, error) = match &result {
+        Ok(()) => ("paired", None),
+        Err((outcome, e)) => (*outcome, Some(format!("{e:#}"))),
+    };
+    let peer = format!("{} ({})", paired.display_name, paired.peer_id.to_hex());
+    record_attempt(end.args, end.role, outcome, Some(peer), error, end.tried);
+    result.map_err(|(_, e)| e)
+}
+
+/// The steps of [`decide_and_store`]. An error comes with its outcome for the
+/// log of attempts.
+async fn decide(
+    end: &Ending<'_>,
+    paired: &PairedPeer,
+    pending: PendingPairing,
+    interrupt: &Interrupt,
+) -> Result<(), (&'static str, anyhow::Error)> {
     // "Their SHA-256" is the other device's key, as the exchange
     // authenticated it — never this device's own.
-    let their_key = match their_key(&paired) {
-        Ok(k) => k,
+    let their_key = match their_key(paired) {
+        Ok(key) => key,
         Err(e) => {
-            listener.shutdown().await;
-            revoke_issued(
-                &args,
-                paired.peer_id,
-                &paired.issued_revocation_ids,
-                "pairing failed",
-            );
-            record_attempt(
-                &args,
-                "show-code",
-                "failed",
-                None,
-                Some(format!("{e:#}")),
-                tried,
-            );
-            return Err(e);
+            pending.give_up(AbortReason::Failed).await;
+            return Err(("failed", e));
         }
     };
-    report_pairing(&paired, listener.local_fingerprint(), &their_key);
-    listener.shutdown().await;
-    let peer = Some(format!(
-        "{} ({})",
-        paired.display_name,
-        paired.peer_id.to_hex()
-    ));
-    if let Err(e) = confirm_or_abort(&args, &paired, "initiator") {
-        revoke_issued(
-            &args,
-            paired.peer_id,
-            &paired.issued_revocation_ids,
-            "pairing not confirmed",
-        );
-        record_attempt(
-            &args,
-            "show-code",
-            "not-confirmed",
-            peer,
-            Some(format!("{e:#}")),
-            tried,
-        );
-        return Err(e);
+    let own = ShortFingerprint::from_public_key(end.identity.public().as_bytes());
+    report_pairing(paired, own, &their_key);
+
+    let mut refusal = None;
+    let answer = async {
+        match ask_user(end.args).await {
+            Ok(()) => {
+                eprintln!("Waiting for the other device to confirm...");
+                true
+            }
+            Err(e) => {
+                refusal = Some(e);
+                false
+            }
+        }
+    };
+    let agreed = pending
+        .confirm(answer, interrupt.pressed(), CONFIRM_TIMEOUT)
+        .await;
+    let accepted = match agreed {
+        Ok(accepted) => accepted,
+        Err(ConfirmError::DeclinedHere) => {
+            let why = refusal.unwrap_or_else(|| ConfirmError::DeclinedHere.into());
+            return Err(("not-confirmed", why));
+        }
+        Err(e) => {
+            // The question may still be open on its line.
+            eprintln!();
+            return Err((outcome_of(&e), e.into()));
+        }
+    };
+
+    let record = peer_record(paired).map_err(|e| ("failed", e))?;
+    pairfinish::complete(
+        end.files,
+        end.identity,
+        accepted,
+        record,
+        interrupt.pressed(),
+    )
+    .await
+    .map_err(|e| (outcome_of(&e), e.into()))?;
+    eprintln!("✓ added to {}", end.files.path().display());
+    eprintln!("✓ capability tokens exchanged (remote tasks and streams to it are authorised)");
+    Ok(())
+}
+
+/// How the log of attempts names an end that is not a success.
+fn outcome_of(e: &ConfirmError) -> &'static str {
+    match e {
+        ConfirmError::Rejected(_) => "rejected",
+        ConfirmError::TimedOut => "timed-out",
+        ConfirmError::DeclinedHere => "not-confirmed",
+        ConfirmError::Version { .. }
+        | ConfirmError::Lost(_)
+        | ConfirmError::NotStored(_)
+        | ConfirmError::NotConfirmed { .. }
+        | ConfirmError::CancelledHere => "not-finished",
+    }
+}
+
+/// The record of a device whose key and id belong together.
+fn peer_record(paired: &PairedPeer) -> anyhow::Result<TrustedPeer> {
+    TrustedPeer::new_validated(
+        paired.peer_id,
+        paired.pubkey_hex.clone(),
+        paired.display_name.clone(),
+    )
+    .context("refusing to store a peer whose id does not match its public key")
+}
+
+/// Ctrl-C from the moment the user is asked. Before that it ends the program
+/// at once; from here on the other device is told, and a token that was sent
+/// is revoked.
+struct Interrupt {
+    pressed: tokio::sync::watch::Receiver<bool>,
+    ended: Arc<AtomicBool>,
+}
+
+impl Interrupt {
+    fn install() -> Self {
+        let (tx, pressed) = tokio::sync::watch::channel(false);
+        let ended = Arc::new(AtomicBool::new(false));
+        let over = Arc::clone(&ended);
+        // The first use of `ctrl_c` replaces the default action for the rest
+        // of the process, so this task keeps its effect alive after the
+        // pairing: `entangle init` goes on with other questions.
+        tokio::spawn(async move {
+            while tokio::signal::ctrl_c().await.is_ok() {
+                if over.load(Ordering::SeqCst) {
+                    std::process::exit(130);
+                }
+                tx.send_replace(true);
+            }
+        });
+        Self { pressed, ended }
     }
 
-    persist_paired(&args, &paired)?;
-    record_attempt(&args, "show-code", "paired", peer, None, tried);
-    Ok(())
+    /// Resolves at the first Ctrl-C.
+    async fn pressed(&self) {
+        let mut pressed = self.pressed.clone();
+        if pressed.wait_for(|p| *p).await.is_err() {
+            // No signal can be received here.
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// From now on Ctrl-C ends the program.
+    fn pairing_ended(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Spec §6.3: a hard error, with a link to what it means.
@@ -700,10 +812,10 @@ fn unreachable(tried: &[Tried], why: &str) -> anyhow::Error {
 }
 
 async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
+    let files = TrustFiles::open(&peers_path(&args))?;
     let kp = ensure_identity(&identity_path(&args))?;
     let display_name = resolve_display_name(&args);
     let local_peer_id = PeerId::from_public_key_bytes(kp.public().as_bytes());
-    let local_fingerprint = ShortFingerprint::from_public_key(kp.public().as_bytes());
 
     let network = PairNetwork::load();
     let mut tried = Vec::new();
@@ -726,11 +838,6 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
     network.restrict(&mut target);
     eprintln!("\nPairing with {target_name}…");
     eprintln!("Relays: {}", network.describe_relays());
-    // This device's token for the target, minted up front so it can be
-    // revoked if the exchange fails after it was sent.
-    let target_id = PeerId::from_public_key_bytes(&target.public_key);
-    let issued = grant::issue(&kp, target_id).context("minting the capability token")?;
-    let issued_ids = issued.revocation_ids.clone();
     let bind = args.bind_addr()?;
     let transport = match start_pairing_transport(&kp, bind, &network.relays).await {
         Ok(t) => t,
@@ -752,9 +859,7 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
             return Err(err);
         }
     };
-    let paired =
-        dial_and_pair_with_grant(&transport, &target, &kp, &display_name, code, issued).await;
-    transport.shutdown().await;
+    let pending = dial_and_pair(&transport, &target, &kp, &display_name, code).await;
     let dial_target = format!(
         "{} ({})",
         target
@@ -767,13 +872,13 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
             None => "direct UDP only".to_owned(),
         }
     );
-    let paired = match paired {
+    let pending = match pending {
         Ok(p) => {
             tried.push(Tried::new("mesh.iroh (QUIC)", dial_target, "ok"));
             p
         }
         Err(e) => {
-            revoke_issued(&args, target_id, &issued_ids, "pairing failed");
+            transport.shutdown().await;
             let err = dial_error(&e, &target_name, dial_target, &mut tried);
             record_attempt(
                 &args,
@@ -787,43 +892,16 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
         }
     };
 
-    let their_key = match their_key(&paired) {
-        Ok(k) => k,
-        Err(e) => {
-            revoke_issued(&args, target_id, &issued_ids, "pairing failed");
-            record_attempt(
-                &args,
-                "enter-code",
-                "failed",
-                Some(target_name),
-                Some(format!("{e:#}")),
-                tried,
-            );
-            return Err(e);
-        }
+    let end = Ending {
+        args: &args,
+        identity: &kp,
+        files: &files,
+        role: "enter-code",
+        tried,
     };
-    report_pairing(&paired, local_fingerprint, &their_key);
-    let peer = Some(format!(
-        "{} ({})",
-        paired.display_name,
-        paired.peer_id.to_hex()
-    ));
-    if let Err(e) = confirm_or_abort(&args, &paired, "other device") {
-        revoke_issued(&args, target_id, &issued_ids, "pairing not confirmed");
-        record_attempt(
-            &args,
-            "enter-code",
-            "not-confirmed",
-            peer,
-            Some(format!("{e:#}")),
-            tried,
-        );
-        return Err(e);
-    }
-
-    persist_paired(&args, &paired)?;
-    record_attempt(&args, "enter-code", "paired", peer, None, tried);
-    Ok(())
+    let result = decide_and_store(end, pending).await;
+    transport.shutdown().await;
+    result
 }
 
 /// What a failed dial means for the user (spec §6.3 failure modes), with
@@ -850,6 +928,10 @@ fn dial_error(
         PairingMeshError::Net(PairingNetError::Identity(why)) => {
             tried.push(Tried::new(QUIC, dial_target, "reached; identity mismatch"));
             fingerprint_mismatch(why)
+        }
+        PairingMeshError::Confirm(e) => {
+            tried.push(Tried::new(QUIC, dial_target, format!("reached; {e}")));
+            anyhow::anyhow!(e.to_string())
         }
         other => {
             tried.push(Tried::new(QUIC, dial_target, format!("reached; {other}")));
@@ -879,7 +961,10 @@ fn their_key(paired: &PairedPeer) -> anyhow::Result<[u8; 32]> {
 /// Print both fingerprints. The user compares them against the other screen —
 /// this is the step that catches a device that learned the code some other way.
 fn report_pairing(paired: &PairedPeer, local: ShortFingerprint, their_key: &[u8; 32]) {
-    eprintln!("\n✓ Exchange complete with '{}'", paired.display_name);
+    eprintln!(
+        "\n✓ The codes match. The other device is '{}'",
+        paired.display_name
+    );
     eprintln!("  Their fingerprint: {}", paired.fingerprint);
     eprintln!("  Their SHA-256:     {}", sha256_fingerprint(their_key));
     eprintln!("  Your fingerprint:  {local}");
@@ -892,7 +977,7 @@ fn report_pairing(paired: &PairedPeer, local: ShortFingerprint, their_key: &[u8;
 /// would turn the confirmation into a no-op — so that case is an error that
 /// names `--yes` rather than an implicit accept. A "no" is a fingerprint
 /// mismatch: a hard error that links to what it means.
-fn confirm_or_abort(args: &PairArgs, paired: &PairedPeer, side: &str) -> anyhow::Result<()> {
+async fn ask_user(args: &PairArgs) -> anyhow::Result<()> {
     if args.yes {
         return Ok(());
     }
@@ -902,15 +987,18 @@ fn confirm_or_abort(args: &PairArgs, paired: &PairedPeer, side: &str) -> anyhow:
              already compared them (nothing was stored)"
         );
     }
-    let answer = prompt_line("Do both fingerprints match the other device's screen? [y/N] ")?;
+    let (tx, answer) = tokio::sync::oneshot::channel();
+    // Its own thread, not one of the runtime: it stays blocked in the read if
+    // the other device ends the pairing first, and must not hold up the exit.
+    // Nothing else may read from the terminal after such an end.
+    std::thread::spawn(move || {
+        let question = "Do both fingerprints match the other device's screen? [y/N] ";
+        let _ = tx.send(prompt_line(question));
+    });
+    let answer = answer.await.context("no answer was read")??;
     if matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes") {
         return Ok(());
     }
-    eprintln!(
-        "Note: the {side} already recorded this pairing; remove it there with\n\
-         `entangle peers remove {}`.",
-        paired.peer_id.to_hex()
-    );
     Err(fingerprint_mismatch(
         "the fingerprints shown here do not match the other device's screen",
     ))
@@ -1455,8 +1543,6 @@ mod tests {
             pubkey_hex: hex::encode(key),
             display_name: "laptop".into(),
             fingerprint: ShortFingerprint::from_public_key(&key),
-            capability_token: None,
-            issued_revocation_ids: Vec::new(),
         };
         assert_eq!(their_key(&paired).unwrap(), key);
         paired.pubkey_hex = "zz".into();

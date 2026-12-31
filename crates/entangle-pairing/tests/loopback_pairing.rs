@@ -10,84 +10,30 @@
 //! authenticate. The one test that needs real multicast is `#[ignore]`d and
 //! says so.
 
+mod support;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use entangle_pairing::mesh::{
-    dial_and_pair, loopback_pairing_config, start_pairing_transport_with, IrohPeer,
-    PairingListener, PairingMeshError,
-};
+use entangle_mesh_iroh::{MeshIroh, MeshTransport};
+use entangle_pairing::mesh::{dial_and_pair, IrohPeer, PairingListener, PairingMeshError};
 use entangle_pairing::net::{
     Dialer, HostConfig, PairingNetError, PairingOffer, PairingWire, RejectReason, SessionEnd,
 };
-use entangle_pairing::{PairedPeer, PairingCode};
+use entangle_pairing::{PairedPeer, PairingCode, PendingPairing};
 use entangle_peers::TrustedPeer;
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 
-use entangle_mesh_iroh::{MeshIroh, MeshTransport};
+use support::{accepted_pair, complete, deadline, dialable, listener, other_code, transport};
 
-/// Ceiling on any single await, so a regression that hangs fails with a
-/// message instead of stalling CI.
-const DEADLINE: Duration = Duration::from_secs(30);
-
-async fn deadline<F: std::future::Future>(what: &str, fut: F) -> F::Output {
-    match tokio::time::timeout(DEADLINE, fut).await {
-        Ok(v) => v,
-        Err(_) => panic!("{what} did not finish within {DEADLINE:?}"),
-    }
-}
-
-async fn transport(identity: &IdentityKeyPair) -> Arc<MeshIroh> {
-    start_pairing_transport_with(identity, loopback_pairing_config())
-        .await
-        .expect("loopback endpoint must bind")
-}
-
-/// A listener bound to a fresh loopback endpoint, with no mDNS beacon.
-async fn listener(ttl: Duration, max_attempts: u32) -> PairingListener {
-    let identity = IdentityKeyPair::generate();
-    let transport = transport(&identity).await;
-    PairingListener::with_transport(
-        transport,
-        identity,
-        HostConfig {
-            display_name: "studio".into(),
-            ttl,
-            max_attempts,
-        },
-        false,
-    )
-    .expect("listener must build")
-}
-
-/// The descriptor the other device would have learned from mDNS: the raw
-/// public key plus a loopback address.
-fn dialable(listener: &PairingListener) -> IrohPeer {
-    let addr = listener
-        .node_addrs()
-        .into_iter()
-        .find(|a| a.contains("127.0.0.1"))
-        .expect("a loopback listener must advertise a loopback address");
-    entangle_pairing::mesh::parse_node_addr(&addr).expect("advertised addr must parse")
-}
-
-fn other_code(than: PairingCode) -> PairingCode {
-    loop {
-        let c = PairingCode::generate();
-        if c != than {
-            return c;
-        }
-    }
-}
-
-/// Run one dial against a live listener, returning both sides' results.
+/// Run one dial against a live listener.
 async fn pair_once(
     listener: &PairingListener,
     dialer_identity: &IdentityKeyPair,
     code: PairingCode,
-) -> Result<PairedPeer, PairingMeshError> {
+) -> Result<PendingPairing, PairingMeshError> {
     let peer = dialable(listener);
     let dialer = transport(dialer_identity).await;
     let result = deadline(
@@ -104,38 +50,20 @@ async fn pair_once(
 // ---------------------------------------------------------------------------
 
 /// The whole feature in one test: a device shows a code, another device types
-/// it over the wire, and both end up holding the other as a trusted peer with
-/// fingerprints that agree.
+/// it over the wire, both users agree, and both end up holding the other as a
+/// trusted peer with fingerprints that agree.
 #[tokio::test]
 async fn correct_code_pairs_both_devices_over_quic() {
-    let host = listener(Duration::from_secs(30), 5).await;
-    let code = host.code();
-    let host_peer_id = host.session().local_peer_id();
-    let host_fingerprint = host.local_fingerprint();
-
-    let dialer_identity = IdentityKeyPair::generate();
-    let dialer_key = *dialer_identity.public().as_bytes();
-    let peer = dialable(&host);
-
-    // The listener serves in the background, exactly as `entangle pair
-    // --responder` does.
-    let waiting = tokio::spawn(async move {
-        let outcome = host.wait().await;
-        (outcome, host)
-    });
-
-    let dialer_transport = transport(&dialer_identity).await;
-    let dialer_view = deadline(
-        "dial_and_pair",
-        dial_and_pair(&dialer_transport, &peer, &dialer_identity, "laptop", code),
-    )
-    .await
-    .expect("the correct code must pair");
-
-    let (host_result, host) = deadline("listener", waiting)
-        .await
-        .expect("listener task must not panic");
-    let host_view = host_result.expect("the listener must report the paired peer");
+    let (host, dialer) = accepted_pair().await;
+    let host_view = host.pairing.peer().clone();
+    let dialer_view = dialer.pairing.peer().clone();
+    let host_key = *host.identity.public().as_bytes();
+    let dialer_key = *dialer.identity.public().as_bytes();
+    let host_peer_id = PeerId::from_public_key_bytes(&host_key);
+    if let support::Endpoint::Listener(listener) = &host.endpoint {
+        assert_eq!(listener.session().ended(), Some(SessionEnd::Paired));
+        assert_eq!(listener.session().attempts(), 0);
+    }
 
     // ── Each side recorded the *other* device ────────────────────────────
     assert_eq!(dialer_view.peer_id, host_peer_id);
@@ -147,15 +75,9 @@ async fn correct_code_pairs_both_devices_over_quic() {
     assert_eq!(host_view.display_name, "laptop");
 
     // ── The fingerprints shown on the two screens match ──────────────────
-    assert_eq!(
-        dialer_view.fingerprint, host_fingerprint,
-        "the dialer must show the host's own fingerprint"
-    );
-    assert_eq!(
-        host_view.fingerprint,
-        entangle_pairing::ShortFingerprint::from_public_key(&dialer_key),
-        "the host must show the dialer's own fingerprint"
-    );
+    let fingerprint = entangle_pairing::ShortFingerprint::from_public_key;
+    assert_eq!(dialer_view.fingerprint, fingerprint(&host_key));
+    assert_eq!(host_view.fingerprint, fingerprint(&dialer_key));
     assert_ne!(dialer_view.fingerprint, host_view.fingerprint);
 
     // ── Both records survive the validating peer-store constructor ───────
@@ -177,58 +99,28 @@ async fn correct_code_pairs_both_devices_over_quic() {
 
     // …and each stored key is the key the *other* endpoint authenticated with
     // at the QUIC layer.
-    assert_eq!(
-        stored_by_dialer.public_key_hex,
-        hex::encode(peer.public_key)
-    );
+    assert_eq!(stored_by_dialer.public_key_hex, hex::encode(host_key));
     assert_eq!(stored_by_host.public_key_hex, hex::encode(dialer_key));
 
     // ── Spec §6.3 step 4: each side holds a mesh.peer token from the other ─
-    let host_key: [u8; 32] = hex::decode(&dialer_view.pubkey_hex)
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let (from_dialer, from_host) = deadline("the tokens", async {
+        tokio::join!(complete(host), complete(dialer))
+    })
+    .await;
+    let (host_holds, issued_by_host) = from_dialer.expect("the host's side");
+    let (dialer_holds, issued_by_dialer) = from_host.expect("the dialer's side");
     let dialer_id = PeerId::from_public_key_bytes(&dialer_key);
-    let dialer_holds = dialer_view
-        .capability_token
-        .as_deref()
-        .expect("the host sent the dialer a token");
-    let host_holds = host_view
-        .capability_token
-        .as_deref()
-        .expect("the dialer sent the host a token");
     let now = entangle_biscuits::templates::now_unix_secs();
-    let dialer_grant = entangle_biscuits::templates::verify_mesh_peer_grant(
-        dialer_holds,
-        &host_key,
-        dialer_id,
-        now,
-    )
-    .expect("rooted at the host, issued to the dialer");
-    let host_grant = entangle_biscuits::templates::verify_mesh_peer_grant(
-        host_holds,
-        &dialer_key,
-        host_peer_id,
-        now,
-    )
-    .expect("rooted at the dialer, issued to the host");
+    let verify = entangle_biscuits::templates::verify_mesh_peer_grant;
+    let dialer_grant = verify(&dialer_holds.token, &host_key, dialer_id, now)
+        .expect("rooted at the host, issued to the dialer");
+    let host_grant = verify(&host_holds.token, &dialer_key, host_peer_id, now)
+        .expect("rooted at the dialer, issued to the host");
     // Each side knows the revocation ids of the token it handed out.
-    assert_eq!(dialer_view.issued_revocation_ids, host_grant.revocation_ids);
-    assert_eq!(host_view.issued_revocation_ids, dialer_grant.revocation_ids);
+    assert_eq!(issued_by_dialer, host_grant.revocation_ids);
+    assert_eq!(issued_by_host, dialer_grant.revocation_ids);
     // And a token is useless to anybody but its holder.
-    assert!(entangle_biscuits::templates::verify_mesh_peer_grant(
-        dialer_holds,
-        &host_key,
-        host_peer_id,
-        now
-    )
-    .is_err());
-
-    assert_eq!(host.session().ended(), Some(SessionEnd::Paired));
-    assert_eq!(host.session().attempts(), 0);
-
-    host.shutdown().await;
-    dialer_transport.shutdown().await;
+    assert!(verify(&dialer_holds.token, &host_key, host_peer_id, now).is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -456,7 +348,7 @@ const SLOW_READ: Duration = Duration::from_millis(750);
 /// message. Everything else is what [`dial_and_pair`] does.
 ///
 /// `read_it` is set the moment the `Finalize` has been read, before the
-/// connection is closed.
+/// dialer confirms it.
 async fn dial_and_read_finalize_late(
     transport: &MeshIroh,
     peer: &IrohPeer,
@@ -480,7 +372,7 @@ async fn dial_and_read_finalize_late(
 
     // A raw stream speaks the same framing as `MeshConn::request`, but lets the
     // read of the answer be delayed independently of the write.
-    let accept = PairingWire::Accept(dialer.accept_for(&offer).map_err(|e| e.to_string())?)
+    let accept = PairingWire::Accept(dialer.accept_for(&offer))
         .encode()
         .map_err(|e| e.to_string())?;
     let mut io = conn.open_stream().await.map_err(|e| e.to_string())?;
@@ -502,24 +394,19 @@ async fn dial_and_read_finalize_late(
     let paired = dialer
         .finish(remote, &offer, &finalize)
         .map_err(|e| e.to_string())?;
-    // Only now, having read the last frame, does the dialer let go.
-    conn.close();
+    // Only now, having read the last frame, does the dialer say so.
+    let mut stream = conn.open_stream().await.map_err(|e| e.to_string())?;
+    let verified = PairingWire::Verified.encode().map_err(|e| e.to_string())?;
+    stream.send(&verified).await.map_err(|e| e.to_string())?;
+    conn.closed().await;
     Ok(paired)
 }
 
-/// `entangle pair --responder` returns from [`PairingListener::wait`] and
-/// shuts its endpoint down straight away, and a QUIC close discards every
-/// frame the peer has not yet received. So `wait` must not report success
-/// until the dialer has taken the `Finalize` (it closes the connection once it
-/// has): a dialer that is slow to get to it (a loaded machine, a slow link)
-/// must still receive it, or the responder stores a peer that never learned
-/// it was paired.
-///
-/// Regression test for the intermittent `connection lost` in
-/// `entangle-cli`'s `pair_over_the_network_stores_both_peers` under load:
-/// `wait` used to return as soon as the session recorded the peer — before
-/// the `Finalize` was even written — and the shutdown that followed raced
-/// its transmission.
+/// A QUIC close discards every frame the peer has not yet received. So
+/// `wait` must not report success until the dialer has taken the `Finalize`
+/// and said that it is valid: a dialer that is slow to get to it (a loaded
+/// machine, a slow link) must still receive it, whatever the caller of `wait`
+/// does next.
 #[tokio::test]
 async fn a_responder_that_exits_on_success_still_delivers_the_finalize() {
     let host = listener(Duration::from_secs(30), 5).await;
@@ -555,7 +442,7 @@ async fn a_responder_that_exits_on_success_still_delivers_the_finalize() {
         .expect("responder task must not panic");
     dialer_transport.shutdown().await;
 
-    let host_view = host_view.expect("the responder paired");
+    let host_view = host_view.expect("the responder paired").peer().clone();
     assert!(
         delivered_first,
         "wait() reported the pairing while the dialer had not yet read the finalize; \
@@ -706,8 +593,7 @@ async fn wait_is_bounded_when_the_frame_that_ends_the_session_cannot_be_delivere
     };
     let accept = PairingWire::Accept(
         Dialer::new(&IdentityKeyPair::generate(), "x", PairingCode::generate())
-            .accept_for(&made_up_offer)
-            .expect("an accept can be built for any offer"),
+            .accept_for(&made_up_offer),
     )
     .encode()
     .expect("encode accept");

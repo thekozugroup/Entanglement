@@ -43,8 +43,17 @@ struct Responder {
     stderr: BufReader<std::process::ChildStderr>,
 }
 
-/// Start `entangle pair --responder` on loopback and read its banner.
+/// Start `entangle pair --responder --yes` on loopback and read its banner.
 fn start_responder(home: &TempDir, peers: &Path, identity: &Path) -> Responder {
+    start_responder_with(home, peers, identity, &["--yes"])
+}
+
+fn start_responder_with(
+    home: &TempDir,
+    peers: &Path,
+    identity: &Path,
+    extra: &[&str],
+) -> Responder {
     let mut child = StdCommand::new(binary())
         .args([
             "pair",
@@ -54,7 +63,6 @@ fn start_responder(home: &TempDir, peers: &Path, identity: &Path) -> Responder {
             "--bind",
             "127.0.0.1:0",
             "--no-mdns",
-            "--yes",
             "--timeout",
             "60",
             "--peers-file",
@@ -62,7 +70,9 @@ fn start_responder(home: &TempDir, peers: &Path, identity: &Path) -> Responder {
             "--identity-file",
             identity.to_str().unwrap(),
         ])
+        .args(extra)
         .env("HOME", home.path())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -414,24 +424,8 @@ fn pair_over_the_network_rejects_a_wrong_code() {
         !i_peers.exists(),
         "a failed pairing must not write a peer store"
     );
-    // The initiator's capability token went out with its proof; the pairing
-    // failed, so it is revoked locally (it must stay dead even if that device
-    // is ever put on the allowlist by hand).
-    let revoked = entangle_peers::RevocationStore::open(work.path().join("revoked-tokens.toml"))
-        .expect("revocation set readable")
-        .list()
-        .expect("revocation set lists");
-    let responder_id = {
-        let key: [u8; 32] = hex::decode(responder.node_addr.split('@').next().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap();
-        entangle_types::peer_id::PeerId::from_public_key_bytes(&key).to_hex()
-    };
-    assert!(
-        !revoked.is_empty() && revoked.iter().all(|r| r.peer_id == responder_id),
-        "the token sent to the responder must be revoked: {revoked:?}"
-    );
+    // No token existed yet, so there is nothing to revoke either.
+    assert!(!work.path().join("revoked-tokens.toml").exists());
 
     // The responder is still waiting; kill it and confirm it stored nothing.
     let _ = responder.child.kill();
@@ -439,6 +433,97 @@ fn pair_over_the_network_rejects_a_wrong_code() {
         !r_peers.exists(),
         "the responder must not store a peer that failed the code check"
     );
+}
+
+/// One device has nobody to ask, which counts as a no. The other one, whose
+/// user agreed, is told, and neither writes anything.
+#[test]
+fn a_rejected_pairing_stores_nothing_on_either_side() {
+    for host_rejects in [true, false] {
+        let (r_home, i_home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let (r_work, i_work) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let r_peers = r_work.path().join("peers.toml");
+        let i_peers = i_work.path().join("peers.toml");
+        let yes = |agrees: bool| if agrees { &["--yes"][..] } else { &[] };
+        let responder = start_responder_with(
+            &r_home,
+            &r_peers,
+            &r_work.path().join("identity.key"),
+            yes(!host_rejects),
+        );
+        let out = entangle(&i_home)
+            .args(["pair", &responder.code, "--peer", &responder.node_addr])
+            .args(["--no-mdns", "--bind", "127.0.0.1:0"])
+            .args(["--display-name", "laptop"])
+            .args(yes(host_rejects))
+            .args(["--peers-file", i_peers.to_str().unwrap()])
+            .arg("--identity-file")
+            .arg(i_work.path().join("identity.key"))
+            .timeout(Duration::from_secs(60))
+            .assert()
+            .failure()
+            .get_output()
+            .stderr
+            .clone();
+        let i_text = String::from_utf8_lossy(&out).into_owned();
+        let (ok, r_text) = responder.finish();
+        assert!(!ok, "{r_text}");
+        let (rejecting, told, name) = if host_rejects {
+            (&r_text, &i_text, "studio")
+        } else {
+            (&i_text, &r_text, "laptop")
+        };
+        assert!(rejecting.contains("no terminal to confirm"), "{rejecting}");
+        assert!(
+            told.contains(&format!(
+                "ENTANGLE-E0708: '{name}' rejected the pairing. Nothing was stored"
+            )),
+            "{told}"
+        );
+        for dir in [r_work.path(), i_work.path()] {
+            assert!(!dir.join("peers.toml").exists());
+            assert!(!dir.join("revoked-tokens.toml").exists());
+        }
+        let log = std::fs::read_to_string(
+            if host_rejects { &i_work } else { &r_work }
+                .path()
+                .join("pairing-attempts.json"),
+        )
+        .unwrap();
+        assert!(log.contains("\"rejected\""), "{log}");
+    }
+}
+
+/// A trust file that cannot be read ends the command before a code is shown
+/// or asked for, on either device.
+#[test]
+fn a_damaged_trust_file_stops_pairing_before_the_code() {
+    for file in ["peers.toml", "revoked-tokens.toml"] {
+        for role in [&["--responder"][..], &["--code", "123-456"]] {
+            let home = TempDir::new().unwrap();
+            let work = TempDir::new().unwrap();
+            std::fs::write(work.path().join(file), "[[broken").unwrap();
+            let ghost = format!("{}@127.0.0.1:9", "11".repeat(32));
+            let out = entangle(&home)
+                .arg("pair")
+                .args(role)
+                .args(["--peer", &ghost, "--no-mdns", "--bind", "127.0.0.1:0"])
+                .arg("--peers-file")
+                .arg(work.path().join("peers.toml"))
+                .arg("--identity-file")
+                .arg(work.path().join("identity.key"))
+                .timeout(Duration::from_secs(30))
+                .assert()
+                .failure()
+                .get_output()
+                .stderr
+                .clone();
+            let text = String::from_utf8_lossy(&out);
+            assert!(text.contains(file), "{file} {role:?}:\n{text}");
+            assert!(!text.contains("Pairing code"), "{text}");
+            assert!(!text.contains("Pairing with"), "{text}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

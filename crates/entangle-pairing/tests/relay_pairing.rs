@@ -106,7 +106,7 @@ async fn a_device_without_a_direct_path_pairs_over_the_relay() {
         .await
         .expect("in time")
         .expect("paired over the relay");
-    assert_eq!(paired.display_name, "studio");
+    assert_eq!(paired.peer().display_name, "studio");
     host.shutdown().await;
     on.shutdown().await;
 }

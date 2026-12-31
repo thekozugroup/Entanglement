@@ -418,7 +418,8 @@ canonical range table, maintained in
 | E0560–E0579 | `entangle image` (see §32): unusable arguments or no photos (E0560), unusable output directory (E0561), unreadable image (E0562), image over the size limits (E0563), a file is in the way of the result (E0564), no RAW converter installed (E0565), the RAW converter failed or could not be sandboxed (E0566), plugin not loaded or ambiguous (E0567), no machine could process a tile (E0568), a machine answered with something else than the tile (E0569), another run uses the output directory (E0570), some photos were not processed (E0571), a file could not be read or written (E0572) |
 | E0580–E0599 | Local inference server (`entangle_inference::InferenceError`; see §33): invalid `[runtime.inference]` settings (E0580–E0583), refused requests (E0584–E0587), no usable answer from the server (E0588–E0591), time limit (E0592), output not taken (E0593) |
 | E0600–E0699 | Agent-host adapter (`entangle-agent-host`), except E0603–E0609: the local RPC between `entangle` and `entangled` |
-| E0700–E0719 | OS-sandbox engagement (`entangle-sandbox`) — see §12 |
+| E0700–E0706, E0719 | OS-sandbox engagement (`entangle-sandbox`) — see §12 |
+| E0707–E0718 | Pairing, once both devices proved that they know the code (`entangle_pairing::ConfirmError`; E0707–E0712 in use) — see §28 |
 | E0720–E0739 | Native-plugin supervisor (`entangle-sandbox`) — see §12 |
 | E0740–E0749 | Native-plugin staging / storage (`entangle-runtime::native`) |
 | E0750–E0779 | Operator safety UX: shell wrappers and `max_tier_allowed` lowering (`entangle-cli`, `entangle-bin`) — see §15, §16 |
@@ -468,6 +469,12 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0630`, `E0640` | Retired `NotImplemented` codes for `mesh.iroh` and `mesh.tailscale`; both transports are implemented. |
 | `ENTANGLE-E0651`–`E0654` | OTLP trace export: invalid `[telemetry.otlp]` endpoint (E0651; `https://` is not supported), empty `service_name` (E0652), an out-of-range exporter setting (E0653), the export thread could not start (E0654). `E0650` is retired. See §14. |
 | `ENTANGLE-E0655`–`E0657` | Metrics endpoint: `[metrics] listen` is not an `ip:port` (E0655), a non-loopback `listen` without `allow_non_loopback = true` (E0656), the socket could not be bound (E0657). See §14. |
+| `ENTANGLE-E0707` | Pairing: the other device speaks another version of the pairing protocol. Nothing was stored; install the same version on both (§28). |
+| `ENTANGLE-E0708` | Pairing: the user of the other device said no. Nothing was stored. |
+| `ENTANGLE-E0709` | Pairing: the two users did not both answer within 300 s. Nothing was stored. |
+| `ENTANGLE-E0710` | Pairing: the other device went away, was stopped, gave up or sent an invalid message before the end. This device stored nothing, and its token, if it was sent, is revoked. |
+| `ENTANGLE-E0711` | Pairing: this device could not record its token (then nothing was sent) or could not store the other device (then its token is revoked). The message says why. |
+| `ENTANGLE-E0712` | Pairing: only on the device that showed the code. It stored the other device, which did not confirm the same. Look at `entangle peers list` there; if this device is missing, run `entangle peers remove <id>` here and pair again. |
 | `ENTANGLE-E0750` | Daemon refused `security/apply-max-tier`: the new ceiling would unload plugins and the caller did not authorise unloading (§16). |
 | `ENTANGLE-E0751` | A shell rc file has a damaged or duplicated wrapper block; run `entangle wrapper repair` (§15). |
 | `ENTANGLE-E0752` | `max_tier_allowed` outside 1..=5 (argument or `config.toml`) (§16). |
@@ -2953,7 +2960,8 @@ a biscuit capability token (spec §6.6). Control frames (cancel, heartbeat)
 carry none, since they never execute anything.
 
 **Pairing mints them.** `entangle pair` (spec §6.3 step 4) exchanges a
-`mesh.peer` token each way after both sides confirm: the peer holds a token
+`mesh.peer` token each way after both sides confirm (on the copy-paste channel
+see §28): the peer holds a token
 rooted at *this* node's identity key naming it as holder, and this node holds
 one rooted at the peer's key. Both are stored in `~/.entangle/peers.toml`
 (the token this node presents, and the revocation ids of the token it
@@ -3537,9 +3545,30 @@ the full SHA-256 fingerprint (`SHA256:<64 hex>`), this device's label
 (`[node] label`, else the host name; `--display-name` overrides it), a QR code
 (Unicode half blocks, carrying `entangle:pair?code=…&sha256=…`; omitted on
 `TERM=dumb` or with `--no-qr`, the hex line carries the same information) and
-the direct addresses for `--peer`. After the exchange each side shows the
-other's short and SHA-256 fingerprints; compare them with the other screen
-before confirming.
+the direct addresses for `--peer`.
+
+**Both users decide.** After the code was checked, each device shows the
+other's name and its short and SHA-256 fingerprints and asks whether they match
+the other screen (`--yes` answers for you). Only two yes answers pair the
+devices:
+
+- If one user says no, the other device ends its question at once
+  (`ENTANGLE-E0708`), and neither stores anything. The same holds if one
+  command is stopped with Ctrl-C (`E0710`) or if not both answer within 300 s
+  (`E0709`).
+- After two yes answers each device makes the capability token for the other
+  (§21), writes its revocation ids to `peers.toml`, and only then sends it. If
+  anything fails after that, the token is revoked. If the command is killed at
+  that moment, `entangle peers list` shows the device as `revoked`:
+  `entangle peers remove <id>` revokes the token, and so does the next pairing
+  with that device.
+- The device that showed the code stores first. If the other one then cannot
+  store, the first reports `ENTANGLE-E0712` and keeps its entry.
+- A code is used up by the first device that enters it, also if that pairing is
+  then rejected. Show a new one with `entangle pair --print-code`.
+
+Both devices need the same version of the pairing protocol. With another one
+nothing is stored (`ENTANGLE-E0707`).
 
 **Across networks, and relays.** `entangle pair` uses the relays that the
 daemon would use (§20), and prints which:
@@ -3571,7 +3600,9 @@ daemon would use (§20), and prints which:
   device prints to `--peer`), and suggests `entangle diag pair`.
 
 Every attempt is recorded (`~/.entangle/pairing-attempts.json`, last 20, no
-codes or tokens). `entangle diag pair` needs no daemon; it checks, live:
+codes or tokens) with its outcome: `paired`, `failed`, `not-confirmed` (this
+user said no), `rejected` (the other one did), `timed-out` or `not-finished`.
+`entangle diag pair` needs no daemon; it checks, live:
 mDNS browsing, a QUIC endpoint bound as `entangle pair` would (its addresses
 and the relays it may use), the tailnet (state, version against the
 1.62.0 floor, profiles), the transports in `config.toml` and the pairing port,
@@ -3595,8 +3626,8 @@ mismatch most likely means something between the two devices answered in the
 other device's place — a man-in-the-middle on the rendezvous (another host on
 the LAN answering the mDNS browse, or a hostile relay or tailnet node) — or
 that you typed the code into a different device than the one showing it.
-Nothing was stored on this device; a capability token this device sent during
-the attempt is revoked.
+Nothing was stored on either device, and no capability token was sent: that
+happens only after both users have said yes.
 
 **What to do.**
 
@@ -3606,9 +3637,7 @@ the attempt is revoked.
 2. Pair over a path you control: `entangle pair --peer <pubkey-hex>@<ip>:<port>`
    with the address printed on the other device's screen (the key in it is
    pinned), or `entangle pair --manual` (copy-paste, no network).
-3. If the other device already recorded this pairing, remove it there:
-   `entangle peers remove <peer-id>`.
-4. If it keeps happening on one network, treat that network as hostile.
+3. If it keeps happening on one network, treat that network as hostile.
 
 ---
 
