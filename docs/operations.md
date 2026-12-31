@@ -3094,11 +3094,12 @@ already running on an iroh connection when its submitter loses its trust runs
 to its end. `revoked-tokens.toml` is followed in the same way.
 
 A missing `peers.toml` means that no peer is paired. A file that exists but
-cannot be read or parsed denies **every** peer until it is fixed: the daemon
-keeps running and serves local work. It logs `ENTANGLE-E0107` once per change
-of the file, and `entangle doctor` (`peers`, `revoked-tokens`) and
-`entangle diag mesh` show the reason. A daemon that is started with such a
-file does not start.
+cannot be read or parsed denies **every** peer until it is fixed, and so does
+a symbolic link to a file that is not there (for example on a volume that is
+not mounted): the daemon keeps running and serves local work. It logs
+`ENTANGLE-E0107` once per change of the file, and `entangle doctor` (`peers`,
+`revoked-tokens`) and `entangle diag mesh` show the reason. A daemon that is
+started with such a file does not start.
 
 ---
 

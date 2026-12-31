@@ -262,6 +262,32 @@ fn only_a_state_file_may_be_a_symlink() {
 }
 
 #[test]
+fn a_link_without_a_target_is_not_a_missing_file() {
+    let d = tempfile::tempdir().unwrap();
+    let (real, link, chain) = (
+        d.path().join("real"),
+        d.path().join("link"),
+        d.path().join("chain"),
+    );
+    symlink(&real, &link).unwrap();
+    symlink(&link, &chain).unwrap();
+    for p in [&link, &chain] {
+        for err in [
+            read_state_file(p, 10).unwrap_err(),
+            FileStamp::of(p).unwrap_err(),
+        ] {
+            assert_ne!(err.kind(), io::ErrorKind::NotFound);
+            assert!(err.to_string().contains("symbolic link"), "{err}");
+        }
+    }
+    std::fs::write(&real, "x").unwrap();
+    assert_eq!(read_state_file(&chain, 10).unwrap().unwrap().bytes, b"x");
+    std::fs::remove_file(&link).unwrap();
+    assert!(read_state_file(&link, 10).unwrap().is_none());
+    assert!(FileStamp::of(&link).unwrap().is_none());
+}
+
+#[test]
 fn directories_devices_and_fifos_are_refused_without_blocking() {
     let d = tempfile::tempdir().unwrap();
     let fifo = d.path().join("fifo");

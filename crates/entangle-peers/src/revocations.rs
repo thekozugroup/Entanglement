@@ -384,6 +384,32 @@ mod tests {
         );
     }
 
+    /// The file is linked to a volume that is unmounted while the store is
+    /// in use.
+    #[test]
+    fn a_link_without_a_target_is_not_an_empty_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, path) = (dir.path().join("real"), dir.path().join(REVOCATIONS_FILE));
+        RevocationStore::at(&real)
+            .revoke(&[vec![1]], &peer(1).peer_id, "test")
+            .unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        let store = RevocationStore::open(&path).unwrap();
+        assert!(store.any_revoked(&[vec![1]]).unwrap());
+
+        let away = dir.path().join("away");
+        std::fs::rename(&real, &away).unwrap();
+        for id in [1, 2] {
+            let err = store.any_revoked(&[vec![id]]).unwrap_err().to_string();
+            assert!(err.contains("ENTANGLE-E0107"), "{err}");
+        }
+        assert!(RevocationStore::open(&path).is_err());
+
+        std::fs::rename(&away, &real).unwrap();
+        assert!(store.any_revoked(&[vec![1]]).unwrap());
+        assert!(!store.any_revoked(&[vec![2]]).unwrap());
+    }
+
     #[test]
     fn removing_a_peer_revokes_its_issued_token_and_re_adding_does_not_revive_it() {
         let dir = tempfile::tempdir().unwrap();
