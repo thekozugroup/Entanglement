@@ -1,145 +1,148 @@
-A Rust runtime that turns the devices you already own into one cooperative compute fabric — plugins declare exactly what they need, the runtime grants nothing else, and devices pair with a 6-digit code over an encrypted mesh.
+# Entanglement
+
+Entanglement is a Rust daemon and command line tool that runs signed plugins on
+your own computers and lets paired computers do work for each other. A plugin
+declares what it needs, the daemon grants nothing else, and two devices pair with a
+6-digit code. There is no account and no central server.
+
+**Pre-release.** No version is published. The code builds and is tested on Linux;
+see [Status](#status) before you rely on it.
 
 ## How it works
 
-Every device runs the same daemon (`entangled`). `entangle init` generates an Ed25519 identity, writes a config file and prints a fingerprint. A second device pairs with a 6-digit code and mutual trust-on-first-use. Identity and trust need no central server and no account. Trace export is off by default. `mesh.iroh` can fall back to iroh's public relay servers; `[scheduler] relay = false` turns that off.
-
-Plugins ship as signed `.wasm` components or `.tar.zst` packages. Each declares a permission tier (1 = pure sandbox, 5 = native subprocess) and a capability set. The capability broker denies by default. Wasm plugins can be granted brokered fetch, filesystem preopens (`/data`, `/shared`, `/shares/<n>`) and LAN/WAN sockets; grants can be listed and revoked while the plugin runs.
-
-Tier-5 native plugins run as supervised subprocesses. On Linux they are confined with Landlock, a user and network namespace (where unprivileged user namespaces work), a seccomp filter, `no_new_privs` and rlimits. Bubblewrap and macOS Seatbelt profiles are generated and unit-tested. A Seatbelt test that runs `sandbox-exec` compiles only on macOS (the CI macos-14 job). Neither path has been run on a real bubblewrap or macOS host in this work. The daemon refuses to install a plugin above `[security] max_tier_allowed`. `entangle security set-max-tier` changes the ceiling; lowering it unloads the plugins above the new ceiling.
-
-Three transports can be mixed per device: `mesh.local` (mDNS on the LAN), `mesh.iroh` (QUIC with NAT traversal) and `mesh.tailscale` (a mutually authenticated channel over an existing tailnet). The scheduler picks a transport per peer in the order local, tailscale (only while the tailnet is active), iroh, and moves to the next only when connecting fails or times out. Remote tasks and streams are accepted only from peers in `~/.entangle/peers.toml`, identified by the transport's authenticated key, and only with a biscuit-auth `mesh.peer` capability token that the worker itself issued to that peer at pairing. Each request carries its own attenuation of that token (60-second expiry, fresh nonce, bound to the request); `entangle peers remove` revokes it.
-
-Work can be run on a remote peer as a one-shot task or as a stream of signed chunks with credit-based flow control. Results can be checked with integrity policies: `Deterministic` (hash quorum across distinct workers), `SemanticEquivalent` (a signed metric plugin compares outputs) and `TrustedExecutor`. `Attested` (TEE) is not implemented.
-
-## Examples
-
-- [hello-world](./examples/hello-world/) — minimal tier-1 plugin returning a greeting.
-- [hash-it](./examples/hash-it/) — tier-2 BLAKE3 hasher with zero declared capabilities.
-- [native-echo](./examples/native-echo/) — tier-5 native plugin used to exercise the sandbox.
-- [`plugins/`](./plugins/) — nine catalog plugins: `compress`, `csv-stats`, `image-resize`, `json-query`, `markdown-html`, `qr-encode` (tier 1), `stream-lines` (tier 1, streaming), `metric-bleu-4` and `metric-numerical-l2-relative` (tier 2, integrity metrics).
-
-## Walkthrough
-
-For a hands-on tour from `entangle init` through plugin invocation and peer pairing, see [`docs/tutorial.md`](./docs/tutorial.md).
-
-## Deeper reading
-
-- [`docs/architecture.md`](./docs/architecture.md) — canonical architecture spec (§0–§16).
-- [`CONTRIBUTING.md`](./CONTRIBUTING.md) — local dev workflow.
-- [`SECURITY.md`](./SECURITY.md) — vulnerability disclosure.
-
-## Stack
-
-- Rust workspace: 30 members (29 crates under `crates/` plus `tools/xtask`). See [`STATUS.md`](./STATUS.md) for each crate.
-- Wasmtime + WASI 0.2 component model.
-- Transports: mDNS-SD on the LAN, Iroh QUIC (identity-bound), Tailscale (X25519 + Ed25519 key exchange, ChaCha20-Poly1305 frames, tailnet-only sources).
-- Ed25519 publisher signing + BLAKE3 artifact hashing.
-- biscuit-auth Datalog capability tokens with bridge attenuation and a byte budget.
-- OCI registry client for plugin push, pull and signed mirror listings.
-- Prometheus-format `/metrics` and an OTLP/HTTP JSON trace exporter.
-- Tokio async runtime.
-- JSON-RPC 2.0 over Unix domain sockets.
+- **One daemon per device.** `entangled` runs the plugins, `entangle` controls it
+  over a Unix socket. Each device has its own Ed25519 identity.
+- **Signed plugins.** Most plugins are WebAssembly components, some are native
+  programs. The daemon loads a plugin only if its publisher's key is in your keyring.
+- **Tiers and capabilities.** Tier 1 is pure computation, tier 5 is a native program.
+  Storage, network and other access must be declared and granted, and you can revoke
+  it while the plugin runs. Native plugins run in an operating system sandbox.
+- **Paired devices.** Only devices that you paired can give work to yours, and each
+  request carries a capability token that your device issued.
+- **Transports.** `local` (the LAN, the default), `tailscale` (a tailnet you already
+  have) and `iroh` (QUIC to a configured address). With `iroh` turned on, public relay
+  servers of the company behind iroh are used by default; you can name your own or
+  turn relays off.
 
 ## Install
 
-Build from source — this is the path that works today:
+Building from source works today. It needs Rust 1.91 or newer:
 
 ```bash
 git clone https://github.com/thekozugroup/Entanglement
 cd Entanglement
-./scripts/bootstrap.sh          # add --dry-run to see what it would do first
+./scripts/bootstrap.sh          # --dry-run shows what it would do
 ```
 
-[`scripts/bootstrap.sh`](./scripts/bootstrap.sh) checks your toolchain (Rust
-1.91+, plus the `wasm32-wasip2` target plugins need), installs `entangle` and
-`entangled`, and runs `entangle init` only if you have no identity yet. It never
-calls `sudo` and never overwrites an existing identity.
+The script checks the toolchain, offers to add the `wasm32-wasip2` target, installs
+`entangle` and `entangled`, and creates an identity if there is none. It does not use
+`sudo`.
 
-No Rust toolchain? Use Docker:
-`docker compose -f docker/docker-compose.yml up --build`
-(see [`docker/README.md`](./docker/README.md)).
+With Docker instead: `docker compose -f docker/docker-compose.yml up --build` (see
+[`docker/README.md`](./docker/README.md)).
 
-Prefer no clone? `cargo install --git https://github.com/thekozugroup/Entanglement entangle-cli`
-builds the CLI straight from the default branch (`entangle-bin` for the daemon).
+`scripts/install.sh` and Homebrew install a published release, so they do not work
+yet. All install paths: [`docs/install.md`](./docs/install.md).
 
-> **No release is published yet**, so the `curl … | sh` one-liner
-> ([`scripts/install.sh`](./scripts/install.sh)) and Homebrew cannot work — both
-> install prebuilt release tarballs. They are documented and ready, and start
-> working the moment a `v0.1.0` tag is cut.
+## First steps
 
-Full guide — every install path with its current status, systemd, uninstall, and
-troubleshooting: [`docs/install.md`](./docs/install.md).
+Run these in the checkout. The first command builds, signs, loads and calls a sample
+plugin, and needs no running daemon:
 
-## Status
-
-Pre-release. No version is tagged or published. Measured on commit `080ab0b`: `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` and `RUSTDOCFLAGS=-D warnings cargo doc` are clean, and `cargo test --workspace` reports 1552 passed, 0 failed, 10 ignored. All 35 acceptance IDs in architecture.md §16 are covered by live tests.
-
-Works now: local plugin hosting and invocation; pairing over the network; remote one-shot tasks over Iroh and Tailscale; streaming tasks over Iroh and Tailscale (`entangle compute stream` picks the transport per peer like dispatch does); integrity policies other than `Attested`, with Layer-2 replay spot-checks; the MCP gateway (stdio and HTTP downstream servers) and `entangle agent run`; encrypted identity backup and restore; `plugins enable|disable`; plugins reloaded after a daemon restart, hot reload with drain-and-swap, lazy activation and an AOT compilation cache; tier-5 sandboxing on Linux; OCI publish and pull; metrics and traces.
-
-Not available yet:
-
-- `Attested` integrity (needs TEE hardware; returns `ENTANGLE-E0304`).
-- Native Windows (Phase 5). On Windows only WSL2 is targeted; no CI job runs on Windows or WSL2.
-- `entangle upgrade`.
-
-Full list with reasons: [`STATUS.md`](./STATUS.md). Changes: [`CHANGELOG.md`](./CHANGELOG.md).
-
-## 5-minute demo
-
-```
-cargo install --path crates/entangle-cli   # installs the `entangle` binary
-entangle init --non-interactive
-rustup target add wasm32-wasip2
-cargo xtask hello-world build              # prints your publisher fingerprint
-entangle keyring add <fingerprint_from_above> --name self
-entangle plugins load examples/hello-world/dist/ --allow-local
-entangle plugins invoke <fingerprint_from_above>/hello-world@0.1.0 --input world
+```bash
+entangle quickstart
 ```
 
-## More commands
+To keep a plugin loaded, start the daemon in one terminal:
 
-Details and flags are in [`docs/operations.md`](./docs/operations.md); `agent run` is in [`docs/agents.md`](./docs/agents.md).
+```bash
+entangled run
+```
+
+and use it from another:
+
+```bash
+entangle plugins available
+entangle plugins install json-query
+entangle plugins invoke json-query --input '{"query":"hello","data":{"hello":"world"}}'
+entangle doctor
+```
+
+To pair a second device, run `entangle pair --print-code` on one device and
+`entangle pair <code>` on the other, and compare the fingerprints.
+[`docs/tutorial.md`](./docs/tutorial.md) is a longer tour; parts of it are older than
+the present commands.
+
+## Commands
+
+`entangle --help` lists all of them.
 
 | Command | Purpose |
 |---|---|
-| `entangle agent run <agent>` | Run claude-code, codex or opencode with its MCP servers routed through a per-session gateway (bearer auth, allow/deny policy, audit). `--trust-project-servers` skips the prompt for servers defined in the project's own config. |
-| `entangle wrapper enable\|disable\|status\|repair` | Manage the shell shim that warns when an agent host runs outside Entanglement. |
-| `entangle security set-max-tier <N>` | Set `max_tier_allowed`. Lowering it unloads the plugins above the new ceiling, after a prompt or with `--force-unload`. |
-| `entangle config reload\|validate` | `reload` applies an edited `max_tier_allowed` to the running daemon; other settings need a daemon restart. `validate` checks `config.toml`. |
-| `entangle perms list\|revoke` | List a loaded plugin's capability grants; revoke one until the plugin is reloaded. |
-| `entangle plugins publish\|tags` | Push a signed package to an OCI registry; list tags and check the signed mirror listing. `plugins install oci://...` pulls one. |
-| `entangle plugins verify --rebuild` | Rebuild a package from source and compare it with the built one. |
-| `entangle release verify` | Check a release artifact against the Ed25519 release key and a cosign bundle. `release key split\|combine` does Shamir secret sharing (2-of-3 by default). |
-| `entangle compute dispatch` | One-shot task with `--integrity none\|deterministic\|semantic-equivalent\|trusted-executor`. |
-| `entangle compute stream` | Run a streaming task on a trusted peer over `mesh.iroh` and write chunks to stdout. |
-| `entangle diag mesh [--probe]` | Show transports, endpoints and how each trusted peer is reachable. |
-| `entangle metrics` | Print the daemon's Prometheus metrics over RPC. |
+| `entangle init`, `doctor` | Create the identity and the configuration; check the installation |
+| `entangle config get\|set\|unset\|validate\|reload` | Read and change `config.toml` |
+| `entangle plugins new\|build\|verify\|publish` | Write, package, check and publish a plugin |
+| `entangle plugins install\|load\|list\|invoke\|unload` | Install and use plugins |
+| `entangle keyring list\|add\|remove` | Publishers whose plugins may load |
+| `entangle perms list\|revoke` | What a loaded plugin may do |
+| `entangle security set-max-tier <N>` | Highest tier that may load |
+| `entangle pair`, `entangle peers list\|remove` | Pair devices, end a pairing |
+| `entangle compute dispatch\|stream` | Run a task or a streaming plugin on a paired device |
+| `entangle image dehaze` | Process photos on this machine and on paired ones |
+| `entangle agent run <agent>` | Run claude-code, codex or opencode with its MCP tools behind a gateway |
+| `entangle backup`, `entangle restore` | Encrypted copy of the identity, keys and pairings |
+| `entangle logs`, `trace task`, `metrics`, `diag mesh` | See what the daemon does |
 
-## Roadmap
+## Plugins in this repository
 
-The phase numbers below are this README's own. They differ from the phases in architecture.md §12. "Implemented" means the code is in this tree; nothing is released.
+[`plugins/`](./plugins/) has 14 plugins:
 
-| Phase | Theme | Status |
-|-------|-------|--------|
-| 1     | Core runtime, WASM host, signing, manifest, UDS RPC, mDNS LAN, pairing, biscuit tokens, local scheduler, agent-host config adapter | Implemented |
-| 2     | Cross-node dispatch over Iroh; automatic pairing | Implemented |
-| 2b    | `mesh.tailscale`, multi-transport scheduling, MCP gateway HTTP server, tier-5 OS sandboxing, capability grants, Prometheus and OTLP export | Implemented, with the gaps listed in STATUS.md (sandbox paths other than Linux Landlock/seccomp never run on a real host; gateway proxies stdio downstream servers only) |
-| 3     | Integrity policies: `Deterministic`, `SemanticEquivalent` | Implemented, with Layer-2 replay spot-checks (1% by default). `Attested` is not implemented (needs TEE hardware) |
-| 4     | Streaming tasks with chunk signing | Implemented. Streams run over Iroh and Tailscale, with per-peer transport selection in `compute stream`, and have invocation spans and metrics. Failed tasks are retried on another worker, slow ones can get a backup copy (`[scheduler] speculation`, off by default), and a stream that fails before delivering output restarts from its input. Reputation gossip is not implemented (reputation is a local per-peer, per-policy score) |
-| 1.5   | Distribution: OCI registry, reproducible packages, release verification, install script, Homebrew | Code and CI workflows exist. No release is published; `install.sh` and Homebrew need a `v0.1.0` tag. Cross-host reproducibility and real cosign run only in CI. Bus-factor check fails by design (one holder per role) |
-| 5     | Native Windows AppContainer; Aider and Cursor adapters; plugin marketplace | Not started (`agent run aider` is refused with a clear error) |
+| Kind | Plugins |
+|---|---|
+| Data and text | `compress`, `csv-stats`, `json-query`, `markdown-html`, `qr-encode` |
+| Images | `image-dehaze`, `image-resize` |
+| Streaming | `stream-lines` |
+| Comparing results of replicated tasks | `metric-bleu-4`, `metric-embedding-cosine`, `metric-image-ssim`, `metric-logprob-kl`, `metric-numerical-l2-relative` |
+| Native | `docker` (a fixed set of container operations for agents) |
 
-## Acknowledgements
+[`examples/`](./examples/) has `hello-world`, `hash-it` and `native-echo`.
+[`docs/plugin-authoring.md`](./docs/plugin-authoring.md) explains how to write one.
 
-Entanglement borrows ideas from:
+## Status
 
-- **WASI 0.2 Component Model & Wasmtime** — the plugin substrate.
-- **biscuit-auth** — attenuatable, offline-verifiable capability tokens.
-- **Iroh** — QUIC mesh with NAT hole-punching and DERP relay.
-- **Tailscale & WireGuard** — the model for "your existing tailnet is the
-  reliable WAN substrate".
-- **Bytecode Alliance's `cargo-vet`** — supply-chain auditing.
-- **The Capability Security community** — Mark S. Miller, the E language,
-  and the Genode OS Framework for showing that deny-by-default at the API
-  layer is achievable in practice, not just in theory.
+**Works:** the commands above; plugins on one device; pairing; tasks and streams on
+paired devices over the LAN, a tailnet or a configured address; replicated tasks with
+compared results; sandboxed native plugins on Linux; the MCP gateway for agents.
+
+**Limits:**
+
+- Tests with two nodes ran on one Linux machine, not on separate devices. The macOS
+  and ARM test jobs have not run on this branch.
+- The agent sandbox does not restrict network access or local Unix sockets, and there
+  is none on macOS. Do not use it as a boundary for an agent that you do not trust.
+- Over `iroh`, addresses are copied by hand; a device cannot be found by its key.
+- Placement does not consider how busy a device is, and a plugin must already be
+  loaded on the device that is to run it.
+- Windows is not supported except through WSL2, which is not tested.
+
+**Not built yet**, among others: `entangle upgrade`, a consent step when a plugin is
+installed, revocations that reach other devices, sharing a language model with paired
+devices, and attestation by hardware.
+
+[`STATUS.md`](./STATUS.md) has the test results, the limits by area and the full list
+of what is missing.
+
+## More documentation
+
+- [`docs/operations.md`](./docs/operations.md): configuration, transports, errors
+- [`docs/agents.md`](./docs/agents.md): agents and the gateway
+- [`docs/architecture.md`](./docs/architecture.md): the specification; it also
+  describes parts that are not built
+- [`SECURITY.md`](./SECURITY.md): reporting a vulnerability, threat model
+- [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`CHANGELOG.md`](./CHANGELOG.md)
+
+## License
+
+Apache-2.0, see [`LICENSE`](./LICENSE). Entanglement is built on Wasmtime and the
+WASI 0.2 component model, iroh and biscuit-auth. Denying by default follows the work
+of the capability security community, such as the E language and Genode.
