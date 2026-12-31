@@ -6,13 +6,21 @@ logging interface.
 
 ## Prerequisites
 
-1. **Rust toolchain** (1.85+) with the WASM component target:
+1. **The `entangle` and `entangled` programs**, installed from the clone:
+
+   ```sh
+   cargo install --locked --path crates/entangle-cli
+   cargo install --locked --path crates/entangle-bin
+   ```
+
+2. **The WASM component target** for the pinned toolchain (`rust-toolchain.toml`
+   names Rust 1.91.1). Run it inside the clone:
 
    ```sh
    rustup target add wasm32-wasip2
    ```
 
-2. **An Entanglement identity key** — run the daemon init command once:
+3. **An Entanglement identity key** — run the init command once:
 
    ```sh
    entangle init
@@ -24,29 +32,45 @@ logging interface.
 From the workspace root:
 
 ```sh
-cargo xtask hello-world build
-# optionally: cargo xtask hello-world build --key /path/to/identity.key
+entangle plugins build examples/hello-world
+# optionally with another key: --key /path/to/identity.key
 ```
+
+`cargo xtask hello-world build` does the same without an installed `entangle`; it
+compiles the CLI from the clone first.
 
 This command:
 
 1. Compiles `examples/hello-world` for `wasm32-wasip2`.
 2. Copies the artifact to `examples/hello-world/dist/plugin.wasm`.
-3. Signs the artifact with your identity key → `dist/plugin.wasm.sig`.
-4. Writes `dist/entangle.toml` with `[plugin] id = "<fingerprint>/hello-world@0.1.0"`.
+3. Writes `dist/entangle.toml` with `[plugin] id = "<fingerprint>/hello-world@0.1.0"`.
+4. Signs the artifact and that manifest with your identity key → `dist/plugin.wasm.sig`.
+5. Packs these files and `provenance.json` into `dist/hello-world-0.1.0.tar.zst`, with
+   its own signature next to it.
 
 ## Trust your own key
 
-Add your publisher fingerprint to the local keyring (printed by the build step):
+Add your **public key** (64 hex characters, not the fingerprint) to the local
+keyring. The build step prints the complete command under `Next steps`:
 
 ```sh
-entangle keyring add <fingerprint_hex> --name "self"
+entangle keyring add <public_key_hex> --name self
 ```
 
 ## Load the plugin
 
+Loaded plugins live in the daemon. Start it in a second terminal and leave it
+running:
+
 ```sh
-entangle plugins load examples/hello-world/dist/
+entangled run
+```
+
+Then:
+
+```sh
+entangle plugins load examples/hello-world/dist
+# loaded <fingerprint>/hello-world@0.1.0
 ```
 
 The daemon validates the manifest, verifies the signature, registers the plugin,
@@ -61,7 +85,7 @@ and instantiates it — emitting four lifecycle events on the bus:
 
 ```sh
 entangle plugins list
-# should show: <fingerprint>/hello-world@0.1.0  tier=1  wasm
+# <fingerprint>/hello-world@0.1.0
 ```
 
 ## Run the e2e integration test
@@ -80,17 +104,15 @@ of each call (`Activated`, `Idled`), and `Unloaded` at the end.
 
 ## Invoke the plugin
 
-Once the plugin is loaded you can call its `run` export through the kernel:
+While the daemon runs and the plugin is loaded you can call its `run` export:
 
 ```sh
-entangle plugins load examples/hello-world/dist/
-# ✓ loaded <id>
-
-entangle plugins invoke <id> --input "world"
+entangle plugins invoke <fingerprint>/hello-world@0.1.0 --input "world"
 # Hello, world!
 ```
 
-Additional flags:
+`entangle plugins invoke hello-world` is enough while only one loaded plugin has
+that name. Additional flags:
 
 ```sh
 # Read input from a file instead of an inline string
@@ -105,9 +127,6 @@ The invoke command:
 1. Emits `Activated` on the lifecycle bus.
 2. Calls the plugin's `run` export with the input bytes.
 3. Emits `Idled` on the lifecycle bus.
-4. Prints the output as UTF-8 text (or base64 if the bytes are not printable).
+4. Prints the output as text, or base64-encoded if it is not UTF-8.
 
-**Note**: the actual byte-level roundtrip (`Hello, world!` output) requires
-WIT-generated host-side bindings that are completed in a later iteration. The
-`Activated` / `Idled` lifecycle events and the `invoke` CLI plumbing are
-available now.
+Read the plugin's log line with `entangle logs hello-world`.
