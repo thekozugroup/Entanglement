@@ -13,6 +13,7 @@ use entangle_scheduler::{WorkerInfo, WorkerPool};
 use entangle_signing::{sign_artifact, CosignPolicy, IdentityKeyPair, Keyring, TrustEntry};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -286,6 +287,41 @@ async fn maintenance_goes_on_while_a_precompile_step_waits_for_cosign() {
     shutdown.send(true).unwrap();
     tokio::time::timeout(DEADLINE, task).await.unwrap().unwrap();
     kernel.cosign_policy().unwrap().stop.stop();
+}
+
+/// The end of the daemon waits for a check of the precompiler, so that the
+/// program does not outlive it.
+#[test]
+fn the_end_of_the_process_waits_for_a_check_of_the_precompiler() {
+    let home = Home::new();
+    home.install("alpha");
+    home.hang();
+    let kernel = home.kernel(Duration::from_secs(600));
+    let mut precompiler = Precompiler::new(
+        Arc::clone(&kernel),
+        home.path("plugins"),
+        home.path("keyring.toml"),
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.spawn(async move { precompiler.step().await });
+    runtime.block_on(until("the program is started", || home.runs() == 1));
+
+    let stopped = Arc::new(AtomicBool::new(false));
+    let (flag, stop) = (
+        Arc::clone(&stopped),
+        kernel.cosign_policy().unwrap().stop.clone(),
+    );
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        flag.store(true, Ordering::SeqCst);
+        stop.stop();
+    });
+    // As at the end of `main`.
+    drop(runtime);
+    assert!(
+        stopped.load(Ordering::SeqCst),
+        "nothing waited for the check"
+    );
 }
 
 /// The real daemon: it serves RPC although a recorded plugin cannot be

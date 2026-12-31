@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::runtime::Handle;
 use tokio::time::Instant;
 
 /// How long nothing is precompiled after the cosign program could not be used.
@@ -121,7 +122,7 @@ impl Precompiler {
             let settled = keyring_settled && stamps.iter().flatten().all(FileStamp::is_settled);
             let (kernel, package, keyring) =
                 (Arc::clone(&self.kernel), dir.clone(), Arc::clone(&keyring));
-            let plan = detached(move || kernel.plan_precompile(&package, &keyring)).await;
+            let plan = checked(move || kernel.plan_precompile(&package, &keyring)).await;
             let mut compiled = None;
             let outcome = match plan {
                 Ok(PrecompilePlan::Done(outcome)) => Ok(outcome),
@@ -216,28 +217,43 @@ impl From<RuntimeError> for Failure {
     }
 }
 
-/// Run `work` on a thread of its own that the runtime does not wait for when
-/// it shuts down (it does wait for `spawn_blocking`). A panic in it becomes an
-/// error instead of ending the daemon.
+/// Run the checks of a package. The end of the process waits for them, so that
+/// a cosign program that is asked is ended with the daemon and not left behind.
+async fn checked<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, RuntimeError> + Send + 'static,
+) -> Result<T, Failure> {
+    let runtime = Handle::current();
+    tokio::task::spawn_blocking(move || contained(&runtime, work))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Run `work` on a thread of its own that nothing waits for at the end of the
+/// process (which does wait for `spawn_blocking`).
 async fn detached<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, RuntimeError> + Send + 'static,
 ) -> Result<T, Failure> {
     let (done, result) = tokio::sync::oneshot::channel();
-    let runtime = tokio::runtime::Handle::current();
+    let runtime = Handle::current();
     std::thread::Builder::new()
         .name("entangle-precompile".into())
         .spawn(move || {
-            let outcome = runtime
-                .block_on(entangle_core::fault::contain(async { work() }))
-                .map_or_else(
-                    |panic| Err(format!("the compiler panicked: {}", panic.message).into()),
-                    |result| result.map_err(Failure::from),
-                );
             // Nobody listens any more when the daemon is stopping.
-            let _ = done.send(outcome);
+            let _ = done.send(contained(&runtime, work));
         })
         .map_err(|e| e.to_string())?;
-    result.await.map_err(|e| Failure::from(e.to_string()))?
+    result.await.map_err(|e| e.to_string())?
+}
+
+/// A panic in `work` becomes an error instead of ending the daemon.
+fn contained<T>(
+    runtime: &Handle,
+    work: impl FnOnce() -> Result<T, RuntimeError>,
+) -> Result<T, Failure> {
+    match runtime.block_on(entangle_core::fault::contain(async { work() })) {
+        Ok(result) => result.map_err(Failure::from),
+        Err(panic) => Err(format!("the compiler panicked: {}", panic.message).into()),
+    }
 }
 
 fn stamps(dir: &Path, keyring: Option<FileStamp>) -> Stamps {
