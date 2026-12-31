@@ -214,13 +214,21 @@ async fn main() -> std::process::ExitCode {
             // Print a clean, single-line error plus its cause chain. We
             // deliberately format with `Display` (not `Debug`) so an ambient
             // `RUST_BACKTRACE=1` never dumps a stack trace on routine errors.
-            eprintln!("error: {e}");
-            for cause in e.chain().skip(1) {
-                eprintln!("  caused by: {cause}");
-            }
+            eprintln!("{}", error_report(&e));
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// `e` and its causes. The text can come from another node (what a remote
+/// worker or plugin says about a failed task), so control characters are
+/// shown and not sent to the terminal.
+fn error_report(e: &anyhow::Error) -> String {
+    let mut out = format!("error: {e}");
+    for cause in e.chain().skip(1) {
+        out.push_str(&format!("\n  caused by: {cause}"));
+    }
+    cmd::logs::escape_controls_in_lines(&out)
 }
 
 /// Parse arguments and dispatch the selected subcommand.
@@ -340,4 +348,20 @@ fn print_platform() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::error_report;
+
+    #[test]
+    fn an_error_cannot_control_the_terminal() {
+        let e = anyhow::anyhow!("remote says \x1b]52;c;aGk=\x07\u{9b}2J\rdone")
+            .context("dispatch failed\n  hint:\ttry again");
+        assert_eq!(
+            error_report(&e),
+            "error: dispatch failed\n  hint:\ttry again\n  caused by: remote says \
+             \\u{1b}]52;c;aGk=\\u{7}\\u{9b}2J\\rdone"
+        );
+    }
 }

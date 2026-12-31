@@ -118,7 +118,8 @@ pub const RESPONSE_OVERHEAD_BYTES: usize = 64 * 1024;
 
 /// The longest [`RemoteOutcome::Err`] message an executor sends; a longer one
 /// (a plugin chooses the text of its errors) is cut, so that every refusal
-/// fits the [`response_cap`] of every task.
+/// fits the [`response_cap`] of every task. A submitter refuses a response
+/// with a longer one.
 pub const MAX_ERROR_MESSAGE_BYTES: usize = 16 * 1024;
 
 /// The byte after the version in a [`running_frame`]. No [`RemoteOutcome`]
@@ -816,6 +817,14 @@ pub fn decode_response(
             rest = after;
         }
     }
+    if let RemoteOutcome::Err { message, .. } = &resp.outcome {
+        if message.len() > MAX_ERROR_MESSAGE_BYTES {
+            return Err(WireError::Malformed(format!(
+                "error message of {} bytes exceeds the {MAX_ERROR_MESSAGE_BYTES}-byte cap",
+                message.len()
+            )));
+        }
+    }
     reject_trailing(rest)?;
     Ok(resp)
 }
@@ -1325,6 +1334,27 @@ mod tests {
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
+    }
+
+    /// The cap on error messages holds for what a peer sends, too.
+    #[test]
+    fn a_longer_error_message_than_an_executor_sends_is_refused() {
+        let refusal = |len: usize| RemoteTaskResponse {
+            v: WIRE_VERSION,
+            outcome: RemoteOutcome::Err {
+                code: RemoteErrorCode::Execution,
+                message: "x".repeat(len),
+            },
+            component: None,
+        };
+        let longest = refusal(MAX_ERROR_MESSAGE_BYTES);
+        let bytes = encode_response(&longest).expect("encode");
+        assert_eq!(decode_response(&bytes, 1024).expect("allowed"), longest);
+        let bytes = encode_response(&refusal(MAX_ERROR_MESSAGE_BYTES + 1)).expect("encode");
+        assert!(matches!(
+            decode_response(&bytes, 1024),
+            Err(WireError::Malformed(why)) if why.contains("error message of 16385 bytes")
+        ));
     }
 
     /// The timeout is read from where the encoder puts it, and only from a
