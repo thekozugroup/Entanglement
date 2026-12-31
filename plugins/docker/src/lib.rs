@@ -18,13 +18,14 @@ pub mod http;
 
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher as _, Hasher as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use config::{Config, LogScope, Mount, Network, FILE_NAME};
-use engine::{is_own, Container, Engine};
+use engine::{is_own, Container, Engine, Owner};
 use error::Error;
 
 /// Largest request accepted.
@@ -136,6 +137,22 @@ impl Context {
         })
     }
 
+    /// What the labels of created containers say. The user and the storage
+    /// directory tell two installations of the same package apart.
+    fn owner(&self) -> Result<Owner, Error> {
+        let describe = || -> std::io::Result<String> {
+            let dir = self.data_dir.canonicalize()?;
+            Ok(format!("{}:{}", dir.metadata()?.uid(), dir.display()))
+        };
+        Ok(Owner {
+            plugin: self.owner.clone(),
+            installation: describe().map_err(|e| Error::Config {
+                path: self.config_path(),
+                reason: format!("its directory cannot be read: {e}"),
+            })?,
+        })
+    }
+
     fn config_path(&self) -> PathBuf {
         self.data_dir.join(FILE_NAME)
     }
@@ -151,7 +168,7 @@ pub fn handle(cx: &Context, input: &[u8]) -> Result<Vec<u8>, Error> {
     let request = if input.trim_ascii().is_empty() {
         Request::Help {}
     } else {
-        serde_json::from_slice(input).map_err(|e| Error::BadRequest(e.to_string()))?
+        serde_json::from_slice(input).map_err(|e| Error::invalid_json(&e))?
     };
     // Read for every request, so a change applies to the next one.
     let config = Config::load(&cx.data_dir)?;
@@ -244,12 +261,17 @@ fn help(cx: &Context, config: &Config) -> Value {
                 LogScope::Own => "only containers this plugin created",
             },
             "max_containers": config.max_containers,
+            "memory_mb": config.memory_mb,
+            "cpus": config.cpus,
+            "pids": config.pids,
+            "user": config.user.as_deref().unwrap_or("set by the image"),
             "set_by": cx.config_path(),
         },
     })
 }
 
 fn list(cx: &Context, config: &Config, all: bool) -> Result<Value, Error> {
+    let owner = cx.owner()?;
     let mut found = Engine::connect(config)?.list(all, None)?;
     let total = found.len();
     found.truncate(MAX_LISTED);
@@ -263,7 +285,7 @@ fn list(cx: &Context, config: &Config, all: bool) -> Result<Value, Error> {
                 "state": c.state,
                 "status": c.status,
                 "created": c.created,
-                "own": is_own(c.labels.as_ref(), c.name(), &cx.owner),
+                "own": is_own(c.labels.as_ref(), c.name(), &owner),
             })
         })
         .collect();
@@ -285,7 +307,7 @@ fn logs(
     }
     let engine = Engine::connect(config)?;
     let c = engine.inspect(container)?;
-    if config.logs == LogScope::Own && !is_own_container(cx, &c) {
+    if config.logs == LogScope::Own && !is_own_container(cx, &c)? {
         return Err(Error::Policy(format!(
             "logs = \"own\", and container {container:?} was not created by this plugin"
         )));
@@ -294,7 +316,7 @@ fn logs(
         Error::BadResponse(why) => Error::BadResponse(format!("{why}; ask for a smaller `tail`")),
         e => e,
     })?;
-    let mut text = engine::log_text(&raw, c.config.tty)?;
+    let engine::LogText { mut text, error } = engine::log_text(&raw, c.config.tty)?;
     let cut = text.len().saturating_sub(MAX_LOG_BYTES);
     if cut > 0 {
         let start = (cut..=text.len())
@@ -302,13 +324,17 @@ fn logs(
             .unwrap_or(text.len());
         text.drain(..start);
     }
-    Ok(json!({
+    let mut answer = json!({
         "container": c.name,
         "state": c.state.status,
         "exit_code": c.state.exit_code,
         "logs": text,
         "truncated": cut > 0,
-    }))
+    });
+    if let Some(error) = error {
+        answer["error"] = error.into();
+    }
+    Ok(answer)
 }
 
 fn run(
@@ -323,8 +349,11 @@ fn run(
     for (name, value) in env {
         let plain = !name.is_empty() && !name.contains(['=', '\0']) && !value.contains('\0');
         if !plain {
+            // Without what follows a `=`, which is meant to be a value.
+            let name = name.split('=').next().unwrap_or_default();
             return Err(Error::BadRequest(format!(
-                "invalid environment variable {name:?}"
+                "invalid environment variable {name:?}: a name is not empty and has no `=`, \
+                 and neither name nor value has a NUL character"
             )));
         }
     }
@@ -354,13 +383,14 @@ fn run(
         chosen.push(mount);
     }
 
+    let owner = cx.owner()?;
     let engine = Engine::connect(config)?;
     // Two requests at the same moment can both pass this check; the limit
     // is for housekeeping, not for security.
     let count = engine
-        .list(true, Some(&cx.owner))?
+        .list(true, Some(&owner))?
         .iter()
-        .filter(|c| is_own(c.labels.as_ref(), c.name(), &cx.owner))
+        .filter(|c| is_own(c.labels.as_ref(), c.name(), &owner))
         .count();
     if count >= config.max_containers {
         return Err(Error::TooMany {
@@ -369,7 +399,7 @@ fn run(
         });
     }
     let name = new_name();
-    let spec = engine::create_spec(config, &cx.owner, &name, image, command, env, &chosen);
+    let spec = engine::create_spec(config, &owner, &name, image, command, env, &chosen);
     let (id, warnings) = engine.create(&name, &spec)?;
     if let Err(e) = engine.start(&id, &name) {
         // A container that never ran is of no use to the caller.
@@ -405,15 +435,15 @@ fn new_name() -> String {
     format!("{}{random:016x}", engine::NAME_PREFIX)
 }
 
-fn is_own_container(cx: &Context, c: &Container) -> bool {
-    is_own(c.config.labels.as_ref(), &c.name, &cx.owner)
+fn is_own_container(cx: &Context, c: &Container) -> Result<bool, Error> {
+    Ok(is_own(c.config.labels.as_ref(), &c.name, &cx.owner()?))
 }
 
 /// Look up a container that this plugin created. Later calls use its id, so
 /// a name that moves to another container meanwhile has no effect.
 fn own(cx: &Context, engine: &Engine, container: &str) -> Result<Container, Error> {
     let c = engine.inspect(container)?;
-    if is_own_container(cx, &c) {
+    if is_own_container(cx, &c)? {
         Ok(c)
     } else {
         Err(Error::NotOwned(container.to_owned()))
@@ -431,6 +461,29 @@ fn still_allowed(cx: &Context, config: &Config, c: &Container) -> Result<(), Err
             "container {:?} has network {:?}, and network = \"none\" is configured",
             c.name, host.network_mode
         )));
+    }
+    // Without `user` the image decides, so any user may be there.
+    if let Some(user) = config.user.as_ref().filter(|u| **u != c.config.user) {
+        return Err(Error::Policy(format!(
+            "container {:?} has user {:?}, and user = {user:?} is configured",
+            c.name, c.config.user
+        )));
+    }
+    // This plugin always asks for limits. A 0 means that Docker cannot
+    // enforce that limit on this host; a new container would not have it
+    // either.
+    let pids = host.pids_limit.unwrap_or(0);
+    for (setting, limit, max) in [
+        ("memory_mb", host.memory, config.memory_bytes()),
+        ("cpus", host.nano_cpus, config.nano_cpus()),
+        ("pids", pids, i64::from(config.pids)),
+    ] {
+        if limit < 0 || limit > max {
+            return Err(Error::Policy(format!(
+                "container {:?} was created with a higher `{setting}` than is configured now",
+                c.name
+            )));
+        }
     }
     if host.binds.as_ref().is_some_and(|b| !b.is_empty()) {
         return Err(Error::Policy(format!(

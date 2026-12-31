@@ -21,13 +21,18 @@ pub const DEFAULT_SOCKET: &str = "/var/run/docker.sock";
 /// Largest configuration file read.
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 
-/// Sockets that control containers. None may be visible inside a container.
+/// The system-wide sockets that control containers. None of them, nor the
+/// configured one, may be visible inside a container.
 const CONTROL_SOCKETS: [&str; 4] = [
     DEFAULT_SOCKET,
     "/run/docker.sock",
     "/run/containerd/containerd.sock",
     "/run/podman/podman.sock",
 ];
+
+/// Runtime directories of the users: rootless Docker and Podman have their
+/// control sockets there, beside the sockets of other services.
+const USER_RUNTIME_DIR: &str = "/run/user";
 
 /// Kernel file systems: access to them is access to the host.
 const KERNEL_DIRS: [&str; 3] = ["/proc", "/sys", "/dev"];
@@ -36,10 +41,11 @@ const KERNEL_DIRS: [&str; 3] = ["/proc", "/sys", "/dev"];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogScope {
-    /// Every container on this Docker host.
-    #[default]
+    /// Every container on this Docker host. Logs can contain secrets, so
+    /// this has to be written out.
     All,
     /// Only the containers this plugin created.
+    #[default]
     Own,
 }
 
@@ -128,6 +134,17 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The memory limit in bytes, as Docker takes it.
+    pub fn memory_bytes(&self) -> i64 {
+        i64::from(self.memory_mb) * 1024 * 1024
+    }
+
+    /// The CPU limit in billionths of a CPU, as Docker takes it.
+    pub fn nano_cpus(&self) -> i64 {
+        // Bounded by `check`, so the conversion is exact enough.
+        (self.cpus * 1e9) as i64
+    }
+
     /// Read and check `<data_dir>/docker.toml`.
     pub fn load(data_dir: &Path) -> Result<Self, Error> {
         let path = data_dir.join(FILE_NAME);
@@ -202,13 +219,27 @@ impl Config {
     ///
     /// Docker resolves the path itself, as root, so it must be a real
     /// directory and no link on the way may lead elsewhere. It must also not
-    /// contain a socket that controls containers or this plugin's
+    /// contain a known socket that controls containers or this plugin's
     /// configuration (`data_dir`).
     pub fn check_source(&self, mount: &Mount, data_dir: &Path) -> Result<(), String> {
         let source = &mount.source;
-        let real = source
-            .canonicalize()
-            .map_err(|e| format!("cannot check {}: {e}", source.display()))?;
+        // Directories above it contain /run/docker.sock and are refused below.
+        if source.starts_with(USER_RUNTIME_DIR) {
+            return Err(format!(
+                "{USER_RUNTIME_DIR} holds the control sockets of rootless Docker and Podman"
+            ));
+        }
+        let real = source.canonicalize().map_err(|e| {
+            let hint = match e.kind() {
+                // Host directories do not exist in bubblewrap's namespace.
+                ErrorKind::NotFound => {
+                    "; if the directory exists, the sandbox hides it: mounts work with the \
+                     Landlock sandbox and not with bubblewrap"
+                }
+                _ => "",
+            };
+            format!("cannot check {}: {e}{hint}", source.display())
+        })?;
         if real != *source {
             return Err(format!(
                 "{} leads through a symbolic link to {}; configure the real path",
@@ -327,6 +358,7 @@ mod tests {
         assert_eq!(c, Config::default());
         assert!(c.images.is_empty() && c.mounts.is_empty());
         assert_eq!(c.network, Network::None);
+        assert_eq!(c.logs, LogScope::Own);
     }
 
     #[test]
@@ -424,7 +456,10 @@ mod tests {
             (dir.join("link"), "symbolic link"),
             (dir.join("link/etc"), "symbolic link"),
             (dir.join("file"), "not a directory"),
-            (dir.join("missing"), "cannot check"),
+            (dir.join("missing"), "not with bubblewrap"),
+            (PathBuf::from("/run/user"), "rootless"),
+            (PathBuf::from("/run/user/1000"), "rootless"),
+            (PathBuf::from("/run/user/1000/podman"), "rootless"),
             (PathBuf::from("/dev"), "kernel"),
         ] {
             let e = check(&path).unwrap_err();

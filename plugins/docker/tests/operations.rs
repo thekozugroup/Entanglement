@@ -2,10 +2,11 @@
 
 mod support;
 
+use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use entangle_docker::engine::{NAME_LABEL, PLUGIN_LABEL};
+use entangle_docker::engine::{INSTALLATION_LABEL, NAME_LABEL, PLUGIN_LABEL};
 use entangle_docker::{handle, Context};
 use serde_json::{json, Value};
 use support::{frame, FakeDocker};
@@ -63,6 +64,12 @@ impl Setup {
             config.replace("{dir}", dir)
         );
         std::fs::write(self.cx.data_dir.join("docker.toml"), text).unwrap();
+    }
+
+    /// The value of the installation label.
+    fn installation(&self) -> String {
+        let dir = &self.cx.data_dir;
+        format!("{}:{}", dir.metadata().unwrap().uid(), dir.display())
     }
 
     fn ask(&self, request: Value) -> Result<Value, String> {
@@ -157,7 +164,11 @@ fn run_sends_a_confined_container() {
             "Cmd": ["sh", "-c", "true"],
             "Env": ["A=x=y"],
             "User": "1000:1000",
-            "Labels": {PLUGIN_LABEL: OWNER, NAME_LABEL: name},
+            "Labels": {
+                PLUGIN_LABEL: OWNER,
+                INSTALLATION_LABEL: s.installation(),
+                NAME_LABEL: name,
+            },
             "Tty": false,
             "OpenStdin": false,
             "HostConfig": {
@@ -296,21 +307,60 @@ fn starting_again_applies_the_present_configuration() {
 }
 
 #[test]
+fn starting_again_applies_a_tightened_user_and_tightened_limits() {
+    let wide = format!("{APP}memory_mb = 4096\ncpus = 2.0\npids = 500\n");
+    let s = setup(&wide);
+    let name = s.run();
+    let start = json!({"op": "start", "container": name});
+    s.ask(json!({"op": "stop", "container": name})).unwrap();
+    for (config, why) in [
+        (format!("{wide}user = \"1000:1000\"\n"), "user"),
+        (wide.replace("4096", "64"), "memory_mb"),
+        (wide.replace("2.0", "0.5"), "cpus"),
+        (wide.replace("500", "10"), "pids"),
+    ] {
+        s.configure(&config);
+        let e = s.refused(start.clone(), "E0259");
+        assert!(e.contains(why), "{e}");
+    }
+    // Loosened limits do not matter, and neither does a limit that Docker
+    // dropped because the host cannot enforce it.
+    s.configure(&wide.replace("4096", "8192"));
+    s.docker.0.lock().unwrap().containers[1]["HostConfig"]["PidsLimit"] = Value::Null;
+    assert_eq!(s.ask(start.clone()).unwrap()["started"], true);
+    s.ask(json!({"op": "stop", "container": name})).unwrap();
+    s.docker.0.lock().unwrap().containers[1]["HostConfig"]["PidsLimit"] = json!(-1);
+    s.refused(start, "E0259");
+}
+
+#[test]
 fn only_own_containers_can_be_changed() {
     let s = setup(APP);
     let foreign_id = support::id(1);
     // Labels as an image author would set them, and another installation's.
+    let here = s.installation();
     s.docker.add(
         "baked",
         "app:1",
-        json!({PLUGIN_LABEL: OWNER, NAME_LABEL: "entangle-0000"}),
+        json!({PLUGIN_LABEL: OWNER, INSTALLATION_LABEL: here, NAME_LABEL: "entangle-0000"}),
     );
     s.docker.add(
         "entangle-1",
         "app:1",
-        json!({PLUGIN_LABEL: "ffff/docker", NAME_LABEL: "entangle-1"}),
+        json!({PLUGIN_LABEL: "ffff/docker", INSTALLATION_LABEL: here, NAME_LABEL: "entangle-1"}),
     );
-    for container in ["db", foreign_id.as_str(), "baked", "entangle-1"] {
+    s.docker.add(
+        "entangle-2",
+        "app:1",
+        json!({PLUGIN_LABEL: OWNER, NAME_LABEL: "entangle-2"}),
+    );
+    for container in [
+        "db",
+        foreign_id.as_str(),
+        "baked",
+        "entangle-1",
+        "entangle-2",
+    ] {
         for op in ["start", "stop", "remove"] {
             s.refused(json!({"op": op, "container": container}), "E0253");
         }
@@ -323,6 +373,40 @@ fn only_own_containers_can_be_changed() {
         s.refused(json!({"op": "stop", "container": container}), "E0251");
     }
     s.refused(json!({"op": "stop", "container": "missing"}), "E0256");
+}
+
+/// Another user of this Docker host runs the same signed package.
+#[test]
+fn another_installation_of_the_same_package_is_foreign() {
+    let s = setup("images = [\"app:1\"]\nmax_containers = 1\n");
+    let theirs = s.run();
+    let data_dir = s.dir.join("data/second");
+    std::fs::create_dir(&data_dir).unwrap();
+    std::fs::copy(
+        s.cx.data_dir.join("docker.toml"),
+        data_dir.join("docker.toml"),
+    )
+    .unwrap();
+    let cx = Context {
+        data_dir,
+        owner: OWNER.into(),
+    };
+    let ask = |r: Value| {
+        handle(&cx, r.to_string().as_bytes())
+            .map(|out| serde_json::from_slice::<Value>(&out).unwrap())
+            .map_err(|e| e.to_string())
+    };
+    let list = ask(json!({"op": "list"})).unwrap();
+    assert_eq!(list["total"], 2);
+    for c in list["containers"].as_array().unwrap() {
+        assert_eq!(c["own"], false, "{c}");
+    }
+    let e = ask(json!({"op": "logs", "container": theirs})).unwrap_err();
+    assert!(e.contains("E0259"), "{e}");
+    let e = ask(json!({"op": "remove", "container": theirs, "force": true})).unwrap_err();
+    assert!(e.contains("E0253"), "{e}");
+    // Their container does not count towards this one's `max_containers`.
+    ask(json!({"op": "run", "image": "app:1"})).unwrap();
 }
 
 #[test]
@@ -353,7 +437,7 @@ fn the_number_of_containers_is_limited() {
     s.docker.add(
         "baked",
         "app:1",
-        json!({PLUGIN_LABEL: OWNER, NAME_LABEL: "x"}),
+        json!({PLUGIN_LABEL: OWNER, INSTALLATION_LABEL: s.installation(), NAME_LABEL: "x"}),
     );
     let first = s.run();
     s.run();
@@ -382,8 +466,9 @@ fn a_missing_image_is_not_downloaded() {
 }
 
 #[test]
-fn logs_are_decoded_bounded_and_can_be_limited_to_own() {
-    let s = setup(APP);
+fn logs_are_decoded_bounded_and_limited_to_own_by_default() {
+    let all = format!("{APP}logs = \"all\"\n");
+    let s = setup(&all);
     let set = |raw: Vec<u8>| s.docker.0.lock().unwrap().containers[0]["logs"] = json!(raw);
     let logs = |extra: Value| {
         let mut r = json!({"op": "logs", "container": "db"});
@@ -421,10 +506,18 @@ fn logs_are_decoded_bounded_and_can_be_limited_to_own() {
     assert!(text.starts_with('é') && text.ends_with("éEND"));
     assert_eq!(r["truncated"], true);
 
-    s.configure("images = [\"app:1\"]\nlogs = \"own\"\n");
-    let before = s.docker.log().len();
-    s.refused(logs(json!({})), "E0259");
-    assert_eq!(s.docker.log().len(), before + 1, "only the lookup");
+    // Docker answers 200 and reports a failure inside the stream.
+    set([frame(1, "readable\n"), frame(3, "Error grabbing logs: x")].concat());
+    let r = s.ask(logs(json!({}))).unwrap();
+    assert_eq!(r["logs"], "readable\n");
+    assert_eq!(r["error"], "Error grabbing logs: x");
+
+    for config in [APP, "images = [\"app:1\"]\nlogs = \"own\"\n"] {
+        s.configure(config);
+        let before = s.docker.log().len();
+        s.refused(logs(json!({})), "E0259");
+        assert_eq!(s.docker.log().len(), before + 1, "only the lookup");
+    }
     let own = s.run();
     let r = s.ask(json!({"op": "logs", "container": own})).unwrap();
     assert_eq!(r["logs"], "hello from the container\n");
@@ -472,8 +565,14 @@ fn a_broken_configuration_refuses_every_operation() {
 
 #[test]
 fn help_says_what_is_allowed_without_asking_docker() {
-    let s = setup(APP);
+    let s = setup("images = [\"app:1\"]\nmemory_mb = 64\ncpus = 0.5\npids = 10\n");
     let h = s.ask(json!({"op": "help"})).unwrap();
+    assert_eq!(h["allowed"]["max_containers"], 8);
+    assert_eq!(h["allowed"]["memory_mb"], 64);
+    assert_eq!(h["allowed"]["cpus"], 0.5);
+    assert_eq!(h["allowed"]["pids"], 10);
+    assert_eq!(h["allowed"]["user"], "set by the image");
+    assert_eq!(h["allowed"]["logs"], "only containers this plugin created");
     assert_eq!(h["allowed"]["images"], json!(["app:1"]));
     assert_eq!(h["allowed"]["network"], "none");
     let ops: Vec<&String> = h["operations"].as_object().unwrap().keys().collect();
@@ -485,4 +584,79 @@ fn help_says_what_is_allowed_without_asking_docker() {
     let long = vec![b' '; entangle_docker::MAX_REQUEST_BYTES + 1];
     let e = handle(&s.cx, &long).unwrap_err().to_string();
     assert!(e.starts_with("ENTANGLE-E0251"), "{e}");
+}
+
+/// A command line and variables can hold secrets, and error texts are
+/// recorded by the host.
+#[test]
+fn errors_do_not_repeat_arguments_or_variables() {
+    let s = setup(APP);
+    let run = |field: &str, value: Value| {
+        let mut r = json!({"op": "run", "image": "app:1"});
+        r[field] = value;
+        r
+    };
+    for (request, says) in [
+        (
+            run("command", json!("mysql -phunter2")),
+            "expected a sequence",
+        ),
+        (
+            run("command", json!("x, expected hunter2")),
+            "expected a sequence",
+        ),
+        (run("env", json!("DB_PASSWORD=hunter2")), "expected a map"),
+        (
+            run("env", json!({"DB_PASSWORD=hunter2": ""})),
+            "\"DB_PASSWORD\"",
+        ),
+        (run("env", json!({"A": ["hunter2"]})), "expected a string"),
+        (run("hunter2", json!(1)), "unknown field"),
+        (json!({"op": "hunter2"}), "`help`, `list`"),
+        (
+            json!({"op": "help", "x, expected hunter2": 1}),
+            "unknown field",
+        ),
+        (json!("hunter2"), "invalid"),
+    ] {
+        let e = s.refused(request.clone(), "E0251");
+        assert!(e.contains(says) && !e.contains("hunter2"), "{request}: {e}");
+    }
+    let e = handle(&s.cx, br#"{"op": hunter2}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("line 1") && !e.contains("hunter2"), "{e}");
+}
+
+/// The program itself: the caller gets the whole error, the daemon's log
+/// (stderr) its code.
+#[test]
+fn stderr_gets_the_code_and_the_caller_the_reason() {
+    use std::io::Write as _;
+    let s = setup(APP);
+    s.docker.0.lock().unwrap().start_error = Some("exec: \"mysql -phunter2\"".into());
+    let request = json!({"op": "run", "image": "app:1", "command": ["mysql -phunter2"]});
+    let request = request.to_string();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_entangle-docker"))
+        .env("ENTANGLE_PLUGIN_ID", format!("{OWNER}@0.1.0"))
+        .env("ENTANGLE_DATA_DIR", &s.cx.data_dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let length = u32::try_from(request.len()).unwrap();
+    stdin.write_all(&length.to_be_bytes()).unwrap();
+    stdin.write_all(request.as_bytes()).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.stdout[4], 1, "an error frame");
+    let answer = String::from_utf8_lossy(&out.stdout[5..]).into_owned();
+    assert!(
+        answer.contains("E0256") && answer.contains("hunter2"),
+        "{answer}"
+    );
+    let log = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(log, "docker: request failed with ENTANGLE-E0256\n");
 }

@@ -486,14 +486,19 @@ JSON object such as `{"op":"list"}`; `{"op":"help"}` or an empty input
 describes the operations and what the configuration allows. Your
 `docker.toml` decides which images run, which host directories a container
 may see, whether containers have a network, and whether the agent may read the
-logs of all containers or only of its own. Without the file no image runs. The
+logs of all containers or only of its own (the default). Without the file no
+image runs. The
 sandboxed agent cannot write the file: it is in `~/.entangle`.
 
 There is no operation for a privileged container, the host's network or
 processes, added capabilities, devices, published ports or a path the agent
-chooses, and the plugin refuses to mount a directory that contains a Docker,
-containerd or Podman control socket. The README of the plugin lists what is
-not covered.
+chooses. The plugin refuses to mount a directory that contains the configured
+Docker socket or one of the system-wide Docker, containerd and Podman sockets,
+and everything in `/run/user`. The README of the plugin lists what is not
+covered.
+
+Other nodes cannot use the plugin. The daemon refuses a task of a peer, trusted
+or not, for any plugin that holds `host.docker-socket`.
 
 **The plugin does not take the Docker socket away from the agent.** If your
 user can open the socket, so can the agent ([What the sandbox does not
