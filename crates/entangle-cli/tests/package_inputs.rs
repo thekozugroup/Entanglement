@@ -601,6 +601,13 @@ fn a_rebuild_from_a_clone_uses_the_recorded_commit() {
     );
     git(&repo, &["commit", "-qam", "two"]);
     env.fails(&package, &project, "source digest differs");
+    // Clones of earlier runs that did not end, and one of a run that goes on.
+    let state = env.path("home/.entangle");
+    let left = [".verify-clone-one", ".verify-clone-two"].map(|n| state.join(n));
+    write(&left[0].join("source/Cargo.toml"), "");
+    write(&left[1].join("clone.lock"), "");
+    let used = state.join(".verify-clone-used");
+    let lock = entangle_fsutil::FileLock::acquire(&used.join("clone")).unwrap();
     let verify = |package: &Path| {
         let out = env
             .entangle()
@@ -615,6 +622,9 @@ fn a_rebuild_from_a_clone_uses_the_recorded_commit() {
     };
     let (ok, out) = verify(&package);
     assert!(ok && out.contains("PASS: "), "{out}");
+    assert!(!left[0].exists() && !left[1].exists());
+    assert!(used.join("clone.lock").exists());
+    drop(lock);
 
     for (from, to) in [
         ("\"git_dirty\": false", "\"git_dirty\": true".to_owned()),
@@ -793,6 +803,67 @@ fn a_package_with_provenance_schema_1_still_verifies() {
     let old = env.path("old.tar.zst");
     std::fs::write(&old, entangle_oci::pack(&files).unwrap()).unwrap();
     env.passes(&old, &project);
+}
+
+/// A plugin in a directory of the crate that it depends on: the digest of that
+/// crate covers the plugin, but not what cargo wrote for it.
+#[test]
+fn build_output_is_not_part_of_the_crate_around_a_plugin() {
+    let env = Env::new();
+    let repo = env.path("mylib");
+    write(&repo.join("Cargo.toml"), &package("mylib", ""));
+    write(
+        &repo.join("src/lib.rs"),
+        "pub fn three(x: u32) -> u32 { x.wrapping_mul(3) }\n",
+    );
+    let project = repo.join("plugin");
+    tiny(&project);
+    write(
+        &project.join("Cargo.toml"),
+        &package(
+            "tiny",
+            "\n[workspace]\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n\
+             [dependencies]\nmylib = { path = \"..\" }\n",
+        ),
+    );
+    write(
+        &project.join("Cargo.lock"),
+        &lock(
+            "\n[[package]]\nname = \"mylib\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"tiny\"\n\
+             version = \"0.1.0\"\ndependencies = [\n \"mylib\",\n]\n",
+        ),
+    );
+    write(
+        &project.join("src/lib.rs"),
+        "#[no_mangle]\npub extern \"C\" fn tiny(x: u32) -> u32 { mylib::three(x) }\n",
+    );
+    commit_all(&repo);
+    let package = env.path("package.tar.zst");
+    std::fs::copy(env.build(&project), &package).unwrap();
+    assert_eq!(provenance(&package)["git_dirty"], false);
+    git(env.root.path(), &["clone", "-q", "mylib", "other"]);
+    env.passes(&package, &env.path("other/plugin"));
+    env.passes(&package, &project);
+}
+
+/// `cargo::rerun-if-changed=..` names the directory that holds the project,
+/// here the checkout, whose name everybody chooses.
+#[test]
+fn the_name_of_the_checkout_is_not_part_of_the_package() {
+    let env = Env::new();
+    let repo = env.path("one");
+    let project = repo.join("plugin");
+    tiny(&project);
+    write(
+        &project.join("build.rs"),
+        "fn main() { println!(\"cargo::rerun-if-changed=..\"); }\n",
+    );
+    commit_all(&repo);
+    let package = env.path("package.tar.zst");
+    std::fs::copy(env.build(&project), &package).unwrap();
+    assert!(provenance(&package)["other_inputs"].is_string());
+    git(env.root.path(), &["clone", "-q", "one", "two"]);
+    env.passes(&package, &env.path("two/plugin"));
 }
 
 /// Commit everything in `repo`, except build output, in a new repository.

@@ -32,6 +32,7 @@ mod lookup;
 pub mod metric;
 pub mod migrate;
 pub mod net;
+mod open_files;
 pub mod output;
 pub mod plugin;
 pub mod precompile;

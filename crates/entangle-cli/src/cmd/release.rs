@@ -28,7 +28,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
-use entangle_signing::cosign::{verify_blob, BlobFailure, Issuer, StopFlag, COSIGN_TIMEOUT};
+use entangle_signing::cosign::{
+    copies_dir, verify_blob, BlobFailure, Issuer, StopFlag, COSIGN_TIMEOUT,
+};
 use entangle_signing::release::{sign_release, verify_release, ReleaseSignature};
 use entangle_signing::shamir::{self, Share};
 use entangle_signing::{IdentityKeyPair, IdentityPublicKey, Keyring, TrustEntry};
@@ -363,16 +365,17 @@ fn check_ed25519(opts: &VerifyOptions, artifact: &[u8]) -> Result<String> {
     ))
 }
 
-/// Run cosign over `blob`: a private copy of exactly the bytes the Ed25519
-/// check verified, never the artifact path (which could be re-read with
-/// different contents). The bundle must carry a certificate: the identity is
+/// Run cosign over exactly the bytes the Ed25519 check verified, never the
+/// artifact path (which could be re-read with different contents). The bundle must carry a certificate: the identity is
 /// read from it.
-fn check_cosign(opts: &VerifyOptions, blob: &Path) -> Result<()> {
+fn check_cosign(opts: &VerifyOptions, artifact: &[u8]) -> Result<()> {
     let bundle = std::fs::read(&opts.bundle)
         .with_context(|| format!("ENTANGLE-E0846: reading {}", opts.bundle.display()))?;
+    let copies_in = copies_dir().context("ENTANGLE-E0845: private copies for cosign")?;
     verify_blob(
         &opts.cosign,
-        blob,
+        &copies_in,
+        artifact,
         &bundle,
         &opts.certificate_identity_regexp,
         Issuer::Exact(&opts.certificate_oidc_issuer),
@@ -407,22 +410,14 @@ fn check_cosign(opts: &VerifyOptions, blob: &Path) -> Result<()> {
 /// Verify both signatures. Both checks run; any failure fails the call.
 ///
 /// The artifact is read once. The Ed25519 check runs over those bytes and
-/// cosign is handed a copy of the same bytes in a private (0700) temp
-/// directory, so a PASS means one byte string carries both signatures even if
+/// cosign is handed a copy of the same bytes in a private directory
+/// ([`copies_dir`]), so a PASS means one byte string carries both signatures even if
 /// the file at the artifact path changes during verification.
 pub fn verify(opts: &VerifyOptions) -> Result<()> {
     let artifact = std::fs::read(&opts.artifact)
         .with_context(|| format!("reading {}", opts.artifact.display()))?;
-    let private = tempfile::TempDir::new().context("creating a private temp dir")?;
-    let name = opts
-        .artifact
-        .file_name()
-        .map(Path::new)
-        .unwrap_or_else(|| Path::new("artifact"));
-    let blob = private.path().join(name);
-    write_secret_new(&blob, &artifact)?;
     let ed = check_ed25519(opts, &artifact);
-    let cs = check_cosign(opts, &blob);
+    let cs = check_cosign(opts, &artifact);
     match (&ed, &cs) {
         (Ok(signer), Ok(())) => {
             println!("ed25519: OK, signed by release key {signer}");
@@ -550,9 +545,15 @@ fn split_key(key: &Path, threshold: u8, shares: u8, out_dir: Option<&Path>) -> R
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "key".into());
+    // All shares first: a closed output ends the command at the first line it
+    // prints.
+    let mut written = Vec::new();
     for s in &parts {
         let path = dir.join(format!("{stem}.share-{}", s.index));
         write_secret_new(&path, format!("{}\n", s.encode()).as_bytes())?;
+        written.push(path);
+    }
+    for path in &written {
         println!("wrote {}", path.display());
     }
     println!(

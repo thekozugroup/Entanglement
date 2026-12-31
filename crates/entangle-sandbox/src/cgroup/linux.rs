@@ -482,21 +482,7 @@ impl GroupParent {
     /// limits. The files are opened first: a process that has no free
     /// descriptor must not be left with a group that it cannot kill.
     fn fill(&self, dir: &Path, limits: &GroupLimits) -> Result<Files, SandboxError> {
-        let read = |name: &str| File::open(dir.join(name));
-        let files = Files {
-            kill: OpenOptions::new()
-                .write(true)
-                .open(dir.join("cgroup.kill"))
-                .map_err(failed("open cgroup.kill (needs Linux 5.14)"))?,
-            cpu: read("cpu.stat").map_err(failed("open cpu.stat"))?,
-            memory_events: self
-                .controllers
-                .memory
-                .then(|| read("memory.events"))
-                .transpose()
-                .map_err(failed("open memory.events"))?,
-            dir: dir.to_path_buf(),
-        };
+        let files = Files::open(dir, self.controllers.memory)?;
         let set = |name: &str, value: u64| write_control(&dir.join(name), &value.to_string());
         if let (true, Some(n)) = (self.controllers.pids, limits.max_processes) {
             set("pids.max", n).map_err(failed("set pids.max"))?;
@@ -533,6 +519,22 @@ struct Files {
 }
 
 impl Files {
+    fn open(dir: &Path, memory: bool) -> Result<Self, SandboxError> {
+        let read = |name: &str| File::open(dir.join(name));
+        Ok(Self {
+            kill: OpenOptions::new()
+                .write(true)
+                .open(dir.join("cgroup.kill"))
+                .map_err(failed("open cgroup.kill (needs Linux 5.14)"))?,
+            cpu: read("cpu.stat").map_err(failed("open cpu.stat"))?,
+            memory_events: memory
+                .then(|| read("memory.events"))
+                .transpose()
+                .map_err(failed("open memory.events"))?,
+            dir: dir.to_path_buf(),
+        })
+    }
+
     fn entry(&self) -> Result<GroupEntry, SandboxError> {
         // `std` opens with close-on-exec.
         OpenOptions::new()
@@ -565,6 +567,29 @@ pub struct InvocationGroup {
 }
 
 impl InvocationGroup {
+    /// The group in the directory `dir`, which another process made: to count
+    /// its processor time up to `cpu_time_secs`, to end it and to remove it. No
+    /// limit is set. As with every value of this type, dropping it ends the
+    /// processes of the group.
+    pub fn open(dir: &Path, cpu_time_secs: Option<u64>) -> Result<Self, SandboxError> {
+        Ok(Self {
+            files: Some(Files::open(dir, false)?),
+            limits: GroupLimits {
+                cpu_time_secs,
+                ..GroupLimits::default()
+            },
+            parent: Arc::new(GroupParent::new(
+                dir.parent().unwrap_or(dir),
+                Controllers::default(),
+            )),
+        })
+    }
+
+    /// Its directory.
+    pub fn dir(&self) -> &Path {
+        &self.files().dir
+    }
+
     fn files(&self) -> &Files {
         self.files
             .as_ref()
@@ -585,6 +610,17 @@ impl InvocationGroup {
     /// is in.
     pub fn kill(&self) {
         self.files().kill();
+    }
+
+    /// Ignore `SIGTTOU` in this process from now on, for a program that shares a
+    /// terminal with the group. Which process group is in the foreground, and
+    /// whether a write from the background stops the writer (`TOSTOP`), are
+    /// settings of the terminal; with this the write goes through.
+    /// [`GroupEntry`] gives the child of a group the default action back. Every
+    /// other child inherits the setting.
+    pub fn ignore_sigttou(&self) {
+        // SAFETY: no handler is installed, and the arguments are valid.
+        unsafe { libc::signal(libc::SIGTTOU, libc::SIG_IGN) };
     }
 
     fn cpu_limit_usec(&self) -> Option<u64> {
@@ -675,9 +711,11 @@ pub struct GroupEntry {
 }
 
 impl GroupEntry {
-    /// Move the calling process, a forked child, into the group.
-    /// Async-signal-safe.
+    /// Move the calling process, a forked child, into the group, and undo
+    /// [`InvocationGroup::ignore_sigttou`]. Async-signal-safe.
     pub(crate) fn join(&self) -> io::Result<()> {
+        // SAFETY: async-signal-safe, with valid arguments.
+        unsafe { libc::signal(libc::SIGTTOU, libc::SIG_DFL) };
         // SAFETY: a live descriptor and one byte; "0" is the writer itself.
         let n = unsafe { libc::write(self.procs.as_raw_fd(), c"0".as_ptr().cast(), 1) };
         match n {

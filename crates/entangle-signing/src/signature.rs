@@ -68,7 +68,7 @@ pub const SIGNATURE_BUNDLE_VERSION: u32 = 2;
 /// The `.sig` companion file for `artifact.tar.zst` is serialized as TOML so
 /// operators can inspect it in a text editor.
 ///
-/// Per §3.6.1: we sign a hash, not the raw bytes. Since
+/// We sign a hash, not the raw bytes. Since
 /// [`SIGNATURE_BUNDLE_VERSION`] 2 the signed payload is a domain-separated
 /// BLAKE3 digest over `artifact_blake3 || manifest_blake3`, so tampering with
 /// either the artifact or the manifest (`entangle.toml`) invalidates the

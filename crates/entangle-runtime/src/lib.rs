@@ -34,6 +34,7 @@ pub mod loader;
 pub mod metric;
 pub mod native;
 pub mod os_sandbox;
+mod peer_text;
 mod slot;
 pub mod trust;
 

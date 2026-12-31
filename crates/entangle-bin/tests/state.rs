@@ -134,14 +134,11 @@ async fn mesh_status_includes_real_local_peer_id() {
     assert_ne!(got_id, "0".repeat(32));
 }
 
-/// `mesh/peers` merges sighted (mDNS) and trusted (PeerStore) peers correctly.
+/// Without discovery (None) `mesh/peers` lists the trusted peers of the store,
+/// with `trusted=true` and empty addresses.
 ///
-/// Two trusted peers in the store + discovery not wired (None) → both appear
-/// with `trusted=true` and empty addresses (the trusted-but-not-sighted path).
-///
-/// The full sighted-and-trusted merge path requires a live Discovery with a
-/// mutable internal peer map that is not publicly accessible, so the half that
-/// exercises the sighted view is marked `#[ignore]`.
+/// The merge with sighted peers is tested at the function that merges, in
+/// `methods.rs`.
 #[tokio::test]
 async fn mesh_peers_merges_trusted_only_when_no_discovery() {
     let store = PeerStore::new();
@@ -171,17 +168,6 @@ async fn mesh_peers_merges_trusted_only_when_no_discovery() {
             "trusted-but-not-sighted peers have no addresses"
         );
     }
-}
-
-/// Full merge: sighted AND trusted peers both appear, with correct flags.
-///
-/// Ignored because `Discovery`'s internal peer map is not publicly mutable.
-/// Run manually with: `cargo test -p entangle-bin -- --ignored mesh_peers_merges_sighted_and_trusted`
-#[tokio::test]
-#[ignore]
-async fn mesh_peers_merges_sighted_and_trusted() {
-    // This test requires a controllable Discovery mock; deferred to Phase 2
-    // when the internal peer map will have a test-injection API.
 }
 
 /// `mesh/status` trusted_peer_count reflects the live store.
@@ -243,6 +229,37 @@ fn daemon_refreshes_plugins_disabled_from_config() {
     std::fs::write(&path, "[plugins]\ndisabled = []\n").unwrap();
     state.refresh_disabled_plugins();
     assert!(!kernel.is_plugin_disabled(&id));
+}
+
+/// Loads and idle precompilation re-read config.toml at the same time: the list
+/// that was read last stays, also when an earlier read takes longer.
+#[test]
+fn an_older_list_of_disabled_plugins_does_not_replace_a_newer_one() {
+    let id: entangle_types::plugin_id::PluginId =
+        format!("{}/x@0.1.0", "aa".repeat(16)).parse().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let state = DaemonState::clone(&default_state()).with_config_path(path.clone());
+    // Takes much longer to parse than to read.
+    let other = format!("\"{}/y@0.1.0\",\n", "bb".repeat(16));
+    let old = format!("[plugins]\ndisabled = [\n{}]\n", other.repeat(40_000));
+    let new = format!("[plugins]\ndisabled = [\"{id}\"]\n");
+    // The new file has to appear after the slow read and before its end; how
+    // long that takes depends on the machine.
+    for wait_ms in [1, 2, 4, 8, 16, 32, 64, 128] {
+        std::fs::write(&path, &old).unwrap();
+        state.refresh_disabled_plugins();
+        assert!(!state.kernel.is_plugin_disabled(&id));
+        let slow = state.clone();
+        let slow = std::thread::spawn(move || slow.refresh_disabled_plugins());
+        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+        let next = dir.path().join("next.toml");
+        std::fs::write(&next, &new).unwrap();
+        std::fs::rename(&next, &path).unwrap();
+        state.refresh_disabled_plugins();
+        slow.join().unwrap();
+        assert!(state.kernel.is_plugin_disabled(&id), "after {wait_ms} ms");
+    }
 }
 
 /// Idle precompilation re-reads config.toml every minute, so a file that stays

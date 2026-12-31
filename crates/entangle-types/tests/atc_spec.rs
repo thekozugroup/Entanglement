@@ -3,7 +3,7 @@
 //! These tests verify what can be asserted at the type level today:
 //! correct field defaults, serde round-trips, and invariant assertions
 //! on types. They do NOT enforce scheduling, Wasm instantiation, or
-//! reputation tracking — those are Phase 3+ (entangle-plugin-scheduler).
+//! reputation tracking — those need the scheduler (`entangle-scheduler`).
 //!
 //! ATC IDs whose full contracts require the scheduler are implemented in the
 //! scheduler's own tests (e.g. `crates/entangle-scheduler/tests/stream_atc.rs`

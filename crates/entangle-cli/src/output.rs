@@ -1,6 +1,8 @@
 //! What happens when the reader of the output goes away, as in
 //! `entangle ... | head -1`: the command ends without a message, with the
-//! status that a shell reports for a program ended by SIGPIPE.
+//! status that a shell reports for a program ended by SIGPIPE. `entangle logs`
+//! ends with status 0 then, as with Ctrl-C (`cmd::logs`), and so do `--help`
+//! and `--version`: clap prints them and ignores a failed write.
 //!
 //! SIGPIPE itself stays ignored (the default of Rust programs), because a
 //! daemon that closes its socket would otherwise end the command too.

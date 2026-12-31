@@ -526,7 +526,7 @@ On transition `* → tailnet-active`, the plugin re-attaches by re-running the p
 
 - `[mesh.tailscale] acl-mode = "entangle-on-top"` (default, recommended): Entanglement enforces its own peer allowlist + biscuits regardless of what the tailnet ACL allows. We strongly recommend `entangle-on-top` unless the user controls the tailnet end-to-end. Documented in the install wizard.
 
-*Implementation note: there is no `[trust] entangle.peers` key, and the daemon refuses a file that contains it. The allowlist is the file `peers.toml`, which `entangle pair` and `entangle mesh trust` write. `acl-mode` decides only which tailnet nodes may open a connection. In both modes the task and stream servers require a trusted entry in `peers.toml` before they decode a request. They then check the token. A request without a token is refused, unless `[trust] require_capability_tokens = false` is set (the default is `true`). For `trust-tailnet` this is stricter than the text above.*
+*Implementation note: there is no `[trust] entangle.peers` key, and the daemon refuses a file that contains it. The allowlist is the file `peers.toml`, which `entangle pair` and `entangle mesh trust` write. `acl-mode` decides only which tailnet nodes may open a connection; `trust-tailnet` also refuses peers that are revoked in `peers.toml`, and every peer while that file cannot be used. In both modes the task and stream servers require a trusted entry in `peers.toml` before they decode a request. They then check the token. A request without a token is refused, unless `[trust] require_capability_tokens = false` is set (the default is `true`). For `trust-tailnet` this is stricter than the text above.*
 
 ### 6.2 Discovery
 

@@ -106,6 +106,7 @@ use tracing::Instrument as _;
 
 use crate::capability::{present_to, task_binding, CapabilityGate, CapabilityTokens, GatePath};
 use crate::dispatcher::DispatchError;
+use crate::refusals::RefusalLog;
 use crate::report::{NodeCapabilities, ReportError, WorkerReport};
 use crate::retry::RetryCause;
 use crate::transport::{
@@ -1255,6 +1256,10 @@ pub struct RemoteTaskServer {
     metrics: Option<entangle_observability::Registry>,
     /// What this node reports about itself; `None`: no report.
     capabilities: Option<Arc<NodeCapabilities>>,
+    /// Of peers that may submit work.
+    refusals: RefusalLog,
+    /// Of all others.
+    outsiders: RefusalLog,
 }
 
 impl std::fmt::Debug for RemoteTaskServer {
@@ -1292,6 +1297,8 @@ impl RemoteTaskServer {
             running_interval: None,
             metrics: None,
             capabilities: None,
+            refusals: RefusalLog::default(),
+            outsiders: RefusalLog::default(),
         }
     }
 
@@ -1473,11 +1480,14 @@ impl RemoteTaskServer {
         if self.allowlist.is_authorized(&from) {
             return None;
         }
-        tracing::warn!(
-            peer = %from,
-            transport = transport.as_str(),
-            "scheduler: refused task from a peer that is not in the trusted allowlist"
-        );
+        if let Some(refusals) = self.outsiders.due(from, "allowlist") {
+            tracing::warn!(
+                peer = %from,
+                transport = transport.as_str(),
+                refusals,
+                "scheduler: refused task from a peer that is not in the trusted allowlist"
+            );
+        }
         Some(RemoteTaskResponse::err(
             RemoteErrorCode::NotAuthorized,
             "peer is not in this node's trusted peer allowlist",
@@ -1598,7 +1608,9 @@ impl RemoteTaskServer {
         let envelope = match PolicyEnvelope::open(request.policy, request.policy_hash) {
             Ok(env) => env,
             Err(e) => {
-                tracing::warn!(peer = %from, error = %e, "scheduler: refused task with a bad policy envelope");
+                if let Some(refusals) = self.refusals.due(from, "policy") {
+                    tracing::warn!(peer = %from, error = %e, refusals, "scheduler: refused task with a bad policy envelope");
+                }
                 return RemoteTaskResponse::err(RemoteErrorCode::PolicyHashMismatch, e.to_string());
             }
         };
@@ -1630,7 +1642,9 @@ impl RemoteTaskServer {
         };
 
         if let Some(capability) = crate::host_only::host_only_capability(&self.kernel, &plugin) {
-            tracing::warn!(peer = %from, %plugin, "scheduler: refused a peer's task for a plugin that holds {capability}");
+            if let Some(refusals) = self.refusals.due(from, "host-only") {
+                tracing::warn!(peer = %from, %plugin, refusals, "scheduler: refused a peer's task for a plugin that holds {capability}");
+            }
             return RemoteTaskResponse::err(
                 RemoteErrorCode::NotAuthorized,
                 format!("plugin {plugin} holds `{capability}` and runs only for callers on its own node"),
@@ -1764,7 +1778,7 @@ impl RemoteTaskServer {
             ),
             Err(e) => {
                 tracing::warn!(peer = %from, error = %e, "scheduler: remote task failed");
-                RemoteTaskResponse::err(RemoteErrorCode::Execution, e.to_string())
+                RemoteTaskResponse::err(RemoteErrorCode::Execution, e.peer_text())
             }
         }
     }
@@ -2007,6 +2021,51 @@ mod tests {
         let cancel = RemoteRequest::control(ControlFrame::cancel(task.id));
         let cancel = encode_request(&cancel).expect("encode");
         assert_eq!(server.interval_for(&peer(1), &cancel), None);
+    }
+
+    /// Any number of peers that may not submit can ask. A refusal of a peer
+    /// that may submit keeps its line.
+    #[tokio::test]
+    async fn a_crowd_of_strangers_does_not_hide_the_refusal_of_a_paired_peer() {
+        use crate::refusals::tests::{peer, Lines, CROWD};
+        let kernel = Kernel::new(
+            entangle_runtime::KernelConfig::default(),
+            entangle_signing::Keyring::new(),
+        );
+        let key = entangle_signing::IdentityKeyPair::generate();
+        let gate = CapabilityGate::for_identity(&key).expect("gate");
+        let reg = entangle_observability::Registry::new();
+        let server = RemoteTaskServer::new(
+            Arc::new(kernel.expect("kernel")),
+            Arc::new(StaticAllowlist::new().allow(peer(0))),
+            Arc::new(gate.require_tokens(false)),
+        )
+        .with_metrics(reg.clone());
+
+        let (lines, _guard) = Lines::capture();
+        for n in 1..=CROWD {
+            server.handle(peer(n), Vec::new()).await;
+        }
+        let (task, _) = small_task();
+        let mut request = RemoteRequest::for_task(&task).expect("seal");
+        let RequestFrame::Task(frame) = &mut request.frame else {
+            panic!("a task frame");
+        };
+        frame.policy_hash = PolicyHash([0; 32]);
+        let request = encode_request(&request).expect("encode");
+        server.handle(peer(0), request).await;
+
+        let text = lines.text();
+        assert_eq!(text.matches("bad policy envelope").count(), 1, "{text}");
+        assert_eq!(text.matches("too many different peers").count(), 1);
+        let refused = |outcome| {
+            reg.value(
+                entangle_observability::catalog::names::REMOTE_SERVE,
+                &[("outcome", outcome), ("transport", "iroh")],
+            )
+        };
+        assert_eq!(refused("not-authorized"), Some(f64::from(CROWD)));
+        assert_eq!(refused("policy-hash-mismatch"), Some(1.0));
     }
 
     /// INV-INT-2 / ATC-INT-5: an answer whose frame header declares more

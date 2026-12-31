@@ -8,7 +8,7 @@
 
 use super::agent_limits::SessionLimits;
 use anyhow::{bail, Context as _, Result};
-use entangle_agent_host::SandboxPaths;
+use entangle_agent_host::{printable, SandboxPaths};
 use entangle_sandbox::egress::{self, EgressOptions, EgressProxy};
 use entangle_sandbox::{
     agent::{install_roots, link_in, program_link},
@@ -291,7 +291,7 @@ pub(crate) fn checked_project_dir(
              {}, and {why}. Start the session in a project directory somewhere else (`cd` there \
              first; move or clone the project if it is in such a place), or pass --no-sandbox to \
              let the agent reach every file you can",
-            project.display()
+            printable(&project.display().to_string())
         );
     }
     Ok(project)
@@ -607,19 +607,15 @@ pub(crate) fn engage(
 /// sandbox denial may be the cause. Claude Code, for one, rewrites
 /// `~/.claude.json` through a temporary file in the home directory, which
 /// the allowlist does not permit; real agent sessions are untested here.
-pub(crate) fn exit_hint(engaged: &Engaged, code: i32) {
-    if code == 0 {
-        return;
-    }
-    if let Engaged::Plan { plan, .. } = engaged {
-        if plan.filesystem_confined() {
-            eprintln!(
-                "note: the agent exited with status {code} inside the OS sandbox. If it failed \
-                 on a file it may not write, grant that path with --sandbox-write <path>, or run \
-                 it with --no-sandbox."
-            );
-        }
-    }
+pub(crate) fn exit_hint(engaged: &Engaged, code: i32) -> Option<String> {
+    let confined = matches!(engaged, Engaged::Plan { plan, .. } if plan.filesystem_confined());
+    (code != 0 && confined).then(|| {
+        format!(
+            "note: the agent exited with status {code} inside the OS sandbox. If it failed on a \
+             file it may not write, grant that path with --sandbox-write <path>, or run it with \
+             --no-sandbox."
+        )
+    })
 }
 
 /// Print the sandbox status of a starting session on stderr.
@@ -642,7 +638,10 @@ pub(crate) fn report(engaged: &Engaged) {
                 );
                 return;
             }
-            let shown: Vec<String> = writable.iter().map(|p| p.display().to_string()).collect();
+            let shown: Vec<String> = writable
+                .iter()
+                .map(|p| printable(&p.display().to_string()))
+                .collect();
             eprintln!(
                 "sandbox: {}; writable: {}",
                 plan.describe(),

@@ -103,6 +103,12 @@ impl HostEngine {
             wasmtime::component::HasSelf<HostState>,
         >(&mut linker, |s| s)
         .context("replace wasi:sockets/udp-create-socket")?;
+        // How many files a guest may have open (`crate::open_files`).
+        wasmtime_wasi::p2::bindings::filesystem::types::add_to_linker::<
+            HostState,
+            wasmtime::component::HasSelf<HostState>,
+        >(&mut linker, |s| s)
+        .context("replace wasi:filesystem/types")?;
         linker.allow_shadowing(false);
         // The `stream-plugin` world imports everything above plus
         // `entangle:plugin/stream`; only that interface is added here (the

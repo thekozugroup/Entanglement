@@ -11,28 +11,33 @@ tagged or released.
 | `834c4467` | formatting (`cargo fmt --check`) | clean |
 | `834c4467` | clippy, warnings are errors | clean |
 | `834c4467` | complete test suite (`cargo nextest`) | 3,419 passed, 0 failed, 8 skipped |
-| `834c4467` | 7 of the 8 skipped tests: they need multicast, and ran in a private network namespace | 7 passed |
+| `834c4467` | the 7 skipped tests: they need multicast, and ran in a private network namespace | 7 passed |
+| `5e42a764` | `scripts/acceptance/lan.py`: LAN, devices behind NAT, a relay | 27 of 27 checks passed |
+| `5e42a764` | `scripts/acceptance/tailnet.py`: private tailnet | 17 of 17 checks passed |
+| `5e42a764` | `scripts/acceptance/docker-plugin.py`: the Docker plugin with a real Docker daemon | 12 of 12 checks passed |
+| `5e42a764` | `scripts/acceptance/release-archive.py`: programs from a release archive | 12 of 12 checks passed |
 | `834c4467` | doc tests | 5 passed, 0 failed, 4 ignored |
 | `834c4467` | rustdoc, warnings are errors | clean |
 | `43cdef5` | complete test suite, for comparison | 624 passed, 0 failed, 28 ignored |
 
 What these numbers do not cover:
 
-- The code changed after `834c4467`. The complete check of the newer code is running,
-  and this table is updated when it has ended.
 - All results come from Linux. Continuous integration on macOS and on ARM has
   not run on this branch.
-- Independent reviewers have read all work merged up to `834c4467`. Most of their
-  findings are corrected; work on the last ones is not finished.
+- Independent reviewers have read all merged work, except the last changes to documents
+  and tests. Their findings are corrected, apart from some of low severity.
 - No test ran on several physical machines. Tests with two nodes run two daemons
   or two endpoints on one machine. The scripts in `scripts/acceptance`
   ([`docs/testing.md`](docs/testing.md)) use separate networks, a private tailnet and
-  a real Docker daemon on one machine; they pass there.
-- 8 tests are ignored on `834c4467`. Seven need a network with multicast (mDNS
-  discovery and pairing); no CI job runs them yet. One is empty and tests nothing:
-  `mesh_peers_merges_sighted_and_trusted`.
-- The machines that ran these tests cannot put memory and process limits on a
-  control group. The tests of these limits pass there without testing them.
+  a real Docker daemon on one machine.
+- 7 tests are ignored by a plain `cargo nextest run`. All need a network with multicast
+  (mDNS discovery and pairing). `scripts/ci/multicast-tests.sh` runs them, and a CI
+  step that calls it has not run on GitHub yet.
+- The machines that ran the complete test suite cannot put memory and process limits
+  on a control group, so the tests of these limits pass there without testing them.
+  The tests for native plugins passed in an emulated virtual machine (Ubuntu 24.04,
+  Linux 6.8), in which the systemd unit ran too
+  ([`docs/testing.md`](docs/testing.md#virtual-machine)).
 
 The trust footprint (`cargo xtask loc-budget`, CI job `trust-footprint`) is
 24,435 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust
@@ -47,12 +52,14 @@ The trust footprint (`cargo xtask loc-budget`, CI job `trust-footprint`) is
   for functions named `atc_<group>_<n>_...`.
 - The matrix counts tests. It does not show that a CI job passed.
 
-For two IDs the local test checks less than the ID states:
+For these IDs the local test checks less than the ID states:
 
 | ID | Local test | The rest |
 |---|---|---|
 | ATC-PKG-2 | checks the workflow file | the build on three hosts runs only in `reproducibility.yml` |
 | ATC-REL-1 | uses a fake `cosign` program | the real cosign runs only in workflows that have not run yet: `sigstore-attest` in `release.yml` signs and verifies, `verify` in `publish-release.yml` verifies |
+| ATC-REL-2 | splits and combines a test key, and checks that `docs/governance/key-ceremony.md` has a template for the record | no rehearsal is recorded in that file yet |
+| ATC-BUS-1 | checks that `cargo xtask bus-factor` reports a role with fewer than two active holders, and that `bus-factor.yml` opens an issue | each role has one holder; two are required |
 
 ## Crates
 
@@ -175,9 +182,11 @@ Each item has tests in the workspace. Details are in
   default) and are then stopped. The unloaded plugins are added to
   `[plugins] disabled`. To use one again, raise the ceiling, run
   `entangle plugins enable` and load it.
-- Native plugins run in a Linux sandbox: Landlock, seccomp, user and network
-  namespaces, `no_new_privs`, limits on memory, processes, file size and CPU time
-  (`docs/operations.md` §12). With `net.lan` or `net.wan` they reach
+- Native plugins run in a sandbox (`docs/operations.md` §12). On Linux it consists of
+  Landlock, seccomp, user and network namespaces, `no_new_privs`, and limits on memory,
+  processes, file size and CPU time. On macOS it is a Seatbelt profile, which was not
+  tried on a Mac; CPU time and file size are limited there, memory and the number of
+  processes are not. With `net.lan` or `net.wan` they reach
   only the destinations that were granted, through a proxy of the daemon. A host
   without a sandbox primitive refuses them (`ENTANGLE-E0700`), and a host that cannot
   enforce a network grant refuses the plugins that have one (`ENTANGLE-E0672`), unless
@@ -217,12 +226,13 @@ Each item has tests in the workspace. Details are in
 | Transport | Reaches | Listens |
 |---|---|---|
 | `local` | paired devices found over mDNS on the LAN, over QUIC | while at least one peer is trusted, or `iroh` is on too |
-| `iroh` | peers whose address is in `[scheduler] peers`, directly or over a relay | always |
+| `iroh` | paired devices whose address is in `[scheduler] peers`, or that sent an address with a relay when they were paired; directly or over a relay | always |
 | `tailscale` | peers on the same tailnet, found by asking online nodes | always, also while the tailnet is down; connections from addresses outside the tailnet ranges are closed unread |
 
-- The configuration that `entangle init` writes unless you choose otherwise
+- The configuration that `entangle init --non-interactive` writes by default
   (`transports = ["local"]`) carries work between two paired nodes. A test with two
-  daemons covers this. A daemon without `config.toml` runs no transport.
+  daemons covers this. Without that option `init` asks, and the default answers turn on
+  no transport. A daemon without `config.toml` runs no transport either.
 - `tailscale` runs only with `[mesh.tailscale] enabled = true` and `"tailscale"` in
   `[mesh] transports`; `entangle config set mesh.tailscale.enabled true` sets both.
   It needs Tailscale 1.62.0 or newer, and listens on TCP port 41643 on all
@@ -325,7 +335,7 @@ Each item has tests in the workspace. Details are in
 | Image dehazing | The speed-up over several machines was not measured. Camera RAW needs LibRaw and was tested with a stand-in converter |
 | Local inference server | `[runtime.inference]` and its client exist, are off by default and are not connected to streams, so peers cannot use a model. On Linux a server that runs as another user than the daemon or root must be named with `server_uid`; on macOS this is not checked |
 | Cosign for plugins | Tested with a stand-in program only |
-| Backup | Plugins, their data and the publisher keys made with `entangle keys gen` (`~/.entangle/publishers/`) are not in the archive; `config.toml` is only with `--include-config` |
+| Backup | Plugins, their data, the publisher keys made with `entangle keys gen` (`~/.entangle/publishers/`) and the revocations of publisher keys (`revoked-publishers.toml`) are not in the archive; copy that file too, or revoke the keys again after a restore. `config.toml` is only with `--include-config` |
 | Logs and traces | The daemon's buffers are in memory and are empty after a restart |
 | Reproducible packages | Native packages are compared only on the same kind of host. WIT written inline in Rust macros is not checked for exact versions |
 | Changing settings | `config reload` applies only `max_tier_allowed`. `[plugins] disabled` is read again at each plugin load. Other daemon settings need a restart |

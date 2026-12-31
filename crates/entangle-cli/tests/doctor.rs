@@ -457,6 +457,104 @@ fn doctor_does_not_claim_a_daemon_behind_a_socket_it_may_not_use() {
     );
 }
 
+/// A socket path that leads in a circle, or through a link into a directory
+/// that this user may not enter, does not tell whether a daemon runs. The owner
+/// of the link is not shown as the owner of the socket.
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_does_not_take_a_link_for_the_socket() {
+    use std::os::unix::{
+        fs::{symlink, MetadataExt as _},
+        process::CommandExt as _,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".entangle");
+    let other = dir.path().join("other");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir(&other).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(other.join("sock")).unwrap();
+    let root = fs::metadata(&state).unwrap().uid() == 0;
+    for path in [dir.path(), &state] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let socket = state.join("sock");
+    let shown = [
+        ("sock", "Too many levels of symbolic links"),
+        ("../other/sock", "Permission denied"),
+    ]
+    .map(|(target, reason)| {
+        let _ = fs::remove_file(&socket);
+        symlink(target, &socket).unwrap();
+        let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("entangle"));
+        if root {
+            // Root may enter every directory: run as somebody else.
+            cmd.uid(65534).gid(65534);
+        }
+        let out = cmd
+            .arg("doctor")
+            .env("HOME", dir.path())
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        (reason, String::from_utf8_lossy(&out.stdout).into_owned())
+    });
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
+
+    for (reason, text) in shown {
+        let row = |name: &str| text.lines().find(|l| l.contains(name)).expect(&text);
+        assert!(row("daemon-reachable").contains(reason), "{text}");
+        let user = row("daemon-user");
+        assert!(
+            user.contains("[warn]") && user.contains("not known whether a daemon runs"),
+            "{user}"
+        );
+        assert!(user.contains(reason), "{user}");
+        assert!(!user.contains("belongs to"), "{user}");
+    }
+}
+
+/// The state directory of another user, which this user may not enter, tells
+/// neither that no daemon runs nor that the identity is missing.
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_does_not_call_missing_what_it_may_not_see() {
+    use std::os::unix::{fs::MetadataExt as _, process::CommandExt as _};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".entangle");
+    fs::create_dir_all(&state).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(state.join("sock")).unwrap();
+    fs::write(state.join("identity.key"), "").unwrap();
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("entangle"));
+    if fs::metadata(&state).unwrap().uid() == 0 {
+        // Root may enter every directory: run as somebody else.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        cmd.uid(65534).gid(65534);
+    }
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = cmd
+        .arg("doctor")
+        .env("HOME", dir.path())
+        .current_dir(dir.path())
+        .output();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let text = String::from_utf8_lossy(&out.unwrap().stdout).into_owned();
+    let row = |name: &str| {
+        text.lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(name))
+            .expect(&text)
+    };
+    let reachable = row("daemon-reachable");
+    assert!(reachable.contains("Permission denied"), "{text}");
+    assert!(!reachable.contains("not running"), "{text}");
+    let user = row("daemon-user");
+    assert!(user.contains("not known whether a daemon runs"), "{text}");
+    let identity = row("identity");
+    assert!(identity.contains("Permission denied"), "{text}");
+    assert!(!identity.contains("entangle init"), "{text}");
+}
+
 /// A link whose target is missing is not "no file": the daemon does not start.
 #[cfg(unix)]
 #[test]
@@ -546,22 +644,27 @@ fn doctor_config_row_fails_on_anything_the_daemon_refuses() {
     }
 }
 
-/// Limits of agent sessions that the daemon ignores and `agent run` refuses.
+/// Values for agent sessions that the daemon ignores and `agent run` refuses.
 #[test]
-fn doctor_names_limits_that_agent_run_refuses() {
-    let (stdout, ok) = doctor_with_config("[agent]\nmax_cpu_time_secs = 0\n");
-    assert!(!ok, "{stdout}");
-    let row = stdout
-        .lines()
-        .find(|l| l.split_whitespace().nth(1) == Some("config"))
-        .unwrap_or_else(|| panic!("no config row in:\n{stdout}"));
-    assert!(row.contains("[fail]"), "{stdout}");
-    assert!(
-        stdout.contains("`entangle agent run` would refuse this file"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("ENTANGLE-E0990"), "{stdout}");
-    assert!(!stdout.contains("ENTANGLE-E0882"), "{stdout}");
+fn doctor_names_values_that_agent_run_refuses() {
+    for (config, code) in [
+        ("[agent]\nmax_cpu_time_secs = 0\n", "ENTANGLE-E0990"),
+        ("[agent]\nallow_hosts = [\"localhost\"]\n", "ENTANGLE-E0674"),
+    ] {
+        let (stdout, ok) = doctor_with_config(config);
+        assert!(!ok, "{stdout}");
+        let row = stdout
+            .lines()
+            .find(|l| l.split_whitespace().nth(1) == Some("config"))
+            .unwrap_or_else(|| panic!("no config row in:\n{stdout}"));
+        assert!(row.contains("[fail]"), "{stdout}");
+        assert!(
+            stdout.contains("`entangle agent run` would refuse this file"),
+            "{stdout}"
+        );
+        assert!(stdout.contains(code), "{stdout}");
+        assert!(!stdout.contains("ENTANGLE-E0882"), "{stdout}");
+    }
 }
 
 /// `multi_node` without a peer is the peers row's finding, not the config's.
@@ -682,4 +785,41 @@ fn doctor_and_version_name_the_compiler_of_the_build() {
     let built_with = line("version", "Toolchain");
     assert!(built_with.starts_with("rustc 1."), "{built_with}");
     assert_eq!(line("doctor", "rust-toolchain"), built_with);
+}
+
+/// The daemon does not start with a config.toml that is a link to nothing. No
+/// command takes it for a missing file, which would mean the defaults.
+#[cfg(unix)]
+#[test]
+fn a_config_that_links_to_nothing_is_not_taken_for_the_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".entangle");
+    fs::create_dir_all(&state).unwrap();
+    std::os::unix::fs::symlink("missing.toml", state.join("config.toml")).unwrap();
+
+    let output = doctor_cmd(dir.path()).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let row = |name: &str| {
+        text.lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(name))
+            .unwrap_or_else(|| panic!("no row {name}:\n{text}"))
+    };
+    assert!(row("config").contains("[fail]"), "{text}");
+    assert!(row("tailscale").contains("cannot read"), "{text}");
+
+    for args in [
+        &["config", "get", "security.max_tier_allowed"][..],
+        &["plugins", "list", "--allow-local"],
+        &["init", "--non-interactive"],
+    ] {
+        let out = Command::cargo_bin("entangle")
+            .unwrap()
+            .args(args)
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+        assert!(text.contains("config.toml"), "{args:?}: {text}");
+    }
 }

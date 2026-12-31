@@ -24,12 +24,16 @@ see [Status](#status) before you rely on it.
 - **Revoking access.** `entangle perms revoke` takes a capability away from a loaded
   plugin. For a wasm plugin, network access ends at once, also in a running call, and
   storage from the next call on. A native plugin is refused from its next call on; a
-  call that already runs keeps its access.
+  call that already runs keeps its access. The plugin has the capability again after it
+  is loaded again; `[security] deny_capabilities` takes it away permanently.
 - **Paired devices.** Only devices that you paired can give work to yours, and each
   request carries a capability token that your device issued.
 - **Transports.** `local` (the LAN), `tailscale` (a tailnet you already have) and
-  `iroh` (QUIC to a configured address). `entangle init` turns on `local` unless you
-  choose otherwise. A daemon without a configuration file uses no transport.
+  `iroh` (QUIC to a configured address). `entangle init` asks whether the device will
+  talk to other devices; the default answer is no and turns on no transport.
+  `entangle init --non-interactive` turns on `local`, and so does
+  `entangle config set mesh.local.enabled true` followed by a restart of the daemon. A
+  daemon without a configuration file uses no transport.
 - **Public relays.** With `iroh` turned on, the daemon uses the public relay servers of
   the company behind iroh by default; you can name your own or turn relays off.
   `entangle pair` uses the same relays as the daemon, and none while `iroh` is off.
@@ -150,12 +154,14 @@ compared results; sandboxed native plugins on Linux; the MCP gateway for agents.
   learn each other's address when they pair; otherwise you copy it by hand. Two devices
   that are both behind a router need a relay, a forwarded UDP port or a tailnet.
 - A task runs only on a device that has loaded the plugin; nothing sends plugins to other
-  devices. The speed of the network does not count when a device is chosen.
+  devices. The bandwidth of the network is not measured; the round-trip time is, and it
+  counts when a device is chosen.
 - Windows is not supported except through WSL2, which is not tested.
 
 **Not built yet**, among others: `entangle upgrade`, a review of the capabilities when a
-plugin is first installed, revocations that reach other devices, sharing a language
-model with paired devices, and attestation by hardware.
+plugin is first installed, revocations of publisher keys that reach other devices by
+themselves (today you carry them over as a signed file), sharing a language model with
+paired devices, and attestation by hardware.
 
 [`STATUS.md`](./STATUS.md) has the test results, the limits by area and the full list
 of what is missing.

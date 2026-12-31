@@ -71,7 +71,7 @@ fn sample_report() -> DiagMeshResult {
                 paths: vec![DiagPath {
                     transport: "iroh".into(),
                     address: Some("10.0.0.9:41641".into()),
-                    detail: "address book ([scheduler] peers)".into(),
+                    detail: "address book ([scheduler] peers or pairing)".into(),
                     rtt_ms: Some(2.5),
                     probe_error: None,
                 }],

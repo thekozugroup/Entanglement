@@ -196,11 +196,11 @@ fn atc_rel_1_dual_sig_pass() {
         f.artifact,
         "cosign must not re-read the artifact path"
     );
-    assert!(Path::new(blob).is_absolute(), "{blob}");
-    assert!(
-        blob.ends_with("/entanglement-v1.0.0-rc1-x86_64.tar.gz"),
-        "{blob}"
-    );
+    // Where a sandboxed agent of the same user cannot write.
+    let private = f.home.path().join(".entangle/tmp");
+    for copy in [bundle, blob] {
+        assert!(Path::new(copy).starts_with(&private), "{copy}");
+    }
     assert!(
         !Path::new(blob).exists(),
         "the private copy is removed afterwards"

@@ -34,13 +34,14 @@
 //! [`render_dist_manifest`] is the single place that decides this string, and
 //! it is covered by unit tests below.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 use entangle_signing::{sign_artifact_at, IdentityKeyPair};
 
-use crate::cmd::logs::{escape_controls, escape_controls_in_lines};
+use crate::cmd::logs::escape_controls;
 use crate::cmd::{build_env, build_inputs, repro};
 use crate::config;
 
@@ -489,7 +490,7 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
     if let Some(policy) = config::cosign_policy()? {
         policy
             .verify(&files.signature, files.cosign.as_deref())
-            .map_err(|e| anyhow::anyhow!("FAIL: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("FAIL: {}", escape_controls(&e.to_string())))?;
         println!("[entangle] cosign signature accepted");
     }
     let kr_path = opts.keyring.clone().unwrap_or_else(config::keyring_path);
@@ -497,9 +498,9 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
         config::load_keyring(&kr_path).with_context(|| format!("loading {}", kr_path.display()))?;
     if !opts.rebuild {
         let manifest = package.files.manifest.clone();
-        // An error about the signature file quotes a line of it.
+        // The errors can contain text from the package, so they stay on one line.
         let verified = entangle_oci::verify_files(package.files, &keyring)
-            .map_err(|e| anyhow::anyhow!("FAIL: {}", escape_controls_in_lines(&e.to_string())))?;
+            .map_err(|e| anyhow::anyhow!("FAIL: {}", escape_controls(&e.to_string())))?;
         check_signed_manifest(&manifest)?;
         println!(
             "PASS: {} is signed by its publisher, whose key is in the keyring (no rebuild \
@@ -556,7 +557,9 @@ fn check_signed_manifest(manifest: &[u8]) -> Result<()> {
         entangle_manifest::limits::parse(text, runtime)?;
         Ok(())
     };
-    check().context("FAIL: the package's entangle.toml is not a valid plugin manifest")
+    check()
+        .map_err(|e| anyhow::anyhow!("{}", escape_controls(&format!("{e:#}"))))
+        .context("FAIL: the package's entangle.toml is not a valid plugin manifest")
 }
 
 /// Build + sign the plugin project described by `opts`.
@@ -702,14 +705,16 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
         }
     };
 
-    // Step 4 — write dist/.
+    // Step 4 — write dist/. Nothing is printed before step 5 is done: a
+    // closed output ends the command at the next line it prints, and dist/
+    // must not keep files of two builds then.
     let dist = opts.out.clone().unwrap_or_else(|| dir.join("dist"));
     let artifact_name = if rendered.native {
         entangle_runtime::loader::NATIVE_ARTIFACT
     } else {
         entangle_runtime::loader::WASM_ARTIFACT
     };
-    write_dist_artifact(
+    let mut written = write_dist_artifact(
         &dist,
         &artifact_src,
         artifact_name,
@@ -718,9 +723,10 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
         epoch,
     )?;
     if let Some(program) = cosign_program {
-        let bundle =
-            crate::cmd::cosign::sign(&program, &dist.join(format!("{artifact_name}.sig")))?;
-        println!("[entangle] wrote {}", bundle.display());
+        written.push(crate::cmd::cosign::sign(
+            &program,
+            &dist.join(format!("{artifact_name}.sig")),
+        )?);
     }
 
     // Step 5 — reproducible archive + provenance.
@@ -733,8 +739,13 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
             &keypair,
             opts.threads,
         )?;
-        println!("[entangle] wrote {}", info.path.display());
-        println!("[entangle] wrote {}", info.signature.display());
+        written.extend([info.path.clone(), info.signature.clone()]);
+        for warning in &info.warnings {
+            eprintln!("warning: {warning}");
+        }
+        for path in &written {
+            println!("[entangle] wrote {}", path.display());
+        }
         println!("[entangle] package sha256: {}", info.sha256);
         Some(info)
     };
@@ -784,12 +795,42 @@ const TARGET_SUBDIR: &str = "entangle-package";
 /// The target directory of a package build, created: its canonical spelling
 /// is remapped too, which needs it to exist.
 fn package_target_dir(info: &CrateInfo, settings: &BuildSettings<'_>) -> Result<PathBuf> {
-    let dir = settings
-        .target_dir
-        .unwrap_or(&info.target_dir)
-        .join(TARGET_SUBDIR);
+    let root = settings.target_dir.unwrap_or(&info.target_dir);
+    let dir = root.join(TARGET_SUBDIR);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    mark_as_build_output(&dir)?;
+    // Only while it holds nothing else: the configuration can name a directory
+    // that also has other files than build output.
+    let ours = |e: std::io::Result<std::fs::DirEntry>| e.is_ok_and(|e| e.path() == dir);
+    let entries = std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))?;
+    if entries.into_iter().all(ours) {
+        mark_as_build_output(root)?;
+    }
     Ok(dir)
+}
+
+/// Write the `CACHEDIR.TAG` that cargo writes into a target directory, unless
+/// there is one. cargo does it only for a directory that it creates itself.
+/// [`repro::source_digest`] recognises build output by this file.
+fn mark_as_build_output(dir: &Path) -> Result<()> {
+    let tag = dir.join("CACHEDIR.TAG");
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tag)
+        .and_then(|mut file| {
+            file.write_all(
+                b"Signature: 8a477f597d28d172789f06886806bc55\n\
+                  # This file is a cache directory tag created by entangle.\n\
+                  # For information about cache directory tags see https://bford.info/cachedir/\n",
+            )
+        });
+    match written {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            Err(e).with_context(|| format!("writing {}", tag.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Remove what an earlier build left at `artifact` (and its dependency file),
@@ -1051,7 +1092,8 @@ pub fn build_native_in(cargo_manifest: &Path, settings: &BuildSettings<'_>) -> R
 /// manifest, and does nothing but copy, sign, and write. A stale artifact of
 /// the other kind is removed (the loader prefers
 /// `plugin.wasm` when both exist, so a leftover would shadow a native build).
-/// `epoch` is the signature's `created_at`.
+/// `epoch` is the signature's `created_at`. Returns the files written, for the
+/// caller to print when the package is complete.
 pub fn write_dist_artifact(
     dist: &Path,
     artifact_src: &Path,
@@ -1059,7 +1101,7 @@ pub fn write_dist_artifact(
     rendered: &RenderedManifest,
     keypair: &IdentityKeyPair,
     epoch: u64,
-) -> Result<()> {
+) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dist).with_context(|| format!("creating {}", dist.display()))?;
 
     for stale in [
@@ -1088,7 +1130,6 @@ pub fn write_dist_artifact(
             wasm_dst.display()
         )
     })?;
-    println!("[entangle] wrote {}", wasm_dst.display());
 
     // The manifest must be on disk *before* signing: the bundle covers both the
     // wasm bytes and the manifest bytes, so tier/capabilities are bound to the
@@ -1096,7 +1137,6 @@ pub fn write_dist_artifact(
     let manifest_dst = dist.join("entangle.toml");
     std::fs::write(&manifest_dst, &rendered.toml)
         .with_context(|| format!("writing {}", manifest_dst.display()))?;
-    println!("[entangle] wrote {}", manifest_dst.display());
 
     let wasm_bytes = std::fs::read(&wasm_dst).context("reading the artifact for signing")?;
     let bundle = sign_artifact_at(&wasm_bytes, rendered.toml.as_bytes(), keypair, epoch);
@@ -1106,9 +1146,8 @@ pub fn write_dist_artifact(
     std::fs::write(&sig_dst, &sig_toml)
         .with_context(|| format!("writing {}", sig_dst.display()))?;
     crate::cmd::cosign::remove_stale(&sig_dst, before.as_deref())?;
-    println!("[entangle] wrote {}", sig_dst.display());
 
-    Ok(())
+    Ok(vec![wasm_dst, manifest_dst, sig_dst])
 }
 
 // ---------------------------------------------------------------------------

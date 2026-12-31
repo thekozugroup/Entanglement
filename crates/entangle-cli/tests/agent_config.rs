@@ -492,22 +492,108 @@ fn a_config_file_that_became_a_link_needs_consent_for_its_new_servers() {
 }
 
 /// Names come from the repository's files: a control sequence in one must not
-/// reach the terminal, whatever the name is printed for.
+/// reach the terminal, and a line feed must not begin a line, whatever the name
+/// is printed for.
 #[test]
 fn control_characters_in_server_names_are_escaped() {
     let f = Fixture::new();
     let servers = json!({"mcpServers": {
-        "none\u{1b}[2J": {},
-        "sse\u{1b}[2J": {"type": "sse", "url": "https://h.example/"},
+        "none\u{1b}[2J' ok\nnote: forged": {},
+        "sse\u{1b}[2J' ok\nnote: forged": {"type": "sse", "url": "https://h.example/"},
     }});
+    let dir = "repo/sub\nnote: forged";
     f.write("repo/.mcp.json", &servers.to_string());
-    let err = stderr(
-        &mut f.run("claude-code", &["--trust-project-servers"]),
-        true,
+    f.write(&format!("{dir}/.mcp.json"), &servers.to_string());
+    let run = |agent: &str, extra: &[&str], success| {
+        let mut cmd = f.run(agent, extra);
+        let err = stderr(cmd.current_dir(f.path(dir)), success);
+        assert!(!err.contains('\u{1b}'), "{err:?}");
+        assert!(!err.contains("\nnote: forged"), "{err}");
+        err
+    };
+    let err = run("claude-code", &["--trust-project-servers"], true);
+    for shown in [
+        r"note: MCP server 'none\u{1b}[2J' ok\nnote: forged' in ",
+        r"warning: MCP server 'sse\u{1b}[2J' ok\nnote: forged' is remote",
+        r"/repo/sub\nnote: forged/.mcp.json",
+    ] {
+        assert!(err.contains(shown), "{shown}: {err}");
+    }
+    // Servers of files that the session leaves out.
+    let server = r#""x\u001b[2J' ok\nnote: forged""#;
+    f.write(
+        &format!("{dir}/.codex/config.toml"),
+        &format!("[mcp_servers.{server}]\ncommand = \"x\"\n"),
     );
-    assert!(err.contains("note: MCP server 'none\\u{1b}[2J'"), "{err}");
-    assert!(err.contains("warning: MCP server 'sse\\u{1b}[2J'"), "{err}");
-    assert!(!err.contains('\u{1b}'), "{err:?}");
+    f.write("own.toml", "");
+    let own = f.path("own.toml");
+    let err = run("codex", &["--config", own.to_str().unwrap()], true);
+    for shown in [
+        r"warning: MCP server 'x\u{1b}[2J' ok\nnote: forged' is declared in ",
+        r"/repo/sub\nnote: forged/.codex/config.toml, not in ",
+    ] {
+        assert!(err.contains(shown), "{shown}: {err}");
+    }
+    // The name of a file in an error.
+    f.write(&format!("{dir}/.mcp.json"), "{");
+    let err = run("claude-code", &[], false);
+    assert!(
+        err.contains(r"/repo/sub\nnote: forged/.mcp.json: "),
+        "{err}"
+    );
+}
+
+/// The same for the directory of the session, also when it is not UTF-8, and
+/// for a path of the command line.
+#[test]
+fn a_directory_name_does_not_begin_a_line() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let f = Fixture::new();
+    fs::create_dir_all(f.path("p\nnote: forged/.git")).unwrap();
+    // With the sandbox, which names the writable directories.
+    let mut cmd = f.entangle();
+    cmd.args(["agent", "run", "claude-code", "--bin"])
+        .arg(f.path("agent.sh"))
+        .current_dir(f.path("p\nnote: forged"));
+    let err = String::from_utf8(cmd.output().unwrap().stderr).unwrap();
+    // Not every host can confine the agent.
+    if err.contains("; writable: ") {
+        assert!(err.contains(r"/p\nnote: forged, "), "{err}");
+    }
+    assert!(!err.contains("\nnote: forged"), "{err}");
+    let missing = f.path("no\nnote: forged");
+    let missing = missing.to_str().unwrap();
+    let err = stderr(&mut f.run("claude-code", &["--config", missing]), false);
+    assert!(err.contains(r"/no\nnote: forged"), "{err}");
+    assert!(!err.contains("\nnote: forged"), "{err}");
+    let dir = f
+        .path("repo")
+        .join(std::ffi::OsStr::from_bytes(b"x\xff\nnote: forged"));
+    // Not every file system has such names.
+    if fs::create_dir(&dir).is_err() {
+        return;
+    }
+    for agent in ["claude-code", "codex", "opencode"] {
+        let err = stderr(f.run(agent, &[]).current_dir(&dir), false);
+        assert!(
+            err.contains("non-UTF-8 current directory"),
+            "{agent}: {err}"
+        );
+        assert!(!err.contains("\nnote: forged"), "{agent}: {err}");
+    }
+}
+
+/// An error about a TOML file has several lines, which stay separate; a key
+/// that it names does not add one.
+#[test]
+fn a_key_in_a_toml_error_does_not_begin_a_line() {
+    let f = Fixture::new();
+    let text = "\"k\\nnote: forged\" = 1\n\"k\\nnote: forged\" = 2\n";
+    f.write("home/.codex/config.toml", text);
+    let err = stderr(&mut f.run("codex", &[]), false);
+    assert!(err.contains("\n2 | "), "{err}");
+    assert!(err.contains("duplicate key"), "{err}");
+    assert!(!err.contains("\nnote: forged"), "{err}");
 }
 
 /// Its content is not needed to remove everything else.

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from lib import (
     Docker, Node, REPO, arguments, binaries, clean_env, execute, expect, need,
-    refused, wait_until,
+    plugin_project, refused, wait_until,
 )
 
 IMAGE = "busybox:1.36.1"
@@ -30,6 +30,12 @@ def socket_path():
     if not host.startswith("unix://"):
         raise SystemExit(f"the plugin speaks to a Unix socket, and DOCKER_HOST is {host}")
     return Path(host.removeprefix("unix://"))
+
+
+def socket_directory():
+    """The real directory of the socket: /var/run is a link to /run, and the
+    plugin refuses a mount for the link before it looks for sockets."""
+    return socket_path().parent.resolve()
 
 
 class Plugin:
@@ -65,8 +71,9 @@ def scenario(sandbox, report, bins, plugin_binary):
         docker.image(IMAGE)
         node.cli("init", "--headless", "--single-node")
         node.start_daemon()
-        options = ["--wasm", plugin_binary.resolve()] if plugin_binary else []
-        text = node.cli("plugins", "install", "docker", "--catalog", REPO / "plugins", *options,
+        project, options = plugin_project(REPO / "plugins/docker", plugin_binary,
+                                          sandbox.dir / "catalog")
+        text = node.cli("plugins", "install", "docker", "--catalog", project.parent, *options,
                         timeout=BUILD_SECONDS).decode()
         listed = node.cli("plugins", "list").decode()
         publisher = next((word.split("/")[0] for word in listed.split() if "/docker@" in word), None)
@@ -209,7 +216,7 @@ def scenario(sandbox, report, bins, plugin_binary):
         plugin("logs", container=other)
 
     def mounts():
-        allowed(mounts=mount("link", link) + mount("socket", socket_path().parent, read_only=True)
+        allowed(mounts=mount("link", link) + mount("socket", socket_directory(), read_only=True)
                 + mount("state", plugin.config.parent, read_only=True)
                 + mount("missing", sandbox.dir / "missing", read_only=True))
         for name, reason in (("link", "symbolic link"), ("socket", "control socket"),

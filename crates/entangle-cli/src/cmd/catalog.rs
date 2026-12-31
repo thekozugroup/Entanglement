@@ -37,6 +37,7 @@ use anyhow::{bail, Context, Result};
 use crate::cmd::keyring::{ensure_trusted, TrustOutcome};
 use crate::cmd::package::{self, plugin_name_from_id, BuildOptions};
 use crate::cmd::plugins::Session;
+use crate::cmd::scaffold::REPO_URL;
 use crate::config;
 
 /// Environment variable naming a catalog directory (source #2).
@@ -213,12 +214,12 @@ pub fn no_catalog_error(lookup: &CatalogLookup) -> String {
     s.push_str(&format!(
         "\nTo get one, pick any of:\n\
          \n  # 1. use the catalog that ships with the repository\n\
-         \x20 git clone https://github.com/entanglement-dev/entanglement\n\
-         \x20 cd entanglement && entangle plugins available\n\
+         \x20 git clone {REPO_URL}\n\
+         \x20 cd Entanglement && entangle plugins available\n\
          \n  # 2. point at a checkout you already have\n\
-         \x20 entangle plugins available --catalog /path/to/entanglement/plugins\n\
+         \x20 entangle plugins available --catalog /path/to/Entanglement/plugins\n\
          \n  # 3. install a catalog once, for every future command\n\
-         \x20 cp -r /path/to/entanglement/plugins {}\n",
+         \x20 cp -r /path/to/Entanglement/plugins {}\n",
         lookup.home_catalog.display()
     ));
     s
@@ -909,7 +910,8 @@ target = "wasm32-wasip2"
         );
         assert!(msg.contains(&home.display().to_string()), "{msg}");
         // Actionable fixes.
-        assert!(msg.contains("git clone"), "{msg}");
+        let clone = format!("git clone {}\n", env!("CARGO_PKG_REPOSITORY"));
+        assert!(msg.contains(&clone), "{msg}");
         assert!(msg.contains("--catalog /path/to"), "{msg}");
         // And it must not pretend a registry exists.
         assert!(

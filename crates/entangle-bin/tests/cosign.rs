@@ -124,6 +124,7 @@ impl Home {
             cosign: Some(CosignPolicy {
                 program: self.path("cosign"),
                 timeout,
+                copies_in: Some(self.path("tmp")),
                 ..CosignPolicy::new("id", "issuer")
             }),
             ..KernelConfig::default()

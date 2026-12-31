@@ -414,7 +414,13 @@ async fn handle_plugins_load(
                 },
             )
         }
-        Err(e) => error_resp(id, -32000, format!("server error: {e}")),
+        Err(e) => {
+            // The operator is asked for consent, and the command loads again.
+            if !matches!(e, entangle_runtime::RuntimeError::ReloadNeedsConsent(_)) {
+                tracing::warn!(dir = %dir.display(), error = %e, "refused to load a plugin");
+            }
+            error_resp(id, -32000, format!("server error: {e}"))
+        }
     }
 }
 
@@ -793,6 +799,15 @@ fn handle_perms_revoke(
 
 // ── compute/dispatch ──────────────────────────────────────────────────────────
 
+/// `ENTANGLE-E0293`: the plugin of a task is not loaded on this node, and
+/// there is no other node to ask.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "ENTANGLE-E0293: plugin not loaded on this node: {0}, and this node has no transport to \
+     another one. Load it here with `entangle plugins load <directory>`."
+)]
+struct NotLoadedHere(entangle_types::plugin_id::PluginId);
+
 /// Handle `compute/dispatch`.
 ///
 /// Uses the shared `Dispatcher` from `DaemonState` rather than building an
@@ -835,11 +850,7 @@ async fn handle_compute_dispatch(
     // Without, say at once that it is not loaded (an id replaced by a hot
     // reload counts: its calls run on the version that replaced it).
     if !state.dispatcher.has_remote() && state.kernel.resolve(&plugin_id).is_none() {
-        let message = format!(
-            "plugin not loaded on this node: {plugin_id}, and this node has no transport to \
-             another one. Load it here with `entangle plugins load <directory>`."
-        );
-        return error_resp(id, -32000, message);
+        return error_resp(id, -32000, NotLoadedHere(plugin_id).to_string());
     }
 
     // Build ResourceSpec from flat params.
@@ -1317,6 +1328,61 @@ mod tests {
 
         std::fs::write(&path, "[[peer").unwrap();
         assert!(shown(&sighted).values().all(|trust| *trust == "unknown"));
+    }
+
+    /// A peer that is sighted and paired is listed once: the addresses, port
+    /// and version of the sighting, the name and trust of the store. A sighting
+    /// alone never makes a peer trusted.
+    #[test]
+    fn mesh_peers_merges_sighted_and_trusted() {
+        use entangle_peers::{PeerStore, TrustedPeer};
+        let id = |byte| PeerId::from_public_key_bytes(&[byte; 32]);
+        let sighting = |byte: u8| entangle_mesh_local::PeerSeen {
+            peer_id: id(byte),
+            display_name: format!("announced-{byte}"),
+            addresses: vec![std::net::Ipv4Addr::new(192, 0, 2, byte).into()],
+            port: 7000 + u16::from(byte),
+            version: format!("0.0.{byte}"),
+            hardware: None,
+            public_key: None,
+            mesh_port: None,
+            last_seen: std::time::SystemTime::now(),
+        };
+        let store = PeerStore::new();
+        for byte in [1, 3] {
+            let key = hex::encode([byte; 32]);
+            let name = format!("stored-{byte}");
+            store.add(TrustedPeer::new(id(byte), key, name)).unwrap();
+        }
+
+        // 1 is sighted and paired, 2 is only sighted, 3 is only paired.
+        let mut peers = mesh_peers(&store, &[sighting(1), sighting(2)]).peers;
+        peers.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+        let shown: Vec<_> = peers
+            .iter()
+            .map(|p| {
+                (
+                    p.peer_id.clone(),
+                    p.display_name.as_str(),
+                    p.addresses.join(","),
+                    p.port,
+                    p.version.as_str(),
+                    p.trusted,
+                )
+            })
+            .collect();
+        let row = |byte, name, addresses: &str, port, version, trusted| {
+            let id = id(byte).to_hex();
+            (id, name, addresses.to_owned(), port, version, trusted)
+        };
+        assert_eq!(
+            shown,
+            [
+                row(2, "announced-2", "192.0.2.2", 7002, "0.0.2", false),
+                row(1, "stored-1", "192.0.2.1", 7001, "0.0.1", true),
+                row(3, "stored-3", "", 0, "", true),
+            ]
+        );
     }
 
     #[test]

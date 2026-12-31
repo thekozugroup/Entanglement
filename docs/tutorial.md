@@ -115,7 +115,7 @@ Daemon
 
 Build
   ...
-  Wasmtime           43.0.2
+  Wasmtime           36.0.25
   WASI               0.2
 
 Identity
@@ -398,15 +398,18 @@ clone while the daemon is stopped (long lines shortened):
 [ok]     identity-perms            mode 0600
 [ok]     config                    /home/alice/.entangle/config.toml
 [ok]     keyring                   1 trusted publisher(s)
+[ok]     revoked-publishers        0 revoked key(s)
 [ok]     peers                     0 trusted peer(s)
 [ok]     revoked-tokens            0 revoked capability token id(s)
 [ok]     dir-perms                 mode 0700
 [ok]     rust-toolchain            rustc 1.91.1 (ed61e7d7e 2025-11-07)
-[ok]     wasm32-wasip2             installed
+[ok]     wasm32-wasip2             installed for Rust 1.91.1
 [warn]   daemon-reachable          not running (start with `entangled run`) — socket /home/alice/.entangle/sock absent
 [skip]   daemon-version-match      skipped (daemon not reachable)
-[skip]   daemon-user               no daemon socket
+[skip]   daemon-user               no daemon listens on the socket
+[skip]   daemon-transports         skipped (daemon not reachable)
 [ok]     OS sandbox                would engage Landlock ABI 7 + seccomp + user/net namespace + …
+[ok]     plugin network            Landlock ABI 7 + seccomp + user/net namespace + …
 [ok]     sandbox trial             child ran under Landlock ABI 7 + seccomp + user/net namespace + …
 [ok]     agent sandbox             `entangle agent run` engages Landlock ABI 7 filesystem allowlist + …
 [ok]     disk-space                25.1 GiB free
@@ -415,14 +418,15 @@ clone while the daemon is stopped (long lines shortened):
 [skip]   wrapper                   not enabled (opt-in); `entangle wrapper enable` installs the warning shim
 [skip]   shell history             no shell history file found
 
-Summary: 13 ok, 1 warn, 0 fail, 6 skip
+Summary: 15 ok, 1 warn, 0 fail, 7 skip
 ```
 
 `warn` does not fail the command; `entangle doctor` only exits non-zero if any
 check reports `[fail]` (e.g. a corrupt `identity.key` or a `peers.toml` parse
 error). While `entangled run` is running, the checks that need the daemon run
-too. `rust-toolchain` and `wasm32-wasip2` look at the toolchain of the current
-directory, so they can differ outside the clone.
+too. `rust-toolchain` shows the compiler that built `entangle`. `wasm32-wasip2`
+looks at the toolchain of the current directory, so it can differ outside the
+clone.
 
 ---
 

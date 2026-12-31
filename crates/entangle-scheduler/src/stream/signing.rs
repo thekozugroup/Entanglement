@@ -28,7 +28,7 @@
 //! `T(0) = BLAKE3("entangle/stream/transcript/v1" || task_id || policy_hash || request)`.
 //! The executor's signed `End` frame commits to the chunk count, byte count
 //! and final transcript, so a complete stream is attributable as a whole and
-//! a partial one chunk by chunk (§7.1 billing / audit / blame, §11 #19).
+//! a partial one chunk by chunk (§7.1: billing, audit, blame).
 
 use entangle_signing::{IdentityKeyPair, IdentityPublicKey, Signature};
 use entangle_types::peer_id::PeerId;

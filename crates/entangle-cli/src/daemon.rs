@@ -28,6 +28,15 @@ pub(crate) enum Daemon<T> {
     Stopped(DaemonLock),
 }
 
+/// Why [`find_daemon_of`] has neither an answer nor the proof that no daemon
+/// runs.
+pub(crate) enum Unreached {
+    /// Something listens, and the request failed.
+    Asked(RpcError),
+    /// The lock of the default socket could not be had.
+    Locked(OwnershipError),
+}
+
 /// The answer of the running daemon to `ask`, or the proof that none runs.
 /// Fails if a daemon runs that cannot be asked.
 pub(crate) async fn find_daemon<T, F>(ask: impl Fn() -> F) -> Result<Daemon<T>>
@@ -35,32 +44,50 @@ where
     F: Future<Output = Result<T, RpcError>>,
 {
     let socket = RpcClient::default_socket();
-    let deadline = Instant::now() + START_WAIT;
+    let unreached = match find_daemon_of(&socket, START_WAIT, ask).await {
+        Ok(daemon) => return Ok(daemon),
+        Err(unreached) => unreached,
+    };
+    match unreached {
+        Unreached::Asked(e) => Err(e).context("asking the daemon (nothing was changed)"),
+        Unreached::Locked(e) => match e.holder() {
+            Some(holder) => bail!(
+                "ENTANGLE-E0879: {} is used by {holder}, but there is no daemon to talk to at \
+                 {}. Nothing was changed. If the daemon is starting, run this again when it is \
+                 ready. If it was started with another --socket, stop it, run this again and \
+                 start it.",
+                config::entangle_dir().display(),
+                socket.display()
+            ),
+            None => Err(e).context("finding out whether a daemon is running (nothing was changed)"),
+        },
+    }
+}
+
+/// The wait of [`find_daemon`], for a caller with its own messages: `home` is
+/// the default socket, whose lock says whether a daemon runs, and `wait` is
+/// how long that lock may be held while nobody answers `ask`.
+pub(crate) async fn find_daemon_of<T, F>(
+    home: &Path,
+    wait: Duration,
+    ask: impl Fn() -> F,
+) -> Result<Daemon<T>, Unreached>
+where
+    F: Future<Output = Result<T, RpcError>>,
+{
+    let deadline = Instant::now() + wait;
     loop {
         match ask().await {
             Ok(answer) => return Ok(Daemon::Running(answer)),
             Err(RpcError::DaemonNotRunning(_)) => {}
-            Err(e) => return Err(e).context("asking the daemon (nothing was changed)"),
+            Err(e) => return Err(Unreached::Asked(e)),
         }
-        match DaemonLock::for_socket(&socket).await {
+        match DaemonLock::for_socket(home).await {
             Ok(lock) => return Ok(Daemon::Stopped(lock)),
             Err(OwnershipError::InUse { .. }) if Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            Err(e) => match e.holder() {
-                Some(holder) => bail!(
-                    "ENTANGLE-E0879: {} is used by {holder}, but there is no daemon to talk to \
-                     at {}. Nothing was changed. If the daemon is starting, run this again when \
-                     it is ready. If it was started with another --socket, stop it, run this \
-                     again and start it.",
-                    config::entangle_dir().display(),
-                    socket.display()
-                ),
-                None => {
-                    return Err(e)
-                        .context("finding out whether a daemon is running (nothing was changed)")
-                }
-            },
+            Err(e) => return Err(Unreached::Locked(e)),
         }
     }
 }

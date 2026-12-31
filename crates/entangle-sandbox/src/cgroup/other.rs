@@ -44,6 +44,11 @@ impl InvocationGroup {
         match self.0 {}
     }
 
+    /// Ignore `SIGTTOU` in this process.
+    pub fn ignore_sigttou(&self) {
+        match self.0 {}
+    }
+
     /// Wait until the processor time is used up.
     pub async fn cpu_exceeded(&self) -> Result<(), SandboxError> {
         match self.0 {}

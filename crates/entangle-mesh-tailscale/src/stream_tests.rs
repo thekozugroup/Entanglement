@@ -75,6 +75,10 @@ impl PeerAllowlist for LiveAllowlist {
     fn is_allowed(&self, peer: &PeerId) -> bool {
         self.0.lock().unwrap().contains(peer)
     }
+
+    fn is_revoked(&self, _peer: &PeerId) -> bool {
+        false
+    }
 }
 
 // ───────────────────────────────────────────────────── protocol selection ──
@@ -415,6 +419,39 @@ async fn a_revoked_peer_s_stream_stops_at_its_next_frame() {
         Some(&b"before"[..])
     );
     list.0.lock().unwrap().clear();
+    c_send.send(b"after").await.unwrap();
+    let err = s_recv.recv().await.unwrap_err();
+    assert_eq!(err.code(), "ENTANGLE-E0648", "{err}");
+}
+
+/// Reports every peer as revoked once it is set.
+#[derive(Debug, Default)]
+struct AllRevoked(std::sync::atomic::AtomicBool);
+
+impl PeerAllowlist for AllRevoked {
+    fn is_allowed(&self, _peer: &PeerId) -> bool {
+        false
+    }
+
+    fn is_revoked(&self, _peer: &PeerId) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[tokio::test]
+async fn trust_tailnet_also_stops_the_stream_of_a_revoked_peer() {
+    let a = node(AclMode::TrustTailnet, None).await;
+    let list = Arc::new(AllRevoked::default());
+    let as_dyn: Arc<dyn PeerAllowlist> = list.clone();
+    let (client, server, _b) = stream_pair(cfg(AclMode::TrustTailnet, Some(as_dyn)), &a).await;
+    let (mut c_send, _c_recv) = client.split();
+    let (_s_send, mut s_recv) = server.split();
+    c_send.send(b"before").await.unwrap();
+    assert_eq!(
+        s_recv.recv().await.unwrap().as_deref(),
+        Some(&b"before"[..])
+    );
+    list.0.store(true, std::sync::atomic::Ordering::SeqCst);
     c_send.send(b"after").await.unwrap();
     let err = s_recv.recv().await.unwrap_err();
     assert_eq!(err.code(), "ENTANGLE-E0648", "{err}");

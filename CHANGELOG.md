@@ -26,9 +26,9 @@ Daemon and configuration
 - Update `entangle` and `entangled` together. Every RPC connection presents the token from `<socket>.token`, raw socket clients included. `security set-max-tier` and `config reload` do not change the tier ceiling of an older daemon (`ENTANGLE-E0877`).
 - A state file that is a symbolic link to a missing file counts as a file that cannot be read, not as an absent one. With such a `config.toml` the daemon does not start; such a trust file denies what it governs. `entangle init`, `install` and `quickstart` stop before they write anything if one of the files they set up is such a link. A `config.toml` must be a regular file of at most 4 MiB.
 - The daemon removes the access of the group and of others from its state directory when it starts, and logs that. If another user needs to read that directory, change this before you update.
-- The daemon checks the whole `config.toml` when it starts, and does not start with one that `entangle config validate` refuses. Run that command before you restart the daemon.
+- The daemon checks the whole `config.toml` when it starts, and does not start with an invalid one. Run `entangle config validate` before you restart the daemon. That command also fails in two cases in which the daemon starts: a limit in `[agent]` that is out of range, and a `max_tier_allowed` below the tier of a loaded plugin.
 - The home directory is `HOME`, or without it the one in the password database. A `HOME` that is not an absolute path is an error, and the socket is no longer looked for in the runtime directory.
-- `entangle keyring` and `entangle trust` commands do not change a keyring or a set of revoked keys that belongs to another user, also not as root (`ENTANGLE-E0439`, `E0952`), because its owner could not read the new file. For a system service, run the command as the user of the service. `entangle init`, `install` and `quickstart` refuse the state directory of another user before they ask or write anything.
+- `entangle keyring` and `entangle trust` commands do not change a keyring or a set of revoked keys that belongs to another user, also not as root (`ENTANGLE-E0439`, `E0952`), because its owner could not read the new file. The same holds for `peers.toml` and `revoked-tokens.toml` (`E0290`) and for `config.toml` (`E0754`). For a system service, run the command as the user of the service. `entangle init`, `install` and `quickstart` refuse the state directory of another user before they ask or write anything.
 
 Commands and scripts
 - `entangle plugins invoke` prints the output itself, without the `output: ` prefix.
@@ -60,7 +60,7 @@ Transports and scheduling
 - A transport is chosen per peer, in the order of `[mesh] transports`, with `[mesh] preferred` and `[mesh.overrides]`. The next one is tried only if a connection fails. Metrics and diag name the transport.
 - Peer addresses may name a host, and may name a relay (`?relay=<url>`); `[scheduler] relay_urls` selects other relays than the public ones. Relays and `relay_urls` have an effect only with `"iroh"` in `[mesh] transports`. Two devices that both use relays learn each other's relay address when they pair over the network; after `entangle pair --manual`, and for a peer found over mDNS, copy the address with `?relay=` by hand. A peer is dialled over every address and relay that is known; `[scheduler] bind` takes one IPv4 and one IPv6 address.
 - Placement by measured values: every node asks its workers about every 20 s for their cores, memory, GPU, NPU, load, cost and loaded plugins. A one-shot task goes to a node that has the plugin and what the task asks for, a free node before a busy one, and this node is a candidate for its own tasks. `[scheduler] task_slots` and `cost` set what a node tells the others. Until the first report a peer counts with the hardware of its mDNS advert, or else as one core with no memory, GPU or NPU. If no node can run a task, `ENTANGLE-E0404` names what each one lacks.
-- `entangle diag mesh [--probe]` and `entangle mesh routes`: for each peer whether it is reachable, which paths are only configured or did not answer, and when it last answered (kept in `last-seen.toml`).
+- `entangle diag mesh [--probe]` and `entangle mesh routes`: for each peer whether it is reachable, and which paths are only configured or did not answer. `mesh routes` also shows when a peer last answered (kept in `last-seen.toml`).
 
 Integrity
 - `SemanticEquivalent` with signed metric components (`entangle:integrity/metric`), run on the verifier, with an output size limit before the metric loads.
@@ -106,7 +106,7 @@ Operations
 - `entangle init` wizard (`--single-node`, `--transport`, `--headless`, Tailscale detection); `entangle keys gen`.
 - Pairing: QR code, SHA-256 fingerprint, clearer expiry and mismatch messages, `entangle diag pair`, `pair --print-code`. `entangle pair` without arguments shows a code, and up to eight addresses at which other devices can dial this one, its tailnet address among them. With `mesh.tailscale` enabled on both devices they also find each other on the tailnet.
 - `entangle install`, `entangle uninstall`; `entangle plugins enable|disable`; `entangle peers list|remove`.
-- `entangle backup` and `entangle restore`: passphrase-encrypted archive of identity, publisher and release keyrings, paired peers and token revocations; `config.toml` only with `--include-config`. Publisher keys, plugin data and mirror keys are not in it.
+- `entangle backup` and `entangle restore`: passphrase-encrypted archive of identity, publisher and release keyrings, paired peers and token revocations; `config.toml` only with `--include-config`. Publisher keys and their revocations (`revoked-publishers.toml`), plugin data and mirror keys are not in it.
 - `/metrics` endpoint (off by default, loopback by default), `entangle metrics`, OTLP/HTTP JSON trace export (`http://` only).
 - `entangle logs` and `entangle trace task <id>`, with redaction (`[logs]`, `[telemetry.trace_store]`).
 - `compute dispatch --raw` and `--output-file` deliver the output bytes alone.
@@ -119,7 +119,7 @@ Agents
 - A session has the MCP servers of every file the agent reads; disabled servers stay disabled, tool lists and timeouts are kept. MCP servers of Claude Code plugins and claude.ai connectors are turned off in a session. Codex plugin servers and those in OpenCode's `/etc/opencode` run outside the gateway, and the gateway does not perform OAuth logins.
 - A remote MCP server can get its request headers from a command (Claude Code `headersHelper`, Codex `http_headers_helper`). The gateway runs the command outside the sandbox (`ENTANGLE-E0744` to `E0747`). When the server refuses the headers, it runs the command again and repeats the call. The command needs the same consent as the server: your own servers are recorded at the first session without a question, later changes and servers of project files need consent.
 - Agent sandbox on Linux (Landlock, seccomp, `no_new_privs`, rlimits, a network namespace with a proxy that allows listed hosts); `--require-sandbox` refuses to start without it. Refused destinations are listed when the session ends. On a kernel without Landlock or a host without network namespaces the agent starts with a warning that names what is not enforced, unless `--require-sandbox` is given. MCP servers run outside the sandbox. On macOS the agent is confined only with `--require-sandbox`, by a Seatbelt profile that it can go around and that was not tried on a Mac. The sandbox has been tried with test programs and `claude --version`, not with a full agent session.
-- Optional limits for an agent session: `--sandbox-max-cpu-secs`, `--sandbox-max-processes`, and `--sandbox-cgroup`, which makes them and `--sandbox-max-memory-mb` hold for the whole session (`[agent] max_cpu_time_secs`, `max_processes`, `cgroup`; `ENTANGLE-E0993`). Before Linux 6.12 the CPU time holds only for each process; a warning says so.
+- Optional limits for an agent session: `--sandbox-max-cpu-secs`, `--sandbox-max-processes`, and `--sandbox-cgroup`, which makes them and `--sandbox-max-memory-mb` hold for the whole session (`[agent] max_cpu_time_secs`, `max_processes`, `cgroup`; `ENTANGLE-E0993`). A separate process counts the CPU time and ends the group, so this does not depend on the terminal, and works also when `entangle` itself is killed. Before Linux 6.12 the CPU time holds only for each process; a warning says so.
 - At the end of a session `entangle agent run` names the settings, hooks and servers of the agent that changed during it.
 - One audit file per session, read with `entangle logs gateway`. Arguments and results are written only with `--audit-payloads`, and only until the file is half full. No tool call runs once the file is full (`ENTANGLE-E0661`).
 - The original MCP configuration is copied at the start of a session; if the original changed during the session (`ENTANGLE-E0660`), the copy is kept until the first session after 30 days. `entangle agent host cleanup` removes session files.
@@ -132,8 +132,8 @@ Distribution and release
 - Optional cosign signature on plugins (`plugins build --cosign`), required by `[trust] require_cosign` for every install and load; the Ed25519 signature stays required. With the setting on, a build from the catalog is refused, because it has no such signature (`ENTANGLE-E0231`). A `cosign` program that does not answer does not hold up the daemon, which tries again later.
 - `entangle release verify` (Ed25519 release key and cosign, identity pinned to the tag); `entangle release key split|combine` (2 of 3 by default).
 - Release workflows: a tag builds each target twice and creates a signed draft; a separate manual run checks that the commit is on `main`, the CI results, current advisories and every file again, then publishes it. Linux programs need glibc 2.35 or later.
-- Acceptance scripts (`scripts/acceptance`) check the programs on a LAN, behind NAT, on a private tailnet, with a real Docker daemon and from a release archive; `docs/testing.md` describes them. CI also checks links and anchors in the Markdown files.
-- CI runs the tests of every catalog plugin and calls each of them once (`scripts/catalog-smoke.py`).
+- Acceptance scripts (`scripts/acceptance`) check the programs on a LAN, behind NAT, on a private tailnet, with a real Docker daemon, from a release archive, and in a virtual machine with systemd control groups; `docs/testing.md` describes them. CI also checks links and anchors in the Markdown files.
+- CI runs the tests of every catalog plugin and calls each of them once (`scripts/catalog-smoke.py`), and runs the tests that need multicast in a private network namespace (`scripts/ci/multicast-tests.sh`).
 - Maintainer checks `cargo xtask bus-factor`, `commit-share`, `maintainers-check` and `rotation-note-check`; a daily advisory check of all lockfiles; key ceremony and shutdown documents under `docs/governance/`.
 
 Tokens
@@ -162,6 +162,11 @@ Tokens
 - `entangle init` says when the daemon must be restarted, and `entangle doctor` compares the transports of the running daemon with `config.toml`.
 - An `entangle` command whose output is no longer read (`entangle ... | head -1`) ends without a message, with status 141.
 - `security set-max-tier`, `config reload` and `plugins disable` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`). While `set-max-tier` works without a daemon, no daemon starts. `entangle uninstall --purge` refuses while a daemon uses `~/.entangle` (`E0890`).
+- `compute dispatch` for a plugin that is not loaded fails with `ENTANGLE-E0293` when this node has no connection to another one that could run the task.
+- When a task fails on another node, the submitter gets the error code, the limit that was reached or the plugin's own answer. The complete error is in the log of that node.
+- The daemon logs a plugin load that it refuses. When it refuses requests of peers, it logs one warning for each peer and reason, then at most one a minute with the number of refusals; peers that may not run work here have a log of their own. Refused streams are counted in `entangle_remote_stream_refusals_total`.
+- An entry of `peers.toml` whose key does not belong to its id is refused like a revoked peer, also with `acl-mode = "trust-tailnet"`, until it is corrected, paired again or removed. A change of another entry no longer drops it.
+- `entangle release verify` needs a writable `~/.entangle` and creates it if it is missing.
 - When a peer is revoked or removed, its open iroh connection takes no new request, and is closed about 3 s after its running work has ended.
 - `entangle doctor` checks the whole `config.toml`, the limits in `[agent]`, peer trust, the daemon's user, the agent sandbox, and the `wasm32-wasip2` target of the Rust release that a new plugin would pin. The daemon warns when it runs as root.
 - In the audit log, the events of a grant and of its release name the capability by its manifest key, for example `net.wan`. Hosts and other parameters are in the field `scope` of the grant.
@@ -188,7 +193,7 @@ Tokens
 - Changes to `config.toml` or the keyring made at the same time are all kept.
 - `security set-max-tier` does not write a `config.toml` that the daemon would refuse (`ENTANGLE-E0882`).
 - The daemon's log is also cut when the disk is too full to archive it (`ENTANGLE-E0929`), and its size is checked every minute.
-- After a daemon was killed, every command treats its socket like that of a stopped daemon.
+- After a daemon was killed, every command treats its socket like that of a stopped daemon. When the socket cannot be looked up, commands show the reason and not "daemon not running".
 - `entangle plugins new` names the toolchain that the new project needs.
 - A native plugin with `host.docker-socket` starts when Docker is not running.
 - The `quickstart` sample input is valid, and a failed invocation fails the command.
@@ -214,11 +219,14 @@ Tokens
 - Agent and native sandboxes: the child drops all capabilities, and cannot create namespaces or change the resource limits of another process. A native plugin also leaves the parent's keyrings. `bwrap` is taken only from system directories, `sandbox-exec` only from `/usr/bin`. A `cosign` without a path is looked for only in absolute directories of `PATH`, and refused if every user can replace it, a link or a directory on the way to it.
 - On Linux with user namespaces, Landlock and seccomp, native plugins and agents reach only hosts that they were granted, and their proxy refuses loopback, link-local and cloud metadata addresses. `--net open` and `--no-sandbox` turn this off for an agent, and `[security] allow_unsandboxed_native = true` lets a native plugin run without it on a host that cannot enforce it.
 - The RPC socket requires a per-start token.
+- With `acl-mode = "trust-tailnet"`, `mesh.tailscale` refuses a peer that is revoked in `peers.toml`, also on an open connection.
+- An instance of a wasm plugin has at most 256 files and directories open at a time.
+- The private copies that `cosign` checks are made below `~/.entangle/tmp` and compared with the checked bytes afterwards.
 - MCP servers of project files need consent, remote servers included. So do user-level servers that are added or changed after the first session of an agent, in whichever file. The prompt names the variables of your environment whose values a remote server gets.
 - Incoming connections are limited on iroh, LAN and tailnet; over iroh and LAN, a peer that is not paired is closed after the handshake. The number of dialled mDNS addresses is limited.
 - While a stream runs, the node that runs it asks at least every 5 s whether the submitter is still trusted and its token unrevoked, and ends the stream if not (`ENTANGLE-E0372`).
 - An iroh connection holds at most 64 KiB of a peer that is not admitted yet and at most 5 MB after that; a peer has at most four streams open on it. From its second handshake at the same time on, a source must first prove that it receives packets at its address. A peer that does not take its answer is given up.
-- Names, paths and error texts that come from project files or from other nodes are printed with their control characters escaped, error texts on one line.
+- Names, paths and error texts that come from project files, packages, configuration files of agents or other nodes are printed with their control characters escaped, error texts on one line.
 - Configuration files of agents must be regular files and have a size limit.
 - Trust files are read again when they change. The publisher keyring is read for every load; a keyring that cannot be used refuses the load. Plugins that are already loaded keep running.
 - Tokens with unknown or malformed content are refused, and so are tokens that contain a key of another algorithm than Ed25519 (`ENTANGLE-E0410`, `E0451`), a block signed by a third party (`E0461`) or a check without a query (`E0130`). `mesh.peer` tokens may hold no checks; in bridge tokens a check may only compare the time.
@@ -241,7 +249,7 @@ Tokens
 - Limits for all processes of a native plugin together exist only where systemd (254 or later) gives the daemon a control group. Nothing limits the total size of the files of a plugin.
 - A capability revocation lasts until the plugin is unloaded and loaded again, or reloaded to another version.
 - A panic on the blocking pool exits the daemon.
-- The `mesh.tailscale` accept loops are not supervised.
+- The task that publishes the tailnet state as a metric is not supervised.
 - No WIT `init`, `activate`, `idle` or `shutdown` exports.
 - After a hot reload, the old version's id answers with the new version.
 - Bridges, and requests from peers to the local inference server.

@@ -198,6 +198,17 @@ async fn logs_show_a_plugins_output_with_filters_and_json() {
     assert_eq!(lines[0]["message"], "request failed: code 7");
     assert_eq!(lines[0]["level"], "error");
 
+    // A reader that goes away is a normal end, also of `--follow`.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut c = f.cmd(&["logs", "cli-logs", "--follow"]);
+    c.stdout(writer);
+    let o = tokio::task::spawn_blocking(move || c.output().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(err(&o), "");
+
     // Bad inputs are clear, coded errors with a failing exit status.
     let o = f.run(&["logs", "nope-not-a-plugin"]).await;
     assert!(!o.status.success());
