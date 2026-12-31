@@ -328,7 +328,9 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // ── 3a'. Plugin state (spec §2.1): reload what was loaded before the
     // daemon stopped, through the normal load path. Before the transports
     // start: a peer that asks meanwhile finds no endpoint and may go to another
-    // worker, and does not hear that a plugin is missing, which is final.
+    // worker. If it heard that a plugin is missing, it would leave this node
+    // out for that plugin for up to a minute, and the task would fail if no
+    // other node has it.
     let plugin_state = Arc::new(entangle_bin::plugin_state::PluginStateStore::new(
         config_dir.join(entangle_bin::plugin_state::STATE_FILE),
     ));
