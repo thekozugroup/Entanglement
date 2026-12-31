@@ -453,7 +453,9 @@ What is enforced:
   namespaces, so tools that build their own sandbox from user namespaces
   (bubblewrap, Chromium's sandbox, rootless containers) do not work inside a
   session. A process can change its own resource limits (`ulimit`), but not those
-  of another one (`prlimit --pid`).
+  of another one (`prlimit --pid`). In a session with a control group the same holds
+  for its priority, scheduling and processor affinity, see [Limits of a
+  session](#limits-of-a-session).
 * **Resource limits.** Core dumps are disabled. `--sandbox-max-memory-mb`
   (address space; off by default because JavaScript runtimes reserve very
   large virtual regions), `--sandbox-max-open-files`, `--sandbox-max-cpu-secs`
@@ -576,6 +578,14 @@ A separate process of `entangle` counts the CPU time and ends the group; the ker
 enforces the other two limits by itself. That process does not depend on the
 terminal: suspended output, a stopped `entangle` (Ctrl-Z) or a closed terminal does
 not stop the count. The group also ends if `entangle` itself is ended or killed.
+If `entangle` is suspended in the moment in which the agent starts, programs that
+the agent leaves in the background go on until `entangle` is continued or ends.
+
+So that this process runs in time, an agent in a session with a control group can
+change priority, scheduling and processor affinity only for itself, by the process
+id 0 (`nice`, `taskset <mask> <command>`). A program that names a process id or a
+thread id gets `EPERM`, also for its own one (`renice -p`, `taskset -p`,
+`pthread_setaffinity_np`).
 
 On a kernel with Landlock below ABI 6 (before Linux 6.12) nothing keeps the agent
 from stopping or ending that process. The CPU time then holds only for each process,

@@ -570,6 +570,101 @@ fn the_count_goes_on_after_ctrl_z() {
     ended_while_stopped(&session, &unit, &terminal, &mut child);
 }
 
+/// The process that counts the CPU time of the only session in `unit`.
+fn guard_of(unit: &Delegated) -> String {
+    let guard = processes(&unit.dir.join("cli")).into_iter().find(|pid| {
+        fs::read_to_string(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|line| line.contains("agent-session-guard"))
+    });
+    guard.expect("a guard").to_string()
+}
+
+/// Without its guard a session does not go on.
+#[test]
+fn the_session_ends_when_its_guard_is_killed() {
+    let Some(unit) = Delegated::new() else { return };
+    let session = Session::new(&format!("{BACKGROUND}echo > ready\nsleep 300\n"));
+    let terminal = Terminal::open();
+    let mut child = session.start_job(&terminal, &unit, &[]);
+    eventually("the agent runs", || session.file("ready").exists());
+    let guard = guard_of(&unit);
+    // It leads a session of its own, which has no terminal.
+    let stat = fs::read_to_string(format!("/proc/{guard}/stat")).unwrap();
+    let fields: Vec<_> = stat.rsplit(") ").next().unwrap().split(' ').collect();
+    assert_eq!(fields[3..5], [guard.as_str(), "0"], "{stat}");
+    let sent = std::process::Command::new("kill")
+        .args(["-KILL", &guard])
+        .status();
+    assert!(sent.unwrap().success());
+    assert_eq!(code(&mut child), Some(137), "{}", terminal.text());
+    eventually("the reason", || {
+        let reason = "the process that counts its CPU time has ended";
+        terminal.text().contains(reason)
+    });
+    nothing_is_left(&session, &unit);
+}
+
+impl Session {
+    /// The words before a command that run it without the rights of root, as the
+    /// owner of the session's files and of `unit`. Between the processes of root
+    /// the kernel refuses some calls by itself, because the agent has no
+    /// capabilities and the program that started it has.
+    fn another_user(&self, unit: &Delegated) -> Vec<String> {
+        const ID: &str = "65534";
+        if !rustix::process::geteuid().is_root() {
+            return Vec::new();
+        }
+        // Makes the group for the program.
+        unit.as_service("cli");
+        let owned = std::process::Command::new("chown")
+            .args(["-R", &format!("{ID}:{ID}")])
+            .args([self.project.path(), self.home.path(), &unit.dir])
+            .status();
+        assert!(owned.unwrap().success());
+        let words = ["setpriv", "--reuid", ID, "--regid", ID, "--clear-groups"];
+        let words = words.map(str::to_owned).to_vec();
+        let reached = std::process::Command::new(&words[0])
+            .args(&words[1..])
+            .args([Path::new("test"), Path::new("-x")])
+            .arg(assert_cmd::cargo::cargo_bin("entangle"))
+            .status();
+        if reached.unwrap().success() {
+            return words;
+        }
+        eprintln!("the program is run as root: another user cannot reach it");
+        Vec::new()
+    }
+}
+
+/// The agent can change the scheduling of itself, and not that of the programs
+/// that enforce its limits.
+#[test]
+fn the_agent_cannot_change_the_scheduling_of_this_program() {
+    let Some(unit) = Delegated::new() else { return };
+    // The mask is the one that every process here has.
+    let session = Session::new(
+        "export LC_ALL=C\nmask=$(taskset -p $$ | sed 's/.*: //')\n\
+         renice -n 19 -p $PPID 2> renice; echo $? >> renice\n\
+         taskset -p $mask $PPID 2> taskset; echo $? >> taskset\n\
+         nice -n 5 true && taskset $mask true && echo > itself\n",
+    );
+    let user = session.another_user(&unit);
+    let terminal = Terminal::open();
+    let before: Vec<_> = user.iter().map(String::as_str).collect();
+    let mut child = session.start_on(&terminal, &unit, &before, &["--sandbox-cgroup"]);
+    assert_eq!(code(&mut child), Some(0), "{}", terminal.text());
+    let refused = ["renice", "taskset"].map(|name| {
+        let text = fs::read_to_string(session.file(name)).unwrap_or_default();
+        (
+            text.contains("Operation not permitted") && text.ends_with("\n1\n"),
+            text,
+        )
+    });
+    assert!(refused.iter().all(|(refused, _)| *refused), "{refused:?}");
+    assert!(session.file("itself").exists(), "{}", terminal.text());
+    nothing_is_left(&session, &unit);
+}
+
 /// The guard takes the end of its input for the end of the session, so no other
 /// child of the program may have the other end.
 #[test]
@@ -579,13 +674,7 @@ fn the_pipes_of_the_guard_are_closed_in_every_other_child() {
     let terminal = Terminal::open();
     let mut child = session.start_job(&terminal, &unit, &[]);
     eventually("the agent runs", || session.file("ready").exists());
-    let guard = processes(&unit.dir.join("cli"))
-        .into_iter()
-        .find(|pid| {
-            fs::read_to_string(format!("/proc/{pid}/cmdline"))
-                .is_ok_and(|line| line.contains("agent-session-guard"))
-        })
-        .expect("a guard");
+    let guard = guard_of(&unit);
     let environment = fs::read(format!("/proc/{guard}/environ")).unwrap();
     assert!(environment.is_empty(), "{environment:?}");
     let pipe = |fd: &str| fs::read_link(format!("/proc/{guard}/fd/{fd}")).unwrap();
