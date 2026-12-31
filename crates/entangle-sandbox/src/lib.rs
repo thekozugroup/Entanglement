@@ -150,8 +150,8 @@ mod unix;
 pub use unix::{sandboxed_command, sandboxed_command_with};
 
 pub use agent::{
-    agent_plan, confine_agent_command, AgentAccess, AgentFilesystem, AgentPlan, AgentProfile,
-    AgentSandboxError,
+    agent_plan, confine_agent_command, seatbelt_agent_plan, AgentAccess, AgentFilesystem,
+    AgentPlan, AgentProfile, AgentSandboxError,
 };
 pub use egress::{EgressChild, EgressEnforcement, EgressMode, EgressProxy, EgressScope};
 pub use error::{SandboxError, SupervisorError};

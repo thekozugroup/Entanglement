@@ -41,7 +41,8 @@ refused hosts are listed when the session ends. It cannot connect to local
 Unix sockets (D-Bus, Docker, ssh-agent) or to services on this machine.
 --net open and --allow-unix-sockets open these again. --no-sandbox turns the
 sandbox off; --require-sandbox refuses to start unless every layer is
-engaged. The sandbox is defence in depth, not a containment boundary.
+engaged. On macOS the agent has a sandbox only with --require-sandbox. The
+sandbox is defence in depth, not a containment boundary.
 
 Your own agent config is read but never modified: a rewritten copy is written
 to a session directory (removed on exit) and the agent is launched against it.

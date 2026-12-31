@@ -421,8 +421,8 @@ Stated plainly:
   home directory as its root gives the agent your home directory. The agent
   can also change files that a server later runs (see [User-level MCP servers
   need consent](#user-level-mcp-servers-need-consent-when-they-change)).
-* macOS and other platforms: no sandbox is engaged for agents (the Seatbelt
-  profile of spec §8.2 is not implemented for them). Only the proxy variables
+* macOS: no sandbox is engaged unless you pass `--require-sandbox` (see
+  [below](#macos)). Otherwise, and on other platforms, only the proxy variables
   are set, which a program can ignore; the session start says so.
 
 Flags:
@@ -430,12 +430,23 @@ Flags:
 | Flag | Effect |
 |---|---|
 | `--no-sandbox` | Start the agent without the sandbox, with the whole network. A warning is printed. Tool calls still go through the gateway. |
-| `--require-sandbox` | Refuse to start (`ENTANGLE-E0680`) unless every layer is engaged — a Landlock allowlist at ABI 3 or later, the seccomp filter, `no_new_privs`, and a network namespace unless you passed `--net open` — instead of starting with a warning. It does not close the gaps listed above. |
+| `--require-sandbox` | Refuse to start (`ENTANGLE-E0680`) unless every layer is engaged — a Landlock allowlist at ABI 3 or later, the seccomp filter, `no_new_privs`, and a network namespace unless you passed `--net open` — instead of starting with a warning. It does not close the gaps listed above. On macOS it starts the agent under a Seatbelt profile, see [below](#macos). |
 | `--allow-host <host[:port]>` | Let the agent reach this host too (repeatable). |
 | `--net open` | The agent has the network of this machine, without a proxy. |
 | `--allow-unix-sockets` | The agent can connect to Unix sockets that have a path. |
 | `--sandbox-read <path>` / `--sandbox-write <path>` | Extend the allowlist (repeatable). |
 | `--sandbox-max-memory-mb <n>` / `--sandbox-max-open-files <n>` | Optional rlimits. |
+
+<a id="macos"></a>**macOS.** With `--require-sandbox` the agent runs under
+`sandbox-exec`. The profile denies writing outside the writable directories,
+reading the rest of your home directory, and the network except the proxy and
+the gateway (`--net open` and `--allow-unix-sockets` work as on Linux). It does
+not limit signals to other processes, Mach services (your keychain is one) or
+reading outside your home directory, and the agent cannot start servers of its
+own on this machine. It is not the default because it was not tried with real
+agents yet. macOS does not start one `sandbox-exec` inside another, so an agent
+that runs commands in a Seatbelt sandbox of its own needs that switched off in
+its settings.
 
 **Degraded mode.** On a kernel without Landlock (older than 5.13, or
 Landlock not enabled at boot) there is no filesystem allowlist. The agent
@@ -605,8 +616,8 @@ containerd or Podman control socket. The README of the plugin lists what is
 not covered.
 
 The agent itself cannot open the Docker socket: the sandbox refuses Unix
-sockets, unless you pass `--allow-unix-sockets` or `--no-sandbox`. On macOS there
-is no agent sandbox. To keep the socket from the agent there, or in sessions with
+sockets, unless you pass `--allow-unix-sockets` or `--no-sandbox`. On macOS this
+holds only with `--require-sandbox`. To keep the socket from the agent there, or in sessions with
 one of these flags, keep your user out of the `docker` group and give that group
 to the daemon alone, for example with `User=<you>` and
 `SupplementaryGroups=docker` in a systemd system unit for `entangled`.

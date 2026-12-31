@@ -11,7 +11,8 @@ use entangle_agent_host::SandboxPaths;
 use entangle_sandbox::egress::{self, EgressOptions, EgressProxy};
 use entangle_sandbox::{
     agent::{install_roots, link_in, temp_dirs},
-    agent_plan, confine_agent_command, AgentAccess, AgentPlan, AgentProfile, HostSupport,
+    agent_plan, confine_agent_command, seatbelt_agent_plan, AgentAccess, AgentPlan, AgentProfile,
+    HostSupport,
 };
 use std::path::{Path, PathBuf};
 
@@ -469,7 +470,11 @@ pub(crate) fn engage(
     let Some(profile) = profile.filter(|_| !opts.disabled) else {
         return Ok((Engaged::Disabled, None));
     };
-    let plan = host_plan(opts.access);
+    let mut plan = host_plan(opts.access);
+    if opts.required {
+        // On macOS an agent runs in a sandbox only when the user insists.
+        plan = seatbelt_agent_plan(&host_support(), opts.access).unwrap_or(plan);
+    }
     if opts.required && !plan.enforces_every_layer() {
         bail!(
             "ENTANGLE-E0680: --require-sandbox: this host cannot engage every layer of the agent \

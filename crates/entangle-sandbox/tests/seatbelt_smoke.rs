@@ -6,9 +6,15 @@
 
 use std::path::PathBuf;
 
+use std::net::IpAddr;
+use std::sync::Arc;
+
+use entangle_sandbox::egress::{self, EgressHost, EgressOptions, EgressScope};
+use entangle_sandbox::net::{classify, AddrClass};
 use entangle_sandbox::{
-    plan, probe, sandboxed_command, InvokeLimits, Mechanism, Policy, SandboxProfile, Supervisor,
-    SupervisorError,
+    confine_agent_command, plan, probe, sandboxed_command, sandboxed_command_with,
+    seatbelt_agent_plan, AgentAccess, AgentProfile, EgressMode, InvokeLimits, Mechanism, Network,
+    NetworkIsolation, Policy, SandboxProfile, Supervisor, SupervisorError,
 };
 
 fn testchild() -> PathBuf {
@@ -70,4 +76,111 @@ async fn plugin_runs_under_seatbelt_and_is_confined() {
         Err(SupervisorError::PluginError(msg)) => assert!(msg.starts_with("errno="), "{msg}"),
         other => panic!("network was not denied: {other:?}"),
     }
+}
+
+/// An echo server on `127.0.0.1`, which the proxy of a test takes for the
+/// public address of `good.example`.
+async fn server() -> (std::net::SocketAddr, EgressOptions) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    let entry = format!("good.example:{}", addr.port()).parse().unwrap();
+    let scope = EgressScope {
+        lan: false,
+        hosts: vec![EgressHost::public(entry)],
+    };
+    let classify = |ip: IpAddr| match classify(ip) {
+        AddrClass::Loopback => AddrClass::Wan,
+        class => class,
+    };
+    let options = EgressOptions::new("smoke", scope).with_test_rules(
+        classify,
+        |_| false,
+        Arc::new(|_| Ok(vec![IpAddr::from([127, 0, 0, 1])])),
+    );
+    (addr, options)
+}
+
+fn text(r: Result<Vec<u8>, SupervisorError>) -> String {
+    match r {
+        Ok(out) => String::from_utf8(out).unwrap(),
+        Err(SupervisorError::PluginError(msg)) => msg,
+        Err(other) => panic!("{other}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scoped_plugin_reaches_the_proxy_only() {
+    if probe().sandbox_exec.is_none() {
+        eprintln!("sandbox-exec not present; nothing to smoke-test");
+        return;
+    }
+    let (addr, options) = server().await;
+    let p = SandboxProfile::new(testchild()).network(Network::Scoped);
+    let pl = plan(&p, probe(), Policy::default()).unwrap();
+    assert!(matches!(pl.network, NetworkIsolation::Scoped(_)));
+    let run = |req: String| {
+        let (proxy, child) = egress::start(options.clone(), EgressMode::HostLoopback).unwrap();
+        let cmd = sandboxed_command_with(&p, &pl, Some(child)).unwrap();
+        async move {
+            let r = Supervisor::new("testchild", InvokeLimits::default())
+                .invoke(cmd, req.as_bytes())
+                .await;
+            drop(proxy);
+            text(r)
+        }
+    };
+    let granted = format!("proxy:good.example:{}", addr.port());
+    assert_eq!(run(granted).await, "echoed");
+    let refused = run("proxy:evil.example:443".into()).await;
+    assert!(refused.starts_with("status=403"), "{refused}");
+    let direct = run(format!("connect:{addr}")).await;
+    assert!(direct.starts_with("errno="), "{direct}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_is_confined_to_its_project_and_the_proxy() {
+    let Some(pl) = seatbelt_agent_plan(probe(), AgentAccess::default()) else {
+        eprintln!("sandbox-exec not present; nothing to smoke-test");
+        return;
+    };
+    // Not in a temporary directory: those are writable.
+    let base = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let base = std::fs::canonicalize(base.path()).unwrap();
+    let (project, outside) = (base.join("project"), base.join("outside"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let profile = AgentProfile::new(testchild(), &project);
+    let (addr, options) = server().await;
+    let run = |req: String| {
+        let (proxy, child) = egress::start(options.clone(), EgressMode::HostLoopback).unwrap();
+        let mut cmd = std::process::Command::new(testchild());
+        confine_agent_command(&mut cmd, &profile, &pl, Some(child)).unwrap();
+        async move {
+            let r = Supervisor::new("agent", InvokeLimits::default())
+                .invoke(cmd, req.as_bytes())
+                .await;
+            drop(proxy);
+            text(r)
+        }
+    };
+    let write = |dir: &std::path::Path| format!("write:{}=x", dir.join("f").display());
+    assert_eq!(run(write(&project)).await, "written");
+    let denied = run(write(&outside)).await;
+    assert!(denied.starts_with("errno="), "{denied}");
+    assert!(!outside.join("f").exists());
+    assert_eq!(run("pty".into()).await, "pty");
+    assert_eq!(
+        run(format!("proxy:good.example:{}", addr.port())).await,
+        "echoed"
+    );
+    let direct = run(format!("connect:{addr}")).await;
+    assert!(direct.starts_with("errno="), "{direct}");
 }

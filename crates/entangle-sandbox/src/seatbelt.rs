@@ -39,7 +39,7 @@ pub const MACOS_NETWORK_READ: &[&str] = &[
 ];
 
 /// Quote `p` as an SBPL string literal, escaping `\` and `"`.
-fn quote(p: &Path) -> Result<String, SandboxError> {
+pub(crate) fn quote(p: &Path) -> Result<String, SandboxError> {
     let s = p.to_str().ok_or_else(|| {
         SandboxError::InvalidProfile(format!(
             "path {} is not UTF-8 and cannot be expressed in a Seatbelt profile",

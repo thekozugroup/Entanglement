@@ -62,6 +62,11 @@ use crate::plan::landlock_gaps;
 use crate::probe::{HostSupport, Platform};
 use crate::profile::ResourceLimits;
 
+#[cfg(unix)]
+pub(crate) mod paths;
+#[cfg(unix)]
+mod seatbelt;
+
 /// Errors raised while preparing the agent sandbox.
 #[derive(Debug, thiserror::Error)]
 pub enum AgentSandboxError {
@@ -215,6 +220,12 @@ pub enum AgentFilesystem {
         /// ABI version reported by the kernel.
         abi: u32,
     },
+    /// macOS: a Seatbelt profile that denies writing outside the writable
+    /// directories and reading the rest of the home directory.
+    Seatbelt {
+        /// The `sandbox-exec` executable.
+        path: PathBuf,
+    },
     /// No filesystem confinement on this host.
     NotConfined {
         /// Operator-facing reason.
@@ -243,7 +254,11 @@ pub struct AgentPlan {
 impl AgentPlan {
     /// Whether the filesystem allowlist is enforced.
     pub fn filesystem_confined(&self) -> bool {
-        matches!(self.filesystem, AgentFilesystem::Landlock { .. })
+        !matches!(self.filesystem, AgentFilesystem::NotConfined { .. })
+    }
+
+    fn uses_seatbelt(&self) -> bool {
+        matches!(self.filesystem, AgentFilesystem::Seatbelt { .. })
     }
 
     /// Whether any layer at all is engaged.
@@ -258,7 +273,7 @@ impl AgentPlan {
     pub fn landlock_abi(&self) -> Option<u32> {
         match self.filesystem {
             AgentFilesystem::Landlock { abi } => Some(abi),
-            AgentFilesystem::NotConfined { .. } => None,
+            AgentFilesystem::Seatbelt { .. } | AgentFilesystem::NotConfined { .. } => None,
         }
     }
 
@@ -267,11 +282,15 @@ impl AgentPlan {
     /// so a read-only file can still be emptied), the seccomp filter,
     /// `no_new_privs`, and a network that is limited to the allowed hosts. A
     /// network or Unix sockets that the user opened are the user's choice.
+    ///
+    /// On macOS the Seatbelt profile stands for all of these.
     pub fn enforces_every_layer(&self) -> bool {
-        self.landlock_abi()
+        let linux = self
+            .landlock_abi()
             .is_some_and(|abi| abi >= MIN_FULL_LANDLOCK_ABI)
             && self.seccomp
-            && self.no_new_privs
+            && self.no_new_privs;
+        (linux || self.uses_seatbelt())
             && (self.egress.is_enforced() || self.egress == EgressEnforcement::Open)
     }
 
@@ -307,6 +326,9 @@ impl AgentPlan {
             AgentFilesystem::Landlock { abi } => {
                 layers.push(format!("Landlock ABI {abi} filesystem allowlist"));
             }
+            AgentFilesystem::Seatbelt { .. } => {
+                layers.push("Seatbelt profile (not tried with real agents yet)".to_owned());
+            }
             AgentFilesystem::NotConfined { reason } => {
                 layers.push(format!("NO filesystem allowlist ({reason})"));
             }
@@ -331,10 +353,17 @@ impl AgentPlan {
         for gap in self.landlock_gaps() {
             add(gap);
         }
+        if self.uses_seatbelt() {
+            add(
+                "signals, Mach services (the keychain) and reading outside your home directory \
+                 NOT restricted",
+            );
+        }
         if self.no_new_privs && !self.seccomp {
             add("NO seccomp: socket families are NOT filtered");
         }
-        if self.unix_sockets || !self.seccomp {
+        let unix_open = self.unix_sockets || !(self.seccomp || self.uses_seatbelt());
+        if unix_open {
             add("local Unix sockets (D-Bus, ssh-agent, tmux, X11, Docker) are reachable");
         }
         match self.egress {
@@ -347,7 +376,7 @@ impl AgentPlan {
                          programs run",
                     );
                 }
-                if self.unix_sockets || !self.seccomp {
+                if unix_open {
                     add("which the agent can go around through Unix sockets");
                 }
             }
@@ -373,8 +402,8 @@ pub const MIN_FULL_LANDLOCK_ABI: u32 = 3;
 ///
 /// Linux: Landlock when the kernel has it (any ABI), the seccomp filter when
 /// available, `no_new_privs` always, and for the network a namespace, else
-/// Landlock's TCP rules. Other platforms: only the proxy variables are set
-/// (the macOS Seatbelt profile of spec §8.2 is not implemented for agents).
+/// Landlock's TCP rules. Other platforms: only the proxy variables are set;
+/// see [`seatbelt_agent_plan`] for macOS.
 pub fn agent_plan(host: &HostSupport, access: AgentAccess) -> AgentPlan {
     let unix_sockets = access.unix_sockets;
     let egress = match host.landlock_abi {
@@ -408,12 +437,31 @@ pub fn agent_plan(host: &HostSupport, access: AgentAccess) -> AgentPlan {
             },
         },
         Platform::MacOs => unconfined(
-            "the agent sandbox is implemented for Linux only; on macOS \
-             the agent runs without one",
+            "on macOS an agent is started under a Seatbelt profile only with \
+             --require-sandbox, because that profile was not tried with real agents yet",
             egress,
         ),
         Platform::Unsupported { reason } => unconfined(reason, egress),
     }
+}
+
+/// The plan for an agent under a Seatbelt profile, on macOS with
+/// `sandbox-exec`. It is not the default of [`agent_plan`]: whether each agent
+/// works under it is not known.
+pub fn seatbelt_agent_plan(host: &HostSupport, access: AgentAccess) -> Option<AgentPlan> {
+    let path = host.sandbox_exec.clone()?;
+    (host.platform == Platform::MacOs).then_some(AgentPlan {
+        filesystem: AgentFilesystem::Seatbelt { path },
+        egress: if access.open_network {
+            EgressEnforcement::Open
+        } else {
+            EgressEnforcement::Seatbelt
+        },
+        unix_sockets: access.unix_sockets,
+        seccomp: false,
+        no_new_privs: false,
+        scopes: false,
+    })
 }
 
 fn unconfined(reason: &str, egress: EgressEnforcement) -> AgentPlan {
@@ -587,7 +635,9 @@ pub fn install_roots(program: &Path) -> Vec<PathBuf> {
 /// Fails closed: an error here (a ruleset that cannot be built, a proxy that
 /// does not fit the plan) means the caller must not spawn, and a step that
 /// fails in the child fails the spawn. On other platforms than Linux only the
-/// variables are set (see [`agent_plan`]).
+/// variables are set (see [`agent_plan`]). A plan with
+/// [`AgentFilesystem::Seatbelt`] replaces `cmd` by one that starts the agent
+/// through `sandbox-exec`: set stdio after this call.
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 pub fn confine_agent_command(
     cmd: &mut std::process::Command,
@@ -598,6 +648,28 @@ pub fn confine_agent_command(
     crate::egress::check(plan.egress.mode(), egress.as_ref())?;
     if let Some(egress) = &egress {
         cmd.envs(egress.env());
+    }
+    #[cfg(unix)]
+    if let AgentFilesystem::Seatbelt { path } = &plan.filesystem {
+        let access = AgentAccess {
+            open_network: plan.egress == EgressEnforcement::Open,
+            unix_sockets: plan.unix_sockets,
+        };
+        let ports: Vec<u16> = egress
+            .iter()
+            .flat_map(|e| std::iter::once(e.proxy_port).chain(e.gateway_port))
+            .collect();
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|h| h.is_absolute())
+            .and_then(|h| std::fs::canonicalize(h).ok())
+            .ok_or_else(|| {
+                AgentSandboxError::Setup("$HOME does not name a directory".to_owned())
+            })?;
+        let granted = paths::granted(profile)?;
+        let sbpl = seatbelt::profile(&granted, &home, access, &ports)?;
+        *cmd = seatbelt::wrap(cmd, path, &sbpl);
+        return Ok(());
     }
     #[cfg(target_os = "linux")]
     crate::unix::agent::confine(cmd, profile, plan, egress)?;
@@ -800,8 +872,22 @@ mod tests {
         let p = agent_plan(&mac, DEFAULT);
         assert!(!p.filesystem_confined() && p.is_degraded());
         let d = p.describe();
-        assert!(d.contains("Linux only"), "{d}");
+        assert!(d.contains("--require-sandbox"), "{d}");
         assert!(d.contains("ignores the proxy variables"), "{d}");
+
+        // The profile for macOS, on request.
+        let p = seatbelt_agent_plan(&mac, DEFAULT).unwrap();
+        assert_eq!(p.egress, EgressEnforcement::Seatbelt);
+        assert!(p.enforces_every_layer() && p.is_degraded());
+        let d = p.describe();
+        assert!(d.contains("not tried with real agents"), "{d}");
+        assert!(d.contains("keychain") && !d.contains("Unix sockets"), "{d}");
+        let none = HostSupport {
+            sandbox_exec: None,
+            ..mac
+        };
+        assert_eq!(seatbelt_agent_plan(&none, DEFAULT), None);
+        assert_eq!(seatbelt_agent_plan(&linux(Some(7), true), DEFAULT), None);
     }
 
     #[test]
