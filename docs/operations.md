@@ -3205,7 +3205,7 @@ The daemon announces every socket the scheduler endpoint is bound to
   (checked every 5 seconds). No default route is needed.
 
 A record has one port. Of an endpoint with a socket for each family, the port
-of the IPv4 socket is announced; a socket on another port is not, and a line in
+of the IPv4 socket is announced; a socket on another port is not, and a warning in
 the log names it. If the mDNS library does not take a new record, the daemon
 logs a warning and tries again after 2 s, then after twice as long each time, at
 most 5 minutes.

@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// mDNS-SD service type for Entanglement daemons.
 pub const SERVICE_TYPE: &str = "_entangle._udp.local.";
@@ -138,7 +138,7 @@ impl Endpoint {
         let (announced, left_out): (Vec<SocketAddr>, Vec<SocketAddr>) =
             sockets.iter().partition(|socket| socket.port() == port);
         if !left_out.is_empty() {
-            info!(
+            warn!(
                 port,
                 ?left_out,
                 "mDNS announces one port, so the sockets on other ports are not announced"
@@ -273,7 +273,7 @@ impl Discovery {
     /// sockets accept connections on. Without a socket nothing is dialable.
     ///
     /// A record has one port, so sockets on another port than the first are
-    /// left out. A line in the log names them.
+    /// left out. A warning in the log names them.
     ///
     /// A concrete address is announced alone. A wildcard address is announced
     /// as every interface address of its family, and the mDNS daemon adds and
