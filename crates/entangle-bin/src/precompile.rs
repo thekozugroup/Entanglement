@@ -3,15 +3,21 @@
 //! The packages are the directories under `~/.entangle/plugins`, where
 //! `entangle plugins install` writes them by default; one written elsewhere
 //! (`--out`) is compiled when it is loaded, as before. See
-//! [`Kernel::precompile`] for the checks a package passes first.
+//! [`Kernel::plan_precompile`] for the checks a package passes first.
 //!
-//! Each call of [`Precompiler::step`] compiles at most one package, and none
-//! while a plugin call or stream is running. A package is looked at once per
-//! daemon run, and again when its files or the keyring change, so that an
-//! entry the cache's size limit evicts is not compiled again every time.
+//! Each call of [`Precompiler::step`] gives at most one package to the
+//! compiler, and none while a plugin call or stream is running. A package is
+//! looked at once per daemon run, and again when its files or the keyring
+//! change, so that an entry the cache's size limit evicts is not compiled
+//! again every time. One held back by the policy is asked about at every step.
+//!
+//! A compilation cannot be interrupted. It runs on a thread that nothing waits
+//! for at shutdown, and a marker in the cache directory records it, so that a
+//! package whose compilation ends the process is not tried again after the
+//! restart.
 
 use entangle_fsutil::FileStamp;
-use entangle_runtime::{Kernel, Precompiled};
+use entangle_runtime::{Kernel, PrecompilePlan, Precompiled};
 use entangle_signing::Keyring;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,6 +33,7 @@ pub struct Precompiler {
     keyring: PathBuf,
     seen: HashMap<PathBuf, Stamps>,
     keyring_unreadable: bool,
+    refresh_policy: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Precompiler {
@@ -39,12 +46,25 @@ impl Precompiler {
             keyring,
             seen: HashMap::new(),
             keyring_unreadable: false,
+            refresh_policy: Box::new(|| {}),
         }
     }
 
+    /// Call `refresh` at the start of each step, so that the kernel knows the
+    /// `[plugins] disabled` list as it is on disk.
+    #[must_use]
+    pub fn with_policy_refresh(mut self, refresh: impl Fn() + Send + Sync + 'static) -> Self {
+        self.refresh_policy = Box::new(refresh);
+        self
+    }
+
     /// Compile the next package that needs it, if the daemon is idle.
-    /// Returns the directory compiled.
+    /// Returns the directory given to the compiler, whatever the result.
     pub async fn step(&mut self) -> Option<PathBuf> {
+        if !self.kernel.is_idle() {
+            return None;
+        }
+        (self.refresh_policy)();
         // Read at each step, so a publisher removed since the daemon started
         // is not compiled for. A keyring that cannot be read trusts nobody.
         let keyring = match Keyring::load(&self.keyring) {
@@ -74,24 +94,69 @@ impl Precompiler {
             }
             // A file changed within the clock's resolution can keep its
             // stamp: look again at the next step.
-            if stamps.iter().flatten().all(FileStamp::is_settled) {
+            let settled = stamps.iter().flatten().all(FileStamp::is_settled);
+            let (kernel, package, keyring) =
+                (Arc::clone(&self.kernel), dir.clone(), Arc::clone(&keyring));
+            let plan = detached(move || {
+                kernel
+                    .plan_precompile(&package, &keyring)
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let mut compiled = None;
+            let outcome = match plan {
+                Ok(PrecompilePlan::Done(outcome)) => Ok(outcome),
+                Ok(PrecompilePlan::Compile(job)) => {
+                    // A call may have started since the check above.
+                    if !self.kernel.is_idle() {
+                        return None;
+                    }
+                    tracing::info!(dir = %dir.display(), "maintenance: precompiling a plugin");
+                    compiled = Some(dir.clone());
+                    match job.begin() {
+                        // Removed when this future ends or is dropped, i.e.
+                        // unless the process ends first.
+                        Ok(_attempt) => {
+                            detached(move || {
+                                entangle_core::fault::inject("precompile");
+                                if entangle_core::fault::injected("precompile-stall") {
+                                    std::thread::sleep(std::time::Duration::from_secs(600));
+                                }
+                                job.run().map_err(|e| e.to_string())
+                            })
+                            .await
+                        }
+                        Err(e) => Err(format!("cannot mark the attempt: {e}")),
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            if settled && !matches!(outcome, Ok(Precompiled::NotNow(_))) {
                 self.seen.insert(dir.clone(), stamps);
             }
-            match self.compile(dir.clone(), Arc::clone(&keyring)).await {
+            match outcome {
                 Ok(Precompiled::Compiled) => {
                     tracing::info!(dir = %dir.display(), "maintenance: precompiled a plugin");
-                    return Some(dir);
                 }
                 Ok(Precompiled::Cached) => {}
-                Ok(Precompiled::Skipped(why)) => {
+                Ok(Precompiled::Skipped(why) | Precompiled::NotNow(why)) => {
                     tracing::debug!(dir = %dir.display(), why, "maintenance: not precompiled");
                 }
+                Ok(Precompiled::Unfinished) => tracing::warn!(
+                    code = "ENTANGLE-E0928",
+                    dir = %dir.display(),
+                    "ENTANGLE-E0928: the daemon ended while it precompiled this package before; \
+                     it is not precompiled again until its component changes or is loaded"
+                ),
                 Err(error) => tracing::warn!(
                     code = "ENTANGLE-E0926",
                     dir = %dir.display(),
                     error = %error,
                     "ENTANGLE-E0926: an installed package was not precompiled"
                 ),
+            }
+            if compiled.is_some() {
+                return compiled;
             }
         }
         None
@@ -109,21 +174,27 @@ impl Precompiler {
             of(self.keyring.clone()),
         ]
     }
+}
 
-    /// Off the async worker threads, and contained: a compiler panic on one
-    /// package must not take the daemon down (and again after every restart).
-    async fn compile(&self, dir: PathBuf, keyring: Arc<Keyring>) -> Result<Precompiled, String> {
-        let kernel = Arc::clone(&self.kernel);
-        let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            runtime.block_on(entangle_core::fault::contain(async {
-                kernel.precompile(&dir, &keyring).map_err(|e| e.to_string())
-            }))
+/// Run `work` on a thread of its own that the runtime does not wait for when
+/// it shuts down (it does wait for `spawn_blocking`). A panic in it becomes an
+/// error instead of ending the daemon.
+async fn detached<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (done, result) = tokio::sync::oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::Builder::new()
+        .name("entangle-precompile".into())
+        .spawn(move || {
+            let outcome = runtime
+                .block_on(entangle_core::fault::contain(async { work() }))
+                .unwrap_or_else(|panic| Err(format!("the compiler panicked: {}", panic.message)));
+            // Nobody listens any more when the daemon is stopping.
+            let _ = done.send(outcome);
         })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|panic| format!("the compiler panicked: {}", panic.message))?
-    }
+        .map_err(|e| e.to_string())?;
+    result.await.map_err(|e| e.to_string())?
 }
 
 /// The package directories under `root`, in name order. Hidden entries are

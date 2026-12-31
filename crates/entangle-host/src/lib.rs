@@ -34,6 +34,7 @@ pub mod migrate;
 pub mod net;
 pub mod output;
 pub mod plugin;
+pub mod precompile;
 pub mod runtime_kind;
 pub mod state;
 pub mod storage;

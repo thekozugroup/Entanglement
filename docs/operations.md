@@ -429,7 +429,7 @@ canonical range table, maintained in
 | E0880–E0899 | Operator CLI flows: `config set/get/unset`, the `init` wizard and Tailscale detection (E0891: the 1.62.0 Tailscale floor, E0893: a Tailscale version that cannot be read; both also enforced by the daemon), `keys gen`, pairing UX, `install` / `uninstall` / `agent host cleanup` — see §26–§31 |
 | E0900 | I/O |
 | E0920–E0939 | Operator log and trace stores (`entangle_observability::QueryError`, `entangle logs`, `entangle trace task`; see §14d, §14e): unknown log source (E0920), a plugin name matching several plugins (E0921), an invalid log query parameter (E0922), no spans recorded for a task or trace id (E0923), an id that is neither a task UUID nor a trace id (E0924) |
-| `ENTANGLE-E0925`–`E0927` | Maintenance (§34): the log file is the daemon's output but not opened for appending, so it is not rotated (E0925); an installed package was not precompiled, with the reason (E0926); the keyring cannot be read, so nothing is precompiled (E0927). |
+| `ENTANGLE-E0925`–`E0929` | Maintenance (§34): the log file is the daemon's output but not opened for appending, so it is not rotated (E0925); an installed package was not precompiled, with the reason (E0926); the keyring cannot be read, so nothing is precompiled (E0927); the daemon ended while it precompiled a package, which is not precompiled again (E0928); the disk was too full to archive the log file, so its older part was deleted (E0929). |
 | E0940–E0949 | Plugin distribution, CLI side (`entangle-cli` `cmd::dist`, `cmd::pack`, `cmd::mirror`, `cmd::repro`) — see §13, §19: a pack holding packages from publishers not in the keyring (E0940); `entangle pack` cannot resolve or write what was asked (E0941); a floating WIT import in a plugin project (E0942); a missing, inexact, ambiguous or overridden toolchain pin, or a compiler wrapper (E0943); a damaged mirror setting (E0944); a package that is not what was asked for (E0945); a refused downgrade (E0946); an OCI publisher pin mismatch or a damaged pin file (E0947); a `--trust-pack-keys` list that is not the pack's unknown keys (E0948); an `--out` that exists and is not a package directory (E0949) |
 | E0970–E0989 | Package builds (`entangle-cli` `cmd::repro`, `cmd::build_env`, `cmd::crate_ids`) — see §19: cargo configuration outside the project that changes the build (E0970); a source date epoch that is not usable (E0971); the crate-identity step around rustc failed (E0972); a directory whose `Cargo.toml` is not a package (E0973); `verify --clone` has no recorded commit to clone (E0974) |
 | E9999 | Internal / unexpected |
@@ -3121,6 +3121,7 @@ and either the panic's `location`, `thread` and message (`panic`), or the
 | Capability broker: granting or releasing a capability (`Broker::grant`, `grant_by_key`, `release`), even when reached from a plugin's `capability.fetch` inside a plugin call | Exit 70. These are critical sections: unwinding halfway could leave the grant table inconsistent, so they are never contained. |
 | Host code reached from inside one plugin call — a wasm one-shot `run` or `start-stream` (instantiation, guest code, the host imports it calls on the polling thread), or a native plugin's supervised invocation — started through `Kernel::invoke` / `invoke_stream` (`plugins/invoke`, `compute/dispatch`, `compute stream`, work served to mesh peers) | **Contained**: logged once at `entangle::telemetry` with `code = "ENTANGLE-E0788"`, `contained = true`; that call fails with `ENTANGLE-E0788`; its store and instance are discarded; the plugin stays loaded; the daemon keeps serving. |
 | Host work a plugin call hands to another thread (WASI filesystem operations run on tokio's blocking pool) or spawns as its own task | Exit 70: the containment marker is per thread and per poll. |
+| Compiling an installed package while idle (§34) | **Contained** (`ENTANGLE-E0788`): the package is not precompiled (`ENTANGLE-E0926`). |
 | Metric components run by the submitter's verifier (`SemanticEquivalent`) | Exit 70 (not a `Kernel::invoke` call). |
 | Wasm traps, timeouts, resource-limit hits, a plugin returning an error | Not panics: the call returns its error as before. |
 
@@ -3141,7 +3142,8 @@ daemon is one process by design; this is the price of that simplicity.
 `ENTANGLE_FAULT_INJECT=<point>[,<point>…]`: `maintenance` (panic in the
 maintenance loop), `maintenance-return` (it returns early), `rpc` (panic
 handling a request), `broker` (panic in `grant_by_key`), `host-call` (panic in
-the `host-info` import). The hook exists only when `debug_assertions` are on;
+the `host-info` import), `precompile` (panic in a precompilation, which is
+contained), `precompile-stall` (it takes ten minutes). The hook exists only when `debug_assertions` are on;
 in a release build the variable has no effect.
 
 ---
@@ -3238,8 +3240,11 @@ daemon only loads entries it wrote itself:
 
 **GC.** The maintenance loop (at startup and every hour) removes entries not
 used for `aot_cache_max_unused_days` (default 30; a hit refreshes an entry's
-last use), then the least recently used entries until the cache is under
-`aot_cache_max_mb` (default 512 MiB), and partial writes older than an hour.
+last use), then entries until the cache is under `aot_cache_max_mb` (default
+512 MiB), and partial writes older than an hour. Over the size limit, entries
+that were precompiled (§34) and never loaded go first, then the least recently
+used ones. A precompiled entry that is never loaded is removed 30 days
+(`aot_cache_max_unused_days`) after it was compiled.
 Deleting `~/.entangle/aot` while the daemon is stopped is always safe; the
 next start creates a new key and cache.
 
@@ -3813,39 +3818,61 @@ There is no fallback to a wasm model on the CPU.
 
 ## 34. Maintenance
 
-`entangled` runs a maintenance loop, once at startup and then every hour:
+`entangled` runs a maintenance loop. Unless the table says otherwise, a task
+runs once at startup and then every hour:
 
 | Task | What it does |
 |---|---|
-| Log rotation | The daemon's log file, when its output is redirected to one (below). |
+| Log rotation | The daemon's log file, when its output is redirected to one (below). Checked every 60 s. |
 | AOT cache GC | §24. |
-| Precompilation | Compiles installed packages before they are first loaded (below). |
+| Precompilation | Compiles installed packages before they are first loaded (below), at most one every 60 s. |
 | Key age | Warns when `identity.key` is older than 365 days. |
 | Backup reminder | Warns until `~/.entangle/.identity_backed_up` exists (§7). |
 
-Two shorter timers drop scheduler workers not heard from for 60 s and, every
-60 s, precompile the next package.
+Scheduler workers not heard from for 60 s are dropped on a timer of 60 s.
 
 ### Precompiling installed packages
 
 A package under `~/.entangle/plugins/` (where `entangle plugins install` writes
 by default) that is not loaded is compiled into the AOT cache (§24), so its
 first load only reads the result. It is compiled, not loaded: nothing is
-registered, granted or run. At most one package is compiled per minute, and
-none while a plugin call or stream is running.
+registered, granted or run. At most one package is given to the compiler per
+minute, and none while a plugin call or stream is running.
 
 Before compiling, the daemon makes the checks a load makes: `[plugins]
 disabled`, the tier ceiling, the signature over artifact and manifest against
-`keyring.toml` as it is on disk now, the publisher named in the manifest, and
-with `[trust] require_cosign` the cosign signature.
+`keyring.toml`, the publisher named in the manifest, and with `[trust]
+require_cosign` the cosign signature. It reads `[plugins] disabled` and the
+keyring from disk each time.
 A package that fails a signature check is not given to the compiler
 (`ENTANGLE-E0926`); an unreadable keyring stops all of it (`ENTANGLE-E0927`).
 Each package is looked at once per daemon run and again when its files or the
-keyring change, so an entry the cache limits evict is not compiled again.
+keyring change, so an entry the cache limits evict is not compiled again. A
+package that is disabled, above the tier ceiling or loaded is asked about every
+minute, so it is compiled soon after that has changed.
 
-Not covered: native plugins (there is nothing to compile), packages installed
-with `--out` elsewhere, and load: "idle" means no plugin call in this daemon,
-not an idle machine. Compiles are counted in the `entangle_aot_cache_*`
+Nobody asked for this compilation, so it is bounded:
+
+- Only components up to 8 MiB whose largest function has at most 256 KiB are
+  compiled. Compiling the most expensive component tried within these limits
+  took about 1 GB of memory and 45 s. Larger ones are compiled when they are
+  loaded.
+- It uses one thread, and does not hold up the other maintenance tasks or a
+  stop of the daemon. It is not interrupted when a plugin call arrives.
+- A result is stored only if it fits under `aot_cache_max_mb`. No entry is
+  removed for it.
+- A compiler panic fails that package (`ENTANGLE-E0926`) and not the daemon.
+- If the daemon ends while it compiles a package (killed for memory, for
+  example), `~/.entangle/aot/<key>.attempt` stays behind and that component is
+  not precompiled again (`ENTANGLE-E0928`, once per daemon run). A daemon that
+  was killed for another reason at that moment has the same effect. A load of
+  the package removes the marker. Deleting the file has the same effect, and an
+  update to another Wasmtime version changes the key.
+
+Not covered: native plugins (there is nothing to compile), metrics (§11; the
+submitter compiles them when it first needs them, without the cache), packages
+installed with `--out` elsewhere, and load: "idle" means no plugin call in this
+daemon, not an idle machine. Compiles are counted in the `entangle_aot_cache_*`
 metrics. Turn it off with `entangle config set runtime.precompile_idle false`.
 
 ### Log rotation
@@ -3855,7 +3882,14 @@ launchd plist and the Homebrew service redirect it to a file, which the daemon
 rotates once it reaches 100 MiB: the content is compressed to
 `entangled.log.<unix-millis>.gz` beside it (mode `0600`), the file is truncated
 in place, and the newest 5 archives are kept. A line written between the end of
-the copy and the truncation is lost.
+the copy and the truncation is lost. The size is checked every 60 s, so the file
+can grow past 100 MiB by what is written in that time. The archives cover as
+much time as 5 times 100 MiB of log does, which is short when a peer or a plugin
+causes many lines.
+
+If the disk or the quota is too full for the compressed copy, the file is cut to
+its last 1 MiB, and the older part is lost (`ENTANGLE-E0929`). Otherwise the disk
+would stay full until somebody deletes the log.
 
 The files considered are `~/Library/Logs/entangled.log` (the plist) and the
 one named by the environment variable `ENTANGLED_LOG_FILE` (set by the Homebrew

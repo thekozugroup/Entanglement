@@ -480,6 +480,10 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             config_dir.join("plugins"),
             keyring_path.clone(),
         )
+        .with_policy_refresh({
+            let state = state.clone();
+            move || state.refresh_disabled_plugins()
+        })
     });
     let maint = MaintenanceLoop::new(Default::default())
         .with_worker_pool(state.worker_pool.clone())

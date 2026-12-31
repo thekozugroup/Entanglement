@@ -32,7 +32,7 @@ use std::time::Instant;
 use tracing::Instrument as _;
 
 mod precompile;
-pub use precompile::Precompiled;
+pub use precompile::{PrecompileJob, PrecompilePlan, Precompiled};
 
 /// The topic every [`LifecycleEvent`] is published on.
 const LIFECYCLE_TOPIC: &str = "runtime.plugin.lifecycle";
@@ -2221,7 +2221,7 @@ async fn joined<T: Send + 'static>(
     }
 }
 
-/// Steps 2 and 2b of a load, which [`Kernel::precompile`] makes too.
+/// Steps 2 and 2b of a load, which [`Kernel::plan_precompile`] makes too.
 ///
 /// The signature bundle beside the artifact must verify over the artifact and
 /// manifest bytes against `keyring`, and the verifying key must be the
