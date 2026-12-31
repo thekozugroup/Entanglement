@@ -124,8 +124,8 @@ num_cpus = "1"
 # this workspace. Only the features the host uses: without `gc` and `threads` a
 # component that uses `externref`, shared memory or atomics is refused at load.
 wasmtime = { version = "36.0.25", default-features = false, features = [
-    "async", "component-model", "cranelift", "demangle", "parallel-compilation",
-    "runtime", "std",
+    "async", "component-model", "cranelift", "parallel-compilation", "runtime",
+    "std",
 ] }
 wasmtime-wasi = { version = "36.0.25", default-features = false }
 wit-parser = "0.245"

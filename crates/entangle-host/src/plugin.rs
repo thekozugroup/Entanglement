@@ -6,11 +6,10 @@ use crate::engine::{HostEngine, EPOCH_TICK_MS};
 use crate::errors::HostError;
 use crate::state::{guest_store, HostState, ResourceLimits};
 use entangle_types::{plugin_id::PluginId, tier::Tier};
-use std::fmt::Write as _;
 use std::future::Future;
 use std::time::{Duration, Instant};
 use wasmtime::component::Component;
-use wasmtime::{Trap, UpdateDeadline, WasmBacktrace};
+use wasmtime::{Trap, UpdateDeadline};
 
 /// Extra wall-clock slack, beyond `timeout_ms`, granted to the tokio backstop
 /// timeout. The (precise) epoch deadline normally fires first; the backstop
@@ -540,71 +539,14 @@ fn is_resource_limit_error(err: &anyhow::Error) -> bool {
     })
 }
 
-/// Most frames of a guest's call stack that an error message shows.
-const MAX_BACKTRACE_FRAMES: usize = 20;
-
-/// Keep only the innermost [`MAX_BACKTRACE_FRAMES`] frames of the backtrace in
-/// `err`. A guest decides how deep it recurses, wasmtime 36 records every frame,
-/// and the text goes into logs and to the caller. The error below the
-/// backtrace stays a [`Trap`] if it is one.
-fn limit_backtrace(err: anyhow::Error) -> anyhow::Error {
-    let Some(trace) = err.downcast_ref::<WasmBacktrace>() else {
-        return err;
-    };
-    let hidden = trace.frames().len().saturating_sub(MAX_BACKTRACE_FRAMES);
-    if hidden == 0 {
-        return err;
-    }
-    // The heading, then one line for each frame.
-    let shown = |text: &dyn std::fmt::Display| {
-        let mut out = FirstLines {
-            text: String::new(),
-            left: 1 + MAX_BACKTRACE_FRAMES,
-        };
-        // An error only means that the rest was left out.
-        let _ = write!(out, "{text}");
-        out.text
-    };
-    let text = format!("{}\n  ... {hidden} more frames", shown(trace));
-    match err.downcast_ref::<Trap>() {
-        Some(trap) => anyhow::Error::new(*trap),
-        None => {
-            let causes: Vec<String> = err.chain().skip(1).map(|cause| shown(&cause)).collect();
-            anyhow::Error::msg(causes.join(": "))
-        }
-    }
-    .context(text)
-}
-
-/// Keeps the first `left` lines written to it and then stops the formatting.
-struct FirstLines {
-    text: String,
-    left: usize,
-}
-
-impl std::fmt::Write for FirstLines {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        for c in s.chars() {
-            if c == '\n' {
-                self.left -= 1;
-                if self.left == 0 {
-                    return Err(std::fmt::Error);
-                }
-            }
-            self.text.push(c);
-        }
-        Ok(())
-    }
-}
-
 /// Classify an error from `instantiate_async`.
 pub(crate) fn classify_instantiate_error(err: anyhow::Error, timeout_ms: u64) -> HostError {
     if matches!(err.downcast_ref::<Trap>(), Some(Trap::Interrupt)) {
         HostError::Timeout(timeout_ms)
     } else if is_resource_limit_error(&err) {
-        HostError::ResourceExhausted(limit_backtrace(err))
+        HostError::ResourceExhausted(err)
     } else {
-        HostError::Instantiate(limit_backtrace(err))
+        HostError::Instantiate(err)
     }
 }
 
@@ -615,9 +557,9 @@ pub(crate) fn classify_call_error(err: anyhow::Error, timeout_ms: u64) -> HostEr
         // this store's per-invocation deadline.
         HostError::Timeout(timeout_ms)
     } else if is_resource_limit_error(&err) {
-        HostError::ResourceExhausted(limit_backtrace(err))
+        HostError::ResourceExhausted(err)
     } else {
-        HostError::Trap(limit_backtrace(err))
+        HostError::Trap(err)
     }
 }
 
@@ -671,28 +613,28 @@ mod tests {
         f.call_async(&mut store, ()).await
     }
 
-    /// A guest that recurses until its stack is used up reports a bounded
-    /// message, and the cause stays a trap.
+    /// A guest chooses how deep it recurses and how its functions are called.
+    /// The error says which trap ended the guest, and holds none of that.
     #[tokio::test]
-    async fn a_deep_guest_stack_gives_a_short_error() {
-        let err = call_f::<()>(
+    async fn the_call_stack_of_a_guest_is_not_in_the_error() {
+        let name = "deep".repeat(2_500);
+        let err = call_f::<()>(&format!(
             r#"(component
-                 (core module $m (func $f (export "f") (call $f) (call $f)))
+                 (core module $m
+                   (func ${name} (export "f") (call ${name}) (call ${name})))
                  (core instance $i (instantiate $m))
-                 (func (export "f") (canon lift (core func $i "f"))))"#,
-        )
+                 (func (export "f") (canon lift (core func $i "f"))))"#
+        ))
         .await
         .unwrap_err();
-        let frames = err.downcast_ref::<WasmBacktrace>().unwrap().frames().len();
-        assert!(frames > 1_000, "the guest did not recurse: {frames}");
+        assert!(err.downcast_ref::<wasmtime::WasmBacktrace>().is_none());
         let HostError::Trap(err) = classify_call_error(err, 1) else {
             panic!("not a trap");
         };
         assert_eq!(err.downcast_ref::<Trap>(), Some(&Trap::StackOverflow));
         let text = format!("{err:?}");
-        assert!(text.contains("wasm backtrace"), "{text}");
-        assert!(text.contains(&format!("{} more frames", frames - MAX_BACKTRACE_FRAMES)));
-        assert!(text.lines().count() < MAX_BACKTRACE_FRAMES + 10, "{text}");
+        assert!(text.contains("call stack exhausted"), "{text}");
+        assert!(text.len() < 1_000, "{} bytes", text.len());
     }
 
     /// What one host call takes over from a guest is bounded below the memory

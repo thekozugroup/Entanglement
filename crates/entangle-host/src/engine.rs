@@ -71,6 +71,10 @@ impl HostEngine {
         cfg.consume_fuel(false);
         cfg.epoch_interruption(true);
         cfg.max_wasm_stack(MAX_WASM_STACK_BYTES);
+        // wasmtime 36 records every frame of a guest's call stack with the
+        // name of its function, and has no limit for either. The guest chooses
+        // both, so an error names the trap and not the stack.
+        cfg.wasm_backtrace(false);
         let engine = Engine::new(&cfg).context("create wasmtime engine")?;
 
         // Build the linker once: WASI p2 + entangle:plugin imports. This was
