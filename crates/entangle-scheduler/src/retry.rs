@@ -9,9 +9,10 @@
 //! * [`RetryCause::LostAfterSend`] — the transport failed **after the
 //!   request was sent and before any answer arrived**
 //!   ([`RouteError::Failed`], `ENTANGLE-E0432`): the worker crashed, was
-//!   restarted, or the connection to it was lost mid-task. That includes a
-//!   worker that sent nothing for [`crate::remote::WORKER_SILENCE`]
-//!   (`E0328`, `E0329`): it is frozen, or behind a network that drops
+//!   restarted, or the connection to it was lost mid-task;
+//! * [`RetryCause::Silent`] — the worker sent nothing for
+//!   [`crate::remote::worker_silence`] after the request was sent (`E0432`
+//!   with `E0328` or `E0329`): it is frozen, or behind a network that drops
 //!   everything without an error;
 //! * [`RetryCause::Unreachable`] — the peer was lost: no transport could
 //!   connect to it ([`RouteError::Unreachable`], `E0431`), or no transport
@@ -33,6 +34,8 @@
 //! lost is cancelled on its worker with a `Cancel` control frame (waited
 //! for, bounded by [`crate::dispatcher::CANCEL_TIMEOUT`]): only the
 //! connection may have been lost, and the worker may still run that copy.
+//! After [`RetryCause::Silent`] the frame is sent too, but the retry does
+//! not wait for it: a worker that is silent does not answer it either.
 //!
 //! # Where a retry goes
 //!
@@ -72,6 +75,9 @@ pub enum RetryCause {
     /// The transport failed after the request was sent and before any
     /// answer arrived: the worker crashed or the connection was lost.
     LostAfterSend,
+    /// The worker sent nothing for too long after the request was sent; the
+    /// connection reported no error.
+    Silent,
     /// The peer could not be reached at all; nothing was delivered.
     Unreachable,
     /// A stalled stream was preempted to be reassigned (streams only).
@@ -82,7 +88,7 @@ impl RetryCause {
     /// Metric label (`entangle_scheduler_retries_total{cause}`).
     pub const fn label(self) -> &'static str {
         match self {
-            Self::LostAfterSend => "lost_after_send",
+            Self::LostAfterSend | Self::Silent => "lost_after_send",
             Self::Unreachable => "unreachable",
             Self::Stalled => "stalled",
         }
@@ -91,7 +97,7 @@ impl RetryCause {
     /// Whether a retry may go back to the worker that failed (only when no
     /// other is eligible): only one that may have restarted.
     pub const fn may_return_to_same_worker(self) -> bool {
-        matches!(self, Self::LostAfterSend)
+        matches!(self, Self::LostAfterSend | Self::Silent)
     }
 }
 

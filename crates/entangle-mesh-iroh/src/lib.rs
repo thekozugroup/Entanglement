@@ -96,7 +96,7 @@ pub use crate::admission::{
     CLOSE_NO_LONGER_ALLOWED,
 };
 pub use crate::error::{MeshIrohError, REFUSED_CODE};
-pub use crate::exchange::{ExchangeLimits, Progress};
+pub use crate::exchange::{ExchangeLimits, Progress, ProgressFor};
 pub use crate::peer::{format_node_addr, parse_node_addr, parse_relay_url, HostAddr, IrohPeer};
 pub use crate::stream::{
     duplex_pair, FramedRecv, FramedSend, FramedStream, DEFAULT_DUPLEX_BUFFER, STREAM_ABANDONED,
@@ -172,7 +172,8 @@ pub struct MeshIrohConfig {
     /// Deadline for [`MeshTransport::connect`].
     pub connect_timeout: Duration,
     /// Deadline for one [`MeshConn::request`] round-trip. Requests with their
-    /// own limits ([`MeshConn::request_within`]) do not use it.
+    /// own limits ([`MeshConn::request_within`]) do not use it. Also how long
+    /// a requester may take no byte of an answer ([`MeshRequest::respond`]).
     pub request_timeout: Duration,
     /// Per-frame payload cap. Clamped to [`MAX_FRAME_BYTES`]; a smaller value
     /// is honoured, a larger one is not.

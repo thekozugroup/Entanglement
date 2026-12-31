@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const HELLO: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
+const STRESS: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/stress.wasm");
 const STREAM_PROBE: &[u8] =
     include_bytes!("../../entangle-host/tests/fixtures/stream-caps-probe.wasm");
 
@@ -284,6 +285,34 @@ async fn calls_keep_a_plugin_from_idling_out() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(k.is_instantiated(&id), Some(true));
     }
+}
+
+/// A caller that goes away stops the plugin. The call still ends for the
+/// observers: `Idled` follows `Activated`, and it is counted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_call_is_idled_and_counted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let kp = IdentityKeyPair::generate();
+    write_package(tmp.path(), &kp, "stress", STRESS, "");
+    let reg = Registry::new();
+    let k = std::sync::Arc::new(kernel(&kp, &reg));
+    let id = k.load_plugin_from_dir(tmp.path()).await.unwrap();
+    let mut sub = k.bus().subscribe();
+    let limit = Duration::from_secs(30);
+
+    let call = {
+        let (k, id) = (k.clone(), id.clone());
+        tokio::spawn(async move { k.invoke(&id, b"spin:60000", 120_000).await })
+    };
+    until_phase(&mut sub, &id, LifecyclePhase::Activated, limit).await;
+    call.abort();
+    assert!(call.await.unwrap_err().is_cancelled());
+    let between = until_phase(&mut sub, &id, LifecyclePhase::Idled, limit).await;
+    assert_eq!(between, []);
+
+    let plugin = id.to_string();
+    let labels = [("plugin", plugin.as_str()), ("outcome", "cancelled")];
+    assert_eq!(reg.value(names::PLUGIN_INVOCATIONS, &labels), Some(1.0));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -23,7 +23,7 @@ use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use entangle_mesh_iroh::{
-    IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, ALPN_SCHEDULER, ALPN_STREAM,
+    ExchangeLimits, IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, ALPN_SCHEDULER, ALPN_STREAM,
 };
 use entangle_mesh_tailscale::{
     AclMode, AddressPolicy, LivenessSnapshot, MeshTailscale, MeshTailscaleConfig, PeerAllowlist,
@@ -38,7 +38,7 @@ use entangle_scheduler::stream::frame::{decode_frame, Frame};
 use entangle_scheduler::stream::{
     verify_transcript, ChunkPoll, Reason, Side, StreamError, StreamOptions, StreamOutcome,
 };
-use entangle_scheduler::transport::DialTarget;
+use entangle_scheduler::transport::{AttemptCell, DialTarget, RouteError};
 use entangle_scheduler::wire::{decode_response, RemoteErrorCode, RemoteOutcome};
 use entangle_scheduler::{
     CapabilityGate, DispatchError, Dispatcher, IrohLink, PeerDirectory, RemoteDispatch,
@@ -943,12 +943,37 @@ impl RequestHandler for SlowEcho {
     }
 }
 
+/// Send `payload` as a task and not as a control frame, which has places of
+/// its own.
+async fn request_as_task(
+    router: &TransportRouter,
+    peer: PeerId,
+    payload: &[u8],
+) -> Result<(Vec<u8>, TransportKind), RouteError> {
+    let limits = ExchangeLimits {
+        total: Duration::from_secs(60),
+        silence: None,
+        max_response_bytes: 1024,
+        progress_frame: Some(b"still running".to_vec()),
+    };
+    let build = || payload.to_vec();
+    router
+        .request_within(
+            peer,
+            &build,
+            None,
+            &AttemptCell::default(),
+            None,
+            Some(&limits),
+        )
+        .await
+}
+
 /// The tailnet carries one request per connection, and its listener caps
 /// handshakes in flight per source (8) and connections per peer (16). A
-/// burst of concurrent tasks to one peer — ordinary scheduler concurrency,
-/// which iroh carries on one connection — waits for those slots on the
-/// submitting side instead of failing with `connection limit` or a dropped
-/// handshake.
+/// burst of concurrent tasks to one peer, which is ordinary scheduler
+/// concurrency, waits for those slots on the submitting side instead of
+/// failing with `connection limit` or a dropped handshake.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_burst_of_concurrent_requests_over_the_tailnet_all_complete() {
     let a = Submitter::start().await;
@@ -971,7 +996,7 @@ async fn a_burst_of_concurrent_requests_over_the_tailnet_all_complete() {
     let burst: Vec<_> = (0..24u8)
         .map(|i| {
             let router = Arc::clone(&router);
-            tokio::spawn(async move { router.request(b_id, &[i], None).await })
+            tokio::spawn(async move { request_as_task(&router, b_id, &[i]).await })
         })
         .collect();
     for (i, request) in burst.into_iter().enumerate() {
@@ -984,7 +1009,7 @@ async fn a_burst_of_concurrent_requests_over_the_tailnet_all_complete() {
 }
 
 /// A tailnet stream holds its connection slot for its whole life: with one
-/// slot per peer, a request to the same peer waits until the stream ends,
+/// slot per peer, a task to the same peer waits until the stream ends,
 /// then goes through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tailnet_stream_holds_its_connection_slot_until_it_ends() {
@@ -1019,7 +1044,7 @@ async fn a_tailnet_stream_holds_its_connection_slot_until_it_ends() {
     let pending = {
         let router = Arc::clone(&router);
         let peer = b.peer_id;
-        tokio::spawn(async move { router.request(peer, b"\xff not a frame", None).await })
+        tokio::spawn(async move { request_as_task(&router, peer, b"\xff not a frame").await })
     };
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(

@@ -1003,9 +1003,13 @@ impl Dispatcher {
                     rejected.push(replica);
                     // Lost after the request was sent: the worker may still
                     // be running this copy (only the connection was lost).
-                    // Tell it to stop before anything else is tried — never
-                    // run a second copy next to an orphaned first one.
-                    let lost = cause == Some(RetryCause::LostAfterSend) && !answered_invalid;
+                    // Tell it to stop before anything else is tried, so that
+                    // no second copy runs next to an orphaned first one. A
+                    // worker that is silent is told as well, but nothing
+                    // waits for its answer, which is not likely to come.
+                    let silent = cause == Some(RetryCause::Silent);
+                    let lost = (silent || cause == Some(RetryCause::LostAfterSend))
+                        && !answered_invalid;
                     if !running.is_empty() {
                         if lost {
                             self.cancel_remote(failed_peer, run.task_id);
@@ -1017,7 +1021,7 @@ impl Dispatcher {
                     let may_retry = retries + 1 < u32::from(ctx.task.retry.attempts())
                         && Instant::now() < ctx.deadline;
                     if lost {
-                        if may_retry {
+                        if may_retry && !silent {
                             self.cancel_now(failed_peer, run.task_id).await;
                         } else {
                             self.cancel_remote(failed_peer, run.task_id);

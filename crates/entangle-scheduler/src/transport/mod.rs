@@ -40,7 +40,9 @@
 //!   ([`TransportRouter::with_connect_backoff`]), so a dead route is not
 //!   dialled first, and waited on, by every request. It is demoted, not
 //!   dropped: it is still tried when the others fail, and a success over it
-//!   restores its place;
+//!   restores its place. A candidate on which the request only waited for
+//!   one of this node's own places ([`IrohSlots`]) did not fail and is not
+//!   moved;
 //! * anything after that — an application-level answer, even a refusal, or
 //!   a transport failure once the request may have been delivered — is
 //!   final: it is never retried on another transport, so a request is
@@ -224,6 +226,14 @@ pub enum LinkError {
     /// is merely slow). Never retried elsewhere; a scheduler retry treats it
     /// as a timeout, not as a lost peer ([`crate::retry`]).
     TimedOut(String),
+    /// The request was sent and then nothing was heard from the peer for the
+    /// silence limit of the exchange ([`ExchangeLimits::silence`]). Never
+    /// retried elsewhere; a scheduler retry treats the peer as lost.
+    Silent(String),
+    /// Every place this node allows itself for requests to the peer stayed
+    /// taken for the time given here. Nothing was sent, and nothing is wrong
+    /// with the peer or the transport.
+    NoPlace(Duration),
 }
 
 /// Builds the bytes of one request for one attempt: called by the link
@@ -252,6 +262,7 @@ pub struct Outbound<'a> {
     build: BuildFrame<'a>,
     connecting: Connecting,
     limits: Option<&'a ExchangeLimits>,
+    attempt: Option<&'a AttemptCell>,
 }
 
 impl std::fmt::Debug for Outbound<'_> {
@@ -269,7 +280,15 @@ impl<'a> Outbound<'a> {
             build,
             connecting: Connecting::default(),
             limits: None,
+            attempt: None,
         }
+    }
+
+    /// Note in `attempt` what this one is doing.
+    #[must_use]
+    fn noted_in(mut self, attempt: &'a AttemptCell) -> Self {
+        self.attempt = Some(attempt);
+        self
     }
 
     /// Run the exchange under `limits` once the connection is set up,
@@ -284,6 +303,21 @@ impl<'a> Outbound<'a> {
     /// timeout.
     pub const fn limits(&self) -> Option<&'a ExchangeLimits> {
         self.limits
+    }
+
+    /// Whether this is a task, whose answer can take long, and not a control
+    /// frame, which is answered at once: a task expects progress frames.
+    pub fn is_task(&self) -> bool {
+        self.limits.is_some_and(|l| l.progress_frame.is_some())
+    }
+
+    /// The link starts (`true`) or stops waiting for one of the places this
+    /// node allows itself for requests to the peer. An attempt that ends
+    /// meanwhile is not a failure of the transport.
+    pub fn waiting_for_place(&self, waiting: bool) {
+        if let Some(attempt) = self.attempt {
+            attempt.waiting.store(waiting, Ordering::Relaxed);
+        }
     }
 
     /// The connection is set up and nothing has been sent: build the frame
@@ -607,16 +641,26 @@ pub struct RoutePlan {
 /// The transport an in-flight request is on, readable by its caller even if
 /// the request is abandoned at a deadline.
 #[derive(Debug, Default)]
-pub struct AttemptCell(AtomicU8);
+pub struct AttemptCell {
+    transport: AtomicU8,
+    waiting: AtomicBool,
+}
 
 impl AttemptCell {
     fn set(&self, kind: TransportKind) {
-        self.0.store(kind.to_u8(), Ordering::Relaxed);
+        self.transport.store(kind.to_u8(), Ordering::Relaxed);
+        self.waiting.store(false, Ordering::Relaxed);
     }
 
     /// The transport last attempted, if any.
     pub fn get(&self) -> Option<TransportKind> {
-        TransportKind::from_u8(self.0.load(Ordering::Relaxed))
+        TransportKind::from_u8(self.transport.load(Ordering::Relaxed))
+    }
+
+    /// Whether the request waits for one of this node's own places to the
+    /// peer ([`Outbound::waiting_for_place`]), so that nothing is sent yet.
+    pub fn waits_for_place(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed)
     }
 }
 
@@ -1011,20 +1055,25 @@ impl TransportRouter {
         }
         let mut queue = queue(candidates);
         let mut failures = Vec::new();
+        let mut no_place = None;
         while let Some(next) = queue.pop_front() {
             let (link, target) = (next.link, next.target);
             let kind = link.kind();
             attempt.set(kind);
             let left = budget.map(|b| b.saturating_sub(started.elapsed()));
             let limit = self.connect_limit(next.retry, &queue, left);
-            let outbound = Outbound::new(frame).within(limits);
+            let outbound = Outbound::new(frame).within(limits).noted_in(attempt);
             let sent = link.request(&target, &outbound);
             let result = match within_setup(sent, &outbound.connecting, limit).await {
                 Attempted::Done(result) => result,
                 Attempted::Cut(limit) => {
-                    let why = format!("not connected within {}ms", limit.as_millis());
+                    let why = if attempt.waits_for_place() {
+                        format!("no free place within {}ms", limit.as_millis())
+                    } else {
+                        self.note_connect(peer, kind, true, only);
+                        format!("not connected within {}ms", limit.as_millis())
+                    };
                     tracing::debug!(%peer, transport = kind.as_str(), error = %why, "mesh: connect deadline passed, trying the next transport");
-                    self.note_connect(peer, kind, true, only);
                     failures.push((kind, why));
                     queue.push_back(Next {
                         link,
@@ -1049,6 +1098,13 @@ impl TransportRouter {
                     self.note_connect(peer, kind, true, only);
                     failures.push((kind, why));
                 }
+                Err(LinkError::NoPlace(waited)) => {
+                    no_place = Some(RouteError::NoPlace {
+                        peer,
+                        transport: kind,
+                        waited,
+                    });
+                }
                 Err(LinkError::FrameTooLarge { declared, max }) => {
                     return Err(RouteError::FrameTooLarge {
                         peer,
@@ -1063,6 +1119,16 @@ impl TransportRouter {
                         transport: kind,
                         reason,
                         timed_out: false,
+                        silent: false,
+                    })
+                }
+                Err(LinkError::Silent(reason)) => {
+                    return Err(RouteError::Failed {
+                        peer,
+                        transport: kind,
+                        reason,
+                        timed_out: false,
+                        silent: true,
                     })
                 }
                 Err(LinkError::TimedOut(reason)) => {
@@ -1071,11 +1137,12 @@ impl TransportRouter {
                         transport: kind,
                         reason,
                         timed_out: true,
+                        silent: false,
                     })
                 }
             }
         }
-        Err(unreachable(peer, failures))
+        Err(no_place.unwrap_or_else(|| unreachable(peer, failures)))
     }
 
     /// Validate `task` (ATC-INT-4), check its policy trusts `peer`, and open
@@ -1107,6 +1174,7 @@ impl TransportRouter {
         }
         let mut queue = queue(candidates);
         let mut failures = Vec::new();
+        let mut no_place = None;
         while let Some(next) = queue.pop_front() {
             let (link, target) = (next.link, next.target);
             let kind = link.kind();
@@ -1147,6 +1215,13 @@ impl TransportRouter {
                     self.note_connect(peer, kind, true, None);
                     failures.push((kind, why));
                 }
+                Err(LinkError::NoPlace(waited)) => {
+                    no_place = Some(RouteError::NoPlace {
+                        peer,
+                        transport: kind,
+                        waited,
+                    });
+                }
                 Err(LinkError::FrameTooLarge { declared, max }) => {
                     self.count_stream("transport_error", Some(kind));
                     return Err(StreamError::Transport(
@@ -1159,7 +1234,11 @@ impl TransportRouter {
                         .to_string(),
                     ));
                 }
-                Err(LinkError::Transport(reason)) | Err(LinkError::TimedOut(reason)) => {
+                Err(
+                    LinkError::Transport(reason)
+                    | LinkError::Silent(reason)
+                    | LinkError::TimedOut(reason),
+                ) => {
                     self.count_stream("transport_error", Some(kind));
                     return Err(StreamError::Transport(
                         RouteError::Failed {
@@ -1167,13 +1246,14 @@ impl TransportRouter {
                             transport: kind,
                             reason,
                             timed_out: false,
+                            silent: false,
                         }
                         .to_string(),
                     ));
                 }
             }
         }
-        let err = unreachable(peer, failures);
+        let err = no_place.unwrap_or_else(|| unreachable(peer, failures));
         self.count_stream("transport_error", err.transport());
         Err(StreamError::Transport(err.to_string()))
     }

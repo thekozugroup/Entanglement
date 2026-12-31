@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -18,8 +18,8 @@ use crate::admission::{
     CLOSE_NO_LONGER_ALLOWED,
 };
 use crate::error::MeshIrohError;
-use crate::exchange::{self, Activity, ExchangeLimits, Progress, Watched};
-use crate::framing::{read_frame, read_frame_within, write_frame};
+use crate::exchange::{self, Activity, ExchangeLimits, ProgressFor, Watched};
+use crate::framing::{read_frame, read_frame_within, write_frame, MIN_BODY_RATE};
 use crate::peer::IrohPeer;
 use crate::stream::FramedStream;
 use crate::{MeshIrohConfig, MeshTransport};
@@ -30,6 +30,33 @@ use crate::{MeshIrohConfig, MeshTransport};
 /// Bounds memory: a peer cannot queue unboundedly many connections; past
 /// this many, new connections on that ALPN are closed as busy.
 const ROUTED_QUEUE_DEPTH: usize = 64;
+
+/// Streams a peer may have open at the same time on one connection. An
+/// exchange and a stream task use one each.
+const MAX_PEER_STREAMS: u32 = 4;
+
+/// Bytes a peer may send on one stream before this side reads them: enough
+/// for 12.5 MB/s at a round trip of 100 ms.
+const STREAM_WINDOW: u32 = 1_250_000;
+
+/// Bytes a peer may send on one connection before this side reads them. This
+/// is what a connection can hold of data that nobody reads. It has room for
+/// every stream to be full, so that unread streams do not keep the one that
+/// is being read from receiving data.
+const CONNECTION_WINDOW: u32 = MAX_PEER_STREAMS * STREAM_WINDOW;
+
+/// The flow control of every connection, inbound and outbound. It bounds what
+/// one peer can make this node hold, whatever is read of it. Unidirectional
+/// streams and datagrams are not part of any protocol here and are refused.
+fn flow_control() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(MAX_PEER_STREAMS.into())
+        .max_concurrent_uni_streams(0u32.into())
+        .stream_receive_window(STREAM_WINDOW.into())
+        .receive_window(CONNECTION_WINDOW.into())
+        .datagram_receive_buffer_size(None)
+        .build()
+}
 
 /// A live `mesh.iroh` transport.
 ///
@@ -179,6 +206,7 @@ impl MeshIroh {
             .secret_key(secret)
             .alpns(config.accepted_alpns())
             .relay_mode(relay_mode)
+            .transport_config(flow_control())
             // Replace iroh's default `0.0.0.0` + `[::]` sockets with exactly
             // the address the operator configured, so `bind` means bind.
             .clear_ip_transports()
@@ -689,6 +717,7 @@ impl MeshConn {
             send,
             peer: self.remote_peer_id,
             max_frame_bytes: self.max_frame_bytes,
+            stall_limit: self.request_timeout,
         }))
     }
 
@@ -743,6 +772,7 @@ impl MeshConn {
             send,
             peer: self.remote_peer_id,
             max_frame_bytes: self.max_frame_bytes,
+            stall_limit: self.request_timeout,
         }))
     }
 
@@ -871,6 +901,7 @@ pub struct MeshRequest {
     send: SendStream,
     peer: PeerId,
     max_frame_bytes: usize,
+    stall_limit: Duration,
 }
 
 impl MeshRequest {
@@ -889,14 +920,28 @@ impl MeshRequest {
         std::mem::take(&mut self.payload)
     }
 
-    /// Send a frame that is not the answer (see [`Progress`]).
+    /// Send a frame that is not the answer (see [`Progress`](crate::Progress)).
     pub(crate) async fn send_progress(&mut self, frame: &[u8]) -> Result<(), MeshIrohError> {
         write_frame(&mut self.send, frame, self.max_frame_bytes).await
     }
 
-    /// Send the framed response and finish the stream.
+    /// Send the framed response and finish the stream. Fails once the
+    /// requester has taken no byte of it for the config's `request_timeout`,
+    /// or has taken it slower than 64 KiB per second after that time.
+    ///
+    /// Bytes in this side's send buffer count as taken; they are dropped
+    /// with the connection.
     pub async fn respond(mut self, payload: &[u8]) -> Result<(), MeshIrohError> {
-        write_frame(&mut self.send, payload, self.max_frame_bytes).await?;
+        let stalled = self.stall_limit;
+        let total = stalled + Duration::from_secs((payload.len() / MIN_BODY_RATE) as u64);
+        let activity = Activity::new(Some(stalled));
+        let mut stream = Watched::new(&mut self.send, &activity);
+        tokio::select! {
+            biased;
+            sent = write_frame(&mut stream, payload, self.max_frame_bytes) => sent?,
+            _ = activity.silent() => return Err(MeshIrohError::RequestTimeout(stalled)),
+            () = tokio::time::sleep(total) => return Err(MeshIrohError::RequestTimeout(total)),
+        }
         self.send
             .finish()
             .map_err(|e| MeshIrohError::Stream(format!("finishing response stream: {e}")))?;
@@ -928,18 +973,19 @@ pub type Refuse = Arc<dyn Fn(PeerId) -> Option<Vec<u8>> + Send + Sync>;
 
 /// [`serve`] for handlers whose answer may take long.
 ///
-/// With `progress`, its frame is sent to the requester each time its
-/// interval passes before the handler is done, and the handler's future is
-/// dropped as soon as the requester is seen to be gone: the connection was
-/// closed or has timed out, or the requester gave the exchange up. The
-/// requester must expect the frame ([`ExchangeLimits::progress_frame`]).
+/// `progress` is asked for each request. With a [`Progress`](crate::Progress),
+/// its frame is sent to the requester each time its interval passes before
+/// the handler is done, and the handler's future is dropped as soon as the
+/// requester is seen to be gone: the connection was closed or has timed out,
+/// or the requester gave the exchange up. The requester must expect the frame
+/// ([`ExchangeLimits::progress_frame`]).
 ///
 /// With `refuse`, a peer that may connect but not make requests is answered
 /// without its request, which can be large, being read. The handler must
 /// still check each request itself: the peer can lose the right meanwhile.
 pub async fn serve_with_progress<H, F>(
     transport: std::sync::Arc<MeshIroh>,
-    progress: Option<Progress>,
+    progress: Option<ProgressFor>,
     refuse: Option<Refuse>,
     handler: H,
 ) where
@@ -966,6 +1012,7 @@ pub async fn serve_with_progress<H, F>(
                 match next {
                     Ok(Next::Request(mut req)) => {
                         let peer = req.peer_id();
+                        let progress = progress.as_ref().and_then(|p| p(peer, req.payload()));
                         let work = handler(peer, req.take_payload());
                         if let Err(e) = exchange::answer(&conn, req, work, progress.as_ref()).await
                         {

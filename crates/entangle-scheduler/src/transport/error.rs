@@ -1,4 +1,4 @@
-//! Transport-selection errors (`ENTANGLE-E0430`–`E0449`).
+//! Transport-selection errors (`ENTANGLE-E0430`–`E0449`, and `E0332`).
 //!
 //! These say *which* transports were considered for a peer and why each one
 //! did not carry the request. The dispatcher wraps them in
@@ -60,6 +60,26 @@ pub enum RouteError {
         /// timeout — final — rather than as a lost peer
         /// ([`crate::retry`]).
         timed_out: bool,
+        /// The peer sent nothing for too long
+        /// ([`super::LinkError::Silent`]); the connection reported no error.
+        silent: bool,
+    },
+
+    /// `ENTANGLE-E0332` — this node already had as many requests open to the
+    /// peer as it allows itself, and none of them ended in time. Nothing was
+    /// sent, and it says nothing about the peer.
+    #[error(
+        "ENTANGLE-E0332: this node's own limit of requests open at the same time to peer {peer} \
+         over mesh.{transport} was reached, and none of them ended within {}ms; nothing was sent",
+        .waited.as_millis()
+    )]
+    NoPlace {
+        /// The peer.
+        peer: PeerId,
+        /// The transport whose places were all taken.
+        transport: TransportKind,
+        /// How long the request waited for a place.
+        waited: std::time::Duration,
     },
 
     /// `ENTANGLE-E0433` — a frame (ours, or the peer's answer) was over the
@@ -98,12 +118,13 @@ pub enum RouteError {
 }
 
 impl RouteError {
-    /// The stable `ENTANGLE-E043x` code.
+    /// The stable `ENTANGLE-Exxxx` code.
     pub const fn code(&self) -> &'static str {
         match self {
             Self::NoRoute { .. } => "ENTANGLE-E0430",
             Self::Unreachable { .. } => "ENTANGLE-E0431",
             Self::Failed { .. } => "ENTANGLE-E0432",
+            Self::NoPlace { .. } => "ENTANGLE-E0332",
             Self::FrameTooLarge { .. } => "ENTANGLE-E0433",
             Self::UnknownTransport(_) => "ENTANGLE-E0434",
             Self::BadOverride { .. } => "ENTANGLE-E0435",
@@ -114,9 +135,9 @@ impl RouteError {
     pub const fn transport(&self) -> Option<TransportKind> {
         match self {
             Self::Unreachable { last, .. } => Some(*last),
-            Self::Failed { transport, .. } | Self::FrameTooLarge { transport, .. } => {
-                Some(*transport)
-            }
+            Self::Failed { transport, .. }
+            | Self::NoPlace { transport, .. }
+            | Self::FrameTooLarge { transport, .. } => Some(*transport),
             Self::NoRoute { .. } | Self::UnknownTransport(_) | Self::BadOverride { .. } => None,
         }
     }
@@ -144,6 +165,12 @@ mod tests {
                 transport: TransportKind::Tailscale,
                 reason: "x".into(),
                 timed_out: false,
+                silent: false,
+            },
+            RouteError::NoPlace {
+                peer,
+                transport: TransportKind::Iroh,
+                waited: std::time::Duration::from_secs(30),
             },
             RouteError::FrameTooLarge {
                 peer,

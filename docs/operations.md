@@ -418,10 +418,10 @@ canonical range table, maintained in
 | E0302–E0305 | Integrity policy enforcement (`entangle-runtime`) |
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
 | E0320–E0327 | (inside the range above) `mesh.iroh` connections (`entangle_mesh_iroh::MeshIrohError`): the peer closed the connection right after the handshake without reading anything, because it does not trust this node or is at its connection limit (E0320; see §20) |
-| E0328–E0334 | Remote one-shot tasks (`entangle-mesh-iroh`, `entangle-mesh-tailscale`, `entangle-scheduler`; see §11 "Failure handling"): the worker sent nothing for 20 s and is taken for lost, over iroh or the LAN (E0328) or the tailnet (E0329), always inside an E0432 that says whether it was retried; the peer speaks another scheduler wire version (E0330, run the same Entanglement version on both nodes); no answer before the task's deadline (E0331) |
+| E0328–E0334 | Remote one-shot tasks (`entangle-mesh-iroh`, `entangle-mesh-tailscale`, `entangle-scheduler`; see §11 "Failure handling"): the worker sent nothing for four times the interval of its "still running" messages (6 s to 20 s, by the task's timeout) and is taken for lost, over iroh or the LAN (E0328) or the tailnet (E0329), always inside an E0432; the peer speaks another scheduler wire version (E0330, run the same Entanglement version on both nodes); no answer before the task's deadline (E0331); the task was not sent, because this node already had as many open requests to that peer as it allows itself, until the task's deadline (E0332) |
 | E0350–E0399 | Streaming tasks (`entangle_scheduler::stream::StreamError`; see §17): integrity policy not usable for a stream (E0350), invalid task field or limit (E0351), chunk signature or sequence rejected (E0352), `max_total_bytes` (E0353) or `max_chunk_bytes` (E0354) exceeded, credit violation (E0355), peer lost after missed heartbeats (E0356), submitter unresponsive (E0357), cancelled (E0358), protocol violation (E0359), unsupported stream wire version (E0360), the other end closed the stream and said why (E0361), bad end-of-stream frame (E0362), transport failure under the stream (E0363; carries an E0430–E0433 routing error; E0434/E0435 are config errors raised before any stream exists), wall-clock timeout (E0364), input over `max_input_bytes` (E0365), operation on a closed stream (E0366), executor observed another policy hash (E0367), executor outside the `TrustedExecutor` allowlist (E0368), plugin failure (E0369), policy envelope rejected (E0370), chunk-count allowance exceeded (E0371) |
 | E0470–E0489 | Scheduler failure handling and submit-time checks (see §11, §17): a `Deterministic` task for a plugin whose manifest declares non-determinism (E0470; also answered by an executor as `nondeterministic`), an unknown `--workload` (E0471), workload `a` without the executors to trust (E0472), a one-shot-only workload used for a stream (E0473), a stalled stream preempted by the scheduler (E0474), a supervised stream that ran out of attempts (E0475, carrying the last attempt's error) |
-| E0430–E0435 | Scheduler transport selection (`entangle_scheduler::transport::RouteError`; see §20): no route to the peer on any usable transport (E0430), every candidate failed to connect (E0431), a transport failed after the request was sent and it was not retried (E0432), a frame over the transport cap (E0433), an unknown transport name in `[mesh] preferred` / `[mesh.overrides]` (E0434), an unusable `[mesh.overrides]` entry (E0435) |
+| E0430–E0435 | Scheduler transport selection (`entangle_scheduler::transport::RouteError`; see §20): no route to the peer on any usable transport (E0430), every candidate failed to connect (E0431), a transport failed after the request was sent, and the request was not sent again over another transport (E0432; whether the task was retried as a new request, see §11, is in its `attempts`), a frame over the transport cap (E0433), an unknown transport name in `[mesh] preferred` / `[mesh.overrides]` (E0434), an unusable `[mesh.overrides]` entry (E0435) |
 | E0436–E0449 | Keyring files — `keyring.toml`, `release-keyring.toml`, `mirror-keys.toml` (`entangle_signing::KeyringError`, E0436–E0439) — and the files of a package directory (`entangle_signing::PackageFileError`, E0440–E0441) |
 | E0500–E0506 | Wasm host errors (`entangle-host`) |
 | E0507–E0519 | Host artifact checks — `E0507` runtime kind mismatch; realising capability grants — `E0508` storage grant without a data directory, `E0509` a storage directory could not be created or opened (e.g. it is a symbolic link), `E0510` a share name or plugin id that is not one safe path component; `E0511` an invocation or stream stopped because a network grant it relied on was revoked (or the plugin unloaded, or the tier ceiling lowered below it) while it ran (`entangle-host`) |
@@ -748,11 +748,11 @@ tailscale-cli = ""             # empty = `tailscale` on $PATH
   retry once one of its connections closes.
 * Outbound, the scheduler stays under those limits on its own: each task
   or stream to a peer holds one connection (until the answer, or for the
-  stream's life), and the node runs at most 4 connection setups and holds
-  at most 16 connections per peer at a time. Work beyond that waits for a
-  slot (up to 30 s) instead of failing; the wait counts
-  as connecting, so a peer also reachable another way may be served there
-  meanwhile (§20).
+  stream's life). The node holds at most 12 of them per peer at a time and 2
+  more for control frames, and sets up at most 5 at once. Work beyond that
+  waits for a place instead of failing, a task until its own deadline (§11)
+  and a stream for up to 30 s. The wait counts as connecting, so a peer also
+  reachable another way may be served there meanwhile (§20).
 
 * Traffic is TCP over WireGuard. A mutual Ed25519-signed X25519 handshake
   authenticates the remote `PeerId` and agrees session keys; every frame after
@@ -761,9 +761,10 @@ tailscale-cli = ""             # empty = `tailscale` on $PATH
   from two tailnet nodes at once is skipped for that round (logged at warn).
   `entangle-on-top` drops any authenticated
   peer that is not in `peers.toml`, or is revoked there, before reading a request, and re-checks
-  the allowlist for every request, so `entangle peers remove` also ends
-  service on that peer's open connections; `trust-tailnet` skips the
-  allowlist but still authenticates identity.
+  the allowlist for every request, so after `entangle peers remove` nothing
+  more is served on that peer's open connections. A task that was already
+  running is finished and answered (§21, "Revoking"). `trust-tailnet` skips
+  the allowlist but still authenticates identity.
 * Liveness (`active` / `stopped(reason)` / `uninstalled`) is polled every 5 s
   (5 min once uninstalled); a change must persist for two polls and leaving
   `active` needs 30 s of grace. One log line per transition, target
@@ -974,8 +975,11 @@ back up:
 * **What is retried** — only a failure that says nothing about the task: the
   transport failed **after the request was sent and before any answer**
   (`ENTANGLE-E0432`: the worker crashed, the connection was lost, or the
-  worker sent nothing for 20 s, see below), or the
-  worker **could not be reached** (`E0430`, `E0431`). An answer from the worker
+  worker went silent, see below), or the
+  worker **could not be reached** (`E0430`, `E0431`). The error text of an
+  attempt does not say whether another one followed: that is in the
+  `Attempt:` lines of `entangle compute dispatch` and in `attempts` of its
+  `--json` output. An answer from the worker
   (a plugin error, a plugin that is not loaded, a policy, capability-token or
   allowlist refusal), an integrity failure (oversized output, policy-hash
   mismatch) and a **timeout** (`E0331`: no answer within the task's own
@@ -984,12 +988,24 @@ back up:
   transport; a worker runs no remote task for longer than 5 minutes. The
   transports' own request timeout (30 s) is for control traffic and does not
   apply to tasks.
-* **How a lost worker is noticed** — a worker says every 5 s that it still
-  runs the task. When nothing at all arrives for 20 s, the submitter takes
-  the worker for lost (`E0328`, `E0329`), although the connection reports no
-  error: the worker is frozen, or the network between the two drops
-  everything. After a large input the limit is up to 16 s longer. The 5 s and
-  20 s are fixed.
+* **How a lost worker is noticed** — a worker says at a regular interval that
+  it still runs the task: a twelfth of the task's `timeout_ms`, at least
+  1.5 s and at most 5 s. When nothing at all arrives for four intervals, the
+  submitter takes the worker for lost (`E0328`, `E0329`), although the
+  connection reports no error: the worker is frozen, or the network between
+  the two drops everything. That is 10 s for the default timeout of 30 s, 6 s
+  for 18 s or less and 20 s for a minute or more. After a large input the
+  limit is up to 16 s longer. The rule is fixed, and a retry gets what is
+  left of `timeout_ms`: a task with a timeout of 6 s or less has nothing left
+  when a silent worker is noticed and is not retried after that, and one with
+  a little more has little time left.
+* **How many requests a node has open to one peer** — 12 tasks at a time over
+  one transport (over the tailnet this includes streams), and 2 control
+  frames such as `Cancel`, which have places of their own and never wait
+  behind tasks. A further task waits for a place until its own deadline. If
+  none becomes free, it fails with `ENTANGLE-E0332`: this node's own limit was
+  reached, the task was not sent, the worker is not treated as unreachable,
+  and there is no retry.
 * **A missed deadline stops the work** — the submitter closes the connection
   and sends the worker a `Cancel` control frame on a new one.
 * **A submitter that is gone stops the work** — a worker stops a task when
@@ -1001,7 +1017,9 @@ back up:
 * **The lost copy is cancelled first** — after a failure lost after send,
   the dispatcher sends that attempt's worker a `Cancel` control frame and
   waits for its answer (at most 2 s) before the retry starts: only the
-  connection may have been lost, and the worker may still run the copy.
+  connection may have been lost, and the worker may still run the copy. After
+  silence the `Cancel` is sent as well, but the retry starts at once: a
+  worker that does not answer would only use up the time that is left.
 * **Where** — another eligible live worker, best placement score first,
   never one that holds a replica of the same task and never one this replica
   already tried. A single-replica task lost after send may go back to the
@@ -1643,7 +1661,7 @@ scrape_configs:
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `entangle_plugin_invocations_total` | counter | `plugin`, `outcome` (`ok`/`error`) | Plugin invocations through the kernel. Calls for an id that is not loaded count under `plugin="unknown"`. |
+| `entangle_plugin_invocations_total` | counter | `plugin`, `outcome` (`ok`/`error`/`cancelled`) | Plugin invocations through the kernel. `cancelled`: the call was dropped before the plugin returned, for example because the submitter of a remote task cancelled it or is gone. Calls for an id that is not loaded count under `plugin="unknown"`. |
 | `entangle_plugin_invocation_duration_seconds` | histogram | `plugin` | Wall-clock duration of each invocation. |
 | `entangle_plugin_errors_total` | counter | `plugin`, `class` | Failed invocations (one-shot calls and streams) by error-code class: `E05xx` is `ENTANGLE-E05..`, `none` if the error carries no code. |
 | `entangle_plugin_streams_total` | counter | `plugin`, `outcome` (`ok`/`error`/`cancelled`) | Stream-plugin invocations through the kernel, one per stream (§17). `cancelled`: the stream was torn down (cancel, peer lost, a size cap, the timeout) before the plugin returned. Streams are not counted in `entangle_plugin_invocations_total`. |
@@ -2955,11 +2973,15 @@ stream it submits is refused before it is read. The numbers are fixed:
 | Handshake | 10 s | dropped |
 | First request on a connection, and the header of every request | 10 s | the connection is closed |
 | Body of a request | 10 s plus its size at 64 KiB/s | the connection is closed |
+| Sending an answer | 30 s plus its size at 64 KiB/s | the answer is given up |
+| Open streams on one connection | 4 | the peer waits before it opens another one |
+| Data that a peer sent and nobody has read yet | 1.25 MB per stream, 5 MB per connection, also on connections that this node opened | the peer waits before it sends more |
 | Pause between requests on a connection (for streams: with no stream open) | 300 s | the connection is closed |
 
-This node keeps under the peer's limits itself: it opens at most 12
-connections for tasks and 12 for streams to one peer over iroh, and further
-work for that peer waits for up to 30 s for one of them.
+This node keeps under the peer's limits itself: over iroh it opens at most 12
+connections for tasks, 2 for control frames and 12 for streams to one peer.
+A further task waits for one of them until its own deadline (§11), a stream
+for up to 30 s.
 
 Not covered: a host that completes handshakes from many addresses can keep
 the handshake places busy, which delays new connections of paired peers but
@@ -2988,7 +3010,8 @@ the task or stream server.
 | Traffic uses a slower transport than expected | Check the `route:` line in `entangle diag mesh` (order, skips, last used) and `[mesh] preferred` / `[mesh.overrides]`. A connect failure on the first candidate (e.g. a stale tailnet address) silently falls back; `RUST_LOG=entangle_scheduler=debug` logs each failed attempt. |
 | `ENTANGLE-E0320 ... it does not trust this node` | The peer was reached and closed the connection because this node is not in its `peers.toml` (or is revoked there). Pair the two (`entangle pair`). |
 | `ENTANGLE-E0320 ... it is at its connection limit` | The peer already has 16 connections from this node, or 256 in all. Work in progress frees them. |
-| `ENTANGLE-E0432` | The connection broke after the request was sent, or the worker sent nothing for 20 s (`E0328`, `E0329` in the message). A one-shot task was retried as far as its retry policy allows (§11); it may have run on the peer. |
+| `ENTANGLE-E0432` | The connection broke after the request was sent, or the worker went silent (`E0328`, `E0329` in the message). A one-shot task was retried as far as its retry policy allows (§11); it may have run on the peer. |
+| `ENTANGLE-E0332` | This node already had 12 tasks open to that peer until the task's own deadline (§11). Nothing is wrong with the peer. Send fewer tasks at a time, give them a longer timeout, or pair more workers. |
 
 ---
 
@@ -3096,8 +3119,11 @@ cosign_issuer = 'https://token\.actions\.githubusercontent\.com'
 `~/.entangle/revoked-tokens.toml` (mode 0600). Revocation is local; it is not
 gossiped to other nodes. A later `entangle mesh trust` of the same peer puts it
 back on the allowlist but does not revive the old token; re-pair to issue a
-new one. If the file exists but cannot be read, every token is refused
-(`ENTANGLE-E0463`) until you fix it. `entangle backup` / `restore` carry the
+new one. New requests of the peer are refused at once. A task it submitted
+before is not stopped, over either transport: it runs to its end, at most to
+its own timeout (5 minutes at most), and the peer gets the answer. To stop it
+earlier, restart the daemon. If the file exists but cannot be read, every
+token is refused (`ENTANGLE-E0463`) until you fix it. `entangle backup` / `restore` carry the
 file.
 
 **Downgrades.** An older `entangle` binary reads `peers.toml` but drops the

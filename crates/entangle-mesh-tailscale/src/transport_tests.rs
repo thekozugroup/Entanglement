@@ -1344,3 +1344,33 @@ async fn concurrent_inbound_connections_are_served_independently() {
     .expect("all eight served while another connection idles");
     assert_eq!(handler.0.load(Ordering::SeqCst), 8);
 }
+
+/// Answering a requester that never reads fails after `request_timeout`, and
+/// not only when the peer is gone.
+#[tokio::test]
+async fn a_requester_that_does_not_read_its_answer_is_given_up() {
+    let mut sc = cfg(AclMode::TrustTailnet, None);
+    sc.request_timeout = Duration::from_secs(1);
+    let b = MeshTailscale::start(&IdentityKeyPair::generate(), sc)
+        .await
+        .unwrap();
+    let (a, _) = node(AclMode::TrustTailnet, None).await;
+    let mut conn = a.connect(&peer_of(&b)).await.unwrap();
+    let mut served = accept_soon(&b).await.expect("connection");
+
+    // The requester sends its request and then does nothing more: its future
+    // is not polled again.
+    let mut asking = Box::pin(conn.request(b"ask"));
+    let request = tokio::select! {
+        _ = &mut asking => panic!("nobody has answered"),
+        request = served.accept_request() => request.unwrap().expect("a request"),
+    };
+    // More than the socket buffers of both sides hold.
+    let answer = vec![7u8; 32 * 1024 * 1024];
+    let err = timeout(Duration::from_secs(30), request.respond(&answer))
+        .await
+        .expect("the requester is given up")
+        .unwrap_err();
+    assert!(err.to_string().contains("timed out after 1000ms"), "{err}");
+    drop(asking);
+}

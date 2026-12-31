@@ -30,11 +30,13 @@
 //!   executor observed. v1 peers are refused with
 //!   [`WireError::UnsupportedVersion`] / [`RemoteErrorCode::UnsupportedVersion`].
 //! * **v3** — while a request is being answered the executor sends a
-//!   [`running_frame`] every 5 s, and the submitter takes an executor that
-//!   sent nothing for 20 s for lost. A v2 submitter would take the first such
-//!   frame for the answer, and a v2 executor never sends one, so the two
-//!   refuse each other as v1 and v2 do: at once, with an error that names
-//!   both versions.
+//!   [`running_frame`] every [`running_interval`](crate::remote::running_interval)
+//!   (1.5 s to 5 s), and the submitter takes an executor that sent nothing for
+//!   [`worker_silence`](crate::remote::worker_silence) (6 s to 20 s) for lost.
+//!   Both follow from the task's `timeout_ms`. A v2 submitter would take the
+//!   first such frame for the answer, and a v2 executor never sends one, so
+//!   the two refuse each other as v1 and v2 do: at once, with an error that
+//!   names both versions.
 //!
 //! ## Extension blocks (since v2)
 //!
@@ -116,7 +118,8 @@ pub const RESPONSE_OVERHEAD_BYTES: usize = 64 * 1024;
 
 /// The longest [`RemoteOutcome::Err`] message an executor sends; a longer one
 /// (a plugin chooses the text of its errors) is cut, so that every refusal
-/// fits the [`response_cap`] of every task.
+/// fits the [`response_cap`] of every task. A submitter refuses a response
+/// with a longer one.
 pub const MAX_ERROR_MESSAGE_BYTES: usize = 16 * 1024;
 
 /// The byte after the version in a [`running_frame`]. No [`RemoteOutcome`]
@@ -755,6 +758,17 @@ pub fn decode_request(bytes: &[u8]) -> Result<RemoteRequest, WireError> {
     Ok(req)
 }
 
+/// The `timeout_ms` of the task in `request`, or `None` if it is no task
+/// frame of this version. Reads the fields up to it and copies nothing:
+/// nothing else about the frame is checked.
+pub(crate) fn task_timeout_ms(request: &[u8]) -> Option<u64> {
+    /// How a [`RemoteRequest`] with a [`RequestFrame::Task`] starts.
+    type Start<'a> = (u16, u32, [u8; 16], &'a str, &'a [u8], u64);
+    let ((version, frame, _id, _plugin, _input, timeout_ms), _rest) =
+        postcard::take_from_bytes::<Start<'_>>(request).ok()?;
+    (version == WIRE_VERSION && frame == 0).then_some(timeout_ms)
+}
+
 /// Decode a response from untrusted bytes, enforcing `max_output_bytes`.
 ///
 /// `max_output_bytes` is the **caller's** limit, taken from the task it
@@ -801,6 +815,14 @@ pub fn decode_response(
             component.copy_from_slice(digest);
             resp.component = Some(component);
             rest = after;
+        }
+    }
+    if let RemoteOutcome::Err { message, .. } = &resp.outcome {
+        if message.len() > MAX_ERROR_MESSAGE_BYTES {
+            return Err(WireError::Malformed(format!(
+                "error message of {} bytes exceeds the {MAX_ERROR_MESSAGE_BYTES}-byte cap",
+                message.len()
+            )));
         }
     }
     reject_trailing(rest)?;
@@ -1312,6 +1334,48 @@ mod tests {
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
+    }
+
+    /// The cap on error messages holds for what a peer sends, too.
+    #[test]
+    fn a_longer_error_message_than_an_executor_sends_is_refused() {
+        let refusal = |len: usize| RemoteTaskResponse {
+            v: WIRE_VERSION,
+            outcome: RemoteOutcome::Err {
+                code: RemoteErrorCode::Execution,
+                message: "x".repeat(len),
+            },
+            component: None,
+        };
+        let longest = refusal(MAX_ERROR_MESSAGE_BYTES);
+        let bytes = encode_response(&longest).expect("encode");
+        assert_eq!(decode_response(&bytes, 1024).expect("allowed"), longest);
+        let bytes = encode_response(&refusal(MAX_ERROR_MESSAGE_BYTES + 1)).expect("encode");
+        assert!(matches!(
+            decode_response(&bytes, 1024),
+            Err(WireError::Malformed(why)) if why.contains("error message of 16385 bytes")
+        ));
+    }
+
+    /// The timeout is read from where the encoder puts it, and only from a
+    /// task frame of this version.
+    #[test]
+    fn the_timeout_of_a_task_frame_is_read_without_decoding_the_frame() {
+        let mut task = OneShotTask::with_defaults(plugin_id(), vec![0xE2; 300]);
+        task.timeout_ms = 123_456;
+        let request = RemoteRequest::for_task(&task).expect("seal");
+        let bytes = encode_request(&request).expect("encode");
+        assert_eq!(task_timeout_ms(&bytes), Some(123_456));
+        for len in 0..100 {
+            assert_eq!(task_timeout_ms(&bytes[..len]), None, "{len} bytes");
+        }
+        let mut other_version = request;
+        other_version.v = WIRE_VERSION + 1;
+        let bytes = postcard::to_allocvec(&other_version).expect("encode");
+        assert_eq!(task_timeout_ms(&bytes), None);
+        let control = RemoteRequest::control(ControlFrame::cancel(TaskId::from_bytes([9; 16])));
+        let bytes = encode_request(&control).expect("encode");
+        assert_eq!(task_timeout_ms(&bytes), None);
     }
 
     /// A response with an output of the declared size fits its cap, with the

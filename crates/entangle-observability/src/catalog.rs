@@ -347,6 +347,25 @@ pub fn code_class(message: &str) -> String {
 /// A plugin invocation finished.
 pub fn plugin_invocation(reg: &Registry, plugin: &str, error: Option<&str>, seconds: f64) {
     let outcome = if error.is_some() { "error" } else { "ok" };
+    count_invocation(reg, plugin, outcome, seconds);
+    if let Some(message) = error {
+        reg.inc_counter(
+            names::PLUGIN_ERRORS,
+            "Failed plugin invocations by plugin and error-code class",
+            &[("plugin", plugin), ("class", &code_class(message))],
+            1.0,
+        );
+    }
+}
+
+/// A plugin invocation was dropped before the plugin returned: its caller is
+/// gone, or told this node to stop it. This is no failure of the plugin, so
+/// it is not among the errors.
+pub fn plugin_invocation_cancelled(reg: &Registry, plugin: &str, seconds: f64) {
+    count_invocation(reg, plugin, "cancelled", seconds);
+}
+
+fn count_invocation(reg: &Registry, plugin: &str, outcome: &str, seconds: f64) {
     reg.inc_counter(
         names::PLUGIN_INVOCATIONS,
         "Plugin invocations by plugin and outcome",
@@ -360,14 +379,6 @@ pub fn plugin_invocation(reg: &Registry, plugin: &str, error: Option<&str>, seco
         LATENCY_BUCKETS,
         seconds,
     );
-    if let Some(message) = error {
-        reg.inc_counter(
-            names::PLUGIN_ERRORS,
-            "Failed plugin invocations by plugin and error-code class",
-            &[("plugin", plugin), ("class", &code_class(message))],
-            1.0,
-        );
-    }
 }
 
 /// How a stream-plugin invocation ended: the plugin returned (`Ok`), failed
@@ -885,6 +896,17 @@ mod tests {
             Some(1.0),
             "an unknown outcome folds into inconclusive"
         );
+    }
+
+    #[test]
+    fn a_cancelled_invocation_is_counted_and_is_no_error() {
+        let r = Registry::new();
+        plugin_invocation_cancelled(&r, "p", 0.5);
+        let labels = [("plugin", "p"), ("outcome", "cancelled")];
+        assert_eq!(r.value(names::PLUGIN_INVOCATIONS, &labels), Some(1.0));
+        let plugin = [("plugin", "p")];
+        assert_eq!(r.value(names::PLUGIN_DURATION, &plugin), Some(1.0));
+        assert!(!r.render().contains(names::PLUGIN_ERRORS));
     }
 
     #[test]

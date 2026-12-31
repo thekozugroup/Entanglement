@@ -130,6 +130,13 @@ pub fn escape_controls(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// [`escape_controls`] for a message that may have several lines, such as an
+/// error with hints: its line breaks are kept.
+pub fn escape_controls_in_lines(s: &str) -> String {
+    let lines: Vec<_> = s.split('\n').map(escape_controls).collect();
+    lines.join("\n")
+}
+
 /// One line as text:
 /// `2026-11-04T15:56:34.719Z WARN  entangle::scheduler::stream [StalledEvent] message k=v`.
 ///

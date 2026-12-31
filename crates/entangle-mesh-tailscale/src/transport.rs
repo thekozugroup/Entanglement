@@ -167,8 +167,8 @@ pub trait RequestHandler: Send + Sync + 'static {
     /// Produce the response for `payload` sent by the authenticated `peer`.
     async fn handle(&self, peer: PeerId, payload: Vec<u8>) -> Vec<u8>;
 
-    /// What to send while [`RequestHandler::handle`] runs; asked once per
-    /// connection.
+    /// What to send while [`RequestHandler::handle`] runs; asked for each
+    /// request, before it is handled.
     ///
     /// With `Some`, the frame is sent to the requester each time its
     /// interval passes before the answer is ready, and the running
@@ -178,7 +178,7 @@ pub trait RequestHandler: Send + Sync + 'static {
     /// ([`ExchangeLimits::progress_frame`]). `None`, the default: the
     /// requester hears nothing before the answer, and the handler always
     /// runs to its end.
-    fn progress(&self) -> Option<Progress> {
+    fn progress(&self, _peer: PeerId, _payload: &[u8]) -> Option<Progress> {
         None
     }
 }
@@ -209,11 +209,11 @@ impl<H: RequestHandler> ProtocolHandler for RequestProtocol<H> {
 /// Answer requests on `conn` with `handler` until the peer closes, the
 /// connection idles out or a request fails.
 async fn serve_requests<H: RequestHandler + ?Sized>(conn: &mut MeshConn, handler: &H) {
-    let progress = handler.progress();
     loop {
         match conn.accept_request().await {
             Ok(Some(mut req)) => {
                 let peer = req.peer();
+                let progress = handler.progress(peer, req.payload());
                 let work = handler.handle(peer, req.take_payload());
                 if let Err(e) = req.answer(work, progress.as_ref()).await {
                     debug!(%peer, error = %e, "mesh.tailscale response failed");
