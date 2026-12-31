@@ -2144,7 +2144,8 @@ Decision [u/c]:
   lists, confirms, disables and audits them as above; `config validate` and
   `config reload` list them and exit 1. Entries that failed at the last start or
   are disabled do not count. If the state file cannot be read, the commands stop
-  with `ENTANGLE-E0878`.
+  with `ENTANGLE-E0878`. `set-max-tier` does not change a file that the daemon would
+  refuse to start with (`ENTANGLE-E0882`).
 
 **Drain time.** A lowering and `plugins unload` give running calls and streams
 a drain time to finish, 10 seconds by default (`--drain-timeout <SECS>` on

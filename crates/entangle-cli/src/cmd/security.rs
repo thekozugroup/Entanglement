@@ -749,7 +749,7 @@ async fn without_daemon(client: &RpcClient, new: Tier, mode: Mode, flags: Flags)
         }
         disable = ids(&affected.plugins);
     }
-    ceiling::save_stopped(&path, new, &disable, ceiling::LOCK_WAIT)
+    ceiling::save(&path, new, &disable, ceiling::LOCK_WAIT)
         .with_context(|| format!("{} was not changed", path.display()))?;
     println!(
         "max_tier_allowed = {} written to {}; it applies when the daemon starts.",

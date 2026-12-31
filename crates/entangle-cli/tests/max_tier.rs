@@ -940,7 +940,7 @@ async fn validate_and_reload_with_the_daemon_stopped_find_the_recorded_plugins()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_max_tier_without_daemon_edits_config_only() {
     let f = Fixture::new(
-        "\n[mesh.tailscale]\nenabled = false # keep\n\n[telemetry]\nopt_in = false\n",
+        "\n[mesh.tailscale]\nenabled = false # keep\n\n[telemetry.otlp]\nenabled = false\n",
         false,
     )
     .await;
@@ -951,7 +951,8 @@ async fn set_max_tier_without_daemon_edits_config_only() {
     let cfg = f.config();
     assert!(cfg.contains("max_tier_allowed = 3"), "{cfg}");
     assert!(
-        cfg.contains("[mesh.tailscale]\nenabled = false # keep") && cfg.contains("[telemetry]"),
+        cfg.contains("[mesh.tailscale]\nenabled = false # keep")
+            && cfg.contains("[telemetry.otlp]"),
         "{cfg}"
     );
 }
