@@ -491,13 +491,13 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
         .with_context(|| format!("loading {}", kr_path.display()))?;
     if !opts.rebuild {
         let files = repro::load_package(&opts.package)?;
-        let bundle: entangle_signing::SignatureBundle = toml::from_str(
-            std::str::from_utf8(&files.signature).context("signature bundle is not UTF-8")?,
-        )
-        .context("parsing the package's signature bundle")?;
-        entangle_signing::verify_artifact(&files.wasm, &files.manifest, &bundle, &keyring)
+        let verified = entangle_oci::verify_files(files, &keyring)
             .map_err(|e| anyhow::anyhow!("FAIL: {e}"))?;
-        println!("PASS: signature verifies against the keyring (no rebuild requested)");
+        println!(
+            "PASS: {} is signed by its publisher, whose key is in the keyring (no rebuild \
+             requested)",
+            verified.plugin_id
+        );
         return Ok(());
     }
     let mut source = opts.source.clone().unwrap_or_else(|| PathBuf::from("."));

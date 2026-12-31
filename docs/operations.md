@@ -2611,7 +2611,8 @@ normalised and zstd uses fixed parameters.
   `~/.entangle/keyring.toml`; an untrusted publisher is a failure), then every other field of
   `provenance.json` and the bytes of the archive. It prints `PASS`
   (exit 0) or `FAIL: <first difference>` (non-zero). Without `--rebuild` it only checks
-  the publisher signature.
+  the publisher signature, and that the signer is the publisher named in the plugin id and in the
+  optional `[signature]` section (`ENTANGLE-E0105`), as an install does.
   With `--clone` the source is a fresh local clone of the git repository that holds
   `--source`, at the recorded commit; changes in the working directory do not matter then.
   The source may be at another commit than the recorded one, but its files must be those of
