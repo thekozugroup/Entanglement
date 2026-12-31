@@ -638,7 +638,8 @@ pub(crate) fn report_drains(drains: &[PluginDrain]) {
     for d in drains {
         if d.cancelled > 0 {
             eprintln!(
-                "{}: {} running call{} stopped when the drain time was over (ENTANGLE-E0874)",
+                "{}: {} running call{} stopped: the drain time was over (ENTANGLE-E0874) or the \
+                 publisher was revoked (ENTANGLE-E0951)",
                 d.plugin_id,
                 d.cancelled,
                 s(d.cancelled as usize)

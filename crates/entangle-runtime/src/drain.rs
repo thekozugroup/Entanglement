@@ -40,7 +40,8 @@ pub struct DrainReport {
     /// Calls that ended by themselves before the deadline: they returned,
     /// failed, reached their own timeout, or lost a network grant.
     pub finished: u32,
-    /// Calls stopped at the deadline (`ENTANGLE-E0874`).
+    /// Calls stopped at the deadline (`ENTANGLE-E0874`), or before it because
+    /// the publisher was revoked (`ENTANGLE-E0951`).
     pub cancelled: u32,
     /// Calls that could not be interrupted within [`STOP_GRACE`] (see the
     /// module documentation). The plugin's grants are released all the same.
@@ -113,6 +114,12 @@ impl Inflight {
 pub(crate) struct InflightToken(Arc<Inflight>);
 
 impl InflightToken {
+    /// Count this call as stopped. For a caller that ends the call by dropping
+    /// the future of [`InflightToken::run`], which does not learn of it.
+    pub(crate) fn stopped_by_caller(&self) {
+        self.0.stopped.fetch_add(1, Ordering::Release);
+    }
+
     /// Run `call` unless it is stopped first: then `call` is dropped and the
     /// result is `None`. A result that is ready is always returned.
     pub(crate) async fn run<T>(&self, call: impl Future<Output = T>) -> Option<T> {

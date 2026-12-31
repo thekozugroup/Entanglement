@@ -95,7 +95,8 @@ pub struct PluginDrain {
     pub plugin_id: String,
     /// Calls that ended by themselves within the drain time.
     pub finished: u32,
-    /// Calls stopped when it was over (`ENTANGLE-E0874`).
+    /// Calls stopped when it was over (`ENTANGLE-E0874`), or before that
+    /// because the publisher was revoked (`ENTANGLE-E0951`).
     pub cancelled: u32,
     /// Calls in host code that could not be interrupted; they end when that
     /// code returns.
@@ -544,8 +545,12 @@ pub struct TrustApplyRevocationsResult {
     pub revoked: Vec<String>,
     /// Ids of the plugins this call unloaded.
     pub unloaded: Vec<String>,
-    /// How long calls still running on them may go on before they are
-    /// stopped.
+    /// Ids of plugins of revoked keys that were unloaded or replaced before
+    /// and still have running calls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draining: Vec<String>,
+    /// How long calls still running on all of these may go on, at most,
+    /// before they are stopped.
     pub grace_ms: u64,
 }
 

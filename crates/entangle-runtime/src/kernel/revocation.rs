@@ -30,13 +30,18 @@ pub struct AppliedRevocations {
     pub revoked: BTreeSet<[u8; 16]>,
     /// The plugins that were loaded and are not any more, sorted.
     pub unloaded: Vec<PluginId>,
-    /// How long calls that still run on them may go on.
+    /// Versions of revoked publishers that an unload, a hot reload or an
+    /// earlier revocation had taken out before and that still have running
+    /// calls, sorted.
+    pub draining: Vec<PluginId>,
+    /// How long calls that still run on all of these may go on, at most.
     pub grace: Duration,
 }
 
 /// The revoked keys this kernel enforces.
 ///
-/// Lock order: `applying`, the kernel's `plugins`, `revoked`, `cancelled`.
+/// Lock order: `applying`, the kernel's `plugins`, `revoked`, the kernel's
+/// `draining`, `cancelled`.
 pub(super) struct RevocationState {
     revoked: RwLock<BTreeSet<Fingerprint>>,
     /// The keys whose grace time is over: a call on a plugin of one of them
@@ -137,7 +142,7 @@ impl Kernel {
         // Not under the plugin locks or `reload_gate`: a slow compilation or
         // `migrate` hook must not hold up a revocation. A load in progress
         // meets the new set when it is about to enter `plugins`.
-        let (leaving, before) = {
+        let (leaving, draining, before) = {
             let mut plugins = self.plugins.write();
             let mut revoked = self.revocation.revoked.write();
             let mut affected: Vec<PluginId> = plugins
@@ -146,6 +151,18 @@ impl Kernel {
                 .cloned()
                 .collect();
             affected.sort_by_key(ToString::to_string);
+            // Before `take_out`, which adds the affected ones.
+            let mut draining: Vec<PluginId> = self
+                .draining
+                .lock()
+                .iter()
+                .filter(|(id, version)| {
+                    !version.inflight.is_idle()
+                        && publisher_of(id).is_some_and(|key| read.revoked.contains(&key))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            draining.sort_by_key(ToString::to_string);
             let leaving: Vec<_> = affected
                 .iter()
                 .filter_map(|id| self.take_out(&mut plugins, id))
@@ -155,6 +172,7 @@ impl Kernel {
                 .send_modify(|keys| keys.retain(|key| read.revoked.contains(key)));
             (
                 leaving,
+                draining,
                 std::mem::replace(&mut *revoked, read.revoked.clone()),
             )
         };
@@ -170,6 +188,15 @@ impl Kernel {
                 "ENTANGLE-W0950: plugin unloaded: its publisher key is revoked"
             );
         }
+        for plugin in &draining {
+            tracing::warn!(
+                %plugin,
+                publisher = %plugin.publisher,
+                grace_ms = grace.as_millis() as u64,
+                "calls still running on an unloaded or replaced plugin of a revoked publisher are \
+                 stopped when the grace time is over"
+            );
+        }
         for leaving in leaving {
             tokio::spawn(leaving.finish(self, deadline));
         }
@@ -181,6 +208,7 @@ impl Kernel {
                 revoked = ?hex(read.revoked.difference(&before).collect()),
                 lifted = ?hex(before.difference(&read.revoked).collect()),
                 unloaded = unloaded.len(),
+                draining = draining.len(),
                 "ENTANGLE-I0951: the set of revoked publisher keys changed"
             );
             for key in before.iter().filter(|key| read.lost(key)) {
@@ -201,6 +229,7 @@ impl Kernel {
         Ok(AppliedRevocations {
             revoked: read.revoked,
             unloaded,
+            draining,
             grace,
         })
     }
