@@ -173,6 +173,16 @@ pub fn entangle_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".entangle"))
 }
 
+/// Whether a daemon of this node runs: it holds the lock of
+/// `~/.entangle/sock`. The lock is given back at once. Anything but a free
+/// lock counts as a daemon, also if it cannot be told.
+pub async fn daemon_runs() -> bool {
+    let socket = entangle_dir().join("sock");
+    entangle_bin::ownership::DaemonLock::for_socket(&socket)
+        .await
+        .is_err()
+}
+
 pub fn config_path() -> PathBuf {
     entangle_dir().join("config.toml")
 }

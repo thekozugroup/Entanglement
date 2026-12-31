@@ -2272,7 +2272,11 @@ Being its own process, it starts only what that order can use for the peer:
   loopback and serves nothing;
 * `iroh`: when the peer has a long address — `--peer <key>@host:port` or its
   `[scheduler] peers` entry — whether or not `"iroh"` is listed. Relays are
-  used only when it is listed.
+  used only when it is listed, and only while the daemon of this node does not
+  run: the command dials with the key of the node, and a relay keeps one
+  connection for a key. Beside a daemon it uses direct addresses only, and if
+  the stream then cannot be opened the error says so. To stream over a relay,
+  stop the daemon first.
 
 `--peer` may therefore be a bare peer id that only the tailnet or the LAN
 knows. With `--json` the final status object names the `transport` that

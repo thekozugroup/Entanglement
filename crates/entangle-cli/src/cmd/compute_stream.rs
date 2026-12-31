@@ -48,6 +48,10 @@
 //! * `iroh` — the peer has a long address (`--peer <key>@host:port`, or its
 //!   `[scheduler] peers` entry), as before.
 //!
+//! The endpoint has the key of the node, and a relay keeps one connection for
+//! a key, the newest. So while the daemon of this node runs, this command
+//! uses direct addresses only and leaves the relay to the daemon.
+//!
 //! Without `--peer`, `--allow-local` runs the plugin in this process — the
 //! same protocol over an in-memory stream, chunks signed by the node
 //! identity (or a throwaway key if there is none).
@@ -447,12 +451,14 @@ impl Dialers {
 }
 
 /// Start what `routing` can use to reach `peer` (see the module docs).
+/// `daemon_runs`: the daemon of this node has the place at the relay.
 async fn start_dialers(
     identity: &IdentityKeyPair,
     store: &PeerStore,
     routing: &Routing,
     peer: PeerId,
     address: Option<&IrohPeer>,
+    daemon_runs: bool,
 ) -> Dialers {
     let mut dialers = Dialers::default();
     let tailnet = async {
@@ -494,7 +500,7 @@ async fn start_dialers(
     if routing.wants_iroh(&peer, address) || lan_route {
         let config = MeshIrohConfig {
             alpn: ALPN_STREAM.to_vec(),
-            allow_derp_relay: routing.relay,
+            allow_derp_relay: routing.relay && !daemon_runs,
             relay_urls: routing.relay_urls.clone(),
             ..MeshIrohConfig::default()
         };
@@ -503,6 +509,14 @@ async fn start_dialers(
             Err(e) => dialers
                 .notes
                 .push(format!("iroh: the endpoint did not start: {e}")),
+        }
+        let relay = address.and_then(|a| a.relay.as_ref());
+        if let (true, true, Some(relay)) = (daemon_runs, routing.relay, relay) {
+            dialers.notes.push(format!(
+                "iroh: the relay {relay} was not used, only direct addresses, because the daemon \
+                 of this device runs and keeps its own connection to a relay; without a direct \
+                 path, stop the daemon while this command runs"
+            ));
         }
     }
     dialers
@@ -740,7 +754,17 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
              `entangle pair`"
         ),
     }
-    let dialers = start_dialers(&identity, &store, &routing, peer, address.as_ref()).await;
+    // Only a node that uses relays has a place at one to keep.
+    let daemon_runs = routing.relay && config::daemon_runs().await;
+    let dialers = start_dialers(
+        &identity,
+        &store,
+        &routing,
+        peer,
+        address.as_ref(),
+        daemon_runs,
+    )
+    .await;
     let local = PeerId::from_public_key_bytes(identity.public().as_bytes());
     let opened = match stream_router(local, &routing, address.as_ref(), &dialers, tokens) {
         Some(router) => open_routed(&router, peer, task)
@@ -1118,6 +1142,37 @@ mod tests {
         assert!(used("relay_urls = [\"https://a.example\"]").is_some());
         assert!(used("relay_urls = [\"https://b.example\"]").is_none());
         assert!(used("relay = false").is_none());
+    }
+
+    /// Beside a daemon the endpoint uses no relay, and the user learns that
+    /// if the stream cannot be opened.
+    #[tokio::test]
+    async fn the_relay_is_left_to_a_running_daemon() {
+        let text = "[mesh]\ntransports = [\"iroh\"]\n[scheduler]\n\
+                    relay_urls = [\"http://127.0.0.1:9\"]\n";
+        let routing = Routing::from_config(&toml::from_str(text).unwrap()).unwrap();
+        let (id, store) = (IdentityKeyPair::generate(), PeerStore::new());
+        let relay = parse_relay_url("http://127.0.0.1:9").unwrap();
+        let direct = IrohPeer::new([7; 32], "127.0.0.1:9".parse().unwrap());
+        let relayed = direct.clone().with_relay(relay);
+        for (address, daemon_runs, uses_relays, told) in [
+            (&relayed, false, true, false),
+            (&relayed, true, false, true),
+            (&direct, true, false, false),
+        ] {
+            let peer = address.peer_id;
+            let dialers =
+                start_dialers(&id, &store, &routing, peer, Some(address), daemon_runs).await;
+            let config = dialers.iroh.as_ref().expect("an endpoint").config();
+            assert_eq!(config.allow_derp_relay, uses_relays);
+            let notes = dialers.notes.join("; ");
+            assert_eq!(
+                notes.contains("the daemon of this device runs"),
+                told,
+                "{notes}"
+            );
+            dialers.shutdown().await;
+        }
     }
 
     #[test]
