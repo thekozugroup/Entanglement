@@ -23,6 +23,7 @@ use crate::discovery::{
     Original, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
+use crate::headers_helper::{is_credential_name, HeadersHelper, HelperEnvironment};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,15 +95,27 @@ impl ClaudeFiles {
         };
 
         // Lowest precedence first.
-        add(entries(&state, &self.state, None, Scope::User)?);
+        add(entries(
+            &state,
+            &self.state,
+            None,
+            Scope::User,
+            Some(&self.dir),
+        )?);
         for dir in repository.iter().rev() {
             let file = dir.join(".mcp.json");
             let Some(v) = read_json(&file)? else { continue };
             originals.push(Original::read(&file, false)?);
-            add(entries(&v, &file, None, Scope::Project)?);
+            add(entries(&v, &file, None, Scope::Project, Some(dir))?);
         }
         let section = Some(format!("project {project}"));
-        add(entries(&project_state, &self.state, section, Scope::User)?);
+        add(entries(
+            &project_state,
+            &self.state,
+            section,
+            Scope::User,
+            Some(&project),
+        )?);
 
         // Claude Code also reads the files above the repository.
         for dir in self.cwd.ancestors().skip(repository.len()) {
@@ -110,7 +123,7 @@ impl ClaudeFiles {
             let Ok(Some(v)) = read_json(&file) else {
                 continue;
             };
-            for (name, _) in entries(&v, &file, None, Scope::Project)? {
+            for (name, _) in entries(&v, &file, None, Scope::Project, None)? {
                 notes.push(format!(
                     "MCP server '{name}' in {file} is not available in this session: the file is \
                      outside the project (use --config {file} for a session with that file's \
@@ -243,7 +256,7 @@ pub(crate) fn discover_file(
     if !snapshot.original_bytes.is_empty() {
         let v: Value = serde_json::from_slice(&snapshot.original_bytes)
             .map_err(|e| AdapterError::Parse(e.to_string()))?;
-        for (name, entry) in entries(&v, file, None, Scope::User).unwrap_or_default() {
+        for (name, entry) in entries(&v, file, None, Scope::User, None).unwrap_or_default() {
             match entry.found(&name, &mut notes) {
                 Some(s) => {
                     servers.insert(name, s);
@@ -275,30 +288,57 @@ struct Entry {
     file: Utf8PathBuf,
     section: Option<String>,
     scope: Scope,
+    /// Where Claude Code runs the server's headers helper: the directory of
+    /// the `.mcp.json`, the project of a local server, the configuration
+    /// directory for a user server. `None`: the working directory.
+    helper_dir: Option<Utf8PathBuf>,
 }
 
 impl Entry {
+    /// `headersHelper`, with the environment Claude Code gives it: a command
+    /// that a project's file names does not get the user's credentials.
+    fn headers_helper(&self, name: &str, declared: &McpServerSpec) -> Option<HeadersHelper> {
+        let McpServerSpec::Http { url, .. } = declared else {
+            return None;
+        };
+        let command = self.value.get("headersHelper")?;
+        let by_project = self.scope == Scope::Project;
+        let url = expand_with(url, HIDDEN_FROM_REMOTE, by_project);
+        Some(HeadersHelper {
+            // Anything but text is no command, which fails when it is run.
+            command: command.as_str().unwrap_or_default().to_owned(),
+            direct: false,
+            cwd: self.helper_dir.clone(),
+            environment: if by_project {
+                HelperEnvironment::WithoutCredentials
+            } else {
+                HelperEnvironment::Inherited
+            },
+            variables: BTreeMap::from([
+                ("CLAUDE_CODE_MCP_SERVER_NAME".to_owned(), name.to_owned()),
+                ("CLAUDE_CODE_MCP_SERVER_URL".to_owned(), url),
+            ]),
+            keep_authorization: false,
+        })
+    }
+
     fn found(&self, name: &str, notes: &mut Vec<String>) -> Option<FoundServer> {
         let declared = parse_server_entry(&self.value)?;
-        for (key, what) in [
-            ("headersHelper", "a headers helper"),
-            ("oauth", "OAuth settings"),
-        ] {
-            if self.value.get(key).is_some() {
-                notes.push(format!(
-                    "MCP server '{name}' in {} has {what} (`{key}`), which the gateway does not \
-                     use; if the server needs it, its requests will be refused",
-                    self.file
-                ));
-            }
+        if self.value.get("oauth").is_some() {
+            notes.push(format!(
+                "MCP server '{name}' in {} has OAuth settings (`oauth`), which the gateway does \
+                 not use; if the server needs it, its requests will be refused",
+                self.file
+            ));
         }
         Some(FoundServer {
             run: expanded(&self.value, &declared),
-            declared,
             settings: ServerSettings {
+                headers_helper: self.headers_helper(name, &declared),
                 call_timeout: duration(self.value.get("timeout"), Duration::from_millis(1)),
                 ..ServerSettings::default()
             },
+            declared,
             scope: self.scope,
             file: self.file.clone(),
             section: self.section.clone(),
@@ -306,12 +346,13 @@ impl Entry {
     }
 }
 
-/// The `mcpServers` of `v`.
+/// The `mcpServers` of `v`. `helper_dir`: see [`Entry::helper_dir`].
 fn entries(
     v: &Value,
     file: &Utf8Path,
     section: Option<String>,
     scope: Scope,
+    helper_dir: Option<&Utf8Path>,
 ) -> Result<Vec<(String, Entry)>, AdapterError> {
     match v.get("mcpServers") {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -323,6 +364,7 @@ fn entries(
                     file: file.to_owned(),
                     section: section.clone(),
                     scope,
+                    helper_dir: helper_dir.map(Utf8Path::to_owned),
                 };
                 (name.clone(), entry)
             })
@@ -440,6 +482,13 @@ fn expanded(entry: &Value, declared: &McpServerSpec) -> McpServerSpec {
 /// Expand `${VAR}` and `${VAR:-default}`. An unset variable without a
 /// default stays as written; one of `hidden` reads as empty.
 fn expand(s: &str, hidden: &[&str]) -> String {
+    expand_with(s, hidden, false)
+}
+
+/// [`expand`]. With `redact`, a variable whose name suggests a credential
+/// reads as `REDACTED`, as in the URL Claude Code gives to the headers helper
+/// of a project's file.
+fn expand_with(s: &str, hidden: &[&str], redact: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find("${") {
@@ -461,6 +510,7 @@ fn expand(s: &str, hidden: &[&str]) -> String {
             out.push_str(reference);
         } else {
             match (std::env::var(var), default) {
+                (Ok(_), _) if redact && is_credential_name(var) => out.push_str("REDACTED"),
                 (Ok(v), _) => out.push_str(&v),
                 (Err(_), Some(d)) => out.push_str(d),
                 (Err(_), None) => out.push_str(reference),
@@ -673,6 +723,70 @@ mod tests {
         assert_eq!(url, "https://x/value");
         assert_eq!(headers["B"], "value");
         assert_eq!(headers["A"], "", "credentials are not sent to a server");
+    }
+
+    /// Directory and environment of a headers helper depend on the file that
+    /// names it.
+    #[test]
+    fn a_headers_helper_runs_where_claude_code_runs_it() {
+        std::env::set_var("ENTANGLE_TEST_URL_KEY", "credential");
+        let f = fixture();
+        let server = |helper: Value| {
+            json!({"type": "http", "url": "https://x/?k=${ENTANGLE_TEST_URL_KEY}",
+                   "headersHelper": helper})
+        };
+        f.state(
+            json!({"u": server(json!("print-headers")), "bad": server(json!(["a"]))}),
+            json!({"mcpServers": {"l": server(json!("print-headers"))}}),
+        );
+        f.write(
+            "work/repo/.mcp.json",
+            json!({"mcpServers": {"p": server(json!("./helper.sh"))}}),
+        );
+        let d = f.files.discover().unwrap();
+        assert!(d.notes.is_empty(), "{:?}", d.notes);
+        let helper = |name: &str| d.servers[name].settings.headers_helper.clone().unwrap();
+        for (name, dir, environment, url) in [
+            (
+                "u",
+                "home/.claude",
+                HelperEnvironment::Inherited,
+                "https://x/?k=credential",
+            ),
+            (
+                "l",
+                "work/repo",
+                HelperEnvironment::Inherited,
+                "https://x/?k=credential",
+            ),
+            (
+                "p",
+                "work/repo",
+                HelperEnvironment::WithoutCredentials,
+                "https://x/?k=REDACTED",
+            ),
+        ] {
+            let h = helper(name);
+            assert_eq!(h.cwd, Some(f.root.join(dir)), "{name}");
+            assert_eq!(h.environment, environment, "{name}");
+            assert_eq!(h.variables["CLAUDE_CODE_MCP_SERVER_NAME"], name);
+            assert_eq!(h.variables["CLAUDE_CODE_MCP_SERVER_URL"], url, "{name}");
+            assert!(!h.direct && !h.keep_authorization);
+        }
+        assert_eq!(helper("p").command, "./helper.sh");
+        // Not a command: the server is not contacted without the headers.
+        assert_eq!(helper("bad").command, "");
+
+        // `--config`: the session's own directory.
+        let file = f.root.join("mine.json");
+        let text = json!({"mcpServers": {"c": server(json!("x"))}}).to_string();
+        let snapshot = Snapshot {
+            original_bytes: text.into_bytes(),
+            format: ConfigFormat::Json,
+        };
+        let d = discover_file(&file, snapshot).unwrap();
+        let h = d.servers["c"].settings.headers_helper.clone().unwrap();
+        assert_eq!((h.cwd, h.environment), (None, HelperEnvironment::Inherited));
     }
 
     /// In a linked work tree Claude Code uses the main repository's section.

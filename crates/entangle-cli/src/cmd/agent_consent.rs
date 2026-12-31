@@ -13,7 +13,9 @@
 //! records the existing set after listing it once.
 
 use anyhow::{bail, Context, Result};
-use entangle_agent_host::{Discovery, FoundServer, McpServerSpec, Scope};
+use entangle_agent_host::{
+    Discovery, FoundServer, HeadersHelper, HelperEnvironment, McpServerSpec, Scope,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -32,7 +34,8 @@ pub(crate) fn record_path() -> PathBuf {
 /// header values are not (they are credentials expanded from the
 /// environment and may rotate), only their names. Only the digest is
 /// stored, never a value. A working directory counts too: it decides what a
-/// relative command or argument means.
+/// relative command or argument means. A headers helper counts with its
+/// command, directory and the names of the variables it is given.
 pub(crate) fn digest(server: &FoundServer) -> String {
     use sha2::Digest as _;
     let mut canonical = match &server.declared {
@@ -47,7 +50,43 @@ pub(crate) fn digest(server: &FoundServer) -> String {
     if let Some(cwd) = &server.settings.cwd {
         canonical["cwd"] = cwd.as_str().into();
     }
+    if let Some(helper) = &server.settings.headers_helper {
+        canonical["headers_helper"] = serde_json::json!({
+            "command": helper.command, "direct": helper.direct,
+            "cwd": helper.cwd.as_ref().map(|d| d.as_str()),
+            "variables": named_variables(helper),
+        });
+    }
     hex::encode(sha2::Sha256::digest(canonical.to_string().as_bytes()))
+}
+
+/// The variables a server's configuration gives to its headers helper.
+fn named_variables(helper: &HeadersHelper) -> Vec<&String> {
+    match &helper.environment {
+        HelperEnvironment::Basic(names) => names.iter().collect(),
+        HelperEnvironment::Inherited | HelperEnvironment::WithoutCredentials => Vec::new(),
+    }
+}
+
+/// The command that prints the headers of a remote server, as text to append
+/// to the server's line. Empty when there is none.
+fn describe_helper(server: &FoundServer) -> String {
+    use std::fmt::Write as _;
+    let Some(helper) = &server.settings.headers_helper else {
+        return String::new();
+    };
+    let mut out = format!(
+        ", headers from the command {:?} (the gateway runs it outside the sandbox)",
+        helper.command
+    );
+    if let Some(dir) = &helper.cwd {
+        let _ = write!(out, ", its directory {:?}", dir.as_str());
+    }
+    let names = named_variables(helper);
+    if !names.is_empty() {
+        let _ = write!(out, ", its variables {names:?}");
+    }
+    out
 }
 
 /// The servers of `servers` that are new or changed relative to `approved`.
@@ -112,13 +151,14 @@ pub(crate) fn describe(name: &str, server: &FoundServer) -> String {
         }
         McpServerSpec::Http { url, headers } => {
             let shown = entangle_agent_host::gateway::display_url(url);
+            let helper = describe_helper(server);
             if headers.is_empty() {
-                format!("{name:?}: url {shown:?}")
+                format!("{name:?}: url {shown:?}{helper}")
             } else {
                 let names: Vec<&String> = headers.keys().collect();
                 format!(
                     "{name:?}: url {shown:?}, sends headers {names:?} (environment references in \
-                     them are expanded from your environment)"
+                     them are expanded from your environment){helper}"
                 )
             }
         }
@@ -254,7 +294,7 @@ fn confirm_place(
                         }
                         McpServerSpec::Http { url, .. } | McpServerSpec::LegacySse { url } => {
                             let shown = entangle_agent_host::gateway::display_url(url);
-                            eprintln!("  {name:?}: url {shown:?}");
+                            eprintln!("  {name:?}: url {shown:?}{}", describe_helper(server));
                         }
                     }
                 }
@@ -438,6 +478,56 @@ mod tests {
         let mut moved = plain.clone();
         moved.settings.cwd = Some("/elsewhere".into());
         assert_ne!(digest(&plain), digest(&moved));
+    }
+
+    /// A headers helper is a command the gateway runs, so it is shown and a
+    /// change of it asks again. Records of servers without one stay valid.
+    #[test]
+    fn a_headers_helper_is_shown_and_counts() {
+        let plain = found(McpServerSpec::Http {
+            url: "https://x.example/mcp".into(),
+            headers: BTreeMap::from([("X-A".into(), "v".into())]),
+        });
+        assert_eq!(
+            digest(&plain),
+            "0dfba75d7f1fda429e26aa1b3df3201aa98bff75c86019e55b571b6c4b8f65ac",
+        );
+        let with = |change: &dyn Fn(&mut HeadersHelper)| {
+            let mut helper = HeadersHelper {
+                command: "print-headers\u{1b}[2K".into(),
+                direct: false,
+                cwd: Some("/h/.claude".into()),
+                environment: HelperEnvironment::Inherited,
+                variables: BTreeMap::from([("URL".into(), "value".into())]),
+                keep_authorization: false,
+            };
+            change(&mut helper);
+            let mut server = plain.clone();
+            server.settings.headers_helper = Some(helper);
+            server
+        };
+        let named = |n: &str| HelperEnvironment::Basic([n.to_owned()].into());
+        let servers = [
+            plain.clone(),
+            with(&|_| {}),
+            with(&|h| h.command.push('x')),
+            with(&|h| h.direct = true),
+            with(&|h| h.cwd = Some("/other".into())),
+            with(&|h| h.environment = named("MY_KEY")),
+            with(&|h| h.environment = named("OTHER_KEY")),
+        ];
+        let digests: BTreeSet<String> = servers.iter().map(digest).collect();
+        assert_eq!(digests.len(), servers.len());
+
+        assert!(!describe("s", &plain).contains("command"));
+        let line = describe("s", &with(&|h| h.environment = named("MY_KEY")));
+        for shown in [r"print-headers\u{1b}", "/h/.claude", "MY_KEY", "outside"] {
+            assert!(line.contains(shown), "{shown}: {line}");
+        }
+        assert!(
+            !line.contains("value") && !line.contains('\u{1b}'),
+            "{line}"
+        );
     }
 
     #[test]

@@ -35,7 +35,8 @@
 //! | E0680–E0699 | Agent sessions, continued: the OS sandbox of the agent subprocess (`entangle_sandbox::agent::AgentSandboxError`, `entangle-cli` `cmd::agent`), the gateway's built-in `entangle` capability server and deferred adapters (see `entangle-agent-host`) |
 //! | E0700–E0719 | OS-sandbox engagement (see `entangle-sandbox`) |
 //! | E0720–E0739 | Native-plugin supervisor (see `entangle-sandbox`) |
-//! | E0740–E0749 | Native-plugin runtime glue (see `entangle-runtime::native`) |
+//! | E0740–E0743 | Native-plugin runtime glue (see `entangle-runtime::native`) |
+//! | E0744–E0749 | Headers helpers of remote MCP servers (see `entangle-agent-host`) |
 //! | E0750–E0779 | Operator safety UX: shell wrappers, `max_tier_allowed` lowering (see `entangle-cli` `cmd::wrapper`, `cmd::security`; `entangle-bin` RPC `security/*`) |
 //! | E0780–E0799 | Runtime lifecycle: manifest `[lifecycle]`, hot reload, plugin-state restore, AOT compilation cache, fault isolation (`entangle-manifest`, `entangle-runtime`, `entangle-aot`, `entangle-bin`, `entangle-core::fault`; E0780–E0791 in use) |
 //! | E0800–E0829 | Plugin distribution (see `entangle-oci`): OCI registries and mirror listings (E0800–E0819); listing rollback and its state file (E0820, E0821), plain-HTTPS download URLs (E0822), detached archive signatures (E0823), `.entanglepack` files (E0824), mirror URLs (E0825) |

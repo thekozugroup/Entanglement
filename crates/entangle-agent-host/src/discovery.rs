@@ -12,6 +12,7 @@
 
 use crate::adapters::{McpServerSpec, Snapshot};
 use crate::errors::AdapterError;
+use crate::headers_helper::HeadersHelper;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,6 +42,8 @@ pub struct ServerSettings {
     pub enabled_tools: Option<BTreeSet<String>>,
     /// These tools may not be called, even when listed in `enabled_tools`.
     pub disabled_tools: BTreeSet<String>,
+    /// The command that prints the request headers of a remote server.
+    pub headers_helper: Option<HeadersHelper>,
 }
 
 impl ServerSettings {

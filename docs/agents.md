@@ -96,7 +96,9 @@ against Claude Code 2.1.357, Codex 0.180.0 and OpenCode 1.19.6.
 * **A Codex server that a project file starts with a command gets another
   name** in the session, `<name>-project`. Codex merges that file over the
   session config and refuses an entry with both a command and a URL, so the
-  original entry is turned off and the gateway's is added next to it.
+  original entry is turned off and the gateway's is added next to it. The
+  same happens to a remote server with an `http_headers_helper` there, which
+  Codex would otherwise run itself.
 
 These servers do not go through the gateway:
 
@@ -105,9 +107,10 @@ These servers do not go through the gateway:
 * The MCP servers of **Codex plugins** and those in OpenCode's
   `/etc/opencode/opencode.json(c)`. The session cannot change them, so the
   agent starts them itself, without policy and audit. A note names them.
-* A server that logs in with OAuth or a helper command: the gateway serves
-  it but does not log in, so the server may refuse the requests. A note says
-  so. A token in a header or an environment variable works.
+* A server that logs in with OAuth: the gateway serves it but does not log
+  in, so the server may refuse the requests. A note says so. A token in a
+  header or an environment variable works, and so does a command that prints
+  the headers ([Headers from a command](#headers-from-a-command)).
 
 With `--config`, the servers of the other files are turned off, and a warning
 or note names those that Codex and OpenCode would have merged.
@@ -120,8 +123,8 @@ the servers' commands and connects to the remote ones. So `entangle agent
 run` first lists every stdio server that the project's files declare (name,
 command, arguments, directory, and the *names* of its environment
 variables, never their values) and every remote HTTP server, with or
-without headers (name, URL without query or credentials, header *names*),
-and then:
+without headers (name, URL without query or credentials, header *names*,
+and the command that prints its headers, with its directory), and then:
 
 * starts the session if `--trust-project-servers` was given;
 * otherwise, when stdin is a terminal, asks `Start these servers? [y/N]`
@@ -138,14 +141,15 @@ The sandboxed agent can write its own config (`~/.claude.json`,
 there would be started by the gateway of your *next* session, outside the
 sandbox. So `entangle agent run` keeps a record of the user-level servers you
 have approved — one SHA-256 digest per server over its command, arguments,
-directory and environment (values included) or its URL and header names, per
-agent and config file (for `~/.claude.json`, also per project section) — in
+directory and environment (values included) or its URL, header names and
+headers helper, per agent and config file (for `~/.claude.json`, also per
+project section) — in
 `~/.entangle/agent-host/approved-servers.json`, which the agent cannot reach.
 At session start, for each file that is not a project file:
 
 * the first session of an agent lists the servers once (name and command or
-  URL) and records them. Later, a server in a file or project section that has
-  no record yet counts as new;
+  URL, and the headers helper) and records them. Later, a server in a file or
+  project section that has no record yet counts as new;
 * afterwards an unchanged set (or one with servers removed) starts without a
   prompt;
 * a server that is new or whose definition changed is listed in full (as for
@@ -164,7 +168,8 @@ session.
 
 **What the record does not cover.** It covers the definition of a server, not
 the program: a script or package that the command names can change without a
-prompt. When that program is in a directory the agent can write (the project,
+prompt. This goes for a headers helper too, and for a relative path in it.
+When that program is in a directory the agent can write (the project,
 a package cache you granted), the agent can change what your next session
 starts outside the sandbox. Keep the programs of your MCP servers outside
 such directories.
@@ -557,6 +562,8 @@ as "not supported yet", and the shell wrapper installs no shim for them.
     `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`,
     `Trailer`, `Transfer-Encoding`, `Upgrade`) cannot be configured
     (`ENTANGLE-E0664`); a configured `User-Agent` replaces the gateway's;
+  - a server can also have a command that prints its headers, see
+    [Headers from a command](#headers-from-a-command);
   - replies may be `application/json` (an object or a batch) or
     `text/event-stream`: events are read until the response to the request id
     arrives, other server notifications are dropped, and a server `ping`
@@ -594,6 +601,41 @@ as "not supported yet", and the shell wrapper installs no shim for them.
     chosen by the repository, whose tool descriptions and results reach the
     agent, and the environment references in its headers would send your
     variables there.
+* <a id="headers-from-a-command"></a>**Headers from a command** (Claude Code
+  `headersHelper`, Codex `http_headers_helper`; OpenCode has no such setting).
+  The gateway runs the command itself, as you and outside the agent's sandbox,
+  when it opens the session with the server, and sends the headers with every
+  request of that session:
+  - the command must print one JSON object of header names and string values
+    (at most 64 KiB) and exit with status 0 within 10 s. At the limit it is
+    killed together with the processes it started. The headers that cannot be
+    configured (above) cannot be printed either, `Proxy-Authorization`
+    included;
+  - when the server answers a request of an open session with 401 or 403, the
+    command runs once more. If it prints other headers, the request is sent
+    again with them, once. The session with the server is kept;
+  - if the command fails, the request fails (`ENTANGLE-E0744` to `E0747`).
+    The server is not contacted without the headers. No error or log line
+    holds the output or the command; what the command writes to its standard
+    error is discarded;
+  - the consent prompt shows the command, and a changed one needs consent
+    again;
+  - Claude Code: a printed header replaces a configured one of the same name.
+    The command runs in the directory of the `.mcp.json`, in the project of a
+    server added with the local scope, in `~/.claude` (or
+    `$CLAUDE_CONFIG_DIR`) for a user server, and in the current directory with
+    `--config`. `CLAUDE_CODE_MCP_SERVER_NAME` and `CLAUDE_CODE_MCP_SERVER_URL`
+    are set. For a `.mcp.json` server, variables whose names suggest a
+    credential (`TOKEN`, `SECRET`, `KEY`, `AUTH`, `PASSWORD` and similar) are
+    not passed on, and read as `REDACTED` in that URL. The filter looks at
+    names only;
+  - Codex: a configured `Authorization` header or bearer token stays; any
+    other printed header replaces a configured one. The command runs in the
+    current directory with `PATH`, `HOME` and a few more variables. With
+    `http_headers_helper_env_vars` it must be the absolute path of a program,
+    which gets the variables named there, but only when one entry of your own
+    configuration holds the URL, the path and the names together; a note says
+    when it does not get them.
 * Connections: at most 128 open at once (further ones wait unaccepted);
   a connection that has not sent a complete request head after 30 s, or
   has been idle that long between keep-alive requests, is closed.
@@ -674,6 +716,12 @@ config modified, E0661-E0668
 JSON-RPC/HTTP failures listed above, E0669 session not activated, E0670 auth,
 E0671 HTTP downstream status/protocol failure. E0664 now means an HTTP
 downstream URL or header was refused (it used to mean "HTTP unsupported").
+
+[Headers from a command](#headers-from-a-command): E0744 the command could
+not be started (or there is none, or it must be an absolute path and is not),
+E0745 it did not finish within 10 s, E0746 it exited with an error, E0747 its
+output is not a JSON object of valid headers, is too long, or holds a header
+that cannot be set.
 
 Sandbox, built-in server and adapters: E0680 `--require-sandbox` on a host
 that cannot engage every layer, E0681 the sandbox could not be prepared,

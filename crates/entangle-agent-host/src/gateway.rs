@@ -79,6 +79,9 @@
 //!   deprecated HTTP+SSE transport is not proxied). Redirects are not
 //!   followed. Other failures (status, content-type, bad JSON) are
 //!   `ENTANGLE-E0671`.
+//!   A [`HeadersHelper`](crate::HeadersHelper) in the server's settings is
+//!   run before the handshake, and once more when the server answers 401 or
+//!   403; if it fails, so does the request (`ENTANGLE-E0744` to `E0747`).
 //! * **Connections**: at most 128 open client connections (further ones
 //!   wait unaccepted); a connection that does not send a complete request
 //!   head within 30 s, or sits idle that long between keep-alive requests,
@@ -111,6 +114,7 @@
 
 use crate::adapters::McpServerSpec;
 use crate::discovery::ServerSettings;
+use crate::headers_helper::HelperError;
 use crate::http_downstream::{HttpError, HttpTarget};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -547,6 +551,8 @@ enum DsError {
     Timeout,
     /// HTTP downstream status/protocol failure.
     Http(String),
+    /// The command that prints the headers of an HTTP downstream failed.
+    Helper(HelperError),
     /// A downstream message over the size cap.
     Oversize(usize),
 }
@@ -563,6 +569,7 @@ impl DsError {
                 -32006,
                 format!("ENTANGLE-E0671: HTTP downstream '{server}': {why}"),
             ),
+            Self::Helper(e) => (-32007, format!("{e} (MCP server '{server}')")),
             Self::Oversize(max) => (
                 -32003,
                 format!(
@@ -1063,7 +1070,7 @@ impl StdioProc {
 
 /// SIGKILL the process group led by `leader` (best effort).
 #[cfg(unix)]
-fn kill_process_group(leader: Option<u32>) {
+pub(crate) fn kill_process_group(leader: Option<u32>) {
     let pid = leader
         .and_then(|p| i32::try_from(p).ok())
         .and_then(rustix::process::Pid::from_raw);
@@ -1137,6 +1144,9 @@ const SHUTDOWN_LOCK_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct HttpState {
+    /// The route's target, with the headers of the headers helper when there
+    /// is one. Set with the session and kept until the server refuses them.
+    target: Option<Arc<HttpTarget>>,
     /// `initialize` result of the live session.
     init_result: Option<Value>,
     session_id: Option<String>,
@@ -1188,6 +1198,7 @@ fn http_err(e: HttpError) -> DsError {
     match e {
         HttpError::Refused(m) => DsError::Unsupported(m),
         HttpError::Failed(m) => DsError::Http(m),
+        HttpError::Denied(status) => DsError::Http(format!("HTTP status {status}")),
         HttpError::SessionExpired => DsError::Http(
             "the server no longer knows this session (404); the next request starts a new one"
                 .into(),
@@ -1221,6 +1232,51 @@ impl Downstream {
         self.http.as_ref()?.public_session.lock().clone()
     }
 
+    /// `target` with the headers the server's headers helper prints now, or
+    /// `target` itself when there is no helper.
+    async fn with_fresh_headers(
+        &self,
+        target: &Arc<HttpTarget>,
+    ) -> Result<Arc<HttpTarget>, DsError> {
+        let Some(helper) = &self.settings.headers_helper else {
+            return Ok(target.clone());
+        };
+        let headers = helper.run().await.map_err(DsError::Helper)?;
+        Ok(Arc::new(
+            target.with_headers(headers, helper.keep_authorization),
+        ))
+    }
+
+    /// The target to repeat a request with after the server refused the
+    /// headers of `refused` (401 or 403): one with other headers, or `None`
+    /// when there are none to be had.
+    async fn after_denial(
+        &self,
+        route: &HttpRoute,
+        refused: &Arc<HttpTarget>,
+    ) -> Result<Option<Arc<HttpTarget>>, DsError> {
+        let Ok(configured) = &route.target else {
+            return Ok(None);
+        };
+        if self.settings.headers_helper.is_none() {
+            return Ok(None);
+        }
+        // Under the lock, so that requests refused at the same time share
+        // one run of the helper when it helps.
+        let mut st = route.state.lock().await;
+        let Some(current) = st.target.clone() else {
+            return Ok(None);
+        };
+        if Arc::ptr_eq(&current, refused) {
+            let fresh = self.with_fresh_headers(configured).await?;
+            if fresh.same_headers(refused) {
+                return Ok(None);
+            }
+            st.target = Some(fresh);
+        }
+        Ok(st.target.clone())
+    }
+
     /// Handshake with the HTTP server: `initialize` (the client's, or the
     /// gateway's own), then `notifications/initialized`. On success the state
     /// holds the session; returns the `initialize` reply when it is the
@@ -1248,6 +1304,7 @@ impl Downstream {
             })
         });
         init["id"] = json!(route.next_id());
+        let target = self.with_fresh_headers(target).await?;
         let reply = target
             .post(&init, None, None, self.startup_timeout(), self.max_message)
             .await
@@ -1285,6 +1342,7 @@ impl Downstream {
             )
             .await
             .map_err(http_err)?;
+        st.target = Some(target);
         st.init_result = Some(result);
         st.session_id = reply.session_id.clone();
         st.protocol = protocol;
@@ -1306,7 +1364,7 @@ impl Downstream {
                 *self.client_version.lock() = Some(v.to_string());
             }
         }
-        let (session, protocol) = {
+        let (mut target, session, protocol) = {
             let mut st = route.state.lock().await;
             if st.init_result.is_none() {
                 // First contact (or after a lost session): handshake while
@@ -1322,7 +1380,8 @@ impl Downstream {
                     return Ok(json!({"jsonrpc": "2.0", "id": msg.get("id"), "result": cached}));
                 }
             }
-            (st.session_id.clone(), st.protocol.clone())
+            let target = st.target.as_ref().unwrap_or(target).clone();
+            (target, st.session_id.clone(), st.protocol.clone())
         };
         // A gateway-unique id downstream (never the client's, which another
         // client of this session may be using too); the client's id is
@@ -1332,7 +1391,7 @@ impl Downstream {
         let id = route.next_id();
         msg["id"] = json!(id);
         let _entry = HttpInFlight::new(route, id, &client_id);
-        match target
+        let mut result = target
             .post(
                 &msg,
                 session.as_deref(),
@@ -1340,8 +1399,23 @@ impl Downstream {
                 timeout,
                 self.max_message,
             )
-            .await
-        {
+            .await;
+        // A refused request had no effect, so it can be sent again, once.
+        if matches!(result, Err(HttpError::Denied(_))) {
+            if let Some(fresh) = self.after_denial(route, &target).await? {
+                target = fresh;
+                result = target
+                    .post(
+                        &msg,
+                        session.as_deref(),
+                        protocol.as_deref(),
+                        timeout,
+                        self.max_message,
+                    )
+                    .await;
+            }
+        }
+        match result {
             Ok(r) => {
                 let mut resp = r
                     .message
@@ -1385,15 +1459,14 @@ impl Downstream {
     }
 
     async fn http_notify(&self, route: &HttpRoute, msg: &Value) {
-        let Ok(target) = &route.target else { return };
         let method = msg.get("method").and_then(Value::as_str);
-        let (session, protocol) = {
+        let (target, session, protocol) = {
             let st = route.state.lock().await;
-            if st.init_result.is_none() {
+            let Some(target) = st.target.clone() else {
                 tracing::debug!(server = %self.name, "notification dropped: downstream not initialized");
                 return;
-            }
-            (st.session_id.clone(), st.protocol.clone())
+            };
+            (target, st.session_id.clone(), st.protocol.clone())
         };
         // The gateway sent its own `notifications/initialized`.
         if method == Some("notifications/initialized") {
@@ -1439,7 +1512,7 @@ impl Downstream {
             Err(_) => HttpState::default(),
         };
         *route.public_session.lock() = None;
-        if let (Some(id), Ok(target)) = (st.session_id, &route.target) {
+        if let (Some(id), Some(target)) = (st.session_id, st.target) {
             target
                 .terminate(&id, st.protocol.as_deref(), Duration::from_secs(2))
                 .await;
