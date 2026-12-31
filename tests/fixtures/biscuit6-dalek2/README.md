@@ -1,8 +1,8 @@
 # Files written with biscuit-auth 6 and ed25519-dalek 2
 
 Keys, signatures, tokens and state files as commit `e730112` writes them. That
-commit is the last one with `biscuit-auth` 6.0.0, `ed25519-dalek` 2.2.0 and
-`curve25519-dalek` 4.1.3. The tests read these files with the crates of today:
+commit uses `biscuit-auth` 6.0.0, `ed25519-dalek` 2.2.0 and `curve25519-dalek`
+4.1.3. The tests read these files with the crates of today:
 what a node has stored must stay valid.
 
 The private keys are the seeds `11…11` (node), `22…22` (peer) and `33…33`
