@@ -53,6 +53,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
+use entangle_fsutil::FileLock;
 use entangle_oci::{PackageFiles, FILE_PROVENANCE};
 use entangle_signing::RevokedKey;
 use serde::{Deserialize, Serialize};
@@ -1709,6 +1710,54 @@ pub fn check_publisher(
     Ok(Ok(bundle))
 }
 
+/// Start of the names of the directories that hold a clone.
+const CLONE_PREFIX: &str = ".verify-clone-";
+
+/// The directory of a clone. It is removed with this value, or by a later
+/// [`clone_dir`] if the process ends before that.
+pub struct CloneDir {
+    // Dropped in this order: the directory goes while it is still locked.
+    dir: tempfile::TempDir,
+    _lock: FileLock,
+}
+
+/// Create a directory for a clone in `parent`, and remove those of earlier
+/// runs that were interrupted. Each one contains a lock file that its process
+/// holds.
+fn clone_dir(parent: &Path) -> Result<CloneDir> {
+    // Held until the new directory is locked, so that no other process takes
+    // it for a leftover.
+    let _creating =
+        FileLock::acquire(&parent.join("verify-clone")).context("taking the lock for clones")?;
+    let lock_of = |dir: &Path| dir.join("clone");
+    for entry in std::fs::read_dir(parent)?.flatten() {
+        let named = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(CLONE_PREFIX);
+        if !named || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let left = entry.path();
+        let Ok(Some(_unused)) = FileLock::try_acquire(&lock_of(&left)) else {
+            continue;
+        };
+        match std::fs::remove_dir_all(&left) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!(
+                "warning: cannot remove {}, which an interrupted `plugins verify --clone` \
+                 left: {e}",
+                left.display()
+            ),
+            _ => {}
+        }
+    }
+    let dir = tempfile::Builder::new()
+        .prefix(CLONE_PREFIX)
+        .tempdir_in(parent)?;
+    let lock = FileLock::acquire(&lock_of(dir.path()))?;
+    Ok(CloneDir { dir, _lock: lock })
+}
+
 /// The source of the package `files` at the git commit that it records: a
 /// local clone of the repository containing `source` (spec §9.3 "re-clone the
 /// source at the recorded commit"), in a temporary directory below
@@ -1718,10 +1767,7 @@ pub fn check_publisher(
 /// cargo and rustup read configuration in every directory above the source, so
 /// the clone is not made in the system's temporary directory, where every user
 /// can create files.
-pub fn clone_recorded_source(
-    files: &PackageFiles,
-    source: &Path,
-) -> Result<(tempfile::TempDir, PathBuf)> {
+pub fn clone_recorded_source(files: &PackageFiles, source: &Path) -> Result<(CloneDir, PathBuf)> {
     let prov: Provenance = files
         .provenance
         .as_deref()
@@ -1750,13 +1796,10 @@ pub fn clone_recorded_source(
     create
         .create(&parent)
         .with_context(|| format!("creating {}", parent.display()))?;
-    let temp = tempfile::Builder::new()
-        .prefix(".verify-clone-")
-        .tempdir_in(&parent)
-        .context("creating a directory for the clone")?;
-    build_env::require_no_config_above(temp.path())?;
-    let project =
-        source_git::clone_at(source, commit, &temp.path().join("source")).with_context(|| {
+    let temp = clone_dir(&parent).context("creating a directory for the clone")?;
+    build_env::require_no_config_above(temp.dir.path())?;
+    let project = source_git::clone_at(source, commit, &temp.dir.path().join("source"))
+        .with_context(|| {
             format!("ENTANGLE-E0974: cannot clone the source at the recorded git commit {shown}")
         })?;
     Ok((temp, project))

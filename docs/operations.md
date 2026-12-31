@@ -3307,7 +3307,9 @@ normalised and zstd uses fixed parameters.
   optional `[signature]` section (`ENTANGLE-E0105`), as an install does.
   With `--clone` the source is a fresh local clone of the git repository that holds
   `--source`, at the recorded commit; changes in the working directory do not matter then.
-  The clone is made below `~/.entangle` and removed afterwards. A cargo configuration or
+  The clone is made in `~/.entangle/.verify-clone-*` and removed afterwards. If the command
+  is interrupted, the directory stays until the next run with `--clone`, which removes every
+  clone that no running process uses. A cargo configuration or
   toolchain file in a directory above it is refused (`ENTANGLE-E0974`), except the one in
   `$CARGO_HOME`.
   **A rebuild runs code**: the build scripts and macros of the source and of its dependencies,

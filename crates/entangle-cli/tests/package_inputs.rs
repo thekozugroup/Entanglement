@@ -601,6 +601,13 @@ fn a_rebuild_from_a_clone_uses_the_recorded_commit() {
     );
     git(&repo, &["commit", "-qam", "two"]);
     env.fails(&package, &project, "source digest differs");
+    // Clones of earlier runs that did not end, and one of a run that goes on.
+    let state = env.path("home/.entangle");
+    let left = [".verify-clone-one", ".verify-clone-two"].map(|n| state.join(n));
+    write(&left[0].join("source/Cargo.toml"), "");
+    write(&left[1].join("clone.lock"), "");
+    let used = state.join(".verify-clone-used");
+    let lock = entangle_fsutil::FileLock::acquire(&used.join("clone")).unwrap();
     let verify = |package: &Path| {
         let out = env
             .entangle()
@@ -615,6 +622,9 @@ fn a_rebuild_from_a_clone_uses_the_recorded_commit() {
     };
     let (ok, out) = verify(&package);
     assert!(ok && out.contains("PASS: "), "{out}");
+    assert!(!left[0].exists() && !left[1].exists());
+    assert!(used.join("clone.lock").exists());
+    drop(lock);
 
     for (from, to) in [
         ("\"git_dirty\": false", "\"git_dirty\": true".to_owned()),
