@@ -173,10 +173,14 @@ At session start, for each file that is not a project file:
 * afterwards an unchanged set (or one with servers or tools removed) starts
   without a prompt;
 * a server that gets back a tool which its `enabled_tools` or
-  `disabled_tools` withheld, and one that your configuration turned off at the
-  last session, need consent like a changed one. The agent can write those
+  `disabled_tools` withheld, and one that your configuration turned off in an
+  earlier session, need consent like a changed one. The agent can write those
   settings too. This also applies when you made the change yourself, for
-  example in Claude Code's `/mcp`;
+  example in Claude Code's `/mcp`. A server that your own or the
+  administrator's `deniedMcpServers` or `allowedMcpServers` leaves out counts
+  as turned off in every project. If the `allowedMcpServers` of one project
+  adds it there, that project asks again after each session in a project
+  where it is left out;
 * a server that is new or whose definition changed is listed in full (as for
   project servers) and needs `--trust-new-servers` or a `y` at the terminal
   prompt; without a terminal the session is refused with `ENTANGLE-E0684`.
