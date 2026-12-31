@@ -36,7 +36,9 @@ the API hosts of the agent and the hosts you allow, see
    line on stderr reports which sandbox layers are engaged and what is
    writable.
 5. On exit the gateway stops, downstream MCP server processes are killed,
-   and the session directory is deleted. If the original config changed
+   and the session directory is deleted. (A session that was killed leaves it
+   behind; `entangle agent host cleanup` removes such directories.) If the
+   original config changed
    meanwhile, a warning (`ENTANGLE-E0660`) is printed, also when the agent
    could not be launched. It names the copy of the original configuration
    that was made at the start:
@@ -398,8 +400,11 @@ What is enforced:
   - anything you add with `--sandbox-write <path>` (repeatable).
 
   It can read and execute, but not write: the system directories (`/usr`,
-  `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/nix`, `/snap`, `/proc`,
-  `/sys` without `/sys/fs`), every directory on your `PATH`, the directories the agent is
+  `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/nix`, `/gnu`, `/snap`,
+  `/run/current-system`, `/home/linuxbrew/.linuxbrew`, `/proc`,
+  `/sys` without `/sys/fs`), the files for name resolution under `/run`,
+  `/dev/zero`, `/dev/full`, `/dev/random` and `/dev/urandom` (`/dev/null` can
+  also be written), every directory on your `PATH`, the directories the agent is
   installed in (the directory of its executable; for an npm-installed agent
   its package directory and the `bin` next to it; for a `<root>/bin/`
   executable also `<root>/lib` and `<root>/libexec`), `~/.gitconfig` and
@@ -1027,7 +1032,8 @@ every stdio MCP server, runs as you and can change them.
 emitted. In use: E0621 bind, E0622 non-loopback refused, E0623 empty token,
 E0624 zero `max_in_flight`, E0625 invalid policy pattern, E0660 original
 config modified, E0661-E0668
-JSON-RPC/HTTP failures listed above, E0669 session not activated, E0670 auth,
+JSON-RPC/HTTP failures (E0662: a stdio server did not start or refused
+`initialize`; the others are listed above), E0669 session not activated, E0670 auth,
 E0671 HTTP downstream status/protocol failure. E0664 now means an HTTP
 downstream URL or header was refused (it used to mean "HTTP unsupported").
 
@@ -1036,6 +1042,11 @@ not be started (or there is none, or it must be an absolute path and is not),
 E0745 it did not finish within 10 s, E0746 it exited with an error, E0747 its
 output is not a JSON object of valid headers, is too long, or holds a header
 that cannot be set.
+
+Network of a session: E0673 the proxy of the sandbox could not be set up, E0674
+an entry of `--allow-host` or `[agent] allow_hosts` cannot be used, E0675 your own
+proxy cannot be used, E0676 a destination is not allowed, E0677 a destination is
+allowed but cannot be reached.
 
 Sandbox, built-in server and adapters: E0680 `--require-sandbox` on a host
 that cannot engage every layer, E0681 the sandbox could not be prepared,

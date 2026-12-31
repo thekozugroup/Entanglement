@@ -71,8 +71,6 @@ What the unit sets up:
   `SupplementaryGroups=video render`, or whatever groups own `/dev/dri` and
   `/dev/kfd`. The daemon warns when such a plugin is loaded and no device node is
   visible.
-- The unit was checked with `systemd-analyze verify`. It has not been run with a
-  native plugin under systemd yet.
 - **`CapabilityBoundingSet=` / `AmbientCapabilities=`** (both empty) — all
   capabilities dropped; the daemon only binds a Unix socket inside its own
   `StateDirectory` and needs none.
@@ -211,7 +209,7 @@ service_name = "entangled"
 | Section | Key | Type | Default | Meaning |
 |---|---|---|---|---|
 | `[node]` | `label` | string | absent | The human-readable device label (`entangle init` asks for it): shown to the other device when pairing (spec §6.3 step 2), advertised over mDNS and reported by `entangle diag mesh`. Absent: the host name. At most 64 bytes, not blank, no control characters. The spec's `[node] data_dir` and `identity` are **not supported** (every file lives under `~/.entangle`, §3) and fail the load with a message saying so. |
-| `[runtime]` | `bus_capacity` | integer 1–1048576 | `1024` | Buffered-envelope capacity of the daemon's lifecycle event bus. Out-of-range values fail the load (`ENTANGLE-E0872`). Daemon-only tuning knob; not written by the CLI. |
+| `[runtime]` | `bus_capacity` | integer 1–1048576 | `1024` | Buffered-envelope capacity of the daemon's lifecycle event bus. Out-of-range values fail the load (`ENTANGLE-E0872`). Daemon-only tuning knob. |
 | `[runtime]` | `aot_cache` | bool | `true` | Keep compiled wasm components in `~/.entangle/aot` so a later load (or a restart) skips compilation (§24). `false` compiles every load. Also honoured by the CLI's `--allow-local` kernel (which shares the directory). |
 | `[runtime]` | `aot_cache_max_mb`, `aot_cache_max_unused_days` | integer, integer | `512`, `30` | AOT cache limits: the maintenance loop removes entries unused this many days, then the least recently used above the size cap (§24). Daemon-only. |
 | `[runtime]` | `precompile_idle` | bool | `true` | Compile installed packages into the AOT cache while the daemon is idle (§34). No effect with `aot_cache = false`. Daemon-only. |
@@ -239,6 +237,9 @@ service_name = "entangled"
 | `[agent]` | `max_cpu_time_secs`, `max_processes`, `cgroup` | integer 1–31536000, integer 1–65536, bool | unset, unset, `false` | Limits of every session of `entangle agent run`, for the options `--sandbox-max-cpu-secs`, `--sandbox-max-processes` and `--sandbox-cgroup`, which win over the keys; see [agents.md](agents.md#limits-of-a-session). A value out of range stops the session (`ENTANGLE-E0990`), and so does a section or key of the file that is not known; the daemon ignores the keys. A daemon older than them refuses the file: remove them before a downgrade. |
 | `[plugins]` | `disabled` | array of strings | `[]` | Plugin ids the kernel refuses to load (`ENTANGLE-E0759`): written by a tier-ceiling lowering (§16) and by `entangle plugins disable <id>`; `entangle plugins enable <id>` removes an id. Honoured by the daemon (re-read before every `plugins load`, no restart needed) and by the CLI's `--allow-local` kernel. |
 | `[trust]` | `require_cosign`, `cosign_identity`, `cosign_issuer`, `cosign_program` | bool, regular expression, regular expression, name or absolute path | `false`, unset, unset, `cosign` | Refuse plugins without a cosign signature by that identity and issuer; see "Requiring cosign signatures on plugins" in §21 |
+| `[trust]` | `require_capability_tokens` | bool | `true` | Daemon-only. Refuse remote requests that carry no capability token (`ENTANGLE-E0450`, §21). |
+| `[logs]` | `lines_per_source`, `max_plugin_sources`, `capture_level` | integer, integer, `"trace"`/`"debug"`/`"info"`/`"warn"`/`"error"` | `1000`, `128`, `"info"` | Daemon-only. The in-memory buffers behind `entangle logs` (§14d). |
+| `[telemetry.trace_store]` | `max_spans`, `max_traces` | integer, integer | `10000`, `2000` | Daemon-only. Bounds of the span store behind `entangle trace task` (§14e). |
 
 Notes:
 
@@ -247,11 +248,12 @@ Notes:
   writing anything, and says whether the change applies on `entangle config
   reload` or at the next daemon start. `entangle config get` lists every key
   with its current value.
-- The `[node]`, `[mesh]`, `[security]` (including `deny_capabilities`), `[wrappers]`,
-  `[plugins]` and `[agent]` sections are **field-for-field shared** with the CLI's own
-  config schema (`crates/entangle-cli/src/config.rs`), which is what
-  actually writes the file (via `entangle init`, `entangle mesh
-  trust`/`untrust`, `entangle wrapper`, `entangle security`). A round-trip
+- The `[node]`, `[security]` (including `deny_capabilities`), `[wrappers]`,
+  `[plugins]`, `[agent]` and `[native]` sections and the `[mesh]` keys
+  `transports` and `multi_node` are **shared** with the CLI's own config schema
+  (`crates/entangle-cli/src/config.rs`). The CLI is what writes the file (via
+  `entangle init`, `entangle config set|unset`, `entangle wrapper`, `entangle
+  security` and `entangle plugins disable|enable`). A round-trip
   test in `entangle-bin` pins this compatibility — every section in one
   file, in both directions — so the two schemas cannot silently drift. The
   CLI's edits are format-preserving: they change only the key they set and
@@ -260,8 +262,10 @@ Notes:
     `u8` (default `5`), while the daemon deserializes it into the `Tier` enum,
     which gets range validation for free — the wire representation (an
     integer 1–5) is identical either way.
-- `[runtime]`, `[metrics]` and `[telemetry]` are daemon-only; the CLI never
-  writes them and ignores them when it reads the file. So are the `[mesh]`
+- `[runtime]`, `[metrics]` and `[telemetry]` are daemon-only: the CLI's own
+  schema does not contain them. `entangle config set|unset` writes their keys
+  all the same, and the `--allow-local` kernel reads `[runtime] aot_cache`.
+  Daemon-only as well are the `[mesh]`
   keys `preferred`, `[mesh.overrides]` and `[mesh.tailscale]`: the CLI's
   `[mesh]` models only `transports` and `multi_node`, ignores the rest when
   reading, and leaves them alone when editing. Two keys that *used to*
@@ -487,7 +491,13 @@ canonical range table, maintained in
 | E0507–E0519 | Host artifact checks — `E0507` runtime kind mismatch; realising capability grants — `E0508` storage grant without a data directory, `E0509` a storage directory could not be created or opened (e.g. it is a symbolic link), `E0510` a share name or plugin id that is not one safe path component; `E0511` an invocation or stream stopped because a network grant it relied on was revoked (or the plugin unloaded, or the tier ceiling lowered below it) while it ran (`entangle-host`) |
 | E0560–E0579 | `entangle image` (see §32): unusable arguments or no photos (E0560), unusable output directory (E0561), unreadable image (E0562), image over the size limits (E0563), a file is in the way of the result (E0564), no RAW converter installed (E0565), the RAW converter failed or could not be sandboxed (E0566), plugin not loaded or ambiguous (E0567), no machine could process a tile (E0568), a machine answered with something else than the tile (E0569), another run uses the output directory (E0570), some photos were not processed (E0571), a file could not be read or written (E0572) |
 | E0580–E0599 | Local inference server (`entangle_inference::InferenceError`; see §33): invalid `[runtime.inference]` settings (E0580–E0583), refused requests (E0584–E0587), no usable answer from the server (E0588–E0591), time limit (E0592), output not taken (E0593), server of another local user (E0594) |
-| E0600–E0699 | Agent-host adapter (`entangle-agent-host`), except E0603–E0609: the local RPC between `entangle` and `entangled` |
+| E0600–E0602, E0610–E0629 | Agent hosts: adapters and the MCP gateway (`entangle-agent-host`) |
+| E0603–E0609 | The local RPC between `entangle` and `entangled` |
+| E0630–E0639 | `mesh.iroh` transport (`entangle-mesh-iroh`) |
+| E0640–E0649 | `mesh.tailscale` transport (`entangle-mesh-tailscale`) — see §10 |
+| E0650–E0659 | OTLP trace export and the metrics endpoint — see §14 |
+| E0660–E0671, E0679–E0699 | Agent sessions and `entangle agent run` — see [agents.md](agents.md) |
+| E0672–E0678 | The network scope of native plugins and agents (`entangle-sandbox`) — see §12 and [agents.md](agents.md) |
 | E0700–E0706, E0719 | OS-sandbox engagement (`entangle-sandbox`) — see §12 |
 | E0707–E0718 | Pairing, once both devices proved that they know the code (`entangle_pairing::ConfirmError`; E0707–E0712 in use) — see §28 |
 | E0720–E0739 | Native-plugin supervisor (`entangle-sandbox`) — see §12 |
@@ -509,10 +519,10 @@ canonical range table, maintained in
 | E9999 | Internal / unexpected |
 
 A handful of other crates layer additional codes into gaps in that range for
-domain-specific failures — these are not yet folded into the single-registry
-contract test (`entangle-types/tests/error_codes.rs` currently covers
-`entangle-types`, `entangle-runtime::integrity`, and `entangle-host::errors`
-only), but each is still a stable, grep-able code:
+domain-specific failures. The contract test
+(`entangle-types/tests/error_codes.rs`) covers the error enums in its
+`ERROR_SOURCES` list, but not yet every enum. Each code is stable and
+grep-able:
 
 | Code | Meaning |
 |---|---|
@@ -520,8 +530,10 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0107` | `peers.toml` or `revoked-tokens.toml` exists but cannot be read or parsed. Until it is fixed, every peer (or every remote request) is refused (§21a). |
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
 | `ENTANGLE-E0290` | `peers.toml` or `revoked-tokens.toml` cannot be locked, or it belongs to another user (for root: also a new file in another user's directory). It was not changed, so nothing was paired, trusted, removed or revoked. If the message names another owner, run the command as that user (§3). |
-| `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
-| `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
+| `ENTANGLE-E0400` | The scheduler was set to require remote execution (`strict_remote`) and chose a peer, but has no mesh transport. `entangled` and `entangle` do not set this. |
+| `ENTANGLE-E0401` | Task input exceeds the task's `max_input_bytes` (default 16 MiB). |
+| `ENTANGLE-E0402` | The task did not reach the chosen peer, or no intelligible answer came back: the address is unknown, the connection failed, the deadline passed, or the answer was damaged. Another node is tried while attempts are left (§11). |
+| `ENTANGLE-E0403` | The chosen peer answered and refused the task. The message names the peer's reason; on the daemon socket it is in `data.remote_code`. |
 | `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. (When an earlier attempt was sent and lost, the error is `ENTANGLE-E0402` with the reason of that attempt, because the task may have run; the nodes and what they lack are named at its end.) |
 | `ENTANGLE-E0405` | No node is known that could run the task: no worker is in the pool, and this node was not considered. |
 | `ENTANGLE-E0406` | `reputation.toml` cannot be used: it is damaged, too large, or of another version. The daemon starts without what it knew about the reputation of peers and replaces the file. It is not a trust file, so nothing is refused because of it (§11, "Reputation"). |
@@ -609,6 +621,10 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0823` | `plugins install <URL>`: no `<url>.sig`, a malformed one, one that covers other bytes, or one by a different publisher than the package inside; nothing was written (§13). |
 | `ENTANGLE-E0824` | A `.entanglepack` is malformed, of an unsupported version, or its index disagrees with its contents; nothing was installed (§13). |
 | `ENTANGLE-E0825` | `entangle mirror set`: the URL is not a usable mirror address (§13). |
+| `ENTANGLE-E0831` | `plugins verify`: the package has no `provenance.json`, or it is malformed or of a schema that this `entangle` cannot check (§19). |
+| `ENTANGLE-E0832` | `plugins verify --rebuild`: the package could not be rebuilt, or the result differs from it (§19). |
+| `ENTANGLE-E0840`–`E0844` | `release verify`: the Ed25519 signature of a release file has an unknown version (E0840), is malformed (E0841), covers other bytes than the file (E0842), is by a key that is not in the release keyring (E0843), or does not verify (E0844). Do not install the file (§19.2). |
+| `ENTANGLE-E0850`–`E0855` | `release key split` and `combine`: the number of shares or the threshold is not valid (E0850), the secret is empty or too long (E0851), a share is damaged (E0852) or given twice (E0854), the shares belong to different splits (E0853), or there are fewer than the threshold (E0855). |
 | `ENTANGLE-E0940` | `plugins install <pack>`: a package is signed by a publisher key that is not in your keyring. The message gives the fingerprint and the `entangle keyring add` command; `--trust-pack-keys <FP>[,<FP>...]` adds exactly those keys. Nothing was installed (§13). |
 | `ENTANGLE-E0941` | `entangle pack`: an argument is not a package, matches no (or several) installed plugins, two packages have one plugin name, or the output file exists (`--force`) (§13). |
 | `ENTANGLE-E0942` | `plugins build`: a WIT import (or `[build] wit_world`) does not name an exact `@x.y.z` version; the message lists each one. Nothing was built (§19). |
@@ -680,8 +696,9 @@ entangle backup --to node.bak --include-config --passphrase-file ~/.bk-pass
 ENTANGLE_BACKUP_PASSPHRASE=... entangle backup --to node.bak          # automation
 ```
 
-The archive holds `identity.key`, `keyring.toml`, `release-keyring.toml` and
-`peers.toml` (whichever exist) and, with `--include-config`, `config.toml`.
+The archive holds `identity.key`, `keyring.toml`, `release-keyring.toml`,
+`peers.toml` and `revoked-tokens.toml` (whichever exist) and, with
+`--include-config`, `config.toml`.
 It does **not** hold `revoked-publishers.toml` (§13): a revoked key whose entry
 is in the archived keyring is trusted on the restored node. Copy the file with
 the archive, or revoke the key again after the restore.
@@ -710,13 +727,20 @@ be opened, and there is no recovery.
 
 ### Restore (new device or disaster)
 
-Stop the daemon, then:
+Stop the daemon, then restore. `restore` writes to `~/.entangle` of the user who
+runs it, so for the systemd unit run it as the service user, who must be able to
+read the archive:
 
 ```bash
-systemctl stop entangled          # or: docker stop entangled
-entangle restore --from /secure/offline/node.entangle-backup
-systemctl start entangled         # or: docker start entangled
+systemctl stop entangled
+sudo -u entangle env HOME=/var/lib/entangle \
+  entangle restore --from /secure/offline/node.entangle-backup
+systemctl start entangled
 ```
+
+With Docker, stop the container and run `entangle restore` in another one that
+mounts the same volume and the archive
+([`../docker/README.md`](../docker/README.md) shows this for `entangle init`).
 
 The passphrase is read like for `backup` (once). Decryption and validation
 happen entirely before anything is written, so a wrong passphrase, a modified
@@ -762,12 +786,13 @@ automatic `identity.key.bak-<unix_ts>` copy (mode `0600`) and offers to clear
 
 ## 8. Log configuration (`RUST_LOG`)
 
-Both `entangle` and `entangled` initialize logging through the same shared
-bootstrap function (`crates/entangle-observability/src/lib.rs`,
-`init_with_filter`), but each binary supplies its own default filter string:
+Both `entangle` and `entangled` initialize logging through
+`crates/entangle-observability/src/lib.rs` (`init_with_filter` for the CLI,
+`init_daemon` for the daemon), and each binary supplies its own default filter
+string:
 
 - **`entangled` (daemon) default:** `info,tokio=warn,wasmtime=warn`
-  (via `init_default()`, called from `main.rs`).
+  (set in `entangle-bin/src/main.rs`).
 - **`entangle` (CLI) default:**
   `warn,entangle=info,entangle_scheduler=warn,entangle::audit=off,iroh::net_report=error`
   — quieter by default since it's an interactive, short-lived process (set
@@ -808,7 +833,7 @@ Docker, `docker logs -f entangled` shows the same JSON stream; pass
 | Daemon fails to start: "the socket path … is … bytes long" | The path of `~/.entangle/sock` is longer than the operating system allows | Use a shorter `HOME`, or `entangled run --socket <path>` with a shorter path (`entangle` commands then do not find the daemon). See §3. |
 | Daemon exits immediately with `ENTANGLE-E0868` | A daemon already runs on this socket or state directory, often one that a service manager started | Use the running daemon (`entangled status`), or stop it (`systemctl stop entangled`, `brew services stop entangle`, or `kill <pid>` with the process id from the message, if it shows one) and start again. See §3. |
 | Daemon logs "socket … is group/world accessible; refusing to serve" | Something (or someone) loosened the permissions on an existing socket path before bind, or a very permissive umask affected the parent dir | Remove the stale socket / fix the parent directory to `0700`, then restart. The server will not serve on a socket it can't restrict to `0600`. |
-| `entangle`/`entangled` fail identity checks with "PEM parse failed" / corrupt key | `identity.key` truncated, corrupted, or edited by hand | Restore from backup (§7, `entangle restore`); if none exists, `entangle init` can generate a fresh identity — but every existing pairing must be redone via `entangle pair`. |
+| `entangle`/`entangled` fail identity checks with "PEM parse failed" / corrupt key | `identity.key` truncated, corrupted, or edited by hand | Restore from backup (§7, `entangle restore`); if none exists, move the damaged file away and run `entangle init`, which then generates a new identity — but every existing pairing must be redone via `entangle pair`. |
 | `entangle doctor`'s `identity-perms` or `dir-perms` check warns | File/dir permissions loosened outside the tool (e.g. by a backup/restore process, or an `umask` override) | `chmod 600 ~/.entangle/identity.key` / `chmod 700 ~/.entangle` as suggested in the check's own output. |
 | `entangled status` fails | Daemon not running, socket path mismatch, or daemon wedged (`ENTANGLE-E0873`) | Check `systemctl status entangled` / `docker ps`; confirm the socket path matches (`--socket` override vs. default `$HOME/.entangle/sock`); check logs for the last activity before it stopped responding. |
 | Native plugin refused with `ENTANGLE-E0700` / `E0701` | No sandbox primitive on this host (E0700), or one exists but cannot take the network away (E0701) | Run `entangle doctor` (§12). Enable Landlock / install bubblewrap; or, knowingly, set `allow_unsandboxed_native = true`. |
@@ -816,7 +841,8 @@ Docker, `docker logs -f entangled` shows the same JSON stream; pass
 | Native plugin invocation fails with `ENTANGLE-E0726` | A sandbox step failed in the child before `exec` (fail-closed), e.g. user namespaces blocked by a container's seccomp profile after the probe | Check `entangle doctor`'s `sandbox trial` line; the error carries the OS errno. |
 | Plugin load refused with `ENTANGLE-E0507` | The artifact is not what `runtime` declares (an executable shipped as `wasm`, a component shipped as `native`, or a binary for another OS) | Rebuild with `entangle plugins build`, which picks the artifact kind from the manifest. |
 | Plugin load refused with `ENTANGLE-E0043` | Plugin's declared tier exceeds `[security] max_tier_allowed` in `config.toml` | Either raise `max_tier_allowed` (understand the tier's capability implications first — see spec §4.2) or use a lower-tier plugin build. |
-| Cross-node capability grant refused with `ENTANGLE-E0100`/`E0101` | Biscuit signature doesn't verify, or the publisher/peer key isn't in the trust roots | Re-check the peer is actually paired (`entangle mesh peers`) and its key matches what's in `peers.toml`/`keyring.toml`. |
+| Plugin refused with `ENTANGLE-E0100`/`E0101` | The artifact's signature does not verify (E0100), or its publisher's key is not in the keyring (E0101) | E0100: get the package again from the publisher. E0101: add the key with `entangle keyring add` if you trust the publisher. |
+| Remote request refused with `ENTANGLE-E0450`–`E0463` | The request carries no capability token (E0450), or the token was not accepted | Look the code up in §6. For E0450, pair the two devices again with `entangle pair`. |
 | `clock-skew` check in `entangle doctor` reports `fail` | Local and daemon-host clocks have drifted >30s | Sync via NTP/chrony. Biscuit-auth tokens only tolerate ±60s, so severe drift breaks pairing TOFU and cross-node auth outright. |
 | mDNS peer discovery doesn't work under Docker on macOS | Docker Desktop's `network_mode: host` is scoped to its internal Linux VM, not the Mac's real network | Use a Linux host/VM for mDNS-dependent testing, or run `entangled` natively on macOS for local dev. See [`../docker/README.md`](../docker/README.md). |
 
@@ -859,8 +885,9 @@ tailscale-cli = ""             # empty = `tailscale` on $PATH
   Discovery and outbound connections likewise never dial a non-tailnet
   address, even if `tailscale status` lists one.
 * Inbound limits: at most 8 handshakes in flight per source address (64 in
-  all), and at most 16 established connections per peer (256 in all). A peer
-  over a limit is told so after the handshake (`connection limit`) and can
+  all), and at most 16 established connections per peer (256 in all). A
+  connection over a handshake limit is closed without an answer. A peer over a
+  connection limit is told so after the handshake (`connection limit`) and can
   retry once one of its connections closes.
 * Outbound, the scheduler stays under those limits on its own: each task
   or stream to a peer holds one connection (until the answer, or for the
@@ -938,14 +965,18 @@ placed on, until they leave the tailnet or the tailnet stops being `active`
 ## 11. Replicated integrity: `Deterministic` and `SemanticEquivalent`
 
 Spec §7.5. The node that **submits** a task verifies it; the workers only run
-it. Both policies place their replicas on **distinct** trusted peers (best
-placement score first, skipping peers whose reputation for that policy is
-below 0.80); replicas without a remote target run on the submitter's own
+it. Both policies place their replicas on **distinct** trusted peers (in the
+order of "Which node runs a task" below, skipping peers whose reputation for
+that policy is below 0.80); replicas without a remote target run on the submitter's own
 kernel. If this node cannot run the task (a resource or the plugin is missing),
-those replicas fail and the others decide. A task for which not even a majority
-of the replicas has a node is refused with `ENTANGLE-E0404` before anything is
-sent.
+those replicas fail and the others decide. A task is refused with `ENTANGLE-E0404`
+before anything is sent when fewer replicas have a node than it needs to be
+accepted: a majority for `deterministic`, enough for `--quorum` agreeing pairs
+for `semantic-equivalent`.
 
+* Without `--replicas` and without a workload that sets a number, both run 2
+  replicas. `--quorum` of `semantic-equivalent` is by default a strict majority
+  of the pairs.
 * `--integrity deterministic --replicas N` — a hash quorum: a strict
   majority of the `N` outputs (`N/2 + 1`, e.g. 2 of 3) must be byte-identical
   (BLAKE3), so up to `(N-1)/2` faulty or unreachable workers are tolerated.
@@ -1097,7 +1128,8 @@ wire version`); upgrade both ends.
 
 Spec §7.3. This node is a candidate for its own tasks like every trusted peer.
 `entangle compute dispatch` therefore also runs a plugin that only a peer has
-loaded.
+loaded. The replicas of a replicated task go to distinct workers first, in the
+order below, and this node runs only those that no worker takes.
 
 **Left out** is a node that
 
@@ -1221,9 +1253,10 @@ back up:
   (`ENTANGLE-E0432`: the worker crashed, the connection was lost, or the
   worker went silent, see below), or the
   worker **could not be reached** (`E0430`, `E0431`). The error text of an
-  attempt does not say whether another one followed: that is in the
-  `Attempt:` lines of `entangle compute dispatch` and in `attempts` of its
-  `--json` output. An answer from the worker
+  attempt does not say whether another one followed. For a task that succeeded
+  that is in the `Attempt:` lines of `entangle compute dispatch` and in
+  `attempts` of its `--json` output. For a task that failed there is no such
+  list; the daemon logs `retrying a failed attempt` for each retry. An answer from the worker
   (a plugin error, a policy, capability-token or
   allowlist refusal), an integrity failure (oversized output, policy-hash
   mismatch) and a **timeout** (`E0331`: no answer within the task's own
@@ -1263,7 +1296,7 @@ back up:
   it as `abandoned`. When the network silently drops everything, the
   worker notices after about 30 s over iroh. Over the tailnet a worker on
   Linux notices when a frame it sent has not been acknowledged for 30 s; it
-  sends one every 5 s, so after about 35 s. A worker on macOS relies on TCP
+  sends one at least every 5 s, so after at most about 35 s. A worker on macOS relies on TCP
   keep-alive probes instead, set to about the same time; that was not
   measured. Until then the task runs on, at most to its own timeout.
 * **The lost copy is cancelled first** — after a failure lost after send,
@@ -1281,7 +1314,7 @@ back up:
   when the backoff ends, so a worker excluded (reputation) or removed from
   the pool during the backoff is not used.
 * **How often** — the task's retry policy (`--max-attempts`, default 3
-  attempts in all; waits of 200 ms doubling to 5 s) and its deadline: no
+  attempts in all, at most 8; waits of 200 ms doubling to 5 s) and its deadline: no
   retry starts after `timeout_ms` from the first attempt, and a retry gets
   the time that is left. A retry is a new request: a fresh task id and a
   fresh per-attempt capability token.
@@ -1576,8 +1609,8 @@ runs nothing under the sandbox. `entangle doctor` shows the plan without
 network access (check 11), the one with it (`plugin network`), and runs a real
 trial under the first (check 12).
 
-Known limits: on a host without seccomp, descendants that call `setsid()`
-escape the timeout kill (they stay sandboxed); Landlock (through ABI 7) does not cover
+Known limits: on a host without seccomp and without a control group, descendants
+that call `setsid()` escape the timeout kill (they stay sandboxed); Landlock (through ABI 7) does not cover
 path-based Unix sockets, which is why the seccomp `AF_UNIX` rule matters — on a
 host without seccomp that protection is absent, and the plan is reported as *reduced*.
 
@@ -1592,8 +1625,9 @@ v1.1). Error codes are `ENTANGLE-E0800`..`E0829`. This section also covers the
 other ways a signed package reaches a machine: a mirror
 (`entangle mirror set`), a plain HTTPS URL, and an offline `.entanglepack`.
 
-**Trust model.** Only your publisher keyring (`~/.entangle/keyring.toml`)
-decides whether a pulled package installs. The registry's name, TLS identity,
+**Trust model.** Your publisher keyring (`~/.entangle/keyring.toml`) decides
+whether a pulled package installs; with `[trust] require_cosign` (§21) the
+package also needs an accepted cosign signature. The registry's name, TLS identity,
 your credentials for it, and any mirror listing are not inputs to that
 decision (ATC-MIR-1): a package signed by an unknown key is rejected
 (`ENTANGLE-E0814` wrapping `E0101`) even from a registry you operate. After
@@ -2038,8 +2072,9 @@ What happens, in order; nothing is written unless all of it passes:
    signed the archive and its id the one the detached signature names
    (`ENTANGLE-E0823`).
 5. `max_tier_allowed` (`ENTANGLE-E0043`), `[plugins] disabled`
-   (`ENTANGLE-E0759`), the runtime-kind check (`ENTANGLE-E0507`) and the
-   downgrade check (`ENTANGLE-E0946`, `--allow-downgrade`).
+   (`ENTANGLE-E0759`), the runtime-kind check (`ENTANGLE-E0507`), with
+   `[trust] require_cosign` the cosign signature (`ENTANGLE-E0230` to `E0233`,
+   §21), and the downgrade check (`ENTANGLE-E0946`, `--allow-downgrade`).
 6. The package is staged and swapped into `~/.entangle/plugins/<name>` (or
    `--out`), then loaded unless `--no-load`.
 
@@ -2062,7 +2097,8 @@ checked): `entangle plugins install ./hello-0.1.0.tar.zst`.
 
 ### Offline installs: `entangle pack` and `.entanglepack`
 
-For a machine with no route to a registry, bundle packages into one file:
+For a machine with no route to a registry, bundle packages into one file, at
+most 256 packages and 1 GiB:
 
 ```console
 $ entangle pack hello-world ./my-plugin/dist ./tool-0.2.0.tar.zst -o site.entanglepack
@@ -2090,7 +2126,8 @@ $ entangle plugins install ./site.entanglepack
 ```
 
 Every package in the pack is verified offline against that machine's keyring
-and put through the same tier, disabled, runtime-kind and downgrade checks.
+and put through the same tier, disabled, runtime-kind, cosign (`[trust]
+require_cosign`, §21) and downgrade checks.
 All of them are installed, or none: each package is first written to a
 staging directory next to its destination, then all are swapped in, and the
 keyring (when `--trust-pack-keys` adds keys) is saved last; if any step
@@ -2191,6 +2228,7 @@ scrape_configs:
 | `entangle_remote_dispatch_total` | counter | `outcome`, `transport` | Tasks this node sent to a peer: `ok`, `transport_error`, `output_too_large`, `error`, or `rejected_<code>` for a peer's refusal (`rejected_not_authorized`, `rejected_plugin_not_loaded`, ...). `transport` is the one that carried it (or was being tried when it failed): `local`, `tailscale`, `iroh`, or `none` when no transport had a route. |
 | `entangle_remote_serve_total` | counter | `outcome`, `transport` | Frames this node answered for peers: `ok`, `ack`, `report` (a capability report), or the refusal code (`not-authorized`, `plugin-not-loaded`, ...), and `abandoned` for a request whose sender was gone before it was answered. `transport` is the one the frame arrived on: `iroh` (which includes LAN dialling, `local` on the sender's side) or `tailscale`. |
 | `entangle_remote_stream_opens_total` | counter | `outcome` (`ok`, `transport_error`, `no_route`), `transport` | Streams this node opened to peers through the transport router (§20). |
+| `entangle_remote_capability_checks_total` | counter | `path` (`task`, `stream`), `outcome` (`ok`, `tokenless_accepted`, or the reason of a refusal such as `expired` or `replayed`) | Capability-token checks on requests from peers (§21). |
 | `entangle_integrity_verdicts_total` | counter | `policy`, `outcome` | One per `compute/dispatch`: `policy` is `none`, `deterministic`, `semantic-equivalent`, `trusted-executor` or `attested`; `outcome` is `accepted`, `rejected` (integrity refusal), `output_size_exceeded` or `failed` (placement/transport/execution). |
 | `entangle_integrity_spot_checks_total` | counter | `policy`, `outcome` (`confirmed`, `mismatch`, `inconclusive`, `skipped_saturated`, `skipped_no_checker`) | Layer-2 spot-checks (§11): finished re-runs by verdict (`mismatch` is an attestation failure, `ENTANGLE-E0319`), and sampled tasks that were not re-run. |
 | `entangle_integrity_spot_checks_inflight` | gauge | — | Spot-checks running right now (at most `[scheduler] spot_check_max_concurrent`). |
@@ -2341,7 +2379,7 @@ Trusted peers (2)
       plugins: 0f3c…/thumbnail@1.2.0
   ghost  c0de…  [trusted]
     no path: no transport currently knows how to reach this peer
-    hint: is the peer on the same LAN with mDNS allowed?; add its address under [scheduler] peers
+    hint: is the peer on the same LAN with mDNS allowed?; add its address under [scheduler] peers; is it online in the tailnet and running entangled?
 
 Probe: 1 of 2 trusted peer(s) answered
 ```
@@ -2623,11 +2661,10 @@ to change). Limits:
   binaries in recent history whether or not a session is active, never
   prints the commands, and `ENTANGLE_DOCTOR_NO_HISTORY=1` skips it.
 
-**Differences from the spec text (§8.3).** The wrapper is opt-in through
-`entangle wrapper enable` only: there is no first-run wizard question and no
-`entangle install --no-wrapper` flag (`entangle init` and `install` never
-touch shell rc files, so there is nothing to opt out of), and doctor's
-shell-history note (item 3) is not implemented. An absent `[wrappers] install`
+**When the wrapper is installed.** Only by `entangle wrapper enable` or by
+`entangle install` without a source: with `--wrapper`, with a yes (the default)
+to its question, or when `[wrappers] install = true` is already recorded.
+`entangle init` does not touch shell rc files. An absent `[wrappers] install`
 key means "not enabled".
 
 **Upgrade order.** `entangle wrapper enable` and the tier-ceiling workflow
@@ -2904,6 +2941,11 @@ carried the stream. When nothing can reach the peer the command fails with
 the router's `ENTANGLE-E0430` / `E0431` (inside `ENTANGLE-E0363`), followed by
 why a wanted transport did not start (e.g. `tailscale status` failed).
 
+A stream ends after `--timeout-ms` (one hour by default) and carries at most
+`--max-total-bytes` (256 MiB by default) in each direction. The executor may send
+`--credit-window` chunks (16 by default) ahead of the reader. `--workload a` sets
+64 MiB, 32 chunks and `trusted-executor`.
+
 ```bash
 # On a paired peer, by long address or by peer id ([scheduler] peers gives the address):
 entangle compute stream <publisher>/stream-lines@0.1.0 --input $'one\ntwo\n' \
@@ -2917,9 +2959,9 @@ entangle compute stream <plugin-id> --peer <peer-id> --json
 ```
 
 `--integrity` accepts only `none` and `trusted-executor` (`--allow <peer-id>`,
-repeatable; the executor must be one of them). `deterministic` and
-`semantic-equivalent` are refused at submit time with `ENTANGLE-E0350`: there
-is one executor and no second stream to compare against. `--partial keep`
+repeatable; the executor must be one of them). `deterministic`
+(`ENTANGLE-E0350`) and `semantic-equivalent` (no error code) are refused at
+submit time: there is one executor and no second stream to compare against. `--partial keep`
 (default) prints chunks as they arrive and, if the stream is interrupted,
 keeps what arrived; `keep-signed` requires `--json` (the per-chunk signatures
 are printed there; plain byte output carries none, so it is refused); `discard` holds all output back until the stream completes and
@@ -3449,7 +3491,7 @@ the UDP port `[scheduler] bind` (default: a random port on every interface).
 
 * With `"iroh"` in `transports` it runs all the time, because its address is
   what you copy to the other device.
-* With `"local"` only (what `entangle init` writes) it runs while at least one
+* With `"local"` only (the default of `entangle init --headless`) it runs while at least one
   peer in `peers.toml` is `trusted`. A node that was never paired listens on
   no port. Pairing opens it and revoking the last peer closes it, each within
   a few seconds and without a restart. Closing it also ends the work that
@@ -3648,8 +3690,9 @@ the other device does not find it, use the printed direct address.
    there, in that order. One transport forces it; nothing outside the list
    is ever tried for that peer.
 2. Otherwise the order of the `[mesh] transports` list, with `[mesh]
-   preferred` moved to the front if set. `entangle init` writes the list
-   with the cheapest first: `local`, `tailscale`, `iroh`.
+   preferred` moved to the front if set. The questions of `entangle init`
+   give a list with the cheapest first: `local`, `tailscale`, `iroh`. A list
+   given with `--transport` keeps its order.
 
 ```toml
 [mesh]
@@ -3929,8 +3972,9 @@ gossiped to other nodes. A later `entangle mesh trust` of the same peer puts it
 back on the allowlist but does not revive the old token; re-pair to issue a
 new one. New requests of the peer are refused at once. A task it submitted
 before is not stopped, over either transport: it runs to its end, at most to
-its own timeout (5 minutes at most), and the peer gets the answer. To stop it
-earlier, restart the daemon. If the file exists but cannot be read, every
+its own timeout (5 minutes at most), and the answer is sent to the peer. Over
+iroh a large answer on a slow link can be cut off, and losing the last trusted
+peer can end the task (§21a). To stop it earlier, restart the daemon. If the file exists but cannot be read, every
 token is refused (`ENTANGLE-E0463`) until you fix it. `entangle backup` / `restore` carry the
 file.
 
@@ -4044,7 +4088,8 @@ daemon is one process by design; this is the price of that simplicity.
 
 **Fault injection (debug builds only).** Tests arm named fault points with
 `ENTANGLE_FAULT_INJECT=<point>[,<point>…]`: `maintenance` (panic in the
-maintenance loop), `<task>-return` for each background loop above, `maintenance-return` (it returns early), `rpc` (panic
+maintenance loop), `<task>-return` for each background loop above, `maintenance-return` (it returns early), `mesh-task-server` and
+`mesh-stream-server` (panic in that `mesh.iroh` server), the same two with `-return` (it returns early), `rpc` (panic
 handling a request), `broker` (panic in `grant_by_key`), `host-call` (panic in
 the `host-info` import), `precompile` (panic in a precompilation, which is
 contained), `precompile-stall` (it takes ten minutes). The hook exists only when `debug_assertions` are on;
@@ -4320,8 +4365,8 @@ Before anything is written, `config set` checks:
    1–5), transports must be `local`, `iroh` or `tailscale` (`ENTANGLE-E0881`);
 3. the whole edited file, exactly as the daemon loads it: its parser (every
    `deny_unknown_fields` section and field validator) and its start-up checks
-   (`[telemetry.otlp]`, `[logs]`, an enabled `[metrics]` address, an enabled
-   `[runtime.inference]`, `[mesh] preferred` / `[mesh.overrides]`,
+   (`[telemetry.otlp]`, `[logs]`, an enabled `[metrics]` address, the `[native]`
+   limits, an enabled `[runtime.inference]`, `[mesh] preferred` / `[mesh.overrides]`,
    `[scheduler] bind` and `peers`, `[mesh.tailscale]`), plus the multi-node rule: `[mesh]
    multi_node = true` needs a paired peer (`ENTANGLE-E0882`, naming
    `ENTANGLE-E0050`).
@@ -4339,8 +4384,12 @@ and `plugins.disabled` are refused: `entangle wrapper enable|disable` and
 running daemon with `entangle config reload` (lowering it over loaded plugins
 follows §16; `entangle security set-max-tier` does both steps). `node.label`
 is used by `entangle pair` at once and by the daemon (mDNS name, `diag mesh`)
-when it restarts. Every other key takes effect when the daemon restarts.
-`entangle config get` shows this per key (`[reload]`, `[restart]`).
+when it restarts. The same holds for `runtime.aot_cache`, the `native.*` limits
+and the cosign keys of `[trust]`: `entangle` commands use them at once, the
+daemon when it restarts. The `agent.*` keys are read by the next `entangle agent
+run`. Every other key takes effect when the daemon restarts. `entangle config
+get` shows this per key (`[reload]`, `[restart]`, `[now (cli) / restart
+(daemon)]`, `[next agent run]`).
 
 After a transport is enabled on a node with no paired device, `config set`
 prints the pairing commands (§28).
@@ -4672,7 +4721,8 @@ restart of the daemon. A transport that stands behind one that answers is tried
 again only when that one fails to connect, so its line can be old. A peer that
 stops answering stays reachable until a try fails.
 
-Two cases make a peer not reachable:
+A plain `NOT REACHABLE` means that no path to the peer is known; `(seen: ...)`
+is described above. Two more cases make a peer not reachable:
 
 - `NOT REACHABLE (last try failed)`: the last try over every transport the
   router would use got no answer (no connection, or nothing came back after the
@@ -4889,7 +4939,7 @@ settings apply when the daemon restarts.
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | `enabled` | `false` | | Use the server. |
-| `endpoint` | `http://127.0.0.1:8080` | | `http://` and an IP address in 127.0.0.0/8 or `[::1]`, a port, and optionally `/v1`. `localhost` is not accepted, because a name can resolve to another machine. |
+| `endpoint` | `http://127.0.0.1:8080` | | `http://` and an IP address in 127.0.0.0/8 or `[::1]`, optionally a port (80 without one), and optionally `/v1`. `localhost` is not accepted, because a name can resolve to another machine. |
 | `models` | none | 1–64 names of up to 256 bytes | The models to offer, as the server names them. A request cannot reach any other model. |
 | `max_concurrent` | `2` | 1–64 | Requests at once. A further one is refused, not queued. |
 | `max_request_bytes` | 1 MiB | 1 KiB–16 MiB | Size of one request. |

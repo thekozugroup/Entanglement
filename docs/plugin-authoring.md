@@ -235,6 +235,10 @@ below your plugin's tier while it runs does the same to all of its
 capabilities before it is unloaded. Write plugins that degrade
 gracefully when a capability is missing.
 
+`entangle-sdk` builds components of the world `plugin` (one call, one answer).
+For a `stream-plugin`, generate the bindings with `wit-bindgen` from
+`crates/entangle-wit/wit/world.wit`; `plugins/stream-lines` is an example.
+
 What a wasm plugin can reach is derived from the broker's grants alone —
 nothing else is ambient. This holds for both worlds: a `stream-plugin`
 component's stream gets exactly the directories, network rules, name
@@ -272,6 +276,7 @@ a `net.*` grant there is no TCP, no UDP and no DNS at all.
   neither are the ranges in which clouds serve instance metadata. These
   include all of IPv4 link-local (`169.254/16`), so a device that has only
   such an address is not reachable. Tailscale addresses are not LAN either.
+  For a native plugin, `net.lan` contains no link-local addresses at all.
   `docs/operations.md` §18 lists the ranges.
 - `net.wan` — connect to exactly the listed `host[:port]` entries. Host
   names are resolved **by the daemon when each invocation starts**, and the
@@ -490,7 +495,14 @@ entangle plugins unload <publisher>/my-plugin@0.1.0
 ```
 
 `invoke` also takes `--input-file <PATH>` for binary payloads and
-`--timeout-ms <N>` (default 30000). Non-UTF-8 output is printed base64-encoded.
+`--timeout-ms <N>` (default 30000). Non-UTF-8 output is printed base64-encoded;
+`--raw` prints the exact bytes, and `--output-file <PATH>` writes them to a file.
+
+To load a new version, run `entangle plugins load` again. It is refused if the
+new version adds capabilities or raises the tier, unless you give
+`--accept-new-capabilities`; an older version needs `--allow-downgrade`. The
+storage of the plugin stays. A component that exports `migrate` can convert it
+(`docs/operations.md` §25).
 
 Without a daemon, `--allow-local` runs a short-lived in-process kernel. It keeps
 no state between commands, so it is only useful for a single operation such as
@@ -650,9 +662,10 @@ process is killed (with everything it forked) at the invocation deadline, and
 a response larger than the configured cap is refused from its header.
 
 **What the plugin can touch** is exactly what its granted capabilities map
-to (`docs/operations.md` §12): with no capabilities, only its own binary and
-the system libraries, no network, no Unix sockets, an empty environment apart
-from `ENTANGLE_PLUGIN_ID`. `storage.local { scope = "plugin" }` adds a private
+to (`docs/operations.md` §12): with no capabilities, only its own binary, its
+package directory (read-only) and the system libraries, no network, no Unix
+sockets, an empty environment apart from `ENTANGLE_PLUGIN_ID`,
+`ENTANGLE_PROTOCOL` (`frame-v1`) and `HOME` (`/nonexistent`). `storage.local { scope = "plugin" }` adds a private
 directory at `$ENTANGLE_DATA_DIR` — the same host directory a wasm plugin sees
 as `/data`, read-write or read-only per `mode`. With `net.lan` or `net.wan` a
 native plugin reaches the granted destinations through a proxy that the host
@@ -691,7 +704,8 @@ with that in mind. `RLIMIT_AS` counts reserved address space, not used memory:
 a runtime that reserves a lot at its start needs a higher `memory-mb` than its
 memory use suggests.
 
-Native plugins are refused on hosts with no sandbox primitive, and operators
+Native plugins are refused on hosts with no sandbox primitive, unless the
+operator sets `[security] allow_unsandboxed_native = true`, and operators
 can disable them entirely with `[security] max_tier_allowed = 3` (or tier 5
 alone with `= 4`).
 
