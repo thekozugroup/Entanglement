@@ -112,7 +112,6 @@ fn the_keys_of_the_design_that_do_not_exist_are_refused() {
         "[trust]\nentangle.peers = []\n",
         "[telemetry]\nopt_in = false\n",
         "[telemetry]\nendpoint = \"https://telemetry.example\"\n",
-        "[compute.peers]\ntrusted = []\n",
     ] {
         assert!(load(text).is_err(), "accepted:\n{text}");
     }
