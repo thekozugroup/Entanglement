@@ -33,7 +33,7 @@ Daemon and configuration
 Commands and scripts
 - `entangle plugins invoke` prints the output itself, without the `output: ` prefix.
 - `ENTANGLE_ALLOW_LOCAL` turns the local fallback on only for `1`, `true`, `yes` or `on`.
-- `entangle agent run --config <file>` fails if the file does not exist, for every agent.
+- `entangle agent run --config <file>` fails if the file does not exist, for every agent. A named pipe, a device or another special file is refused in a directory that agents can write, also in `/tmp` (`ENTANGLE-E0684`); `--config <(command)` and `/dev/stdin` work as before.
 - A build from before publisher-key revocation ignores `~/.entangle/revoked-publishers.toml`. Before you go back to one, run `entangle keyring remove` for each revoked key.
 - Installing or loading an older version of a plugin needs `--allow-downgrade`. A hot reload that adds capabilities or raises the tier needs consent (`--accept-new-capabilities`).
 
@@ -103,7 +103,7 @@ Operations
 - `entangle security set-max-tier`, `entangle config reload|validate|get|set|unset`, `[node] label`.
 - `entangle wrapper enable|disable|status|repair`.
 - `entangle init` wizard (`--single-node`, `--transport`, `--headless`, Tailscale detection); `entangle keys gen`.
-- Pairing: QR code, SHA-256 fingerprint, clearer expiry and mismatch messages, `entangle diag pair`, `pair --print-code`. `entangle pair` without arguments shows a code. With `mesh.tailscale` enabled on both devices they also find each other on the tailnet.
+- Pairing: QR code, SHA-256 fingerprint, clearer expiry and mismatch messages, `entangle diag pair`, `pair --print-code`. `entangle pair` without arguments shows a code, and up to eight addresses at which other devices can dial this one, its tailnet address among them. With `mesh.tailscale` enabled on both devices they also find each other on the tailnet.
 - `entangle install`, `entangle uninstall`; `entangle plugins enable|disable`; `entangle peers list|remove`.
 - `entangle backup` and `entangle restore`: passphrase-encrypted archive of identity, publisher and release keyrings, paired peers and token revocations; `config.toml` only with `--include-config`. Publisher keys, plugin data and mirror keys are not in it.
 - `/metrics` endpoint (off by default, loopback by default), `entangle metrics`, OTLP/HTTP JSON trace export (`http://` only).
@@ -119,7 +119,7 @@ Agents
 - A remote MCP server can get its request headers from a command (Claude Code `headersHelper`, Codex `http_headers_helper`). The gateway runs the command outside the sandbox (`ENTANGLE-E0744` to `E0747`). It needs the same consent as the server: your own servers are recorded at the first session without a question, later changes and servers of project files need consent.
 - Agent sandbox on Linux (Landlock, seccomp, `no_new_privs`, rlimits, a network namespace with a proxy that allows listed hosts); `--require-sandbox` refuses to start without it. Refused destinations are listed when the session ends. On a kernel without Landlock or a host without network namespaces the agent starts with a warning that names what is not enforced, unless `--require-sandbox` is given. MCP servers run outside the sandbox. On macOS the agent is confined only with `--require-sandbox`, by a Seatbelt profile that it can go around and that was not tried on a Mac. The sandbox has been tried with test programs and `claude --version`, not with a full agent session.
 - At the end of a session `entangle agent run` names the settings, hooks and servers of the agent that changed during it.
-- One audit file per session, read with `entangle logs gateway`. Arguments and results are written only with `--audit-payloads`. No tool call runs once the file is full.
+- One audit file per session, read with `entangle logs gateway`. Arguments and results are written only with `--audit-payloads`, and only until the file is half full. No tool call runs once the file is full (`ENTANGLE-E0661`).
 - The original MCP configuration is copied at the start of a session; if the original changed during the session (`ENTANGLE-E0660`), the copy is kept until the first session after 30 days. `entangle agent host cleanup` removes session files.
 - `--entangle-tools` offers loaded plugins as MCP tools.
 
@@ -152,7 +152,7 @@ Tokens
 - Unloading a plugin and lowering the tier ceiling stop calls that still run after the drain time (default 10 s, `--drain-timeout`; `ENTANGLE-E0874`), also calls on versions that a reload has replaced. The daemon saves a new ceiling before it applies it, and records it in `~/.entangle/audit.log` before it waits for calls. A ceiling that was edited in the file is recorded when a daemon starts with it.
 - A second daemon on the same socket or state directory is refused (`ENTANGLE-E0868`); the message names the process and the socket of the one that runs. `entangled status` gives up after 5 s (`E0873`).
 - RPC requests have a size limit per method (`ENTANGLE-E0604`): about 64 MiB for `plugins/invoke` and `compute/dispatch`, 1 MiB for `security/apply-max-tier`, 64 KiB for the others. The daemon holds at most 4 requests over 64 KiB at a time (`ENTANGLE-E0606`). A request id that is a string may have at most 1024 bytes. Error replies carry the error code in `error.data`.
-- A connection to the RPC socket has 10 s to present its token, and counts towards the limit of 128 clients only after that. The daemon closes a connection whose client takes no byte of its reply for 60 s.
+- `entangle` waits up to 2 s for a place when many processes connect to the daemon's RPC socket at once. A connection to that socket has 10 s to present its token, and counts towards the limit of 128 clients only after that. The daemon closes a connection whose client takes no byte of its reply for 60 s.
 - The daemon loads the plugins of its last run again before it accepts connections from peers. If it cannot open its RPC socket, it ends with status 1 and the reason.
 - A node runs at most 16 streams of one peer; the next one is refused as busy. `max_total_bytes` of a stream counts input chunks and output together. When the plugin has finished, the rest of the output is sent for as long as it moves.
 - `entangle compute stream` uses only direct addresses while a daemon with the same identity runs, because a relay serves one connection per node.
@@ -205,14 +205,14 @@ Tokens
 ### Security
 
 - MCP gateway: a `tools/call` without an id is denied and audited; connections, header read time and audit size are limited.
-- Agent and native sandboxes: the child drops all capabilities and cannot create namespaces. A native plugin also leaves the parent's keyrings. `bwrap` is taken only from system directories, `sandbox-exec` only from `/usr/bin`. A `cosign` without a path is looked for only in absolute directories of `PATH`, and refused if every user can write to it or its directory.
+- Agent and native sandboxes: the child drops all capabilities and cannot create namespaces. A native plugin also leaves the parent's keyrings. `bwrap` is taken only from system directories, `sandbox-exec` only from `/usr/bin`. A `cosign` without a path is looked for only in absolute directories of `PATH`, and refused if every user can write to it or to a directory on the way to it.
 - On Linux with user namespaces, Landlock and seccomp, native plugins and agents reach only hosts that they were granted, and their proxy refuses loopback, link-local and cloud metadata addresses. `--net open` and `--no-sandbox` turn this off for an agent, and `[security] allow_unsandboxed_native = true` lets a native plugin run without it on a host that cannot enforce it.
 - The RPC socket requires a per-start token.
 - MCP servers of project files need consent, remote servers included. So do user-level servers that are added or changed after the first session of an agent, in whichever file. The prompt names the variables of your environment whose values a remote server gets.
 - Incoming connections are limited on iroh, LAN and tailnet; over iroh and LAN, a peer that is not paired is closed after the handshake. The number of dialled mDNS addresses is limited.
 - While a stream runs, the node that runs it asks at least every 5 s whether the submitter is still trusted and its token unrevoked, and ends the stream if not (`ENTANGLE-E0372`).
 - An iroh connection holds at most 64 KiB of a peer that is not admitted yet and at most 5 MB after that; a peer has at most four streams open on it. From its second handshake at the same time on, a source must first prove that it receives packets at its address. A peer that does not take its answer is given up.
-- Names, paths and error texts that come from project files or from other nodes are printed with their control characters escaped.
+- Names, paths and error texts that come from project files or from other nodes are printed with their control characters escaped, error texts on one line.
 - Configuration files of agents must be regular files and have a size limit.
 - Trust files are read again when they change. The publisher keyring is read for every load; a keyring that cannot be used refuses the load. Plugins that are already loaded keep running.
 - Tokens with unknown or malformed content are refused, and so are tokens that contain a key of another algorithm than Ed25519 (`ENTANGLE-E0410`, `E0451`), a block signed by a third party (`E0461`) or a check without a query (`E0130`). `mesh.peer` tokens may hold no checks; in bridge tokens a check may only compare the time.
