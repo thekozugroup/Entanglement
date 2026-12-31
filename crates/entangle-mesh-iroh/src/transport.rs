@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, ConnectionError, PathId, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -512,13 +512,22 @@ impl MeshConn {
     /// `error`, or the refusal the peer closed this connection with before
     /// it read anything.
     fn or_refusal(&self, error: MeshIrohError) -> MeshIrohError {
-        match self.inner.close_reason().as_ref().and_then(refusal) {
-            Some(reason) => MeshIrohError::Refused {
-                peer: self.remote_peer_id,
-                reason,
-            },
-            None => error,
-        }
+        or_refusal(&self.inner, self.remote_peer_id, error)
+    }
+
+    /// The refusal of the peer, if it arrives in the time that one needs.
+    ///
+    /// The handshake is over for the dialler before the peer has decided
+    /// whether to let it in, and nothing tells it that the peer has. So a
+    /// caller that would use another path instead waits here before it relies
+    /// on the connection: two round trips, at least 10 ms, at most 500 ms. A
+    /// refusal that takes longer is the error of the first stream operation
+    /// after it.
+    pub async fn refused_early(&self) -> Option<MeshIrohError> {
+        let round_trip = self.inner.rtt(PathId::ZERO).unwrap_or_default();
+        let wait = (2 * round_trip).clamp(Duration::from_millis(10), Duration::from_millis(500));
+        let closed = timeout(wait, self.inner.closed()).await.ok()?;
+        refused(self.remote_peer_id, &closed)
     }
 
     /// The ALPN this connection negotiated.
@@ -530,19 +539,18 @@ impl MeshConn {
     ///
     /// The peer learns of the stream when the first frame is sent on it.
     /// Frames are capped at the transport's per-frame cap; see
-    /// [`FramedStream`].
+    /// [`FramedStream`]. If the peer refuses this node, this or a later
+    /// operation on the stream fails with [`MeshIrohError::Refused`]; see
+    /// [`MeshConn::refused_early`].
     pub async fn open_stream(&self) -> Result<FramedStream, MeshIrohError> {
-        let (send, recv) = self
-            .inner
-            .open_bi()
-            .await
-            .map_err(|e| MeshIrohError::Stream(format!("opening stream: {e}")))?;
-        Ok(FramedStream::from_quic(
-            send,
-            recv,
-            self.remote_public_key,
-            self.max_frame_bytes,
-        ))
+        let (send, recv) =
+            self.inner.open_bi().await.map_err(|e| {
+                self.or_refusal(MeshIrohError::Stream(format!("opening stream: {e}")))
+            })?;
+        Ok(
+            FramedStream::from_quic(send, recv, self.remote_public_key, self.max_frame_bytes)
+                .with_connection(&self.inner),
+        )
     }
 
     /// Wait for the peer to open a framed stream on this connection.
@@ -905,6 +913,17 @@ fn expand_unspecified(addr: SocketAddr) -> Vec<SocketAddr> {
     if let Some(ip) = routable_local_ip(addr.is_ipv6()) {
         out.push(SocketAddr::new(ip, port));
     }
+/// `closed` as the refusal of `peer`, if it is one.
+fn refused(peer: PeerId, closed: &ConnectionError) -> Option<MeshIrohError> {
+    refusal(closed).map(|reason| MeshIrohError::Refused { peer, reason })
+}
+
+/// `error`, or the refusal `peer` closed `conn` with before it read anything.
+pub(crate) fn or_refusal(conn: &Connection, peer: PeerId, error: MeshIrohError) -> MeshIrohError {
+    let closed = conn.close_reason();
+    closed.and_then(|c| refused(peer, &c)).unwrap_or(error)
+}
+
     let loopback = if addr.is_ipv6() {
         std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
     } else {

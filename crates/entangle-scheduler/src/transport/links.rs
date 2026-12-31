@@ -187,6 +187,11 @@ impl Link for IrohLink {
             .map_err(iroh_error)?;
         drop(place.setup);
         let open = Arc::new(place.open);
+        // A stream has no reply to its opening that would show a refusal, and
+        // once it is handed out no other transport is tried.
+        if let Some(refused) = conn.refused_early().await {
+            return Err(iroh_error(refused));
+        }
         match conn.open_stream().await {
             // Nothing has been sent yet: the peer learns of a QUIC stream
             // with its first frame.

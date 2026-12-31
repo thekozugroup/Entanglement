@@ -2249,8 +2249,8 @@ tailnet's signed key exchange).
 It picks the transport exactly as the daemon's dispatcher does (§20), from
 the same `config.toml`: the order of `[mesh] transports`, with
 `[mesh] preferred` first and a `[mesh.overrides]` entry as the exact list
-for that peer; a candidate that fails to connect falls back to the next, and
-nothing is retried once the stream's `Open` frame may have reached the peer.
+for that peer; a candidate that fails to connect or refuses this node falls back
+to the next, and nothing is retried once the stream's `Open` frame may have reached the peer.
 Being its own process, it starts only what that order can use for the peer:
 
 * `local` (`"local"` in `[mesh] transports`): it listens on mDNS for up to

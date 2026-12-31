@@ -23,7 +23,7 @@ use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use entangle_mesh_iroh::{
-    IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, ALPN_SCHEDULER, ALPN_STREAM,
+    IrohPeer, MeshIroh, MeshIrohConfig, MeshTransport, PeerAdmission, ALPN_SCHEDULER, ALPN_STREAM,
 };
 use entangle_mesh_tailscale::{
     AclMode, AddressPolicy, LivenessSnapshot, MeshTailscale, MeshTailscaleConfig, PeerAllowlist,
@@ -812,6 +812,56 @@ async fn a_connect_failure_on_the_first_candidate_falls_back_to_the_next() {
             })
         ),
         "{out:?}"
+    );
+}
+
+/// A peer that lets nobody in.
+#[derive(Debug)]
+struct Nobody;
+
+impl PeerAdmission for Nobody {
+    fn may_connect(&self, _peer: &PeerId) -> bool {
+        false
+    }
+}
+
+/// The endpoint of a peer that refuses this node accepts the handshake and
+/// closes the connection after it. The stream goes over the next transport.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_the_iroh_endpoint_refuses_falls_back_to_the_next_transport() {
+    let a = Submitter::start().await;
+    let mut b = Worker::start(&[a.peer_id], AclMode::EntangleOnTop).await;
+    a.discover(&b).await;
+    let refusing = MeshIrohConfig {
+        admission: Some(Arc::new(Nobody)),
+        ..iroh_config()
+    };
+    b.iroh = Arc::new(MeshIroh::start(refusing, &b.key).await.unwrap());
+    let policy = RoutePolicy::from_names([], Some("iroh"), Vec::<(&str, Vec<&str>)>::new());
+    let router = a.router(&b, policy.unwrap());
+    let first = router.plan(&b.peer_id).candidates[0].transport;
+    assert_eq!(first, TransportKind::Iroh);
+
+    let mut task = StreamingTask::with_defaults(b.lines.clone(), b"x\n".to_vec());
+    task.integrity = IntegrityPolicy::TrustedExecutor {
+        allowlist: vec![b.peer_id],
+    };
+    let mut handle = deadline(
+        "open_stream with fallback",
+        router.open_stream(b.peer_id, &task, StreamOptions::default()),
+    )
+    .await
+    .expect("the tailnet carries the stream");
+    handle.finish_input().await.unwrap();
+    let result = deadline("collect", handle.collect()).await;
+    assert!(
+        matches!(result.outcome, StreamOutcome::Complete(_)),
+        "{:?}",
+        result.outcome
+    );
+    assert_eq!(
+        router.last_route(&b.peer_id).map(|r| r.transport),
+        Some(TransportKind::Tailscale)
     );
 }
 

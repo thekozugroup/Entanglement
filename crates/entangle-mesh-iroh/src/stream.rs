@@ -33,7 +33,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use entangle_types::peer_id::PeerId;
-use iroh::endpoint::{RecvStream, SendStream, VarInt};
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 use crate::error::MeshIrohError;
@@ -83,6 +83,23 @@ impl AsyncWrite for Writer {
     }
 }
 
+/// The connection a stream was opened on. If the peer closed it as a refusal
+/// (it reads nothing then), that is why an operation on the stream failed.
+#[derive(Clone)]
+struct Dialled {
+    conn: Connection,
+    peer: PeerId,
+}
+
+impl Dialled {
+    fn explain(this: &Option<Self>, error: MeshIrohError) -> MeshIrohError {
+        match this {
+            Some(d) => crate::transport::or_refusal(&d.conn, d.peer, error),
+            None => error,
+        }
+    }
+}
+
 /// The sending half of a [`FramedStream`].
 ///
 /// Dropping it before [`FramedSend::finish`] has succeeded **resets** a QUIC
@@ -94,6 +111,7 @@ pub struct FramedSend {
     inner: Writer,
     max_frame_bytes: usize,
     finished: bool,
+    dialled: Option<Dialled>,
 }
 
 impl Drop for FramedSend {
@@ -119,20 +137,24 @@ impl FramedSend {
     /// A payload over the stream's cap is refused with
     /// [`MeshIrohError::FrameTooLarge`] before any byte is written.
     pub async fn send(&mut self, payload: &[u8]) -> Result<(), MeshIrohError> {
-        write_frame(&mut self.inner, payload, self.max_frame_bytes).await?;
-        self.inner
-            .flush()
-            .await
-            .map_err(|e| MeshIrohError::Stream(format!("flushing frame: {e}")))
+        async {
+            write_frame(&mut self.inner, payload, self.max_frame_bytes).await?;
+            self.inner
+                .flush()
+                .await
+                .map_err(|e| MeshIrohError::Stream(format!("flushing frame: {e}")))
+        }
+        .await
+        .map_err(|e| Dialled::explain(&self.dialled, e))
     }
 
     /// Finish the send side: the peer's next receive after the frames already
     /// sent returns `Ok(None)`.
     pub async fn finish(&mut self) -> Result<(), MeshIrohError> {
-        self.inner
-            .shutdown()
-            .await
-            .map_err(|e| MeshIrohError::Stream(format!("finishing stream: {e}")))?;
+        self.inner.shutdown().await.map_err(|e| {
+            let error = MeshIrohError::Stream(format!("finishing stream: {e}"));
+            Dialled::explain(&self.dialled, error)
+        })?;
         self.finished = true;
         Ok(())
     }
@@ -147,6 +169,7 @@ impl FramedSend {
 pub struct FramedRecv {
     inner: BoxedRead,
     max_frame_bytes: usize,
+    dialled: Option<Dialled>,
 }
 
 impl fmt::Debug for FramedRecv {
@@ -164,7 +187,7 @@ impl FramedRecv {
     /// frames. A frame whose declared length exceeds the cap is refused with
     /// [`MeshIrohError::FrameTooLarge`] before its body is read.
     pub async fn recv(&mut self) -> Result<Option<Vec<u8>>, MeshIrohError> {
-        read_frame_or_eof(&mut self.inner, self.max_frame_bytes).await
+        self.recv_capped(self.max_frame_bytes).await
     }
 
     /// Read the next frame under `cap`, clamped to the stream's own cap.
@@ -173,7 +196,8 @@ impl FramedRecv {
     /// knows (for example the bytes left in a stream's total budget), so an
     /// oversized frame is refused from its header alone.
     pub async fn recv_capped(&mut self, cap: usize) -> Result<Option<Vec<u8>>, MeshIrohError> {
-        read_frame_or_eof(&mut self.inner, cap.min(self.max_frame_bytes)).await
+        let read = read_frame_or_eof(&mut self.inner, cap.min(self.max_frame_bytes)).await;
+        read.map_err(|e| Dialled::explain(&self.dialled, e))
     }
 
     /// Read the next frame under a cap chosen by what the frame is: the
@@ -200,6 +224,7 @@ impl FramedRecv {
             cap_for,
         )
         .await
+        .map_err(|e| Dialled::explain(&self.dialled, e))
     }
 
     /// The stream's own per-frame cap.
@@ -261,6 +286,18 @@ impl FramedStream {
         )
     }
 
+    /// Report a refusal by the peer that `conn` was dialled to as
+    /// [`MeshIrohError::Refused`].
+    pub(crate) fn with_connection(mut self, conn: &Connection) -> Self {
+        let dialled = Dialled {
+            conn: conn.clone(),
+            peer: self.remote_peer_id,
+        };
+        self.send.dialled = Some(dialled.clone());
+        self.recv.dialled = Some(dialled);
+        self
+    }
+
     fn assemble(
         writer: Writer,
         reader: BoxedRead,
@@ -273,10 +310,12 @@ impl FramedStream {
                 inner: writer,
                 max_frame_bytes,
                 finished: false,
+                dialled: None,
             },
             recv: FramedRecv {
                 inner: reader,
                 max_frame_bytes,
+                dialled: None,
             },
             remote_peer_id: PeerId::from_public_key_bytes(&remote_public_key),
             remote_public_key,
