@@ -27,7 +27,7 @@ Daemon and configuration
 - The daemon removes the access of the group and of others from its state directory when it starts, and logs that. If another user needs to read that directory, change this before you update.
 - The daemon checks the whole `config.toml` when it starts, and does not start with one that `entangle config validate` refuses. Run that command before you restart the daemon.
 - The home directory is `HOME`, or without it the one in the password database. A `HOME` that is not an absolute path is an error, and the socket is no longer looked for in the runtime directory.
-- `entangle keyring` commands do not change a keyring that belongs to another user, also not as root (`ENTANGLE-E0439`), because its owner could not read the new file. For a system service, run the command as the user of the service.
+- `entangle keyring` and `entangle trust` commands do not change a keyring or a set of revoked keys that belongs to another user, also not as root (`ENTANGLE-E0439`, `E0952`), because its owner could not read the new file. For a system service, run the command as the user of the service.
 
 Commands and scripts
 - `entangle plugins invoke` prints the output itself, without the `output: ` prefix.
@@ -38,7 +38,7 @@ Commands and scripts
 
 Agents
 - On Linux, `entangle agent run` starts the agent in an OS sandbox by default. Grant further paths with `--sandbox-read` and `--sandbox-write`, or turn the sandbox off with `--no-sandbox`.
-- On Linux a session reaches only the gateway, the API hosts of its agent and the hosts that you allow with `--allow-host` or `[agent] allow_hosts`, and it connects to no Unix socket that has a path. So `git` over ssh, UDP and services on this machine do not work in a session unless you give `--net open`, `--allow-unix-sockets` or both.
+- On Linux with network namespaces a session reaches only the gateway, the API hosts of its agent and the hosts that you allow with `--allow-host` or `[agent] allow_hosts`, and it connects to no Unix socket that has a path. So `git` over ssh, UDP and services on this machine do not work in a session unless you give `--net open`, `--allow-unix-sockets` or both. Without network namespaces less is enforced, and the session starts with a warning.
 - `--require-sandbox` now also needs a network namespace, unless you give `--net open`. Ubuntu 23.10 and later need an AppArmor profile for that.
 - A sandboxed session is refused if its project directory exposes the home directory, credential locations or Entanglement's state (`ENTANGLE-E0683`).
 - MCP servers of project files need consent (`--trust-project-servers` or the prompt). Your own servers are recorded at the first session of an agent and config file without a question; later additions and changes need consent (`--trust-new-servers` or the prompt). So does a server that your settings turned off or limited to some tools, once they no longer do. Consent belongs to the path of the configuration file: a file that has become a symbolic link needs it again, and so does a server of yours that gets its headers from a command.
@@ -50,7 +50,7 @@ Plugin authors
 - `net.lan` no longer reaches 169.254.0.0/16, the address ranges in which cloud providers serve instance metadata, and the IPv6 range of Tailscale. `net.wan` reaches IPv6 addresses only in 2000::/3, without its special-purpose ranges, and a manifest names at most 512 hosts there.
 - On Linux a native plugin with `net.lan` or `net.wan` reaches only the destinations that it was granted, over TCP through the proxy that `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` name. It has no UDP and no DNS of its own. A host that cannot enforce this refuses the plugin (`ENTANGLE-E0672`) unless `[security] allow_unsandboxed_native = true`.
 - A component whose core modules use shared memory, atomic instructions or `externref` is refused when it is loaded (`ENTANGLE-E0500`).
-- The Rust API changed: `entangle_biscuits::mint` and `templates::root_keypair` use `biscuit_auth::PrivateKey` instead of `KeyPair`, and `shamir::split_with_rng` is removed. `Keyring::load`, `MirrorKeyring::load` and `KeyringSource::file` take the revoked keys as second argument, and `KernelConfig` has the field `revocation_grace`.
+- The Rust API changed: `entangle_biscuits::mint` and `templates::root_keypair` use `biscuit_auth::PrivateKey` instead of `KeyPair`, and `shamir::split_with_rng` is removed. `Keyring::load` and `MirrorKeyring::load` take the revoked keys as second argument, `KeyringSource::file` takes the path of `revoked-publishers.toml` as second argument, and `KernelConfig` has the field `revocation_grace`.
 
 ### Added
 
@@ -114,7 +114,7 @@ Agents
 - MCP gateway over HTTP with bearer authentication, allow and deny policy, limits, and stdio and Streamable HTTP downstream servers. A pattern of the policy applies to the name in the agent's configuration, also when the session serves the server under another one. Legacy `type: "sse"` servers are refused.
 - `entangle agent run` for claude-code, codex and opencode with a configuration per session.
 - A session has the MCP servers of every file the agent reads; disabled servers stay disabled, tool lists and timeouts are kept. MCP servers of Claude Code plugins and claude.ai connectors are turned off in a session. Codex plugin servers and those in OpenCode's `/etc/opencode` run outside the gateway, and the gateway does not perform OAuth logins.
-- A remote MCP server can get its request headers from a command (Claude Code `headersHelper`, Codex `http_headers_helper`). The gateway runs the command, after consent and outside the sandbox (`ENTANGLE-E0744` to `E0747`).
+- A remote MCP server can get its request headers from a command (Claude Code `headersHelper`, Codex `http_headers_helper`). The gateway runs the command outside the sandbox (`ENTANGLE-E0744` to `E0747`). It needs the same consent as the server: your own servers are recorded at the first session without a question, later changes and servers of project files need consent.
 - Agent sandbox on Linux (Landlock, seccomp, `no_new_privs`, rlimits, a network namespace with a proxy that allows listed hosts); `--require-sandbox` refuses to start without it. Refused destinations are listed when the session ends. On a kernel without Landlock or a host without network namespaces the agent starts with a warning that names what is not enforced, unless `--require-sandbox` is given. MCP servers run outside the sandbox. On macOS the agent is confined only with `--require-sandbox`, by a Seatbelt profile that it can go around and that was not tried on a Mac. The sandbox has been tried with test programs and `claude --version`, not with a full agent session.
 - At the end of a session `entangle agent run` names the settings, hooks and servers of the agent that changed during it.
 - One audit file per session, read with `entangle logs gateway`. Arguments and results are written only with `--audit-payloads`. No tool call runs once the file is full.
@@ -200,7 +200,7 @@ Tokens
 
 - MCP gateway: a `tools/call` without an id is denied and audited; connections, header read time and audit size are limited.
 - Agent and native sandboxes: the child drops all capabilities and cannot create namespaces. A native plugin also leaves the parent's keyrings. `bwrap` is taken only from system directories, `sandbox-exec` only from `/usr/bin`. A `cosign` without a path is looked for only in absolute directories of `PATH`, and refused if every user can write to it or its directory.
-- Native plugins and agents reach only hosts that they were granted, on Linux with user namespaces, Landlock and seccomp. Loopback, link-local and cloud metadata addresses are always refused.
+- On Linux with user namespaces, Landlock and seccomp, native plugins and agents reach only hosts that they were granted, and their proxy refuses loopback, link-local and cloud metadata addresses. `--net open` and `--no-sandbox` turn this off for an agent, and `[security] allow_unsandboxed_native = true` lets a native plugin run without it on a host that cannot enforce it.
 - The RPC socket requires a per-start token.
 - MCP servers of project files need consent, remote servers included. So do user-level servers that are added or changed after the first session of an agent, in whichever file. The prompt names the variables of your environment whose values a remote server gets.
 - Incoming connections are limited on iroh, LAN and tailnet; over iroh and LAN, a peer that is not paired is closed after the handshake. The number of dialled mDNS addresses is limited.

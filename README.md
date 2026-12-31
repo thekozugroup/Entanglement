@@ -19,7 +19,8 @@ see [Status](#status) before you rely on it.
   A plugin gets only what its manifest declares, such as storage or network access.
   Loading it grants all of that without a question, unless your configuration denies
   it, so read the manifest first. Native plugins run in an operating system sandbox
-  and reach only the hosts that they were granted.
+  and reach only the hosts that they were granted, unless you set `[security]
+  allow_unsandboxed_native = true` on a host that cannot enforce this.
 - **Revoking access.** `entangle perms revoke` takes a capability away from a loaded
   plugin. For a wasm plugin, network access ends at once, also in a running call, and
   storage from the next call on. A native plugin is refused from its next call on; a

@@ -178,8 +178,9 @@ Each item has tests in the workspace. Details are in
 - Native plugins run in a Linux sandbox: Landlock, seccomp, user and network
   namespaces, `no_new_privs`, resource limits. With `net.lan` or `net.wan` they reach
   only the destinations that were granted, through a proxy of the daemon. A host
-  without a sandbox primitive (`ENTANGLE-E0700`), or one that cannot enforce a network
-  grant (`ENTANGLE-E0672`), refuses them unless the operator allows it.
+  without a sandbox primitive refuses them (`ENTANGLE-E0700`), and a host that cannot
+  enforce a network grant refuses the plugins that have one (`ENTANGLE-E0672`), unless
+  the operator allows it.
 - `plugins/docker` lets an agent list containers, read logs, and run, start, stop
   and remove its own containers from images that the operator named. Without a
   `docker.toml` that names images, no image runs. It reads the logs of its own
@@ -282,7 +283,8 @@ Each item has tests in the workspace. Details are in
 - The end of a session names the settings, hooks and servers of the agent that
   changed during it.
 - A remote MCP server can get its request headers from a command that the gateway
-  runs after consent. This was tested with a mock server only.
+  runs outside the sandbox, with the same consent as the server. This was tested with
+  a mock server only.
 - `--entangle-tools` offers the loaded plugins as tools.
 
 ### Observability
@@ -340,6 +342,8 @@ Planned. If a part of an item exists already, the item says so.
   processes of a native plugin or agent together. Limits for each process exist:
   memory, CPU time and open files for native plugins; memory and open files for
   agents, by flag
+- A list of allowed Unix sockets for agents. Today `--allow-unix-sockets` opens every
+  socket that has a path
 - Streaming native plugins
 - Plugins that send a task to a paired peer or call a tool of an agent session
 - `entangle upgrade`, deb and rpm packages, a riscv64 build

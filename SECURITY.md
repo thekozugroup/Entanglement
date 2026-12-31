@@ -78,8 +78,9 @@ The full threat model is in `docs/architecture.md` §11. Operator details are in
   on Linux, Seatbelt on macOS). `docs/operations.md` §12 lists the layers and
   where the isolation is reduced. A plugin with a network grant reaches only the
   destinations it was granted, through a proxy of the daemon. A host with no
-  sandbox primitive, or one that cannot enforce such a grant, refuses
-  native plugins unless `[security] allow_unsandboxed_native = true`.
+  sandbox primitive refuses native plugins, and a host that cannot enforce a
+  network grant refuses the plugins that have one, unless `[security]
+  allow_unsandboxed_native = true`.
 - **Daemon RPC.** The Unix socket has mode `0600`, the daemon checks the peer's
   user id, and each connection must present a token from a `0600` file that the
   daemon writes at start.
