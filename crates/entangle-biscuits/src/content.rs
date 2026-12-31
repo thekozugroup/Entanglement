@@ -32,7 +32,7 @@ use biscuit_auth::{
 };
 use entangle_types::peer_id::PeerId;
 
-use crate::errors::BiscuitError;
+use crate::{errors::BiscuitError, quote::quoted};
 
 /// Upper bound for evaluating the checks of one token. A token has no rules,
 /// no loops ([`accepted_ops`]) and one `time` fact, so evaluation is linear in
@@ -126,14 +126,19 @@ fn evaluate_checks(authorizer: &mut Authorizer) -> Result<(), ContentError> {
     match authorizer.authorize() {
         Ok(_) => Ok(()),
         Err(Token::FailedLogic(Logic::Unauthorized { checks, .. })) => {
-            let failed: Vec<String> = checks
-                .into_iter()
-                .map(|c| match c {
-                    FailedCheck::Block(b) => format!("block {}: `{}`", b.block_id, b.rule),
-                    FailedCheck::Authorizer(a) => format!("`{}`", a.rule),
-                })
-                .collect();
-            Err(ContentError::CheckFailed(failed.join("; ")))
+            // One check is named, so that many failed ones do not make a long
+            // message.
+            let mut text = match checks.first() {
+                Some(FailedCheck::Block(b)) => {
+                    format!("block {}: `{}`", b.block_id, quoted(&b.rule))
+                }
+                Some(FailedCheck::Authorizer(a)) => format!("`{}`", quoted(&a.rule)),
+                None => "no check named".to_owned(),
+            };
+            if checks.len() > 1 {
+                text.push_str(&format!(" and {} more", checks.len() - 1));
+            }
+            Err(ContentError::CheckFailed(text))
         }
         Err(e) => Err(ContentError::CheckFailed(e.to_string())),
     }
@@ -181,7 +186,7 @@ fn read_block(
                 | "bridge"
         );
         if !known {
-            return Err(unexpected(format!("unknown fact `{name}`")).into());
+            return Err(unexpected(format!("unknown fact `{}`", quoted(name))).into());
         }
         if index != 0 && matches!(name, "peer" | "capability") {
             return Err(unexpected(format!(
@@ -283,7 +288,8 @@ fn accept_check(check: &Check, symbols: &SymbolTable) -> Result<(), String> {
             let name = symbols.get_symbol(predicate.name).unwrap_or("?");
             if name != "time" || predicate.terms.len() != 1 {
                 return Err(format!(
-                    "a check over `{name}`; only checks over `time` can be evaluated"
+                    "a check over `{}`; only checks over `time` can be evaluated",
+                    quoted(name)
                 ));
             }
         }

@@ -4,7 +4,7 @@
 **Date:** 2026-04-29
 **Author:** Architect role
 **Audience:** experienced Rust engineers; implementing team Monday morning
-**Working name:** **Entanglement** (project brand) — published crates use the `entangle-*` prefix (see §0.1)
+**Working name:** **Entanglement** (project brand) — published crates use the `entangle-*` prefix (see §0)
 
 ---
 
@@ -15,6 +15,8 @@
 **License:** Apache-2.0
 
 **GitHub org:** `entanglement-dev` &nbsp;·&nbsp; **Crate prefix:** `entangle-*` &nbsp;·&nbsp; **Binaries:** `entangle` (CLI) and `entangled` (daemon) &nbsp;·&nbsp; **Homebrew tap:** `entanglement-dev/tap` &nbsp;·&nbsp; **Error code prefix:** `ENTANGLE-Exxxx`
+
+*Implementation note (names): the repository is `github.com/thekozugroup/Entanglement`. The organisation `entanglement-dev`, its tap `entanglement-dev/tap`, the crates.io packages, the plugin registry and the hosts below `entanglement.dev` are names of this design. The project has not published anything under them yet. Passages that use them, and the install commands with them, describe the plan. One name of the domain is already in use as a contact: the security address in `SECURITY.md` (§12.1). Sections 0.1 and 0.1.1, which some passages cite, no longer exist.*
 
 **Naming history.** This project went through two prior codenames before settling on Entanglement. *Centrifuge* collided with `centrifugal/centrifuge` (Go pubsub) and the Centrifuge Chain L1. *Strata* collided with the `crates.io/crates/strata` package (alpenlabs Bitcoin-Stratum) and Strata Identity at `strata.io`. *Entanglement* is a heavily-loaded term in quantum computing (IBM Quantum, several blockchain projects), but the metaphor — paired devices share state and compute as if quantum-entangled — is the best conceptual fit. Crate-prefix and org policy use `entangle-*` and `entanglement-dev` to keep namespace ownership clean.
 
@@ -29,6 +31,8 @@ Cross-platform support per OS: sandbox primitive and install path:
 | Windows | x86_64, aarch64 | **WSL2 only** for Phase 1–3. Native Windows (AppContainer + Job Objects) deferred to Phase 5. | `winget install Entanglement.Entanglement` (installs WSL2 distro + daemon inside) | 1 (WSL2), 5 (native) |
 
 *Implementation note (deviation, Linux install path): `get.entanglement.dev` is not set up and nothing is released; `scripts/install.sh` is fetched from the repository. It always checks a SHA-256 file, which is not signed, and verifies the release's keyless cosign signature only when `cosign` is installed. Without it the script says that only the checksum was verified. It does not check the Ed25519 release signature. There is no `apt` or `dnf` repository.*
+
+*Implementation note (other install paths and macOS): the Homebrew formula `packaging/homebrew/entangle.rb` is a template with placeholders. It is written for the tap `thekozugroup/entanglement`, as in the table, not for `entanglement-dev/tap` (§0). No tap is published yet. There is no `winget` package. On macOS the sandbox is a generated Seatbelt profile; Endpoint Security and App Sandbox are not used.*
 
 Native Windows is rejected for MVP because AppContainer + Job Objects do not give equivalent rigor to Landlock/Seatbelt without significant kernel-driver-class work. Telling Windows users "use WSL2" is honest; promising "AppContainer parity" would not be. `entangle print-platform` prints the detected platform and which sandbox primitive it will use. **Tailscale availability per OS** (relevant because §6 elevates Tailscale to a first-class transport):
 
@@ -58,6 +62,8 @@ Entanglement is a **small Rust core runtime** that runs Wasm Component plugins u
 
 - A **substrate** for: compute scheduler, agent host, network manager — each a plugin.
 
+*Implementation note: there are two programs, `entangled` (crate `entangle-bin`) and `entangle` (crate `entangle-cli`). They are not static: the Linux release builds use the `gnu` targets and need glibc on the machine. The scheduler and the agent host are linked crates, not plugins: the scheduler is in both programs, the agent host only in `entangle` (§2.2). A network manager does not exist, and this document does not define what it would do.*
+
 ### What Entanglement IS NOT
 
 - Not a container runtime; not a Kubernetes alternative; not a general orchestrator.
@@ -74,6 +80,8 @@ Entanglement is a **small Rust core runtime** that runs Wasm Component plugins u
 
 *Implementation note (Docker): the capability is the native plugin `plugins/docker`. It lists containers, reads bounded logs, and runs, starts, stops and removes containers of its own from images the operator lists; agents reach it with `entangle agent run --entangle-tools`. It is sealed only if the agent's user cannot open the Docker socket: the agent sandbox does not block Unix sockets (docs/agents.md).*
 
+*Implementation note (paths and plugins): the configuration, the keys and the state are in `.entangle` below the home directory on every platform, not in `~/.config/entangle`. There is no `scheduler` plugin and no `agent-host-claude-code` plugin (§2.2, §3.4), and no `entangle-mesh-fs` plugin: for storage shared between nodes only the protocol name `entangle/docs/1` is reserved.*
+
 ## 2. Core Runtime Responsibilities
 
 The **core runtime** (`entangle-core` crate) owns, exhaustively, just three things:
@@ -86,6 +94,8 @@ The **core runtime** (`entangle-core` crate) owns, exhaustively, just three thin
 
 Everything else — manifest validation, signature verification, OCI fetch, IPC framing, capability surfaces — is in **separate crates the core uses**. The core runtime depends on them but does not *contain* them.
 
+*Implementation note: the three responsibilities are spread over several crates. `entangle-core` holds only the fault handling of §2.1 (panic hook, supervisor, contained plugin calls). Start, signal handling and shutdown are in `entangle-bin`. The plugin host is `entangle-host` for components and `entangle-sandbox` for native plugins. `entangle-runtime` connects plugins, signature checks and the broker. The line budget of §10 counts all of these except `entangle-bin`. The Cap'n Proto bridge in the table does not exist; native plugins exchange frames with the host over stdin and stdout (§3.4).*
+
 ### 2.1 Broker fault isolation
 
 A panic in the capability broker would kill the daemon. commits:
@@ -96,7 +106,7 @@ A panic in the capability broker would kill the daemon. commits:
 
 - Plugin states are reconstructed on restart from manifest + last-known-good. Mesh re-converges via SWIM in <10s.
 
-- We accept the tradeoff that a core panic = brief unavailability, in exchange for the operational simplicity of one binary. Documented honestly in §11 and the operator runbook.
+- We accept the tradeoff that a core panic = brief unavailability, in exchange for the operational simplicity of one binary. Documented honestly in §13 (item 6) and the operator runbook.
 
 > **Implementation note (fault isolation).** The broker is a library the
 > request-serving tasks call synchronously, not a task of its own, so the
@@ -111,6 +121,15 @@ A panic in the capability broker would kill the daemon. commits:
 > reconstructed from `~/.entangle/plugins.state.toml` through the full load
 > path. See `docs/operations.md` §22–§23.
 
+> **Implementation note (after a restart).** The daemon loads each recorded
+> plugin again from its package directory and compares the package with the
+> digests recorded at the last load. A package that has changed, or that fails
+> a check of the load path, is not loaded (`ENTANGLE-E0784`); its entry stays
+> in the file and is tried again at the next start. No copy of the last good
+> package is kept. SWIM is not used and there is no membership protocol: the
+> node finds its peers again through mDNS, by probing the tailnet, and from the
+> addresses in its configuration. No time limit is promised for this.
+
 ### 2.2 What's deliberately NOT in the core
 
 - HTTP server/client, telemetry exporter, config-reload watcher → plugins *(deviation: the Prometheus endpoint and the OTLP exporter ship built in — `entangle-observability`, `entangle-bin` — see §9.6)*
@@ -119,6 +138,8 @@ A panic in the capability broker would kill the daemon. commits:
 - The compute scheduler → `scheduler` plugin (§7)
 - The agent host → `agent-host-*` plugins (§8)
 - **Manifest validation, signature verification, OCI fetch, IPC framing** → separate `entangle-manifest`, `entangle-signing`, `entangle-oci`, `entangle-ipc` crates (the core *links* them, but the trust footprint is each crate's responsibility — see §10)
+
+*Implementation note: these parts are outside `entangle-core`, but they are not plugins. The transports (`entangle-mesh-local`, `entangle-mesh-iroh`, `entangle-mesh-tailscale`) and the scheduler (`entangle-scheduler`) are crates linked into both programs. The agent host (`entangle-agent-host`) is a crate linked into the CLI `entangle` only; the daemon has none. The storage directories of plugins are managed by `entangle-host`; storage shared between nodes does not exist. No component watches `config.toml`. In a running daemon, `entangle config reload` applies a changed `[security] max_tier_allowed` (`entangle security set-max-tier` changes the file and the daemon together), and `[plugins] disabled` is read before every load. The daemon reads every other key only when it starts. `entangle` commands read the file each time they run, so for them a change of the keys they use, such as `[trust] require_cosign`, works at once.*
 
 ### 2.3 Layered architecture
 
@@ -157,7 +178,9 @@ flowchart TB
   L3 --> L4
 ```
 
-The trust footprint is L1+L2 — a CI check enforces that L1+L2 LOC stays under a budget (initial: 25k LOC excluding tests). L3 plugins ship inside the binary at first boot (solving. but can be replaced by the user via `entangle plugin replace`. ---
+The trust footprint is L1+L2 — a CI check enforces that L1+L2 LOC stays under a budget (initial: 25k LOC excluding tests). L3 plugins ship inside the binary at first boot but can be replaced by the user via `entangle plugin replace`. ---
+
+*Implementation note: no plugin is shipped in the binary. The boxes of layer 3 and the `scheduler` and `agent-host-claude` boxes of layer 4 are linked code (§2.2): crates, except `storage-local`, which is a module of `entangle-host`. So they cannot be replaced, and `entangle plugin replace` does not exist. A plugin that a user installed is replaced by loading a newer version of it (§3.3). A lower version is refused unless the downgrade is allowed explicitly. A version that asks for more capabilities or a higher tier is refused until the user accepts that, and a version whose `migrate` hook fails is refused.*
 
 ## 3. Plugin Model
 
@@ -168,6 +191,8 @@ Plugins are **WebAssembly components** targeting WASI Preview 2, executed by Was
 ### 3.2 ABI / contract
 
 Every plugin imports `entangle:plugin/lifecycle@0.1.0` plus its declared capability worlds. The lifecycle world (`init`/`activate`/`idle`/`shutdown`) is as defined.
+
+*Implementation note (languages): the repository has an SDK for Rust only (`entangle-sdk`). `entangle plugins build --wasm <FILE>` packages a component that another toolchain built; to run, it must export what the `plugin` or the `stream-plugin` world in `crates/entangle-wit/wit/world.wit` asks for. A metric for `SemanticEquivalent` (§7.5) exports the `metric-plugin` world in `crates/entangle-wit/wit-integrity/metric.wit` instead. No component from another language is tested.*
 
 ### 3.3 Lifecycle
 
@@ -191,6 +216,8 @@ Standard lifecycle — install → load → validate → verify → pre-compile 
 For plugins needing raw access (CUDA, Node.js, exotic devices), Entanglement launches a native binary in a sandboxed subprocess. IPC is **Cap'n Proto** over a Unix Domain Socket (or named pipe on Windows). The OS sandbox is per §0.2: Seatbelt on macOS, Landlock+seccomp on Linux, deferred on native Windows. The agent-host commits to using this path for Claude Code, Codex, and OpenCode (§8).
 
 **Implementation deviation (Phase 1).** IPC is not Cap'n Proto: the host writes one length-prefixed request frame (`u32` big-endian length + input bytes) to the plugin's **stdin** and reads one response frame (`u32` length + tag byte `0` ok / `1` err + body) from its **stdout**; stderr goes to the daemon log. A single request/response shape needs no schema compiler, and a pipe pair needs no socket path the sandbox would have to expose. Each invocation runs a fresh sandboxed process (deadline → the process group is killed; an oversized response is refused from its header). See `crates/entangle-sandbox` (`frame`, `supervisor`).
+
+*Implementation note (agents).* Agents do not use this path. `entangle agent run` starts the installed agent program as a child process of the CLI. On Linux the agent gets a sandbox profile of its own (§8.2), unless `--no-sandbox` is given. On a kernel without Landlock it starts with a warning and without a file system allowlist; `--require-sandbox` refuses to start instead. On macOS and other systems agents run without a sandbox. An agent has no plugin manifest, no tier and no broker grants, and `[security] max_tier_allowed` does not apply to it. It does apply to the plugins of the local daemon, which the agent can call through the gateway only if the session was started with `--entangle-tools` (off by default).
 
 ### 3.5 Subprocess sandbox honesty
 
@@ -241,6 +268,8 @@ Entanglement supports two paths against the **same Ed25519 publisher key**:
 
 4. At runtime, every capability invocation is checked against the granted handle (capability layer) AND the plugin's tier (a kernel-side flag controls "block tier ≥ N at runtime, e.g. user has globally disabled tier-5 plugins).
 
+*Implementation note (handles): the broker decides and logs every grant, but a host call does not take a handle as an argument. `capability.fetch` returns one, and `release` is the only function that accepts it. File and network access follow from the standing grants that the broker made at load: every call of a wasm plugin gets a WASI context with the granted directories and network rules, and a native plugin gets a sandbox profile. On a Linux or macOS host without a usable sandbox primitive a native plugin is refused, unless the operator sets `[security] allow_unsandboxed_native = true` (default `false`); then it runs with only the restrictions that the host supports. After a revocation, a wasm plugin no longer has the grant in its next call. A call or stream that is already running is stopped with `ENTANGLE-E0511` when its `net.lan` or `net.wan` grant is withdrawn; directories stay open until the call ends. The sandbox of a native plugin is fixed when the plugin is loaded: a call that is already running keeps its access, and every later call is refused with `ENTANGLE-E0125` until the plugin is loaded again.*
+
 ### 4.2 The 5 tiers (definitions)
 
 | Tier | Authority level | Examples | Default policy |
@@ -250,6 +279,8 @@ Entanglement supports two paths against the **same Ed25519 publisher key**:
 | **3 — Networked** | LAN-wide, GPU-exclusive, agent invocation | scheduler, mesh-fs | prompt at install |
 | **4 — Privileged** | WAN egress wildcards, host-root storage scopes, agent bypass | backup tools, sync clients | prompt with warning |
 | **5 — Native** | Subprocess with OS sandbox, raw devices, kernel-bypass NICs | Claude Code agent, GPU drivers | hard prompt + per-session re-confirm |
+
+*Implementation note (native plugins): two kinds of direct access exist. `compute.gpu` opens the GPU device nodes of a Linux host (`/dev/dri`, `/dev/kfd`, `/dev/nvidia*`), and `host.docker-socket` opens the Docker socket. On macOS `compute.gpu` opens nothing. `compute.npu` gives a native plugin no device access on any system. The GPU is shared; a plugin cannot reserve it for itself. There is no capability for the root file system of the host, for other devices or for kernel-bypass network cards. A native plugin is one executable file in the format of the operating system. A script is refused, so a Node.js program must be packed into one executable together with its runtime. Agents are not plugins (§3.4).*
 
 ### 4.3 Tier ↔ capability binding
 
@@ -262,6 +293,8 @@ fn implied_tier(caps: &CapSet) -> u8 {
 ```
 
 This replaces the  hand-rolled if/else ladder. The function is one line; the data lives in the capability definitions. A property test enforces monotonicity (adding a capability never lowers implied tier). Adding a new capability requires declaring its `min_tier` — that's the security review surface.
+
+*Implementation note: the minimum tiers are not in the WIT files. They are in one Rust function, `CapabilityKind::min_tier` (`crates/entangle-types/src/capability.rs`). Its `match` has no default branch, so adding a variant without a tier is a compile error. The exception is `custom.<name>`: a manifest may declare any such name, and its minimum tier is always 1. The tier of two capabilities depends on a parameter: `storage.local` on its scope (plugin 1, shared 2) and `net.wan` on its hosts (3, or 4 with a wildcard or without a host list). The property test is `crates/entangle-manifest/tests/tier_property.rs`.*
 
 ### 4.4 Manifest schema (`entangle.toml`)
 
@@ -407,6 +440,8 @@ interface compute-gpu {
   resource device { /*... */ }
 }
 ```
+
+*Implementation note: the package `entangle:cap` and the annotation `min-tier` do not exist. `crates/entangle-wit/wit/capability.wit` has one interface for all capabilities, with an enum of their kinds and the functions `fetch` and `release`. §4.3 says where the minimum tiers are, and §4.1 how a grant takes effect.*
 
 ---
 
@@ -1613,7 +1648,7 @@ Apache-2.0 OR MIT (dual). Closes. ---
 
 ## 10. Crate Layout
 
-*Implementation note: the tree below is the design. The workspace as built has the 29 crates under `crates/` plus `tools/xtask`, listed in STATUS.md; the 27th, `entangle-aot` (the plugin AOT compilation cache, §2.1/§9.5), is a separate crate because it holds the one `unsafe` call Wasmtime requires to load a compiled artifact (`Component::deserialize`), which `entangle-host`'s `forbid(unsafe_code)` keeps out. None of the `entangle-plugin-*`, `entangle-agent-host-<agent>`, `entangle-metric-*`, `entangle-sdk-rust`, `entangle-https-fetch`, `entangle-i18n` or `cargo-entangle` crates exist. The transports, scheduler, observability and MCP gateway are ordinary crates, not plugins; the claude-code, codex and opencode adapters are modules of `entangle-agent-host`; the metric plugins are `plugins/metric-bleu-4` and `plugins/metric-numerical-l2-relative`.*
+*Implementation note: the tree below is the design. The crates as built are under `crates/`, plus `tools/xtask`; STATUS.md lists them. `entangle-aot` (the plugin AOT compilation cache, §2.1/§9.5) is a separate crate because it holds the one `unsafe` call Wasmtime requires to load a compiled artifact (`Component::deserialize`), which `entangle-host`'s `forbid(unsafe_code)` keeps out. None of the `entangle-plugin-*`, `entangle-agent-host-<agent>`, `entangle-sdk-rust`, `entangle-https-fetch`, `entangle-i18n` or `cargo-entangle` crates exist. The transports, scheduler, observability and MCP gateway are ordinary crates, not plugins; the claude-code, codex and opencode adapters are modules of `entangle-agent-host`; the metric plugins are the packages `entangle-metric-*` in `plugins/metric-*`, not in `metrics-plugins/`; each is a stand-alone package outside the workspace and is not published (`publish = false`). `entangled` and `entangle` are two programs from two crates, `entangle-bin` and `entangle-cli`; there is no selection by argv0. `entangle-wit` holds `entangle:plugin` and `entangle:integrity`, but no `entangle:cap` (§5). `docs/legal/name-audit.md` does not exist: the project name has not been audited.*
 
 Workspace re-shaped to honor the smaller-core decision  and the `entangle-*` crates.io prefix policy 1.1). **Every** first-party crate uses the `entangle-` prefix; no plugin crate names collide with the unprefixed `entangle` Bitcoin-Stratum crate. ```
 entanglement/                                    # the project (GitHub: thekozugroup/entanglement)
@@ -1657,7 +1692,7 @@ entanglement/                                    # the project (GitHub: thekozug
     └── legal/name-audit.md                 # rerun yearly (§0.1.1)
 ```
 
-The trust-footprint CI check enforces that `entangle-core` + `entangle-broker` + `entangle-manifest` + `entangle-signing` + `entangle-oci` + `entangle-https-fetch` + `entangle-host` + `entangle-ipc` total < 25k LOC excluding tests. Anything above that is reviewed. The `entangle-mesh-tailscale` plugin sits in the L3 plugin layer (not L2 trusted libraries) and shells out to the host `tailscale` binary; it does not increase the trust-footprint LOC. *Implementation note: `cargo xtask loc-budget` (CI job `trust-footprint`, crate list in `docs/trust-footprint.toml`) counts the crates named here that exist (`entangle-https-fetch` does not; HTTPS fetching lives in `entangle-oci`) plus `entangle-runtime`, `entangle-aot`, `entangle-sandbox`, `entangle-biscuits` and `entangle-fsutil`, which carry the kernel, precompiled-code loading, tier-5 sandbox, token-verification and trust-file writing work this design assigns to `entangle-core` and `entangle-host`. Non-blank, non-comment Rust lines outside tests; about 15.9k at the time of writing.*
+The trust-footprint CI check enforces that `entangle-core` + `entangle-broker` + `entangle-manifest` + `entangle-signing` + `entangle-oci` + `entangle-https-fetch` + `entangle-host` + `entangle-ipc` total < 25k LOC excluding tests. Anything above that is reviewed. The `entangle-mesh-tailscale` plugin sits in the L3 plugin layer (not L2 trusted libraries) and shells out to the host `tailscale` binary; it does not increase the trust-footprint LOC. *Implementation note: `cargo xtask loc-budget` (CI job `trust-footprint`, crate list in `docs/trust-footprint.toml`) counts the crates named here that exist (`entangle-https-fetch` does not; HTTPS fetching lives in `entangle-oci`) plus `entangle-runtime`, `entangle-aot`, `entangle-sandbox`, `entangle-biscuits` and `entangle-fsutil`, which carry the kernel, precompiled-code loading, tier-5 sandbox, token-verification and trust-file writing work this design assigns to `entangle-core` and `entangle-host`. Non-blank, non-comment Rust lines outside tests; about 19.1k of the 25k when this note was last changed.*
 
 ### 10.1 Trust footprint with transitive dependencies
 
@@ -1713,8 +1748,8 @@ LOC count of first-party crates is half the story. The actual security-review su
 | 13 | **Cross-plugin side channels via shared CPU/blob cache**  | Per-plugin fuel budgets; per-plugin blob cache namespaces; opt-in cache flushing on capability drop |
 | 14 | **Registry compromise (OCI host)**  | Trust roots are publisher keys, not registries; tarball path (§3.6) bypasses registry entirely; `entangle audit` diffs versions before install |
 | 15 | **Compromise-recovery UX**  | Backup/restore (§9.6); identity rotation (§6.5); per-user keyring rotation procedure documented |
-| 16 | **Tailnet-shared-by-multiple-tenants attack** (v2.1; sharpened) | A malicious tailnet peer (e.g. on a contractor- or family-shared tailnet, or an MSP-managed tailnet) speaks Entanglement protocol but is not a sanctioned Entanglement node. Mitigation: in `mesh.tailscale` mode (and any other multi-node mode), `[trust] entangle.peers` allowlist of Ed25519 fingerprints is **mandatory** (the daemon refuses to start in any multi-node mode without a populated allowlist; single-node mode is permitted with an empty allowlist — see §9.2); biscuit caps gate every operation; default `acl-mode = "entangle-on-top"` does not defer to tailnet ACLs. We additionally recommend the user configure Tailscale ACLs to restrict reachability to the Entanglement port (`[mesh.tailscale] port`, default 41643) — the install wizard prints a sample ACL fragment. *Implementation note: no SRV record is published; `entangle init` prints a sample ACL fragment when `mesh.tailscale` is chosen.* |
-| 17 | **Host `tailscale` binary supply chain**  | `entangle-mesh-tailscale` shells out to the host `tailscale` binary and trusts its `--json` output for peer enumeration. A compromised `tailscale` binary could lie about peer state, advertise rogue peers, or leak Entanglement's Ed25519 fingerprint. Mitigation: pin a minimum supported Tailscale version (`tailscale version >= 1.62.0` checked at boot); document expected provenance (Tailscale's official packages, Apple App Store on macOS); recommend Tailscale's auto-update; structured logging records the detected Tailscale version on every state transition. We do **not** verify the `tailscale` binary signature ourselves — the OS package manager does that, and re-implementing it would be redundant. The user-facing surface in the `init` wizard names this trust dependency explicitly: "Entanglement trusts the local Tailscale binary (`/usr/bin/tailscale`, version 1.x) for peer discovery." |
+| 16 | **Tailnet-shared-by-multiple-tenants attack** (v2.1; sharpened) | A malicious tailnet peer (e.g. on a contractor- or family-shared tailnet, or an MSP-managed tailnet) speaks Entanglement protocol but is not a sanctioned Entanglement node. Mitigation: in `mesh.tailscale` mode (and any other multi-node mode), `[trust] entangle.peers` allowlist of Ed25519 fingerprints is **mandatory** (the daemon refuses to start in any multi-node mode without a populated allowlist; single-node mode is permitted with an empty allowlist — see §9.2); biscuit caps gate every operation; default `acl-mode = "entangle-on-top"` does not defer to tailnet ACLs. We additionally recommend the user configure Tailscale ACLs to restrict reachability to the Entanglement port (`[mesh.tailscale] port`, default 41643) — the install wizard prints a sample ACL fragment. *Implementation note: no SRV record is published; `entangle init` prints a sample ACL fragment when `mesh.tailscale` is chosen. The allowlist, here and in row 18, is the list of trusted peers in `~/.entangle/peers.toml`; `entangle pair` is the usual way to add a peer, `entangle mesh trust` adds one by its key, and `entangle peers` lists and removes them; the key `[trust] entangle.peers` does not exist.* |
+| 17 | **Host `tailscale` binary supply chain**  | `entangle-mesh-tailscale` shells out to the host `tailscale` binary and trusts its `--json` output for peer enumeration. A compromised `tailscale` binary could lie about peer state, advertise rogue peers, or leak Entanglement's Ed25519 fingerprint. Mitigation: pin a minimum supported Tailscale version (`tailscale version >= 1.62.0` checked at boot); document expected provenance (Tailscale's official packages, Apple App Store on macOS); recommend Tailscale's auto-update; structured logging records the detected Tailscale version on every state transition. We do **not** verify the `tailscale` binary signature ourselves — the OS package manager does that, and re-implementing it would be redundant. The user-facing surface in the `init` wizard names this trust dependency explicitly: "Entanglement trusts the local Tailscale binary (`/usr/bin/tailscale`, version 1.x) for peer discovery." *Implementation note: `entangle init` and the daemon check the minimum version (`ENTANGLE-E0891`, `ENTANGLE-E0893`; `docs/operations.md` §10). Nothing checks where the binary comes from or whether it is updated automatically. Both are left to the operator: install Tailscale from its own packages, the packages of the operating system or the App Store, and turn on its automatic updates.* |
 | 18 | **Hostile Tailscale/Headscale control plane**  | A self-hosted Headscale operator (or a compromised control plane) can rewrite MagicDNS or the peer list to point Entanglement's peer probes at attacker-controlled nodes (no SRV/TXT records are used; see §6.1.1). Mitigation: Entanglement's own TOFU (§6.3) is the security primitive; MagicDNS provides rendezvous, not authentication. A peer that resolves via a hostile MagicDNS record still must pass the `[trust] entangle.peers` allowlist *and* present a biscuit signed by a key the local node trusts. We recommend `entangle-on-top` ACL mode (default) precisely because it doesn't trust the tailnet's reachability decisions; we document this in the install wizard for users on shared/non-self-controlled control planes. |
 
 ### Out of scope
@@ -1731,7 +1766,7 @@ The threat model now distinguishes:
 
 - **Connectivity trust:** "this peer can talk to me." Granted at pairing. Wide.
 
-- **Correctness trust:** "this peer's compute results are believed without replication." Per-publisher and per-peer, narrow by default. The scheduler's `compute.peers` allowlist is separate from the mesh's paired-peers list.
+- **Correctness trust:** "this peer's compute results are believed without replication." Per-publisher and per-peer, narrow by default. The scheduler's `compute.peers` allowlist is separate from the mesh's paired-peers list. *Implementation note: a `compute.peers` list does not exist. The integrity policy of each task decides (§7.5). With `TrustedExecutor` (`--integrity trusted-executor`, `--workload a`) only the peers named for the task are used (`--allow`). The default of `entangle compute dispatch` is the policy `none`: the one result of any trusted peer is accepted, without replication and without such a list. `Deterministic` with one replica, as in the presets `b` and `c`, compares nothing either.*
 
 - **Code trust:** "I trust plugins signed by this publisher." Per-publisher. Independent of who runs them. ---
 
@@ -1743,7 +1778,7 @@ The threat model now distinguishes:
 |---|---|---|---|---|
 | **0 — Skeleton** | Daemon boots, loads no-op Wasm plugin | 6 weeks | core, host, lifecycle WIT, manifest, hello-world plugin | signing, mesh, scheduler, agents |
 | **1 — Capability broker + signed plugins** | Plugin reads sandboxed dir, can't read elsewhere; OCI + tarball install with signature verification | **4–6 months total (with Phase 0)** | broker, powerbox CLI prompts, storage-local, system.clock, system.entropy, OCI fetch, tarball fetch, signing, tier check, install wizard, hello-world walkthrough, **first plugin shipping in production** | mesh, multi-node, scheduler, agents |
-| **2 — Mesh + identity + pairing** | Two daemons pair, exchange biscuit tokens, communicate over Iroh (LAN or WAN) OR Tailscale | +6 months (10–12 months total) | `entangle-mesh-local`, `entangle-mesh-iroh`, `entangle-mesh-tailscale` (uses host `tailscale` binary), mDNS, pkarr, tailnet peer probing, chitchat, biscuit-auth, pairing UX, revocation gossip, backup/restore (design scope; pkarr, chitchat, revocation gossip and backup/restore are not implemented, see STATUS.md) | scheduler, agent-host, embedded `tsnet` |
+| **2 — Mesh + identity + pairing** | Two daemons pair, exchange biscuit tokens, communicate over Iroh (LAN or WAN) OR Tailscale | +6 months (10–12 months total) | `entangle-mesh-local`, `entangle-mesh-iroh`, `entangle-mesh-tailscale` (uses host `tailscale` binary), mDNS, pkarr, tailnet peer probing, chitchat, biscuit-auth, pairing UX, revocation gossip, backup/restore (design scope; pkarr, chitchat and revocation gossip are not implemented) | scheduler, agent-host, embedded `tsnet` |
 | **3 — Compute MVP (workload A floor)** | Submit Wasm CPU job; runs on best-fit peer; replication+quorum optional; LLM inference offload partially demonstrable | +5 months (15–17 months total) | scheduler, gossip resource ads, placement, iroh-blobs transfer, retry/cancel, integrity policy plumbing | GPU/NPU, full-fidelity workloads B/C |
 | **4 — Heterogeneous compute** | GPU + NPU jobs route to capable peers; workloads B and C demonstrable | +4 months (~20 months total) | compute.gpu via WASI-GFX (or fallback), compute.npu via WASI-NN, bandwidth-aware scoring, tier-5 subprocess hardened | agents |
 | **5 — Agent host + native Windows** | Claude Code on laptop calls GPU on desktop; full audit; native Windows sandbox | +6 months (~24 months total) | mcp-gateway sharded per session, agent-host-claude-code, agent-host-codex, A2A bridge, before/after_tool hooks, native Windows sandbox primitive evaluation | further agent variants |
@@ -1771,6 +1806,8 @@ The threat model now distinguishes:
 
 *Implementation status:* `mesh.local`, `mesh.iroh` (without pkarr; peers are dialed from `[scheduler] peers`) and `mesh.tailscale` (host-daemon mode) are implemented; the scheduler, agent host (gateway, `entangle agent run`), tier-5 sandboxing on Linux, integrity policies other than `Attested`, and streaming tasks also exist in the code, ahead of the phase order above. `mesh.tailscale-embedded`, `Attested` integrity, native Windows and the items under "Not done / deferred" in STATUS.md are not implemented.
 
+*Implementation note (clock and entropy): `system.clock` and `system.entropy` in Phase 1 are not capabilities. Every wasm plugin can read the clocks and random numbers of WASI 0.2 without declaring it, and `deny_capabilities` has no name for them. A manifest can only say that the plugin's output depends on them (`nondeterministic`, §7.5).*
+
 **Shippable "1.0":** end of Phase 1 (4–6 months). It is small but real: a single-binary daemon, signed plugins, capability-secured execution, full operator DX, end-to-end hello-world walkthrough. Mesh, scheduler, agent host are genuine 1.x releases. This is honest. If we ship faster, great; we don't promise it. **Phase-1 falsifiable monthly schedule.** The 4–6 month estimate is a guess unless it is decomposed into checkable monthly checkpoints. commits to the following month-by-month schedule for Phase 1, with the **exact PRs/issues that constitute "done"** at each milestone. Project tracking lives in `github.com/entanglement-dev/entanglement` issues with labels `phase-1`, `month-1`…`month-6`. **If Phase 1 is not done by month 6, the spec is wrong** — that is a falsifiable statement and we will say so in the  retrospective. | Month | Theme | Concrete deliverables (each = labeled GitHub issue) | "Done" gate |
 |---|---|---|---|
 | **M1** | Skeleton | Issue `#P1-M1-1`: `entangled` boots, parses `config.toml`, drops privileges, idle-loops. Issue `#P1-M1-2`: `entangle-core` skeleton + plugin host shell (loads no-op Wasm component). Issue `#P1-M1-3`: WIT contracts at `entangle:plugin/lifecycle@0.1.0` published as crates 0.0.1. Issue `#P1-M1-4`: CI matrix green on macOS, Ubuntu-24.04, WSL2. Issue `#P1-M1-5`: `crates.io` placeholder reservations published from project key. | A no-op plugin loads, lifecycle hooks fire, daemon shuts down cleanly. CI is green. |
@@ -1779,6 +1816,8 @@ The threat model now distinguishes:
 | **M4** | Distribution + install + reproducibility | Issue `#P1-M4-1`: `entangle-oci` OCI fetch with sigstore signature verification. Issue `#P1-M4-2`: `entangle-https-fetch` tarball path + detached `.sig`. Issue `#P1-M4-3`: `cargo-entangle` (build/package/sign/publish/verify-rebuild). Issue `#P1-M4-4`: reproducible-packaging CI per §9.3 (`SOURCE_DATE_EPOCH`, deterministic tar). Issue `#P1-M4-5`: `entangle install` + `entangle pack` + `.entanglepack` import. Issue `#P1-M4-6`: bridge-vector test suite scaffolding (deferred to Phase 2 use, scaffolded now). | `cargo entangle package` produces byte-identical output across macOS + Linux for the hello-world fixture. `entangle install` accepts both OCI and tarball paths. |
 | **M5** | Operator DX + hello-world walkthrough + max_tier | Issue `#P1-M5-1`: `entangle logs`, `entangle diag`, `entangle doctor`, `entangle wrapper {enable,disable,repair,status}` per §8.3 wrapper UX. Issue `#P1-M5-2`: Prometheus `/metrics` endpoint + OpenTelemetry exporter. Issue `#P1-M5-3`: `[security] max_tier_allowed` per §9.4.1 incl. lowering workflow with prompts. Issue `#P1-M5-4`: `entangle backup`/`restore`. Issue `#P1-M5-5`: hello-world walkthrough §9.3 CI-tested end-to-end on every commit. Issue `#P1-M5-6`: `entangle init` wizard incl. screen-reader pass on Orca + VoiceOver. | Hello-world walkthrough green in CI on macOS + Linux + WSL2. `entangle doctor` returns clean. `max_tier_allowed` lowering prompts an operator. |
 | **M6** | Hardening + 1.0 release rehearsal | Issue `#P1-M6-1`: 2-of-3 Shamir release-key rehearsal per §12.1 (live key ceremony documented). Issue `#P1-M6-2`: Phase-1 acceptance criteria (§16) all green. Issue `#P1-M6-3`: documentation site `docs.entanglement.dev` + `entanglement-dev.github.io` published. Issue `#P1-M6-4`: `mirror.entanglement.dev` 5-year prepaid hosting contract signed (provenance receipt in `docs/governance/`). Issue `#P1-M6-5`: 1.0 RC published with cosign + Ed25519 sigs; security-disclosure SLA rehearsal. | All §16 acceptance tests pass on CI. RC artifacts verifiable by independent rebuild. Maintainer rotation review notes filed for months 1–6. *(Implementation note: the tag run builds every archive on two machines and stops when they differ; how to rebuild one is in `docs/release/publishing.md`. No release candidate exists yet.)* |
+
+*Implementation note (schedule): the issues `#P1-M1-1` to `#P1-M6-5` and the labels `phase-1` and `month-1` to `month-6` do not exist in the repository's issue tracker. The numbers only name the deliverables in this table.*
 
 **Slip policy (§12.2).** If at the end of any month the listed deliverables are not green:
 - One-month slip is acceptable and recorded; the team pulls the next month's slack.
@@ -1847,6 +1886,10 @@ Active = at least one merge into a primary-role-owned crate in the trailing 60 d
 | Directory listing (`/v2/_catalog`, `/v2/<plugin>/tags/list`) | **Mirror signs the listing** with the mirror's own Ed25519 key (`ed25519:entangle-mirror-2026`). | Verifier confirms the listing came from the canonical mirror (so a network attacker cannot inject "this plugin doesn't exist"). The listing signature is for *enumeration integrity*, not artifact trust. |
 
 The invariant: **the mirror is a CDN, not a CA.** A compromised mirror can refuse-to-serve or serve stale-but-still-validly-signed bytes, but cannot forge a publisher signature. **Continuity guarantee.** If the primary registry vanishes, the mirror keeps publishing for **≥5 years** under the prepaid hosting agreement. The agreement receipt is committed to `docs/governance/mirror-receipt.md` (redacted PII). Renewal triggers at year 4; if no foundation has formed by then, the spec's continuity claim is honestly downgraded. **Implementation.** `entangle-signing::verify_mirror_listing` validates the listing signature; `entangle-signing::verify_artifact` is mirror-agnostic. The CI suite includes a `mirror-cdn-only.test` that asserts no path in the trust verifier consults the mirror's identity for artifact bytes. **Incident-response chain.** A security disclosure email (`security@entanglement.dev`) is monitored by all three leads with PGP keys published in `SECURITY.md`. Acknowledgment SLA: 72h. Coordinated disclosure window: 90 days default (negotiable case-by-case). The first disclosure rehearsal happens in Phase 1. These mitigations are not "the team is bigger than three." They are "the project survives any one of three people leaving without warning." That is the bus-factor question worth answering.
+
+*Implementation note (listing check).* The listing check is `entangle_oci::verify_listing`; `entangle_signing::verify_artifact` takes no information about the mirror. The test is `crates/entangle-oci/tests/mirror_cdn_only.rs`.
+
+*Implementation note (security reports).* The project has one maintainer, not three leads. `SECURITY.md` names the address; the repository has no record of a delivery test for it. No PGP key is published. `SECURITY.md` promises an answer within three business days, not 72 hours, and no disclosure rehearsal has taken place.
 
 ## 13. Open Questions / Known Weak Points
 
@@ -1918,9 +1961,11 @@ The invariant: **the mirror is a CDN, not a CA.** A compromised mirror can refus
 
 - **`max_tier_allowed`** — `[security]` config field (1..=5, default 5) that caps the highest tier loadable on a daemon. 3 forbids native plugins; 1 forbids everything but pure compute. ---
 
-## 15. Acceptance criteria (Phase-1 deliverables, written as testable contracts)
+## 16. Acceptance criteria (Phase-1 deliverables, written as testable contracts)
 
-This section converts the spec into a contract. Every Phase-1 deliverable below has 3–5 GIVEN/WHEN/THEN propositions, each written so it can be expressed as a `cargo test` (or `bats` for shell-driven flows). Critics can verify the contracts exist even if implementations don't. CI label: `phase-1-acceptance`. *Implementation note: it is a job of `.github/workflows/ci.yml` that passes only when every other job of that workflow passed.*
+*There is no section 15. The tests and the other documents cite this section as §16.*
+
+This section converts the spec into a contract. Every Phase-1 deliverable below has 2–6 GIVEN/WHEN/THEN propositions, each written so it can be expressed as a `cargo test` (or `bats` for shell-driven flows). Critics can verify the contracts exist even if implementations don't. CI label: `phase-1-acceptance`. *Implementation note: it is a job of `.github/workflows/ci.yml` that passes only when every other job of that workflow passed.*
 
 ### 16.1 Manifest + tier checks (M2 / M3)
 
@@ -1929,13 +1974,16 @@ ATC-MAN-1
   GIVEN  a entangle.toml with `tier = 1` and a capability whose `min_tier = 3`
   WHEN   entangle-manifest::validate(manifest) is invoked
   THEN   it returns Err(Error::TierUnderDeclared { cap, min_tier: 3, declared: 1 })
-  TEST   crates/entangle-manifest/tests/tier_check.rs::tier_under_declared
+         (implemented as ValidationError::TierBelowCapability { declared, implied, capability })
+  TEST   crates/entangle-manifest/tests/atc_spec.rs::atc_man_1_tier_under_declared_rejected
+         (with host.docker-socket, whose min_tier is 5)
 
 ATC-MAN-2
   GIVEN  a entangle.toml with `tier = 5` but only tier-1 capabilities declared
   WHEN   entangle-manifest::validate(manifest) is invoked
   THEN   it returns Ok(_) — over-declaration is allowed; tier acts as a ceiling
-  TEST   crates/entangle-manifest/tests/tier_check.rs::tier_over_declared_ok
+  TEST   crates/entangle-manifest/tests/atc_spec.rs::atc_man_2_tier_over_declared_ok
+         (with compute.cpu, whose min_tier is 2)
 
 ATC-MAN-3
   GIVEN  a entangle.toml with `runtime.kind = "wasm-component"` and a binary that is actually ELF
@@ -1943,7 +1991,7 @@ ATC-MAN-3
   THEN   instantiation fails with Err(Error::RuntimeKindMismatch { declared, observed })
   TEST   crates/entangle-host/tests/runtime_kind.rs::atc_man_3_lie_at_instantiation_rejected
 
-ATC-MAN-4 4.1)
+ATC-MAN-4 (§9.4.1)
   GIVEN  a entangle.toml with `tier = 3` AND a config with `[security] max_tier_allowed = 2`
   WHEN   entangle install <manifest> is invoked
   THEN   it returns Err(Error::TierExceeded { plugin_tier: 3, ceiling: 2 })
@@ -2033,26 +2081,28 @@ ATC-INT-1 (verifier-locality)
   WHEN   the task executes end-to-end
   THEN   no worker instantiates a wasm component matching X (verified via wasmtime trace)
   AND    the submitter instantiates X exactly once per pair-comparison
-  TEST   crates/entangle-plugin-scheduler/tests/integrity/no_worker_metric_execution.rs
+  TEST   crates/entangle-scheduler/tests/integrity_atc.rs::atc_int_1_metric_runs_only_on_the_submitter_once_per_pair
 
 ATC-INT-2 (custom-metric submitter-keyring)
   GIVEN  a custom metric plugin signed by a key NOT on the submitter's keyring
   WHEN   submitter sends WorkUnit { integrity: SemanticEquivalent { metric: <unsigned>,... } }
   THEN   entangle-plugin-scheduler::submit returns Err(MetricNotInKeyring)
-  TEST   crates/entangle-plugin-scheduler/tests/integrity/keyring_check.rs
+         (implemented in entangle_scheduler::Dispatcher::dispatch_one_shot, ENTANGLE-E0307)
+  TEST   crates/entangle-scheduler/tests/integrity_atc.rs::atc_int_2_metric_signed_outside_the_submitter_keyring_is_refused
 
 ATC-INT-3 (policy immutability INV-INT-1)
   GIVEN  a dispatched task with policy_hash H
   WHEN   submitter attempts to send a control frame mutating the policy mid-flight
   THEN   workers reject the frame with Err(PolicyMutation)
   AND    each replica's observed_policy_hash == H at result-return time
-  TEST   crates/entangle-plugin-scheduler/tests/policy_immutability.rs::cannot_mutate_after_dispatch
+  TEST   crates/entangle-scheduler/tests/integrity_atc.rs::atc_int_3_policy_mutation_mid_flight_is_rejected
 
 ATC-INT-4 (streaming + Deterministic rejected at submit-time)
   GIVEN  a StreamingTask with Integrity::Deterministic {... }
   WHEN   submitter calls scheduler::submit
   THEN   the call returns Err(InvalidIntegrityForStreaming) with a hint to use TrustedExecutor
-  TEST   crates/entangle-plugin-scheduler/tests/submit_validation.rs::streaming_deterministic_rejected
+         (implemented in entangle_scheduler::stream::validate_submit, ENTANGLE-E0350)
+  TEST   crates/entangle-scheduler/tests/stream_atc.rs::atc_int_4_streaming_deterministic_rejected_at_submit
 
 ATC-INT-5 (output-size DoS short-circuit, INV-INT-2; A-N1-)
   GIVEN  a OneShotTask with max_output_bytes = 1024 AND Integrity::SemanticEquivalent { metric: M,... }
@@ -2063,7 +2113,7 @@ ATC-INT-5 (output-size DoS short-circuit, INV-INT-2; A-N1-)
   AND    OutputSizeExceededWarning { peer_id, declared: 1024, actual: 2048 }
          is emitted to telemetry
   AND    reputation::get(peer_id) is strictly less than the pre-task value
-  TEST   crates/entangle-plugin-scheduler/tests/integrity/oversized_output_short_circuits.rs
+  TEST   crates/entangle-scheduler/tests/integrity_atc.rs::atc_int_5_oversized_output_short_circuits_before_the_metric
 
 ATC-INT-6 (streaming total-byte cap, both ends; A-N1-)
   GIVEN  a StreamingTask with channel.max_total_bytes = 1024
@@ -2076,6 +2126,7 @@ ATC-INT-6 (streaming total-byte cap, both ends; A-N1-)
          reputation
   TEST   crates/entangle-scheduler/tests/stream_atc.rs::atc_int_6_executor_closes_at_max_total_bytes
          crates/entangle-scheduler/tests/stream_atc.rs::atc_int_6_submitter_tears_down_an_executor_that_does_not_self_close
+```
 
 ### 16.5 StreamingTask credit + heartbeat + signing (A-N3-, B-streaming)
 
@@ -2084,20 +2135,21 @@ ATC-STR-1 (credit-exhaustion stall)
   GIVEN  a StreamingTask with task_timeout = 5s and a submitter that issues no Credit frames after the initial window
   WHEN   the worker exhausts credits
   THEN   within 5s ± 0.5s the worker emits a StalledEvent and transitions to state=Stalled
-  TEST   crates/entangle-plugin-scheduler/tests/stream_stall.rs::credit_exhaustion_stalls_at_timeout
+  TEST   crates/entangle-scheduler/tests/stream_atc.rs::atc_str_1_credit_exhaustion_stalls_at_timeout (simulated time)
+  NOTE   the field is channel.credit_exhaustion_timeout_ms; its default is 30 minutes
 
 ATC-STR-2 (heartbeat ping)
   GIVEN  an active StreamingTask
   WHEN   the network drops Pong frames for 3 consecutive 5s windows
   THEN   the channel auto-closes with Reason::PeerLost within 15s ± 2s
-  TEST   crates/entangle-plugin-scheduler/tests/stream_heartbeat.rs::three_missed_pings_close_channel
+  TEST   crates/entangle-scheduler/tests/stream_atc.rs::atc_str_2_three_missed_pings_close_channel (simulated time)
 
 ATC-STR-3 (chunk signing)
   GIVEN  an executor with NodeId N issuing chunks
   WHEN   submitter receives chunks
   THEN   each chunk's signature verifies against N's pubkey
   AND    a forged chunk (signed by NodeId N' ≠ N) is rejected with Err(BadChunkSignature)
-  TEST   crates/entangle-plugin-scheduler/tests/stream_signing.rs::forged_chunk_rejected
+  TEST   crates/entangle-scheduler/tests/stream_atc.rs::atc_str_3_forged_chunk_rejected
 ```
 
 ### 16.6 Wrapper UX (A-N4-) — M5
@@ -2222,7 +2274,17 @@ ATC-BUS-2 (rotation note freshness)
 | Bus-factor | 2 | §12.1 |
 | **Total** | **35** | — |
 
-Each acceptance test is a falsifiable proposition. The spec asserts: **Phase 1 is "done" iff all 35 propositions pass on CI.** No proposition relaxes; if a proposition cannot be implemented as written, the spec is wrong and the next revision documents the change. |
+Each acceptance test is a falsifiable proposition. The spec asserts: **Phase 1 is "done" iff all 35 propositions pass on CI.** No proposition relaxes; if a proposition cannot be implemented as written, the spec is wrong and the next revision documents the change.
+
+## Appendix A. Decision summary
+
+These are the decisions of the design. Where the code differs, an implementation note in the section of the subject usually says so, but the notes do not cover every difference. For example, D6 is not implemented: there is no chitchat and no gossip between nodes.
+
+| # | Decision | Reason |
+|---|---|---|
+| D1 | Wasm Component Model is the default plugin runtime | Capability-by-construction + multi-language + ABI stability |
+| D2 | Capabilities AND tiers are both first-class | Honors the brief: the tier is a ceiling, capabilities are gates |
+| D3 | Three first-class transports: `mesh.local`, `mesh.iroh`, `mesh.tailscale` (mixable per node) | UDP-hostile networks demand a second transport; Tailscale is a better answer than reinventing TURN or an HTTPS tunnel |
 | D4 | Plugins distributed via OCI **or** signed HTTPS tarball | Hobbyist-friendly; same Ed25519 trust root |
 | D5 | biscuit-auth with curated templates + revocation gossip | Attenuable + offline-verifiable + recoverable from compromise |
 | D6 | chitchat over iroh-gossip (not plain SWIM) | Wi-Fi roam tolerance |
@@ -2235,7 +2297,7 @@ Each acceptance test is a falsifiable proposition. The spec asserts: **Phase 1 i
 | D13 | 1.0 = end of Phase 1 (4–6 months); mesh/scheduler/agent are 1.x | Realistic for a 3-person team |
 | D14 | Trust-footprint LOC budget enforced in CI | Prevents core re-bloat |
 | D15 | Three reference workloads pin scheduler design | Stops engineering for its own sake |
-| D16 | Spec ships with §16 acceptance criteria (31 GIVEN/WHEN/THEN propositions) | Converts spec into a contract; "done" is checkable |
+| D16 | Spec ships with §16 acceptance criteria (35 GIVEN/WHEN/THEN propositions) | Converts spec into a contract; "done" is checkable |
 | D17 | Bus-factor enforced as `INV-BUS-1` invariant on CI (≥2 active holders per of 5 roles) | Bus-factor is a checkable state, not aspiration |
 | D18 | Phase-1 has a falsifiable monthly schedule (M1–M6) with named GitHub issues per gate | Spec slip is detectable and honestly reported |
 | D19 | Verifier-locality for SemanticEquivalent integrity metric | Closes the rubber-stamp attack on plugin TCB |

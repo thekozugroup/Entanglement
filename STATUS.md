@@ -8,28 +8,27 @@ tagged or released.
 
 | Commit | Check | Result |
 |---|---|---|
-| `9e85c3b` | complete test suite (`cargo nextest`) | 2,510 passed, 0 failed, 9 skipped |
-| `9e85c3b` | doc tests | 5 passed |
+| `e730112` | formatting (`cargo fmt --check`) | clean |
 | `e730112` | clippy, warnings are errors | clean |
-| `e730112` (see below) | rustdoc, warnings are errors | clean |
-| `e730112` (see below) | tests of 12 crates: the 10 changed since `9e85c3b`, plus `entangle-biscuits` and `entangle-pairing` | 1,987 passed, 0 failed, 8 skipped |
+| `e730112` | complete test suite (`cargo nextest`) | 2,616 passed, 0 failed, 8 skipped |
+| `e730112` | the 5 skipped tests that need multicast, in a private network namespace | 5 passed |
+| `e730112` | doc tests | 5 passed, 0 failed, 4 ignored |
+| `e730112` | rustdoc, warnings are errors | clean |
 | `43cdef5` | complete test suite, for comparison | 624 passed, 0 failed, 28 ignored |
 
 What these numbers do not cover:
 
-- The last complete run is the one on `9e85c3b`. There is no recorded result of the
-  complete suite or of the doc tests on `e730112`.
-- The rustdoc run and the build of the 12 crates started shortly before the last
-  commits. One doc comment was corrected after that; no other code changed.
+- Later commits on this branch changed only documents.
 - All results come from Linux. Continuous integration on macOS and on ARM has
   not run on this branch.
 - The work merged since `ee12512` is still being reviewed independently.
 - No test ran on several physical machines. Tests with two nodes run two daemons
   or two endpoints on one machine.
-- 8 tests are ignored on `e730112`. Two need two processes (pairing in the CLI),
-  five need a network with real multicast (mDNS discovery and pairing), and one,
-  `mesh_peers_merges_sighted_and_trusted`, is an empty placeholder that tests
-  nothing. The ninth on `9e85c3b` needed public relays; it is not ignored any more.
+- 8 tests are ignored on `e730112`. Five need a network with multicast (mDNS
+  discovery and pairing); no CI job runs them yet. Three are empty and test
+  nothing: `pair_round_trip_happy_path` and `pair_wrong_code_aborts`, whose
+  subjects other tests cover with two processes, and
+  `mesh_peers_merges_sighted_and_trusted`.
 
 The trust footprint (`cargo xtask loc-budget`, CI job `trust-footprint`) is
 19,127 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust

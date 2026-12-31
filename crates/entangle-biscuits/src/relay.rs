@@ -8,7 +8,9 @@
 //! the lifetime byte cap.
 //!
 //! The count belongs to the token, not to the session: verifying the same
-//! token again, or a copy the bridge attenuated further, continues it.
+//! token again, or a copy the bridge attenuated further, continues it. It is
+//! kept until the token has expired by the wall clock and by the monotonic
+//! clock, so a wall clock that jumps ahead and is corrected does not reset it.
 //!
 //! Limits of this module:
 //! * The counts are in memory. After a restart of the node a token that has
@@ -21,7 +23,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use entangle_types::peer_id::PeerId;
 
@@ -197,8 +199,11 @@ impl RelaySession {
 #[derive(Debug)]
 struct Counted {
     meter: Arc<BridgeMeter>,
-    /// When no token with this cap id is valid any more.
+    /// When no token with this cap id is valid any more, by the wall clock.
     until: i64,
+    /// The same moment by the monotonic clock: the latest that any verification
+    /// of the cap gave.
+    hold_until: Instant,
 }
 
 /// Verifies the bridge caps presented to this node and keeps one
@@ -242,7 +247,13 @@ impl BridgeReceiver {
         origin_public_key: &[u8; 32],
         bridge: PeerId,
     ) -> Result<RelaySession, BridgeError> {
-        self.verify_at(token, origin_public_key, bridge, now_unix_secs())
+        self.verify_at(
+            token,
+            origin_public_key,
+            bridge,
+            now_unix_secs(),
+            Instant::now(),
+        )
     }
 
     /// Verify a bridge cap for traffic that arrives at this node.
@@ -255,12 +266,16 @@ impl BridgeReceiver {
     ///
     /// The token must grant [`MESH_RELAY`], pass [`verify_bridge_cap`] with
     /// this node as destination, and not be revoked here.
+    ///
+    /// `now` in Unix seconds is for the expiry. `at` is the same moment on the
+    /// monotonic clock, for how long the byte count is kept.
     pub fn verify_at(
         &self,
         token: &[u8],
         origin_public_key: &[u8; 32],
         bridge: PeerId,
         now: i64,
+        at: Instant,
     ) -> Result<RelaySession, BridgeError> {
         let root = root_public_key(origin_public_key)
             .map_err(|e| BiscuitError::Parse(format!("origin key: {e}")))?;
@@ -280,7 +295,7 @@ impl BridgeReceiver {
             Err(e) => return Err(BridgeError::RevocationsUnavailable(e)),
         }
         let origin = PeerId::from_public_key_bytes(origin_public_key);
-        let meter = self.meter_for(origin, &facts, now)?;
+        let meter = self.meter_for(origin, &facts, now, at)?;
         Ok(RelaySession { facts, meter })
     }
 
@@ -290,15 +305,22 @@ impl BridgeReceiver {
         origin: PeerId,
         facts: &BridgeFacts,
         now: i64,
+        at: Instant,
     ) -> Result<Arc<BridgeMeter>, BridgeError> {
         let mut caps = self.caps.lock().unwrap_or_else(|e| e.into_inner());
         let key = (origin, facts.cap_id.clone());
-        if let Some(counted) = caps.get(&key) {
+        // At most BRIDGE_TTL_MAX_SECS: the cap was just verified.
+        let left = u64::try_from(facts.cap_expires.saturating_sub(now)).unwrap_or(0);
+        let hold_until = at + Duration::from_secs(left);
+        if let Some(counted) = caps.get_mut(&key) {
+            counted.hold_until = counted.hold_until.max(hold_until);
             return Ok(Arc::clone(&counted.meter));
         }
         // A cap whose last valid moment has passed is refused as expired, so
-        // forgetting its count cannot give it a new one.
-        caps.retain(|_, counted| counted.until > now);
+        // forgetting its count cannot give it a new one. The wall clock alone
+        // does not show that the moment has passed: if it jumps ahead and is
+        // corrected, the cap is valid again.
+        caps.retain(|_, counted| counted.until > now || counted.hold_until > at);
         if caps.len() >= self.max_caps {
             return Err(BridgeError::TooManyCaps(format!("{}", caps.len())));
         }
@@ -318,6 +340,7 @@ impl BridgeReceiver {
             Counted {
                 meter: Arc::clone(&meter),
                 until: facts.cap_expires,
+                hold_until,
             },
         );
         Ok(meter)

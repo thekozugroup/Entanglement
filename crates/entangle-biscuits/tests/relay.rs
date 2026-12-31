@@ -60,9 +60,20 @@ impl Net {
         attenuate_biscuit(&base, &self.root(), &five).unwrap()
     }
 
+    /// A second receiver on B with other limits.
+    fn limited(&self, max_caps: usize, per_origin: usize) -> BridgeReceiver {
+        BridgeReceiver::new(&key(&self.b), Arc::new(self.revocations.clone()))
+            .with_limits(max_caps, per_origin)
+    }
+
     fn verify(&self, token: &[u8]) -> Result<RelaySession, BridgeError> {
-        self.receiver
-            .verify_at(token, &key(&self.a), peer(&self.bridge), NOW)
+        self.receiver.verify_at(
+            token,
+            &key(&self.a),
+            peer(&self.bridge),
+            NOW,
+            Instant::now(),
+        )
     }
 }
 
@@ -78,14 +89,14 @@ fn receiver_checks_origin_bridge_and_destination() {
     let other = IdentityKeyPair::generate();
     let err = net
         .receiver
-        .verify_at(&token, &key(&other), peer(&net.bridge), NOW)
+        .verify_at(&token, &key(&other), peer(&net.bridge), NOW, Instant::now())
         .unwrap_err();
     assert!(err.to_string().contains("ENTANGLE-E0410"), "{err}");
 
     // Another bridge carries the token.
     let err = net
         .receiver
-        .verify_at(&token, &key(&net.a), peer(&other), NOW)
+        .verify_at(&token, &key(&net.a), peer(&other), NOW, Instant::now())
         .unwrap_err();
     assert!(matches!(err, BridgeError::WrongBridge { .. }), "{err}");
 
@@ -136,7 +147,7 @@ fn unreadable_revocation_set_refuses_every_cap() {
     let receiver = BridgeReceiver::new(&key(&net.b), Arc::new(Broken));
     let token = net.cap(peer(&net.b), 1_000, 10_000, NOW + 600);
     let err = receiver
-        .verify_at(&token, &key(&net.a), peer(&net.bridge), NOW)
+        .verify_at(&token, &key(&net.a), peer(&net.bridge), NOW, Instant::now())
         .unwrap_err();
     assert!(err.to_string().starts_with("ENTANGLE-E0135"), "{err}");
 }
@@ -175,7 +186,7 @@ fn bytes_are_counted_per_token() {
     let other = net.cap(peer(&net.b), 1_000, 1_000, NOW + 600);
     let verify_later = |t: &[u8]| {
         net.receiver
-            .verify_at(t, &key(&net.a), peer(&net.bridge), NOW + 6)
+            .verify_at(t, &key(&net.a), peer(&net.bridge), NOW + 6, later)
     };
     verify_later(&other)
         .unwrap()
@@ -238,20 +249,95 @@ fn a_session_ends_with_its_token() {
 #[test]
 fn table_of_counted_caps_is_bounded() {
     let net = Net::new();
-    let receiver = |max, per_origin| {
-        BridgeReceiver::new(&key(&net.b), Arc::new(StaticRevocations::new()))
-            .with_limits(max, per_origin)
-    };
-    for r in [receiver(1, 10), receiver(10, 1)] {
-        let verify = |t: &[u8], now| r.verify_at(t, &key(&net.a), peer(&net.bridge), now);
+    let at = Instant::now();
+    for (max, per_origin) in [(1, 10), (10, 1)] {
+        let r = net.limited(max, per_origin);
+        let verify = |t: &[u8], secs: u32| {
+            let at = at + Duration::from_secs(secs.into());
+            let now = NOW + i64::from(secs);
+            r.verify_at(t, &key(&net.a), peer(&net.bridge), now, at)
+        };
         let first = net.cap(peer(&net.b), 1, 1, NOW + 60);
         let second = net.cap(peer(&net.b), 1, 1, NOW + 600);
-        verify(&first, NOW).unwrap();
-        verify(&first, NOW).expect("the same cap needs no second entry");
-        let err = verify(&second, NOW).unwrap_err();
+        verify(&first, 0).unwrap();
+        verify(&first, 0).expect("the same cap needs no second entry");
+        let err = verify(&second, 0).unwrap_err();
         assert!(err.to_string().starts_with("ENTANGLE-E0136"), "{err}");
-        verify(&second, NOW + 60).expect("the first cap has expired");
+        verify(&second, 60).expect("the first cap has expired");
     }
+}
+
+/// One endpoint that has used up its places does not take those of another.
+#[test]
+fn places_are_limited_per_origin() {
+    let mut net = Net::new();
+    let r = net.limited(10, 1);
+    let verify = |token: &[u8], origin: &[u8; 32], bridge| {
+        r.verify_at(token, origin, bridge, NOW, Instant::now())
+    };
+    let (b, bridge) = (peer(&net.b), peer(&net.bridge));
+    let a_key = key(&net.a);
+    verify(&net.cap(b, 1, 1, NOW + 60), &a_key, bridge).unwrap();
+    let over = net.cap(b, 1, 1, NOW + 60);
+    let err = verify(&over, &a_key, bridge).unwrap_err();
+    assert!(err.to_string().starts_with("ENTANGLE-E0136"), "{err}");
+
+    net.a = IdentityKeyPair::generate();
+    let other = net.cap(b, 1, 1, NOW + 60);
+    verify(&other, &key(&net.a), bridge).expect("another origin has its own place");
+    verify(&over, &a_key, bridge).expect_err("the first origin is still at its limit");
+}
+
+/// The wall clock jumps two hours ahead, another cap is verified meanwhile,
+/// and the clock is corrected: the bytes counted before still count.
+#[test]
+fn a_wall_clock_jump_does_not_reset_a_byte_count() {
+    let net = Net::new();
+    let at = Instant::now();
+    let verify = |t: &[u8], now, at| {
+        net.receiver
+            .verify_at(t, &key(&net.a), peer(&net.bridge), now, at)
+    };
+    let token = net.cap(peer(&net.b), 1_000, 1_000, NOW + 600);
+    verify(&token, NOW, at)
+        .unwrap()
+        .accept_frame_at(700, NOW, at)
+        .unwrap();
+
+    let ahead = NOW + 7_200;
+    let other = net.cap(peer(&net.b), 1_000, 1_000, ahead + 600);
+    verify(&token, ahead, at).expect_err("expired by the wrong clock");
+    verify(&other, ahead, at).unwrap();
+
+    let later = at + Duration::from_secs(5);
+    let session = verify(&token, NOW + 5, later).unwrap();
+    assert_eq!(session.meter().budget().used(), 700);
+}
+
+/// A cap first seen while the wall clock was ahead lives longer than it seemed.
+/// Verifying it with the corrected clock keeps its count for that long.
+#[test]
+fn a_byte_count_is_kept_for_the_corrected_lifetime() {
+    let net = Net::new();
+    let at = Instant::now();
+    let verify = |t: &[u8], now, at| {
+        net.receiver
+            .verify_at(t, &key(&net.a), peer(&net.bridge), now, at)
+    };
+    let token = net.cap(peer(&net.b), 1_000, 1_000, NOW + 600);
+    verify(&token, NOW + 590, at)
+        .unwrap()
+        .accept_frame_at(700, NOW + 590, at)
+        .unwrap();
+    verify(&token, NOW, at).unwrap();
+
+    // 100 s later the clock jumps ahead once more.
+    let at = at + Duration::from_secs(100);
+    let ahead = NOW + 7_200;
+    let other = net.cap(peer(&net.b), 1_000, 1_000, ahead + 600);
+    verify(&other, ahead, at).unwrap();
+    let session = verify(&token, NOW + 100, at).unwrap();
+    assert_eq!(session.meter().budget().used(), 700);
 }
 
 proptest! {

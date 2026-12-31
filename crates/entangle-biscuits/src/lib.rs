@@ -16,6 +16,7 @@ mod content;
 /// Error types for the `entangle-biscuits` crate.
 pub mod errors;
 pub mod mint;
+mod quote;
 pub mod relay;
 pub mod templates;
 pub mod verifier;
