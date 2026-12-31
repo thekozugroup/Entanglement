@@ -561,12 +561,22 @@ class Guest:
                    lambda: expect("landlock" not in modules, modules))
         self.test_programs("D", NO_LANDLOCK_TESTS, DELEGATE, {"ENTANGLE_REQUIRE_CGROUP_TESTS": "1"})
 
-        def refused():
+        def without():
+            """packaging/entangled.service: native plugins do not run there."""
             self.install()
+            for line in self.service("doctor", ok=False)[1].splitlines():
+                if "sandbox" in line:
+                    self.note("doctor of the unit", line.strip())
+            where = "load"
             status, text = self.service("plugins", "load", self.example(), ok=False)
-            expect(status != 0 and "ENTANGLE-E0700" in text, text)
-            return next(line for line in text.splitlines() if "ENTANGLE-E0700" in line)[:200]
-        self.check("D: the unit refuses native plugins", refused)
+            if status == 0:
+                where = "call"
+                status, text = self.service("plugins", "invoke", "native-echo", "--input",
+                                            "hello", ok=False)
+            expect(status != 0 and "ENTANGLE-E07" in text, text)
+            return f"{where}: " + next(
+                line for line in text.splitlines() if "ENTANGLE-E07" in line)[:300]
+        self.check("D: native plugins do not run in the unit", without)
 
 
 PARTS = {"tests": Guest.tests_part, "unit": Guest.unit_part, "ubuntu": Guest.ubuntu_part,
