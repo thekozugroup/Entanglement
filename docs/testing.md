@@ -31,18 +31,18 @@ scripts/acceptance/release-archive.py entanglement-v0.1.0-x86_64-unknown-linux-g
 `--bin-dir DIR` takes `entangle` and `entangled` from another directory than
 `debug` in the target directory of cargo (`CARGO_TARGET_DIR`, or `target`).
 `lan.py` looks for the relay server at `examples/relay` in the same directory;
-`--relay FILE` names another one. `--json FILE` writes the checks, the measured times and the
-facts found to a file. `--keep` leaves the temporary directory with the homes
-and logs of the nodes. `lan.py --part lan`, `--part nat` and `--part relay` run one part.
-`docker-plugin.py` and `release-archive.py` compile a plugin; with
-`--plugin-binary FILE` they sign a built one and need no cargo.
+`--relay FILE` names another one. `--json FILE` writes the checks, the measured
+times and the facts found to a file. `--keep` leaves the temporary directory
+with the homes and logs of the nodes. `lan.py --part lan`, `--part nat` and
+`--part relay` run one part. `docker-plugin.py` and `release-archive.py` compile
+a plugin; with `--plugin-binary FILE` they sign a built one and need no cargo.
 The exit status is 0 if every check passed.
 
 The scripts use `DOCKER_HOST` if it is set. With its default settings `sudo`
 removes this variable and `CARGO_TARGET_DIR`, so name what you use in
-`--preserve-env`. The Docker daemon must run on the
-same machine: `tailnet.py` starts `entangled` in the network of a container, and
-the plugin speaks only to a Unix socket.
+`--preserve-env`. The Docker daemon must run on the same machine: `tailnet.py`
+starts `entangled` in the network of a container, and the plugin speaks only to
+a Unix socket.
 
 At its end, also after an error or Ctrl-C, a script stops its processes and
 removes what it created, and the images it pulled. It prints `clean-up failed`
@@ -53,19 +53,21 @@ After `kill -9` everything stays. These commands show it; run them with the
 rights that the script had:
 
 ```bash
-grep -lz '^HOME=/tmp/ent-acc-' /proc/[0-9]*/environ      # daemons, by process id
+grep -lz '^HOME=/tmp/ent-acc-' /proc/[0-9]*/environ      # daemons and their children
 pgrep -af examples/relay                                 # the relay server of lan.py
 docker ps --all --filter name=ent-acc-                   # containers of the scripts
-docker ps --all --filter label=dev.entanglement.plugin   # containers of the Docker plugin
+# Containers of the Docker plugin, with the home of the daemon that made them:
+docker ps --all --filter label=dev.entanglement.plugin \
+  --format '{{.Names}} {{.Label "dev.entanglement.installation"}}'
 docker network ls --filter name=ent-acc-
 docker images                                            # busybox, headscale, tailscale
 ip netns list                                            # names with ent-acc-
 ls -d /tmp/ent-acc-*                                     # homes and logs
 ```
 
-The label is on every container that the Docker plugin created on this machine,
-also on those of your own daemon. If `TMPDIR` is set, the directories are there
-and not in `/tmp`.
+The Docker plugin labels its containers for every daemon on this machine, also
+for your own: remove only those with a home below `/tmp/ent-acc-`. If `TMPDIR` is
+set, the directories are there and not in `/tmp`.
 
 `release-archive.py --build-from` makes the archive with
 `scripts/release/package.py` and accepts programs that need the glibc of this
@@ -82,12 +84,12 @@ each limit next to the measured time.
 | After | LAN | Tailnet |
 |-------|-----|---------|
 | Restart of the worker's daemon | 1.3 s | 0.2 s |
-| Restart of the submitter's daemon | 0.4 s | 0.2 s |
+| Restart of the submitter's daemon | 0.8 s | 0.2 s |
 | SIGKILL of the worker's daemon during a task, and a new start | 1.4 s | 0.4 s |
 | Restart of `tailscaled` | | 15.3 s |
 | 20 s without network | 0.1 s | 17.1 s |
 | `tailscale logout` and login of the worker | | 11.7 s |
-| Another IP address of the worker | 1.9 s | |
+| Another IP address of the worker | 2.1 s | |
 | Restart of the relay (devices behind NAT) | 16.7 s | |
 
 These are the longest times of at least three runs on a busy machine.
@@ -108,8 +110,9 @@ of `entangle-bin` do. The limit after a restart of `tailscaled` and after a
 login, 65 s, does not show it.
 
 After the SIGKILL the submitter must report the failed task within 13 s. It
-takes a worker for lost after a third of the task's timeout without a sign of
-life, here 8.3 s, or at once if the connection breaks.
+takes a worker for lost after a third of the task's timeout (at least 6 s, at
+most 20 s) without a sign of life, here 8.3 s, or at once if the connection
+breaks.
 
 ## Devices behind NAT
 
