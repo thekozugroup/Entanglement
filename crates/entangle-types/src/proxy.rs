@@ -20,9 +20,11 @@ pub const DEFAULT_PROXY_PORT: u16 = 80;
 ///
 /// `host` is a DNS name, an IPv4 address or an IPv6 address in brackets. It
 /// may be a loopback or private address: whoever sets the variable chooses
-/// the proxy. The port is [`DEFAULT_PROXY_PORT`] when a URL has none; a bare
-/// host needs one. User name and password are percent-decoded. Blanks around
-/// the value are ignored.
+/// the proxy. Unlike a name in a manifest, a name may contain `_` (container
+/// services) and may end with one dot, which is kept because resolvers then
+/// add no search domain. The port is [`DEFAULT_PROXY_PORT`] when a URL has
+/// none; a bare host needs one. User name and password are percent-decoded.
+/// Blanks around the value are ignored.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProxyUrl {
     host: String,
@@ -47,7 +49,7 @@ pub enum ProxyUrlError {
     /// The part before `@` cannot be used as user name and password.
     #[error(
         "the user name or password of the proxy is not usable: \
-         write blanks, `@`, `/`, `\\` and `%` percent-encoded"
+         write blanks, `@`, `/`, `?`, `#`, `\\` and `%` percent-encoded"
     )]
     Credentials,
     /// Host or port are malformed.
@@ -118,7 +120,12 @@ impl std::str::FromStr for ProxyUrl {
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let (authority, after) = rest.split_at(end);
         if !matches!(after, "" | "/") {
-            return Err(ProxyUrlError::Path);
+            // With an `@` in it, the rest is probably the end of a password.
+            return Err(if after.contains('@') {
+                ProxyUrlError::Credentials
+            } else {
+                ProxyUrlError::Path
+            });
         }
         let (credentials, host_port) = match authority.rsplit_once('@') {
             Some((userinfo, host_port)) => (Some(decode_userinfo(userinfo)?), host_port),
@@ -143,14 +150,33 @@ fn known_scheme(scheme: &str) -> Option<&'static str> {
 
 /// `host[:port]` with an IPv6 address in brackets.
 fn address(text: &str) -> Option<(String, Option<u16>)> {
-    let entry = net_host(text)?;
+    // `_` is no part of the grammar; `x` stands for it in the check.
+    let checked = without_final_dot(text).replace('_', "x");
+    let entry = net_host(&checked)?;
     // Without brackets the last group of an IPv6 address and a port look
     // the same.
     let bracketed = text.starts_with('[');
     if entry.is_wildcard() || (entry.host().contains(':') && !bracketed) {
         return None;
     }
-    Some((entry.host().to_owned(), entry.port()))
+    let host = match entry.ip() {
+        // Only names end with a dot.
+        Some(_) if checked.len() != text.len() => return None,
+        Some(_) => entry.host().to_owned(),
+        None => text.split(':').next()?.to_ascii_lowercase(),
+    };
+    Some((host, entry.port()))
+}
+
+/// `host[:port]` without one dot at the end of the host.
+fn without_final_dot(text: &str) -> String {
+    match text.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => {
+            format!("{}:{port}", host.strip_suffix('.').unwrap_or(host))
+        }
+        Some(_) => text.to_owned(),
+        None => text.strip_suffix('.').unwrap_or(text).to_owned(),
+    }
 }
 
 /// `text` in the grammar of [`NetHost`], without two forms that it lets
@@ -274,20 +300,25 @@ impl std::fmt::Display for IgnoredEntry {
 impl NoProxy {
     /// Parse a list. The second value holds every entry that is not
     /// understood; empty entries are skipped and not reported.
+    ///
+    /// No valid entry contains an `@`. A list with one probably holds a URL
+    /// with a password, and a comma in the password makes a part of it look
+    /// like a name. No entry of such a list is understood.
     #[must_use]
     pub fn parse(list: &str) -> (Self, Vec<IgnoredEntry>) {
         let mut entries = Vec::new();
         let mut ignored = Vec::new();
+        let secret = list.contains('@');
         for (index, text) in list.split(',').enumerate() {
             let text = text.trim();
             if text.is_empty() {
                 continue;
             }
-            match Entry::parse(text) {
+            match Entry::parse(text).filter(|_| !secret) {
                 Some(entry) => entries.push(entry),
                 None => ignored.push(IgnoredEntry {
                     position: index + 1,
-                    text: (!list.contains('@')).then(|| {
+                    text: (!secret).then(|| {
                         crate::text::clean_text(text)
                             .chars()
                             .take(IgnoredEntry::MAX_TEXT_CHARS)
@@ -328,14 +359,7 @@ impl NoProxy {
 impl Entry {
     fn parse(text: &str) -> Option<Self> {
         let rest = text.strip_prefix('.').unwrap_or(text);
-        // `name.` and `name.:443`.
-        let undotted = match rest.rsplit_once(':') {
-            Some((host, port)) if !host.contains(':') => {
-                format!("{}:{port}", host.strip_suffix('.').unwrap_or(host))
-            }
-            Some(_) => rest.to_owned(),
-            None => rest.strip_suffix('.').unwrap_or(rest).to_owned(),
-        };
+        let undotted = without_final_dot(rest);
         let parsed = net_host(&undotted)?;
         // Only names have these dots.
         let dotted = undotted != text;
@@ -375,6 +399,12 @@ mod tests {
             ("[::1]:8080", "::1", 8080, None),
             ("http://[2001:db8::1]:3128", "2001:db8::1", 3128, None),
             ("http://[2001:DB8:0::1]", "2001:db8::1", 80, None),
+            // Names that a manifest does not allow.
+            ("http://Squid_Proxy:3128", "squid_proxy", 3128, None),
+            ("squid_proxy:3128", "squid_proxy", 3128, None),
+            ("http://_a._b_", "_a._b_", 80, None),
+            ("http://proxy.corp.:3128", "proxy.corp.", 3128, None),
+            ("http://proxy.corp./", "proxy.corp.", 80, None),
             ("http://u:p@proxy:1", "proxy", 1, Some(b"u:p")),
             ("http://u:p@[::1]:1", "::1", 1, Some(b"u:p")),
             ("http://token@proxy:1", "proxy", 1, Some(b"token:")),
@@ -455,6 +485,16 @@ mod tests {
             ("http://*:80", Address),
             ("http://*.corp:80", Address),
             ("http://10.0.0:80", Address),
+            ("http://10.0.0.1.:80", Address),
+            ("http://1_0.0.0.1:80", Address),
+            ("http://[::1].:80", Address),
+            ("http://[::_1]:80", Address),
+            ("http://proxy..:80", Address),
+            ("http://.:80", Address),
+            ("http://.", Address),
+            ("http://*_:80", Address),
+            ("http://proxy:80_", Address),
+            ("http://proxy:80.", Address),
             ("http://256.0.0.1:80", Address),
             ("http://::1:3128", Address),
             ("http://2001:db8::1", Address),
@@ -473,9 +513,9 @@ mod tests {
             ("http://proxy:3128?x", Path),
             ("http://proxy:3128#x", Path),
             ("proxy:3128/", Address),
-            ("http://evil:80/s@proxy:3128", Path),
-            ("http://evil:80?s@proxy:3128", Path),
-            ("http://evil:80#s@proxy:3128", Path),
+            ("http://evil:80/s@proxy:3128", Credentials),
+            ("http://evil:80?s@proxy:3128", Credentials),
+            ("http://evil:80#s@proxy:3128", Credentials),
         ];
         for (value, want) in cases {
             assert_eq!(proxy(value), Err(*want), "{value:?}");
@@ -517,6 +557,8 @@ mod tests {
             "http://admin:hunter2@proxy",
             "u:hunter2,x@proxy",
             "u:x,hunter2@p",
+            "http://u:pw,hunter2,x@proxy",
+            "ok.com,http://u:pw,hunter2:443,x@proxy,*",
         ] {
             let (parsed, ignored) = NoProxy::parse(list);
             assert_eq!(parsed, NoProxy::default(), "{list}");
@@ -680,6 +722,7 @@ mod tests {
         let text = ignored[0].text.as_ref().unwrap();
         assert_eq!(text.chars().count(), IgnoredEntry::MAX_TEXT_CHARS);
         let (_, ignored) = NoProxy::parse("x.com,u:p@y.com");
-        assert_eq!(ignored[0].to_string(), "entry 2");
+        let shown: Vec<String> = ignored.iter().map(ToString::to_string).collect();
+        assert_eq!(shown, ["entry 1", "entry 2"]);
     }
 }

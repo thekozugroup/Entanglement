@@ -313,7 +313,7 @@ description = "{description}"
 #   "compute.npu" = {{}}           3
 #   "storage.local" = {{ scope = "plugin" }}   1   (/data in the guest; mode = "ro" | "rw")
 #   "storage.local" = {{ scope = "shared" }}   2   (/shared in the guest)
-#   "net.lan" = {{}}               3   (RFC 1918 / link-local / ULA hosts only)
+#   "net.lan" = {{}}               3   (RFC 1918 / IPv6 link-local / ULA hosts only)
 #   "net.wan" = {{ hosts = ["api.example.com:443"] }}  3   (only these host[:port]s)
 #   "agent.invoke" = {{}}          2
 #   "storage.share.<name>" = {{ mode = "ro" }} 4   (requires runtime = "native")

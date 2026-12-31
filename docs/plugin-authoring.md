@@ -197,7 +197,7 @@ shown to the operator.
 |---|---|
 | `storage.local` | `scope` = `"plugin"` (default; `"$plugin_data"` is an alias) or `"shared"`; `mode` = `"rw"` (default) or `"ro"` |
 | `storage.share.<name>` | `mode` = `"ro"` (default), `"rw"` or `"rw-scoped"` |
-| `net.wan` | `hosts` = non-empty list of `"host[:port]"`: a DNS name, an IPv4 address, or a bracketed IPv6 address (`"[2001:db8::1]:443"`). No port = every port of that host. `"*"` and `"*.domain"` are wildcards (tier 4). Omitting `hosts` means any host (tier 4). |
+| `net.wan` | `hosts` = list of 1 to 512 `"host[:port]"`: a DNS name, an IPv4 address, or a bracketed IPv6 address (`"[2001:db8::1]:443"`). No port = every port of that host. `"*"` and `"*.domain"` are wildcards (tier 4). Omitting `hosts` means any host (tier 4). |
 | everything else | none |
 
 ```toml
@@ -251,12 +251,14 @@ let cached = std::fs::read("/data/state.json").ok();  // works with ro too
 a `net.*` grant there is no TCP, no UDP and no DNS at all.
 
 - `net.lan` — connect (TCP) or send (UDP) to LAN addresses only: RFC 1918
-  (`10/8`, `172.16/12`, `192.168/16`), link-local (`169.254/16`,
-  `fe80::/10`) and unique-local IPv6 (`fc00::/7`). **The daemon's own host
+  (`10/8`, `172.16/12`, `192.168/16`), and link-local (`fe80::/10`) and
+  unique-local (`fc00::/7`) IPv6. **The daemon's own host
   is never reachable** — neither loopback (`127.0.0.0/8` / `::1`) nor any
   address assigned to one of the host's interfaces, through any grant — and
-  neither are cloud instance-metadata endpoints (`169.254.169.254`,
-  `fd00:ec2::254` and their AWS siblings).
+  neither are the ranges in which clouds serve instance metadata. These
+  include all of IPv4 link-local (`169.254/16`), so a device that has only
+  such an address is not reachable. Tailscale addresses are not LAN either.
+  `docs/operations.md` §18 lists the ranges.
 - `net.wan` — connect to exactly the listed `host[:port]` entries. Host
   names are resolved **by the daemon when each invocation starts**, and the
   invocation may connect to exactly the addresses they resolved to (on the

@@ -745,12 +745,13 @@ async fn loopback_is_never_reachable_under_production_rules() {
     assert_eq!(l.accepted(), 0);
 }
 
-/// Cloud instance-metadata endpoints (which hand out the machine's cloud
-/// credentials) sit in link-local and unique-local space but are reachable
-/// through no grant; other link-local addresses stay LAN.
+/// The metadata services of clouds (which hand out the machine's cloud
+/// credentials), Tailscale's local service and addresses that carry a private
+/// IPv4 address are reachable through no grant, also when an allowlisted name
+/// resolves to one of them. Other private IPv6 addresses stay LAN.
 #[test]
-fn cloud_metadata_endpoints_are_never_reachable() {
-    let metadata = [
+fn metadata_tailnet_and_embedded_addresses_are_never_reachable() {
+    let refused = [
         "169.254.169.254",
         "169.254.169.253",
         "169.254.169.123",
@@ -761,8 +762,16 @@ fn cloud_metadata_endpoints_are_never_reachable() {
         "fd00:ec2::123",
         "fd00:ec2::23",
         "::ffff:169.254.169.254",
+        "169.254.10.10",
+        "fd20:ce::254",
+        "fe80::a9fe:a9fe",
+        "fd00:42::42",
+        "168.63.129.16",
+        "fd7a:115c:a1e0::53",
+        "64:ff9b:1::a00:5",
+        "2002:a00:5::1",
     ];
-    for a in metadata {
+    for a in refused {
         let ip: IpAddr = a.parse().unwrap();
         assert_eq!(classify(ip), AddrClass::Other, "{a}");
         let rules = NetRules {
@@ -779,8 +788,9 @@ fn cloud_metadata_endpoints_are_never_reachable() {
             assert_eq!(rules.check(to, use_), None, "{a}");
         }
     }
-    assert_eq!(classify("169.254.10.10".parse().unwrap()), AddrClass::Lan);
-    assert_eq!(classify("fd00:ec2::1:1".parse().unwrap()), AddrClass::Lan);
+    for a in ["fe80::1", "fd12:3456::1"] {
+        assert_eq!(classify(a.parse().unwrap()), AddrClass::Lan, "{a}");
+    }
 }
 
 /// A destination that is one of the daemon host's own addresses is

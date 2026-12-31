@@ -332,6 +332,34 @@ fn only_a_state_file_may_be_a_symlink() {
 }
 
 #[test]
+fn a_link_without_a_target_is_not_a_missing_file() {
+    let d = tempfile::tempdir().unwrap();
+    let (real, link, chain, circle) = (
+        d.path().join("real"),
+        d.path().join("link"),
+        d.path().join("chain"),
+        d.path().join("circle"),
+    );
+    symlink(&real, &link).unwrap();
+    symlink(&link, &chain).unwrap();
+    symlink(&circle, &circle).unwrap();
+    for p in [&link, &chain, &circle] {
+        for err in [
+            read_state_file(p, 10).unwrap_err(),
+            FileStamp::of(p).unwrap_err(),
+        ] {
+            assert_ne!(err.kind(), io::ErrorKind::NotFound);
+            assert!(err.to_string().contains("symbolic link"), "{err}");
+        }
+    }
+    std::fs::write(&real, "x").unwrap();
+    assert_eq!(read_state_file(&chain, 10).unwrap().unwrap().bytes, b"x");
+    std::fs::remove_file(&link).unwrap();
+    assert!(read_state_file(&link, 10).unwrap().is_none());
+    assert!(FileStamp::of(&link).unwrap().is_none());
+}
+
+#[test]
 fn directories_devices_and_fifos_are_refused_without_blocking() {
     let d = tempfile::tempdir().unwrap();
     let fifo = d.path().join("fifo");
@@ -345,21 +373,4 @@ fn directories_devices_and_fifos_are_refused_without_blocking() {
             assert!(err.to_string().contains("not a regular file"), "{err}");
         }
     }
-}
-
-/// Defaults must not take the place of a file that the user has and that is
-/// out of reach for the moment.
-#[test]
-fn a_link_that_leads_nowhere_is_not_an_absent_file() {
-    let d = tempfile::tempdir().unwrap();
-    let path = d.path().join("state.toml");
-    assert!(read_state_file(&path, 10).unwrap().is_none());
-    for target in ["missing", "state.toml"] {
-        symlink(target, &path).unwrap();
-        read_state_file(&path, 10).unwrap_err();
-        std::fs::remove_file(&path).unwrap();
-    }
-    std::fs::write(d.path().join("real"), "x").unwrap();
-    symlink("real", &path).unwrap();
-    assert_eq!(read_state_file(&path, 10).unwrap().unwrap().bytes, b"x");
 }

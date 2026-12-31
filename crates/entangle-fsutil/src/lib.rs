@@ -300,11 +300,12 @@ impl FileStamp {
     const SETTLE_TIME: Duration = Duration::from_millis(100);
 
     /// The stamp of the file at `path` (symlinks are followed), `None` if
-    /// there is no such file.
+    /// there is no such file. A link whose target does not exist is an
+    /// error, as for [`read_state_file`].
     pub fn of(path: &Path) -> io::Result<Option<Self>> {
         match std::fs::metadata(path) {
             Ok(meta) => Ok(Some(Self::from_metadata(&meta))),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => no_such_file(path).map(|()| None),
             Err(e) => Err(e),
         }
     }
@@ -353,19 +354,28 @@ pub struct Contents {
 ///
 /// A symlink is followed (users link their configuration), but the target
 /// must be a regular file: a directory, device, socket or FIFO is refused and
-/// never blocks the caller. A symlink whose target is missing is an error and
-/// not an absent file: the user has a file and it cannot be read now, for
-/// example because its volume is not mounted.
+/// never blocks the caller. A link whose target does not exist is an error and
+/// not a missing file: the target can be on a volume that is not mounted. Only
+/// `path` itself is examined, not a link in its parent directories.
 pub fn read_state_file(path: &Path, max_len: u64) -> io::Result<Option<Contents>> {
     match read_limited(path, max_len, 0) {
         Ok(contents) => Ok(Some(contents)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_symlink() => Err(refused(
-                path,
-                "is a symbolic link to a file that does not exist",
-            )),
-            _ => Ok(None),
-        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => no_such_file(path).map(|()| None),
+        Err(e) => Err(e),
+    }
+}
+
+/// After `NotFound` for `path`: an error if there is a symbolic link at
+/// `path`.
+fn no_such_file(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(refused(
+            path,
+            "is a symbolic link to a file that does not exist",
+        )),
+        // Something else: another process created it just now.
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
 }

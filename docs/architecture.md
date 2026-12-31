@@ -348,8 +348,8 @@ ed25519 = "...sig over manifest+component..."
 > Any other parameter — including `max-threads` / `fuel-budget` and
 > `mesh-peer { scope }` shown above — is rejected (`ENTANGLE-E0203`) rather than
 > accepted unenforced; CPU and memory are bounded by the host's resource
-> limits. A `net.wan` without `hosts`, or with a `*` entry, is a WAN egress
-> wildcard and implies tier 4 (§4.2).
+> limits. `hosts` has at most 512 entries. A `net.wan` without `hosts`, or
+> with a `*` entry, is a WAN egress wildcard and implies tier 4 (§4.2).
 
 > **Implementation note (`[lifecycle]`).** `activation` defaults to `"eager"`
 > (the spec gives no default; eager is how plugins loaded before the table
