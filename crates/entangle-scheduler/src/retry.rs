@@ -28,7 +28,10 @@
 //! run it, and a single-replica task that was lost before goes back to the
 //! worker it was lost on, as a retry. Otherwise it fails: with
 //! `ENTANGLE-E0404`, which names the nodes, when nothing ran, and with the
-//! error of the attempt that may have run when there was one.
+//! error of the attempt that may have run when there was one. An attempt that
+//! found no free place on this node's side (`ENTANGLE-E0332`) did not run
+//! either: it is final, and the error of an earlier attempt that may have run
+//! is reported instead of it.
 //!
 //! Streams have two more causes ([`RetryCause::Stalled`],
 //! [`RetryCause::Busy`]; see [`crate::stream::supervise`]), and there a

@@ -911,18 +911,21 @@ impl Dispatcher {
                         Err(e) => (e.id(), None),
                     };
                     let Some(run) = running.remove(&id) else { continue };
-                    let (replica, cause, took) = match done {
-                        Some((replica, cause, took)) => (replica, cause, took),
+                    let (AttemptEnd { replica, cause, not_started }, took) = match done {
+                        Some(done) => done,
                         None => (
-                            ReplicaResult {
-                                peer: run.peer,
-                                remote: run.remote,
-                                outcome: Err(DispatchError::RemoteTransport {
+                            AttemptEnd {
+                                replica: ReplicaResult {
                                     peer: run.peer,
-                                    reason: "the attempt did not complete (panicked)".into(),
-                                }),
+                                    remote: run.remote,
+                                    outcome: Err(DispatchError::RemoteTransport {
+                                        peer: run.peer,
+                                        reason: "the attempt did not complete (panicked)".into(),
+                                    }),
+                                },
+                                cause: None,
+                                not_started: false,
                             },
-                            None,
                             run.started.elapsed(),
                         ),
                     };
@@ -961,7 +964,9 @@ impl Dispatcher {
                     attempts[run.attempt].outcome = AttemptOutcome::Failed(describe_failure(&replica));
                     let answered_invalid = replica.outcome.is_ok();
                     let failed_peer = replica.peer;
-                    if !matches!(cause, Some(RetryCause::Refused | RetryCause::Unreachable)) {
+                    if !not_started
+                        && !matches!(cause, Some(RetryCause::Refused | RetryCause::Unreachable))
+                    {
                         may_have_run = Some(rejected.len());
                     }
                     rejected.push(replica);
@@ -1234,12 +1239,12 @@ impl Dispatcher {
                     };
                     &attempt_task
                 };
-                let (replica, cause) = if remote {
+                let end = if remote {
                     this.remote_attempt(task, peer, &ctx.envelope).await
                 } else {
                     this.local_attempt(task, &ctx).await
                 };
-                (replica, cause, started.elapsed())
+                (end, started.elapsed())
             }
             .instrument(span),
         );
@@ -1858,17 +1863,26 @@ impl Dispatcher {
         peer: PeerId,
         envelope: &PolicyEnvelope,
     ) -> ReplicaResult {
-        self.remote_attempt(task, peer, envelope).await.0
+        self.remote_attempt(task, peer, envelope).await.replica
     }
 
-    /// One attempt on `peer`, with why its failure may be retried.
+    /// One attempt on `peer`.
     async fn remote_attempt(
         &self,
         task: &OneShotTask,
         peer: PeerId,
         envelope: &PolicyEnvelope,
-    ) -> (ReplicaResult, Option<RetryCause>) {
-        let (outcome, cause) = match &self.remote {
+    ) -> AttemptEnd {
+        let ended = |outcome, cause, not_started| AttemptEnd {
+            replica: ReplicaResult {
+                peer,
+                remote: true,
+                outcome,
+            },
+            cause,
+            not_started,
+        };
+        match &self.remote {
             Some(remote) => {
                 let attempt = remote.dispatch_attempt(task, peer, envelope).await;
                 if let Some(reg) = &self.metrics {
@@ -1885,31 +1899,25 @@ impl Dispatcher {
                         ..
                     })
                 );
-                (
+                ended(
                     attempt.result.map(|r| ReplicaBytes {
                         bytes: r.output,
                         observed_policy_hash: r.observed_policy_hash,
                         component: r.component,
                     }),
                     attempt.cause.or(refused.then_some(RetryCause::Refused)),
+                    attempt.not_sent,
                 )
             }
-            None => (
+            None => ended(
                 Err(DispatchError::RemoteNotImplemented {
                     peer,
                     reason: "no mesh transport configured".into(),
                 }),
                 None,
+                true,
             ),
-        };
-        (
-            ReplicaResult {
-                peer,
-                remote: true,
-                outcome,
-            },
-            cause,
-        )
+        }
     }
 }
 
@@ -1956,7 +1964,17 @@ struct Running {
 }
 
 /// What an attempt's task returns.
-type AttemptDone = (ReplicaResult, Option<RetryCause>, Duration);
+type AttemptDone = (AttemptEnd, Duration);
+
+/// How an attempt ended.
+struct AttemptEnd {
+    replica: ReplicaResult,
+    /// Why its failure may be retried.
+    cause: Option<RetryCause>,
+    /// It failed for good before anything was sent or run. (A failure with a
+    /// `cause` that says so does not set this.)
+    not_started: bool,
+}
 
 /// A slot's result: the replica to judge and every attempt made for it.
 struct SlotResult {

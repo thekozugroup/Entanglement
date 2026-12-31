@@ -9,7 +9,7 @@ use entangle_types::peer_id::PeerId;
 use entangle_types::resource::ResourceSpec;
 use entangle_types::task::{IntegrityPolicy, OneShotTask};
 
-use super::{DispatchError, Dispatcher, SlotCtx};
+use super::{AttemptEnd, DispatchError, Dispatcher, SlotCtx};
 use crate::integrity::{deterministic_quorum, pair_count, ReplicaBytes, ReplicaResult};
 use crate::placement::{
     resource_gaps, ExcludedNode, Exclusion, NoMatch, PlacementChoice, PlacementError,
@@ -366,11 +366,7 @@ impl Dispatcher {
     }
 
     /// One attempt on this node's kernel.
-    pub(super) async fn local_attempt(
-        &self,
-        task: &OneShotTask,
-        ctx: &SlotCtx,
-    ) -> (ReplicaResult, Option<RetryCause>) {
+    pub(super) async fn local_attempt(&self, task: &OneShotTask, ctx: &SlotCtx) -> AttemptEnd {
         let replica = if ctx.replicated {
             self.local_replica(task, &ctx.envelope).await
         } else {
@@ -402,6 +398,10 @@ impl Dispatcher {
                     entangle_runtime::RuntimeError::NotLoaded(_)
                 ))
             );
-        (replica, refused.then_some(RetryCause::Refused))
+        AttemptEnd {
+            replica,
+            cause: refused.then_some(RetryCause::Refused),
+            not_started: false,
+        }
     }
 }

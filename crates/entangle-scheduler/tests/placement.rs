@@ -47,6 +47,8 @@ enum Behaviour {
     Slow(Duration),
     /// Takes everything and never answers.
     Silent,
+    /// This node has too many tasks open there, so none is sent.
+    Full,
 }
 
 struct Node {
@@ -92,9 +94,15 @@ impl Link for Net {
             RequestFrame::Control(c) if c.action == ControlAction::Cancel => "cancel",
             RequestFrame::Control(_) => "report",
         };
+        let behaviour = || {
+            let set = self.behaviour.lock().get(&peer).copied();
+            set.unwrap_or_default()
+        };
+        if kind == "task" && behaviour() == Behaviour::Full {
+            return Err(LinkError::NoPlace(Duration::from_secs(1)));
+        }
         self.log.lock().push((peer, kind));
-        let behaviour = self.behaviour.lock().get(&peer).copied();
-        match behaviour.unwrap_or_default() {
+        match behaviour() {
             Behaviour::Silent => std::future::pending().await,
             Behaviour::DiesOnTask if kind == "task" => {
                 return Err(LinkError::Transport("connection lost".into()));
@@ -155,6 +163,16 @@ struct World {
 
 impl World {
     fn new(workers: usize) -> Self {
+        Self::with_plugin(
+            workers,
+            "tier = 1\nruntime = \"wasm\"\n",
+            "plugin.wasm",
+            WASM,
+        )
+    }
+
+    /// The plugin has this in its manifest, and this program in `file_name`.
+    fn with_plugin(workers: usize, manifest: &str, file_name: &str, program: &[u8]) -> Self {
         let publisher = IdentityKeyPair::generate();
         let mut keyring = Keyring::new();
         keyring.add(TrustEntry {
@@ -166,19 +184,29 @@ impl World {
         });
         let id = format!("{}/demo@0.1.0", publisher.fingerprint_hex());
         let package = tempfile::tempdir().unwrap();
-        let manifest =
-            format!("[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n");
+        let manifest = format!("[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\n{manifest}");
         let file = |name: &str| package.path().join(name);
         std::fs::write(file("entangle.toml"), &manifest).unwrap();
-        std::fs::write(file("plugin.wasm"), WASM).unwrap();
-        let signature = sign_artifact(WASM, manifest.as_bytes(), &publisher);
+        std::fs::write(file(file_name), program).unwrap();
+        let signature = sign_artifact(program, manifest.as_bytes(), &publisher);
         std::fs::write(
-            file("plugin.wasm.sig"),
+            file(&format!("{file_name}.sig")),
             toml::to_string(&signature).unwrap(),
         )
         .unwrap();
 
-        let kernel = || Arc::new(Kernel::new(KernelConfig::default(), keyring.clone()).unwrap());
+        let kernel = |keyring: Keyring| {
+            let config = KernelConfig {
+                native: entangle_runtime::NativeConfig {
+                    // The sandbox is not what is tested here.
+                    allow_unsandboxed: true,
+                    ..Default::default()
+                },
+                ..KernelConfig::default()
+            };
+            let kernel = Kernel::new(config, keyring).unwrap();
+            Arc::new(kernel)
+        };
         let me = PeerId::from_public_key_bytes(&[0xAA; 32]);
         let pool = WorkerPool::new();
         let nodes: Vec<Node> = (0..workers)
@@ -186,7 +214,7 @@ impl World {
                 let identity = IdentityKeyPair::generate();
                 let key = *identity.public().as_bytes();
                 let id = PeerId::from_public_key_bytes(&key);
-                let kernel = kernel();
+                let kernel = kernel(keyring.clone());
                 let info = hardware(id, &format!("w{i}"));
                 let gate = CapabilityGate::for_identity(&identity)
                     .unwrap()
@@ -224,11 +252,12 @@ impl World {
         });
         let router = TransportRouter::new(me).with_link(net.clone() as Arc<dyn Link>);
         let remote = Arc::new(RemoteDispatch::with_router(Arc::new(router)));
+        let kernel = kernel(keyring);
         Self {
             net,
             nodes,
             me,
-            kernel: kernel(),
+            kernel,
             reports: Arc::new(ReportPoller::new(remote.clone(), pool.clone(), TTL)),
             pool,
             remote,
@@ -777,4 +806,29 @@ async fn successes_are_recorded() {
     assert_eq!(result.chosen.peer_id, w.me);
     assert_eq!(seen(PolicyKind::None), (1, 2));
     assert_eq!(reputation.record(&w.me, PolicyKind::None).total, 0);
+}
+
+/// The first worker goes silent, and there is no free place at the second. The
+/// first may have run the task, so the error is not the one that says that
+/// nothing was sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_task_is_not_reported_as_never_sent() {
+    let w = World::new(2);
+    w.load_on(&[0, 1]).await;
+    let first = usize::from(w.nodes[1].id < w.nodes[0].id);
+    w.behave(first, Behaviour::SilentOnce);
+    w.behave(1 - first, Behaviour::Full);
+    let d = w.dispatcher(1.0);
+    let err = d.dispatch_one_shot(w.task()).await.unwrap_err();
+    assert!(
+        matches!(&err, DispatchError::RemoteTransport { peer, .. } if *peer == w.nodes[first].id),
+        "{err}"
+    );
+    assert!(err.to_string().contains("ENTANGLE-E0432"), "{err}");
+
+    // Nothing was sent at all.
+    w.behave(first, Behaviour::Full);
+    let err = d.dispatch_one_shot(w.task()).await.unwrap_err();
+    assert!(err.to_string().contains("ENTANGLE-E0332"), "{err}");
+    assert_eq!(w.sent("task"), 1);
 }
