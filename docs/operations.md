@@ -549,7 +549,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0620`–`E0624`, `E0660`–`E0671` | MCP gateway and agent sessions — see [agents.md](agents.md). E0620 is retired. |
 | `ENTANGLE-E0672` | A native plugin was granted `net.lan` or `net.wan`, and this host cannot limit it to the granted destinations. The text names what is missing — see §12 |
 | `ENTANGLE-E0673` | The egress proxy of a native plugin or agent, or its listener, could not be set up. Nothing was started |
-| `ENTANGLE-E0674` | An entry of `--allow-host` or `[agent] allow_hosts` that cannot be used — see [agents.md](agents.md). `entangle config set`, `entangle config validate` and `entangle doctor` report such an entry in `config.toml` too |
+| `ENTANGLE-E0674` | An entry of `--allow-host` or `[agent] allow_hosts` that cannot be used — see [agents.md](agents.md). `entangle config set agent.allow_hosts` refuses such a value; `entangle config validate` and `entangle doctor` report one that is in `config.toml` |
 | `ENTANGLE-E0675` | Your own proxy (`HTTPS_PROXY`, `ALL_PROXY`, `HTTP_PROXY`) cannot be used for an agent session: only `http://` proxies are supported — see [agents.md](agents.md) |
 | `ENTANGLE-E0676` | A native plugin or agent asked for a destination that it was not granted. The program gets this text with HTTP status 403, or SOCKS5 reply 2; for a plugin the daemon also logs it |
 | `ENTANGLE-E0677` | The destination is allowed, but its name was not resolved or no connection was made (HTTP status 502, SOCKS5 reply 4) |
@@ -2437,8 +2437,9 @@ more than 30 s, until a matching line arrives). Ctrl-C ends it with status 0.
 If lines were evicted before they were read, a notice is printed on stderr.
 
 When the reader of the output goes away (`entangle logs scheduler | head -1`),
-`entangle logs` ends with status 0. Other `entangle` commands end without a
-message too, but with status 141, as a program does that SIGPIPE ended.
+`entangle logs` ends with status 0, and so do `--help` and `--version`. Other
+`entangle` commands end without a message too, but with status 141, as a program
+does that SIGPIPE ended.
 
 Bounds and limits:
 
