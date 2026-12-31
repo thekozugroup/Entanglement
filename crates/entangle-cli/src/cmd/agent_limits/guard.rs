@@ -3,8 +3,8 @@
 //!
 //! It is this program, started again by `entangle agent run`. That program
 //! shares a terminal with the agent, so a signal of the terminal can stop or end
-//! it, and a write to the terminal can block it. The guard has a process group of
-//! its own, uses no terminal, and handles every signal that a terminal or a
+//! it, and a write to the terminal can block it. The guard has a session of its
+//! own and so no terminal, and it handles every signal that a terminal or a
 //! service manager sends. For it the session lasts until its stdin ends, which
 //! also happens when `entangle agent run` is killed.
 //!
@@ -14,8 +14,9 @@
 //! If it cannot begin, `error <text>` is the only line. On stdin: the process id
 //! of the agent, and `end`.
 
+use anyhow::Context as _;
 use entangle_sandbox::InvocationGroup;
-use rustix::process::{pidfd_open, Pid, PidfdFlags};
+use rustix::process::{pidfd_open, setsid, Pid, PidfdFlags};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::os::fd::{AsFd as _, OwnedFd};
@@ -35,6 +36,9 @@ pub(super) const LIMIT: &str = "limit";
 pub(super) const ENDED: &str = "ended";
 pub(super) const ERROR: &str = "error ";
 pub(super) const END: &str = "end";
+
+/// The file system type of cgroup v2, from `linux/magic.h`.
+const CGROUP2_SUPER_MAGIC: rustix::fs::FsWord = 0x6367_7270;
 
 /// How often it tries to remove the group. Each time takes half a second at most.
 const REMOVE_TRIES: u32 = 10;
@@ -81,6 +85,17 @@ fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         [dir, secs] => (dir, Some(seconds(secs)?)),
         _ => anyhow::bail!("wrong number of arguments"),
     };
+    let dir = Path::new(dir);
+    // It writes to files in the directory and removes those below it.
+    let kind = rustix::fs::statfs(dir).with_context(|| dir.display().to_string())?;
+    anyhow::ensure!(
+        kind.f_type == CGROUP2_SUPER_MAGIC,
+        "{} is not a control group (cgroup v2)",
+        dir.display()
+    );
+    // Before `ready`, and so before the agent runs: from here on no signal of
+    // the terminal is sent to this process.
+    setsid().context("no session of its own")?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -88,7 +103,6 @@ fn run(args: Vec<OsString>) -> anyhow::Result<()> {
             handle_signals()?;
             let input = std::io::stdin().as_fd().try_clone_to_owned()?;
             let input = pipe::Receiver::from_owned_fd(input)?;
-            let dir = Path::new(dir);
             let group = InvocationGroup::open(dir, limit)?;
             serve(&group, input, &mut std::io::stdout()).await;
             group.close().await;
@@ -348,6 +362,27 @@ mod tests {
         guard.input.write_all(pid.as_bytes()).await.unwrap();
         eventually("the group is ended", || fake.killed()).await;
         guard.close().await;
+    }
+
+    /// Files with the names of a control group are not enough.
+    #[test]
+    fn an_ordinary_directory_is_refused_and_left_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let kill = dir.path().join("cgroup.kill");
+        let below = dir.path().join("sub/a");
+        std::fs::write(&kill, "keep").unwrap();
+        std::fs::write(dir.path().join("cpu.stat"), "usage_usec 0\n").unwrap();
+        std::fs::create_dir_all(&below).unwrap();
+        for limit in [&[][..], &["5"]] {
+            let mut args = vec![dir.path().as_os_str().to_owned()];
+            args.extend(limit.iter().map(OsString::from));
+            let e = run(args).unwrap_err().to_string();
+            assert!(e.contains("is not a control group"), "{e}");
+        }
+        assert_eq!(std::fs::read(&kill).unwrap(), b"keep");
+        assert!(below.is_dir());
+        let e = run(vec!["/nowhere/group".into()]).unwrap_err();
+        assert!(e.to_string().contains("/nowhere/group"), "{e:#}");
     }
 
     #[test]

@@ -46,7 +46,9 @@ impl SessionGroup {
         Ok(Some(Self { group, guard }))
     }
 
-    /// The agent runs as process `pid`: when it ends, the group ends.
+    /// The agent runs as process `pid`: when it ends, the group ends. If this
+    /// program is suspended before the guard has the pid, what the agent leaves
+    /// in the background goes on until this program is continued or ends.
     pub(crate) async fn agent_started(&mut self, pid: u32) {
         self.guard.tell(&pid.to_string()).await;
     }
@@ -114,8 +116,6 @@ impl Guard {
     async fn start(mut command: Command) -> Result<Self, String> {
         let mut process = command
             .arg0("entangle")
-            // Signals of the terminal go to process groups.
-            .process_group(0)
             .env_clear()
             .current_dir("/")
             .stdin(Stdio::piped())
