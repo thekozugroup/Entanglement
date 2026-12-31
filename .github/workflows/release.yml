@@ -36,13 +36,14 @@ defaults:
 # so a mutable-tag compromise could publish tampered *signed* tarballs — pinning
 # removes that vector. Dependabot (github-actions ecosystem) forwards the pins.
 #
-# The jobs that build or sign restore no cache: a cache entry can come from
-# another workflow run, and would end up in the signed programs.
+# No job restores a cache: a cache entry can come from another workflow run, and
+# would end up in the signed programs or decide what is built.
 jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   # Job 0: governance gate (ATC-BUS-2, spec 12.1): a release may only be cut
-  # when the newest note in docs/governance/rotations.md is at most 35 days old.
-  # It also decides which commit and version the other jobs build.
+  # when the newest note in docs/governance/rotations.md is at most 35 days old
+  # and lists two holders for every role. It also decides which commit and
+  # version the other jobs build.
   # ─────────────────────────────────────────────────────────────────────────────
   rotation_note_fresh:
     name: rotation_note_fresh
@@ -59,7 +60,19 @@ jobs:
           # The source of the requested tag, not of the branch the manual run
           # was started on.
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
-          fetch-depth: 0   # the bus-factor report reads the merges
+          fetch-depth: 0   # the next step needs the history of main
+          persist-credentials: false
+
+      # Only reviewed commits are on main. The custodians of the release key and
+      # publish-release.yml check it again (scripts/release/promote.py), with the
+      # scripts of main instead of those of the tag.
+      - name: The tagged commit must be on main
+        if: github.event_name == 'push'
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::The tagged commit is not in the history of main." >&2
+            exit 1
+          fi
 
       - name: Determine version
         id: plan
@@ -72,21 +85,10 @@ jobs:
         with:
           toolchain: "1.91.1"
 
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
-
-      # A trial build only reports a stale note.
-      - name: Newest rotation note must be within 35 days
+      # Spec 12.1. A trial build only reports the problem.
+      - name: Newest rotation note must be within 35 days and list two holders per role
         continue-on-error: ${{ github.event_name != 'push' }}
         run: cargo xtask rotation-note-check
-
-      # Spec 12.1 also forbids a release while a role has fewer than two active
-      # holders. The project has one maintainer, so that rule would stop every
-      # release; whether it does is the owner's decision. Until then the
-      # shortfall is shown on the run and does not stop it.
-      - name: Report roles with fewer than two active holders
-        run: |
-          cargo xtask bus-factor \
-            || echo "::warning::INV-BUS-1 is not met: a role has fewer than two active holders (cargo xtask bus-factor)."
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Job 1: Build + package each target on its own platform, twice
@@ -129,6 +131,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.rotation_note_fresh.outputs.commit }}
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
@@ -179,6 +182,8 @@ jobs:
     name: Compare the two builds
     needs: build
     runs-on: ubuntu-24.04
+    outputs:
+      digests: ${{ steps.compare.outputs.digests }}
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -191,12 +196,21 @@ jobs:
           path: second
           merge-multiple: true
       - name: The digests must be equal
+        id: compare
         run: |
           mkdir digests
           cp first/*.sha256 digests/
           # Prints the differing digests, and names a file only one side has.
           diff -r digests second
           test "$(find second -name '*.sha256' | wc -l)" -eq 4
+          # The archives of attempt 1 are the ones that get signed. Their own
+          # digest files say nothing if an archive was changed afterwards.
+          (cd first && sha256sum --check --strict ./*.sha256)
+          {
+            echo "digests<<END"
+            (cd first && sha256sum ./*.tar.gz)
+            echo "END"
+          } >> "${GITHUB_OUTPUT}"
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Job 3: Sigstore attestation + cosign signing
@@ -221,6 +235,15 @@ jobs:
         with:
           pattern: release-*
           merge-multiple: true
+
+      # Artifacts can be replaced within a run, outputs of a job cannot.
+      - name: The archives must be the compared ones
+        env:
+          DIGESTS: ${{ needs.compare.outputs.digests }}
+        run: |
+          test "$(find . -name '*.tar.gz' | wc -l)" -eq 4
+          test "$(wc -l <<< "${DIGESTS}")" -eq 4
+          sha256sum --check --strict <<< "${DIGESTS}"
 
       - name: Install cosign
         uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
@@ -292,6 +315,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.rotation_note_fresh.outputs.commit }}
+          persist-credentials: false
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:

@@ -32,9 +32,9 @@ defaults:
 # Third-party actions are pinned to a full commit SHA, as in release.yml.
 jobs:
   # ─────────────────────────────────────────────────────────────────────────────
-  # Job 0: The tag run, CI, the reproducibility check and the advisory check
-  # passed on the tagged commit; the key ceremony is recorded; the rotation note
-  # is recent.
+  # Job 0: The tagged commit is on main; the tag run, CI, the reproducibility
+  # check and the advisory check passed on it; the key ceremony is recorded; the
+  # rotation note is recent and lists two holders per role.
   # ─────────────────────────────────────────────────────────────────────────────
   gate:
     name: Check the tagged commit
@@ -53,6 +53,8 @@ jobs:
           fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Every check of the commit passed
         id: gate
@@ -64,8 +66,16 @@ jobs:
         with:
           toolchain: "1.91.1"
 
-      - name: Newest rotation note must be within 35 days
+      - name: Newest rotation note must be within 35 days and list two holders per role
         run: cargo xtask rotation-note-check
+
+  # The check that `gate` reads was made when the commit was pushed.
+  advisories:
+    name: Check for newer advisories
+    needs: gate
+    uses: ./.github/workflows/audit-lockfiles.yml
+    with:
+      ref: ${{ needs.gate.outputs.commit }}
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Job 1: Hand the draft's files to jobs that cannot write to the repository
@@ -76,18 +86,23 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write       # GitHub shows a draft only to a token that can write
+    # The digest of draft.json, which holds the digests of all files. The jobs
+    # below check it: a job can replace an artifact, but not this output.
+    outputs:
+      digest: ${{ steps.fetch.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Download every file of the draft
+        id: fetch
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.gate.outputs.commit }}
         run: |
           python3 scripts/release/promote.py fetch --tag "${TAG}" --directory draft \
-            --commit "${COMMIT}"
+            --commit "${COMMIT}" | tee -a "${GITHUB_OUTPUT}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -104,6 +119,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
         with:
@@ -126,16 +143,18 @@ jobs:
           path: draft
 
       - name: Verify
+        env:
+          DIGEST: ${{ needs.fetch.outputs.digest }}
         run: |
           python3 scripts/release/promote.py verify --tag "${TAG}" --directory draft \
-            --entangle target/release/entangle
+            --digest "${DIGEST}" --entangle target/release/entangle
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # Job 3: Run each archive on its platform
+  # Job 3: Run each archive on its platform, once its signatures are checked
   # ─────────────────────────────────────────────────────────────────────────────
   run-archives:
     name: Run the archive (${{ matrix.os }})
-    needs: fetch
+    needs: [fetch, verify]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -143,11 +162,20 @@ jobs:
         os: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: draft
           path: draft
+
+      - name: The files must be the verified ones
+        env:
+          DIGEST: ${{ needs.fetch.outputs.digest }}
+        run: |
+          python3 scripts/release/promote.py check --tag "${TAG}" --directory draft \
+            --digest "${DIGEST}"
 
       - name: Unpack the archive and run it
         run: python3 scripts/release/smoke.py --version "${TAG}" draft/assets
@@ -157,7 +185,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   publish:
     name: Publish the release
-    needs: [verify, run-archives]
+    needs: [advisories, fetch, verify, run-archives]
     runs-on: ubuntu-24.04
     # Reviewers for this environment can be set in the repository settings.
     environment: release
@@ -176,10 +204,17 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release/promote.py publish --tag "${TAG}" --directory draft
+          DIGEST: ${{ needs.fetch.outputs.digest }}
+        run: |
+          python3 scripts/release/promote.py publish --tag "${TAG}" --directory draft \
+            --digest "${DIGEST}"
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Job 5: Publish the multi-arch container image to GHCR
+  #
+  # The images that run in this job are pinned by digest, because the job holds
+  # the login of the registry. Dependabot updates the digests in the Dockerfile,
+  # but not the three in this file.
   # ─────────────────────────────────────────────────────────────────────────────
   docker-publish:
     name: Publish image (ghcr, multi-arch)
@@ -193,12 +228,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
 
       - name: Set up QEMU (arm64 emulation)
         uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        with:
+          driver-opts: image=docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          cache-binary: false
 
       - name: Log in to GHCR
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -212,6 +255,9 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
+          # An image of an older version may be published after a newer one.
+          flavor: |
+            latest=false
           # The run is on main, so the version comes from the input.
           tags: |
             type=raw,value=${{ inputs.tag }}
@@ -230,4 +276,4 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: true
-          sbom: true
+          sbom: generator=docker.io/docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430

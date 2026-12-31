@@ -27,9 +27,13 @@ class Dockerfile(unittest.TestCase):
         ).group(1)
         images = [line.split()[1] for line in self.instructions if line.startswith("FROM ")]
         self.assertEqual(len(images), 2, images)
-        builder = re.fullmatch(rf"rust:{re.escape(toolchain)}-slim-([a-z]+)", images[0])
+        # A tag can be moved to another image, a digest cannot.
+        names = [re.sub(r"@sha256:[0-9a-f]{64}$", "", image) for image in images]
+        for name, image in zip(names, images):
+            self.assertNotEqual(name, image, "not pinned by digest")
+        builder = re.fullmatch(rf"rust:{re.escape(toolchain)}-slim-([a-z]+)", names[0])
         self.assertIsNotNone(builder, images[0])
-        self.assertEqual(images[1], f"debian:{builder.group(1)}-slim")
+        self.assertEqual(names[1], f"debian:{builder.group(1)}-slim")
 
     def test_the_build_runs_both_binaries_as_the_runtime_user(self):
         after_user = self.instructions[self.instructions.index("USER entangle") :]
