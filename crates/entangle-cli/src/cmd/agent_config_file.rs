@@ -86,8 +86,8 @@ fn confirm_in(
                 "The configuration of {agent} is read from {}, because {} is a symbolic link. \
                  {agent} could have made it in an earlier session, and it would get to read the \
                  file.",
-                c.target,
-                link.display()
+                printable(c.target.as_str()),
+                printable(&link.display().to_string())
             );
             if !ask(&question)? {
                 bail!(
@@ -122,7 +122,8 @@ pub(crate) fn named(
 ) -> Result<NamedFile<'_>> {
     // The adapters read a missing file as an empty one, which is right only
     // for the agent's own default files.
-    let found = std::fs::metadata(path).with_context(|| format!("reading --config {path}"))?;
+    let found = std::fs::metadata(path)
+        .with_context(|| format!("reading --config {}", printable(path.as_str())))?;
     let special = !found.is_file();
     if special {
         check_special(path.as_std_path(), found.file_type(), writable)?;
@@ -204,6 +205,7 @@ fn kind_of(kind: FileType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use camino::Utf8PathBuf;
 
     /// Something else than a file is read only where no agent can put it.
     #[test]
@@ -253,6 +255,28 @@ mod tests {
         // Not a number: it leads out of the directory of the open files.
         assert!(!is_open_file(Path::new("/dev/fd/..")));
         assert!(!is_open_file(Path::new("/dev/fd/0/fifo")));
+    }
+
+    #[test]
+    fn a_name_with_a_line_feed_does_not_begin_a_line_of_the_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let (link, target) = (base.join("a\nlink"), base.join("a\ntarget"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let copied = CopiedFile { path: link, target };
+        let file = base.join("record.json");
+        let writable = [base.clone().into_std_path_buf()];
+        let confirm = |copied, ask: fn(&str) -> Result<bool>| {
+            confirm_in(file.as_std_path(), "codex", copied, &writable, None, ask)
+        };
+        confirm(None, |_| panic!("nothing to ask")).unwrap();
+        let err = confirm(Some(&copied), |_| Ok(false)).unwrap_err();
+        let err = err.to_string();
+        assert!(
+            err.contains(r"a\ntarget, because") && err.contains(r"a\nlink is"),
+            "{err}"
+        );
+        assert!(!err.contains('\n'), "{err}");
     }
 
     /// The kind is decided once: what takes the place of a regular file after

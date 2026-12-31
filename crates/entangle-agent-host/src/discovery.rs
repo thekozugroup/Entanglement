@@ -11,7 +11,7 @@
 //! it is not available.
 
 use crate::adapters::{McpServerSpec, Snapshot};
-use crate::control_files::Original;
+use crate::control_files::{printable, Original};
 use crate::errors::AdapterError;
 use crate::headers_helper::HeadersHelper;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -154,7 +154,7 @@ pub(crate) fn read_optional(path: &Utf8Path) -> Result<Option<Vec<u8>>, AdapterE
 /// Like [`read_optional`], for a file whose text goes into the session
 /// config.
 pub(crate) fn read_copied(path: &Utf8Path) -> Result<Option<(Vec<u8>, CopiedFile)>, AdapterError> {
-    let bad = |e: String| AdapterError::Io(format!("{path}: {e}"));
+    let bad = |e: String| AdapterError::Io(printable(&format!("{path}: {e}")));
     match entangle_fsutil::read_resolved(path.as_std_path(), MAX_CONFIG) {
         Ok(None) => Ok(None),
         Ok(Some((contents, target))) => {
@@ -175,7 +175,7 @@ pub(crate) fn read_named(
     NamedFile { path, special }: NamedFile<'_>,
 ) -> Result<(Vec<u8>, Option<CopiedFile>), AdapterError> {
     use std::io::Read as _;
-    let failed = |e: String| AdapterError::Io(format!("{path}: {e}"));
+    let failed = |e: String| AdapterError::Io(printable(&format!("{path}: {e}")));
     let pipe = special
         .then(|| std::fs::File::open(path).ok())
         .flatten()
@@ -254,12 +254,12 @@ pub(crate) fn read_json(path: &Utf8Path) -> Result<Option<Value>, AdapterError> 
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
-    let v: Value =
-        serde_json::from_slice(&bytes).map_err(|e| AdapterError::Parse(format!("{path}: {e}")))?;
+    let bad = |e: String| AdapterError::Parse(printable(&format!("{path}: {e}")));
+    let v: Value = serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
     if v.is_object() {
         Ok(Some(v))
     } else {
-        Err(AdapterError::Parse(format!("{path}: not a JSON object")))
+        Err(bad("not a JSON object".into()))
     }
 }
 
@@ -297,12 +297,16 @@ pub(crate) fn repository_dirs(cwd: &Utf8Path) -> Vec<Utf8PathBuf> {
     vec![cwd.to_owned()]
 }
 
+/// The error for a path, named by `what`, that is not UTF-8.
+pub(crate) fn not_utf8(what: &str, path: &std::path::Path) -> AdapterError {
+    AdapterError::Io(printable(&format!("non-UTF-8 {what} {}", path.display())))
+}
+
 /// The current directory with symbolic links resolved.
 pub(crate) fn current_dir() -> Result<Utf8PathBuf, AdapterError> {
     let cwd = std::env::current_dir().map_err(|e| AdapterError::Io(e.to_string()))?;
     let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-    Utf8PathBuf::from_path_buf(cwd)
-        .map_err(|p| AdapterError::Io(format!("non-UTF-8 current directory {}", p.display())))
+    Utf8PathBuf::from_path_buf(cwd).map_err(|p| not_utf8("current directory", &p))
 }
 
 /// `$HOME`.
@@ -320,7 +324,7 @@ pub(crate) fn env_dir(var: &str) -> Result<Option<Utf8PathBuf>, AdapterError> {
         None => Ok(None),
         Some(v) => Utf8PathBuf::from_path_buf(v.into())
             .map(Some)
-            .map_err(|p| AdapterError::Io(format!("non-UTF-8 {var} {}", p.display()))),
+            .map_err(|p| not_utf8(var, &p)),
     }
 }
 

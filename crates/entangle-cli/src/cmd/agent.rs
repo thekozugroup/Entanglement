@@ -8,8 +8,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use camino::Utf8PathBuf;
 use clap::{Args, Subcommand};
 use entangle_agent_host::{
-    find_adapter, generate_bearer_token, known_adapter_names, registry, AgentSession, AuditFile,
-    AuditOptions, EntangleTools, Gateway, GatewayConfig, Policy, ENTANGLE_SERVER_NAME,
+    find_adapter, generate_bearer_token, known_adapter_names, printable, registry, AgentSession,
+    AuditFile, AuditOptions, EntangleTools, Gateway, GatewayConfig, Policy, ENTANGLE_SERVER_NAME,
 };
 use entangle_sandbox::egress::EgressOptions;
 use std::io::IsTerminal;
@@ -26,11 +26,11 @@ pub(crate) fn check_config(config: &entangle_bin::config::AgentSection) -> Resul
 /// Environment variable carrying the bearer token to the agent.
 const TOKEN_ENV: &str = "ENTANGLE_SESSION_TOKEN";
 
-/// [`entangle_agent_host::printable`] for a text of several lines, which stay
-/// separate.
-fn printable(text: &str) -> String {
+/// [`printable`] for an error of several lines, which stay separate. The names
+/// in it are already escaped, so that a name cannot begin a line.
+fn printable_lines(text: &str) -> String {
     text.split('\n')
-        .map(entangle_agent_host::printable)
+        .map(printable)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -482,7 +482,7 @@ async fn run_agent(mut args: RunArgs) -> Result<i32> {
         .transpose()?;
     // From here on, names and paths can come from the project's files.
     let mut session = AgentSession::with_source(adapter, source)
-        .map_err(|e| anyhow!("{}", printable(&format!("{:#}", anyhow!(e)))))
+        .map_err(|e| anyhow!("{}", printable_lines(&format!("{:#}", anyhow!(e)))))
         .with_context(|| format!("reading {} MCP config", args.agent))?;
 
     confirm_project_servers(&session, args.trust_project_servers)?;
@@ -512,7 +512,7 @@ async fn run_agent(mut args: RunArgs) -> Result<i32> {
             "warning: MCP server '{name}' is declared in {file}, not in {source}; it is \
              disabled in this session because the gateway only runs the servers of {source} \
              (use --config {file} to run that file's servers through the gateway)",
-            source = session.source_path(),
+            source = printable(session.source_path().as_str()),
         );
     }
     // The built-in capability server (opt-in). Checked before anything is
