@@ -79,7 +79,8 @@ Options:
   --dry-run           Print everything that would happen; download and install
                       nothing. Useful for checking OS/arch detection and URLs.
   --require-signature Stop when cosign is not installed, instead of checking
-                      only the checksum.
+                      only the checksum. The signature of installed files cannot
+                      be checked, so the release is always installed again.
   --allow-root        Permit running as root (refused by default).
   --force             Reinstall even when the requested version is already
                       present.
@@ -488,12 +489,15 @@ reports_version() {
     return 1
 }
 
+# The version says nothing about how the files got there, so a required signature
+# needs a download that can be checked.
 exit_if_installed() {
-    if [ "$FORCE" -ne 1 ] &&
+    if [ "$FORCE" -ne 1 ] && [ "$REQUIRE_SIGNATURE" -eq 0 ] &&
         reports_version "${BINDIR}/entangle" entangle >/dev/null &&
         reports_version "${BINDIR}/entangled" entangled >/dev/null; then
         step "entangle and entangled ${TAG#v} are already installed in ${BINDIR}: nothing to do."
-        info "Re-run with --force to reinstall, or --version X.Y.Z to change versions."
+        info "Only their version was checked, not their signature. Re-run with --force to"
+        info "reinstall, or --version X.Y.Z to change versions."
         exit 0
     fi
 }
