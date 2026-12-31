@@ -229,6 +229,8 @@ pub struct StreamCeilings {
     pub max_credit_exhaustion_timeout_ms: u64,
     /// Streams this executor runs at once, across all peers.
     pub max_concurrent_streams: usize,
+    /// Of these, streams of one peer.
+    pub max_streams_per_peer: usize,
 }
 
 /// Default ceiling on a stream's wall-clock timeout (1 hour).
@@ -248,6 +250,7 @@ impl Default for StreamCeilings {
             min_credit_exhaustion_timeout_ms: 1_000,
             max_credit_exhaustion_timeout_ms: ChannelSpec::DEFAULT_CREDIT_EXHAUSTION_TIMEOUT_MS,
             max_concurrent_streams: 64,
+            max_streams_per_peer: 16,
         }
     }
 }
@@ -264,6 +267,7 @@ impl StreamCeilings {
     pub fn clamped(self) -> Self {
         let d = Self::default();
         let min_heartbeat_ms = self.min_heartbeat_ms.max(10);
+        let max_concurrent_streams = self.max_concurrent_streams.clamp(1, 4096);
         let max_credit_exhaustion_timeout_ms = self
             .max_credit_exhaustion_timeout_ms
             .clamp(10, d.max_credit_exhaustion_timeout_ms);
@@ -282,7 +286,8 @@ impl StreamCeilings {
                 .min_credit_exhaustion_timeout_ms
                 .clamp(10, max_credit_exhaustion_timeout_ms),
             max_credit_exhaustion_timeout_ms,
-            max_concurrent_streams: self.max_concurrent_streams.clamp(1, 4096),
+            max_concurrent_streams,
+            max_streams_per_peer: self.max_streams_per_peer.clamp(1, max_concurrent_streams),
         }
     }
 
@@ -512,6 +517,7 @@ mod tests {
             min_credit_exhaustion_timeout_ms: 0,
             max_credit_exhaustion_timeout_ms: u64::MAX,
             max_concurrent_streams: usize::MAX,
+            max_streams_per_peer: usize::MAX,
         }
         .clamped();
         let d = StreamCeilings::default();
@@ -527,5 +533,11 @@ mod tests {
             loose.max_credit_exhaustion_timeout_ms,
             d.max_credit_exhaustion_timeout_ms
         );
+        assert_eq!(loose.max_streams_per_peer, loose.max_concurrent_streams);
+        let none = StreamCeilings {
+            max_streams_per_peer: 0,
+            ..d
+        };
+        assert_eq!(none.clamped().max_streams_per_peer, 1);
     }
 }

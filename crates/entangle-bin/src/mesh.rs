@@ -57,8 +57,11 @@ pub fn scheduler_servers(
     let allowlist = Arc::new(PeerStoreAllowlist::new(store));
     let mut tasks =
         RemoteTaskServer::new(Arc::clone(&kernel), allowlist.clone(), Arc::clone(&gate));
+    let mut streams = StreamServer::new(kernel, allowlist.clone(), identity)
+        .with_capability_gate(Arc::clone(&gate));
     if let Some(registry) = metrics {
-        tasks = tasks.with_metrics(registry);
+        tasks = tasks.with_metrics(registry.clone());
+        streams = streams.with_metrics(registry);
     }
     tracing::info!(
         trusted_peers = ?allowlist,
@@ -67,9 +70,7 @@ pub fn scheduler_servers(
     );
     SchedulerServers {
         tasks: Arc::new(tasks),
-        streams: Arc::new(
-            StreamServer::new(kernel, allowlist, identity).with_capability_gate(gate),
-        ),
+        streams: Arc::new(streams),
     }
 }
 

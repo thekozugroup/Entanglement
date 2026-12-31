@@ -107,7 +107,7 @@ pub(super) enum ReadItem {
 /// A chunk / input frame is held to that cap, every other frame to
 /// [`CONTROL_FRAME_MAX`]; which one a frame is, the reader learns from the
 /// header and the two bytes after it, before reading the rest.
-fn spawn_reader(
+pub(super) fn spawn_reader(
     mut recv: Box<dyn FrameRecv>,
     first_data_cap: usize,
 ) -> (
@@ -177,7 +177,8 @@ pub(super) struct Writing {
     pub(super) handed: u64,
     /// Set: the writer drops the chunks that are still in its queue.
     pub(super) withhold: Arc<AtomicBool>,
-    pub(super) task: JoinHandle<()>,
+    /// Aborted when dropped: what was not written by then is not sent.
+    pub(super) task: AbortOnDrop<()>,
 }
 
 impl Writing {
@@ -205,7 +206,7 @@ impl Writing {
     }
 }
 
-fn spawn_writer(mut send: Box<dyn FrameSend>) -> Writing {
+pub(super) fn spawn_writer(mut send: Box<dyn FrameSend>) -> Writing {
     let (urgent, mut urgent_rx) = mpsc::channel::<Vec<u8>>(URGENT_QUEUE);
     let (data, mut data_rx) = mpsc::channel::<Vec<u8>>(WRITE_QUEUE);
     let (report, progress) = watch::channel(WriteProgress::default());
@@ -246,7 +247,7 @@ fn spawn_writer(mut send: Box<dyn FrameSend>) -> Writing {
         progress,
         handed: 0,
         withhold,
-        task,
+        task: AbortOnDrop(task),
     }
 }
 
@@ -366,6 +367,9 @@ pub struct ExecutorOptions {
     /// What the submitter has to go on satisfying while the stream runs.
     /// `None`: nothing is checked after the stream has started.
     pub trust: Option<StreamTrust>,
+    /// Counts the stalls this executor declares, as `waited`: it only waits
+    /// for credit (`entangle_scheduler_streams_stalled_total{outcome}`).
+    pub metrics: Option<entangle_observability::Registry>,
 }
 
 /// What a peer is told when trust in it ends.
@@ -383,7 +387,11 @@ pub async fn drive_executor_with<P>(
 where
     P: Future<Output = Result<(), String>> + Send + 'static,
 {
-    let ExecutorOptions { events, trust } = options;
+    let ExecutorOptions {
+        events,
+        trust,
+        metrics,
+    } = options;
     let mut trust = TrustTimer::new(trust, m.limits().heartbeat, Instant::now());
     let mut plugin = Box::pin(spawn_plugin(plugin));
     let (rx, caps, reader) = spawn_reader(recv, m.data_frame_cap());
@@ -450,6 +458,9 @@ where
         }
         move_frames_executor(&mut m, &mut out);
         while let Some(event) = m.poll_event() {
+            if let (StreamEvent::Stalled(_), Some(reg)) = (&event, &metrics) {
+                entangle_observability::catalog::stream_stalled(reg, StallReaction::Wait.outcome());
+            }
             if let Some(tx) = &events {
                 let _ = tx.send(event.clone());
             }
@@ -1566,7 +1577,7 @@ mod tests {
                 progress,
                 handed,
                 withhold: Arc::default(),
-                task: tokio::spawn(async {}),
+                task: AbortOnDrop(tokio::spawn(async {})),
             };
             let out = Outbound {
                 data: waiting.into_iter().collect(),

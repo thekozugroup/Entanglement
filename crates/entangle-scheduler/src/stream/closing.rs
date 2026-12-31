@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use super::driver::{
-    sleep_until, AbortOnDrop, Outbound, ReadItem, Reading, Writing, LINGER, MAX_PENDING_FRAMES,
+    sleep_until, Outbound, ReadItem, Reading, Writing, LINGER, MAX_PENDING_FRAMES,
 };
 use super::error::{Side, StreamError};
 use super::frame::{decode_frame, is_data_frame_prefix, Frame, FRAME_KIND_PREFIX};
@@ -91,11 +91,12 @@ pub(super) async fn close_stream(
     let result = match closing.mode {
         CloseMode::Flush { patience, deadline } => {
             let deadline = deadline.max(Instant::now() + LINGER);
-            let work = async {
+            let inbound = &mut inbound;
+            let work = async move {
                 // A peer that did not take the output has already had all the
                 // time there is.
-                if flush(out, writing, &mut inbound, patience, deadline).await {
-                    drain(&mut inbound, patience, deadline).await;
+                if flush(out, writing, inbound, patience, deadline).await {
+                    drain(inbound, patience, deadline).await;
                 }
             };
             tokio::select! {
@@ -193,11 +194,9 @@ async fn flush(
         data,
         mut progress,
         mut handed,
-        task: writer,
+        task: mut writer,
         ..
     } = writing;
-    // Aborts the writer also when this future is dropped.
-    let mut writer = AbortOnDrop(writer);
     let (mut urgent, mut data) = (Some(urgent), Some(data));
     let mut writer_gone = false;
     let mut reports = true;
@@ -260,5 +259,95 @@ async fn drain(inbound: &mut Inbound, silence: Duration, deadline: Instant) {
             _ = inbound.next() => give_up = Instant::now() + silence,
             () = sleep_until(Some(give_up.min(deadline))) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use entangle_types::peer_id::PeerId;
+    use parking_lot::Mutex;
+
+    use super::super::driver::{spawn_reader, spawn_writer};
+    use super::super::trust::StreamTrust;
+    use super::*;
+    use crate::transport::{FrameError, FrameRecv, FrameSend};
+
+    struct Records(Arc<Mutex<Vec<Vec<u8>>>>);
+
+    #[async_trait::async_trait]
+    impl FrameSend for Records {
+        async fn send(&mut self, payload: &[u8]) -> Result<(), FrameError> {
+            self.0.lock().push(payload.to_vec());
+            Ok(())
+        }
+        async fn finish(&mut self) -> Result<(), FrameError> {
+            Ok(())
+        }
+    }
+
+    struct Silent;
+
+    #[async_trait::async_trait]
+    impl FrameRecv for Silent {
+        async fn recv_capped(&mut self, _: usize) -> Result<Option<Vec<u8>>, FrameError> {
+            std::future::pending().await
+        }
+        async fn recv_capped_by(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: &mut (dyn for<'p> FnMut(&'p [u8]) -> usize + Send),
+        ) -> Result<Option<Vec<u8>>, FrameError> {
+            std::future::pending().await
+        }
+    }
+
+    /// Close a stream with two frames left, one of them already in the
+    /// writer's queue. The first trust check is due at once.
+    async fn close_with(trusted: bool) -> (Result<(), StreamError>, usize) {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let mut writing = spawn_writer(Box::new(Records(Arc::clone(&sent))));
+        // The writer runs on this thread, so it has not started yet.
+        writing.data.try_send(vec![1]).unwrap();
+        writing.handed = 1;
+        let mut out = Outbound::default();
+        out.data.push_back(vec![2]);
+        let (rx, caps, task) = spawn_reader(Box::new(Silent), 64);
+        let peer = PeerId::from_public_key_bytes(&[1; 32]);
+        let allowlist: crate::StaticAllowlist = trusted.then_some(peer).into_iter().collect();
+        let trust =
+            StreamTrust::new(peer, Arc::new(allowlist)).with_interval(Duration::from_millis(1));
+        let trust = TrustTimer::new(Some(trust), Duration::ZERO, Instant::now());
+        // Blocks the thread, so the writer still does not start.
+        std::thread::sleep(Duration::from_millis(5));
+        let closing = Closing {
+            mode: CloseMode::Flush {
+                patience: Duration::from_millis(50),
+                deadline: Instant::now(),
+            },
+            reads_from: Side::Submitter,
+            data_frame_cap: 64,
+            max_data_frames: 1,
+        };
+        let closed = close_stream(out, writing, Reading { rx, caps, task }, closing, trust).await;
+        // Let a writer that was left behind write.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        let sent = sent.lock().len();
+        (closed, sent)
+    }
+
+    #[tokio::test]
+    async fn nothing_is_written_once_trust_has_ended() {
+        assert_eq!(close_with(true).await, (Ok(()), 2));
+        let (closed, sent) = close_with(false).await;
+        assert!(
+            matches!(closed, Err(StreamError::TrustEnded { .. })),
+            "{closed:?}"
+        );
+        assert_eq!(sent, 0);
     }
 }

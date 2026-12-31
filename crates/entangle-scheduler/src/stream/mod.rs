@@ -22,6 +22,7 @@
 //!   [`FramedStream`](entangle_mesh_iroh::FramedStream) — a QUIC stream
 //!   under [`ALPN_STREAM`](entangle_mesh_iroh::ALPN_STREAM), or an
 //!   in-memory duplex in tests.
+//! * [`producer`] — [`StreamExecutor`], what produces the output of a stream.
 //! * [`trust`] — the check, repeated while a stream runs, that its peer is
 //!   still trusted.
 //! * [`server`] — the executor service ([`StreamServer`]) and the client
@@ -45,6 +46,7 @@ pub mod executor;
 pub mod frame;
 pub mod heartbeat;
 pub mod partial;
+pub mod producer;
 pub mod server;
 pub mod signing;
 pub mod submitter;
@@ -66,6 +68,7 @@ pub use executor::{ExecutorConfig, ExecutorMachine, ExecutorState, InputPoll, Se
 pub use frame::{Frame, Signature64, STREAM_WIRE_VERSION};
 pub use heartbeat::{Heartbeat, MISSED_PONGS_LIMIT};
 pub use partial::{finalize, RetainedChunk, StreamContext, StreamOutcome, StreamResult};
+pub use producer::StreamExecutor;
 pub use server::{open_stream, serve_streams, StreamServer};
 pub use signing::{request_digest, verify_transcript, ChunkSigner, ChunkVerifier, SignedChunk};
 pub use submitter::{

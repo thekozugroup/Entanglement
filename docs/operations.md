@@ -1655,7 +1655,7 @@ scrape_configs:
 | `entangle_scheduler_workers` | gauge | — | Live workers in the scheduler pool. |
 | `entangle_scheduler_retries_total` | counter | `kind` (`one_shot`, `stream`), `cause` (`lost_after_send`, `unreachable`, `stalled`, `busy`, `refused`) | Attempts the scheduler retried (§11 *Failure handling*, §17): the transport failed after the request was sent (worker crash, lost connection), the worker could not be reached, a stalled stream was preempted to be reassigned, or the executor of a stream did no work because it had no free slot (`busy`) or does not have the plugin (`refused`). |
 | `entangle_scheduler_speculative_total` | counter | `event` (`launched`, `won`, `lost`, `cancelled`) | Speculative backup copies of slow attempts: started, whose result was used (`won`) or not (`lost`), and copies cancelled because the other copy answered first. |
-| `entangle_scheduler_streams_stalled_total` | counter | `outcome` (`preempted`, `extended`, `reassigned`, `waited`) | Stalls a submitter observed on its streams, by what the scheduler did (§17). Never labelled by peer. |
+| `entangle_scheduler_streams_stalled_total` | counter | `outcome` (`preempted`, `extended`, `reassigned`, `waited`) | Stalls of streams, by what the scheduler did (§17). The submitter of a stream counts what it did. The daemon that runs a stream counts each stall it declares as `waited`. Never labelled by peer. |
 | `entangle_mesh_tailscale_state` | gauge | `state` (`active`, `stopped`, `uninstalled`, `unknown`) | One-hot: 1 for the tailnet state the liveness poller last confirmed (`unknown` until the first poll). **Absent unless `mesh.tailscale` is running.** |
 | `entangle_build_info` | gauge | `version` | Always 1. |
 | `entangle_daemon_uptime_seconds` | gauge | — | Seconds since the daemon started. |
@@ -2234,8 +2234,10 @@ running on a network grant at once, as a revocation would.
 Every limit a submitter asks for is clamped by the executor (and reported
 back in the `Accepted` frame): stream timeout ≤ 1 h, input ≤ 16 MiB, chunk ≤
 4 MiB, total ≤ 256 MiB for input chunks and output together, credit window ≤ 256, heartbeat between
-1 s and 60 s, credit-exhaustion timeout between 1 s and 30 min, at most 64
-streams at once.
+1 s and 60 s, credit-exhaustion timeout between 1 s and 30 min. At most 64
+streams run at once, and at most 16 of one peer; the next one is refused as
+`busy`. (Over iroh one peer has at most 16 connections of this protocol, so a
+17th connection fails to connect instead.)
 
 ### Running one
 
@@ -2359,7 +2361,8 @@ frame closes the stream as a protocol violation. While the stall lasts, the
 next `Extend` is sent a quarter of `by` (at most 30 s) before the previous
 one runs out, so each of the `times` extensions lands in time) or `PreemptAndReassign`
 (cancel it and restart it on another executor, below). Each is counted in
-`entangle_scheduler_streams_stalled_total{outcome}`.
+`entangle_scheduler_streams_stalled_total{outcome}`. A daemon that runs the
+stream counts the credit stalls it declares in its own metrics as `waited`.
 
 **Stall blame.** A producer stall after at least half of the task's
 `expected_output_bytes`, or an executor's second producer stall within an
