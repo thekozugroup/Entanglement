@@ -660,10 +660,10 @@ enum Cmd {
 /// driver drops its receiver can land in the channel after tokio has emptied
 /// it. Nobody will read it, and it (with the reply sender inside) lives as
 /// long as `cmds` does, so `rx` would stay pending forever.
-async fn reply<C, T>(cmds: &mpsc::Sender<C>, mut rx: oneshot::Receiver<T>) -> Option<T> {
+async fn reply<C, T>(cmds: &mpsc::Sender<C>, rx: &mut oneshot::Receiver<T>) -> Option<T> {
     tokio::select! {
         biased;
-        answer = &mut rx => answer.ok(),
+        answer = &mut *rx => answer.ok(),
         // An answer given just before the driver ended still counts.
         () = cmds.closed() => rx.try_recv().ok(),
     }
@@ -692,6 +692,10 @@ enum HandleState {
 /// the stream.
 pub struct StreamHandle {
     state: HandleState,
+    /// The driver's answer to a [`StreamHandle::next`] that was dropped
+    /// before it returned. The driver may already have taken a chunk out of
+    /// the machine for it, so the next call must read this answer first.
+    pending: Option<oneshot::Receiver<ChunkPoll>>,
     task_id: TaskId,
     executor: PeerId,
     conn: Option<MeshConn>,
@@ -750,6 +754,7 @@ impl StreamHandle {
         ));
         Ok(Self {
             state: HandleState::Running { cmds, join },
+            pending: None,
             task_id: task.id,
             executor,
             conn,
@@ -776,22 +781,44 @@ impl StreamHandle {
 
     /// The next verified chunk, or the stream's end: never
     /// [`ChunkPoll::Pending`]. After the end, keeps returning it.
+    ///
+    /// Cancel safe: a call that is dropped before it returns (in a
+    /// `select!`, or under a timeout) loses no chunk. The next call returns
+    /// what the dropped one would have returned.
     pub async fn next(&mut self) -> ChunkPoll {
         loop {
             match &mut self.state {
                 HandleState::Done(done) => {
+                    // An answer given before the driver ended comes before
+                    // the chunks it left.
+                    if let Some(poll) = self.pending.take().and_then(|mut rx| rx.try_recv().ok()) {
+                        return poll;
+                    }
                     return match done.remaining.pop_front() {
                         Some(chunk) => ChunkPoll::Chunk(chunk),
                         None => done.terminal.clone(),
                     };
                 }
                 HandleState::Running { cmds, .. } => {
-                    let (tx, rx) = oneshot::channel();
-                    if cmds.send(Cmd::Next(tx)).await.is_ok() {
+                    if self.pending.is_none() {
+                        if let Ok(slot) = cmds.reserve().await {
+                            // No await between storing the receiver and
+                            // sending the command.
+                            let (tx, rx) = oneshot::channel();
+                            self.pending = Some(rx);
+                            slot.send(Cmd::Next(tx));
+                        }
+                    }
+                    if let Some(rx) = &mut self.pending {
                         if let Some(poll) = reply(cmds, rx).await {
+                            self.pending = None;
                             return poll;
                         }
                     }
+                    // No answer yet, and the command channel is closed. The
+                    // receiver stays: an earlier call that was dropped while
+                    // it joined the driver closes the channel too, and the
+                    // driver can still answer.
                 }
             }
             self.join_driver().await;
@@ -799,6 +826,9 @@ impl StreamHandle {
     }
 
     /// Send one input chunk, waiting for input credit.
+    ///
+    /// Not cancel safe: if the call is dropped before it returns, the chunk
+    /// may or may not have been sent.
     pub async fn send_input(&mut self, bytes: Vec<u8>) -> Result<(), StreamError> {
         let (tx, rx) = oneshot::channel();
         self.command(Cmd::Input(bytes, tx), rx).await
@@ -849,11 +879,11 @@ impl StreamHandle {
     async fn command<T>(
         &mut self,
         cmd: Cmd,
-        rx: oneshot::Receiver<Result<T, StreamError>>,
+        mut rx: oneshot::Receiver<Result<T, StreamError>>,
     ) -> Result<T, StreamError> {
         if let HandleState::Running { cmds, .. } = &self.state {
             if cmds.send(cmd).await.is_ok() {
-                if let Some(result) = reply(cmds, rx).await {
+                if let Some(result) = reply(cmds, &mut rx).await {
                     return result;
                 }
             }
@@ -1236,13 +1266,13 @@ mod tests {
     #[tokio::test]
     async fn a_command_stranded_in_the_channel_is_not_waited_for() {
         let (cmds, driver) = mpsc::channel::<oneshot::Sender<u8>>(1);
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         // The race, one step at a time: `send` gets its slot, the driver
         // goes away and empties the channel, `send` writes the command.
         let slot = cmds.reserve().await.unwrap();
         drop(driver);
         slot.send(tx);
-        let answer = tokio::time::timeout(Duration::from_secs(5), reply(&cmds, rx))
+        let answer = tokio::time::timeout(Duration::from_secs(5), reply(&cmds, &mut rx))
             .await
             .expect("the driver is gone, so the wait ends");
         assert_eq!(answer, None);
@@ -1252,9 +1282,64 @@ mod tests {
     #[tokio::test]
     async fn an_answer_given_before_the_driver_ended_counts() {
         let (cmds, driver) = mpsc::channel::<oneshot::Sender<u8>>(1);
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         tx.send(7).unwrap();
         drop(driver);
-        assert_eq!(reply(&cmds, rx).await, Some(7));
+        assert_eq!(reply(&cmds, &mut rx).await, Some(7));
+    }
+
+    fn chunk(seq: u64) -> VerifiedChunk {
+        VerifiedChunk {
+            seq,
+            bytes: vec![seq as u8],
+            signature: super::super::frame::Signature64::from_bytes([0; 64]),
+        }
+    }
+
+    /// A call that is dropped while it joins the driver closes the command
+    /// channel although the driver still runs. A chunk that an earlier
+    /// dropped `next` asked for can arrive after that, and must come first.
+    #[tokio::test]
+    async fn a_dropped_next_and_a_dropped_send_input_lose_no_chunk() {
+        let executor = PeerId::from_public_key_bytes(&[1; 32]);
+        let task_id = uuid::Uuid::new_v4();
+        let (cmds, mut cmd_rx) = mpsc::channel(8);
+        let (go, wait_for_go) = oneshot::channel::<()>();
+        let join = tokio::spawn(async move {
+            let Some(Cmd::Next(answer)) = cmd_rx.recv().await else {
+                panic!("expected a request for the next chunk");
+            };
+            wait_for_go.await.unwrap();
+            let _ = answer.send(ChunkPoll::Chunk(chunk(0)));
+            let mut done = placeholder_finished(task_id, executor);
+            done.remaining.push_back(chunk(1));
+            done
+        });
+        let mut handle = StreamHandle {
+            state: HandleState::Running { cmds, join },
+            pending: None,
+            task_id,
+            executor,
+            conn: None,
+        };
+        let short = Duration::from_millis(20);
+        assert!(tokio::time::timeout(short, handle.next()).await.is_err());
+        // What a `send_input` that finds the driver gone does last.
+        assert!(tokio::time::timeout(short, handle.join_driver())
+            .await
+            .is_err());
+        // The channel is closed, the driver still runs: no answer yet.
+        assert!(tokio::time::timeout(short, handle.next()).await.is_err());
+        go.send(()).unwrap();
+        for seq in 0..2 {
+            let next = tokio::time::timeout(Duration::from_secs(10), handle.next())
+                .await
+                .expect("an answer");
+            assert!(
+                matches!(&next, ChunkPoll::Chunk(c) if c.seq == seq),
+                "expected chunk {seq}, got {next:?}"
+            );
+        }
+        assert!(matches!(handle.next().await, ChunkPoll::Closed(_)));
     }
 }

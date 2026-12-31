@@ -1678,3 +1678,108 @@ async fn a_broken_writer_and_a_silent_reader_end_the_stream_soon() {
     // Giving up on the reader, then flushing and draining: one linger each.
     assert!(started.elapsed() < 4 * driver::LINGER);
 }
+
+/// A `next` that is dropped while it waits (a timeout, a `select!`) does not
+/// lose the chunk that the driver hands out for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_next_loses_no_chunk() {
+    use entangle_host::{stream_port, OUTPUT_HANDLE};
+
+    let task = task_with(channel());
+    let (mut handle, machine, exec_io) = driven_pair(
+        &task,
+        StreamCeilings::default(),
+        entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER,
+    )
+    .await;
+    let (mut port, driver_port) = stream_port(1);
+    let (go, mut wait_for_go) = tokio::sync::mpsc::channel::<()>(1);
+    let plugin = async move {
+        for i in 0..6u8 {
+            wait_for_go.recv().await;
+            port.yield_chunk(OUTPUT_HANDLE, vec![i]).await?;
+        }
+        Ok(())
+    };
+    let executor = tokio::spawn(driver::drive_executor(
+        machine,
+        exec_io,
+        driver_port,
+        plugin,
+        None,
+    ));
+    // Three calls are dropped while the driver holds their request; each
+    // time a chunk follows.
+    for _ in 0..3 {
+        let dropped = tokio::time::timeout(Duration::from_millis(50), handle.next()).await;
+        if let Ok(poll) = dropped {
+            panic!("no chunk was sent yet, got {poll:?}");
+        }
+        go.send(()).await.unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(10), handle.next())
+            .await
+            .expect("the chunk of the dropped call");
+        assert!(matches!(next, ChunkPoll::Chunk(_)), "{next:?}");
+    }
+    for _ in 0..3 {
+        go.send(()).await.unwrap();
+    }
+    let rest = tokio::time::timeout(Duration::from_secs(10), handle.collect())
+        .await
+        .expect("the stream ends");
+    assert!(rest.is_complete(), "{:?}", rest.outcome);
+    assert_eq!(rest.received_chunks, 6);
+    assert_eq!(rest.bytes(), [3, 4, 5]);
+    executor.await.unwrap();
+}
+
+/// The chunk of a dropped `next` still comes first when another call has
+/// joined the driver in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_next_keeps_its_chunk_when_the_stream_ends() {
+    use entangle_host::{stream_port, OUTPUT_HANDLE};
+
+    let task = task_with(channel());
+    let (mut handle, machine, exec_io) = driven_pair(
+        &task,
+        StreamCeilings::default(),
+        entangle_mesh_iroh::DEFAULT_DUPLEX_BUFFER,
+    )
+    .await;
+    let (mut port, driver_port) = stream_port(1);
+    let (go, wait_for_go) = tokio::sync::oneshot::channel::<()>();
+    let plugin = async move {
+        let _ = wait_for_go.await;
+        for i in 0..3u8 {
+            port.yield_chunk(OUTPUT_HANDLE, vec![i]).await?;
+        }
+        Ok(())
+    };
+    let executor = tokio::spawn(driver::drive_executor(
+        machine,
+        exec_io,
+        driver_port,
+        plugin,
+        None,
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), handle.next())
+            .await
+            .is_err()
+    );
+    go.send(()).unwrap();
+    executor.await.unwrap();
+    // The stream is over, so this joins the driver and reports the end.
+    let refused = tokio::time::timeout(Duration::from_secs(10), handle.send_input(b"x".to_vec()))
+        .await
+        .expect("an answer");
+    assert_eq!(refused, Err(StreamError::Closed(Reason::EndOfStream)));
+    for seq in 0..3 {
+        let next = handle.next().await;
+        assert!(
+            matches!(&next, ChunkPoll::Chunk(c) if c.seq == seq),
+            "expected chunk {seq}, got {next:?}"
+        );
+    }
+    assert!(matches!(handle.next().await, ChunkPoll::Ended(_)));
+}
