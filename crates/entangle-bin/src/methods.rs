@@ -1140,6 +1140,7 @@ async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> 
             transports_active: crate::diag::active_transports(state),
             seen_peer_count,
             trusted_peer_count,
+            port_mapping: state.diag.iroh.get().map(|t| t.config().port_mapping),
         },
     )
 }

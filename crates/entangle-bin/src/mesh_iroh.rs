@@ -5,10 +5,10 @@
 //! over mDNS) and `iroh` (the addresses in `[scheduler] peers`, and relays).
 //! [`IrohServer`] runs it as follows:
 //!
-//! | `[mesh] transports` has | The endpoint runs | Relays |
-//! |---|---|---|
-//! | `"iroh"` | always, because its address is what the operator gives to a peer | `[scheduler] relay` |
-//! | `"local"` only | while at least one peer is trusted | never |
+//! | `[mesh] transports` has | The endpoint runs | Relays | Asks the router for a port |
+//! |---|---|---|---|
+//! | `"iroh"` | always, because its address is what the operator gives to a peer | `[scheduler] relay` | `[scheduler] port_mapping` |
+//! | `"local"` only | while at least one peer is trusted | never | never |
 //!
 //! A node with only `"local"` therefore opens no port before it is paired.
 //!
@@ -117,8 +117,34 @@ impl PeerAdmission for StoreAdmission {
     }
 }
 
+/// The settings of the QUIC endpoint that carries scheduler traffic.
+///
+/// `iroh` says whether that transport is active. Without it the endpoint
+/// serves the LAN only: it uses no relay and asks the router for nothing,
+/// whatever `cfg` says.
+pub fn endpoint_config(
+    cfg: &SchedulerConfig,
+    admission: Option<Arc<dyn PeerAdmission>>,
+    iroh: bool,
+) -> anyhow::Result<MeshIrohConfig> {
+    let bind: SocketAddr = cfg
+        .bind
+        .parse()
+        .map_err(|e| anyhow::anyhow!("[scheduler] bind = {:?} is not host:port: {e}", cfg.bind))?;
+    Ok(MeshIrohConfig {
+        bind,
+        allow_derp_relay: iroh && cfg.relay,
+        relay_urls: cfg.relays()?,
+        port_mapping: iroh && cfg.port_mapping,
+        alpn: ALPN_SCHEDULER.to_vec(),
+        extra_alpns: vec![ALPN_STREAM.to_vec()],
+        admission,
+        ..MeshIrohConfig::default()
+    })
+}
+
 /// Start the QUIC endpoint that carries scheduler traffic, for the peers
-/// `admission` lets connect.
+/// `admission` lets connect, with the settings of [`endpoint_config`].
 ///
 /// Bound to `cfg.bind` and speaking [`ALPN_SCHEDULER`], plus
 /// [`ALPN_STREAM`] for streaming tasks on the same socket, but never
@@ -128,32 +154,15 @@ pub async fn start_endpoint(
     cfg: &SchedulerConfig,
     identity: &IdentityKeyPair,
     admission: Option<Arc<dyn PeerAdmission>>,
-    relay: bool,
+    iroh: bool,
 ) -> anyhow::Result<Arc<MeshIroh>> {
-    let bind: SocketAddr = cfg
-        .bind
-        .parse()
-        .map_err(|e| anyhow::anyhow!("[scheduler] bind = {:?} is not host:port: {e}", cfg.bind))?;
-
-    let transport = MeshIroh::start(
-        MeshIrohConfig {
-            bind,
-            allow_derp_relay: relay,
-            relay_urls: cfg.relays()?,
-            port_mapping: true,
-            alpn: ALPN_SCHEDULER.to_vec(),
-            extra_alpns: vec![ALPN_STREAM.to_vec()],
-            admission,
-            ..MeshIrohConfig::default()
-        },
-        identity,
-    )
-    .await?;
+    let transport = MeshIroh::start(endpoint_config(cfg, admission, iroh)?, identity).await?;
 
     tracing::info!(
         peer_id = %transport.local_peer_id(),
         addrs = ?transport.local_addrs(),
-        relay,
+        relay = transport.config().allow_derp_relay,
+        port_mapping = transport.config().port_mapping,
         "mesh.iroh scheduler transport listening",
     );
     Ok(Arc::new(transport))
@@ -296,9 +305,8 @@ impl IrohServer {
 
     async fn start(&mut self) {
         let s = &self.setup;
-        let relay = s.iroh && s.scheduler.relay;
         let admission = Arc::new(StoreAdmission(s.store.clone()));
-        match start_endpoint(&s.scheduler, &s.identity, Some(admission), relay).await {
+        match start_endpoint(&s.scheduler, &s.identity, Some(admission), s.iroh).await {
             Ok(transport) => {
                 let loops = serve_on_iroh(&transport, &s.servers);
                 for link in iroh_links(&transport, s.book.clone(), s.sightings.clone()) {
@@ -432,6 +440,32 @@ mod tests {
         wrong.address = one.address.clone();
         paired.update(&book, &[wrong], &[]);
         assert_eq!(book.len(), 1);
+    }
+
+    /// Relays and port mapping belong to the `iroh` transport, and each has
+    /// its own switch.
+    #[test]
+    fn a_lan_endpoint_uses_neither_relay_nor_router() {
+        let set = |relay, port_mapping| SchedulerConfig {
+            relay,
+            port_mapping,
+            ..SchedulerConfig::default()
+        };
+        let on = SchedulerConfig::default();
+        assert!(on.relay && on.port_mapping, "the defaults");
+        for (cfg, iroh, relay, port_mapping) in [
+            (on.clone(), true, true, true),
+            (on, false, false, false),
+            (set(false, true), true, false, true),
+            (set(true, false), true, true, false),
+        ] {
+            let c = endpoint_config(&cfg, None, iroh).unwrap();
+            assert_eq!(
+                (c.allow_derp_relay, c.port_mapping),
+                (relay, port_mapping),
+                "iroh = {iroh}, {cfg:?}"
+            );
+        }
     }
 
     #[test]

@@ -487,9 +487,10 @@ impl TelemetrySection {
 
 /// Cross-node scheduler settings (daemon-only).
 ///
-/// `bind`, `peers`, `relay` and `relay_urls` configure the QUIC endpoint of
-/// the `"local"` and `"iroh"` transports ([`crate::mesh_iroh`]). It serves
-/// work to peers in the allowlist and sends work to them. With only `"local"`
+/// `bind`, `peers`, `relay`, `relay_urls` and `port_mapping` configure the
+/// QUIC endpoint of the `"local"` and `"iroh"` transports
+/// ([`crate::mesh_iroh`]). It serves work to peers in the allowlist and sends
+/// work to them. With only `"local"`
 /// in `[mesh] transports`, all but `bind` have no effect: work goes to peers
 /// on the LAN, never through a relay.
 ///
@@ -533,6 +534,10 @@ pub struct SchedulerConfig {
     /// loaded.
     #[serde(deserialize_with = "de_relay_urls")]
     pub relay_urls: Vec<String>,
+    /// Whether the endpoint asks the router of its network to forward a UDP
+    /// port to it (UPnP, PCP, NAT-PMP), so that peers elsewhere can reach it
+    /// directly. Only with `"iroh"` in `[mesh] transports`.
+    pub port_mapping: bool,
     /// Layer-2 spot-checks (spec §7.5): the probability, in `[0, 1]`, that an
     /// accepted `Deterministic` or `SemanticEquivalent` task is re-run on an
     /// executor that produced none of its replicas and compared with the
@@ -611,6 +616,7 @@ impl Default for SchedulerConfig {
             peers: Vec::new(),
             relay: true,
             relay_urls: Vec::new(),
+            port_mapping: true,
             spot_check_probability: entangle_scheduler::spot_check::DEFAULT_PROBABILITY,
             spot_check_max_concurrent: entangle_scheduler::spot_check::DEFAULT_MAX_CONCURRENT,
             speculation: SpeculationMode::Off,

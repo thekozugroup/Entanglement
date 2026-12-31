@@ -183,6 +183,7 @@ service_name = "entangled"
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
 | `[mesh]` | `multi_node` | bool | `false` | When `true`, the daemon requires at least one trusted peer in `peers.toml` **before it will start**. See §5 for the exact failure. |
 | `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, `peers`, `relay`, `relay_urls` configure the QUIC endpoint of `local` and `iroh`, §20.) |
+| `[scheduler]` | `port_mapping` | bool | `true` | Daemon-only. Ask the router to forward a UDP port to the QUIC endpoint (UPnP, PCP, NAT-PMP), so that peers in other networks can reach it directly (§20). Only with `"iroh"` in `[mesh] transports`. `entangle mesh status` shows whether it is on. |
 | `[scheduler]` | `speculation`, `speculation_delay_ms`, `speculation_factor`, `speculation_min_samples`, `speculation_floor_ms` | `"off"`/`"fixed"`/`"median"`, integer ≥ 1, float > 1, integer, integer | `"off"`, `10000`, `3.0`, `5`, `1000` | Daemon-only (settable with `entangle config set scheduler.<key>`). Speculative backup copies of slow remote attempts (§11, *Failure handling*): `fixed` starts a backup once an attempt has run `speculation_delay_ms`; `median` once it has run `speculation_factor` × the median of that plugin's last 32 successful attempts on this node (after `speculation_min_samples`, never before `speculation_floor_ms`). **Off by default**: a backup is a second execution on another machine. |
 | `[scheduler]` | `rtt_probe_interval_secs` | integer | `60` | Daemon-only. Seconds between rounds of round-trip-time probes to live workers (at most 16 per round, 4 at a time, 2 s each); placement uses the measured RTT for 10 minutes (a probe with no answer counts as the 2 s probe timeout, so a worker that stops answering ranks behind those that answer), else — for a worker not yet probed — the advertised constant (5 ms LAN, 20 ms tailnet). `0` disables the probes. |
 | `[metrics]` | `enabled`, `listen`, `allow_non_loopback` | bool, `ip:port`, bool | `false`, `127.0.0.1:9464`, `false` | Prometheus scrape endpoint (§14). A non-loopback `listen` is refused (`ENTANGLE-E0656`) unless `allow_non_loopback = true`. |
@@ -2727,8 +2728,17 @@ interface).
 * With `"local"` only (what `entangle init` writes) it runs while at least one
   peer in `peers.toml` is `trusted`. A node that was never paired listens on
   no port. Pairing opens it and revoking the last peer closes it, each within
-  a few seconds and without a restart. Relays are never used then, and
-  `[scheduler] relay`, `relay_urls` and `peers` have no effect.
+  a few seconds and without a restart. Relays are never used then, the router
+  is asked for nothing, and `[scheduler] relay`, `relay_urls`, `port_mapping`
+  and `peers` have no effect.
+
+What the endpoint contacts besides its peers: with `"local"` only, nothing.
+With `"iroh"`, the relays it may use (`[scheduler] relay`), to stay connected to
+the nearest one, and the router of the network, which it asks to forward a UDP port
+(`[scheduler] port_mapping`). A router may keep the forwarding for a while
+after the daemon has stopped. With both settings `false` the endpoint contacts
+its peers only. Commands that open an endpoint of their own (`entangle pair`,
+`entangle compute stream`) never ask the router.
 
 **Peer addresses.** An entry of `[scheduler] peers` is `<public key>@<host>:<port>`,
 as `entangle diag mesh` prints it on the other device. The host is an IPv4

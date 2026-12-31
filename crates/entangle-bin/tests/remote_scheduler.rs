@@ -405,6 +405,7 @@ max_tier_allowed = 3
     assert!(!scheduler_transport_enabled(&cfg.mesh.transports));
     assert!(cfg.scheduler.peers.is_empty());
     assert!(cfg.scheduler.relay, "relay defaults on");
+    assert!(cfg.scheduler.port_mapping, "as before the key existed");
 }
 
 /// Naming `"iroh"` in `[mesh] transports` is what turns the feature on.
@@ -455,6 +456,7 @@ async fn the_scheduler_endpoint_does_not_answer_the_control_alpn() {
     let cfg = SchedulerConfig {
         bind: "127.0.0.1:0".to_owned(),
         relay: false,
+        port_mapping: false,
         ..SchedulerConfig::default()
     };
     let server = start_scheduler_transport(&cfg, &identity)
@@ -546,6 +548,7 @@ async fn the_daemon_serves_streams_behind_the_peer_store_gate() {
     let cfg = SchedulerConfig {
         bind: "127.0.0.1:0".to_owned(),
         relay: false,
+        port_mapping: false,
         ..SchedulerConfig::default()
     };
     let daemon = start_scheduler_transport(&cfg, &id_daemon)

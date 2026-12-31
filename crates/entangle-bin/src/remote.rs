@@ -218,7 +218,7 @@ pub async fn start_scheduler_transport(
     cfg: &SchedulerConfig,
     identity: &IdentityKeyPair,
 ) -> anyhow::Result<Arc<MeshIroh>> {
-    crate::mesh_iroh::start_endpoint(cfg, identity, None, cfg.relay).await
+    crate::mesh_iroh::start_endpoint(cfg, identity, None, true).await
 }
 
 /// Serve scheduler work on `transport` for peers `store` authorizes and

@@ -756,7 +756,10 @@ fn print_firewall_notes(transports: &[String]) {
                 "  mesh.local      UDP 5353 (mDNS multicast) and the UDP port of [scheduler] bind, \
                  on the LAN interface"
             ),
-            "iroh" => println!("  mesh.iroh       the UDP port of [scheduler] bind"),
+            "iroh" => println!(
+                "  mesh.iroh       the UDP port of [scheduler] bind (the daemon asks the router to \
+                 forward it; `entangle config set scheduler.port_mapping false` stops that)"
+            ),
             "tailscale" => println!(
                 "  mesh.tailscale  nothing on the host firewall: TCP {} arrives over the tailnet \
                  (restrict it with a Tailscale ACL, below)",

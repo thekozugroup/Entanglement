@@ -175,7 +175,7 @@ fn enable_iroh(home: &Path) {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.toml"),
-        "[mesh]\ntransports = [\"iroh\"]\n\n[scheduler]\nbind = \"127.0.0.1:0\"\nrelay = false\n",
+        "[mesh]\ntransports = [\"iroh\"]\n\n[scheduler]\nbind = \"127.0.0.1:0\"\nrelay = false\nport_mapping = false\n",
     )
     .unwrap();
 }
