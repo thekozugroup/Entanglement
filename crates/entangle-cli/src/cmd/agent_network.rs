@@ -41,8 +41,13 @@ pub(crate) fn options(adapter: &dyn Adapter, flags: &[String]) -> Result<EgressO
     };
     let (upstream, ignored) = UpstreamProxy::from_env(|name| std::env::var(name).ok())
         .map_err(|e| anyhow::anyhow!("{e}. Pass --net open to let the agent use it itself"))?;
-    for entry in ignored {
-        eprintln!("warning: no_proxy: {entry} is not understood and has no effect");
+    if !ignored.is_empty() {
+        let entries: Vec<String> = ignored.iter().map(ToString::to_string).collect();
+        eprintln!(
+            "warning: no_proxy: these entries have no effect, only names and single addresses \
+             are understood: {}",
+            entries.join(", ")
+        );
     }
     let scope = scope(adapter, &configured, flags)?;
     let mut options = EgressOptions::new(adapter.name(), scope);

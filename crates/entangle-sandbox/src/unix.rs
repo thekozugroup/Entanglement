@@ -41,6 +41,9 @@ struct ChildSetup {
     landlock: Option<std::os::fd::OwnedFd>,
     #[cfg(target_os = "linux")]
     seccomp: Option<crate::linux::seccomp::Filter>,
+    /// The filter that bubblewrap reads and installs.
+    #[cfg(target_os = "linux")]
+    bwrap_filter: Option<std::fs::File>,
 }
 
 /// The integer type `setrlimit` takes for its resource argument.
@@ -216,6 +219,19 @@ impl ChildSetup {
                 // in `self`, which outlives the call.
                 unsafe { filter.install()? };
             }
+            if let Some(file) = &self.bwrap_filter {
+                // Last, so that nothing else can leave it open.
+                // SAFETY: integer-only calls on a descriptor that `self`
+                // holds. The offset is shared with the parent, which left it
+                // at the end.
+                unsafe {
+                    if libc::lseek(file.as_raw_fd(), 0, libc::SEEK_SET) != 0
+                        || libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) != 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -267,6 +283,14 @@ pub fn sandboxed_command_with(
     }
     crate::egress::check(mode, egress.as_ref())?;
 
+    #[cfg(target_os = "linux")]
+    let bwrap_filter = match &plan.mechanism {
+        Mechanism::Bubblewrap { .. } => native_filter(profile, plan)?
+            .map(|f| f.to_file())
+            .transpose()
+            .map_err(|e| SandboxError::Seccomp(e.to_string()))?,
+        _ => None,
+    };
     let mut cmd = match &plan.mechanism {
         Mechanism::Landlock { .. } | Mechanism::Unsandboxed => {
             let mut c = Command::new(&profile.program);
@@ -291,8 +315,20 @@ pub fn sandboxed_command_with(
                     }
                 })?;
             }
+            #[cfg(target_os = "linux")]
+            let filter = {
+                use std::os::fd::AsRawFd as _;
+                // The child inherits the descriptor under the same number.
+                bwrap_filter.as_ref().map(|f| f.as_raw_fd())
+            };
+            #[cfg(not(target_os = "linux"))]
+            let filter = None;
             let mut c = Command::new(path);
-            c.args(crate::bwrap::bwrap_args(profile, &|p: &Path| p.exists()));
+            c.args(crate::bwrap::bwrap_args(
+                profile,
+                &|p: &Path| p.exists(),
+                filter,
+            ));
             c.current_dir("/");
             c
         }
@@ -327,6 +363,12 @@ pub fn sandboxed_command_with(
     }
     cmd.process_group(0);
 
+    #[cfg(target_os = "linux")]
+    let setup = ChildSetup {
+        bwrap_filter,
+        ..build_setup(profile, plan, egress)?
+    };
+    #[cfg(not(target_os = "linux"))]
     let setup = build_setup(profile, plan, egress)?;
     let setup = Arc::new(setup);
     // SAFETY: `ChildSetup::run` is async-signal-safe (raw syscalls on data
@@ -338,13 +380,32 @@ pub fn sandboxed_command_with(
     Ok(cmd)
 }
 
+/// The seccomp filter of `plan`, if it has one.
+#[cfg(target_os = "linux")]
+fn native_filter(
+    profile: &SandboxProfile,
+    plan: &Plan,
+) -> Result<Option<crate::linux::seccomp::Filter>, SandboxError> {
+    use crate::linux::seccomp::{Filter, SocketPolicy};
+    if !plan.seccomp {
+        return Ok(None);
+    }
+    let policy = SocketPolicy {
+        network: profile.network,
+        unix: profile.allow_unix_sockets,
+    };
+    Filter::for_native(policy)
+        .map(Some)
+        .ok_or_else(|| SandboxError::Seccomp("no syscall table for this architecture".into()))
+}
+
 #[cfg(target_os = "linux")]
 fn build_setup(
     profile: &SandboxProfile,
     plan: &Plan,
     egress: Option<EgressChild>,
 ) -> Result<ChildSetup, SandboxError> {
-    use crate::linux::{landlock, seccomp, userns};
+    use crate::linux::{landlock, userns};
 
     let proxy_port: Vec<u16> = egress.iter().map(|e| e.proxy_port).collect();
     let landlock = match &plan.mechanism {
@@ -356,18 +417,9 @@ fn build_setup(
         )?),
         _ => None,
     };
-    let seccomp = if plan.seccomp {
-        Some(
-            seccomp::Filter::for_native(seccomp::SocketPolicy {
-                network: profile.network,
-                unix: profile.allow_unix_sockets,
-            })
-            .ok_or_else(|| {
-                SandboxError::Seccomp("no syscall table for this architecture".into())
-            })?,
-        )
-    } else {
-        None
+    let seccomp = match &plan.mechanism {
+        Mechanism::Bubblewrap { .. } => None,
+        _ => native_filter(profile, plan)?,
     };
     Ok(ChildSetup {
         limits: profile.limits.clone(),
@@ -382,6 +434,7 @@ fn build_setup(
         listeners: egress.and_then(|e| e.listeners),
         landlock,
         seccomp,
+        bwrap_filter: None,
     })
 }
 

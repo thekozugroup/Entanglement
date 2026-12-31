@@ -446,6 +446,31 @@ impl Filter {
         })
     }
 
+    /// The filter as an anonymous file, in the form `bwrap --seccomp` reads.
+    /// Close-on-exec.
+    pub(crate) fn to_file(&self) -> io::Result<std::fs::File> {
+        use std::io::Write as _;
+        use std::os::fd::FromRawFd as _;
+        // SAFETY: a NUL-terminated name and an integer flag.
+        let fd = unsafe { libc::memfd_create(c"entangle-seccomp".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the call above returned this descriptor to us.
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let bytes: Vec<u8> = self
+            .prog
+            .iter()
+            .flat_map(|i| {
+                let [a, b] = i.code.to_ne_bytes();
+                let [e, f, g, h] = i.k.to_ne_bytes();
+                [a, b, i.jt, i.jf, e, f, g, h]
+            })
+            .collect();
+        file.write_all(&bytes)?;
+        Ok(file)
+    }
+
     /// Install the filter on the calling process.
     ///
     /// Async-signal-safe: builds a `sock_fprog` on the stack pointing at the

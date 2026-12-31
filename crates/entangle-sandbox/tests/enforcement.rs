@@ -677,6 +677,57 @@ fn landlock_is_detected_via_the_abi_syscall() {
     }
 }
 
+/// Where Landlock does not restrict truncation, bubblewrap confines the
+/// plugin, with our filter. `ENTANGLE_TEST_BWRAP` names a `bwrap` that is not
+/// installed where the probe looks.
+#[tokio::test(flavor = "multi_thread")]
+async fn bubblewrap_runs_a_plugin_with_the_seccomp_filter() {
+    let mut host = probe().clone();
+    if let Some(path) = std::env::var_os("ENTANGLE_TEST_BWRAP") {
+        host.bubblewrap = Some(path.into());
+    }
+    host.landlock_abi = Some(2);
+    if host.bubblewrap.is_none() || !host.user_namespaces || !host.seccomp {
+        eprintln!("skipping: {}", host.describe());
+        return;
+    }
+    let scope = tempfile::tempdir().unwrap();
+    let asset = scope.path().join("asset");
+    std::fs::write(&asset, "data").unwrap();
+    let socket = scope.path().join("daemon.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let p = profile().read_only(scope.path());
+    let plan = plan(&p, &host, Policy::default()).unwrap();
+    assert!(
+        matches!(plan.mechanism, Mechanism::Bubblewrap { .. }) && plan.seccomp,
+        "{}",
+        plan.describe()
+    );
+    let run = |req: String| {
+        let cmd = sandboxed_command(&p, &plan).unwrap();
+        async move {
+            Supervisor::new("testchild", InvokeLimits::default())
+                .invoke(cmd, req.as_bytes())
+                .await
+        }
+    };
+    assert_eq!(
+        run(format!("read:{}", asset.display())).await.unwrap(),
+        b"data"
+    );
+    let errno = denied_errno(run(format!("write:{}=x", asset.display())).await);
+    assert_eq!(errno, libc::EROFS);
+    // The socket is mounted with its directory; the filter closes it.
+    let errno = denied_errno(run(format!("unix:{}", socket.display())).await);
+    assert_eq!(errno, libc::EACCES);
+    assert_eq!(denied_errno(run("setsid".into()).await), libc::EPERM);
+    assert_eq!(
+        run("fds".into()).await.unwrap(),
+        b"",
+        "the filter's descriptor"
+    );
+}
+
 /// Each network layer must deny TCP *on its own*, so that hosts offering only
 /// a subset (Ubuntu 24.04: no unprivileged user namespaces) stay safe. The
 /// real host's support is narrowed to one layer at a time and run for real.

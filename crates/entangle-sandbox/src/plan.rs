@@ -73,7 +73,7 @@ pub struct Plan {
     pub mechanism: Mechanism,
     /// Linux: unshare a user + network namespace in the child.
     pub net_namespace: bool,
-    /// Linux: install the seccomp socket-family filter.
+    /// Linux: install the seccomp filter (with bubblewrap: let it do that).
     pub seccomp: bool,
     /// Linux/Landlock: handle (deny) TCP bind/connect (ABI ≥ 4).
     pub landlock_net: bool,
@@ -199,7 +199,11 @@ impl Plan {
 ///    ≥ 4) Landlock TCP rules — the last alone yields
 ///    [`NetworkIsolation::TcpOnly`] and is reported as degraded.
 /// 2. **bubblewrap** when Landlock is missing, or present but unable to
-///    isolate the network.
+///    isolate the network. Also when Landlock is below ABI 3 and the plugin
+///    has no network: a plugin could then truncate files it may only read, and
+///    with bubblewrap those files are read-only mounts. This needs
+///    unprivileged user namespaces, without which bubblewrap fails at every
+///    start unless it is setuid root.
 /// 3. With [`Policy::allow_unsandboxed`]: Landlock with the network
 ///    [`NetworkIsolation::NotIsolated`] when Landlock works but cannot take
 ///    the network away, else **Unsandboxed**. Otherwise
@@ -261,6 +265,24 @@ fn granted_or(profile: &SandboxProfile, otherwise: NetworkIsolation) -> NetworkI
     }
 }
 
+fn bubblewrap(path: &std::path::Path, host: &HostSupport, network: NetworkIsolation) -> Plan {
+    Plan {
+        mechanism: Mechanism::Bubblewrap {
+            path: path.to_path_buf(),
+        },
+        // bwrap makes the namespaces.
+        net_namespace: false,
+        // bwrap installs our filter in the plugin.
+        seccomp: host.seccomp,
+        landlock_net: false,
+        landlock_scopes: false,
+        // bwrap sets no_new_privs itself; setting it on a setuid-root bwrap
+        // would stop it from working at all.
+        no_new_privs: false,
+        network,
+    }
+}
+
 /// See [`plan`] about [`Network::Scoped`].
 fn plan_scoped(host: &HostSupport, policy: Policy) -> Result<Plan, SandboxError> {
     let abi = host.landlock_abi.filter(|a| *a >= 1);
@@ -285,15 +307,8 @@ fn plan_scoped(host: &HostSupport, policy: Policy) -> Result<Plan, SandboxError>
     }
     if let (None, Some(path)) = (abi, &host.bubblewrap) {
         // It confines files, but its network is all or nothing.
-        return Ok(Plan {
-            mechanism: Mechanism::Bubblewrap { path: path.clone() },
-            net_namespace: false,
-            seccomp: false,
-            landlock_net: false,
-            landlock_scopes: false,
-            no_new_privs: false,
-            network: NetworkIsolation::Scoped(EgressEnforcement::Advisory),
-        });
+        let network = NetworkIsolation::Scoped(EgressEnforcement::Advisory);
+        return Ok(bubblewrap(path, host, network));
     }
     let has_tcp_rules = abi.is_some_and(|a| a >= 4);
     let egress = if host.net_namespace {
@@ -346,6 +361,13 @@ fn plan_linux(
         }
         let net_namespace = host.user_namespaces;
         let seccomp = host.seccomp;
+        if let Some(path) = host
+            .bubblewrap
+            .as_ref()
+            .filter(|_| abi < 3 && host.user_namespaces)
+        {
+            return Ok(bubblewrap(path, host, NetworkIsolation::Denied));
+        }
         let landlock_net = abi >= 4;
         let network = if net_namespace || seccomp {
             Some(NetworkIsolation::Denied)
@@ -373,17 +395,8 @@ fn plan_linux(
     }
 
     if let Some(path) = &host.bubblewrap {
-        return Ok(Plan {
-            mechanism: Mechanism::Bubblewrap { path: path.clone() },
-            net_namespace: false,
-            seccomp: false,
-            landlock_net: false,
-            landlock_scopes: false,
-            // bwrap sets no_new_privs itself; setting it on a setuid-root
-            // bwrap would stop it from working at all.
-            no_new_privs: false,
-            network: granted_or(profile, NetworkIsolation::Denied),
-        });
+        let network = granted_or(profile, NetworkIsolation::Denied);
+        return Ok(bubblewrap(path, host, network));
     }
 
     if policy.allow_unsandboxed {
@@ -564,6 +577,31 @@ mod tests {
         // A plugin that *is* granted the network is fine on the same host.
         let p = plan(&net(), &linux(Some(3), false, false, false), STRICT).unwrap();
         assert_eq!(p.network, NetworkIsolation::Granted);
+    }
+
+    /// Below ABI 3 Landlock does not restrict truncation; bubblewrap does.
+    #[test]
+    fn bubblewrap_is_preferred_below_landlock_abi_3() {
+        let uses_bwrap = |profile: &SandboxProfile, host: &HostSupport| {
+            let p = plan(profile, host, STRICT).unwrap();
+            matches!(p.mechanism, Mechanism::Bubblewrap { .. })
+        };
+        for abi in 1..=7 {
+            let host = linux(Some(abi), true, true, true);
+            assert_eq!(uses_bwrap(&no_net(), &host), abi < 3, "ABI {abi}");
+            // Its network is all or nothing.
+            assert!(!uses_bwrap(&net(), &host));
+            assert!(!uses_bwrap(&no_net().network(Network::Scoped), &host));
+            // It fails without user namespaces, where Landlock works.
+            assert!(!uses_bwrap(&no_net(), &linux(Some(abi), false, true, true)));
+            assert!(!uses_bwrap(&no_net(), &linux(Some(abi), true, true, false)));
+        }
+        let p = plan(&no_net(), &linux(Some(2), true, true, true), STRICT).unwrap();
+        assert!(p.seccomp && !p.is_degraded(), "{}", p.describe());
+        assert!(!p.describe().contains("truncation"), "{}", p.describe());
+        // Without it the gap is named.
+        let p = plan(&no_net(), &linux(Some(2), true, true, false), STRICT).unwrap();
+        assert!(p.is_degraded() && p.describe().contains("truncation"));
     }
 
     #[test]

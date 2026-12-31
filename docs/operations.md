@@ -1131,7 +1131,11 @@ the profile; everything else is denied.
 | seccomp-bpf | `socket()` and `socketpair()` refused for every address family not granted (with a network grant only TCP sockets; `AF_UNIX` only with `host.docker-socket` — this is what keeps the daemon's RPC socket out of reach); creating or joining namespaces refused (`clone3` reports `ENOSYS`, libc falls back to `clone`); `prlimit`/`setpriority`/`sched_set*`/`ioprio_set` refused on any process but the plugin itself (it shares the daemon's uid); `keyctl`/`add_key`/`request_key` refused; `setsid`/`setpgid` refused (descendants stay in the group that is killed); `io_uring_setup`, x32 and foreign-arch syscalls refused. |
 | process | no capabilities (ambient, bounding, effective, permitted and inheritable sets emptied — a daemon run as root does not hand root to its plugins), a fresh, empty session keyring (the daemon's or login session's keys are not reachable; with seccomp the key syscalls are refused outright), `no_new_privs`, `RLIMIT_CORE=0`, address-space / CPU-time / fd rlimits, inherited fds closed at exec, empty environment, own process group (killed on timeout or when the invocation is dropped), killed if the spawning daemon/CLI dies (`PR_SET_PDEATHSIG`). |
 
-Fallbacks: **bubblewrap** when Landlock is absent; **Seatbelt** (`sandbox-exec
+Fallbacks: **bubblewrap** when Landlock is absent, and for a plugin without
+network grant when Landlock is below ABI 3 (kernel older than 6.2), which does not
+restrict truncation. That needs unprivileged user namespaces. `bwrap` installs the
+same seccomp filter. Without `bwrap` such a host uses Landlock, and the plan names
+what it leaves open. **Seatbelt** (`sandbox-exec
 -p <generated profile>`) on macOS. `bwrap` is used only from `/usr/bin`, `/bin`,
 `/usr/local/bin` or `/run/current-system/sw/bin`, never from `PATH`. On hosts that restrict unprivileged user
 namespaces (Ubuntu ≥ 23.10 by default) network denial still holds via seccomp

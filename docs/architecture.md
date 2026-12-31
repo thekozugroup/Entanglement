@@ -202,6 +202,8 @@ This section documents the realities:
 | Seatbelt (`sandbox-exec`) | macOS | Functional but on private API | Apple has signaled deprecation for years; we monitor and ship a Light entitlement-only fallback as Plan B |
 | (deferred) | Windows native | N/A in MVP | WSL2 used until Phase 5 |
 
+*Implementation note: Landlock works from kernel 5.13 on and is used at every ABI; what an ABI does not restrict (truncation below ABI 3, device ioctls below 5, signals below 6) is named in the plan that the log, `entangle print-platform` and `entangle doctor` show. bubblewrap is used without Landlock, and below ABI 3 (kernel 6.2) for plugins without network, not for every kernel below 6.7: from ABI 3 on, Landlock with a network namespace and seccomp restricts as much. See `docs/operations.md` §12.*
+
 The threat model for tier-5 plugins is **per-OS** and stated up front: a user installing a tier-5 plugin sees the precise sandbox primitive being used in the install prompt, with a link to the per-OS limitations doc.
 
 ### 3.6 Distribution & signing — TWO paths
