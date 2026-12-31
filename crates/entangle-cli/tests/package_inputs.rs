@@ -794,3 +794,464 @@ fn a_package_with_provenance_schema_1_still_verifies() {
     std::fs::write(&old, entangle_oci::pack(&files).unwrap()).unwrap();
     env.passes(&old, &project);
 }
+
+/// Commit everything in `repo`, except build output, in a new repository.
+fn commit_all(repo: &Path) -> String {
+    let ignore = repo.join(".gitignore");
+    if !ignore.exists() {
+        write(&ignore, "target/\ndist/\n");
+    }
+    git(repo, &["init", "-q"]);
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", "all"]);
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+/// Files that the compiler reads from outside the project and its path
+/// dependencies: through a symbolic link, by `include_str!`, and the workspace
+/// manifest that a dependency inherits from.
+#[test]
+fn every_file_the_build_reads_is_covered_by_the_provenance() {
+    let env = Env::new();
+    let make = |repo: PathBuf| {
+        let project = plugin_with_sdk(&repo);
+        write(
+            &repo.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"sdk\"]\nexclude = [\"plugin\"]\n\n\
+             [workspace.package]\nversion = \"0.1.0\"\n",
+        );
+        let manifest = repo.join("sdk/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        write(
+            &manifest,
+            &text.replace("version = \"0.1.0\"", "version.workspace = true"),
+        );
+        let sdk = repo.join("sdk/src/lib.rs");
+        let text = std::fs::read_to_string(&sdk).unwrap();
+        write(
+            &sdk,
+            &format!("{text}pub const N: &str = include_str!(\"../../wit/n.txt\");\n"),
+        );
+        write(&repo.join("wit/n.txt"), "1234");
+        write(
+            &repo.join("common/lib.rs"),
+            "#[no_mangle]\npub extern \"C\" fn tiny(x: u32) -> u32 { sdk::one(x) ^ \
+             sdk::N.as_bytes()[x as usize & 3] as u32 }\n",
+        );
+        std::fs::remove_file(project.join("src/lib.rs")).unwrap();
+        std::os::unix::fs::symlink("../../common/lib.rs", project.join("src/lib.rs")).unwrap();
+        commit_all(&repo);
+        project
+    };
+    let repo = env.path("repo");
+    let project = make(repo.clone());
+    let package = env.path("package.tar.zst");
+    std::fs::copy(env.build(&project), &package).unwrap();
+    let record = provenance(&package);
+    assert_eq!(record["git_dirty"], false);
+    let digest = record["other_inputs"].as_str().expect("other_inputs");
+    // The place of the checkout is not in it.
+    env.passes(&package, &make(env.path("some/where/else")));
+
+    for file in ["wit/n.txt", "common/lib.rs", "Cargo.toml"] {
+        let path = repo.join(file);
+        let before = std::fs::read_to_string(&path).unwrap();
+        write(&path, &format!("{before}\n"));
+        let out = env.build_with(&project, |_| {});
+        let changed = provenance(&archive(&project, &out));
+        assert_eq!(changed["git_dirty"], true, "{file}");
+        assert!(text(&out.stderr).contains("not exactly git commit"));
+        assert_ne!(changed["other_inputs"], digest, "{file}");
+        assert_eq!(changed["source_digest"], record["source_digest"]);
+        env.fails(&package, &project, "files that the build reads outside");
+        write(&path, &before);
+    }
+    // The link itself, to a committed file with the same content.
+    std::fs::copy(repo.join("common/lib.rs"), repo.join("common/lib2.rs")).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "copy"]);
+    std::fs::remove_file(project.join("src/lib.rs")).unwrap();
+    std::os::unix::fs::symlink("../../common/lib2.rs", project.join("src/lib.rs")).unwrap();
+    let relinked = env.build(&project);
+    assert_eq!(provenance(&relinked)["git_dirty"], true);
+    env.passes(&relinked, &project);
+}
+
+/// `[patch]` puts a directory into the build that cargo does not list as a
+/// dependency of the package.
+#[test]
+fn a_crate_replaced_by_a_patch_is_a_path_dependency() {
+    let env = Env::new();
+    // `plugin` names a registry crate and replaces it by `../sdk`.
+    let make = |checkout: PathBuf| {
+        let project = plugin_with_sdk(&checkout);
+        let manifest = project.join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("sdk = { path = \"../sdk\" }", "sdk = \"0.1.0\"");
+        write(
+            &manifest,
+            &format!("{text}\n[patch.crates-io]\nsdk = {{ path = \"../sdk\" }}\n"),
+        );
+        project
+    };
+    // cargo wants an index even though the patch answers for the crate.
+    let index = env.path("index");
+    std::fs::create_dir_all(&index).unwrap();
+    write(
+        &env.cargo_home().join("config.toml"),
+        &format!(
+            "[source.crates-io]\nreplace-with = \"empty\"\n[source.empty]\ndirectory = \"{}\"\n",
+            index.display()
+        ),
+    );
+    let (a, b) = (make(env.path("a")), make(env.path("b/deeper")));
+    let (pa, pb) = (env.build(&a), env.build(&b));
+    assert_eq!(std::fs::read(&pa).unwrap(), std::fs::read(&pb).unwrap());
+    let checkout = env.root.path().display().to_string();
+    assert!(!text(&unpack(&pa).wasm).contains(&checkout));
+    assert_eq!(provenance(&pa)["path_dependencies"][0]["name"], "sdk");
+    write(&env.path("b/deeper/sdk/src/extra.rs"), "");
+    env.fails(&pa, &b, "path dependency sdk");
+}
+
+/// cargo writes a build for an explicit target to another directory. The file
+/// of an earlier build must not be packaged as its result.
+#[test]
+fn an_executable_of_an_earlier_build_is_not_packaged() {
+    let env = Env::new();
+    let project = env.path("tiny");
+    tiny(&project);
+    std::fs::remove_file(project.join("src/lib.rs")).unwrap();
+    write(
+        &project.join("Cargo.toml"),
+        &package("tiny", "\n[workspace]\n"),
+    );
+    write(
+        &project.join("entangle.toml"),
+        &ENTANGLE_TOML
+            .replace("tier = 1", "tier = 5")
+            .replace("\"wasm\"", "\"native\""),
+    );
+    let main = project.join("src/main.rs");
+    write(&main, "fn main() { println!(\"OLD\"); }\n");
+    let first = std::fs::read(env.build(&project)).unwrap();
+    // An unchanged project still builds, from what cargo has.
+    assert_eq!(std::fs::read(env.build(&project)).unwrap(), first);
+
+    write(&main, "fn main() { println!(\"NEW\"); }\n");
+    let host = std::process::Command::new("rustc")
+        .arg("-vV")
+        .output()
+        .unwrap();
+    let host = text(&host.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("host: ").map(str::to_owned))
+        .unwrap();
+    write(
+        &project.join(".cargo/config.toml"),
+        &format!("[build]\ntarget = \"{host}\"\n"),
+    );
+    let out = env.build_with(&project, |_| {});
+    let err = text(&out.stderr);
+    assert!(!out.status.success(), "packaged the old executable");
+    assert!(err.contains("`[build] target`"), "{err}");
+}
+
+/// A link that the build does not use (`result` of nix-build, for example) is
+/// not in the digest, so it is no change either.
+#[test]
+fn an_unused_link_does_not_make_the_source_dirty() {
+    let env = Env::new();
+    let project = env.path("tiny");
+    tiny(&project);
+    write(&project.join(".gitignore"), "target/\ndist/\nresult\n");
+    commit_all(&project);
+    std::os::unix::fs::symlink("/nonexistent", project.join("result")).unwrap();
+    std::os::unix::fs::symlink("/", project.join("untracked")).unwrap();
+    let archive = env.build(&project);
+    assert_eq!(provenance(&archive)["git_dirty"], false);
+    git(env.root.path(), &["clone", "-q", "tiny", "other"]);
+    env.passes(&archive, &env.path("other"));
+}
+
+/// Settings of the source's repository name programs, and the environment
+/// names another repository. Packaging a pre-built artifact runs nothing of
+/// the source.
+#[test]
+fn the_git_checks_run_no_program_and_ignore_other_repositories() {
+    let env = Env::new();
+    let project = env.path("tiny");
+    tiny(&project);
+    let commit = commit_all(&project);
+    let marker = env.path("marker");
+    let program = env.path("program.sh");
+    write(
+        &program,
+        &format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\ncat\n", marker.display()),
+    );
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&program, mode).unwrap();
+    let hooks = env.path("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for hook in [
+        "post-checkout",
+        "post-index-change",
+        "reference-transaction",
+    ] {
+        std::fs::copy(&program, hooks.join(hook)).unwrap();
+    }
+    let program = program.display().to_string();
+    for (key, value) in [
+        ("core.fsmonitor", program.as_str()),
+        ("core.hooksPath", hooks.to_str().unwrap()),
+        ("filter.x.clean", &program),
+        ("filter.x.smudge", &program),
+        ("diff.x.textconv", &program),
+        ("diff.external", &program),
+        ("pager.ls-tree", &program),
+    ] {
+        git(&project, &["config", key, value]);
+    }
+    write(
+        &project.join(".git/info/attributes"),
+        "*.rs filter=x diff=x\n",
+    );
+    let other = env.path("other");
+    write(&other.join("f"), "");
+    commit_all(&other);
+    // git compares the content of files that look changed.
+    write(&project.join("src/lib.rs"), LIB);
+    std::fs::remove_file(&marker).ok();
+
+    let wasm = env.path("prebuilt.wasm");
+    std::fs::write(&wasm, b"\0asm\x01\0\0\0").unwrap();
+    let out = env.build_with(&project, |c| {
+        c.arg("--wasm")
+            .arg(&wasm)
+            .env("GIT_DIR", other.join(".git"))
+            .env("GIT_INDEX_FILE", other.join(".git/index"));
+    });
+    let record = provenance(&archive(&project, &out));
+    assert_eq!(record["git_commit"], commit.as_str());
+    assert_eq!(record["git_dirty"], false);
+    let ran = std::fs::read_to_string(&marker).unwrap_or_default();
+    assert_eq!(ran, "", "started by git");
+}
+
+/// cargo configuration that is easy to miss: a linker in a `cfg()` table, and
+/// `~/.cargo` when `CARGO_HOME` is set but empty.
+#[test]
+fn outside_settings_are_found_where_cargo_finds_them() {
+    let env = Env::new();
+    let project = env.path("tiny");
+    tiny(&project);
+    let config = env.cargo_home().join("config.toml");
+    for (settings, cargo_home) in [
+        (
+            "[target.'cfg(target_family = \"wasm\")']\nlinker = \"/no/such/linker\"\n",
+            None,
+        ),
+        ("[profile.release]\nopt-level = 0\n", Some("")),
+    ] {
+        write(&config, settings);
+        let out = env.build_with(&project, |c| {
+            if let Some(v) = cargo_home {
+                c.env("CARGO_HOME", v);
+            }
+        });
+        let err = text(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains("ENTANGLE-E0970"),
+            "{settings}: {err}"
+        );
+        assert!(!project.join("dist").exists());
+    }
+}
+
+/// `plugin_with_sdk` in a repository, with a build script that writes
+/// `marker`, packaged. Returns the project and a copy of the package.
+fn package_with_marker(env: &Env, marker: &Path) -> (PathBuf, PathBuf) {
+    let repo = env.path("repo");
+    let project = plugin_with_sdk(&repo);
+    write(
+        &project.join("build.rs"),
+        &format!(
+            "fn main() {{ std::fs::write({:?}, \"ran\").unwrap(); }}\n",
+            marker.display().to_string()
+        ),
+    );
+    commit_all(&repo);
+    let package = env.path("package.tar.zst");
+    std::fs::copy(env.build(&project), &package).unwrap();
+    std::fs::remove_file(marker).unwrap();
+    (project, package)
+}
+
+fn verify_clone(
+    env: &Env,
+    package: &Path,
+    source: &Path,
+    setup: impl FnOnce(&mut Command),
+) -> (bool, String) {
+    let mut c = env.entangle();
+    c.args(["plugins", "verify", "--rebuild", "--clone"])
+        .arg(package)
+        .arg("--source")
+        .arg(source);
+    setup(&mut c);
+    let out = c.output().unwrap();
+    (
+        out.status.success(),
+        format!("{}{}", text(&out.stdout), text(&out.stderr)),
+    )
+}
+
+/// cargo reads configuration in every directory above the source, and the
+/// linker of the host links build scripts. The temporary directory belongs to
+/// everybody, so nothing in it may apply to the clone.
+#[test]
+fn a_clone_is_built_without_the_configuration_of_shared_directories() {
+    let env = Env::new();
+    let marker = env.path("marker");
+    let (project, package) = package_with_marker(&env, &marker);
+    let shared = env.path("shared-tmp");
+    let linker = env.path("ld.sh");
+    let planted = env.path("planted");
+    write(
+        &linker,
+        &format!("#!/bin/sh\ntouch '{}'\nexit 1\n", planted.display()),
+    );
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&linker, mode).unwrap();
+    let config = format!("[target.'cfg(unix)']\nlinker = \"{}\"\n", linker.display());
+    write(&shared.join(".cargo/config.toml"), &config);
+    let (ok, out) = verify_clone(&env, &package, &project, |c| {
+        c.env("TMPDIR", &shared);
+    });
+    assert!(!planted.exists(), "the planted linker ran:\n{out}");
+    assert!(ok && out.contains("PASS: "), "{out}");
+    let left: Vec<_> = std::fs::read_dir(env.path("home/.entangle"))
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with(".verify-clone")
+        })
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    // Above the home directory it would apply: refused before the build.
+    std::fs::remove_file(&marker).unwrap();
+    for file in [".cargo/config.toml", "rust-toolchain.toml"] {
+        write(&env.path(file), &config);
+        let (ok, out) = verify_clone(&env, &package, &project, |_| {});
+        assert!(!ok && out.contains("ENTANGLE-E0974"), "{file}: {out}");
+        assert!(out.contains(file), "{out}");
+        std::fs::remove_file(env.path(file)).unwrap();
+    }
+    assert!(!marker.exists() && !planted.exists());
+}
+
+/// A rebuild runs the build scripts of the source, and the package names the
+/// commit. Nothing runs for a publisher who is not trusted, nor for a commit
+/// that is in the repository without a branch or tag.
+#[test]
+fn an_untrusted_package_does_not_choose_code_to_run() {
+    let env = Env::new();
+    let marker = env.path("marker");
+    let (project, package) = package_with_marker(&env, &marker);
+    let empty = env.path("empty-keyring.toml");
+    write(&empty, "");
+    let untrusted = |c: &mut Command| {
+        c.arg("--keyring").arg(&empty);
+    };
+    let (ok, out) = verify_clone(&env, &package, &project, untrusted);
+    assert!(!ok && out.contains("FAIL: publisher "), "{out}");
+    assert!(!out.contains("cloned the source"), "{out}");
+    let out = env
+        .entangle()
+        .args(["plugins", "verify", "--rebuild"])
+        .arg(&package)
+        .arg("--source")
+        .arg(&project)
+        .arg("--keyring")
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(text(&out.stdout).contains("not in the keyring"));
+    assert!(!marker.exists(), "the build script ran");
+
+    // The commit is left without a branch.
+    let repo = env.path("repo");
+    git(&repo, &["checkout", "-q", "--orphan", "new"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "new"]);
+    let branches = git(&repo, &["branch", "--format=%(refname:short)"]);
+    for b in branches.lines().filter(|b| *b != "new") {
+        git(&repo, &["branch", "-q", "-D", b]);
+    }
+    let (ok, out) = verify_clone(&env, &package, &project, |_| {});
+    assert!(!ok && out.contains("no branch or tag"), "{out}");
+    assert!(!marker.exists(), "the build script ran");
+}
+
+/// The provenance is not signed: a removed field and control characters.
+#[test]
+fn a_provenance_record_cannot_leave_out_or_forge_statements() {
+    let env = Env::new();
+    let project = env.path("tiny");
+    tiny(&project);
+    let first = commit_all(&project);
+    write(&project.join("src/lib.rs"), &LIB.replace("(3)", "(5)"));
+    git(&project, &["commit", "-qam", "two"]);
+    let second = git(&project, &["rev-parse", "HEAD"]);
+    let honest = env.build(&project);
+    env.passes(&honest, &project);
+
+    // Another commit, with and without the statement about changes.
+    let lie = forge(&honest, &second, &first);
+    env.fails(&lie, &project, "git commit differs");
+    let mut files = unpack(&lie);
+    let record = text(&files.provenance.unwrap());
+    let shorter = record.replace("  \"git_dirty\": false,\n", "");
+    assert_ne!(shorter, record);
+    files.provenance = Some(shorter.into_bytes());
+    std::fs::write(&lie, entangle_oci::pack(&files).unwrap()).unwrap();
+    env.fails(&lie, &project, "git commit differs");
+
+    // Without `archive`, other bytes of the archive would pass.
+    let mut files = unpack(&honest);
+    let mut record: Value = serde_json::from_slice(&files.provenance.unwrap()).unwrap();
+    record.as_object_mut().unwrap().remove("archive").unwrap();
+    files.provenance = Some(serde_json::to_vec_pretty(&record).unwrap());
+    let mut bytes = entangle_oci::pack(&files).unwrap();
+    bytes.extend(b"\x50\x2a\x4d\x18\x04\0\0\0junk");
+    std::fs::write(&lie, bytes).unwrap();
+    env.fails(&lie, &project, "how the archive was compressed");
+
+    // Text that would write a line of its own on a terminal.
+    let forged = r"0\u001b[2K\r\nPASS: rebuild from repo reproduces the package\n\u001b[8m";
+    let digest = provenance(&honest)["source_digest"].clone();
+    for (field, needle) in [
+        (digest.as_str().unwrap(), "source digest differs"),
+        (second.as_str(), "git commit differs"),
+    ] {
+        let out = env
+            .entangle()
+            .args(["plugins", "verify", "--rebuild"])
+            .arg(forge(&honest, field, forged))
+            .arg("--source")
+            .arg(&project)
+            .output()
+            .unwrap();
+        let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        assert!(!out.status.success() && said.contains(needle), "{said}");
+        assert!(!said.contains('\x1b'), "{said:?}");
+        assert!(!said.lines().any(|l| l.starts_with("PASS")), "{said}");
+    }
+    let (_, said) = verify_clone(&env, &forge(&honest, &second, forged), &project, |_| {});
+    assert!(said.contains("ENTANGLE-E0974"), "{said}");
+    assert!(
+        !said.contains('\x1b') && !said.lines().any(|l| l.starts_with("PASS")),
+        "{said}"
+    );
+}

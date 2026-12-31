@@ -57,8 +57,9 @@ use entangle_oci::{PackageFiles, FILE_PROVENANCE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::cmd::logs::escape_controls;
 use crate::cmd::source_git::{self, Presence};
-use crate::cmd::{build_env, crate_ids};
+use crate::cmd::{build_env, build_inputs, crate_ids};
 
 /// Epoch used for signature timestamps when `SOURCE_DATE_EPOCH` is unset
 /// (2024-01-01T00:00:00Z).
@@ -914,8 +915,10 @@ pub fn cargo_home() -> Option<PathBuf> {
     home_dir("CARGO_HOME", ".cargo")
 }
 
+/// `$<var>`, or `default_sub` in the home directory when it is unset or empty
+/// (cargo and rustup treat both alike).
 fn home_dir(var: &str, default_sub: &str) -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os(var) {
+    if let Some(v) = build_env::non_empty(std::env::var_os(var)) {
         return Some(PathBuf::from(v));
     }
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(default_sub))
@@ -934,10 +937,20 @@ fn spellings(p: &Path) -> Vec<PathBuf> {
 
 /// Path-dependency directories of the package at `manifest`, transitively
 /// (those reachable through `path = ...` dependencies), as `(name, dir)`.
-pub fn path_dependencies(manifest: &Path, cargo: &str) -> Result<Vec<(String, PathBuf)>> {
+/// From `schema` 2 on, the directories that `[patch]` names count too
+/// ([`build_inputs::replaced_dependencies`]).
+pub fn path_dependencies(
+    manifest: &Path,
+    cargo: &str,
+    schema: u32,
+) -> Result<Vec<(String, PathBuf)>> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
-    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    if schema >= 2 {
+        out = build_inputs::replaced_dependencies(&project_dir(manifest))?;
+    }
+    let mut seen: BTreeSet<PathBuf> = out.iter().map(|(_, dir)| dir.clone()).collect();
     let mut queue = vec![manifest.to_path_buf()];
+    queue.extend(seen.iter().map(|dir| dir.join("Cargo.toml")));
     while let Some(m) = queue.pop() {
         let o = Command::new(cargo)
             .args(["metadata", "--format-version", "1", "--no-deps"])
@@ -1121,7 +1134,7 @@ pub fn prepare_build(
     let project = project_dir(manifest);
     let project = std::fs::canonicalize(&project)
         .with_context(|| format!("resolving {}", project.display()))?;
-    let deps = path_dependencies(manifest, cargo)?;
+    let deps = path_dependencies(manifest, cargo, schema)?;
     let sysroot = sysroot(&project);
     let remaps = remap_flags(&project, &deps, Some(target_dir), sysroot.as_deref());
 
@@ -1173,15 +1186,18 @@ fn is_cargo_target_dir(dir: &Path) -> bool {
     dir.join("CACHEDIR.TAG").is_file()
 }
 
+/// `true` for a name that version control uses for its own files.
+pub fn is_vcs_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| DIGEST_SKIP_DIRS.iter().any(|s| n == *s))
+}
+
 /// `true` for a directory that [`source_digest`] leaves out. `top`: it is
 /// directly below the digest root.
 fn is_skipped_dir(dir: &Path, top: bool) -> bool {
-    let named = |names: &[&str]| {
-        dir.file_name()
-            .is_some_and(|n| names.iter().any(|s| n == *s))
-    };
-    named(DIGEST_SKIP_DIRS)
-        || (top && named(DIGEST_SKIP_ROOT_DIRS))
+    let output = |n| DIGEST_SKIP_ROOT_DIRS.iter().any(|s| n == *s);
+    is_vcs_name(dir)
+        || (top && dir.file_name().is_some_and(output))
         || is_package_output_dir(dir)
         || is_cargo_target_dir(dir)
 }
@@ -1190,6 +1206,7 @@ fn is_skipped_dir(dir: &Path, top: bool) -> bool {
 /// `path`, whether or not that file exists.
 pub fn is_digested(root: &Path, path: &Path) -> bool {
     path.starts_with(root)
+        && !is_vcs_name(path)
         && !path
             .ancestors()
             .skip(1)
@@ -1207,7 +1224,8 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> 
                 continue;
             }
             collect_files(root, &path, out)?;
-        } else if ty.is_file() {
+        } else if ty.is_file() && !is_vcs_name(&path) {
+            // `.git` is a file in a submodule and in a linked working tree.
             out.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
         }
     }
@@ -1218,11 +1236,17 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> 
 /// `/`-separated relative path; top-level `target/` and `dist/`, VCS dirs,
 /// cargo target dirs and package output directories skipped)
 /// `path \0 len(u64 LE) content`. Independent of mtimes, permissions, owners
-/// and the checkout location.
+/// and the checkout location. Symbolic links are skipped; those that the
+/// build uses are in [`Provenance::other_inputs`].
 pub fn source_digest(dir: &Path) -> Result<String> {
+    digest_files(dir, digested_files(dir)?)
+}
+
+/// The files that [`source_digest`] of `dir` covers, relative to `dir`.
+pub fn digested_files(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     collect_files(dir, dir, &mut files)?;
-    digest_files(dir, files)
+    Ok(files)
 }
 
 /// The digest of [`source_digest`] over `files`, given relative to `dir`.
@@ -1284,42 +1308,96 @@ struct SourceRecord {
     source_digest: String,
     path_dependencies: Vec<PathDepDigest>,
     workspace_digest: Option<String>,
+    other_inputs: Option<String>,
     /// The directories and files that the digests cover.
     covered: Vec<PathBuf>,
 }
 
-fn source_record(project: &Path) -> Result<SourceRecord> {
+/// What a compilation read, as cargo reports it.
+#[derive(Debug, Clone, Default)]
+pub struct CompilerInputs {
+    /// The files ([`build_inputs::read_dep_info`]).
+    pub files: Vec<PathBuf>,
+    /// The target directory: files in it are build output.
+    pub target_dir: PathBuf,
+}
+
+/// `inputs` is `None` before the build and for a pre-built artifact.
+fn source_record(
+    project: &Path,
+    inputs: Option<&CompilerInputs>,
+    schema: u32,
+) -> Result<SourceRecord> {
     let manifest = project.join("Cargo.toml");
+    let canonical = std::fs::canonicalize(project)
+        .with_context(|| format!("resolving {}", project.display()))?;
     let mut record = SourceRecord {
         source_digest: source_digest(project)?,
         path_dependencies: Vec::new(),
         workspace_digest: None,
-        covered: vec![project.to_path_buf()],
+        other_inputs: None,
+        covered: vec![canonical.clone()],
     };
+    // Files that cargo and this program read. Only those that turn out to be
+    // links, or to lie outside the digested directories, matter below.
+    let mut read: Vec<PathBuf> = [
+        "entangle.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "rust-toolchain",
+        ".cargo/config.toml",
+        ".cargo/config",
+    ]
+    .map(|f| project.join(f))
+    .into();
+    let mut files = Vec::new();
     // A project packaging a pre-built artifact (`--wasm`) may have no
     // Cargo.toml at all; it then has no path dependencies to digest.
-    if !manifest.is_file() {
-        return Ok(record);
+    if manifest.is_file() {
+        for (name, dir) in path_dependencies(&manifest, &cargo_bin(), schema)? {
+            record.path_dependencies.push(PathDepDigest {
+                name,
+                digest: source_digest(&dir)?,
+            });
+            let dir = std::fs::canonicalize(&dir)
+                .with_context(|| format!("resolving {}", dir.display()))?;
+            // Its own manifest, and the one it may inherit values from.
+            read.push(dir.join("Cargo.toml"));
+            read.push(workspace_root(&dir).join("Cargo.toml"));
+            record.covered.push(dir);
+        }
+        let root = workspace_root(&canonical);
+        files = workspace_files(&canonical, &root);
+        if !files.is_empty() {
+            let relative = files
+                .iter()
+                .map(|f| f.strip_prefix(&root).unwrap_or(f).to_path_buf())
+                .collect();
+            record.workspace_digest = Some(digest_files(&root, relative)?);
+        }
     }
-    for (name, dir) in path_dependencies(&manifest, &cargo_bin())? {
-        record.path_dependencies.push(PathDepDigest {
-            name,
-            digest: source_digest(&dir)?,
-        });
-        record.covered.push(dir);
+    let dirs = record.covered.clone();
+    let mut real_files = Vec::new();
+    for (real, links) in files.iter().filter_map(|f| build_inputs::resolve(f)) {
+        record.covered.extend(links);
+        real_files.push(real);
     }
-    let canonical = std::fs::canonicalize(project)
-        .with_context(|| format!("resolving {}", project.display()))?;
-    let root = workspace_root(&canonical);
-    let files = workspace_files(&canonical, &root);
-    if !files.is_empty() {
-        let relative = files
-            .iter()
-            .map(|f| f.strip_prefix(&root).unwrap_or(f).to_path_buf())
-            .collect();
-        record.workspace_digest = Some(digest_files(&root, relative)?);
-        record.covered.extend(files);
+    if schema >= 2 {
+        let built = inputs
+            .map(|i| std::fs::canonicalize(&i.target_dir))
+            .transpose()
+            .context("resolving the target directory")?;
+        read.extend(inputs.into_iter().flat_map(|i| i.files.iter().cloned()));
+        let other = build_inputs::other_inputs(&read, &dirs, &real_files, built.as_deref())?;
+        // The way to the project itself is not part of the source.
+        let own = build_inputs::resolve(project).map_or(Vec::new(), |(_, links)| links);
+        record
+            .covered
+            .extend(other.paths.into_iter().filter(|p| !own.contains(p)));
+        record.other_inputs = other.digest;
     }
+    record.covered.extend(real_files);
     Ok(record)
 }
 
@@ -1347,8 +1425,8 @@ pub struct ArchiveRecipe {
 }
 
 /// The [`Provenance::schema`] this version writes. Schema 1 has no
-/// `workspace_digest`, `git_dirty`, `archive` or `build.crate_ids`, and its
-/// signed manifest has no computed `implied_tier`. [`verify_rebuild`] still
+/// `workspace_digest`, `other_inputs`, `git_dirty`, `archive` or
+/// `build.crate_ids`, knows no `[patch]` directories, and its signed manifest has no computed `implied_tier`. [`verify_rebuild`] still
 /// rebuilds such a package the way it was built.
 pub const PROVENANCE_SCHEMA: u32 = 2;
 
@@ -1368,6 +1446,10 @@ pub struct Provenance {
     /// workspace root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_digest: Option<String>,
+    /// Digest of the other files that the build read
+    /// ([`build_inputs::other_inputs`]); absent when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_inputs: Option<String>,
     /// Git commit of the source, when it was in a repository.
     pub git_commit: Option<String>,
     /// `true` when the files covered by the digests above were not exactly
@@ -1397,12 +1479,13 @@ pub struct Provenance {
 pub fn make_provenance(
     project: &Path,
     plugin_id: &str,
-    recipe: Option<BuildRecipe>,
+    build: Option<(BuildRecipe, CompilerInputs)>,
     wasm: &[u8],
     manifest: &[u8],
     threads: u32,
 ) -> Result<Provenance> {
-    let source = source_record(project)?;
+    let (recipe, inputs) = build.unzip();
+    let source = source_record(project, inputs.as_ref(), PROVENANCE_SCHEMA)?;
     let git_commit = source_git::head_commit(project);
     let git_dirty = git_commit.as_deref().and_then(|c| {
         source_git::changes_since(project, &source.covered, c).map(|changed| !changed.is_empty())
@@ -1413,6 +1496,7 @@ pub fn make_provenance(
         source_digest: source.source_digest,
         path_dependencies: source.path_dependencies,
         workspace_digest: source.workspace_digest,
+        other_inputs: source.other_inputs,
         git_commit,
         git_dirty,
         prebuilt: recipe.is_none(),
@@ -1455,7 +1539,7 @@ pub fn write_archive(
     dist: &Path,
     project: &Path,
     plugin_id: &str,
-    recipe: Option<BuildRecipe>,
+    build: Option<(BuildRecipe, CompilerInputs)>,
     keypair: &entangle_signing::IdentityKeyPair,
     threads: u32,
 ) -> Result<ArchiveInfo> {
@@ -1463,7 +1547,7 @@ pub fn write_archive(
     let mut prov = make_provenance(
         project,
         plugin_id,
-        recipe,
+        build,
         &files.wasm,
         &files.manifest,
         threads,
@@ -1568,15 +1652,46 @@ pub fn load_package(p: &Path) -> Result<PackageFiles> {
         .with_context(|| format!("{} is not a plugin package", p.display()))
 }
 
-/// The source of `package` at the git commit that it records: a local clone,
-/// in a temporary directory, of the repository containing `source` (spec §9.3
-/// "re-clone the source at the recorded commit"). Returns the directory to
-/// keep and the project in it. `ENTANGLE-E0974` when there is no such source.
+/// Check that a publisher in `keyring` signed the artifact and the manifest of
+/// `files`. The outer error is a package that cannot be read; the inner one is
+/// the reason why the signature does not count.
+pub fn check_publisher(
+    files: &PackageFiles,
+    keyring: Option<&entangle_signing::Keyring>,
+) -> Result<std::result::Result<entangle_signing::SignatureBundle, String>> {
+    let bundle: entangle_signing::SignatureBundle = toml::from_str(
+        std::str::from_utf8(&files.signature).context("signature bundle is not UTF-8")?,
+    )
+    .map_err(|e| anyhow::anyhow!("{}", escape_controls(e.message())))
+    .context("parsing the package's signature bundle")?;
+    let Some(kr) = keyring.filter(|kr| kr.lookup(&bundle.publisher_fingerprint).is_some()) else {
+        return Ok(Err(format!(
+            "publisher {} is not in the keyring, so the package signature cannot be \
+             checked; trust the publisher's key with `entangle keyring add <public-key-hex>` \
+             (or pass --keyring <file>) and verify again",
+            hex::encode(bundle.publisher_fingerprint)
+        )));
+    };
+    if let Err(e) = entangle_signing::verify_artifact(&files.wasm, &files.manifest, &bundle, kr) {
+        return Ok(Err(format!("signature does not verify: {e}")));
+    }
+    Ok(Ok(bundle))
+}
+
+/// The source of the package `files` at the git commit that it records: a
+/// local clone of the repository containing `source` (spec §9.3 "re-clone the
+/// source at the recorded commit"), in a temporary directory below
+/// `~/.entangle`. Returns the directory to keep and the project in it.
+/// `ENTANGLE-E0974` when there is no such source.
+///
+/// cargo and rustup read configuration in every directory above the source, so
+/// the clone is not made in the system's temporary directory, where every user
+/// can create files.
 pub fn clone_recorded_source(
-    package: &Path,
+    files: &PackageFiles,
     source: &Path,
 ) -> Result<(tempfile::TempDir, PathBuf)> {
-    let prov: Provenance = load_package(package)?
+    let prov: Provenance = files
         .provenance
         .as_deref()
         .map(serde_json::from_slice)
@@ -1589,16 +1704,29 @@ pub fn clone_recorded_source(
              source directory without --clone"
         );
     };
+    let shown = escape_controls(commit);
     if prov.git_dirty == Some(true) {
         bail!(
-            "ENTANGLE-E0974: the package records changes on top of git commit {commit}, so no \
+            "ENTANGLE-E0974: the package records changes on top of git commit {shown}, so no \
              clone has its source; verify it against the source directory without --clone"
         );
     }
-    let temp = tempfile::tempdir().context("creating a directory for the clone")?;
+    let parent = crate::config::entangle_dir();
+    let mut create = std::fs::DirBuilder::new();
+    create.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut create, 0o700);
+    create
+        .create(&parent)
+        .with_context(|| format!("creating {}", parent.display()))?;
+    let temp = tempfile::Builder::new()
+        .prefix(".verify-clone-")
+        .tempdir_in(&parent)
+        .context("creating a directory for the clone")?;
+    build_env::require_no_config_above(temp.path())?;
     let project =
         source_git::clone_at(source, commit, &temp.path().join("source")).with_context(|| {
-            format!("ENTANGLE-E0974: cannot clone the source at the recorded git commit {commit}")
+            format!("ENTANGLE-E0974: cannot clone the source at the recorded git commit {shown}")
         })?;
     Ok((temp, project))
 }
@@ -1607,11 +1735,13 @@ pub fn clone_recorded_source(
 /// `project`: the files in `covered`, whose digests are already known to be
 /// the recorded ones, must be those of the commit unless the record says that
 /// they were not. The verifier may be at another commit. Returns what to print,
-/// or the difference.
+/// or the difference. Without `complete`, `covered` lacks the files that only
+/// the rebuild names, so finding no change proves nothing yet.
 fn check_git_commit(
     prov: &Provenance,
     project: &Path,
     covered: &[PathBuf],
+    complete: bool,
 ) -> std::result::Result<Option<String>, String> {
     let Some(commit) = &prov.git_commit else {
         return Ok(None);
@@ -1640,12 +1770,17 @@ fn check_git_commit(
             project.display()
         )));
     };
+    // Schema 2 always says it when git can compare, so a record without the
+    // field makes the same statement as `false`.
+    let claims_clean =
+        prov.git_dirty == Some(false) || (prov.git_dirty.is_none() && prov.schema >= 2);
     match (prov.git_dirty, changed.first()) {
-        (Some(false), Some(first)) => Err(format!(
+        (_, Some(first)) if claims_clean => Err(format!(
             "git commit differs: the package recorded {commit} without other changes, but {} is \
              not as in that commit",
             first.display()
         )),
+        (Some(true), None) if !complete => Ok(None),
         (Some(true), None) => Err(format!(
             "git commit differs: the package recorded {commit} with changes on top, but the \
              source is exactly that commit"
@@ -1690,14 +1825,17 @@ fn first_field_difference(recorded: &serde_json::Value, expected: &serde_json::V
 
 /// Rebuild `package` from `source` and compare. See the module docs.
 ///
-/// Comparison order (the first mismatch is the one reported): source digest,
-/// path-dependency digests, workspace digest, git commit, toolchain, build
-/// flags, rendered manifest, plugin id, wasm artifact, then the signature
-/// bundle's recorded hashes and `created_at`, then the Ed25519 signature
-/// against `keyring` (a publisher not in it is a failure), then the whole
-/// provenance record, then the bytes of the archive. The rebuild runs with
-/// the recorded `SOURCE_DATE_EPOCH` and by the rules of the recorded
-/// [`Provenance::schema`].
+/// Comparison order (the first mismatch is the one reported): the publisher
+/// signature against `keyring` (a publisher not in it is a failure), source
+/// digest, path-dependency digests, workspace digest, git commit, toolchain,
+/// build flags, rendered manifest, plugin id, the other files that the rebuild
+/// read, wasm artifact, then the signature bundle's recorded hashes and
+/// `created_at`, then the whole provenance record, then the bytes of the
+/// archive. The rebuild runs with the recorded `SOURCE_DATE_EPOCH` and by the
+/// rules of the recorded [`Provenance::schema`].
+///
+/// The rebuild runs build scripts and macros of the source, so nothing is
+/// compiled for a package without a valid signature.
 pub fn verify_rebuild(
     package: &Path,
     source: &Path,
@@ -1728,10 +1866,21 @@ pub fn verify_rebuild(
     }
     let prov: Provenance = serde_json::from_value(prov_json.clone())
         .context("ENTANGLE-E0831: provenance.json is malformed")?;
-    let mut notes = Vec::new();
+    if prov.schema >= 2 && prov.archive.is_none() {
+        return Ok(Fail(
+            "provenance.json does not say how the archive was compressed (`archive`), which \
+             every build with this schema records"
+                .into(),
+        ));
+    }
+    let bundle = match check_publisher(&files, keyring)? {
+        Ok(bundle) => bundle,
+        Err(reason) => return Ok(Fail(reason)),
+    };
+    let mut notes = vec!["publisher signature verified".to_owned()];
 
     // 1. Source identity.
-    let local = source_record(source)?;
+    let local = source_record(source, None, prov.schema)?;
     let digest = &local.source_digest;
     if *digest != prov.source_digest {
         return Ok(Fail(format!(
@@ -1764,9 +1913,8 @@ pub fn verify_rebuild(
             workspace_digest.as_deref().unwrap_or("none")
         )));
     }
-    match check_git_commit(&prov, source, &local.covered) {
-        Ok(note) => notes.extend(note),
-        Err(first) => return Ok(Fail(first)),
+    if let Err(first) = check_git_commit(&prov, source, &local.covered, false) {
+        return Ok(Fail(first));
     }
 
     // 2. Recipe: toolchain and flags.
@@ -1830,10 +1978,6 @@ pub fn verify_rebuild(
     }
 
     // 3. Rebuild (into a scratch target dir; the source tree is untouched).
-    let bundle: entangle_signing::SignatureBundle = toml::from_str(
-        std::str::from_utf8(&files.signature).context("signature bundle is not UTF-8")?,
-    )
-    .context("parsing the package's signature bundle")?;
     let fingerprint = hex::encode(bundle.publisher_fingerprint);
     let source_manifest = std::fs::read_to_string(source.join("entangle.toml"))
         .with_context(|| format!("reading {}", source.join("entangle.toml").display()))?;
@@ -1864,11 +2008,27 @@ pub fn verify_rebuild(
         pin_policy: PinPolicy::Warn,
         schema: prov.schema,
     };
-    let rebuilt = if files.native {
-        crate::cmd::package::build_native_in(&manifest_path, &settings)?.exe
+    let (rebuilt, inputs) = if files.native {
+        let built = crate::cmd::package::build_native_in(&manifest_path, &settings)?;
+        (built.exe, built.inputs)
     } else {
-        crate::cmd::package::build_wasm_in(&manifest_path, target, &settings)?.wasm
+        let built = crate::cmd::package::build_wasm_in(&manifest_path, target, &settings)?;
+        (built.wasm, built.inputs)
     };
+    // The files that only the compiler names, before their effect.
+    let complete = source_record(source, Some(&inputs), prov.schema)?;
+    if complete.other_inputs != prov.other_inputs {
+        return Ok(Fail(format!(
+            "files that the build reads outside the project and its path dependencies differ: \
+             package recorded {}, here {}",
+            prov.other_inputs.as_deref().unwrap_or("none"),
+            complete.other_inputs.as_deref().unwrap_or("none")
+        )));
+    }
+    match check_git_commit(&prov, source, &complete.covered, true) {
+        Ok(note) => notes.extend(note),
+        Err(first) => return Ok(Fail(first)),
+    }
     let artifact = files.artifact_name();
     let wasm = std::fs::read(&rebuilt)?;
     if wasm != files.wasm {
@@ -1884,7 +2044,7 @@ pub fn verify_rebuild(
         blake3::hash(&wasm).to_hex()
     ));
 
-    // 4. Recorded hashes, then the signature itself.
+    // 4. Recorded hashes.
     if bundle.artifact_blake3 != *blake3::hash(&wasm).as_bytes()
         || prov.artifact_blake3 != blake3::hash(&wasm).to_hex().to_string()
     {
@@ -1906,20 +2066,6 @@ pub fn verify_rebuild(
             bundle.created_at
         )));
     }
-    // The signature is part of the package: an unchecked or bad one is a
-    // FAIL, so `--rebuild` is never weaker than the plain signature check.
-    let Some(kr) = keyring.filter(|kr| kr.lookup(&bundle.publisher_fingerprint).is_some()) else {
-        return Ok(Fail(format!(
-            "publisher {fingerprint} is not in the keyring, so the package signature cannot be \
-             checked; trust the publisher's key with `entangle keyring add <public-key-hex>` \
-             (or pass --keyring <file>) and verify again"
-        )));
-    };
-    if let Err(e) = entangle_signing::verify_artifact(&files.wasm, &files.manifest, &bundle, kr) {
-        return Ok(Fail(format!("signature does not verify: {e}")));
-    }
-    notes.push("publisher signature verified".into());
-
     // 5. The provenance record as a whole: what this build would have written.
     // The git fields and the archive settings are the recorded ones, checked
     // above and below.
@@ -1929,6 +2075,7 @@ pub fn verify_rebuild(
         source_digest: local.source_digest.clone(),
         path_dependencies: local.path_dependencies,
         workspace_digest,
+        other_inputs: complete.other_inputs,
         git_commit: prov.git_commit.clone(),
         git_dirty: prov
             .git_dirty
@@ -1988,7 +2135,7 @@ pub fn verify_rebuild(
             "archive sha256 {}",
             hex::encode(Sha256::digest(&packed))
         ));
-    } else if prov.archive.is_none() {
+    } else if prov.schema < 2 {
         notes.push(
             "note: the archive bytes differ from the default form, and this older package does \
              not record how it was compressed (the files in it are identical)"
@@ -2584,9 +2731,9 @@ mod tests {
             ]
         );
         assert!(workspace_files(&ws, &ws).is_empty());
-        let before = source_record(&m).unwrap();
+        let before = source_record(&m, None, PROVENANCE_SCHEMA).unwrap();
         write(&ws.join("Cargo.lock"), "version = 4\n# changed\n");
-        let after = source_record(&m).unwrap();
+        let after = source_record(&m, None, PROVENANCE_SCHEMA).unwrap();
         assert_eq!(before.source_digest, after.source_digest);
         assert_ne!(before.workspace_digest, after.workspace_digest);
     }
@@ -2604,6 +2751,7 @@ mod tests {
             "dist/x",
             ".git/config",
             "sub/.git/config",
+            "submodule/.git",
             "out/deep/x",
             "sub/t/x",
         ] {
