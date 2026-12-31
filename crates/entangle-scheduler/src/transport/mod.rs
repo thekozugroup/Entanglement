@@ -35,6 +35,9 @@
 //!   room for the later candidates: if they all fail too, a candidate it
 //!   cut short is tried again without one, as the last candidate would have
 //!   been;
+//! * a candidate whose peer gets **another address** while it is dialled (a
+//!   daemon that restarted on another port, a new DHCP lease) is dialled at
+//!   that address at once ([`follow`]);
 //! * a candidate that failed to connect (or ran out its connect deadline)
 //!   moves behind the peer's other candidates for a while
 //!   ([`TransportRouter::with_connect_backoff`]), so a dead route is not
@@ -69,6 +72,7 @@
 //! [`StreamServer`]: crate::StreamServer
 
 mod error;
+mod follow;
 mod links;
 mod serve;
 mod stream_io;
@@ -1012,13 +1016,13 @@ impl TransportRouter {
         let mut queue = queue(candidates);
         let mut failures = Vec::new();
         while let Some(next) = queue.pop_front() {
-            let (link, target) = (next.link, next.target);
+            let (link, mut target) = (next.link, next.target);
             let kind = link.kind();
             attempt.set(kind);
             let left = budget.map(|b| b.saturating_sub(started.elapsed()));
             let limit = self.connect_limit(next.retry, &queue, left);
             let outbound = Outbound::new(frame).within(limits);
-            let sent = link.request(&target, &outbound);
+            let sent = follow::request(&*link, &mut target, &outbound);
             let result = match within_setup(sent, &outbound.connecting, limit).await {
                 Attempted::Done(result) => result,
                 Attempted::Cut(limit) => {
@@ -1108,10 +1112,10 @@ impl TransportRouter {
         let mut queue = queue(candidates);
         let mut failures = Vec::new();
         while let Some(next) = queue.pop_front() {
-            let (link, target) = (next.link, next.target);
+            let (link, mut target) = (next.link, next.target);
             let kind = link.kind();
             let limit = self.connect_limit(next.retry, &queue, None);
-            let opening = link.open_stream(&target);
+            let opening = follow::open_stream(&*link, &mut target);
             let result = match within_setup(opening, &Connecting::default(), limit).await {
                 Attempted::Done(result) => result,
                 Attempted::Cut(limit) => {
