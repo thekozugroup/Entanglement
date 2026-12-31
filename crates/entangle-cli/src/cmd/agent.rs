@@ -305,6 +305,10 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 /// is killed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a signal that ended another process of the terminal can take to
+/// become known here.
+const SIGNAL_DELAY: Duration = Duration::from_millis(200);
+
 /// A signal asking the session to stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stop {
@@ -838,7 +842,14 @@ async fn launch(
     let (engaged, proxy, group) =
         agent_sandbox::engage(cmd.as_std_mut(), profile.as_ref(), &opts, egress)?;
     // Before the agent: nothing runs in the group without its guard.
-    let mut group = agent_limits::SessionGroup::start(group).await?;
+    let mut group = match agent_limits::SessionGroup::start(group).await {
+        Ok(group) => group,
+        // Until the guard has a session of its own, Ctrl-C ends it as well.
+        Err(e) => match tokio::time::timeout(SIGNAL_DELAY, next_signal(stop)).await {
+            Ok(stop) => return Ok(stop.exit_code()),
+            Err(_) => return Err(e),
+        },
+    };
     agent_sandbox::report(&engaged);
     if let Some(hosts) = hosts {
         eprintln!("{hosts}");

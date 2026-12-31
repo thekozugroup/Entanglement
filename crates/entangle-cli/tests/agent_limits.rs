@@ -12,7 +12,7 @@ mod cgroup;
 mod fake_exe;
 #[path = "support/terminal.rs"]
 mod terminal;
-use cgroup::{eventually, processes, Delegated};
+use cgroup::{eventually, processes, skip, Delegated};
 use fake_exe::write_executable;
 use terminal::Terminal;
 
@@ -572,11 +572,35 @@ fn the_count_goes_on_after_ctrl_z() {
 
 /// The process that counts the CPU time of the only session in `unit`.
 fn guard_of(unit: &Delegated) -> String {
-    let guard = processes(&unit.dir.join("cli")).into_iter().find(|pid| {
+    running_guard(unit).expect("a guard")
+}
+
+fn running_guard(unit: &Delegated) -> Option<String> {
+    processes(&unit.dir.join("cli")).into_iter().find(|pid| {
         fs::read_to_string(format!("/proc/{pid}/cmdline"))
             .is_ok_and(|line| line.contains("agent-session-guard"))
-    });
-    guard.expect("a guard").to_string()
+    })
+}
+
+/// Until the guard has a session of its own, Ctrl-C ends it as well. That is the
+/// end of the session and not an error of its group.
+#[test]
+fn ctrl_c_while_the_guard_starts_is_not_an_error() {
+    let Some(unit) = Delegated::new() else { return };
+    let session = Session::new("exit 3\n");
+    for _ in 0..8 {
+        let terminal = Terminal::open();
+        let mut child = session.start_job(&terminal, &unit, &[]);
+        // Without a pause: the start of the guard takes only a moment.
+        while running_guard(&unit).is_none() && child.try_wait().unwrap().is_none() {}
+        terminal.press("\x03");
+        let code = code(&mut child);
+        let text = terminal.text();
+        // 3 if it came after the end of the agent.
+        assert!(matches!(code, Some(3 | 130)), "{code:?}: {text}");
+        assert!(!text.contains("ENTANGLE-E0969"), "{text}");
+        eventually("the group is gone", || unit.groups() == ["cli"]);
+    }
 }
 
 /// Without its guard a session does not go on.
@@ -609,10 +633,23 @@ impl Session {
     /// owner of the session's files and of `unit`. Between the processes of root
     /// the kernel refuses some calls by itself, because the agent has no
     /// capabilities and the program that started it has.
-    fn another_user(&self, unit: &Delegated) -> Vec<String> {
+    /// `None` if another user cannot reach the program: as root the test would
+    /// prove nothing.
+    fn another_user(&self, unit: &Delegated) -> Option<Vec<String>> {
         const ID: &str = "65534";
         if !rustix::process::geteuid().is_root() {
-            return Vec::new();
+            return Some(Vec::new());
+        }
+        let words = ["setpriv", "--reuid", ID, "--regid", ID, "--clear-groups"];
+        let words = words.map(str::to_owned).to_vec();
+        let reached = std::process::Command::new(&words[0])
+            .args(&words[1..])
+            .args([Path::new("test"), Path::new("-x")])
+            .arg(assert_cmd::cargo::cargo_bin("entangle"))
+            .status();
+        if !reached.unwrap().success() {
+            skip("another user cannot reach the program");
+            return None;
         }
         // Makes the group for the program.
         unit.as_service("cli");
@@ -621,18 +658,7 @@ impl Session {
             .args([self.project.path(), self.home.path(), &unit.dir])
             .status();
         assert!(owned.unwrap().success());
-        let words = ["setpriv", "--reuid", ID, "--regid", ID, "--clear-groups"];
-        let words = words.map(str::to_owned).to_vec();
-        let reached = std::process::Command::new(&words[0])
-            .args(&words[1..])
-            .args([Path::new("test"), Path::new("-x")])
-            .arg(assert_cmd::cargo::cargo_bin("entangle"))
-            .status();
-        if reached.unwrap().success() {
-            return words;
-        }
-        eprintln!("the program is run as root: another user cannot reach it");
-        Vec::new()
+        Some(words)
     }
 }
 
@@ -648,7 +674,9 @@ fn the_agent_cannot_change_the_scheduling_of_this_program() {
          taskset -p $mask $PPID 2> taskset; echo $? >> taskset\n\
          nice -n 5 true && taskset $mask true && echo > itself\n",
     );
-    let user = session.another_user(&unit);
+    let Some(user) = session.another_user(&unit) else {
+        return;
+    };
     let terminal = Terminal::open();
     let before: Vec<_> = user.iter().map(String::as_str).collect();
     let mut child = session.start_on(&terminal, &unit, &before, &["--sandbox-cgroup"]);
