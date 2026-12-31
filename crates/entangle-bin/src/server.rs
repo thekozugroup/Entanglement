@@ -27,7 +27,10 @@
 //!   Connections that have not presented it do not count towards this number.
 //!   They have [`AUTH_TIMEOUT`] to do so, and when more than
 //!   [`MAX_UNAUTHENTICATED_CLIENTS`] wait at once the oldest is closed. So a
-//!   process without the token cannot keep the operator's commands out.
+//!   process without the token cannot hold every place. It can still delay the
+//!   operator's commands, or make some fail, while it opens connections without
+//!   pause: they share the queue of the socket and the
+//!   [`MAX_UNAUTHENTICATED_CLIENTS`] places until they have shown the token.
 //! - The socket is bound under a [`DaemonLock`], so a second daemon cannot
 //!   take it over; only a socket that nobody listens on is replaced. Its
 //!   parent directory is created mode `0700`, the socket itself is forced to

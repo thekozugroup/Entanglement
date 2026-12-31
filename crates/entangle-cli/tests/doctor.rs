@@ -381,6 +381,52 @@ fn doctor_reports_the_user_of_the_daemon() {
     }
 }
 
+/// A socket that refuses this user does not tell whether anybody listens on
+/// it: here nobody does.
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_does_not_claim_a_daemon_behind_a_socket_it_may_not_use() {
+    use std::os::unix::{fs::MetadataExt as _, process::CommandExt as _};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".entangle");
+    fs::create_dir_all(&state).unwrap();
+    let socket = state.join("sock");
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o400)).unwrap();
+    let owner = fs::metadata(&socket).unwrap().uid();
+
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("entangle"));
+    let owner = if owner == 0 {
+        // Root may use every socket: run as somebody else.
+        for path in [dir.path(), &state] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        cmd.uid(65534).gid(65534);
+        "root".to_owned()
+    } else {
+        format!("uid {owner}")
+    };
+    let out = cmd
+        .arg("doctor")
+        .env("HOME", dir.path())
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let row = |name: &str| text.lines().find(|l| l.contains(name)).expect(&text);
+    assert!(
+        row("daemon-reachable").contains("Permission denied"),
+        "{text}"
+    );
+    let user = row("daemon-user");
+    assert!(
+        user.contains(&format!(
+            "the socket belongs to {owner}; not known whether a daemon runs"
+        )),
+        "{user}"
+    );
+}
+
 /// A link whose target is missing is not "no file": the daemon does not start.
 #[cfg(unix)]
 #[test]

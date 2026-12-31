@@ -1243,10 +1243,12 @@ pub fn kernel_config(cfg: &Config, config_dir: &std::path::Path) -> entangle_run
 /// The largest `config.toml` that is read.
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The text of the `config.toml` at `path`, `None` if there is none. Everything
-/// that reads the file goes by this rule: a file that cannot be read, also a
-/// symlink whose target is missing, is an error. Going on with the defaults
-/// would drop the operator's restrictions.
+/// The text of the `config.toml` at `path`, `None` if there is none. A file
+/// that cannot be read, also a symlink whose target is missing, is an error:
+/// going on with the defaults would drop the operator's restrictions. Whatever
+/// applies a restriction or runs a program named in the file reads it with this
+/// function. Code that only shows or suggests something may take a file that
+/// cannot be read as one without settings.
 pub fn read_config_text(path: &std::path::Path) -> std::io::Result<Option<String>> {
     let Some(contents) = entangle_fsutil::read_state_file(path, MAX_CONFIG_BYTES)? else {
         return Ok(None);

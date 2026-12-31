@@ -52,13 +52,9 @@ pub(crate) fn refuse_unsigned_build(name: &str, source: &Path) -> Result<()> {
 /// The program `plugins build --cosign` runs: `[trust] cosign_program`, else
 /// `cosign` from `PATH`.
 pub(crate) fn program() -> Result<PathBuf> {
-    let text = match std::fs::read_to_string(config::config_path()) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => {
-            return Err(e).with_context(|| format!("reading {}", config::config_path().display()))
-        }
-    };
+    let text = entangle_bin::config::read_config_text(&config::config_path())
+        .with_context(|| format!("reading {}", config::config_path().display()))?
+        .unwrap_or_default();
     Ok(entangle_bin::config::TrustSection::from_config_text(&text)
         .with_context(|| format!("[trust] in {}", config::config_path().display()))?
         .cosign_program
