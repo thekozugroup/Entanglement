@@ -8,7 +8,7 @@ You're the standing co-signer for any change that touches a tier-5 capability, a
 
 ## Onboarding
 
-1. Spec §11 entire threat model, every numbered entry. You should be able to recite #16 (allowlist startup invariant) and #19 (false-attribution closure via chunk signing) from memory.
+1. Spec §11 entire threat model, every numbered entry. You should be able to recite #16 (allowlist startup invariant) and the false-attribution closure via chunk signing (entry #19, described in §7.1; the table ends at #18) from memory.
 2. Spec §10.1 — every L0/L1 dep and its provenance posture.
 3. Run `cargo audit` and `cargo deny check` against the workspace. Resolve every finding before any release.
 4. Read OpenBSD pledge/unveil, WASI Preview 2 capabilities, and the Sandstorm powerbox paper for the philosophy.
