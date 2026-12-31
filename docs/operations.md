@@ -64,8 +64,10 @@ What the unit sets up:
   `ProtectControlGroups=false` keeps that writable; the kernel's file permissions
   keep the daemon out of every other group. `OOMPolicy=continue`: with `stop`
   systemd would stop the daemon when the kernel ends one plugin at its memory
-  limit. `MemoryMax=` and `TasksMax=` limit all calls together. This unit was
-  checked with `systemd-analyze verify`; it has not been run under systemd yet.
+  limit. `MemoryMax=` and `TasksMax=` limit all calls together. This unit ran in a
+  virtual machine with Ubuntu 24.04 and Linux 6.8: each call had a group with its
+  limits, and nothing of a call was left after its end, a restart and a stop
+  ([testing.md](testing.md#virtual-machine)).
 - **GPUs:** `DevicePolicy=closed` with `DeviceAllow` for `char-drm`, `char-nvidia*`
   and `char-kfd`. For plugins with `compute.gpu` also set
   `SupplementaryGroups=video render`, or whatever groups own `/dev/dri` and

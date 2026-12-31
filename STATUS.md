@@ -33,8 +33,11 @@ What these numbers do not cover:
 - 7 tests are ignored by a plain `cargo nextest run`. All need a network with multicast
   (mDNS discovery and pairing). `scripts/ci/multicast-tests.sh` runs them, and a CI
   step that calls it has not run on GitHub yet.
-- The machines that ran these tests cannot put memory and process limits on a
-  control group. The tests of these limits pass there without testing them.
+- The machines that ran the complete test suite cannot put memory and process limits
+  on a control group, so the tests of these limits pass there without testing them.
+  The tests for native plugins passed in an emulated virtual machine (Ubuntu 24.04,
+  Linux 6.8), in which the systemd unit ran too
+  ([`docs/testing.md`](docs/testing.md#virtual-machine)).
 
 The trust footprint (`cargo xtask loc-budget`, CI job `trust-footprint`) is
 24,435 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust
