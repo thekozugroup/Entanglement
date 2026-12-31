@@ -144,8 +144,8 @@ const EARLY_ROUNDS: u32 = 6;
 /// The discovery task: a round every `every`, on each liveness change, and
 /// when the set of online tailnet nodes changes (at the earliest
 /// 10 s after the last round began), while the tailnet is active. A round that
-/// finds a change and leaves a node unanswered is repeated soon
-/// ([`EARLY_ROUNDS`]).
+/// finds a change and leaves a node unanswered is repeated soon, at most
+/// six times in a row.
 /// Whenever it is not active the candidate set is cleared, so no peer stays
 /// reachable via a tailnet that is down (spec §6.1.1 degradation); the next
 /// active round re-enumerates. Returns when the liveness poller goes away.
