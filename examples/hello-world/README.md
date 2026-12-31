@@ -50,8 +50,9 @@ This command:
 
 ## Trust your own key
 
-Add your **public key** (64 hex characters, not the fingerprint) to the local
-keyring. The build step prints the complete command under `Next steps`:
+Add your public key to the local keyring. The build step prints the complete
+command under "Next steps". It takes the public key (64 hex digits), not the
+fingerprint (32 hex digits) that is part of the plugin id:
 
 ```sh
 entangle keyring add <PUBLIC_KEY_HEX> --name self

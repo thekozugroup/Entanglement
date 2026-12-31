@@ -1994,7 +1994,7 @@ The five onboarding docs are **stub files committed in Phase 1** (M1 deliverable
 
 (Letters are placeholders pending team formation; the actual roster is committed at start-of-Phase-0 in `MAINTAINERS.md` and enforced via GitHub `CODEOWNERS`.)
 
-**Monthly maintainer rotation review (Phase-1 deliverable, M6 finalized).** First Monday of each month, the team holds a 30-minute meeting with three outputs: (1) confirm each role has ≥2 active holders; (2) confirm the maintainer roster is still current; (3) identify any crate where one maintainer has done >80% of recent commits, and rebalance via paired work or pair-review for the next month. A short note is written to `docs/governance/rotations.md`. **The spec asserts: a release MUST NOT ship if the most recent rotation note is >35 days old or shows a role with <2 active holders.** *Implementation note: `release.yml` and `publish-release.yml` stop for an old note. For a role with fewer than two active holders `release.yml` shows a warning and goes on, because the project has one maintainer and the rule would stop every release.*
+**Monthly maintainer rotation review (Phase-1 deliverable, M6 finalized).** First Monday of each month, the team holds a 30-minute meeting with three outputs: (1) confirm each role has ≥2 active holders; (2) confirm the maintainer roster is still current; (3) identify any crate where one maintainer has done >80% of recent commits, and rebalance via paired work or pair-review for the next month. A short note is written to `docs/governance/rotations.md`. **The spec asserts: a release MUST NOT ship if the most recent rotation note is >35 days old or shows a role with <2 active holders.** *Implementation note: `release.yml` and `publish-release.yml` stop for an old note and for a note that lists fewer than two holders of a role. The project has one maintainer, so no release can be made until every role has a second holder.*
 
 *Implementation note.* `cargo xtask commit-share` computes output (3). `cargo xtask rotation-note-check` enforces both release conditions: the newest note must be at most 35 days old and must list two holders of every role. With one maintainer it fails. `cargo xtask maintainers-check` reports the crates without two maintainers in `MAINTAINERS.md`; no CI job runs it. `entangle-cli` stands for `cargo-entangle`. In the invariant below, a "merge" is a merge commit on the first-parent history of `HEAD`, authored by the holder, whose difference to the first parent changes a crate the role owns; `# role:` lines in `.github/CODEOWNERS` give crates to roles. Squash and rebase merges leave no merge commit and do not count.
 
@@ -2383,7 +2383,7 @@ ATC-REL-2 (Shamir 2-of-3)
 ```
 ATC-BUS-1 (INV-BUS-1)
   GIVEN  the git log + CODEOWNERS at HEAD
-  WHEN   .github/workflows/bus-factor.yml runs `cargo xtask bus-factor` (weekly; release.yml runs it too, but only warns)
+  WHEN   .github/workflows/bus-factor.yml runs `cargo xtask bus-factor` (weekly)
   THEN   for every role in {core-runtime, mesh, agent, security, release},
          |active_holders(role)| ≥ 2 (active = ≥1 merge in trailing 60d)
   AND    if any role drops below 2, a P0 GitHub issue is opened
@@ -2394,6 +2394,7 @@ ATC-BUS-2 (rotation note freshness)
   GIVEN  docs/governance/rotations.md
   WHEN   a release is published
   THEN   the most recent rotation note is dated within the trailing 35 days
+  AND    it lists two holders of every role
   AND    release fails if not (`cargo xtask rotation-note-check`)
   TEST   tools/xtask/tests/governance.rs::atc_bus_2_stale_note_fails_one_day_past_the_limit
          (workflow: .github/workflows/release.yml::rotation_note_fresh)

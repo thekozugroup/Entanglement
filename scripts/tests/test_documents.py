@@ -14,16 +14,11 @@ from shell_fixture import tool_directory, write_executable
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Logs its name and arguments. FIXTURE_FAIL names the one stub that fails.
+# Logs its name and arguments. Calls that match the pattern FIXTURE_FAIL fail.
 STUB = r"""#!/bin/sh
 printf '%s\n' "${0##*/} $*" >> "$FIXTURE_LOG"
-[ "${0##*/}" != "${FIXTURE_FAIL:-}" ]
+case "${0##*/} $*" in ${FIXTURE_FAIL:-}) exit 1 ;; esac
 """
-
-GIT = r"""#!/bin/sh
-printf '%s' "${FIXTURE_COMMIT:-}"
-"""
-
 
 def shell_block(document, contained):
     """The one shell block of `document` that contains the given text."""
@@ -69,35 +64,32 @@ class Documents(unittest.TestCase):
         self.assertTrue((self.work / ".local/bin").is_dir())
         for suffix in (".sha256", ".b3", ".sigstore", ".ed25519"):
             self.assertTrue(any(call.endswith(f".tar.gz{suffix}") for call in calls), suffix)
-        for failing in ("verify-release.sh", "tar"):
+        # Without the .ed25519 file verify-release.sh can succeed, so the failed
+        # download itself has to stop the block.
+        for last, failing in enumerate(calls):
             with self.subTest(failing=failing):
-                self.assertIn(failing, self.run_block(block, FIXTURE_FAIL=failing)[-1])
+                self.assertEqual(self.run_block(block, FIXTURE_FAIL=failing), calls[: last + 1])
 
-    def test_nothing_is_signed_without_the_commit_of_the_tag(self):
-        self.stub("cosign", "entangle", "shred")
-        write_executable(self.tools / "git", GIT)
-        # The download creates the one archive.
-        write_executable(self.tools / "gh", "#!/bin/sh\ntouch entanglement-v0.1.0-t.tar.gz\n")
-        block = shell_block("docs/release/publishing.md", "entangle release sign")
-        commit = "0123456789" * 4
-        for answer in ("", "0123\trefs/tags/v0.1.0^{}\n"):
-            with self.subTest(answer=answer):
-                self.assertEqual(self.run_block(block, FIXTURE_COMMIT=answer), [])
-                self.clean()
-        calls = self.run_block(block, FIXTURE_COMMIT=f"{commit}\trefs/tags/v0.1.0^{{}}\n")
-        self.assertIn(f"--certificate-github-workflow-sha {commit} ", calls[0])
-        self.assertTrue(any(call.startswith("entangle release sign") for call in calls))
-        self.clean()
-        calls = self.run_block(
-            block, FIXTURE_COMMIT=f"{commit}\trefs/tags/v0.1.0^{{}}\n", FIXTURE_FAIL="cosign"
+    def test_the_archives_are_checked_before_the_custodians_sign(self):
+        # What `presign` refuses is tested in scripts/release/tests/test_promote.py.
+        self.stub("git", "python3")
+        document = "docs/release/publishing.md"
+        check = shell_block(document, "promote.py presign")
+        sign = shell_block(document, "entangle release sign")
+        text = (ROOT / document).read_text()
+        self.assertLess(text.index(check), text.index(sign))
+        self.assertNotIn("release download", text)
+        calls = ["git switch main", "git pull --ff-only"]
+        presign = (
+            "python3 scripts/release/promote.py presign --tag v0.1.0 "
+            f"--directory {self.work}/v0.1.0"
         )
-        self.assertEqual(len(calls), 1)
-
-    def clean(self):
-        directory = self.work / "v0.1.0"
-        for file in directory.iterdir():
-            file.unlink()
-        directory.rmdir()
+        self.assertEqual(self.run_block(check), [*calls, presign])
+        # An old copy of the script must not decide.
+        for last, failing in enumerate(calls):
+            with self.subTest(failing=failing):
+                self.assertEqual(self.run_block(check, FIXTURE_FAIL=failing), calls[: last + 1])
+        self.assertIn("cd ~/v0.1.0/assets", sign)
 
 
 if __name__ == "__main__":

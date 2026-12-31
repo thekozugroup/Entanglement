@@ -34,7 +34,8 @@ All code in this repository is in scope. That includes:
   `entangle-host` (Wasmtime), `entangle-broker`, `entangle-manifest`, and the OS
   sandbox for native plugins (`entangle-sandbox`).
 - Signing, packaging and distribution: publisher keys and the keyring, plugin
-  packages, OCI, mirror, plain HTTPS and offline installs, `entangle release
+  packages, OCI, mirror, plain HTTPS and offline installs, the cosign
+  requirement for plugins (`[trust] require_cosign`), `entangle release
   verify`, and the install and verification scripts.
 - The mesh: pairing, discovery, the `local`, `iroh` and `tailscale` transports,
   capability tokens for remote work, and the distributed scheduler including
@@ -54,8 +55,11 @@ The full threat model is in `docs/architecture.md` §11. Operator details are in
 `docs/operations.md`.
 
 - **Plugins.** A plugin loads only if its Ed25519 signature verifies against a
-  publisher key in the operator's keyring. Sigstore is not checked when a plugin
-  is loaded or installed. A registry or mirror is not a trust root.
+  publisher key in the operator's keyring. With `[trust] require_cosign = true`
+  (default `false`) it also needs a cosign signature by the configured identity
+  and OIDC issuer, at install, verify and every load
+  (`docs/operations.md` §21). Without that setting no Sigstore signature is
+  required. A registry or mirror is not a trust root.
 - **Release archives.** `entangle release verify` requires both an Ed25519
   signature by a key in the separate release keyring and a cosign bundle from
   the release workflow of this repository for the expected tag. No release key
@@ -72,9 +76,11 @@ The full threat model is in `docs/architecture.md` §11. Operator details are in
   user id, and each connection must present a token from a `0600` file that the
   daemon writes at start.
 - **Multi-node startup.** With `[mesh] multi_node = true` the daemon refuses to
-  start while the peer allowlist is empty. Single-node mode needs no allowlist.
-- **Remote work** needs an allowlisted peer that is not revoked and a capability
-  token (below).
+  start while the peer allowlist holds no peer with the trust level `Trusted`.
+  Single-node mode needs no allowlist.
+- **Remote work** needs an allowlisted peer with the trust level `Trusted` and a
+  capability token (below). An `Observer` may connect and be queried, but may
+  not submit work and is not given any.
 - **Replicated results.** `Deterministic` and `SemanticEquivalent` replication
   and `TrustedExecutor` are enforced by the submitting node
   (`docs/operations.md` §11).

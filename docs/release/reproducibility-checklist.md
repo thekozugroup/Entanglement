@@ -7,8 +7,9 @@ This is the list a release engineer works through before cutting a release tag.
 It covers **plugin packages** (`*.tar.zst` built by `entangle plugins build`).
 A package must be byte-identical for the same source, toolchain and signing key,
 on the same host twice and, for WebAssembly plugins, across hosts. It does not
-cover the `entangle` and `entangled` binaries of a release: nothing checks that
-they can be rebuilt bit for bit.
+cover the archives with the `entangle` and `entangled` binaries: `release.yml`
+builds each of them on two machines and stops when they differ
+([publishing.md](./publishing.md), "Rebuilding a published archive").
 
 ## 1. What makes the output deterministic
 
@@ -119,6 +120,14 @@ The workflow runs on pushes to `main`, on pull requests that touch the paths it
 lists, and by manual dispatch. For a release, dispatch it on the release commit
 even if no listed path changed.
 
+`.github/workflows/release.yml` (release archives):
+
+- [ ] `compare`: the two builds of each of the four targets have the same
+      digest. It runs after the tag is pushed, and in a trial run by manual
+      dispatch; a difference stops the run before anything is signed. Both
+      builds use the same runner image and checkout path, so this does not show
+      that a build elsewhere gives the same bytes.
+
 ## 5. After publishing
 
 - [ ] A machine that did not build a published plugin package rebuilds it:
@@ -150,8 +159,9 @@ Do not treat these as regressions, and do not claim more.
 ## 7. Regression rule (P0)
 
 A change that makes any of the following fail is a **P0 release-blocker**: the
-serial double build, the cross-host digest comparison, `verify --rebuild` on the
-hello-world fixture, or the `Cargo.lock` requirement.
+serial double build, the cross-host digest comparison, the `compare` job of
+`release.yml`, `verify --rebuild` on the hello-world fixture, or the
+`Cargo.lock` requirement.
 
 1. Open an issue labelled `P0` and `release-blocker` that names the failing job
    and the first difference (section 3).
@@ -163,4 +173,5 @@ hello-world fixture, or the `Cargo.lock` requirement.
    reviewed change to the pinned inputs in section 1 and updates this file in
    the same change.
 4. After the fix, run sections 3 and 4 again in full and record the green run in
-   the issue before closing it.
+   the issue before closing it. For `compare`, a trial run of `release.yml`
+   (manual dispatch with an empty `tag`) shows the result without a tag.

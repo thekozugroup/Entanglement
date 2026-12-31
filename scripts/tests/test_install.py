@@ -218,7 +218,9 @@ class Installer(unittest.TestCase):
 
     def test_skips_only_when_both_binaries_have_the_version(self):
         self.previous("1.2.3")
-        self.assertIn("already installed", self.install())
+        stderr = self.install()
+        self.assertIn("already installed", stderr)
+        self.assertIn("Only their version was checked", stderr)
         self.assertEqual(self.downloads(), [])
         (self.bin / "entangled").unlink()
         self.install()
@@ -396,6 +398,36 @@ class Installer(unittest.TestCase):
                 self.assertEqual(self.downloads(), [])
         self.with_cosign()
         self.assertIn("and cosign signature", self.install("--require-signature"))
+
+    def test_required_signature_does_not_accept_an_installed_version(self):
+        self.previous("1.2.3")
+        before = self.pair()
+        self.assertIn("cosign is not on PATH", self.install("--require-signature", expected=1))
+        self.assertEqual(self.downloads(), [])
+        self.assertEqual(self.pair(), before)
+        self.with_cosign()
+        self.assertIn("and cosign signature", self.install("--require-signature"))
+        self.assertEqual(self.pair(), self.new_pair())
+
+    def test_printed_verification_steps_are_complete(self):
+        lines = [line.strip() for line in self.install().splitlines()]
+        url = f"https://github.com/thekozugroup/Entanglement/releases/download/{TAG}/{ASSET}.tar.gz"
+        first = lines.index(f"curl -fsSLO {url}")
+        self.assertEqual(
+            lines[first : first + 6],
+            [f"curl -fsSLO {url}{suffix}" for suffix in ("", ".sha256", ".b3", ".sigstore", ".ed25519")]
+            + [f"ENTANGLE=TRUSTED ./scripts/verify-release.sh --release-key HEX {ASSET}.tar.gz"],
+        )
+        explanation = " ".join(lines[first + 6 :])
+        for part in (
+            "TRUSTED is the path of an 'entangle' you trusted before, not of the one just installed.",
+            "HEX is the release public key",
+            "replace --release-key HEX by --without-release-key",
+        ):
+            self.assertIn(part, explanation)
+        verifier = INSTALLER.with_name("verify-release.sh").read_text()
+        for option in ("--release-key", "--without-release-key"):
+            self.assertIn(f"\n    {option})\n", verifier)
 
     def test_the_sudo_advice_keeps_the_signature_check(self):
         if os.getuid() == 0:
