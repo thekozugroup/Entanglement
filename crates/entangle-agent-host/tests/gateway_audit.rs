@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 /// Answers everything with a result that holds the arguments.
 #[derive(Debug)]
@@ -230,4 +230,78 @@ async fn the_reason_of_a_refused_handshake_is_not_in_the_audit_file() {
     let text = std::fs::read_to_string(audit.path()).unwrap();
     assert!(text.contains("initialize was refused"), "{text}");
     assert!(!text.contains("s3cret"), "{text}");
+}
+
+/// The same for a remote server: neither the text of its refusal nor an
+/// unexpected content type gets into the file.
+#[tokio::test]
+async fn the_text_of_a_remote_server_is_not_in_the_audit_file() {
+    let refusal = |id: &Value| {
+        let error = json!({"code": -1, "message": "bad key s3cret"});
+        json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string()
+    };
+    let page = |_: &Value| "<html>".to_owned();
+    let refusal: (&str, fn(&Value) -> String) = ("application/json", refusal);
+    let page: (&str, fn(&Value) -> String) = ("text/html; s3cret", page);
+    for ((content_type, body), recorded) in [
+        (refusal, "initialize was refused"),
+        (page, "unexpected content-type"),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut s = tokio::io::BufReader::new(s);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    s.read_line(&mut line).await.unwrap();
+                    let line = line.trim().to_ascii_lowercase();
+                    if let Some(n) = line.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let mut request = vec![0; length];
+                s.read_exact(&mut request).await.unwrap();
+                let request: Value = serde_json::from_slice(&request).unwrap_or_default();
+                let body = body(&request["id"]);
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                s.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let audit = AuditFile::create(dir.path(), "sess-3", "codex", AuditOptions::default());
+        let audit = Arc::new(audit.unwrap());
+        let token = generate_bearer_token();
+        let remote = McpServerSpec::Http {
+            url,
+            headers: BTreeMap::new(),
+        };
+        let gw = Gateway::new(GatewayConfig {
+            bearer_token: token.clone(),
+            ..GatewayConfig::default()
+        })
+        .with_servers(BTreeMap::from([("r".to_owned(), remote)]))
+        .with_audit_sink(audit.clone())
+        .start()
+        .await
+        .unwrap();
+        let call =
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "t"}});
+        let status = send(&gw, "POST", "/mcp/r", &token, &call.to_string()).await;
+        assert_eq!(status, 200);
+        gw.shutdown().await;
+        server.abort();
+        let text = std::fs::read_to_string(audit.path()).unwrap();
+        assert!(text.contains(recorded), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+    }
 }
