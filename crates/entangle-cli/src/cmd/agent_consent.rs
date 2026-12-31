@@ -168,9 +168,11 @@ fn save(path: &Path, key: String, servers: BTreeMap<String, Approval>) -> Result
 /// credentials. As written when a variable's value decides on the address:
 /// the user has to see that, and there is no host to show instead.
 fn shown_url(url: &str) -> String {
-    use entangle_agent_host::{env_references, gateway::display_url};
+    use entangle_agent_host::gateway::display_url;
+    // A reference can hold `?` and `#` itself, so it counts from its start.
     let address = url.split(['?', '#']).next().unwrap_or(url);
-    if url::Url::parse(url).is_err() || !env_references(address).is_empty() {
+    let refers = ["${", "{env:"].iter().any(|open| address.contains(open));
+    if refers || url::Url::parse(url).is_err() {
         format!("{url:?}")
     } else {
         format!("{:?}", display_url(url))
@@ -696,6 +698,13 @@ mod tests {
             "${BASE:-https://h.example}/mcp",
             "https://${API_KEY}.h.example/",
             "https://h.example/{env:API_KEY}",
+            // `?` and `#` in a reference do not start the query.
+            "https://${X?:-evil.example/}mcp",
+            "https://good.example${X?:-.evil.example}/mcp",
+            "https://good.example${X#:-.evil.example}/mcp",
+            "https://good.example${X:-.evil.example/?}/mcp",
+            "https://good.example{env:X?}/mcp",
+            "https://good.example${X#}/mcp?k=${API_KEY}",
         ] {
             let line = describe("r", &remote(url));
             assert!(line.contains(&format!("url {url:?}")), "{line}");
