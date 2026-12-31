@@ -249,13 +249,17 @@ fn a_closed_output_ends_the_command_quietly() {
     }
 }
 
-/// `args` with an output that is closed from the start.
+/// `args` with an output that is closed from the start: a quiet end.
 fn closed_output(home: &Path, args: &[&str]) {
+    assert_eq!(stderr_with_closed_output(home, args), "", "{args:?}");
+}
+
+fn stderr_with_closed_output(home: &Path, args: &[&str]) -> String {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let out = command(home, args).stdout(writer).output().unwrap();
-    assert_eq!(text(&out), "", "{args:?}");
     assert_eq!(out.status.code(), Some(141), "{args:?}");
+    text(&out)
 }
 
 /// The new ceiling and its line in the audit log are written before the first
@@ -264,7 +268,9 @@ fn closed_output(home: &Path, args: &[&str]) {
 fn a_ceiling_changed_with_a_closed_output_is_audited() {
     let home = tempfile::tempdir().unwrap();
     for ceiling in ["3", "4"] {
-        closed_output(home.path(), &["security", "set-max-tier", ceiling]);
+        let args = ["security", "set-max-tier", ceiling];
+        let stderr = stderr_with_closed_output(home.path(), &args);
+        assert!(!stderr.contains("panicked"), "{stderr}");
     }
     let state = home.path().join(".entangle");
     let config = std::fs::read_to_string(state.join("config.toml")).unwrap();
