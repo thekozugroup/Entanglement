@@ -74,14 +74,12 @@ impl CheckResult {
 
 fn check_identity() -> CheckResult {
     let path = config::identity_path();
-    if !path.exists() {
-        return CheckResult::fail(
+    match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => CheckResult::fail(
             "identity",
             "missing",
             format!("{} not found — run `entangle init`", path.display()),
-        );
-    }
-    match std::fs::read_to_string(&path) {
+        ),
         Err(e) => CheckResult::fail("identity", "io error", format!("cannot read: {e}")),
         Ok(pem) => match IdentityKeyPair::from_pem(&pem) {
             Err(e) => CheckResult::fail("identity", "corrupt", format!("PEM parse failed: {e}")),
@@ -102,10 +100,10 @@ fn check_identity() -> CheckResult {
 fn check_identity_perms() -> CheckResult {
     use std::os::unix::fs::MetadataExt;
     let path = config::identity_path();
-    if !path.exists() {
-        return CheckResult::skip("identity-perms", "identity.key absent");
-    }
     match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            CheckResult::skip("identity-perms", "identity.key absent")
+        }
         Err(e) => CheckResult::warn(
             "identity-perms",
             "cannot stat",
@@ -302,10 +300,10 @@ fn one_line(e: &dyn std::fmt::Display) -> String {
 fn check_dir_perms() -> CheckResult {
     use std::os::unix::fs::MetadataExt;
     let dir = entangle_dir();
-    if !dir.exists() {
-        return CheckResult::skip("dir-perms", "~/.entangle/ absent");
-    }
     match std::fs::metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            CheckResult::skip("dir-perms", "~/.entangle/ absent")
+        }
         Err(e) => CheckResult::warn(
             "dir-perms",
             "cannot stat",
@@ -505,6 +503,11 @@ fn check_daemon_user(listens: Option<bool>) -> CheckResult {
 
 fn daemon_user(socket_owner: Option<u32>, running: bool) -> CheckResult {
     match socket_owner {
+        None if !running => CheckResult::warn(
+            "daemon-user",
+            "not known whether a daemon runs",
+            "this user may not look into the directory of the socket",
+        ),
         None => CheckResult::skip("daemon-user", "no daemon socket"),
         Some(uid) if !running => {
             let owner = match uid {

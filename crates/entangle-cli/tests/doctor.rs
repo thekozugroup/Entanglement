@@ -457,6 +457,46 @@ fn doctor_does_not_claim_a_daemon_behind_a_socket_it_may_not_use() {
     );
 }
 
+/// The state directory of another user, which this user may not enter, tells
+/// neither that no daemon runs nor that the identity is missing.
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_does_not_call_missing_what_it_may_not_see() {
+    use std::os::unix::{fs::MetadataExt as _, process::CommandExt as _};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".entangle");
+    fs::create_dir_all(&state).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(state.join("sock")).unwrap();
+    fs::write(state.join("identity.key"), "").unwrap();
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("entangle"));
+    if fs::metadata(&state).unwrap().uid() == 0 {
+        // Root may enter every directory: run as somebody else.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        cmd.uid(65534).gid(65534);
+    }
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = cmd
+        .arg("doctor")
+        .env("HOME", dir.path())
+        .current_dir(dir.path())
+        .output();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let text = String::from_utf8_lossy(&out.unwrap().stdout).into_owned();
+    let row = |name: &str| {
+        text.lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(name))
+            .expect(&text)
+    };
+    let reachable = row("daemon-reachable");
+    assert!(reachable.contains("Permission denied"), "{text}");
+    assert!(!reachable.contains("not running"), "{text}");
+    let user = row("daemon-user");
+    assert!(user.contains("not known whether a daemon runs"), "{text}");
+    let identity = row("identity");
+    assert!(identity.contains("Permission denied"), "{text}");
+    assert!(!identity.contains("entangle init"), "{text}");
+}
+
 /// A link whose target is missing is not "no file": the daemon does not start.
 #[cfg(unix)]
 #[test]
