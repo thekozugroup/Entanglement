@@ -3088,8 +3088,11 @@ audited and counted the same way.
   writing to its port is dropped). Without a network grant a plugin cannot
   open a socket at all; with one, an instance has at most 64 sockets open at a
   time, TCP and UDP together, and the next one fails with `new-socket-limit`
-  until the plugin closes one. A plugin that waits for a UDP reply is not told
-  that the peer refused its datagram: it needs a timer of its own, or it waits
+  until the plugin closes one. In the same way an instance has at most 256
+  files and directories open at a time, the directories of its storage grants
+  included; opening another one fails with `insufficient-memory`. A plugin that
+  waits for a UDP reply is not told that the peer refused its datagram: it needs
+  a timer of its own, or it waits
   until the invocation times out. `net.wan` host names are resolved by the
   daemon when an invocation starts — each distinct name once, all at the
   same time, bounded at 5 s and at half the invocation's timeout (a name
