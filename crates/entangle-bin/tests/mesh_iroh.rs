@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use entangle_bin::config::SchedulerConfig;
 use entangle_bin::diag;
 use entangle_bin::mesh::{build_router, scheduler_servers, RouterInputs};
-use entangle_bin::mesh_iroh::{start_endpoint, IrohServer, IrohSetup, StoreAdmission};
+use entangle_bin::mesh_iroh::{start_endpoint, IrohServer, IrohSetup, Slot, StoreAdmission};
 use entangle_bin::remote::capability_gate;
 use entangle_bin::state::{DaemonState, MeshDiagSources};
 use entangle_biscuits::templates::mint_mesh_peer;
@@ -28,6 +28,7 @@ fn loopback() -> SchedulerConfig {
     SchedulerConfig {
         bind: "127.0.0.1:0".into(),
         relay: false,
+        port_mapping: false,
         ..SchedulerConfig::default()
     }
 }
@@ -107,6 +108,41 @@ async fn the_endpoint_follows_the_peer_store_and_a_refusal_is_explained() {
     assert!(refused.contains("ENTANGLE-E0320"), "{refused}");
 }
 
+/// `mesh status` says whether the running endpoint asks the router for a port.
+#[tokio::test]
+async fn mesh_status_reports_port_mapping() {
+    let identity = IdentityKeyPair::generate();
+    let kernel = Arc::new(Kernel::new(KernelConfig::default(), Keyring::new()).unwrap());
+    let pool = WorkerPool::new();
+    let id = PeerId::from_public_key_bytes(identity.public().as_bytes());
+    let dispatcher = Dispatcher::new(pool.clone(), kernel.clone(), id);
+    let endpoint = Slot::default();
+    let state = DaemonState::new(
+        kernel,
+        Arc::new(dispatcher),
+        pool,
+        PeerStore::new(),
+        identity.clone(),
+        "node".into(),
+    )
+    .with_diag(MeshDiagSources {
+        iroh: endpoint.clone(),
+        ..MeshDiagSources::default()
+    });
+    let state = Arc::new(state);
+    let status = || async {
+        let request = r#"{"jsonrpc":"2.0","id":1,"method":"mesh/status","params":{}}"#;
+        let answer = entangle_bin::methods::dispatch(request, &state).await;
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert!(answer["result"].is_object(), "{answer}");
+        answer["result"]["port_mapping"].as_bool()
+    };
+    assert_eq!(status().await, None, "no endpoint runs");
+    let running = start_endpoint(&loopback(), &identity, None, true).await;
+    endpoint.set(Some(running.unwrap()));
+    assert_eq!(status().await, Some(false));
+}
+
 /// One node's [`IrohServer`] with only `"local"` enabled, and what it needs.
 struct Node {
     server: IrohServer,
@@ -147,7 +183,9 @@ impl Node {
             iroh: false,
             scheduler: SchedulerConfig {
                 bind: bind.into(),
-                relay: true, // ignored: relays are for "iroh" only
+                // Both ignored: they are for "iroh" only.
+                relay: true,
+                port_mapping: true,
                 ..SchedulerConfig::default()
             },
             identity: identity.clone(),
@@ -215,7 +253,8 @@ async fn a_lan_endpoint_exists_only_while_a_peer_is_trusted() {
     node.server.update().await;
     assert!(endpoint.get().is_some());
     assert_eq!(node.router.transports(), [TransportKind::Local]);
-    assert!(!endpoint.get().unwrap().config().allow_derp_relay);
+    let lan_only = endpoint.get().unwrap().config().clone();
+    assert!(!lan_only.allow_derp_relay && !lan_only.port_mapping);
 
     node.store.revoke(&other.id()).unwrap();
     node.server.update().await;

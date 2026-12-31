@@ -365,3 +365,38 @@ async fn a_refused_request_is_answered_unread() {
         assert_eq!(answer.expect("answered"), b"no");
     }
 }
+
+/// With a receive window, a peer that opens many streams nobody reads gets no
+/// further than that window.
+#[tokio::test]
+async fn a_receive_window_bounds_what_a_connection_can_send_unread() {
+    const WINDOW: usize = 64 * 1024;
+    let config = MeshIrohConfig {
+        alpn: ALPN_SCHEDULER.to_vec(),
+        receive_window: Some(WINDOW as u32),
+        ..MeshIrohConfig::loopback()
+    };
+    let server = MeshIroh::start(config, &IdentityKeyPair::generate())
+        .await
+        .unwrap();
+    let client = client().await;
+    let to = address(&server);
+    let both = async { tokio::join!(client.connect(&to), server.accept()) };
+    let (conn, inbound) = deadline("connect", both).await;
+    let (conn, _held) = (conn.unwrap(), inbound.unwrap().unwrap());
+
+    let chunk = vec![0u8; 8 * 1024];
+    let mut streams = Vec::new();
+    let mut sent = 0;
+    for _ in 0..50 {
+        let mut stream = conn.open_stream().await.unwrap();
+        // The peer grants no more credit, so this write never ends.
+        let write = tokio::time::timeout(Duration::from_secs(2), stream.send(&chunk));
+        if write.await.is_err() {
+            break;
+        }
+        sent += chunk.len();
+        streams.push(stream);
+    }
+    assert!(sent > 0 && sent <= WINDOW, "sent {sent} bytes unread");
+}

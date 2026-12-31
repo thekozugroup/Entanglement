@@ -183,6 +183,7 @@ async fn status(json: bool) -> anyhow::Result<()> {
                     transports_active: Vec::new(),
                     seen_peer_count: 0,
                     trusted_peer_count: 0,
+                    port_mapping: None,
                 }
             } else {
                 return Err(daemon_not_running_error());
@@ -207,6 +208,12 @@ async fn status(json: bool) -> anyhow::Result<()> {
     println!("transports_active:   {}", transports);
     println!("seen_peer_count:     {}", result.seen_peer_count);
     println!("trusted_peer_count:  {}", result.trusted_peer_count);
+    let port_mapping = match result.port_mapping {
+        Some(true) => "on (the router is asked to forward a port)",
+        Some(false) => "off",
+        None => "off (the QUIC endpoint is not running)",
+    };
+    println!("port_mapping:        {port_mapping}");
 
     Ok(())
 }

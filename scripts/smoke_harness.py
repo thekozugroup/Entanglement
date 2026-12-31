@@ -329,11 +329,14 @@ class Node:
 def pair(first, second, timeout=60):
     """Pair two profiles through the copy-paste channel of `entangle pair`, so
     that each holds the other's key and capability token. Both processes stay
-    up while the three blobs are exchanged."""
+    up while the four blobs are exchanged. `first` shows the code. It has no
+    terminal, so `--yes` agrees for its user; `second` agrees with the code."""
     sandbox = first.sandbox
     work = sandbox.dir / f"pairing-{first.name}-{second.name}"
     work.mkdir()
-    request, accept, finalize = (work / name for name in ("request", "accept", "finalize"))
+    request, accept, finalize, grant = (
+        work / name for name in ("request", "accept", "finalize", "grant")
+    )
 
     def start(node, log, *args):
         with log.open("wb") as err:
@@ -359,8 +362,11 @@ def pair(first, second, timeout=60):
     def content(path):
         return path.read_text().strip() if path.exists() else ""
 
-    def answer(proc, blob, log):
+    def answer(proc, blob):
         proc.stdin.write((blob + "\n").encode())
+        proc.stdin.flush()
+
+    def end(proc, log):
         proc.stdin.close()
         try:
             proc.wait(timeout=timeout)
@@ -373,6 +379,7 @@ def pair(first, second, timeout=60):
     initiator = start(
         first,
         first_log,
+        "--yes",
         "--emit-request-file",
         str(request),
         "--emit-finalize-file",
@@ -394,8 +401,14 @@ def pair(first, second, timeout=60):
         str(request),
         "--emit-accept-file",
         str(accept),
+        "--emit-grant-file",
+        str(grant),
         "--code",
         code,
     )
-    answer(initiator, until(lambda: content(accept), responder, second_log), first_log)
-    answer(responder, content(finalize), second_log)
+    answer(initiator, until(lambda: content(accept), responder, second_log))
+    answer(responder, until(lambda: content(finalize), initiator, first_log))
+    end(responder, second_log)
+    # Written before the responder ended.
+    answer(initiator, content(grant))
+    end(initiator, first_log)

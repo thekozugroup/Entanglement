@@ -92,5 +92,8 @@ entangle-broker   = { workspace = true }
 # Mint and verify real capability tokens in the pairing / peers / backup
 # tests (already in the graph via entangle-scheduler).
 entangle-biscuits = { workspace = true }
+# A relay server in the test process, for `tests/pair.rs`. The same crate and
+# feature as in `entangle-mesh-iroh`.
+iroh-relay        = { version = "1.0", default-features = false, features = ["server"] }
 # `tests/operator_obs.rs` emits plugin output the way a wasm plugin does.
 entangle-host     = { workspace = true }

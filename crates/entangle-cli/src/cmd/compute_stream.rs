@@ -48,6 +48,10 @@
 //! * `iroh` — the peer has a long address (`--peer <key>@host:port`, or its
 //!   `[scheduler] peers` entry), as before.
 //!
+//! The endpoint has the key of the node, and a relay keeps one connection for
+//! a key, the newest. So while the daemon of this node runs, this command
+//! uses direct addresses only and leaves the relay to the daemon.
+//!
 //! Without `--peer`, `--allow-local` runs the plugin in this process — the
 //! same protocol over an in-memory stream, chunks signed by the node
 //! identity (or a throwaway key if there is none).
@@ -68,7 +72,7 @@ use entangle_mesh_iroh::{
 use entangle_mesh_tailscale::{
     LivenessSnapshot, MeshTailscale, MeshTailscaleConfig, StaticAllowlist as TailnetAllowlist,
 };
-use entangle_peers::PeerStore;
+use entangle_peers::{PeerStore, TrustedPeer};
 use entangle_runtime::Kernel;
 use entangle_scheduler::stream::{
     ChunkPoll, StreamError, StreamHandle, StreamOptions, StreamServer, TRUSTED_EXECUTOR_HINT,
@@ -389,6 +393,13 @@ impl Routing {
                 .contains(&TransportKind::Tailscale)
     }
 
+    /// The address `peer` sent while pairing, if its relay may be used: for a
+    /// peer without an entry in `[scheduler] peers`, as for the daemon.
+    fn paired_address(&self, peer: &TrustedPeer) -> Option<IrohPeer> {
+        let sent = peer.address.as_deref().filter(|_| self.relay)?;
+        IrohPeer::sent_by(peer.peer_id, sent, &self.relay_urls)
+    }
+
     /// Whether `iroh` may carry a stream to `peer`, whose long address is
     /// `address`.
     fn wants_iroh(&self, peer: &PeerId, address: Option<&IrohPeer>) -> bool {
@@ -436,12 +447,14 @@ impl Dialers {
 }
 
 /// Start what `routing` can use to reach `peer` (see the module docs).
+/// `daemon_runs`: the daemon of this node has the place at the relay.
 async fn start_dialers(
     identity: &IdentityKeyPair,
     store: &PeerStore,
     routing: &Routing,
     peer: PeerId,
     address: Option<&IrohPeer>,
+    daemon_runs: bool,
 ) -> Dialers {
     let mut dialers = Dialers::default();
     let tailnet = async {
@@ -483,7 +496,7 @@ async fn start_dialers(
     if routing.wants_iroh(&peer, address) || lan_route {
         let config = MeshIrohConfig {
             alpn: ALPN_STREAM.to_vec(),
-            allow_derp_relay: routing.relay,
+            allow_derp_relay: routing.relay && !daemon_runs,
             relay_urls: routing.relay_urls.clone(),
             ..MeshIrohConfig::default()
         };
@@ -492,6 +505,14 @@ async fn start_dialers(
             Err(e) => dialers
                 .notes
                 .push(format!("iroh: the endpoint did not start: {e}")),
+        }
+        let relay = address.and_then(|a| a.relay.as_ref());
+        if let (true, true, Some(relay)) = (daemon_runs, routing.relay, relay) {
+            dialers.notes.push(format!(
+                "iroh: the relay {relay} was not used, only direct addresses, because the daemon \
+                 of this device runs and keeps its own connection to a relay; without a direct \
+                 path, stop the daemon while this command runs"
+            ));
         }
     }
     dialers
@@ -713,6 +734,7 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
     let (peer, address) = resolve_target(spec, &routing)?;
     let store = PeerStore::open(config::entangle_dir().join("peers.toml"))?;
     let record = store.require_executor(&peer)?;
+    let address = address.or_else(|| routing.paired_address(&record));
     // The Open carries a per-request attenuation of the token the peer
     // minted for this node while pairing (`peers.toml`).
     let tokens = StaticTokens::new();
@@ -730,7 +752,17 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
              `entangle pair`"
         ),
     }
-    let dialers = start_dialers(&identity, &store, &routing, peer, address.as_ref()).await;
+    // Only a node that uses relays has a place at one to keep.
+    let daemon_runs = routing.relay && config::daemon_runs().await;
+    let dialers = start_dialers(
+        &identity,
+        &store,
+        &routing,
+        peer,
+        address.as_ref(),
+        daemon_runs,
+    )
+    .await;
     let local = PeerId::from_public_key_bytes(identity.public().as_bytes());
     let opened = match stream_router(local, &routing, address.as_ref(), &dialers, tokens) {
         Some(router) => open_routed(&router, peer, task)
@@ -1083,6 +1115,68 @@ mod tests {
             (other, None)
         );
         assert!(resolve_target("nonsense", &routing).is_err());
+    }
+
+    #[test]
+    fn an_address_from_pairing_is_used_if_its_relay_may_be() {
+        let key = [7u8; 32];
+        let mut peer = TrustedPeer::new(
+            PeerId::from_public_key_bytes(&key),
+            hex::encode(key),
+            "p".into(),
+        );
+        let routing = |scheduler: &str| {
+            let text = format!("[mesh]\ntransports = [\"iroh\"]\n[scheduler]\n{scheduler}");
+            Routing::from_config(&toml::from_str(&text).unwrap()).unwrap()
+        };
+        assert_eq!(routing("").paired_address(&peer), None);
+        let sent = format!(
+            "{}@192.0.2.1:5000?relay=https://a.example/",
+            hex::encode(key)
+        );
+        peer.address = Some(sent.clone());
+        let used = |scheduler: &str| routing(scheduler).paired_address(&peer);
+        let kept = used("relay_urls = [\"https://a.example\"]").map(|p| p.to_node_addr());
+        assert_eq!(kept.as_deref(), Some(sent.as_str()));
+        assert!(used("").is_none(), "not a public relay");
+        assert!(used("relay_urls = [\"https://b.example\"]").is_none());
+        assert!(used("relay = false").is_none());
+        let public = entangle_mesh_iroh::public_relays()[0].to_string();
+        peer.address = Some(sent.replace("https://a.example/", &public));
+        let used = |scheduler: &str| routing(scheduler).paired_address(&peer);
+        assert!(used("").is_some());
+        assert!(used("relay = false").is_none());
+    }
+
+    /// Beside a daemon the endpoint uses no relay, and the user learns that
+    /// if the stream cannot be opened.
+    #[tokio::test]
+    async fn the_relay_is_left_to_a_running_daemon() {
+        let text = "[mesh]\ntransports = [\"iroh\"]\n[scheduler]\n\
+                    relay_urls = [\"http://127.0.0.1:9\"]\n";
+        let routing = Routing::from_config(&toml::from_str(text).unwrap()).unwrap();
+        let (id, store) = (IdentityKeyPair::generate(), PeerStore::new());
+        let relay = parse_relay_url("http://127.0.0.1:9").unwrap();
+        let direct = IrohPeer::new([7; 32], "127.0.0.1:9".parse().unwrap());
+        let relayed = direct.clone().with_relay(relay);
+        for (address, daemon_runs, uses_relays, told) in [
+            (&relayed, false, true, false),
+            (&relayed, true, false, true),
+            (&direct, true, false, false),
+        ] {
+            let peer = address.peer_id;
+            let dialers =
+                start_dialers(&id, &store, &routing, peer, Some(address), daemon_runs).await;
+            let config = dialers.iroh.as_ref().expect("an endpoint").config();
+            assert_eq!(config.allow_derp_relay, uses_relays);
+            let notes = dialers.notes.join("; ");
+            assert_eq!(
+                notes.contains("the daemon of this device runs"),
+                told,
+                "{notes}"
+            );
+            dialers.shutdown().await;
+        }
     }
 
     #[test]

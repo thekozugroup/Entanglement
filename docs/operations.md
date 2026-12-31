@@ -198,6 +198,7 @@ service_name = "entangled"
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
 | `[mesh]` | `multi_node` | bool | `false` | When `true`, the daemon requires at least one trusted peer in `peers.toml` **before it will start**. See §5 for the exact failure. |
 | `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, `peers`, `relay`, `relay_urls` configure the QUIC endpoint of `local` and `iroh`, §20.) |
+| `[scheduler]` | `port_mapping` | bool | `true` | Daemon-only. Ask the router to forward a UDP port to the QUIC endpoint (UPnP, PCP, NAT-PMP), so that peers in other networks can reach it directly (§20). Only with `"iroh"` in `[mesh] transports`. `entangle mesh status` shows whether it is on. |
 | `[scheduler]` | `speculation`, `speculation_delay_ms`, `speculation_factor`, `speculation_min_samples`, `speculation_floor_ms` | `"off"`/`"fixed"`/`"median"`, integer ≥ 1, float > 1, integer, integer | `"off"`, `10000`, `3.0`, `5`, `1000` | Daemon-only (settable with `entangle config set scheduler.<key>`). Speculative backup copies of slow remote attempts (§11, *Failure handling*): `fixed` starts a backup once an attempt has run `speculation_delay_ms`; `median` once it has run `speculation_factor` × the median of that plugin's last 32 successful attempts on this node (after `speculation_min_samples`, never before `speculation_floor_ms`). **Off by default**: a backup is a second execution on another machine. |
 | `[scheduler]` | `rtt_probe_interval_secs` | integer | `60` | Daemon-only. Seconds between rounds of round-trip-time probes to live workers (at most 16 per round, 4 at a time, 2 s each); placement uses the measured RTT for 10 minutes (a probe with no answer counts as the 2 s probe timeout, so a worker that stops answering ranks behind those that answer), else — for a worker not yet probed — the advertised constant (5 ms LAN, 20 ms tailnet). `0` disables the probes. |
 | `[metrics]` | `enabled`, `listen`, `allow_non_loopback` | bool, `ip:port`, bool | `false`, `127.0.0.1:9464`, `false` | Prometheus scrape endpoint (§14). A non-loopback `listen` is refused (`ENTANGLE-E0656`) unless `allow_non_loopback = true`. |
@@ -405,7 +406,7 @@ so you can fix it before restarting the daemon.
 **Fix:** pair at least one device first —
 
 ```bash
-entangle pair              # initiator side; run `entangle pair --responder` on the peer
+entangle pair              # shows a code; enter it on the other device: `entangle pair <code>`
 ```
 
 — which persists a trusted peer to `peers.toml`, then start (or restart) the
@@ -446,7 +447,8 @@ canonical range table, maintained in
 | E0560–E0579 | `entangle image` (see §32): unusable arguments or no photos (E0560), unusable output directory (E0561), unreadable image (E0562), image over the size limits (E0563), a file is in the way of the result (E0564), no RAW converter installed (E0565), the RAW converter failed or could not be sandboxed (E0566), plugin not loaded or ambiguous (E0567), no machine could process a tile (E0568), a machine answered with something else than the tile (E0569), another run uses the output directory (E0570), some photos were not processed (E0571), a file could not be read or written (E0572) |
 | E0580–E0599 | Local inference server (`entangle_inference::InferenceError`; see §33): invalid `[runtime.inference]` settings (E0580–E0583), refused requests (E0584–E0587), no usable answer from the server (E0588–E0591), time limit (E0592), output not taken (E0593), server of another local user (E0594) |
 | E0600–E0699 | Agent-host adapter (`entangle-agent-host`), except E0603–E0609: the local RPC between `entangle` and `entangled` |
-| E0700–E0719 | OS-sandbox engagement (`entangle-sandbox`) — see §12 |
+| E0700–E0706, E0719 | OS-sandbox engagement (`entangle-sandbox`) — see §12 |
+| E0707–E0718 | Pairing, once both devices proved that they know the code (`entangle_pairing::ConfirmError`; E0707–E0712 in use) — see §28 |
 | E0720–E0739 | Native-plugin supervisor (`entangle-sandbox`) — see §12 |
 | E0740–E0749 | Native-plugin staging / storage (`entangle-runtime::native`) |
 | E0750–E0779 | Operator safety UX: shell wrappers and `max_tier_allowed` lowering (`entangle-cli`, `entangle-bin`) — see §15, §16 |
@@ -503,6 +505,12 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0630`, `E0640` | Retired `NotImplemented` codes for `mesh.iroh` and `mesh.tailscale`; both transports are implemented. |
 | `ENTANGLE-E0651`–`E0654` | OTLP trace export: invalid `[telemetry.otlp]` endpoint (E0651; `https://` is not supported), empty `service_name` (E0652), an out-of-range exporter setting (E0653), the export thread could not start (E0654). `E0650` is retired. See §14. |
 | `ENTANGLE-E0655`–`E0657` | Metrics endpoint: `[metrics] listen` is not an `ip:port` (E0655), a non-loopback `listen` without `allow_non_loopback = true` (E0656), the socket could not be bound (E0657). See §14. |
+| `ENTANGLE-E0707` | Pairing: the other device speaks another version of the pairing protocol. Nothing was stored; install the same version on both (§28). |
+| `ENTANGLE-E0708` | Pairing: the user of the other device said no. Nothing was stored. |
+| `ENTANGLE-E0709` | Pairing: the two users did not both answer within 300 s. Nothing was stored. |
+| `ENTANGLE-E0710` | Pairing: the other device went away, was stopped, gave up or sent an invalid message before the end. This device stored nothing, and its token, if it was sent, is revoked. |
+| `ENTANGLE-E0711` | Pairing: this device could not record its token (then nothing was sent) or could not store the other device (then its token is revoked). The message says why. |
+| `ENTANGLE-E0712` | Pairing: only on the device that showed the code. It stored the other device, which did not confirm the same. Pair the two again: until then each may refuse the requests of the other, also if they were paired before and `entangle peers list` shows them on both (§28). To give up instead, run `entangle peers remove <id>` here. |
 | `ENTANGLE-E0750` | Daemon refused `security/apply-max-tier`: the new ceiling would unload plugins and the caller did not authorise unloading (§16). |
 | `ENTANGLE-E0751` | A shell rc file has a damaged or duplicated wrapper block; run `entangle wrapper repair` (§15). |
 | `ENTANGLE-E0752` | `max_tier_allowed` outside 1..=5 (argument or `config.toml`) (§16). |
@@ -2388,7 +2396,11 @@ Being its own process, it starts only what that order can use for the peer:
   loopback and serves nothing;
 * `iroh`: when the peer has a long address — `--peer <key>@host:port` or its
   `[scheduler] peers` entry — whether or not `"iroh"` is listed. Relays are
-  used only when it is listed.
+  used only when it is listed, and only while the daemon of this node does not
+  run: the command dials with the key of the node, and a relay keeps one
+  connection for a key. Beside a daemon it uses direct addresses only, and if
+  the stream then cannot be opened the error says so. To stream over a relay,
+  stop the daemon first.
 
 `--peer` may therefore be a bare peer id that only the tailnet or the LAN
 knows. With `--json` the final status object names the `transport` that
@@ -2858,8 +2870,17 @@ interface).
   no port. Pairing opens it and revoking the last peer closes it, each within
   a few seconds and without a restart. Closing it also ends the work that
   still runs on it, in both directions. A `peers.toml` that cannot be read or
-  parsed does not close it (§21a). Relays are never used then, and
-  `[scheduler] relay`, `relay_urls` and `peers` have no effect.
+  parsed does not close it (§21a). Relays are never used then, the router
+  is asked for nothing, and `[scheduler] relay`, `relay_urls`, `port_mapping`
+  and `peers` have no effect.
+
+What the endpoint contacts besides its peers: with `"local"` only, nothing.
+With `"iroh"`, the relays it may use (`[scheduler] relay`), to stay connected to
+the nearest one, and the router of the network, which it asks to forward a UDP port
+(`[scheduler] port_mapping`). A router may keep the forwarding for a while
+after the daemon has stopped. With both settings `false` the endpoint contacts
+its peers only. Commands that open an endpoint of their own (`entangle pair`,
+`entangle compute stream`) never ask the router.
 
 **Peer addresses.** An entry of `[scheduler] peers` is `<public key>@<host>:<port>`,
 as `entangle diag mesh` prints it on the other device. The host is an IPv4
@@ -2886,8 +2907,20 @@ relay_urls = ["https://relay.example"]   # your own relay; empty: the public one
 * The address names the relay the peer was connected to when you copied it.
   With several relays a device may choose another one later, for example after
   it moves. With one relay in `relay_urls` it cannot.
-* Neither `entangle pair` nor the mDNS announcement passes the relay on. Copy
-  the address by hand.
+* Two devices that both use relays learn each other's address with the relay
+  when they pair over the network (§28), and use it without an entry in
+  `[scheduler] peers`. `peers.toml` keeps it (`address`). With an entry, the
+  relay is added if the entry has none. If the peer moves to another relay
+  later, pair again, or put its new address into `[scheduler] peers`.
+* An address that a peer sent is used only if its relay is one that this node
+  may use: one of `relay_urls`, compared as a whole URL, or without that setting
+  one of the public relays of n0 that this version knows. It must name an IP
+  address, not a host name. If the peer uses a relay of its own, add that relay
+  to `relay_urls` here, with every other relay this node should use, or write
+  the address of the peer into `[scheduler] peers`. An address in
+  `[scheduler] peers` is used as it is.
+* The mDNS announcement and the copy-paste channel of `entangle pair` do not
+  pass the relay on: copy the address by hand.
 * What the operator of a relay can see: the IP address and the public key of
   each device that is connected to it, which devices exchange data over it, and
   when and how much. The device is connected, and so visible, even while it
@@ -3136,7 +3169,8 @@ a biscuit capability token (spec §6.6). Control frames (cancel, heartbeat)
 carry none, since they never execute anything.
 
 **Pairing mints them.** `entangle pair` (spec §6.3 step 4) exchanges a
-`mesh.peer` token each way after both sides confirm: the peer holds a token
+`mesh.peer` token each way after both sides confirm (on the copy-paste channel
+see §28): the peer holds a token
 rooted at *this* node's identity key naming it as holder, and this node holds
 one rooted at the peer's key. Both are stored in `~/.entangle/peers.toml`
 (the token this node presents, and the revocation ids of the token it
@@ -3716,9 +3750,9 @@ Colour (headings, `warning:`) is used only on a terminal, never with
 ## 28. Pairing
 
 ```bash
-entangle pair --print-code       # this device shows a code and waits (same as --responder)
+entangle pair                    # this device shows a code and waits (also: --print-code, --responder)
 entangle pair 734-291            # the other device enters it (finds the first over mDNS)
-entangle pair --peer <pubkey-hex>@<host>:<port> --code 734-291   # across networks, no mDNS
+entangle pair --peer <address>   # by an address the first one prints, no mDNS; asks for the code
 entangle pair --manual           # copy-paste blobs, no network at all
 entangle diag pair [--json]      # what pairing can use on this host
 ```
@@ -3728,27 +3762,132 @@ the full SHA-256 fingerprint (`SHA256:<64 hex>`), this device's label
 (`[node] label`, else the host name; `--display-name` overrides it), a QR code
 (Unicode half blocks, carrying `entangle:pair?code=…&sha256=…`; omitted on
 `TERM=dumb` or with `--no-qr`, the hex line carries the same information) and
-the direct addresses for `--peer`. After the exchange each side shows the
-other's short and SHA-256 fingerprints; compare them with the other screen
-before confirming.
+the direct addresses for `--peer`.
+
+**Both users decide.** After the code was checked, each device shows the
+other's name and its short and SHA-256 fingerprints and asks whether they match
+the other screen. Only two yes answers pair the devices. `--yes` answers for
+you; without it and without a terminal the command refuses at once, before it
+shows a code or connects.
+
+- If one user says no, the other device ends its question at once
+  (`ENTANGLE-E0708`), and neither stores anything. The same holds if one
+  command is stopped with Ctrl-C (`E0710`) or if not both answer within 300 s
+  (`E0709`).
+- After two yes answers each device makes the capability token for the other
+  (§21), writes its revocation ids to `peers.toml`, and only then sends it. If
+  anything fails after that, the token is revoked. If the command is killed at
+  that moment, `entangle peers list` shows the device as `revoked`:
+  `entangle peers remove <id>` revokes the token, and so does the next pairing
+  with that device.
+- The device that showed the code stores first. If the other one then cannot
+  store, the first reports `ENTANGLE-E0712` and keeps its entry. Pair again in
+  that case, also if the two were paired before: a device that stores a pairing
+  revokes the token it had issued to the other one earlier, so each of the two
+  may refuse the requests of the other until a pairing ends well. A pairing that
+  ends before the first device has stored leaves an earlier one as it was.
+- A code is used up by the first device that enters it, also if that pairing is
+  then rejected. Show a new one with `entangle pair --print-code`.
+
+On the copy-paste channel (`--manual`; the steps are in
+[tutorial.md §11](tutorial.md#11-pair-a-second-device)) the device that enters
+the code agrees by entering it, and the other one is asked (or needs `--yes`)
+before it writes the FINALIZE blob. Tokens travel in the last two blobs,
+FINALIZE and GRANT, under the same rules: Ctrl-C while the command waits for
+the GRANT blob, or hands one out, revokes the token of this device too. If the
+other device runs an older version that prints no GRANT blob, its token arrives
+earlier and the pairing still works. An older version cannot read a GRANT blob:
+it then holds no token of this device, which `entangle peers list` shows there;
+upgrade it and pair again.
+
+Over the network both devices need the same version of the pairing protocol.
+With another one nothing is stored (`ENTANGLE-E0707`).
+
+**On a tailnet.** With `mesh.tailscale` enabled on both devices (`entangle
+config set mesh.tailscale.enabled true`) they find each other there as on the
+LAN:
+
+- The device that shows a code answers on TCP port 41644 at its tailnet
+  addresses (all interfaces, or `[mesh.tailscale] bind-ip`; other sources are
+  closed unread) with its name, version and pairing port, and its code screen
+  has a direct address with the tailnet IP. The port is fixed. If it is taken,
+  or `tailscale` is missing, older than 1.62.0 or logged out, a warning says so
+  and pairing goes on without the search.
+- The device that enters the code asks the online nodes of the tailnet and
+  browses the LAN at the same time. In the list, `(tailnet)` marks a device
+  that was found only there. With `--yes` such a device is not used unless
+  `--peer` names it by address or peer id, because nobody compares the
+  fingerprints then, and a tailnet may be shared with other people.
+- The pairing itself runs over QUIC to the tailnet address. A Tailscale ACL
+  must allow TCP 41644 and the UDP port of the pairing endpoint (random; fix it
+  with `--bind 0.0.0.0:<port>`) on the device that shows the code.
+- Every node that the ACL lets connect can learn that the device is waiting to
+  pair, with its name and public key, as every host on the LAN can over mDNS.
+  Neither the question nor the answer contains anything about the code.
+
+Without `mesh.tailscale` no `tailscale` command is run.
+
+**Across networks, and relays.** `entangle pair` uses the relays that the
+daemon would use (§20), and prints which:
+
+- With `"iroh"` in `[mesh] transports` and `[scheduler] relay = true` it
+  connects to one relay: a public one of n0, or one of `relay_urls` if that is
+  set. The code screen then has an address with a `?relay=<url>` part, which
+  the other device can enter with `--peer` from any network. The other
+  device must be allowed to use that relay by its own settings (a public relay
+  of n0 without `relay_urls`, else one of those), otherwise it tries the direct
+  address only and says so. If no relay answers within 5 s, the addresses are
+  shown without one.
+- With `relay = false`, or without `"iroh"` in `transports` (as on a fresh
+  installation), no relay is contacted. Both devices then need a direct UDP
+  path to each other: the same LAN, a forwarded port, or a tailnet. To use
+  relays: `entangle config set mesh.iroh.enabled true`.
+- After two yes answers a device that is connected to a relay sends the other
+  one its address with that relay, so that the two daemons reach each other
+  later from any network (§20). This also holds if they paired over a direct
+  address. The device that enters the code waits for its relay if necessary, at
+  most until 5 s after it began to connect. The port in the address is that of
+  `[scheduler] bind` if that is fixed; if not, only the relay leads to the
+  daemon. An address with a relay that this node may not use is not stored, and
+  a note says so.
+- While the daemon of this device runs, pairing uses the relay with a temporary
+  key, and says so. A relay keeps one connection for a key, and the one for the
+  key of the device belongs to the daemon. The code screen then has a line of
+  its own, `Over a relay:`, with an address that is valid for this code only. It
+  is served by a second endpoint on a random UDP port. The direct addresses, and
+  what mDNS and the tailnet announce, keep the key of the device and `--bind`.
+  Each device proves the key of its node inside the exchange, with a signature
+  that covers the code and the keys of this connection, and that node key is
+  what the fingerprints show and what is stored. The address that the other
+  device gets for later is the daemon's own.
+- If `config.toml` cannot be read, no relay is used, and a warning says so.
+- Pairing never asks the router to forward a port.
 
 **Failure modes** (spec §6.3), each with a stable code:
 
 - *Code expired* (`ENTANGLE-E0886`): the device that showed it says no device
   paired in time; the device that typed it says "code expired; ask <device> to
   run `entangle pair --print-code` again". Both name the command that makes a
-  new code.
+  new code. The device that showed the code goes on answering for as long as
+  the code was valid, at most 60 s, so that it can tell a late device; one that
+  comes even later cannot reach it (`ENTANGLE-E0888`).
 - *Fingerprint mismatch* (`ENTANGLE-E0887`): see below.
 - *No reachability* (`ENTANGLE-E0888`): the error lists each transport tried —
-  the mDNS browse (`mesh.local`), the QUIC dial (`mesh.iroh`, direct UDP and,
-  unless disabled, relay fallback) with its addresses — and why each failed,
-  says that the tailnet is not searched (pass the tailnet address the other
-  device prints to `--peer`), and suggests `entangle diag pair`.
+  the mDNS browse (`mesh.local`), the QUIC dial (`mesh.iroh`, direct UDP and
+  the relay in the address, if it may be used) with its addresses, and the
+  search of the tailnet — and why each failed. It says what to do if the
+  network blocks UDP (install Tailscale on both devices), if no relay may be
+  used, and that the code may have expired, and suggests `entangle diag pair`.
+
+The output holds the lines of `entangle` only. For the log lines of the network
+libraries set `RUST_LOG`, for example `RUST_LOG=warn`.
 
 Every attempt is recorded (`~/.entangle/pairing-attempts.json`, last 20, no
-codes or tokens). `entangle diag pair` needs no daemon; it checks, live:
+codes or tokens) with its outcome: `paired`, `failed`, `not-confirmed` (this
+user said no), `rejected` (the other one did), `timed-out` or `not-finished`.
+`entangle diag pair` needs no daemon; it checks, live:
 mDNS browsing, a QUIC endpoint bound as `entangle pair` would (its addresses
-and whether relay fallback is on), the tailnet (state, version against the
+and the relays it may use), the tailnet (state, version against the
 1.62.0 floor, profiles), the transports in `config.toml` and the pairing port,
 shows the last attempts with what each tried, and prints hints (`--no-mdns`
 skips the browse, `--bind` the endpoint address, `--json` for scripts).
@@ -3758,9 +3897,8 @@ skips the browse, `--bind` the endpoint address, `--json` for scripts).
 `ENTANGLE-E0887` means the identity at the other end of the pairing is not
 the one it should be. It is raised when:
 
-- the device that answered authenticated with a different key from the one
-  announced or dialled (the transport proves who holds the key; the pairing
-  messages must name that same key), or
+- the device that answered has another key than the one that was announced or
+  dialled, or
 - you answered *no* to "Do both fingerprints match the other device's
   screen?".
 
@@ -3770,8 +3908,8 @@ mismatch most likely means something between the two devices answered in the
 other device's place — a man-in-the-middle on the rendezvous (another host on
 the LAN answering the mDNS browse, or a hostile relay or tailnet node) — or
 that you typed the code into a different device than the one showing it.
-Nothing was stored on this device; a capability token this device sent during
-the attempt is revoked.
+Nothing was stored on either device, and no capability token was sent: that
+happens only after both users have said yes.
 
 **What to do.**
 
@@ -3781,9 +3919,7 @@ the attempt is revoked.
 2. Pair over a path you control: `entangle pair --peer <pubkey-hex>@<ip>:<port>`
    with the address printed on the other device's screen (the key in it is
    pinned), or `entangle pair --manual` (copy-paste, no network).
-3. If the other device already recorded this pairing, remove it there:
-   `entangle peers remove <peer-id>`.
-4. If it keeps happening on one network, treat that network as hostile.
+3. If it keeps happening on one network, treat that network as hostile.
 
 ---
 
@@ -3808,7 +3944,9 @@ a prescriptive hint: the
 literal `entangle config set mesh.<transport>.enabled true` for each transport
 this node lacks, a configured transport that is not running, a stopped
 tailnet (`tailscale up`), the `[scheduler] peers` address `mesh.iroh` needs,
-or asking the peer to enable one of this node's transports.
+installing Tailscale on both devices if a network between them blocks UDP (when
+`mesh.tailscale` does not run here), or asking the peer to enable one of this
+node's transports.
 
 Transport bridging is not supported (deferred; spec §6.4 "Opt-in bridging"):
 a peer that shares no transport with this node cannot be reached through a

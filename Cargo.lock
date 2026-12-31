@@ -1786,6 +1786,7 @@ dependencies = [
  "entangle-signing",
  "entangle-types",
  "hex",
+ "iroh-relay",
  "png",
  "predicates",
  "rand_core 0.6.4",
@@ -1999,15 +2000,18 @@ dependencies = [
 name = "entangle-pairing"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "blake3",
  "entangle-biscuits",
  "entangle-mesh-iroh",
  "entangle-mesh-local",
+ "entangle-mesh-tailscale",
  "entangle-peers",
  "entangle-signing",
  "entangle-types",
  "hex",
  "iroh",
+ "iroh-relay",
  "rand_core 0.6.4",
  "regex",
  "serde",

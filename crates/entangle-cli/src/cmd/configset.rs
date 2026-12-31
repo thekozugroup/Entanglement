@@ -454,6 +454,14 @@ pub const KEYS: &[KeySpec] = &[
         "relay servers to use (https:// URLs); empty: the public relays of n0",
     ),
     plain(
+        "scheduler.port_mapping",
+        &["scheduler"],
+        "port_mapping",
+        Kind::Bool,
+        R,
+        "ask the router to forward a UDP port (UPnP, PCP, NAT-PMP; mesh.iroh only)",
+    ),
+    plain(
         "scheduler.spot_check_probability",
         &["scheduler"],
         "spot_check_probability",

@@ -756,7 +756,10 @@ fn print_firewall_notes(transports: &[String]) {
                 "  mesh.local      UDP 5353 (mDNS multicast) and the UDP port of [scheduler] bind, \
                  on the LAN interface"
             ),
-            "iroh" => println!("  mesh.iroh       the UDP port of [scheduler] bind"),
+            "iroh" => println!(
+                "  mesh.iroh       the UDP port of [scheduler] bind (the daemon asks the router to \
+                 forward it; `entangle config set scheduler.port_mapping false` stops that)"
+            ),
             "tailscale" => println!(
                 "  mesh.tailscale  nothing on the host firewall: TCP {} arrives over the tailnet \
                  (restrict it with a Tailscale ACL, below)",
@@ -775,6 +778,12 @@ fn print_firewall_notes(transports: &[String]) {
         "  pairing         a random UDP port, shown by `entangle pair --print-code` (fix it with \
          --bind 0.0.0.0:<port>)"
     );
+    if transports.iter().any(|t| t == "tailscale") {
+        println!(
+            "                  and, over the tailnet, TCP {} (allow both in a Tailscale ACL)",
+            entangle_pairing::tailnet::PAIRING_TAILNET_PORT
+        );
+    }
 }
 
 /// The spec §9.1.1 shared-tailnet note, the trust dependency of §11 #17 and

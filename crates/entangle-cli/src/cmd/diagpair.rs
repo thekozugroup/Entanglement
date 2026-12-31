@@ -6,8 +6,8 @@
 //!
 //! * **mDNS** (`mesh.local` discovery): browse for devices in pairing mode;
 //! * **QUIC endpoint** (`mesh.iroh`, the pairing transport): bind one as
-//!   `entangle pair` would, list the addresses it can be reached at and
-//!   whether relay fallback is on;
+//!   `entangle pair` would, list the addresses it can be reached at and the
+//!   relays it may use;
 //! * **Tailscale**: `tailscale status --json`, the version and its 1.62.0
 //!   floor, the login profiles;
 //! * the transports configured in `config.toml`, the pairing port, and the
@@ -26,6 +26,7 @@ use entangle_types::peer_id::PeerId;
 use serde::Serialize;
 
 use crate::cmd::pairlog;
+use crate::cmd::pairnet::PairNetwork;
 use crate::config;
 
 /// One check.
@@ -54,8 +55,10 @@ pub struct QuicCheck {
     pub check: Check,
     /// `<pubkey-hex>@ip:port` addresses the endpoint was reachable at.
     pub addresses: Vec<String>,
-    /// Whether relay fallback is on for pairing.
+    /// Whether pairing may use relays.
     pub relay: bool,
+    /// Which relays, or why none.
+    pub relays: String,
 }
 
 /// The Tailscale check.
@@ -157,30 +160,32 @@ pub async fn build(mdns_secs: u64, no_mdns: bool, bind: Option<&str>) -> Result<
         }
     };
 
+    let network = PairNetwork::now(&cfg).await;
     let bind_raw = bind.unwrap_or(entangle_pairing::mesh::DEFAULT_PAIRING_BIND);
     let quic = match bind_raw.parse() {
-        Err(e) => QuicCheck {
-            check: Check::new("failed", format!("--bind {bind_raw}: {e}")),
-            addresses: Vec::new(),
-            relay: false,
-        },
-        Ok(addr) => match start_pairing_transport(&key, addr).await {
-            Ok(t) => {
-                let addresses = t.node_addrs();
-                let relay = t.config().allow_derp_relay;
-                t.shutdown().await;
-                QuicCheck {
-                    check: Check::new("ok", format!("bound {bind_raw}")),
-                    addresses,
-                    relay,
+        Err(e) => (
+            Check::new("failed", format!("--bind {bind_raw}: {e}")),
+            Vec::new(),
+        ),
+        Ok(addr) => {
+            match start_pairing_transport(&key, addr, &network.relays_with_node_key()).await {
+                Ok(t) => {
+                    let addresses = t.node_addrs();
+                    t.shutdown().await;
+                    (Check::new("ok", format!("bound {bind_raw}")), addresses)
                 }
+                Err(e) => (
+                    Check::new("failed", format!("cannot bind {bind_raw}: {e}")),
+                    Vec::new(),
+                ),
             }
-            Err(e) => QuicCheck {
-                check: Check::new("failed", format!("cannot bind {bind_raw}: {e}")),
-                addresses: Vec::new(),
-                relay: false,
-            },
-        },
+        }
+    };
+    let quic = QuicCheck {
+        check: quic.0,
+        addresses: quic.1,
+        relay: network.relays.is_on(),
+        relays: network.describe_relays(),
     };
 
     let cli = if cfg.mesh.tailscale.tailscale_cli.is_empty() {
@@ -241,7 +246,8 @@ pub async fn build(mdns_secs: u64, no_mdns: bool, bind: Option<&str>) -> Result<
         tailscale,
         pairing_port: "a random UDP port per run, printed by `entangle pair --print-code`; fix \
                        it with `entangle pair --print-code --bind 0.0.0.0:<port>` to allow it \
-                       through a firewall"
+                       through a firewall. With mesh.tailscale enabled, also TCP 41644 on the \
+                       tailnet, on which the devices find each other"
             .to_owned(),
         last_attempts,
         hints: Vec::new(),
@@ -282,11 +288,12 @@ fn hints(r: &PairDiag, ts: &crate::cmd::init::TsReport) -> Vec<String> {
     }
     if ts.active() && !r.tailscale_enabled {
         out.push(
-            "this host is on a tailnet: to pair across networks, give the other device's \
-             tailnet address to `entangle pair --peer`; to carry work over the tailnet: \
-             `entangle config set mesh.tailscale.enabled true`"
+            "this host is on a tailnet: `entangle config set mesh.tailscale.enabled true` on both \
+             devices lets them find each other there while pairing, and carry work over it"
                 .into(),
         );
+    } else if !r.tailscale_enabled {
+        out.push(crate::cmd::pairnet::UDP_BLOCKED_HINT.into());
     }
     if r.tailscale_enabled && !ts.active() {
         out.push(format!(
@@ -350,12 +357,7 @@ pub fn render_text(r: &PairDiag) -> String {
         let _ = writeln!(out, "  {:<24}          reachable at {a}", "");
     }
     if r.quic.check.status == "ok" {
-        let _ = writeln!(
-            out,
-            "  {:<24}          relay fallback {}",
-            "",
-            if r.quic.relay { "on" } else { "off" }
-        );
+        let _ = writeln!(out, "  {:<24}          relays: {}", "", r.quic.relays);
     }
     line(&mut out, "Tailscale", &r.tailscale.check);
     let _ = writeln!(out, "\nPairing port: {}", r.pairing_port);

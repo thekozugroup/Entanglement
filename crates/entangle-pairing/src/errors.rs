@@ -1,3 +1,14 @@
+use entangle_types::text::clean_line;
+
+/// Longest detail in an error message, in characters.
+const MAX_DETAIL: usize = 600;
+
+/// `text` as an error message shows it. What the other device sent can be part
+/// of it, and the message is printed to a terminal.
+pub(crate) fn shown(text: &str) -> String {
+    clean_line(text, MAX_DETAIL)
+}
+
 /// Top-level pairing error, aggregating all sub-errors.
 #[derive(Debug, thiserror::Error)]
 pub enum PairingError {
@@ -8,7 +19,7 @@ pub enum PairingError {
     #[error("fingerprint: {0}")]
     Fingerprint(#[from] FingerprintError),
     /// Malformed envelope field.
-    #[error("envelope: {0}")]
+    #[error("envelope: {}", shown(.0))]
     Envelope(String),
     /// Ed25519 signature check failed.
     #[error("verify: signature does not match expected key")]
@@ -28,7 +39,7 @@ pub enum PairingError {
     Hex(String),
     /// The `mesh.peer` capability token could not be minted, or the one the
     /// other device sent is not a valid grant to this device.
-    #[error("capability token: {0}")]
+    #[error("capability token: {}", shown(.0))]
     Grant(String),
 }
 

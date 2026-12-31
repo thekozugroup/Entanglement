@@ -97,7 +97,10 @@ pub use crate::admission::{
 };
 pub use crate::error::{MeshIrohError, REFUSED_CODE};
 pub use crate::exchange::{ExchangeLimits, Progress};
-pub use crate::peer::{format_node_addr, parse_node_addr, parse_relay_url, HostAddr, IrohPeer};
+pub use crate::peer::{
+    format_node_addr, parse_node_addr, parse_relay_url, public_relays, relay_allowed, HostAddr,
+    IrohPeer,
+};
 pub use crate::stream::{
     duplex_pair, FramedRecv, FramedSend, FramedStream, DEFAULT_DUPLEX_BUFFER, STREAM_ABANDONED,
 };
@@ -163,6 +166,10 @@ pub struct MeshIrohConfig {
     /// The relays the endpoint chooses its own from. Empty (the default):
     /// the public relays of n0, the company behind iroh.
     pub relay_urls: Vec<RelayUrl>,
+    /// Whether the endpoint asks the router to forward a port to it (UPnP,
+    /// PCP, NAT-PMP). Off by default: a mapping stays in the router after the
+    /// endpoint is gone, so only a long-running node should ask for one.
+    pub port_mapping: bool,
     /// ALPN this transport speaks. One of the `ALPN_*` constants.
     pub alpn: Vec<u8>,
     /// Further ALPNs the endpoint accepts on the same socket, each taken
@@ -177,6 +184,12 @@ pub struct MeshIrohConfig {
     /// Per-frame payload cap. Clamped to [`MAX_FRAME_BYTES`]; a smaller value
     /// is honoured, a larger one is not.
     pub max_frame_bytes: usize,
+    /// How many bytes one connection may have in flight to this endpoint or
+    /// buffered here unread, on all its streams together. `None`: the default
+    /// of iroh, which suits large transfers and allows many megabytes. For an
+    /// endpoint that serves strangers and expects small messages. Unreliable
+    /// datagrams, which this crate does not use, are switched off with it.
+    pub receive_window: Option<u32>,
     /// What inbound connections can hold: numbers and timeouts.
     pub limits: ServerLimits,
     /// Which peers may connect, asked right after the handshake and before
@@ -192,11 +205,13 @@ impl Default for MeshIrohConfig {
             bind: "0.0.0.0:0".parse().expect("default bind parses"),
             allow_derp_relay: true,
             relay_urls: Vec::new(),
+            port_mapping: false,
             alpn: ALPN_CONTROL.to_vec(),
             extra_alpns: Vec::new(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_frame_bytes: MAX_FRAME_BYTES,
+            receive_window: None,
             limits: ServerLimits::default(),
             admission: None,
         }
@@ -338,6 +353,7 @@ mod tests {
         let c = MeshIrohConfig::default();
         assert_eq!(c.bind.port(), 0);
         assert!(c.allow_derp_relay);
+        assert!(!c.port_mapping, "only on request");
         assert_eq!(c.alpn, ALPN_CONTROL);
     }
 

@@ -168,6 +168,10 @@ pub struct MeshStatusResult {
     /// Number of peers in the local PeerStore that may run work (not
     /// observers, not revoked peers).
     pub trusted_peer_count: usize,
+    /// Whether the running iroh endpoint asks the router to forward a port to
+    /// it. `None`: no such endpoint runs, or the daemon is an older one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_mapping: Option<bool>,
 }
 
 // ── compute/dispatch types ───────────────────────────────────────────────────

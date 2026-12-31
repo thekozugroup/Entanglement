@@ -2,14 +2,14 @@
 //!
 //! Two channels, one protocol (`entangle-pairing`):
 //!
-//! * **Over the network (default).** One device runs `entangle pair
-//!   --responder`: it binds its own QUIC endpoint, announces itself over mDNS
-//!   and shows a 6-digit code. The other runs `entangle pair`, picks the
-//!   device from a list (or is given `--peer <long-address>`), types the code,
-//!   compares fingerprints, and confirms. No daemon is required on either side.
-//! * **Copy-paste (`--manual`).** The original flow: three text blobs —
-//!   `ENT-REQ-` / `ENT-ACC-` / `ENT-FIN-` — carried between the machines by
-//!   hand. It needs no connectivity at all, which is why it is kept: air-gapped
+//! * **Over the network (default).** One device runs `entangle pair`: it binds
+//!   its own QUIC endpoint, announces itself over mDNS (and to the tailnet, if
+//!   `mesh.tailscale` is enabled) and shows a 6-digit code. The other runs `entangle pair <code>` and picks the device from a
+//!   list (or is given `--peer <long-address>`). Then both users compare the
+//!   fingerprints and confirm. No daemon is required on either side.
+//! * **Copy-paste (`--manual`).** The original flow: four text blobs —
+//!   `ENT-REQ-` / `ENT-ACC-` / `ENT-FIN-` / `ENT-GRANT-` — carried between the
+//!   machines by hand. It needs no connectivity at all, which is why it is kept: air-gapped
 //!   hosts, and networks where neither mDNS nor QUIC can cross.
 //!
 //! Both channels end the same way: each side stores the other's public key via
@@ -18,50 +18,66 @@
 //!
 //! Both channels also exchange `mesh.peer` capability tokens (spec §6.3 step
 //! 4, [`entangle_pairing::grant`]): each side mints one rooted at its own
-//! identity key for the other, sends it inside the exchange, checks the one
-//! it receives, and stores it with the peer record (`peers.toml`, mode
-//! 0600) next to the revocation ids of the one it issued. Remote tasks and
-//! streams to that peer carry an attenuation of the stored token. A token
-//! that went out for a pairing that then fails or is not confirmed is
-//! revoked locally (`revoked-tokens.toml`), so it stays dead even if that
-//! device is put on the allowlist by hand later.
+//! identity key for the other, sends it, checks the one it receives, and
+//! stores it with the peer record (`peers.toml`, mode 0600) next to the
+//! revocation ids of the one it issued. Remote tasks and streams to that peer
+//! carry an attenuation of the stored token. That happens after both users
+//! have agreed, and the ids are on record before the token is sent
+//! (`cmd::pairfinish`); a token of a pairing that is not finished is revoked.
 //!
 //! # Blob format (manual channel)
-//! `ENT-{REQ,ACC,FIN}-<base64url>`, where the payload is the JSON
+//! `ENT-{REQ,ACC,FIN,GRANT}-<base64url>`, where the payload is the JSON
 //! serialisation of the envelope struct. JSON keeps the blobs inspectable.
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use clap::Args;
+use entangle_mesh_iroh::MeshIroh;
+use entangle_pairing::confirm::CONFIRM_TIMEOUT;
 use entangle_pairing::grant;
 use entangle_pairing::mesh::{
-    dial_and_pair_with_grant, discover_pairing_hosts, parse_node_addr, start_pairing_transport,
-    IrohPeer, PairingCandidate, PairingListener, PairingMeshError, PairingTransportExt as _,
-    DEFAULT_PAIRING_BIND,
+    dial_and_pair, discover_pairing_hosts, format_node_addr, parse_node_addr,
+    start_pairing_transport, PairingCandidate, PairingListener, PairingMeshError, PairingTarget,
+    PairingTransportExt as _, DEFAULT_PAIRING_BIND, RELAY_WAIT,
 };
-use entangle_pairing::net::{HostConfig, PairingNetError, RejectReason};
+use entangle_pairing::net::{
+    sanitize_display_name, AbortReason, HostConfig, PairingNetError, RejectReason,
+};
+use entangle_pairing::tailnet::merge_candidates;
 use entangle_pairing::{
     fingerprint_from_hex, make_code_commit, signing_payload, PairingAccept, PairingFinalize,
-    PairingRequest,
+    PairingGrant, PairingRequest,
 };
-use entangle_pairing::{PairedPeer, PairingCode, ShortFingerprint, DEFAULT_MAX_ATTEMPTS};
-use entangle_peers::{PeerStore, RevocationStore, TrustedPeer, REVOCATIONS_FILE};
-use entangle_signing::{IdentityPublicKey, Signature};
+use entangle_pairing::{
+    ConfirmError, PairedPeer, PairingCode, PendingPairing, ShortFingerprint, DEFAULT_MAX_ATTEMPTS,
+};
+use entangle_peers::TrustedPeer;
+use entangle_signing::{IdentityKeyPair, IdentityPublicKey, Signature};
 use entangle_types::peer_id::PeerId;
+use entangle_types::text::clean_line;
+use tokio::time::Instant;
 
+use crate::cmd::pairfinish::{self, TrustFiles};
 use crate::cmd::pairlog::Tried;
+use crate::cmd::pairnet::{PairNetwork, UDP_BLOCKED_HINT};
 use crate::config::entangle_dir;
 use crate::identity::ensure_identity;
 
 // ── Expiry ────────────────────────────────────────────────────────────────────
 
 const EXPIRY_SECS: u64 = 5 * 60; // 5 minutes
+
+/// How long the device that showed a code still answers after it expired, to
+/// say so to a device that enters it late.
+const EXPIRED_GRACE: Duration = Duration::from_secs(60);
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -74,18 +90,21 @@ fn now_secs() -> u64 {
 
 /// Pair this device with another using a short-code + fingerprint exchange.
 ///
-/// Run `entangle pair --responder` on one device and `entangle pair` on the
-/// other. The responder shows a 6-digit code; type it on the initiator.
+/// Run `entangle pair` on one device. It shows a 6-digit code. Then run
+/// `entangle pair <code>` on the other one. With `--peer` and no code this
+/// device asks for the code.
 #[derive(Args, Debug)]
 pub struct PairArgs {
-    /// Act as the responder: show a pairing code and wait for the other device.
+    /// Show a pairing code and wait for the other device, which is also what
+    /// happens without a code and without `--peer`. With `--manual`: enter the
+    /// code that the other device shows.
     #[arg(long)]
     pub responder: bool,
 
     /// Show a pairing code on this device and wait for the other device to
-    /// type it (`entangle pair <code>` there). Same as --responder, over the
-    /// network only: on the copy-paste channel the device that runs
-    /// `entangle pair --manual` without --responder shows the code.
+    /// type it (`entangle pair <code>` there). Over the network only: on the
+    /// copy-paste channel the device that runs `entangle pair --manual`
+    /// without --responder shows the code.
     #[arg(
         long,
         conflicts_with_all = [
@@ -97,6 +116,8 @@ pub struct PairArgs {
             "request_file",
             "emit_accept_file",
             "consume_finalize_file",
+            "emit_grant_file",
+            "consume_grant_file",
         ]
     )]
     pub print_code: bool,
@@ -169,6 +190,14 @@ pub struct PairArgs {
     #[arg(long, value_name = "PATH")]
     pub consume_finalize_file: Option<PathBuf>,
 
+    /// (Responder) Write the GRANT blob to this file instead of stdout.
+    #[arg(long, value_name = "PATH")]
+    pub emit_grant_file: Option<PathBuf>,
+
+    /// (Initiator) Read the GRANT blob from this file instead of stdin.
+    #[arg(long, value_name = "PATH")]
+    pub consume_grant_file: Option<PathBuf>,
+
     /// Override the peers.toml path (useful in tests).
     #[arg(long, value_name = "PATH", hide = true)]
     pub peers_file: Option<PathBuf>,
@@ -182,13 +211,27 @@ pub struct PairArgs {
     #[arg(long, value_name = "ADDR")]
     pub bind: Option<String>,
 
-    /// Skip mDNS entirely (useful in tests and on locked-down networks).
+    /// Skip mDNS (useful in tests and on locked-down networks). A tailnet is
+    /// still used if `mesh.tailscale` is enabled.
     #[arg(long, hide = true)]
     pub no_mdns: bool,
 
     /// Do not draw the QR code next to the pairing code.
     #[arg(long)]
     pub no_qr: bool,
+}
+
+/// What this device does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// Network: show a code and wait.
+    ShowCode,
+    /// Network: find the other device and enter its code.
+    EnterCode,
+    /// Copy-paste: show the code and write the first blob.
+    ManualInitiator,
+    /// Copy-paste: enter the code.
+    ManualResponder,
 }
 
 impl PairArgs {
@@ -202,15 +245,28 @@ impl PairArgs {
             || self.request_file.is_some()
             || self.emit_accept_file.is_some()
             || self.consume_finalize_file.is_some()
+            || self.emit_grant_file.is_some()
+            || self.consume_grant_file.is_some()
     }
 
     fn is_manual(&self) -> bool {
         self.manual || self.uses_blob_files()
     }
 
-    /// This device shows the code (`--responder` / `--print-code`).
-    fn shows_code(&self) -> bool {
-        self.responder || self.print_code
+    fn role(&self) -> Role {
+        if self.is_manual() {
+            return if self.responder {
+                Role::ManualResponder
+            } else {
+                Role::ManualInitiator
+            };
+        }
+        let enters = self.supplied_code().is_some() || self.peer.is_some();
+        if self.responder || self.print_code || !enters {
+            Role::ShowCode
+        } else {
+            Role::EnterCode
+        }
     }
 
     /// The code the user supplied, from either spelling.
@@ -230,6 +286,7 @@ impl PairArgs {
 const PREFIX_REQ: &str = "ENT-REQ-";
 const PREFIX_ACC: &str = "ENT-ACC-";
 const PREFIX_FIN: &str = "ENT-FIN-";
+const PREFIX_GRANT: &str = "ENT-GRANT-";
 
 fn encode_blob<T: serde::Serialize>(prefix: &str, value: &T) -> anyhow::Result<String> {
     let json = serde_json::to_vec(value).context("serialise blob")?;
@@ -244,7 +301,9 @@ fn decode_blob<T: serde::de::DeserializeOwned>(prefix: &str, blob: &str) -> anyh
     let json = URL_SAFE_NO_PAD
         .decode(rest.as_bytes())
         .context("base64 decode failed — is the blob intact?")?;
-    serde_json::from_slice(&json).context("JSON decode failed")
+    // The decoder repeats parts of the blob, which another device made.
+    serde_json::from_slice(&json)
+        .map_err(|e| anyhow::anyhow!(clean_line(&e.to_string(), 200)).context("JSON decode failed"))
 }
 
 // ── I/O helpers ───────────────────────────────────────────────────────────────
@@ -307,72 +366,6 @@ fn identity_path(args: &PairArgs) -> PathBuf {
         .unwrap_or_else(|| entangle_dir().join("identity.key"))
 }
 
-/// The capability-token revocation set next to the peer list (where the
-/// daemon reads both).
-fn revocations(args: &PairArgs) -> anyhow::Result<RevocationStore> {
-    crate::cmd::peers::revocations_at(&peers_path(args).with_file_name(REVOCATIONS_FILE))
-}
-
-/// Store a paired peer, validating that the recorded id really is the
-/// fingerprint of the recorded key, together with the token it issued this
-/// device (`received`) and the revocation ids of the token this device
-/// issued it (`issued`). A token this device issued to it in an earlier
-/// pairing is revoked (`PeerStore::add_paired`).
-fn persist(
-    args: &PairArgs,
-    peer_id: PeerId,
-    pubkey_hex: &str,
-    name: &str,
-    received: Option<&[u8]>,
-    issued: &[Vec<u8>],
-) -> anyhow::Result<()> {
-    let peer = TrustedPeer::new_validated(peer_id, pubkey_hex.to_string(), name.to_string())
-        .context("refusing to store a peer whose id does not match its public key")?
-        .with_tokens(received, issued);
-    let path = peers_path(args);
-    let store = PeerStore::open(&path)?;
-    store.add_paired(peer, &revocations(args)?)?;
-    eprintln!("✓ added to {}", path.display());
-    if received.is_some() {
-        eprintln!("✓ capability tokens exchanged (remote tasks and streams to it are authorised)");
-    } else {
-        eprintln!(
-            "warning: the other device sent no capability token (it runs an older version). \
-             It is paired, but this device's remote requests carry no token there; re-pair \
-             after upgrading it."
-        );
-    }
-    Ok(())
-}
-
-/// Revoke the token this device issued in a pairing that did not complete:
-/// it may already be in the other device's hands.
-fn revoke_issued(args: &PairArgs, peer_id: PeerId, issued: &[Vec<u8>], why: &str) {
-    if issued.is_empty() {
-        return;
-    }
-    let result = revocations(args).and_then(|r| Ok(r.revoke(issued, &peer_id, why)?));
-    if let Err(e) = result {
-        eprintln!(
-            "warning: could not revoke the capability token sent to {} ({e:#}); remove that \
-             peer with `entangle peers remove` if it is ever added",
-            peer_id.to_hex()
-        );
-    }
-}
-
-/// Persist a pairing produced by `entangle-pairing` (the network channel).
-fn persist_paired(args: &PairArgs, paired: &PairedPeer) -> anyhow::Result<()> {
-    persist(
-        args,
-        paired.peer_id,
-        &paired.pubkey_hex,
-        &paired.display_name,
-        paired.capability_token.as_deref(),
-        &paired.issued_revocation_ids,
-    )
-}
-
 // ── Display name ──────────────────────────────────────────────────────────────
 
 /// `--display-name`, else `[node] label` from config.toml, else the host
@@ -408,6 +401,8 @@ pub async fn pair_from_wizard(label: &str) -> anyhow::Result<()> {
         request_file: None,
         emit_accept_file: None,
         consume_finalize_file: None,
+        emit_grant_file: None,
+        consume_grant_file: None,
         peers_file: None,
         identity_file: None,
         bind: None,
@@ -418,11 +413,19 @@ pub async fn pair_from_wizard(label: &str) -> anyhow::Result<()> {
 }
 
 pub async fn run(args: PairArgs) -> anyhow::Result<()> {
-    match (args.is_manual(), args.shows_code()) {
-        (true, true) => run_manual_responder(args),
-        (true, false) => run_manual_initiator(args),
-        (false, true) => run_responder(args).await,
-        (false, false) => run_initiator(args).await,
+    // Before anything is shown, sent or written. The device that enters the
+    // code on the copy-paste channel agrees by entering it.
+    if args.role() != Role::ManualResponder && !args.yes && !io::stdin().is_terminal() {
+        bail!(
+            "no terminal to confirm the fingerprints on — run it on one, or with --yes if you \
+             have already compared them. Nothing was sent or stored"
+        );
+    }
+    match args.role() {
+        Role::ShowCode => run_responder(args).await,
+        Role::EnterCode => run_initiator(args).await,
+        Role::ManualInitiator => run_manual_initiator(args).await,
+        Role::ManualResponder => run_manual_responder(args).await,
     }
 }
 
@@ -488,20 +491,24 @@ fn record_attempt(
 }
 
 async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
+    let files = TrustFiles::open(&peers_path(&args))?;
     let kp = ensure_identity(&identity_path(&args))?;
     let public_key = *kp.public().as_bytes();
     let display_name = resolve_display_name(&args);
     let ttl = Duration::from_secs(args.timeout.clamp(10, 3600));
     let mdns = !args.no_mdns;
+    let network = PairNetwork::load().await;
 
     let listener = PairingListener::start(
-        kp,
+        kp.clone(),
         HostConfig {
             display_name: display_name.clone(),
             ttl,
             max_attempts: args.max_attempts.max(1),
         },
         args.bind_addr()?,
+        &network.relays,
+        network.relay_key,
         mdns,
     )
     .await;
@@ -526,6 +533,11 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
                  pairing can use on this host)",
             );
         }
+    };
+
+    let announced = match (&network.tailnet, listener.local_addr()) {
+        (Some(tailnet), Some(quic)) => Some(tailnet.announce(&kp, &display_name, quic).await),
+        _ => None,
     };
 
     let code = listener.code();
@@ -554,17 +566,50 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
             code.display_grouped()
         );
     } else {
-        eprintln!("\n(no mDNS beacon — the other device needs --peer)");
+        eprintln!("\n(no mDNS beacon — on the LAN the other device needs --peer)");
     }
     for addr in listener.node_addrs() {
         eprintln!("  Direct address: entangle pair --peer {addr}");
+    }
+    if let Some(addr) = listener.temporary_addr() {
+        eprintln!(
+            "  Over a relay:   entangle pair --peer {addr}   (from any network; valid for this \
+             code only)"
+        );
+    }
+    // The beacon answers until the pairing is decided, or the time is up.
+    let (beacon, tailnet_result) = match announced {
+        Some(Ok(announced)) => {
+            for addr in announced.addresses {
+                let addr = format_node_addr(&public_key, addr);
+                eprintln!("  Direct address: entangle pair --peer {addr}   (tailnet)");
+            }
+            match announced.beacon {
+                Ok(beacon) => (Some(beacon), "answering".to_owned()),
+                Err(e) => (None, format!("cannot be found by searching: {e}")),
+            }
+        }
+        Some(Err(e)) => (None, format!("not used: {e}")),
+        None => (None, "off (mesh.tailscale is not enabled)".to_owned()),
+    };
+    if network.tailnet.is_some() && beacon.is_none() {
+        eprintln!("  warning: tailnet: {tailnet_result}");
+    }
+    eprintln!("  Relays: {}", network.describe_relays());
+    if network.relays.is_on() && listener.relay_url().is_none() {
+        eprintln!("  (no relay answered, so the addresses above are direct ones only)");
     }
     eprintln!();
 
     let mut tried = vec![
         Tried::new(
             "mesh.iroh (QUIC)",
-            listener.node_addrs().join(", "),
+            listener
+                .node_addrs()
+                .into_iter()
+                .chain(listener.temporary_addr())
+                .collect::<Vec<_>>()
+                .join(", "),
             "listening",
         ),
         Tried::new(
@@ -578,12 +623,17 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
                 "off (--no-mdns)"
             },
         ),
+        Tried::new(TAILNET, "pairing beacon", tailnet_result),
     ];
     let result = listener.wait().await;
-    let paired = match result {
+    let expired = matches!(result, Err(PairingMeshError::Timeout(_)));
+    if let (false, Some(beacon)) = (expired, &beacon) {
+        // Nobody else can use this code.
+        beacon.stop().await;
+    }
+    let pending = match result {
         Ok(p) => p,
         Err(e) => {
-            listener.shutdown().await;
             let err = match &e {
                 PairingMeshError::Timeout(after) => anyhow::anyhow!(
                     "ENTANGLE-E0886: code expired: no device paired within {}s. Run `entangle \
@@ -603,61 +653,234 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
                 Some(format!("{err:#}")),
                 tried,
             );
+            if expired {
+                let grace = ttl.min(EXPIRED_GRACE);
+                eprintln!(
+                    "The code expired. For the next {}s a device that enters it is told so \
+                     (Ctrl-C ends this command).",
+                    grace.as_secs()
+                );
+                listener.linger(grace).await;
+            }
+            listener.shutdown().await;
             return Err(err);
         }
     };
 
+    let end = Ending {
+        args: &args,
+        identity: &kp,
+        files: &files,
+        role: "show-code",
+        network: &network,
+        endpoint: listener.transport(),
+        // It has waited for a relay already.
+        relay_by: Instant::now(),
+        tried,
+    };
+    let result = decide_and_store(end, pending).await;
+    listener.shutdown().await;
+    result
+}
+
+/// What the end of a pairing needs, on either device.
+struct Ending<'a> {
+    args: &'a PairArgs,
+    identity: &'a IdentityKeyPair,
+    files: &'a TrustFiles,
+    /// For the log of attempts.
+    role: &'static str,
+    network: &'a PairNetwork,
+    /// The pairing endpoint. Where it can be reached is read after both
+    /// answers, when it has found its relay.
+    endpoint: &'a MeshIroh,
+    /// Until when to wait for that relay.
+    relay_by: Instant,
+    tried: Vec<Tried>,
+}
+
+/// Both devices proved that they know the code: let the two users decide,
+/// and store the other device if both agree. The endpoint of `pending` must
+/// stay open until this returns.
+async fn decide_and_store(end: Ending<'_>, pending: PendingPairing) -> anyhow::Result<()> {
+    let paired = pending.peer().clone();
+    let interrupt = Interrupt::install().await;
+    let result = decide(&end, &paired, pending, &interrupt).await;
+    interrupt.pairing_ended();
+
+    let (outcome, error) = match &result {
+        Ok(()) => ("paired", None),
+        Err((outcome, e)) => (*outcome, Some(format!("{e:#}"))),
+    };
+    let peer = format!("{} ({})", paired.display_name, paired.peer_id.to_hex());
+    record_attempt(end.args, end.role, outcome, Some(peer), error, end.tried);
+    result.map_err(|(_, e)| e)
+}
+
+/// The steps of [`decide_and_store`]. An error comes with its outcome for the
+/// log of attempts.
+async fn decide(
+    end: &Ending<'_>,
+    paired: &PairedPeer,
+    pending: PendingPairing,
+    interrupt: &Interrupt,
+) -> Result<(), (&'static str, anyhow::Error)> {
     // "Their SHA-256" is the other device's key, as the exchange
     // authenticated it — never this device's own.
-    let their_key = match their_key(&paired) {
-        Ok(k) => k,
+    let their_key = match their_key(paired) {
+        Ok(key) => key,
         Err(e) => {
-            listener.shutdown().await;
-            revoke_issued(
-                &args,
-                paired.peer_id,
-                &paired.issued_revocation_ids,
-                "pairing failed",
-            );
-            record_attempt(
-                &args,
-                "show-code",
-                "failed",
-                None,
-                Some(format!("{e:#}")),
-                tried,
-            );
-            return Err(e);
+            pending.give_up(AbortReason::Failed).await;
+            return Err(("failed", e));
         }
     };
-    report_pairing(&paired, listener.local_fingerprint(), &their_key);
-    listener.shutdown().await;
-    let peer = Some(format!(
-        "{} ({})",
-        paired.display_name,
-        paired.peer_id.to_hex()
-    ));
-    if let Err(e) = confirm_or_abort(&args, &paired, "initiator") {
-        revoke_issued(
-            &args,
-            paired.peer_id,
-            &paired.issued_revocation_ids,
-            "pairing not confirmed",
-        );
-        record_attempt(
-            &args,
-            "show-code",
-            "not-confirmed",
-            peer,
-            Some(format!("{e:#}")),
-            tried,
-        );
-        return Err(e);
+    let own = ShortFingerprint::from_public_key(end.identity.public().as_bytes());
+    report_pairing(paired, own, &their_key);
+
+    let mut refusal = None;
+    let answer = async {
+        match ask_user(end.args).await {
+            Ok(()) => {
+                eprintln!("Waiting for the other device to confirm...");
+                true
+            }
+            Err(e) => {
+                refusal = Some(e);
+                false
+            }
+        }
+    };
+    let agreed = pending
+        .confirm(answer, interrupt.pressed(), CONFIRM_TIMEOUT)
+        .await;
+    let accepted = match agreed {
+        Ok(accepted) => accepted,
+        Err(ConfirmError::DeclinedHere) => {
+            let why = refusal.unwrap_or_else(|| ConfirmError::DeclinedHere.into());
+            return Err(("not-confirmed", why));
+        }
+        Err(e) => {
+            // The question may still be open on its line.
+            eprintln!();
+            return Err((outcome_of(&e), e.into()));
+        }
+    };
+
+    let record = peer_record(paired).map_err(|e| ("failed", e))?;
+    pairfinish::complete(
+        end.files,
+        end.identity,
+        accepted,
+        record,
+        end.network.address_for_later(end.endpoint, end.relay_by),
+        |address| end.network.accept_address(address),
+        interrupt.pressed(),
+    )
+    .await
+    .map_err(|e| (outcome_of(&e), e.into()))?;
+    eprintln!("✓ added to {}", end.files.path().display());
+    eprintln!("✓ capability tokens exchanged (remote tasks and streams to it are authorised)");
+    Ok(())
+}
+
+/// How the log of attempts names an end that is not a success.
+fn outcome_of(e: &ConfirmError) -> &'static str {
+    match e {
+        ConfirmError::Rejected(_) => "rejected",
+        ConfirmError::TimedOut => "timed-out",
+        ConfirmError::DeclinedHere => "not-confirmed",
+        ConfirmError::Version { .. }
+        | ConfirmError::Lost(_)
+        | ConfirmError::NotStored(_)
+        | ConfirmError::NotConfirmed { .. }
+        | ConfirmError::CancelledHere => "not-finished",
+    }
+}
+
+/// The record of a device whose key and id belong together.
+fn peer_record(paired: &PairedPeer) -> anyhow::Result<TrustedPeer> {
+    TrustedPeer::new_validated(
+        paired.peer_id,
+        paired.pubkey_hex.clone(),
+        paired.display_name.clone(),
+    )
+    .context("refusing to store a peer whose id does not match its public key")
+}
+
+/// Ctrl-C from the moment the user is asked, or on the copy-paste channel
+/// from the moment a token exists. Before that it ends the program at once;
+/// from here on the other device is told if it is connected, and a token that
+/// was sent is revoked.
+struct Interrupt {
+    pressed: tokio::sync::watch::Receiver<bool>,
+    ended: Arc<AtomicBool>,
+}
+
+impl Interrupt {
+    async fn install() -> Self {
+        let (tx, pressed) = tokio::sync::watch::channel(false);
+        let ended = Arc::new(AtomicBool::new(false));
+        let over = Arc::clone(&ended);
+        // The first poll replaces the default action, for the rest of the
+        // process. It happens here, so that it is in effect on return.
+        let mut signal = Box::pin(tokio::signal::ctrl_c());
+        let early = tokio::select! {
+            biased;
+            pressed = &mut signal => Some(pressed),
+            () = std::future::ready(()) => None,
+        };
+        // The task keeps the effect of Ctrl-C alive after the pairing:
+        // `entangle init` goes on with other questions.
+        tokio::spawn(async move {
+            let mut received = match early {
+                Some(received) => received,
+                None => signal.await,
+            };
+            while received.is_ok() {
+                if over.load(Ordering::SeqCst) {
+                    std::process::exit(130);
+                }
+                tx.send_replace(true);
+                received = tokio::signal::ctrl_c().await;
+            }
+        });
+        Self { pressed, ended }
     }
 
-    persist_paired(&args, &paired)?;
-    record_attempt(&args, "show-code", "paired", peer, None, tried);
-    Ok(())
+    /// Resolves at the first Ctrl-C.
+    async fn pressed(&self) {
+        let mut pressed = self.pressed.clone();
+        if pressed.wait_for(|p| *p).await.is_err() {
+            // No signal can be received here.
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Run `work`, which may block on a terminal or a file, on a thread of its
+    /// own, and give up at Ctrl-C. The thread is then left behind: the command
+    /// ends next.
+    async fn or_stopped<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let (tx, done) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        tokio::select! {
+            biased;
+            done = done => done.context("the step did not finish")?,
+            () = self.pressed() => {
+                eprintln!();
+                bail!("stopped. The pairing was not finished, and nothing of it was stored")
+            }
+        }
+    }
+
+    /// From now on Ctrl-C ends the program.
+    fn pairing_ended(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Spec §6.3: a hard error, with a link to what it means.
@@ -673,9 +896,12 @@ fn fingerprint_mismatch(detail: &str) -> anyhow::Error {
 // NETWORK INITIATOR — finds the device, types the code
 // ═════════════════════════════════════════════════════════════════════════════
 
+/// How the tailnet is named in the list of what was tried.
+const TAILNET: &str = "mesh.tailscale (tailnet)";
+
 /// Spec §6.3 "No reachability": which transports were tried and why each
 /// failed, what was not tried, and `entangle diag pair`.
-fn unreachable(tried: &[Tried], why: &str) -> anyhow::Error {
+fn unreachable(tried: &[Tried], why: &str, network: &PairNetwork) -> anyhow::Error {
     let mut msg = format!("ENTANGLE-E0888: {why}\nTransports tried:\n");
     for t in tried {
         msg.push_str(&format!(
@@ -683,23 +909,34 @@ fn unreachable(tried: &[Tried], why: &str) -> anyhow::Error {
             t.transport, t.target, t.result
         ));
     }
-    msg.push_str(
-        "Not tried:\n  - mesh.tailscale: pairing does not search the tailnet; if both devices \
-         are on one, run `entangle pair --peer <address>` with the tailnet address that \
-         `entangle pair --print-code` prints on the other device\n",
-    );
+    if network.tailnet.is_none() {
+        msg.push_str(&format!(
+            "Not searched:\n  - mesh.tailscale: it is not enabled here. If both devices are on a \
+             tailnet, enable it on both, or pass a tailnet address of the other device to \
+             --peer; {UDP_BLOCKED_HINT}\n"
+        ));
+    }
+    if let Some(remedy) = network.relay_remedy() {
+        msg.push_str(&format!(
+            "Relays: {}. Devices on different networks without a tailnet usually need one: \
+             {remedy}\n",
+            network.describe_relays()
+        ));
+    }
     msg.push_str("Run `entangle diag pair` on both devices to see what pairing can use on each.");
     anyhow::anyhow!(msg)
 }
 
 async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
+    let files = TrustFiles::open(&peers_path(&args))?;
     let kp = ensure_identity(&identity_path(&args))?;
     let display_name = resolve_display_name(&args);
     let local_peer_id = PeerId::from_public_key_bytes(kp.public().as_bytes());
-    let local_fingerprint = ShortFingerprint::from_public_key(kp.public().as_bytes());
 
+    let network = PairNetwork::load().await;
     let mut tried = Vec::new();
-    let (target, target_name) = match resolve_target(&args, local_peer_id, &mut tried).await {
+    let resolved = resolve_target(&args, &network, local_peer_id, &mut tried).await;
+    let (mut target, target_name) = match resolved {
         Ok(t) => t,
         Err(e) => {
             record_attempt(
@@ -715,14 +952,12 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
     };
     let code = read_code(&args, &target_name)?;
 
+    network.restrict(&mut target.peer);
+    let (endpoint_key, relays, relays_text) = network.dialing(&kp, &target.peer);
     eprintln!("\nPairing with {target_name}…");
-    // This device's token for the target, minted up front so it can be
-    // revoked if the exchange fails after it was sent.
-    let target_id = PeerId::from_public_key_bytes(&target.public_key);
-    let issued = grant::issue(&kp, target_id).context("minting the capability token")?;
-    let issued_ids = issued.revocation_ids.clone();
+    eprintln!("Relays: {relays_text}");
     let bind = args.bind_addr()?;
-    let transport = match start_pairing_transport(&kp, bind).await {
+    let transport = match start_pairing_transport(&endpoint_key, bind, &relays).await {
         Ok(t) => t,
         Err(e) => {
             tried.push(Tried::new(
@@ -730,7 +965,8 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
                 format!("bind {bind}"),
                 format!("failed: {e}"),
             ));
-            let err = unreachable(&tried, "could not bind a local QUIC endpoint for pairing.");
+            let why = "could not bind a local QUIC endpoint for pairing.";
+            let err = unreachable(&tried, why, &network);
             record_attempt(
                 &args,
                 "enter-code",
@@ -742,31 +978,29 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
             return Err(err);
         }
     };
-    let relay = transport.config().allow_derp_relay;
-    let paired =
-        dial_and_pair_with_grant(&transport, &target, &kp, &display_name, code, issued).await;
-    transport.shutdown().await;
+    let relay_by = Instant::now() + RELAY_WAIT;
+    let pending = dial_and_pair(&transport, target.clone(), &kp, &display_name, code).await;
     let dial_target = format!(
         "{} ({})",
         target
+            .peer
             .addrs()
             .map(|a| a.to_string())
             .collect::<Vec<_>>()
             .join(", "),
-        if relay {
-            "direct UDP, relay fallback on"
-        } else {
-            "direct UDP only"
+        match &target.peer.relay {
+            Some(url) => format!("direct UDP, and the relay {url}"),
+            None => "direct UDP only".to_owned(),
         }
     );
-    let paired = match paired {
+    let pending = match pending {
         Ok(p) => {
             tried.push(Tried::new("mesh.iroh (QUIC)", dial_target, "ok"));
             p
         }
         Err(e) => {
-            revoke_issued(&args, target_id, &issued_ids, "pairing failed");
-            let err = dial_error(&e, &target_name, dial_target, &mut tried);
+            transport.shutdown().await;
+            let err = dial_error(&e, &target_name, dial_target, &network, &mut tried);
             record_attempt(
                 &args,
                 "enter-code",
@@ -779,43 +1013,19 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
         }
     };
 
-    let their_key = match their_key(&paired) {
-        Ok(k) => k,
-        Err(e) => {
-            revoke_issued(&args, target_id, &issued_ids, "pairing failed");
-            record_attempt(
-                &args,
-                "enter-code",
-                "failed",
-                Some(target_name),
-                Some(format!("{e:#}")),
-                tried,
-            );
-            return Err(e);
-        }
+    let end = Ending {
+        args: &args,
+        identity: &kp,
+        files: &files,
+        role: "enter-code",
+        network: &network,
+        endpoint: &transport,
+        relay_by,
+        tried,
     };
-    report_pairing(&paired, local_fingerprint, &their_key);
-    let peer = Some(format!(
-        "{} ({})",
-        paired.display_name,
-        paired.peer_id.to_hex()
-    ));
-    if let Err(e) = confirm_or_abort(&args, &paired, "other device") {
-        revoke_issued(&args, target_id, &issued_ids, "pairing not confirmed");
-        record_attempt(
-            &args,
-            "enter-code",
-            "not-confirmed",
-            peer,
-            Some(format!("{e:#}")),
-            tried,
-        );
-        return Err(e);
-    }
-
-    persist_paired(&args, &paired)?;
-    record_attempt(&args, "enter-code", "paired", peer, None, tried);
-    Ok(())
+    let result = decide_and_store(end, pending).await;
+    transport.shutdown().await;
+    result
 }
 
 /// What a failed dial means for the user (spec §6.3 failure modes), with
@@ -824,13 +1034,18 @@ fn dial_error(
     e: &PairingMeshError,
     target_name: &str,
     dial_target: String,
+    network: &PairNetwork,
     tried: &mut Vec<Tried>,
 ) -> anyhow::Error {
     const QUIC: &str = "mesh.iroh (QUIC)";
     match e {
         PairingMeshError::Transport(t) => {
             tried.push(Tried::new(QUIC, dial_target, format!("failed: {t}")));
-            unreachable(tried, &format!("could not reach {target_name}."))
+            let why = format!(
+                "could not reach {target_name}. Its code may have expired: a device stops \
+                 answering soon after that. If it still shows one, the network is in the way."
+            );
+            unreachable(tried, &why, network)
         }
         PairingMeshError::Net(PairingNetError::Rejected(RejectReason::Expired)) => {
             tried.push(Tried::new(QUIC, dial_target, "reached; code expired"));
@@ -842,6 +1057,10 @@ fn dial_error(
         PairingMeshError::Net(PairingNetError::Identity(why)) => {
             tried.push(Tried::new(QUIC, dial_target, "reached; identity mismatch"));
             fingerprint_mismatch(why)
+        }
+        PairingMeshError::Confirm(e) => {
+            tried.push(Tried::new(QUIC, dial_target, format!("reached; {e}")));
+            anyhow::anyhow!(e.to_string())
         }
         other => {
             tried.push(Tried::new(QUIC, dial_target, format!("reached; {other}")));
@@ -871,7 +1090,10 @@ fn their_key(paired: &PairedPeer) -> anyhow::Result<[u8; 32]> {
 /// Print both fingerprints. The user compares them against the other screen —
 /// this is the step that catches a device that learned the code some other way.
 fn report_pairing(paired: &PairedPeer, local: ShortFingerprint, their_key: &[u8; 32]) {
-    eprintln!("\n✓ Exchange complete with '{}'", paired.display_name);
+    eprintln!(
+        "\n✓ The codes match. The other device is '{}'",
+        paired.display_name
+    );
     eprintln!("  Their fingerprint: {}", paired.fingerprint);
     eprintln!("  Their SHA-256:     {}", sha256_fingerprint(their_key));
     eprintln!("  Your fingerprint:  {local}");
@@ -880,65 +1102,71 @@ fn report_pairing(paired: &PairedPeer, local: ShortFingerprint, their_key: &[u8;
 
 /// Mutual TOFU means *both* sides confirm before storing anything (spec §6.3).
 ///
-/// Without a terminal there is nobody to ask, and silently storing the peer
-/// would turn the confirmation into a no-op — so that case is an error that
-/// names `--yes` rather than an implicit accept. A "no" is a fingerprint
-/// mismatch: a hard error that links to what it means.
-fn confirm_or_abort(args: &PairArgs, paired: &PairedPeer, side: &str) -> anyhow::Result<()> {
+/// Without a terminal there is nobody to ask; [`run`] has refused that case.
+/// A "no" is a fingerprint mismatch: a hard error that links to what it means.
+async fn ask_user(args: &PairArgs) -> anyhow::Result<()> {
     if args.yes {
         return Ok(());
     }
-    if !io::stdin().is_terminal() {
-        bail!(
-            "no terminal to confirm the fingerprints on — re-run with --yes if you have \
-             already compared them (nothing was stored)"
-        );
-    }
-    let answer = prompt_line("Do both fingerprints match the other device's screen? [y/N] ")?;
+    let (tx, answer) = tokio::sync::oneshot::channel();
+    // Its own thread, not one of the runtime: it stays blocked in the read if
+    // the other device ends the pairing first, and must not hold up the exit.
+    // Nothing else may read from the terminal after such an end.
+    std::thread::spawn(move || {
+        let question = "Do both fingerprints match the other device's screen? [y/N] ";
+        let _ = tx.send(prompt_line(question));
+    });
+    let answer = answer.await.context("no answer was read")??;
     if matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes") {
         return Ok(());
     }
-    eprintln!(
-        "Note: the {side} already recorded this pairing; remove it there with\n\
-         `entangle peers remove {}`.",
-        paired.peer_id.to_hex()
-    );
     Err(fingerprint_mismatch(
         "the fingerprints shown here do not match the other device's screen",
     ))
 }
 
 /// Work out which device to dial: an explicit `--peer`, or a chooser over what
-/// mDNS found. Each discovery step is added to `tried`.
+/// the searches found. Each search is added to `tried`. The code has no part
+/// in it (see `entangle_pairing::tailnet`).
 async fn resolve_target(
     args: &PairArgs,
+    network: &PairNetwork,
     local_peer_id: PeerId,
     tried: &mut Vec<Tried>,
-) -> anyhow::Result<(IrohPeer, String)> {
+) -> anyhow::Result<(PairingTarget, String)> {
     if let Some(spec) = args.peer.as_deref() {
         if spec.contains('@') {
             let peer = parse_node_addr(spec)
                 .map_err(|e| anyhow::anyhow!("invalid --peer address: {e}"))?;
-            let name = format!("{} ({})", peer.addr, peer.peer_id.to_hex());
-            return Ok((peer, name));
+            let target = PairingTarget::from(peer);
+            let name = match target.node_key {
+                Some(_) => format!("{} ({})", target.peer.addr, target.peer.peer_id.to_hex()),
+                // The key may be a temporary one, whose id means nothing.
+                None => target.peer.addr.to_string(),
+            };
+            return Ok((target, name));
         }
-        if args.no_mdns {
+        if args.no_mdns && network.tailnet.is_none() {
             bail!("--peer must be a <pubkey-hex>@<host>:<port> long address when mDNS is off");
         }
-        let candidates = browse(args, local_peer_id, tried).await?;
+        let candidates = browse(args, network, local_peer_id, tried).await?;
         let matched: Vec<&PairingCandidate> = candidates
             .iter()
             .filter(|c| {
+                // Any node of a tailnet can take any name (see `usable`).
+                let by_name = !(args.yes && c.tailnet_only);
                 c.peer_id.to_hex().starts_with(spec)
-                    || c.display_name.eq_ignore_ascii_case(spec)
-                    || c.display_name.starts_with(spec)
+                    || by_name
+                        && (c.display_name.eq_ignore_ascii_case(spec)
+                            || c.display_name.starts_with(spec))
             })
             .collect();
         return match matched.as_slice() {
-            [one] => Ok((one.to_peer()?, describe(one))),
+            [one] => Ok((one.to_peer()?.into(), describe(one))),
             [] => Err(unreachable(
                 tried,
                 &format!("no device in pairing mode matches '{spec}'."),
+                network,
             )),
             many => bail!(
                 "'{spec}' matches {} devices — use the full peer id or a long address",
@@ -947,22 +1175,23 @@ async fn resolve_target(
         };
     }
 
-    if args.no_mdns {
+    if args.no_mdns && network.tailnet.is_none() {
         bail!("mDNS is disabled: pass --peer <pubkey-hex>@<host>:<port>");
     }
 
-    let candidates = browse(args, local_peer_id, tried).await?;
+    let candidates = usable(browse(args, network, local_peer_id, tried).await?, args.yes)?;
     match candidates.len() {
         0 => Err(unreachable(
             tried,
             "no devices are waiting to pair. Run `entangle pair --print-code` on the other \
              device, or pass its `--peer <pubkey-hex>@<host>:<port>` address if it is on \
              another network.",
+            network,
         )),
         1 => {
             let only = &candidates[0];
             eprintln!("Found one device: {}", describe(only));
-            Ok((only.to_peer()?, describe(only)))
+            Ok((only.to_peer()?.into(), describe(only)))
         }
         _ => {
             eprintln!("Devices waiting to pair:");
@@ -976,44 +1205,91 @@ async fn resolve_target(
                 .filter(|n| (1..=candidates.len()).contains(n))
                 .with_context(|| format!("'{pick}' is not one of the listed devices"))?;
             let chosen = &candidates[index - 1];
-            Ok((chosen.to_peer()?, describe(chosen)))
+            Ok((chosen.to_peer()?.into(), describe(chosen)))
         }
     }
 }
 
+/// With `--yes` nobody compares the fingerprints, and a tailnet may be shared
+/// with people who are not in the room. A device that was found only there is
+/// then used only if `--peer` names it.
+fn usable(found: Vec<PairingCandidate>, yes: bool) -> anyhow::Result<Vec<PairingCandidate>> {
+    if !yes {
+        return Ok(found);
+    }
+    let (far, near): (Vec<_>, Vec<_>) = found.into_iter().partition(|c| c.tailnet_only);
+    if near.is_empty() && !far.is_empty() {
+        let mut msg = String::from(
+            "--yes does not use a device that was found only on the tailnet, because nobody \
+             compares the fingerprints. Leave --yes out, or name the device:",
+        );
+        for c in &far {
+            for addr in &c.addrs {
+                let addr = format_node_addr(&c.public_key, *addr);
+                msg.push_str(&format!("\n  --peer {addr}   ({})", c.display_name));
+            }
+        }
+        bail!(msg);
+    }
+    Ok(near)
+}
+
+/// Search the LAN and, if it is on, the tailnet, at the same time.
 async fn browse(
     args: &PairArgs,
+    network: &PairNetwork,
     local_peer_id: PeerId,
     tried: &mut Vec<Tried>,
 ) -> anyhow::Result<Vec<PairingCandidate>> {
     let window = Duration::from_secs(args.discover_secs.clamp(1, 60));
-    eprintln!(
-        "Searching for devices in pairing mode ({}s)…",
-        window.as_secs()
-    );
-    let target = format!("devices in pairing mode on the LAN ({}s)", window.as_secs());
-    match discover_pairing_hosts(local_peer_id, window).await {
-        Ok(found) => {
-            tried.push(Tried::new(
-                "mesh.local (mDNS)",
-                target,
-                if found.is_empty() {
-                    "none answered".to_owned()
-                } else {
-                    format!("found {}", found.len())
-                },
-            ));
-            Ok(found)
+    let secs = window.as_secs();
+    eprintln!("Searching for devices in pairing mode ({secs}s)…");
+    let lan = async {
+        if args.no_mdns {
+            return None;
         }
-        Err(e) => {
-            tried.push(Tried::new(
-                "mesh.local (mDNS)",
-                target,
-                format!("failed: {e}"),
-            ));
-            Err(unreachable(tried, "mDNS discovery failed."))
+        let found = discover_pairing_hosts(local_peer_id, window).await;
+        Some(found.map_err(|e| e.to_string()))
+    };
+    let tailnet = async {
+        match &network.tailnet {
+            Some(tailnet) => Some(tailnet.search(local_peer_id, window).await),
+            None => None,
         }
+    };
+    let (lan, tailnet) = tokio::join!(lan, tailnet);
+    combine(lan, tailnet, secs, network, tried)
+}
+
+/// What the searches that ran gave, noted in `tried`. An error only if none
+/// of them worked.
+fn combine(
+    lan: Option<Result<Vec<PairingCandidate>, String>>,
+    tailnet: Option<Result<Vec<PairingCandidate>, String>>,
+    secs: u64,
+    network: &PairNetwork,
+    tried: &mut Vec<Tried>,
+) -> anyhow::Result<Vec<PairingCandidate>> {
+    let mut worked = false;
+    let mut note = |transport: &str, place: &str, result: Option<Result<Vec<_>, String>>| {
+        let result = result?;
+        let text = match &result {
+            Ok(found) if found.is_empty() => "none answered".to_owned(),
+            Ok(found) => format!("found {}", found.len()),
+            Err(e) => format!("failed: {e}"),
+        };
+        let target = format!("devices in pairing mode on the {place} ({secs}s)");
+        tried.push(Tried::new(transport, target, text));
+        worked |= result.is_ok();
+        result.ok()
+    };
+    let lan = note("mesh.local (mDNS)", "LAN", lan).unwrap_or_default();
+    let tailnet = note(TAILNET, "tailnet", tailnet).unwrap_or_default();
+    if !worked {
+        let why = "no search for the other device worked.";
+        return Err(unreachable(tried, why, network));
     }
+    Ok(merge_candidates(lan, tailnet))
 }
 
 /// One chooser line. The fingerprint is shown *before* dialing so the user can
@@ -1029,7 +1305,8 @@ fn describe(c: &PairingCandidate) -> String {
         .first()
         .map(|a| a.to_string())
         .unwrap_or_else(|| "?".into());
-    format!("{name}  {}  {addr}", c.fingerprint())
+    let place = if c.tailnet_only { "  (tailnet)" } else { "" };
+    format!("{name}  {}  {addr}{place}", c.fingerprint())
 }
 
 /// Read the 6-digit code from the command line or the terminal.
@@ -1051,7 +1328,8 @@ fn read_code(args: &PairArgs, target_name: &str) -> anyhow::Result<PairingCode> 
 // MANUAL INITIATOR (copy-paste channel)
 // ═════════════════════════════════════════════════════════════════════════════
 
-fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
+async fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
+    let files = TrustFiles::open(&peers_path(&args))?;
     let id_path = identity_path(&args);
     let kp = ensure_identity(&id_path)?;
     let pubkey_bytes = *kp.public().as_bytes();
@@ -1111,7 +1389,6 @@ fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
     let their_pubkey = IdentityPublicKey::from_bytes(&their_pubkey_arr)
         .map_err(|e| anyhow::anyhow!("invalid responder pubkey: {e}"))?;
 
-    let their_fp = ShortFingerprint::from_public_key(&their_pubkey_arr);
     let payload = signing_payload(code, &nonce);
     let sig = Signature::from_hex(&accept.signature_hex)
         .map_err(|_| anyhow::anyhow!("signature mismatch: malformed hex in ACCEPT"))?;
@@ -1119,60 +1396,92 @@ fn run_manual_initiator(args: PairArgs) -> anyhow::Result<()> {
         .verify(&payload, &sig)
         .map_err(|_| anyhow::anyhow!("signature verification failed — pairing aborted"))?;
 
-    // The responder's capability token (if it sent one) must be a mesh.peer
-    // grant from its key to this device; then mint ours for it.
-    let their_peer_id = PeerId::from_public_key_bytes(&their_pubkey_arr);
-    let received = grant::check_optional(
+    // A device of the previous version sends its token here, and no GRANT.
+    let early = grant::check_optional(
         accept.capability_token_hex.as_deref(),
         &their_pubkey_arr,
         peer_id,
     )
     .map_err(|e| anyhow::anyhow!("pairing aborted: {e}"))?;
-    let issued = grant::issue(&kp, their_peer_id).context("minting the capability token")?;
 
-    eprintln!(
-        "\n✓ Paired with peer '{}' ({})",
-        accept.responder_display_name, their_fp
-    );
+    // The other user agreed by entering the code. Now this one decides.
+    let paired = paired_peer(&their_pubkey_arr, &accept.responder_display_name);
+    report_pairing(&paired, fp, &their_pubkey_arr);
+    ask_user(&args).await?;
+    // From here until the end Ctrl-C revokes the token.
+    let interrupt = Interrupt::install().await;
+    let issued = files.begin(&kp, peer_record(&paired)?)?;
 
     // Build and emit FINALIZE blob (initiator signs too).
     let my_sig = kp.sign(&payload);
     let finalize = PairingFinalize {
         signature_hex: my_sig.to_hex(),
         created_at_secs: now_secs(),
-        capability_token_hex: Some(grant::to_hex(&issued)),
+        capability_token_hex: Some(grant::to_hex(issued.token())),
     };
     let fin_blob = encode_blob(PREFIX_FIN, &finalize)?;
 
     if args.emit_finalize_file.is_none() {
         eprintln!("\nPaste this FINALIZE blob to the other device:\n");
     }
-    if let Err(e) = write_blob(args.emit_finalize_file.as_deref(), &fin_blob) {
-        revoke_issued(
-            &args,
-            their_peer_id,
-            &issued.revocation_ids,
-            "pairing failed",
-        );
-        return Err(e);
-    }
+    let to = args.emit_finalize_file.clone();
+    interrupt
+        .or_stopped(move || write_blob(to.as_deref(), &fin_blob))
+        .await?;
 
-    // Persist their peer.
-    persist(
-        &args,
-        their_peer_id,
-        &accept.responder_pubkey_hex,
-        &accept.responder_display_name,
-        received.as_deref(),
-        &issued.revocation_ids,
-    )
+    let received = match early {
+        Some(token) => token,
+        None => read_grant(&args, &their_pubkey_arr, peer_id, &interrupt).await?,
+    };
+    issued.store(Some(&received), None)?;
+    eprintln!("✓ added to {}", files.path().display());
+    Ok(())
+}
+
+/// Read and check the GRANT blob: the responder's capability token for this
+/// device.
+async fn read_grant(
+    args: &PairArgs,
+    issuer: &[u8; 32],
+    own_id: PeerId,
+    interrupt: &Interrupt,
+) -> anyhow::Result<Vec<u8>> {
+    let from = args.consume_grant_file.clone();
+    let prompt = if from.is_some() {
+        ""
+    } else {
+        eprintln!("\nWaiting for GRANT blob (the other device prints it after the FINALIZE blob):");
+        "> "
+    };
+    let raw = interrupt
+        .or_stopped(move || {
+            read_blob_line(from.as_deref(), prompt)
+                .context("no GRANT blob; the pairing was not finished and nothing was stored")
+        })
+        .await?;
+    let message: PairingGrant =
+        decode_blob(PREFIX_GRANT, &raw).context("failed to decode GRANT blob")?;
+    grant::check(&message.capability_token_hex, issuer, own_id)
+        .map_err(|e| anyhow::anyhow!("pairing aborted: {e}"))
+}
+
+/// The other device of the copy-paste channel, whose signature over the code
+/// was checked with `key`.
+fn paired_peer(key: &[u8; 32], name: &str) -> PairedPeer {
+    PairedPeer {
+        peer_id: PeerId::from_public_key_bytes(key),
+        pubkey_hex: hex::encode(key),
+        display_name: sanitize_display_name(name),
+        fingerprint: ShortFingerprint::from_public_key(key),
+    }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
 // MANUAL RESPONDER (copy-paste channel)
 // ═════════════════════════════════════════════════════════════════════════════
 
-fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
+async fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
+    let files = TrustFiles::open(&peers_path(&args))?;
     let id_path = identity_path(&args);
     let kp = ensure_identity(&id_path)?;
     let pubkey_bytes = *kp.public().as_bytes();
@@ -1201,10 +1510,8 @@ fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
     // Show identities.
     let their_fp = fingerprint_from_hex(&request.initiator_pubkey_hex)
         .map_err(|e| anyhow::anyhow!("bad initiator pubkey: {e}"))?;
-    eprintln!(
-        "\nInitiator:             '{}'",
-        request.initiator_display_name
-    );
+    let their_name = sanitize_display_name(&request.initiator_display_name);
+    eprintln!("\nInitiator:             '{their_name}'");
     eprintln!("Initiator fingerprint: {}", their_fp);
     eprintln!("Your fingerprint:      {}", my_fp);
     eprintln!("\nVerify with the other device that BOTH fingerprints match what it shows.");
@@ -1238,20 +1545,18 @@ fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
     }
     eprintln!("✓ Code matches");
 
-    // Sign the payload and emit ACCEPT blob, with this device's capability
-    // token for the initiator (it proved it knows the code).
+    // Sign the payload and emit ACCEPT blob. It carries no capability token:
+    // the user of the initiator has not agreed yet.
     let payload = signing_payload(code, &request.nonce);
     let sig = kp.sign(&payload);
     let peer_id = PeerId::from_public_key_bytes(&pubkey_bytes);
-    let their_peer_id = PeerId::from_public_key_bytes(&their_pubkey_arr);
-    let issued = grant::issue(&kp, their_peer_id).context("minting the capability token")?;
     let accept = PairingAccept {
         responder_peer_id: peer_id,
         responder_pubkey_hex: hex::encode(pubkey_bytes),
         responder_display_name: display_name.clone(),
         signature_hex: sig.to_hex(),
         created_at_secs: now_secs(),
-        capability_token_hex: Some(grant::to_hex(&issued)),
+        capability_token_hex: None,
     };
     let acc_blob = encode_blob(PREFIX_ACC, &accept)?;
 
@@ -1260,36 +1565,40 @@ fn run_manual_responder(args: PairArgs) -> anyhow::Result<()> {
     }
     write_blob(args.emit_accept_file.as_deref(), &acc_blob)?;
 
-    // From here on the ACCEPT blob, with this device's token, is out: a
-    // pairing that does not complete revokes it.
-    let finished = finish_manual_responder(&payload, &their_pubkey_arr, peer_id, &args);
-    let received = match finished {
-        Ok(received) => received,
-        Err(e) => {
-            revoke_issued(
-                &args,
-                their_peer_id,
-                &issued.revocation_ids,
-                "pairing failed",
-            );
-            return Err(e);
-        }
+    let received = finish_manual_responder(&payload, &their_pubkey_arr, peer_id, &args)?;
+
+    // Both users agreed: this one by entering the code, the other one by
+    // sending FINALIZE.
+    let paired = paired_peer(&their_pubkey_arr, &their_name);
+    // From here until the end Ctrl-C revokes the token.
+    let interrupt = Interrupt::install().await;
+    let issued = files.begin(&kp, peer_record(&paired)?)?;
+    let message = PairingGrant {
+        capability_token_hex: grant::to_hex(issued.token()),
     };
-
+    let grant_blob = encode_blob(PREFIX_GRANT, &message)?;
+    if args.emit_grant_file.is_none() {
+        eprintln!("\nPaste this GRANT blob to the initiator:\n");
+    }
+    let to = args.emit_grant_file.clone();
+    interrupt
+        .or_stopped(move || write_blob(to.as_deref(), &grant_blob))
+        .await?;
+    issued.store(received.as_deref(), None)?;
+    eprintln!("\n✓ Paired with '{their_name}' ({their_fp})");
+    eprintln!("✓ added to {}", files.path().display());
     eprintln!(
-        "\n✓ Paired with peer '{}' ({})",
-        request.initiator_display_name, their_fp
+        "If the other device did not ask for the GRANT blob, it runs an older version and holds \
+         no capability token of this one: upgrade it and pair again."
     );
-
-    // Persist their peer.
-    persist(
-        &args,
-        their_peer_id,
-        &request.initiator_pubkey_hex,
-        &request.initiator_display_name,
-        received.as_deref(),
-        &issued.revocation_ids,
-    )
+    if received.is_none() {
+        eprintln!(
+            "warning: the other device sent no capability token (it runs an older version). \
+             It is paired, but this device's remote requests carry no token there; re-pair \
+             after upgrading it."
+        );
+    }
+    Ok(())
 }
 
 /// Read and verify the FINALIZE blob: the initiator's signature over
@@ -1331,6 +1640,40 @@ fn finish_manual_responder(
 mod tests {
     use super::*;
 
+    fn network(toml: &str) -> PairNetwork {
+        PairNetwork::from_config(&toml::from_str(toml).unwrap())
+    }
+
+    #[derive(clap::Parser)]
+    struct Line {
+        #[command(flatten)]
+        args: PairArgs,
+    }
+
+    #[test]
+    fn a_code_or_peer_makes_this_the_entering_side() {
+        use clap::Parser as _;
+        for (line, role) in [
+            ("", Role::ShowCode),
+            ("--no-mdns --yes", Role::ShowCode),
+            ("--print-code", Role::ShowCode),
+            ("--responder", Role::ShowCode),
+            ("734-291", Role::EnterCode),
+            ("--code 734-291", Role::EnterCode),
+            ("--peer studio", Role::EnterCode),
+            ("--peer studio 734-291", Role::EnterCode),
+            ("--manual", Role::ManualInitiator),
+            ("--manual --responder", Role::ManualResponder),
+            ("--manual --responder --code 734-291", Role::ManualResponder),
+            ("--consume-grant-file x", Role::ManualInitiator),
+            ("--responder --emit-grant-file x", Role::ManualResponder),
+        ] {
+            let words = std::iter::once("pair").chain(line.split_whitespace());
+            let args = Line::try_parse_from(words).expect(line).args;
+            assert_eq!(args.role(), role, "entangle pair {line}");
+        }
+    }
+
     #[test]
     fn dial_failures_say_what_happened_and_what_to_do() {
         let mut tried = vec![Tried::new("mesh.local (mDNS)", "LAN", "found 1")];
@@ -1338,6 +1681,7 @@ mod tests {
             &PairingMeshError::Net(PairingNetError::Rejected(RejectReason::Expired)),
             "studio",
             "10.0.0.2:5000".into(),
+            &network(""),
             &mut tried,
         )
         .to_string();
@@ -1353,6 +1697,7 @@ mod tests {
                 &PairingMeshError::Net(PairingNetError::Identity("host key differs".into())),
                 "studio",
                 "10.0.0.2:5000".into(),
+                &network(""),
                 &mut tried,
             )
         );
@@ -1371,6 +1716,7 @@ mod tests {
                 &PairingMeshError::Timeout(Duration::from_secs(10)),
                 "studio",
                 "10.0.0.2:5000".into(),
+                &network(""),
                 &mut tried,
             )
         );
@@ -1388,16 +1734,78 @@ mod tests {
             ),
             Tried::new("mesh.iroh (QUIC)", "10.0.0.2:5000", "failed: timed out"),
         ];
-        let text = unreachable(&tried, "could not reach studio.").to_string();
+        let text = unreachable(&tried, "could not reach studio.", &network("")).to_string();
         for needle in [
             "ENTANGLE-E0888",
             "mesh.local (mDNS): devices in pairing mode -> none answered",
             "mesh.iroh (QUIC): 10.0.0.2:5000 -> failed: timed out",
             "mesh.tailscale",
+            "https://tailscale.com/download",
+            "entangle config set mesh.iroh.enabled true",
             "entangle diag pair",
         ] {
             assert!(text.contains(needle), "missing {needle:?}:\n{text}");
         }
+        let everything = network(
+            "[mesh]\ntransports = [\"tailscale\", \"iroh\"]\n[mesh.tailscale]\nenabled = true\n",
+        );
+        let text = unreachable(&tried, "nobody there.", &everything).to_string();
+        for needle in ["Not searched", "tailscale.com", "mesh.iroh.enabled"] {
+            assert!(!text.contains(needle), "{needle:?} in:\n{text}");
+        }
+    }
+
+    fn seen(key: u8, name: &str, addr: &str, tailnet_only: bool) -> PairingCandidate {
+        PairingCandidate {
+            peer_id: PeerId::from_public_key_bytes(&[key; 32]),
+            display_name: name.into(),
+            public_key: [key; 32],
+            addrs: vec![addr.parse().unwrap()],
+            version: String::new(),
+            tailnet_only,
+        }
+    }
+
+    #[test]
+    fn a_failed_search_does_not_hide_what_the_other_one_found() {
+        let studio = || vec![seen(1, "studio", "100.64.0.1:5000", true)];
+        let failed = || Some(Err("no multicast".to_owned()));
+        let mut tried = Vec::new();
+        let found = combine(failed(), Some(Ok(studio())), 4, &network(""), &mut tried).unwrap();
+        assert_eq!(found, studio());
+        assert_eq!(tried.len(), 2);
+        assert!(tried[0].result.contains("no multicast"));
+        assert_eq!(tried[1].result, "found 1");
+
+        let err = combine(failed(), None, 4, &network(""), &mut Vec::new()).unwrap_err();
+        let err = err.to_string();
+        assert!(
+            err.contains("ENTANGLE-E0888") && err.contains("no multicast"),
+            "{err}"
+        );
+        assert!(combine(
+            Some(Ok(Vec::new())),
+            failed(),
+            4,
+            &network(""),
+            &mut Vec::new()
+        )
+        .unwrap()
+        .is_empty());
+    }
+
+    #[test]
+    fn yes_does_not_pick_a_tailnet_device() {
+        let near = seen(1, "studio", "192.168.1.2:5000", false);
+        let far = seen(2, "attic", "100.64.0.2:6000", true);
+        let both = vec![near.clone(), far.clone()];
+        assert_eq!(usable(both.clone(), false).unwrap(), both);
+        assert_eq!(usable(both, true).unwrap(), [near]);
+        assert_eq!(usable(vec![far.clone()], false).unwrap().len(), 1);
+        let err = usable(vec![far.clone()], true).unwrap_err().to_string();
+        let address = format_node_addr(&far.public_key, far.addrs[0]);
+        assert!(err.contains(&format!("--peer {address}")), "{err}");
+        assert!(usable(Vec::new(), true).unwrap().is_empty());
     }
 
     /// Known answers computed outside the implementation: SHA-256 of 32
@@ -1447,8 +1855,6 @@ mod tests {
             pubkey_hex: hex::encode(key),
             display_name: "laptop".into(),
             fingerprint: ShortFingerprint::from_public_key(&key),
-            capability_token: None,
-            issued_revocation_ids: Vec::new(),
         };
         assert_eq!(their_key(&paired).unwrap(), key);
         paired.pubkey_hex = "zz".into();
