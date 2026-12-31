@@ -23,6 +23,8 @@ use entangle_types::peer_id::PeerId;
 
 const PLUGIN: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
 
+const METRIC: &[u8] = include_bytes!("../../entangle-scheduler/tests/fixtures/metric-bleu-4.wasm");
+
 const DEADLINE: Duration = Duration::from_secs(90);
 
 struct Node {
@@ -266,18 +268,19 @@ async fn paired_daemons_with_the_default_configuration_share_work() {
     let publisher = publisher();
     let plugin = publisher.package("hello-pong", PLUGIN, "");
     let unsteady = publisher.package("flaky", &flaky(), "\"storage.local\" = {}\n");
+    let metric = publisher.package("bleu", METRIC, "");
     let (key_a, key_b) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
     let id_b = PeerId::from_public_key_bytes(key_b.public().as_bytes()).to_hex();
-    // a trusts the results of b, and b offers a resource of its own.
+    // a trusts the results of b. b offers a resource of its own and refuses a
+    // metric.
     let trusts_b = format!("[compute.peers]\ntrusted = [\"{id_b}\"]\n");
+    let offers = format!(
+        "[compute]\nrefuse_metrics = [\"{}/bleu\"]\n\n[compute.resources]\nscanner = 1\n",
+        publisher.key.fingerprint_hex()
+    );
     let (a, b) = (
         Node::start("node-a", &publisher.keyring, key_a, &trusts_b),
-        Node::start(
-            "node-b",
-            &publisher.keyring,
-            key_b,
-            "[compute.resources]\nscanner = 1\n",
-        ),
+        Node::start("node-b", &publisher.keyring, key_b, &offers),
     );
     // Not paired: both run, and neither listens for the other.
     for node in [&a, &b] {
@@ -361,6 +364,41 @@ async fn paired_daemons_with_the_default_configuration_share_work() {
     let digest = done.executed_component.expect("b names its component");
     a_task_says_what_it_needs(&a, &b, &plugin.id, &digest).await;
     a_flaky_task_runs_once_more(&a, &b, &unsteady.id).await;
+    a_worker_refuses_a_metric(&a, &b, &plugin, &metric).await;
+}
+
+/// `worker` has `metric` in `refuse_metrics`. Of the two replicas only that of
+/// `node` itself runs.
+async fn a_worker_refuses_a_metric(node: &Node, worker: &Node, plugin: &Package, metric: &Package) {
+    let client = node.client();
+    client.plugins_load(plugin.dir.path()).await.expect("load");
+    let task = |integrity| ComputeDispatchParams {
+        plugin_id: plugin.id.clone(),
+        input: b"x".to_vec(),
+        timeout_ms: 30_000,
+        integrity,
+        ..Default::default()
+    };
+    let compared = client
+        .compute_dispatch(task(ComputeIntegrity::SemanticEquivalent {
+            replicas: 2,
+            quorum: 1,
+            metric: metric.id.clone(),
+            metric_dir: Some(metric.dir.path().display().to_string()),
+            threshold: 0.5,
+        }))
+        .await;
+    let error = compared.expect_err("one replica is no pair").to_string();
+    assert!(
+        error.contains("metric-refused") || error.contains("ENTANGLE-E0217"),
+        "{error}\n{}",
+        worker.log()
+    );
+    // The same two replicas without the metric.
+    client
+        .compute_dispatch(task(ComputeIntegrity::Deterministic { replicas: 2 }))
+        .await
+        .unwrap_or_else(|e| panic!("dispatch: {e}\n{}", worker.log()));
 }
 
 /// Workload `c` on `worker`, the only node that has `plugin` ([`flaky`]).
