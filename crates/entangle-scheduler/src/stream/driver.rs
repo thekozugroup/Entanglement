@@ -1083,6 +1083,7 @@ fn placeholder_finished(task_id: TaskId, executor: PeerId) -> Finished {
                 executor_key: [0; 32],
                 received_chunks: 0,
                 received_bytes: 0,
+                minimum_useful_bytes: 0,
             },
             policy: PartialResultPolicy::Discard,
             executor,
@@ -1219,7 +1220,7 @@ async fn drive_submitter(
             m.on_transport_lost("stream writer stopped".into());
         }
         if let Some(tx) = pending_next.take() {
-            match m.next_chunk() {
+            match m.next_chunk(now) {
                 ChunkPoll::Pending => pending_next = Some(tx),
                 poll => {
                     let _ = tx.send(poll);
@@ -1227,7 +1228,7 @@ async fn drive_submitter(
             }
         }
         if let Some((bytes, tx)) = pending_input.take() {
-            match m.send_input(bytes) {
+            match m.send_input(bytes, now) {
                 Ok(InputSend::Sent { .. }) => {
                     let _ = tx.send(Ok(()));
                 }
@@ -1387,11 +1388,11 @@ async fn drive_submitter(
         let _ = tx.send(m.finish_input(Instant::now()).map(|_| ()));
     }
     if let Some(tx) = pending_next.take() {
-        let _ = tx.send(m.next_chunk());
+        let _ = tx.send(m.next_chunk(Instant::now()));
     }
     let mut remaining = VecDeque::new();
     let terminal = loop {
-        match m.next_chunk() {
+        match m.next_chunk(Instant::now()) {
             ChunkPoll::Chunk(chunk) => remaining.push_back(chunk),
             other => break other,
         }
@@ -1448,6 +1449,7 @@ async fn drive_submitter(
                 executor_key: m.executor_key(),
                 received_chunks: m.chunks_received(),
                 received_bytes: m.bytes_received(),
+                minimum_useful_bytes: m.minimum_useful_bytes(),
             },
             policy: m.partial_result(),
             executor,

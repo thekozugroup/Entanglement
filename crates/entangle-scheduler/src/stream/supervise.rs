@@ -34,6 +34,10 @@
 //! discards what it already has (or skips the first chunks of the new
 //! epoch, if the output is deterministic) instead of appending duplicates.
 //!
+//! Output below the task's `minimum_useful_bytes` does not need the opt-in:
+//! the task has said that it is worth nothing. The restart gets a new epoch
+//! all the same.
+//!
 //! Attempts are bounded by the task's `retry` policy (`max_attempts`,
 //! backoff) and its deadline: no attempt starts after `timeout_ms` from the
 //! first, and each gets the time that is left.
@@ -159,6 +163,8 @@ pub struct SupervisedStream {
     executor: PeerId,
     epoch: u32,
     delivered: u64,
+    /// Bytes in the delivered chunks.
+    delivered_bytes: u64,
     started: Instant,
     deadline: Instant,
     attempts: Vec<StreamAttempt>,
@@ -201,6 +207,7 @@ impl SupervisedStream {
             executor: first,
             epoch: 0,
             delivered: 0,
+            delivered_bytes: 0,
             started,
             attempts: Vec::new(),
             terminal: None,
@@ -246,6 +253,7 @@ impl SupervisedStream {
             match handle.next().await {
                 ChunkPoll::Chunk(chunk) => {
                     self.delivered += 1;
+                    self.delivered_bytes += chunk.bytes.len() as u64;
                     return SupervisedPoll::Chunk(SupervisedChunk {
                         epoch: self.epoch,
                         executor: self.executor,
@@ -269,7 +277,11 @@ impl SupervisedStream {
                         Some(RetryCause::Busy | RetryCause::Refused) if self.delivered > 0 => {
                             Err("an executor that delivered chunks cannot have done no work")
                         }
-                        Some(_) if self.delivered > 0 && !self.task.restart_after_delivery => {
+                        Some(_)
+                            if self.delivered > 0
+                                && self.delivered_bytes >= self.task.minimum_useful_bytes
+                                && !self.task.restart_after_delivery =>
+                        {
                             Err("chunks were delivered and the task does not opt in to restarts")
                         }
                         Some(cause) => Ok(cause),
@@ -351,6 +363,7 @@ impl SupervisedStream {
                             }
                         }
                         self.delivered = 0;
+                        self.delivered_bytes = 0;
                         return Ok(());
                     }
                     Err(e) => {

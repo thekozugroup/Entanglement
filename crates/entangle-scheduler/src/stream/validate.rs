@@ -93,6 +93,12 @@ pub fn check_channel(channel: &ChannelSpec) -> Result<(), StreamError> {
             "must be greater than 0 (a zero timeout stalls on the first credit underflow)",
         );
     }
+    if channel.idle_timeout_ms == Some(0) {
+        return bad(
+            "channel.idle_timeout_ms",
+            "must be greater than 0 (leave it out for no idle limit)",
+        );
+    }
     Ok(())
 }
 
@@ -162,7 +168,7 @@ pub const fn chunk_allowance(max_total_bytes: u64) -> u64 {
 pub struct StreamLimits {
     /// Largest chunk, either direction.
     pub max_chunk_bytes: u64,
-    /// Largest cumulative byte count, per direction.
+    /// Largest cumulative byte count of the chunks, both directions together.
     pub max_total_bytes: u64,
     /// Output credit window (chunks the executor may have unacknowledged).
     pub credit_window: u32,
@@ -203,7 +209,8 @@ pub struct StreamCeilings {
     pub max_input_bytes: u64,
     /// Ceiling on one chunk, either direction.
     pub max_chunk_bytes: u64,
-    /// Ceiling on cumulative bytes per direction.
+    /// Ceiling on the cumulative bytes of the chunks, both directions
+    /// together.
     pub max_total_bytes: u64,
     /// Ceiling on the output credit window.
     pub max_credit_window: u32,
@@ -293,6 +300,8 @@ impl StreamCeilings {
             credit_window: requested.credit_window,
             heartbeat_ms: requested.heartbeat_ms,
             credit_exhaustion_timeout_ms: requested.credit_exhaustion_timeout_ms,
+            // Not on the wire: only the submitter enforces it.
+            idle_timeout_ms: None,
         })?;
         if timeout_ms == 0 {
             return Err(StreamError::InvalidTask {

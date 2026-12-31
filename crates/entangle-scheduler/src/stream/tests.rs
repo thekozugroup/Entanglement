@@ -31,6 +31,7 @@ fn channel() -> ChannelSpec {
         credit_window: 4,
         heartbeat_ms: 5_000,
         credit_exhaustion_timeout_ms: 5_000,
+        idle_timeout_ms: None,
     }
 }
 
@@ -158,7 +159,7 @@ impl Pair {
     }
 
     fn consume(&mut self) -> ChunkPoll {
-        self.sub.next_chunk()
+        self.sub.next_chunk(self.now)
     }
 
     fn task_bytes(&self) -> [u8; 16] {
@@ -624,15 +625,15 @@ fn input_flows_under_input_credit_and_ends_with_input_end() {
     let mut p = pair_with(&task_with(channel()), ceilings);
     assert_eq!(p.sub.input_credit(), 2);
     assert_eq!(
-        p.sub.send_input(b"1".to_vec()).unwrap(),
+        p.sub.send_input(b"1".to_vec(), p.now).unwrap(),
         InputSend::Sent { seq: 0 }
     );
     assert_eq!(
-        p.sub.send_input(b"2".to_vec()).unwrap(),
+        p.sub.send_input(b"2".to_vec(), p.now).unwrap(),
         InputSend::Sent { seq: 1 }
     );
     assert_eq!(
-        p.sub.send_input(b"3".to_vec()).unwrap(),
+        p.sub.send_input(b"3".to_vec(), p.now).unwrap(),
         InputSend::Blocked(b"3".to_vec())
     );
     p.pump();
@@ -644,7 +645,7 @@ fn input_flows_under_input_credit_and_ends_with_input_end() {
         "consumption grants input credit back"
     );
     assert_eq!(
-        p.sub.send_input(b"3".to_vec()).unwrap(),
+        p.sub.send_input(b"3".to_vec(), p.now).unwrap(),
         InputSend::Sent { seq: 2 }
     );
     assert!(p.sub.finish_input(Instant::now()).unwrap());
@@ -653,7 +654,7 @@ fn input_flows_under_input_credit_and_ends_with_input_end() {
     assert_eq!(p.exec.next_input(), InputPoll::Chunk(b"3".to_vec()));
     assert_eq!(p.exec.next_input(), InputPoll::End);
     // Local misuse is refused without closing the stream.
-    assert!(p.sub.send_input(b"4".to_vec()).is_err());
+    assert!(p.sub.send_input(b"4".to_vec(), p.now).is_err());
     assert_eq!(p.sub.state(), SubmitterState::Active);
 }
 
@@ -1012,6 +1013,179 @@ fn an_executor_that_never_accepts_times_out() {
     assert!(matches!(sub.error(), Some(StreamError::Timeout { .. })));
 }
 
+/// A stall that is still there at the wall-clock deadline is the submitter's:
+/// at the default limits the two come at the same time.
+#[test]
+fn a_stall_that_reaches_the_deadline_is_blamed_on_the_submitter() {
+    let mut task = task_with(channel());
+    task.timeout_ms = 9_000;
+    let mut p = pair_with(&task, StreamCeilings::default());
+    for i in 0..4u8 {
+        p.send(&[i]);
+    }
+    p.pump();
+    p.advance(p.t0 + 9 * SEC);
+    assert_eq!(
+        p.exec.error(),
+        Some(&StreamError::SubmitterUnresponsive { waited_ms: 9_000 })
+    );
+}
+
+// ── the idle timeout ────────────────────────────────────────────────────────
+
+fn idle_after(ms: u64) -> StreamingTask {
+    task_with(ChannelSpec {
+        idle_timeout_ms: Some(ms),
+        ..channel()
+    })
+}
+
+#[test]
+fn an_idle_stream_is_cancelled() {
+    let mut p = pair_with(&idle_after(7_000), StreamCeilings::default());
+    p.advance(p.t0 + 3 * SEC);
+    p.send(b"x");
+    p.pump();
+    // Seven seconds from the chunk, not from the start; heartbeats go on.
+    p.advance(p.t0 + 10 * SEC - Duration::from_millis(1));
+    assert_eq!(p.sub.state(), SubmitterState::Active);
+    p.advance(p.t0 + 10 * SEC);
+    assert_eq!(
+        p.sub.error(),
+        Some(&StreamError::IdleTimeout { after_ms: 7_000 })
+    );
+    assert_eq!(p.exec.state(), ExecutorState::Closed(Reason::Cancelled));
+    assert!(matches!(p.consume(), ChunkPoll::Chunk(_)), "it is kept");
+
+    // Without the field the same stream goes on.
+    let mut p = pair();
+    p.advance(p.t0 + 60 * SEC);
+    assert_eq!(p.sub.state(), SubmitterState::Active);
+}
+
+#[test]
+fn input_keeps_a_stream_from_being_idle() {
+    let mut p = pair_with(&idle_after(7_000), StreamCeilings::default());
+    for i in 1..=5u8 {
+        p.advance(p.t0 + u32::from(i) * 5 * SEC);
+        assert!(matches!(
+            p.sub.send_input(vec![i], p.now).unwrap(),
+            InputSend::Sent { .. }
+        ));
+        p.pump();
+    }
+    assert_eq!(p.sub.state(), SubmitterState::Active);
+    p.advance(p.now + 7 * SEC);
+    assert!(matches!(
+        p.sub.error(),
+        Some(StreamError::IdleTimeout { .. })
+    ));
+}
+
+/// The executor may not send while it has no credit. That is a stall, with
+/// its own timers, and not an idle stream.
+#[test]
+fn a_consumer_that_stops_reading_is_not_idle() {
+    let mut task = idle_after(7_000);
+    task.channel.credit_exhaustion_timeout_ms = 60_000;
+    let mut p = pair_with(&task, StreamCeilings::default());
+    for i in 0..4u8 {
+        p.send(&[i]);
+    }
+    p.pump();
+    p.advance(p.t0 + 30 * SEC);
+    assert_eq!(p.sub.state(), SubmitterState::Active);
+    // Once it reads again the time starts from there.
+    p.consume();
+    p.consume();
+    p.pump();
+    p.advance(p.t0 + 37 * SEC - Duration::from_millis(1));
+    assert_eq!(p.sub.state(), SubmitterState::Active);
+    p.advance(p.t0 + 37 * SEC);
+    assert!(matches!(
+        p.sub.error(),
+        Some(StreamError::IdleTimeout { .. })
+    ));
+}
+
+#[test]
+fn a_zero_idle_timeout_is_refused() {
+    assert!(matches!(
+        validate_submit(&idle_after(0)),
+        Err(StreamError::InvalidTask {
+            field: "channel.idle_timeout_ms",
+            ..
+        })
+    ));
+}
+
+// ── the total over both directions ──────────────────────────────────────────
+
+/// `max_total_bytes` (1024 here) bounds input chunks and output together.
+#[test]
+fn input_chunks_and_output_share_the_total() {
+    // 8 chunks of input, 7 of output, 64 bytes each: 960 bytes.
+    let filled = || {
+        let mut p = pair();
+        for i in 0..15 {
+            if i % 2 == 0 {
+                let sent = p.sub.send_input(vec![0; 64], p.now).unwrap();
+                assert!(matches!(sent, InputSend::Sent { .. }));
+            } else {
+                assert!(matches!(p.send(&[0; 64]), SendOutcome::Sent { .. }));
+            }
+            p.pump();
+            assert_eq!(
+                matches!(p.exec.next_input(), InputPoll::Chunk(_)),
+                i % 2 == 0
+            );
+            assert_eq!(matches!(p.consume(), ChunkPoll::Chunk(_)), i % 2 == 1);
+            p.pump();
+        }
+        p
+    };
+    // One more chunk fits, from either side; the next does not.
+    let over = StreamError::StreamBytesExceeded {
+        limit: 1024,
+        attempted: 1025,
+    };
+    let mut p = filled();
+    assert!(matches!(p.send(&[0; 64]), SendOutcome::Sent { .. }));
+    assert_eq!(p.exec.try_send_chunk(vec![0], p.now), Err(over.clone()));
+
+    let mut p = filled();
+    p.sub.send_input(vec![0; 64], p.now).unwrap();
+    assert_eq!(p.sub.send_input(vec![0], p.now), Err(over.clone()));
+    assert_eq!(p.sub.state(), SubmitterState::Active, "refused here only");
+    p.pump();
+    assert_eq!(p.exec.state(), ExecutorState::Active);
+    // A submitter that sends it all the same is stopped by the executor.
+    let input = Frame::Input(InputFrame {
+        seq: 9,
+        bytes: vec![0],
+    });
+    assert_eq!(p.exec.on_frame(input, p.now), Err(over));
+}
+
+/// Input that was on its way, or an executor that counts each direction on
+/// its own, can take the sum over the cap. The submitter then goes on: only
+/// output that exceeds the cap alone is a violation of the executor.
+#[test]
+fn an_old_executor_is_not_blamed_for_the_shared_total() {
+    let mut p = pair();
+    let key = exec_key();
+    for _ in 0..4 {
+        p.sub.send_input(vec![0; 64], p.now).unwrap();
+    }
+    for seq in 0..16 {
+        let chunk = p.chunk_signed_by(&key, seq, &[0; 64]);
+        p.sub.on_frame(chunk, p.now).unwrap();
+        assert!(matches!(p.consume(), ChunkPoll::Chunk(_)));
+    }
+    assert_eq!(p.sub.bytes_received(), 1024);
+    assert_eq!(p.sub.state(), SubmitterState::Active);
+}
+
 // ── partial results ─────────────────────────────────────────────────────────
 
 fn interrupted_chunks() -> (Vec<VerifiedChunk>, StreamContext) {
@@ -1033,6 +1207,7 @@ fn interrupted_chunks() -> (Vec<VerifiedChunk>, StreamContext) {
         executor_key: *exec_key().public().as_bytes(),
         received_chunks: 2,
         received_bytes: 8,
+        minimum_useful_bytes: 0,
     };
     (chunks, ctx)
 }
@@ -1085,6 +1260,20 @@ fn keep_signed_returns_an_attributable_partial_transcript() {
     assert!(r.chunks.is_empty());
 }
 
+/// Eight bytes were received. A task that needs nine keeps none of them.
+#[test]
+fn less_than_the_minimum_is_not_kept() {
+    for policy in [PartialResultPolicy::Keep, PartialResultPolicy::KeepSigned] {
+        for (minimum, kept) in [(8, 2), (9, 0)] {
+            let (chunks, mut ctx) = interrupted_chunks();
+            ctx.minimum_useful_bytes = minimum;
+            let r = finalize(policy, lost(), chunks, ctx);
+            assert_eq!(r.chunks.len(), kept, "{policy:?}, minimum {minimum}");
+            assert_eq!(r.received_bytes, 8, "still accounted");
+        }
+    }
+}
+
 #[test]
 fn a_complete_stream_keeps_everything_signed_under_any_policy() {
     for policy in [
@@ -1092,7 +1281,9 @@ fn a_complete_stream_keeps_everything_signed_under_any_policy() {
         PartialResultPolicy::Keep,
         PartialResultPolicy::KeepSigned,
     ] {
-        let (chunks, ctx) = interrupted_chunks();
+        let (chunks, mut ctx) = interrupted_chunks();
+        // The minimum is for interrupted streams.
+        ctx.minimum_useful_bytes = 100;
         let end = EndSummary {
             chunks: 2,
             bytes: 8,
@@ -2083,7 +2274,7 @@ fn chunks_and_credit_count_as_signs_of_life() {
     let mut p = pair();
     for i in 0..10u8 {
         assert!(matches!(
-            p.sub.send_input(vec![i]).unwrap(),
+            p.sub.send_input(vec![i], p.now).unwrap(),
             InputSend::Sent { .. }
         ));
         p.pump_filtered(|_| false, is_pong);

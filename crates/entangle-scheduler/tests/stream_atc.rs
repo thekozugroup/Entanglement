@@ -1322,6 +1322,7 @@ async fn the_executor_clamps_limits_and_refuses_non_stream_plugins() {
         credit_window: u32::MAX,
         heartbeat_ms: u32::MAX,
         credit_exhaustion_timeout_ms: u64::MAX,
+        ..ChannelSpec::default()
     };
     greedy.timeout_ms = u64::MAX;
     let (srv, _events) = server(&plugins, &executor, &[peer_of(&submitter)]);

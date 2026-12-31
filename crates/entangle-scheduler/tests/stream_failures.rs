@@ -474,6 +474,31 @@ async fn a_restart_after_delivery_needs_opt_in_and_marks_a_new_epoch() {
     assert_eq!(kept, lines(4).into_bytes());
 }
 
+/// Output below the task's minimum counts as nothing: the stream restarts
+/// without the opt-in, under a new epoch, because chunks were handed out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn too_little_output_allows_a_restart_with_a_new_epoch() {
+    // The crashing executor delivers two chunks of 8 bytes.
+    for (minimum, restarted) in [(16, false), (17, true)] {
+        let s = setup(&[Behaviour::CrashAfter(2), Behaviour::Healthy]).await;
+        let mut task = s.task(4);
+        task.minimum_useful_bytes = minimum;
+        let mut stream = s.supervise(task, s.options(&Registry::new())).await;
+        let (chunks, end) = drain(&mut stream).await;
+        if restarted {
+            assert!(
+                matches!(end, SupervisedPoll::Ended { epoch: 1, .. }),
+                "{end:?}"
+            );
+            let epochs: Vec<u32> = chunks.iter().map(|c| c.0).collect();
+            assert_eq!(epochs, [0, 0, 1, 1, 1, 1]);
+        } else {
+            assert!(matches!(end, SupervisedPoll::Closed(_)), "{end:?}");
+            assert_eq!(chunks.len(), 2);
+        }
+    }
+}
+
 /// A final failure — here the executor refuses the stream's capability
 /// token — is never restarted, whatever the retry policy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

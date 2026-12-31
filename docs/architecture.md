@@ -708,6 +708,8 @@ struct ResourceSpec {
 }
 ```
 
+*Implementation note: `idle_timeout` is `ChannelSpec.idle_timeout_ms`. It is optional and off by default, the submitter enforces it, and it does not run while the worker has no credit. `max_total_bytes` counts input chunks and output together. The initial input has its own limit, `max_input_bytes`. `minimum_useful_bytes` is a field of the task, not of the partial-result policy: an interrupted stream with less output keeps nothing and may restart although chunks were delivered.*
+
 **Integrity for streams.** Streaming tasks accept only `Integrity::TrustedExecutor` or `Integrity::None` (see §7.5). Hash-quorum across replicas does not apply — there is one executor and tokens flow back as they are produced. Replication of streaming inference would require running the same prompt on N executors, comparing outputs *somehow* (semantic? per-chunk?), and choosing a winner — and the latency-to-first-token would explode. The right answer is: **trust the executor (your own desktop, by NodeId allowlist) or don't dispatch**. **DoS limits — explicit byte ceilings on every task variant.** The verifier-locality rule of §7.5 (the `SemanticEquivalent` metric runs on the **submitter** over raw outputs from N replicas) closes the rubber-stamp attack but creates a new amplification: a malicious worker can return arbitrarily large bytes and OOM the submitter before the metric is even instantiated. | Field | Default | Worker MUST | Submitter MUST |
 |---|---|---|---|
 | `OneShotTask.max_input_bytes` | 16 MiB | Reject envelopes whose `inputs` resolve to >limit (refuse before fetch) | Validate own envelope before signing/dispatch |
@@ -794,6 +796,8 @@ Stalled -- credit received -------------> Active
 Stalled -- task_timeout * 2 (no recovery) -> Cancelled
 Active|Stalled -- 3 missed pings -------> Closed { reason: PeerLost }
 ```
+
+*Implementation note: at the defaults (`task_timeout` 30 minutes, a stream of at most 1 hour) twice the `task_timeout` and the wall-clock limit of the stream end together. A stream that is stalled then is closed as `SubmitterUnresponsive`, not as timed out.*
 
 **StalledEvent surface.** Operators see stalled streams in `entangle logs scheduler --filter StalledEvent` and as the Prometheus counter `entangle_scheduler_streams_stalled_total{peer_id="..."}`. [Implementation: the counter is labelled by what the scheduler did — `{outcome="preempted"|"extended"|"reassigned"|"waited"}` — never by peer id, which would make its cardinality unbounded; the peer is in the `StalledEvent` log line. The submitter also reports a *producer* stall (credit held, nothing sent), which is what stall blame counts.] **Partial-result attribution — chunk signing.** Every `Chunk` frame is signed by the executor with their `peer_id`'s Ed25519 key:
 
