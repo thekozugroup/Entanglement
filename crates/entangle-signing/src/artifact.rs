@@ -1,4 +1,4 @@
-//! Sign and verify file artifacts per §3.6 / §3.6.1.
+//! Sign and verify file artifacts per §3.6.
 //!
 //! **Signing target**: a domain-separated BLAKE3 digest over
 //! `BLAKE3(artifact bytes) || BLAKE3(manifest bytes)`, not the raw bytes.
