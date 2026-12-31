@@ -77,8 +77,13 @@ impl Session {
     /// The same, started as systemd starts a unit with `DelegateSubgroup=cli`
     /// whose own group is `unit`.
     fn run_in(&self, unit: &Delegated, options: &[&str]) -> Output {
+        self.run_in_with(unit, options, &[])
+    }
+
+    fn run_in_with(&self, unit: &Delegated, options: &[&str], env: &[(&str, &str)]) -> Output {
         let mut cmd = Command::new("/bin/sh");
         self.set(&mut cmd);
+        cmd.envs(env.iter().copied());
         cmd.arg("-c")
             .arg(unit.as_service("cli"))
             .arg("sh")
@@ -285,4 +290,79 @@ fn a_group_limits_and_ends_the_whole_session() {
     let background = session.project.path().join("background");
     eventually("the background process is gone", || !runs(&background));
     assert_eq!(unit.groups(), ["cli"]);
+}
+
+/// Without a file sandbox the agent can write to the files of its group.
+#[test]
+fn limits_that_the_agent_can_lift_are_named() {
+    let Some(unit) = Delegated::new() else { return };
+    let session = Session::new("true");
+    let options = ["--sandbox-cgroup", "--sandbox-max-cpu-secs", "100"];
+    let warning = "the agent can lift the limits of its control group";
+    let probe = ("ENTANGLE_AGENT_SANDBOX_PROBE", "no-landlock");
+    let out = session.run_in_with(&unit, &options, &[probe]);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stderr.contains(warning), "{out:?}");
+    if entangle_sandbox::probe().landlock_abi.is_some() {
+        let out = session.run_in(&unit, &options);
+        assert_eq!(out.code, Some(0), "{out:?}");
+        assert!(!out.stderr.contains(warning), "{out:?}");
+    }
+}
+
+/// The mounts of the host, some with unusual names and places, in a mount
+/// namespace of this test.
+#[test]
+fn every_control_group_mount_of_the_host_counts() {
+    if entangle_sandbox::probe().landlock_abi.is_none() {
+        eprintln!("skipping: no Landlock");
+        return;
+    }
+    let session = Session::new("true");
+    let places = TempDir::new_in("/tmp").unwrap();
+    let place = |name: &[u8]| {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = places.path().join(std::ffi::OsStr::from_bytes(name));
+        fs::create_dir(&dir).unwrap();
+        dir
+    };
+    let (other, groups) = (place(b"other-\xff"), place(b"groups"));
+    let run = |mount: &str, options: &[&str]| {
+        let mut cmd = Command::new("unshare");
+        session.set(&mut cmd);
+        cmd.args(["--mount", "sh", "-c"])
+            .arg(format!("{mount} || exit 99; shift 2; exec \"$@\""))
+            .arg("sh")
+            .args([&other, &groups])
+            .arg(assert_cmd::cargo::cargo_bin("entangle"))
+            .args(session.args(options));
+        session.outcome(&mut cmd)
+    };
+    // The name of one mount does not hide another.
+    let out = run("mount -t tmpfs none \"$1\"", &[]);
+    if out.code == Some(99) || out.stderr.contains("unshare") {
+        eprintln!("skipping: nothing can be mounted here: {out:?}");
+        return;
+    }
+    assert!(out.started && out.code == Some(0), "{out:?}");
+    fs::remove_file(session.project.path().join("started")).unwrap();
+    if let Some(at) = cgroup_mount() {
+        let out = run("mount -t tmpfs none \"$1\"", &["--sandbox-write", &at]);
+        assert!(
+            !out.started && out.stderr.contains("ENTANGLE-E0682"),
+            "{out:?}"
+        );
+    }
+    // A mount in a directory that every agent can write.
+    let out = run("mount -t cgroup2 none \"$2\"", &[]);
+    if out.code == Some(99) {
+        eprintln!("skipping: cgroup v2 cannot be mounted: {out:?}");
+        return;
+    }
+    assert!(!out.started, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("ENTANGLE-E0682: agent sandbox path /tmp:"),
+        "{out:?}"
+    );
 }

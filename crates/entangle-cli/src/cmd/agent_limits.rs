@@ -174,6 +174,13 @@ impl SessionLimits {
         }
         if grouped {
             holds.push("every process of the session ends with it".to_owned());
+            if !plan.filesystem_confined() {
+                missing.push(
+                    "the agent can lift the limits of its control group and leave the group: its \
+                     file access is not restricted"
+                        .to_owned(),
+                );
+            }
         }
         (holds, missing)
     }
