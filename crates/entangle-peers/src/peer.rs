@@ -209,6 +209,7 @@ mod tests {
         let parsed: TrustedPeer = toml::from_str(old).expect("pre-token record loads");
         assert!(parsed.capability_token.is_none());
         assert!(parsed.issued_token_revocation_ids.is_empty());
+        assert!(!parsed.has_capability_token());
         let text = toml::to_string(&parsed).unwrap();
         assert!(!text.contains("capability_token"), "{text}");
         assert!(!text.contains("issued_token_revocation_ids"), "{text}");
@@ -239,6 +240,47 @@ mod tests {
         assert_eq!(p.trust, TrustLevel::Trusted);
         assert!(p.last_seen_at.is_none());
         assert!(p.note.is_empty());
+    }
+
+    #[test]
+    fn a_new_record_carries_the_time_of_pairing() {
+        let clock = || {
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        let before = clock();
+        let p = TrustedPeer::new(
+            PeerId::from_public_key_bytes(&[1u8; 32]),
+            "ab".repeat(32),
+            "lap".into(),
+        );
+        assert!((before..=clock()).contains(&p.paired_at), "{}", p.paired_at);
+    }
+
+    /// A token is verified against this key.
+    #[test]
+    fn a_token_is_presented_with_the_key_of_the_record_or_not_at_all() {
+        let key: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let mut p = TrustedPeer::new(
+            PeerId::from_public_key_bytes(&key),
+            hex::encode(key),
+            "k".into(),
+        )
+        .with_tokens(Some(&[1, 2]), &[]);
+        assert_eq!(p.public_key_bytes(), Some(key));
+        assert_eq!(p.presentable_token(), Some((vec![1, 2], key)));
+        for bad in [
+            String::new(),
+            "zz".repeat(32),
+            "ab".repeat(31),
+            "ab".repeat(33),
+        ] {
+            p.public_key_hex = bad;
+            assert_eq!(p.public_key_bytes(), None, "{:?}", p.public_key_hex);
+            assert_eq!(p.presentable_token(), None, "{:?}", p.public_key_hex);
+        }
     }
 
     #[test]

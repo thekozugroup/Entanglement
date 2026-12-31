@@ -463,6 +463,15 @@ mod tests {
     }
 
     #[test]
+    fn a_persistent_store_names_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let store = PeerStore::open(&path).unwrap();
+        assert_eq!(store.path(), Some(path.as_path()));
+        assert_eq!(PeerStore::new().path(), None);
+    }
+
+    #[test]
     fn truncated_toml_is_parse_error_not_panic() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("peers.toml");
