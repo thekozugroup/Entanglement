@@ -14,10 +14,11 @@
 //!   the device showing the code listens on QUIC, the other device finds it
 //!   over mDNS and dials it. This is what `entangle pair` does by default.
 //!
-//! Both sign the same [`envelope::signing_payload`] with the same keys and end
-//! at the same mutual-TOFU outcome; what differs is who speaks first and what
-//! may be revealed to a caller that has not yet proved it can read the code.
-//! [`net`]'s module docs explain that difference and why it matters.
+//! On both each device signs the code and a nonce with its identity key, and
+//! both end at the same mutual-TOFU outcome. What differs is who speaks first,
+//! what may be revealed to a caller that has not yet proved it can read the
+//! code, and that a network signature also names the connection. [`net`]'s
+//! module docs explain the differences and why they matter.
 //!
 //! # Protocol sketch (copy-paste)
 //!
@@ -74,10 +75,10 @@ pub use errors::{CodeError, FingerprintError, PairingError};
 pub use fingerprint::ShortFingerprint;
 pub use mesh::{
     dial_and_pair, discover_pairing_hosts, parse_node_addr, start_pairing_transport, IrohPeer,
-    PairingCandidate, PairingListener, PairingMeshError, PairingRelays,
+    PairingCandidate, PairingListener, PairingMeshError, PairingRelays, PairingTarget, RelayKey,
 };
 pub use net::{
-    AbortReason, Dialer, Handled, HostConfig, HostSession, PairingNetError, PairingOffer,
-    PairingWire, RejectReason, SessionEnd, DEFAULT_MAX_ATTEMPTS, DEFAULT_SESSION_TTL,
+    AbortReason, ConnectionKeys, Dialer, Handled, HostConfig, HostSession, PairingNetError,
+    PairingOffer, PairingWire, RejectReason, SessionEnd, DEFAULT_MAX_ATTEMPTS, DEFAULT_SESSION_TTL,
 };
 pub use session::PairedPeer;

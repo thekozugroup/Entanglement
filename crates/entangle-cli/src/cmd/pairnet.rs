@@ -8,11 +8,12 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use entangle_bin::config::Config;
-use entangle_bin::ownership::DaemonLock;
 use entangle_mesh_tailscale::{
     check_versions, is_tailnet_ip, AddressPolicy, CliStatusSource, TailnetState, TailscaleStatus,
 };
-use entangle_pairing::mesh::{parse_node_addr, IrohPeer, PairingCandidate, PairingRelays};
+use entangle_pairing::mesh::{
+    parse_node_addr, IrohPeer, PairingCandidate, PairingRelays, RelayKey,
+};
 use entangle_pairing::tailnet::{discover_tailnet_hosts, TailnetBeacon, PAIRING_TAILNET_PORT};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
@@ -32,10 +33,10 @@ pub const UDP_BLOCKED_HINT: &str = "if a network on the way blocks UDP, install 
 /// The settings pairing uses.
 #[derive(Clone, Debug)]
 pub struct PairNetwork {
-    /// The relays the QUIC endpoint of pairing may use.
+    /// The relays this node may use.
     pub relays: PairingRelays,
-    /// The relays this node may use, also if pairing itself uses none.
-    allowed: PairingRelays,
+    /// Which key the endpoint that uses them must have.
+    pub relay_key: RelayKey,
     /// Why pairing uses no relay, and what allows it (if it uses none).
     no_relays: NoRelays,
     /// The tailnet, if the `mesh.tailscale` transport is on.
@@ -55,8 +56,6 @@ enum NoRelays {
     Off,
     /// `config.toml` cannot be used.
     BadConfig,
-    /// The daemon of this node runs.
-    DaemonRuns,
 }
 
 impl PairNetwork {
@@ -79,22 +78,15 @@ impl PairNetwork {
         }
     }
 
-    /// The settings in `cfg`, without relays while the daemon of this node
-    /// runs.
-    ///
-    /// A relay keeps one connection for a key, the newest. The pairing
-    /// endpoint has the key of the node, so at a relay it would take the
-    /// place of the daemon, whose peers could not reach it over the relay
-    /// until the daemon connects again.
+    /// The settings in `cfg`. While the daemon of this node runs, only an
+    /// endpoint with a temporary key may use a relay
+    /// ([`RelayKey::Temporary`]).
     pub async fn now(cfg: &Config) -> Self {
         let network = Self::from_config(cfg);
-        let socket = crate::config::entangle_dir().join("sock");
-        // The lock is given back at once. Anything but a free lock counts as
-        // a daemon, also if it cannot be told.
-        if !network.relays.is_on() || DaemonLock::for_socket(&socket).await.is_ok() {
+        if !network.relays.is_on() || !crate::config::daemon_runs().await {
             return network;
         }
-        let client = entangle_rpc::Client::new(&socket);
+        let client = entangle_rpc::Client::new(crate::config::entangle_dir().join("sock"));
         let asked = client.diag_mesh(entangle_rpc::methods::DiagMeshParams {
             probe: false,
             probe_timeout_ms: 0,
@@ -113,8 +105,7 @@ impl PairNetwork {
     fn beside_daemon(self, addresses: Vec<String>) -> Self {
         let relayed = |a: &String| parse_node_addr(a).is_ok_and(|p| p.relay.is_some());
         Self {
-            relays: PairingRelays::None,
-            no_relays: NoRelays::DaemonRuns,
+            relay_key: RelayKey::Temporary,
             daemon_address: addresses.into_iter().find(relayed),
             ..self
         }
@@ -139,8 +130,8 @@ impl PairNetwork {
         });
         let bind: Option<SocketAddr> = cfg.scheduler.bind.parse().ok();
         Self {
-            allowed: relays.clone(),
             relays,
+            relay_key: RelayKey::Node,
             no_relays: match (iroh, cfg.scheduler.relay) {
                 (false, _) => NoRelays::NoIroh,
                 (true, false) => NoRelays::Off,
@@ -155,16 +146,19 @@ impl PairNetwork {
     /// The relays in words, with the reason if there are none.
     pub fn describe_relays(&self) -> String {
         if self.relays.is_on() {
-            return self.relays.to_string();
+            let relays = self.relays.to_string();
+            return match self.relay_key {
+                RelayKey::Node => relays,
+                RelayKey::Temporary => format!(
+                    "{relays}, with a temporary key (the daemon of this device runs and keeps \
+                     its own connection to a relay)"
+                ),
+            };
         }
         let why = match self.no_relays {
             NoRelays::NoIroh => "\"iroh\" is not in [mesh] transports",
             NoRelays::Off => "[scheduler] relay = false",
             NoRelays::BadConfig => "config.toml cannot be used",
-            NoRelays::DaemonRuns => {
-                "the daemon of this device runs, and only one of the two can be connected to a \
-                 relay"
-            }
         };
         format!("none, direct addresses only ({why})")
     }
@@ -178,7 +172,6 @@ impl PairNetwork {
             NoRelays::NoIroh => "`entangle config set mesh.iroh.enabled true` on both",
             NoRelays::Off => "`entangle config set scheduler.relay true` on both",
             NoRelays::BadConfig => "repair config.toml (`entangle config validate`)",
-            NoRelays::DaemonRuns => "stop the daemon on this device while you pair",
         })
     }
 
@@ -188,7 +181,8 @@ impl PairNetwork {
     /// bind` the port, if it is fixed. If not, only the relay part leads to
     /// the daemon. `None` without a relay.
     pub fn daemon_address(&self, pairing: &[String]) -> Option<String> {
-        if self.daemon_address.is_some() {
+        if self.relay_key == RelayKey::Temporary {
+            // The pairing endpoint is not where the daemon is.
             return self.daemon_address.clone();
         }
         let mut peer = pairing
@@ -208,15 +202,46 @@ impl PairNetwork {
     /// The address the other device sent, if its relay may be used here.
     pub fn accept_address(&self, address: String) -> Option<String> {
         let relay = parse_node_addr(&address).ok()?.relay?;
-        if self.allowed.allows(&relay) {
+        if self.relays.allows(&relay) {
             return Some(address);
         }
         eprintln!(
             "note: the other device can be reached over the relay {relay}, which this node may \
              not use (allowed: {}), so its address is not stored",
-            self.allowed
+            self.relays
         );
         None
+    }
+
+    /// The relays of an endpoint that has the key of this node.
+    pub fn relays_with_node_key(&self) -> PairingRelays {
+        match self.relay_key {
+            RelayKey::Node => self.relays.clone(),
+            RelayKey::Temporary => PairingRelays::None,
+        }
+    }
+
+    /// The key and the relays of the endpoint that dials `peer`, and the
+    /// relays in words. A temporary key is only taken for an address that
+    /// names a relay.
+    pub fn dialing(
+        &self,
+        identity: &IdentityKeyPair,
+        peer: &IrohPeer,
+    ) -> (IdentityKeyPair, PairingRelays, String) {
+        if self.relay_key == RelayKey::Node || !self.relays.is_on() {
+            return (
+                identity.clone(),
+                self.relays.clone(),
+                self.describe_relays(),
+            );
+        }
+        if peer.relay.is_some() {
+            let key = IdentityKeyPair::generate();
+            return (key, self.relays.clone(), self.describe_relays());
+        }
+        let none = "none, the address of the other device names no relay".to_owned();
+        (identity.clone(), PairingRelays::None, none)
     }
 
     /// Take a relay out of `peer` that this node may not use, and say so.
@@ -391,8 +416,8 @@ mod tests {
         }
     }
 
-    /// The daemon keeps its place at the relay: pairing uses none, says why,
-    /// and passes on what the daemon answered.
+    /// The daemon keeps its place at the relay: no endpoint with the key of
+    /// the node uses one, and pairing passes on what the daemon answered.
     #[test]
     fn a_running_daemon_keeps_the_relay() {
         let key = "ab".repeat(32);
@@ -400,17 +425,44 @@ mod tests {
         let direct = format!("{key}@10.0.0.2:41641");
         let n = network("[mesh]\ntransports = [\"iroh\"]\n")
             .beside_daemon(vec![direct.clone(), relayed.clone()]);
-        assert_eq!(urls(&n), (false, Vec::new()));
-        assert!(n
-            .describe_relays()
-            .contains("the daemon of this device runs"));
-        assert!(n.relay_remedy().unwrap().contains("stop the daemon"));
-        assert_eq!(n.daemon_address(&[]), Some(relayed.clone()));
-        // The relays this node may use later are still those of the settings.
+        assert_eq!(n.relays_with_node_key(), PairingRelays::None);
+        assert_eq!(n.relay_remedy(), None);
+        let text = n.describe_relays();
+        assert!(
+            text.contains("n0") && text.contains("temporary key"),
+            "{text}"
+        );
+        let pairing = [format!(
+            "{}@10.0.0.2:7000?relay=https://a.example/",
+            "cd".repeat(32)
+        )];
+        assert_eq!(n.daemon_address(&pairing), Some(relayed.clone()));
+
+        // Dialling: a temporary key for the relay, else the node key and none.
+        let id = IdentityKeyPair::generate();
+        let own = *id.public().as_bytes();
+        let (with, without) = (
+            parse_node_addr(&relayed).unwrap(),
+            parse_node_addr(&direct).unwrap(),
+        );
+        let (key, relays, _) = n.dialing(&id, &with);
+        assert_ne!(*key.public().as_bytes(), own);
+        assert_eq!(relays, PairingRelays::Public);
+        let (key, relays, text) = n.dialing(&id, &without);
+        assert_eq!(*key.public().as_bytes(), own);
+        assert_eq!(relays, PairingRelays::None);
+        assert!(text.starts_with("none"), "{text}");
+        let alone = network("[mesh]\ntransports = [\"iroh\"]\n");
+        assert_eq!(alone.relays_with_node_key(), PairingRelays::Public);
+        let (key, relays, _) = alone.dialing(&id, &with);
+        assert_eq!(*key.public().as_bytes(), own);
+        assert_eq!(relays, PairingRelays::Public);
+
         assert!(n.accept_address(relayed).is_some());
 
         let silent = network("[mesh]\ntransports = [\"iroh\"]\n").beside_daemon(vec![direct]);
-        assert_eq!(silent.daemon_address(&[]), None);
+        // Never the address of the endpoint with the temporary key.
+        assert_eq!(silent.daemon_address(&pairing), None);
     }
 
     #[test]

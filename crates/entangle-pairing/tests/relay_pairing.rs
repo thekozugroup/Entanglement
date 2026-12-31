@@ -1,15 +1,21 @@
 //! Which relays a pairing endpoint uses, with a relay server in this process.
 
+use std::future::{pending, ready};
 use std::net::{Ipv4Addr, UdpSocket};
+use std::sync::Arc;
 use std::time::Duration;
 
+use entangle_mesh_iroh::{MeshIroh, MeshIrohConfig, ALPN_SCHEDULER};
+use entangle_pairing::confirm::CONFIRM_TIMEOUT;
 use entangle_pairing::mesh::{
     dial_and_pair, pairing_transport_config, parse_node_addr, start_pairing_transport,
-    start_pairing_transport_with, IrohPeer, PairingListener, PairingRelays,
-    PairingTransportExt as _, RelayUrl,
+    start_pairing_transport_with, IrohPeer, PairingListener, PairingRelays, PairingTarget,
+    PairingTransportExt as _, RelayKey, RelayUrl,
 };
-use entangle_pairing::net::HostConfig;
+use entangle_pairing::net::{HostConfig, PairingNetError};
+use entangle_pairing::{grant, PairingMeshError, ShortFingerprint};
 use entangle_signing::IdentityKeyPair;
+use entangle_types::peer_id::PeerId;
 use iroh_relay::server::{RelayConfig, Server, ServerConfig};
 
 const LOOPBACK: &str = "127.0.0.1:0";
@@ -30,6 +36,7 @@ async fn listener(relays: &PairingRelays) -> PairingListener {
         HostConfig::new("studio"),
         LOOPBACK.parse().unwrap(),
         relays,
+        RelayKey::Node,
         false,
     )
     .await
@@ -111,4 +118,174 @@ async fn a_device_without_a_direct_path_pairs_over_the_relay() {
     assert_eq!(paired.peer().display_name, "studio");
     host.shutdown().await;
     on.shutdown().await;
+}
+
+/// An endpoint with the key of a node that is connected to `url`, as the
+/// daemon of that node has it. It echoes.
+async fn daemon(node: &IdentityKeyPair, url: &RelayUrl) -> Arc<MeshIroh> {
+    let endpoint = Arc::new(on_relay(node, url).await);
+    let online = endpoint.endpoint().online();
+    in_time("a daemon at the relay", online).await;
+    tokio::spawn(entangle_mesh_iroh::serve(
+        Arc::clone(&endpoint),
+        |_peer, bytes| async move { bytes },
+    ));
+    endpoint
+}
+
+async fn on_relay(key: &IdentityKeyPair, url: &RelayUrl) -> MeshIroh {
+    let config = MeshIrohConfig {
+        allow_derp_relay: true,
+        relay_urls: vec![url.clone()],
+        alpn: ALPN_SCHEDULER.to_vec(),
+        ..MeshIrohConfig::loopback()
+    };
+    MeshIroh::start(config, key).await.expect("it binds")
+}
+
+async fn in_time<F: std::future::Future>(what: &str, f: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(60), f)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: not in time"))
+}
+
+/// Both nodes run a daemon that is connected to the relay. They pair over
+/// that relay with temporary keys: what each learns and grants is the node
+/// key of the other, and both daemons are still reached over the relay
+/// afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_over_the_relay_leaves_the_daemons_in_place() {
+    let (_server, url) = relay().await;
+    let relays = PairingRelays::Only(vec![url.clone()]);
+    let (studio, laptop) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+    let _daemons = (daemon(&studio, &url).await, daemon(&laptop, &url).await);
+    let node = |id: &IdentityKeyPair| PeerId::from_public_key_bytes(id.public().as_bytes());
+
+    let host = PairingListener::start(
+        studio.clone(),
+        HostConfig::new("studio"),
+        LOOPBACK.parse().unwrap(),
+        &relays,
+        RelayKey::Temporary,
+        false,
+    )
+    .await
+    .expect("the listener binds");
+    // The endpoint with the node key uses no relay.
+    for addr in host.node_addrs() {
+        let own = parse_node_addr(&addr).unwrap();
+        assert_eq!((own.peer_id, own.relay), (node(&studio), None));
+    }
+    assert_eq!(host.relay_url(), Some(url.clone()));
+    let shown = parse_node_addr(&host.temporary_addr().expect("on the relay")).unwrap();
+    assert_eq!(shown.relay.as_ref(), Some(&url));
+    assert_ne!(shown.peer_id, node(&studio), "a key of its own");
+
+    // No direct address works, so everything goes over the relay.
+    let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let nowhere = silent.local_addr().unwrap();
+    let target = IrohPeer::new(shown.public_key, nowhere).with_relay(url.clone());
+    let temporary = IdentityKeyPair::generate();
+    let endpoint = start_pairing_transport(&temporary, LOOPBACK.parse().unwrap(), &relays)
+        .await
+        .unwrap();
+    let (h, d) = in_time("the exchange", async {
+        tokio::join!(
+            host.wait(),
+            dial_and_pair(&endpoint, &target, &laptop, "laptop", host.code())
+        )
+    })
+    .await;
+    let (h, d) = (h.expect("host"), d.expect("dialer"));
+    for (seen, of) in [(h.peer(), &laptop), (d.peer(), &studio)] {
+        assert_eq!(seen.peer_id, node(of));
+        assert_eq!(seen.pubkey_hex, hex::encode(of.public().as_bytes()));
+        assert_eq!(
+            seen.fingerprint,
+            ShortFingerprint::from_public_key(of.public().as_bytes())
+        );
+    }
+
+    // The tokens and the addresses are those of the nodes too.
+    let (h, d) = in_time("two answers", async {
+        tokio::join!(
+            h.confirm(ready(true), pending(), CONFIRM_TIMEOUT),
+            d.confirm(ready(true), pending(), CONFIRM_TIMEOUT)
+        )
+    })
+    .await;
+    let (mut h, mut d) = (h.unwrap(), d.unwrap());
+    let address = |id: &IdentityKeyPair| {
+        let key = *id.public().as_bytes();
+        IrohPeer::new(key, nowhere).with_relay(url.clone())
+    };
+    let for_laptop = grant::issue(&studio, node(&laptop)).unwrap().bytes;
+    let for_studio = grant::issue(&laptop, node(&studio)).unwrap().bytes;
+    let (at_studio, at_laptop) = in_time("the tokens", async {
+        tokio::join!(
+            h.exchange(&for_laptop, Some(address(&studio).to_node_addr())),
+            d.exchange(&for_studio, Some(address(&laptop).to_node_addr()))
+        )
+    })
+    .await;
+    let (at_studio, at_laptop) = (at_studio.unwrap(), at_laptop.unwrap());
+    assert_eq!(at_studio.token, for_studio);
+    assert_eq!(at_laptop.token, for_laptop);
+    assert_eq!(at_studio.address, Some(address(&laptop).to_node_addr()));
+    assert_eq!(at_laptop.address, Some(address(&studio).to_node_addr()));
+
+    // Pairing is still connected to the relay, and so are the daemons.
+    let client = on_relay(&IdentityKeyPair::generate(), &url).await;
+    for id in [&studio, &laptop] {
+        let answer = in_time("a daemon", client.request(&address(id), b"still there?")).await;
+        assert_eq!(answer.expect("over the relay"), b"still there?");
+    }
+    host.shutdown().await;
+    endpoint.shutdown().await;
+}
+
+/// An address without a relay names the node, so the device there must have
+/// that node key: nobody is paired under another identity than the one that
+/// was dialled.
+#[tokio::test]
+async fn the_node_key_must_be_the_one_of_a_direct_address() {
+    let studio = IdentityKeyPair::generate();
+    let relays = PairingRelays::Only(vec!["http://127.0.0.1:9".parse().unwrap()]);
+    let start = |key| {
+        PairingListener::start(
+            studio.clone(),
+            HostConfig::new("studio"),
+            LOOPBACK.parse().unwrap(),
+            &relays,
+            key,
+            false,
+        )
+    };
+    // The relay does not exist, so no address with a temporary key is shown.
+    let host = start(RelayKey::Temporary).await.unwrap();
+    assert_eq!(host.temporary_addr(), None);
+    assert_eq!(host.relay_url(), None);
+
+    let id = IdentityKeyPair::generate();
+    let endpoint = start_pairing_transport(&id, LOOPBACK.parse().unwrap(), &PairingRelays::None)
+        .await
+        .unwrap();
+    let peer = parse_node_addr(&host.node_addrs()[0]).unwrap();
+    let mut target = PairingTarget::from(&peer);
+    assert_eq!(target.node_key, Some(*studio.public().as_bytes()));
+    target.node_key = Some(*id.public().as_bytes());
+    let refused = dial_and_pair(&endpoint, target, &id, "laptop", host.code()).await;
+    assert!(
+        matches!(
+            refused,
+            Err(PairingMeshError::Net(PairingNetError::Identity(_)))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(host.session().attempts(), 0, "no proof was sent");
+
+    let relayed = peer.with_relay("https://a.example".parse().unwrap());
+    assert_eq!(PairingTarget::from(relayed).node_key, None);
+    host.shutdown().await;
+    endpoint.shutdown().await;
 }

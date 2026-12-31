@@ -522,6 +522,7 @@ async fn library_listener() -> (entangle_pairing::PairingListener, String) {
         entangle_pairing::HostConfig::new("studio"),
         "127.0.0.1:0".parse().unwrap(),
         &entangle_pairing::PairingRelays::None,
+        entangle_pairing::RelayKey::Node,
         false,
     )
     .await
@@ -742,10 +743,10 @@ fn the_manual_initiator_asks_before_it_finalizes() {
     }
 }
 
-/// While the daemon of this node runs, pairing connects to no relay, and says
-/// why. Without one it uses the relays of the settings.
+/// While the daemon of this node runs, pairing uses the relay with a temporary
+/// key, and says so. Without one it uses the key of the node.
 #[tokio::test(flavor = "multi_thread")]
-async fn pairing_leaves_the_relay_to_a_running_daemon() {
+async fn pairing_has_a_key_of_its_own_at_the_relay_beside_a_daemon() {
     let home = TempDir::new().unwrap();
     relay_config(&home);
     let dir = home.path().join(".entangle");
@@ -777,14 +778,84 @@ async fn pairing_leaves_the_relay_to_a_running_daemon() {
     };
     let line = relays();
     assert!(line.contains("http://127.0.0.1:9"), "{line}");
+    assert!(!line.contains("temporary key"), "{line}");
     let _daemon = entangle_bin::ownership::DaemonLock::for_socket(&dir.join("sock"))
         .await
         .unwrap();
     let line = relays();
     assert!(
-        line.contains("none") && line.contains("the daemon of this device runs"),
+        line.contains("http://127.0.0.1:9")
+            && line.contains("temporary key")
+            && line.contains("the daemon of this device runs"),
         "{line}"
     );
+}
+
+/// Two devices with a running daemon and no direct path pair over a relay:
+/// the code screen gives an address for it, and both store the node key of
+/// the other, not the key that was used at the relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_with_a_daemon_pair_over_the_relay() {
+    use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+    let mut config = ServerConfig::default();
+    config.relay = Some(RelayConfig::new((std::net::Ipv4Addr::LOCALHOST, 0)));
+    let relay = Server::spawn(config).await.expect("the relay starts");
+    let url = format!("http://{}/", relay.http_addr().unwrap());
+
+    let homes = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let mut daemons = Vec::new();
+    for home in &homes {
+        let dir = home.path().join(".entangle");
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings =
+            format!("[mesh]\ntransports = [\"iroh\"]\n[scheduler]\nrelay_urls = [\"{url}\"]\n");
+        std::fs::write(dir.join("config.toml"), settings).unwrap();
+        let socket = dir.join("sock");
+        let lock = entangle_bin::ownership::DaemonLock::for_socket(&socket).await;
+        daemons.push(lock.unwrap());
+    }
+    let work = TempDir::new().unwrap();
+    let file = |name: &str| work.path().join(name);
+    let (r_peers, r_key) = (file("r-peers.toml"), file("r-identity.key"));
+    let (i_peers, i_key) = (file("i-peers.toml"), file("i-identity.key"));
+
+    // Processes are waited for, so not on a thread of the relay.
+    let run = move || {
+        let mut responder = start_responder(&homes[0], &r_peers, &r_key);
+        assert!(!responder.node_addr.contains("relay="));
+        let node_key = responder.node_addr.split('@').next().unwrap().to_owned();
+        let mut line = String::new();
+        while !line.contains("Over a relay:") {
+            line.clear();
+            assert!(responder.stderr.read_line(&mut line).unwrap() > 0, "ended");
+        }
+        let shown = line.split_whitespace().find(|w| w.contains('@')).unwrap();
+        let (temporary, rest) = shown.split_once('@').unwrap();
+        assert_ne!(temporary, node_key);
+        // Nothing answers at this address: only the relay leads there.
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (_, relay) = rest.split_once('?').expect("a relay");
+        let address = format!("{temporary}@{}?{relay}", silent.local_addr().unwrap());
+
+        entangle(&homes[1])
+            .args(["pair", &responder.code, "--peer", &address])
+            .args(["--yes", "--no-mdns", "--bind", "127.0.0.1:0"])
+            .args(["--display-name", "laptop"])
+            .arg("--peers-file")
+            .arg(&i_peers)
+            .arg("--identity-file")
+            .arg(&i_key)
+            .timeout(Duration::from_secs(90))
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("temporary key"));
+        let (ok, tail) = responder.finish();
+        assert!(ok, "{tail}");
+        assert_tokens_exchanged(&i_peers, &i_key, &r_peers, &r_key);
+        let stored = std::fs::read_to_string(&i_peers).unwrap();
+        assert!(stored.contains(&node_key) && !stored.contains(temporary));
+    };
+    tokio::task::spawn_blocking(run).await.unwrap();
 }
 
 /// Ctrl-C while the other device's user has not answered: that device is told

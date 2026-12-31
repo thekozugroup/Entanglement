@@ -16,9 +16,20 @@
 //!        └────────── PendingPairing::confirm ─────┘   (both users decide)
 //! ```
 //!
+//! # Beside a running daemon
+//!
+//! A relay keeps one connection for a key, the newest. A pairing endpoint with
+//! the key of the node would take the place of the daemon there. While a
+//! daemon runs, the endpoint that uses a relay therefore has a temporary key
+//! ([`RelayKey::Temporary`]): the listener opens it beside the one with the
+//! node key, which mDNS and the tailnet announce and which uses no relay. The
+//! node keys are proved inside the exchange, for exactly that connection
+//! ([`crate::net`]), so what is paired does not depend on the endpoint.
+//!
 //! # What a stranger can hold
 //!
-//! Anybody who reaches the UDP port of a listener can connect to it. Eight
+//! Anybody who reaches the UDP port of a listener, or knows the key of its
+//! endpoint at a relay, can connect to it. On each endpoint eight
 //! connections are served at the same time, two for one key, each with 64 KiB
 //! of buffers; they must send their first request within 10 s and have proved
 //! the code within 60 s. Handshakes have their own limits, so one that stalls
@@ -45,8 +56,8 @@ use tracing::{debug, warn};
 
 use crate::confirm::{ConfirmError, PendingPairing};
 use crate::net::{
-    Dialer, HostConfig, HostSession, PairingNetError, PairingWire, RejectReason, SessionEnd,
-    MAX_PAIRING_FRAME_BYTES, PAIRING_PROTOCOL_VERSION,
+    ConnectionKeys, Dialer, HostConfig, HostSession, PairingNetError, PairingWire, RejectReason,
+    SessionEnd, MAX_PAIRING_FRAME_BYTES, PAIRING_PROTOCOL_VERSION,
 };
 use crate::{PairedPeer, PairingCode, ShortFingerprint};
 
@@ -173,6 +184,16 @@ impl PairingRelays {
     }
 }
 
+/// Which key an endpoint that uses a relay has. See the module docs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RelayKey {
+    /// The key of this node. Only while no daemon of this node runs.
+    #[default]
+    Node,
+    /// A new one, thrown away with the endpoint.
+    Temporary,
+}
+
 impl std::fmt::Display for PairingRelays {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -227,8 +248,8 @@ pub fn loopback_pairing_config() -> MeshIrohConfig {
     }
 }
 
-/// Bind a short-lived QUIC endpoint for pairing, bound to this device's own
-/// identity key (so its `EndpointId` *is* its `PeerId`).
+/// Bind a short-lived QUIC endpoint for pairing whose key is that of
+/// `identity`: this device's own, or a new one ([`RelayKey::Temporary`]).
 pub async fn start_pairing_transport(
     identity: &IdentityKeyPair,
     bind: SocketAddr,
@@ -254,6 +275,8 @@ pub async fn start_pairing_transport_with(
 /// chooser. Both are torn down by [`PairingListener::shutdown`].
 pub struct PairingListener {
     transport: Arc<MeshIroh>,
+    /// With a temporary key, for the relay ([`RelayKey::Temporary`]).
+    relay_transport: Option<Arc<MeshIroh>>,
     session: Arc<HostSession>,
     beacon: Option<Discovery>,
     /// Filled by the one connection that ended the session.
@@ -277,39 +300,65 @@ impl PairingListener {
     /// cross-subnet path.
     ///
     /// With `relays`, this waits at most 5 s for the connection to one, so
-    /// that the addresses name it.
+    /// that the addresses name it. With [`RelayKey::Temporary`] a second
+    /// endpoint uses them, on another port of the same IP address.
     pub async fn start(
         identity: IdentityKeyPair,
         config: HostConfig,
         bind: SocketAddr,
         relays: &PairingRelays,
+        key: RelayKey,
         announce: bool,
     ) -> Result<Self, PairingMeshError> {
-        let transport = start_pairing_transport(&identity, bind, relays).await?;
+        let (transport, relay_transport) = if relays.is_on() && key == RelayKey::Temporary {
+            let own = start_pairing_transport(&identity, bind, &PairingRelays::None).await?;
+            let temporary = IdentityKeyPair::generate();
+            let bind = SocketAddr::new(bind.ip(), 0);
+            let relayed = start_pairing_transport(&temporary, bind, relays).await?;
+            (own, Some(relayed))
+        } else {
+            let own = start_pairing_transport(&identity, bind, relays).await?;
+            (own, None)
+        };
         if relays.is_on() {
-            let _ = tokio::time::timeout(RELAY_WAIT, transport.endpoint().online()).await;
+            let endpoint = relay_transport.as_ref().unwrap_or(&transport).endpoint();
+            let _ = tokio::time::timeout(RELAY_WAIT, endpoint.online()).await;
         }
-        Self::with_transport(transport, identity, config, announce)
+        Self::build(
+            transport,
+            relay_transport,
+            identity,
+            config,
+            announce,
+            EXCHANGE_TIMEOUT,
+        )
     }
 
     /// Build a listener on an already-bound transport.
     ///
     /// # Errors
     /// [`PairingMeshError::Net`] if `transport` was not bound to `identity`.
-    /// The two must be the same key or the QUIC-authenticated identity would
-    /// not be the identity being paired, and every binding check in
-    /// [`HostSession::handle`] would be checking the wrong subject.
+    /// This is the endpoint that mDNS announces, and what is announced there
+    /// is the identity that the user picks.
     pub fn with_transport(
         transport: Arc<MeshIroh>,
         identity: IdentityKeyPair,
         config: HostConfig,
         announce: bool,
     ) -> Result<Self, PairingMeshError> {
-        Self::with_exchange_timeout(transport, identity, config, announce, EXCHANGE_TIMEOUT)
+        Self::build(
+            transport,
+            None,
+            identity,
+            config,
+            announce,
+            EXCHANGE_TIMEOUT,
+        )
     }
 
-    fn with_exchange_timeout(
+    fn build(
         transport: Arc<MeshIroh>,
+        relay_transport: Option<Arc<MeshIroh>>,
         identity: IdentityKeyPair,
         config: HostConfig,
         announce: bool,
@@ -343,11 +392,14 @@ impl PairingListener {
             exchange_timeout,
         };
         let mut servers = JoinSet::new();
-        for _ in 0..ACCEPT_TASKS {
-            servers.spawn(server.clone().accept_loop(Arc::clone(&transport)));
+        for transport in std::iter::once(&transport).chain(&relay_transport) {
+            for _ in 0..ACCEPT_TASKS {
+                servers.spawn(server.clone().accept_loop(Arc::clone(transport)));
+            }
         }
         Ok(Self {
             transport,
+            relay_transport,
             session,
             beacon,
             ended: Mutex::new(ended),
@@ -377,14 +429,25 @@ impl PairingListener {
         self.transport.node_addrs_with_relay()
     }
 
-    /// The socket the QUIC endpoint is bound to.
+    /// The address of the endpoint with a temporary key, once it is connected
+    /// to a relay. It leads to this listener and is of no use afterwards.
+    pub fn temporary_addr(&self) -> Option<String> {
+        let transport = self.relay_transport.as_ref()?;
+        transport.relay_url()?;
+        transport.node_addrs_with_relay().into_iter().next()
+    }
+
+    /// The socket the endpoint with the node key is bound to.
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.transport.local_addrs().first().copied()
     }
 
-    /// The relay this endpoint is connected to.
+    /// The relay this listener can be reached over.
     pub fn relay_url(&self) -> Option<RelayUrl> {
-        self.transport.relay_url()
+        self.relay_transport
+            .as_ref()
+            .unwrap_or(&self.transport)
+            .relay_url()
     }
 
     /// True if an mDNS beacon is live.
@@ -458,11 +521,16 @@ impl PairingListener {
     }
 
     /// Tear down the beacon, the accept loops with their connections, and the
-    /// endpoint. A pairing that [`PairingListener::wait`] returned uses the
-    /// endpoint too: finish it first.
+    /// endpoints. A pairing that [`PairingListener::wait`] returned uses one
+    /// of them too: finish it first.
     pub async fn shutdown(mut self) {
         self.stop_announcing();
-        self.transport.shutdown().await;
+        match &self.relay_transport {
+            Some(relayed) => {
+                tokio::join!(self.transport.shutdown(), relayed.shutdown());
+            }
+            None => self.transport.shutdown().await,
+        }
         self.servers.shutdown().await;
     }
 }
@@ -493,13 +561,18 @@ impl Server {
     /// The number of connections and handshakes is bounded by the endpoint
     /// ([`LIMITS`]), the number of code guesses by [`HostSession`].
     async fn accept_loop(self, transport: Arc<MeshIroh>) {
+        let own_key = transport.local_public_key();
         let mut connections = JoinSet::new();
         loop {
             // Not in a `select!`: `accept` runs the handshake, and dropping
             // it halfway would lose the connection.
             match transport.accept().await {
                 Ok(Some(conn)) => {
-                    connections.spawn(self.clone().serve(conn));
+                    let keys = ConnectionKeys {
+                        host: own_key,
+                        dialer: conn.remote_public_key(),
+                    };
+                    connections.spawn(self.clone().serve(conn, keys));
                 }
                 // The endpoint was shut down.
                 Ok(None) => break,
@@ -515,11 +588,11 @@ impl Server {
 
     /// Serve one connection and report the end of the session if this
     /// connection caused it.
-    async fn serve(self, conn: MeshConn) {
+    async fn serve(self, conn: MeshConn, keys: ConnectionKeys) {
         let mut caused = None;
         let served = tokio::time::timeout(
             self.exchange_timeout,
-            self.exchange(conn.clone(), &mut caused),
+            self.exchange(conn.clone(), &keys, &mut caused),
         )
         .await;
         let end = match (served, caused) {
@@ -543,9 +616,9 @@ impl Server {
     async fn exchange(
         &self,
         conn: MeshConn,
+        keys: &ConnectionKeys,
         caused: &mut Option<SessionEnd>,
     ) -> Option<PendingPairing> {
-        let remote_key = conn.remote_public_key();
         // One honest exchange is two requests. The cap stops a single
         // connection from being an unbounded work source.
         for served in 0..MAX_FRAMES_PER_CONNECTION {
@@ -557,7 +630,7 @@ impl Server {
                     return None;
                 }
             };
-            let handled = self.session.handle(remote_key, request.payload());
+            let handled = self.session.handle(keys, request.payload());
             *caused = handled.ended;
             // The dialer must grant stream credit for the answer to be
             // written at all, and one may never do that.
@@ -646,26 +719,59 @@ fn announce_beacon(
 
 // ── Dialer (the device that types the code) ──────────────────────────────────
 
-/// Prove to `peer` that the user typed its code, and check that it knows the
+/// The device to pair with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingTarget {
+    /// Where it answers, and the key its endpoint has.
+    pub peer: IrohPeer,
+    /// The node key it must have, if that is known. If not, only the
+    /// comparison of the fingerprints says who it is.
+    pub node_key: Option<[u8; 32]>,
+}
+
+/// An address as [`PairingListener`] prints it. The key in it is the node key,
+/// except that an address with a relay may have a temporary one
+/// ([`RelayKey::Temporary`]).
+impl From<IrohPeer> for PairingTarget {
+    fn from(peer: IrohPeer) -> Self {
+        Self {
+            node_key: peer.relay.is_none().then_some(peer.public_key),
+            peer,
+        }
+    }
+}
+
+impl From<&IrohPeer> for PairingTarget {
+    fn from(peer: &IrohPeer) -> Self {
+        peer.clone().into()
+    }
+}
+
+/// Prove to `target` that the user typed its code, and check that it knows the
 /// code too.
 ///
-/// On success both devices have signed over `nonce ‖ code`. Nothing is stored
-/// and no capability token exists yet: the caller shows the fingerprints and
-/// goes on with [`PendingPairing::confirm`]. `transport` must live until the
-/// pairing has ended.
+/// On success both devices have signed the code, the nonce, the keys of this
+/// connection and both node keys. Nothing is stored and no capability token
+/// exists yet: the caller shows the fingerprints and goes on with
+/// [`PendingPairing::confirm`]. `transport` must live until the pairing has
+/// ended. It may have the key of `identity` or a temporary one.
 pub async fn dial_and_pair(
     transport: &MeshIroh,
-    peer: &IrohPeer,
+    target: impl Into<PairingTarget>,
     identity: &IdentityKeyPair,
     display_name: &str,
     code: PairingCode,
 ) -> Result<PendingPairing, PairingMeshError> {
+    let target = target.into();
     let dialer = Dialer::new(identity, display_name, code);
-    let conn = transport.connect(peer).await?;
-    let remote_key = conn.remote_public_key();
+    let conn = transport.connect(&target.peer).await?;
+    let keys = ConnectionKeys {
+        host: conn.remote_public_key(),
+        dialer: transport.local_public_key(),
+    };
 
     // QUIC authenticated whoever answered; make sure it is who we dialled.
-    if remote_key != peer.public_key {
+    if keys.host != target.peer.public_key {
         conn.close();
         return Err(PairingNetError::Identity(
             "the device that answered is not the one we dialled".into(),
@@ -673,7 +779,7 @@ pub async fn dial_and_pair(
         .into());
     }
 
-    let paired = match run_exchange(&conn, &dialer, remote_key).await {
+    let paired = match run_exchange(&conn, &dialer, &keys, target.node_key.as_ref()).await {
         Ok(paired) => paired,
         Err(e) => {
             conn.close();
@@ -687,7 +793,8 @@ pub async fn dial_and_pair(
 async fn run_exchange(
     conn: &MeshConn,
     dialer: &Dialer<'_>,
-    remote_key: [u8; 32],
+    keys: &ConnectionKeys,
+    node_key: Option<&[u8; 32]>,
 ) -> Result<PairedPeer, PairingMeshError> {
     let offer = match round_trip(conn, &dialer.hello()).await? {
         PairingWire::Offer(offer) => offer,
@@ -698,14 +805,14 @@ async fn run_exchange(
         } => return Err(ConfirmError::Version { theirs: version }.into()),
         other => return Err(refused(other, "an offer")),
     };
-    dialer.check_offer(remote_key, &offer)?;
+    dialer.check_offer(node_key, &offer)?;
 
-    let accept = PairingWire::Accept(dialer.accept_for(&offer));
+    let accept = PairingWire::Accept(dialer.accept_for(keys, &offer)?);
     let finalize = match round_trip(conn, &accept).await? {
         PairingWire::Finalize(f) => f,
         other => return Err(refused(other, "a finalize")),
     };
-    Ok(dialer.finish(remote_key, &offer, &finalize)?)
+    Ok(dialer.finish(keys, &offer, &finalize)?)
 }
 
 async fn round_trip(conn: &MeshConn, wire: &PairingWire) -> Result<PairingWire, PairingMeshError> {
@@ -762,7 +869,8 @@ impl PairingCandidate {
         ShortFingerprint::from_public_key(&self.public_key)
     }
 
-    /// Turn the sighting into a dialable descriptor.
+    /// Turn the sighting into a dialable descriptor. The announced key is the
+    /// node key: use [`PairingTarget::from`].
     pub fn to_peer(&self) -> Result<IrohPeer, PairingMeshError> {
         let mut addrs = self.addrs.iter().copied();
         let first = addrs
@@ -843,8 +951,9 @@ mod tests {
             .await
             .unwrap();
         let peer = IrohPeer::new(bound.local_public_key(), bound.local_addrs()[0]);
-        let host = PairingListener::with_exchange_timeout(
+        let host = PairingListener::build(
             bound,
+            None,
             identity,
             HostConfig::new("studio"),
             false,

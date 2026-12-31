@@ -3631,8 +3631,8 @@ daemon would use (§20), and prints which:
 
 - With `"iroh"` in `[mesh] transports` and `[scheduler] relay = true` it
   connects to one relay: a public one of n0, or one of `relay_urls` if that is
-  set. Each direct address on the code screen then has a `?relay=<url>` part,
-  and the other device can enter it with `--peer` from any network. The other
+  set. The code screen then has an address with a `?relay=<url>` part, which
+  the other device can enter with `--peer` from any network. The other
   device must be allowed to use that relay by its own settings, else it tries
   the direct address only and says so. If no relay answers within 5 s, the
   addresses are shown without one.
@@ -3644,10 +3644,16 @@ daemon would use (§20), and prints which:
   one its address with that relay, so that the two daemons reach each other
   later from any network (§20). The port in it is that of `[scheduler] bind` if
   that is fixed; if not, only the relay leads to the daemon.
-- While the daemon of this device runs, pairing uses direct addresses only, and
-  says so. A relay keeps one connection for the key of a device, so pairing
-  would take the daemon's place there. The daemon's own address with its relay
-  still reaches the other device. To pair over a relay, stop the daemon first.
+- While the daemon of this device runs, pairing uses the relay with a temporary
+  key, and says so. A relay keeps one connection for a key, and the one for the
+  key of the device belongs to the daemon. The code screen then has a line of
+  its own, `Over a relay:`, with an address that is valid for this code only. It
+  is served by a second endpoint on a random UDP port. The direct addresses, and
+  what mDNS and the tailnet announce, keep the key of the device and `--bind`.
+  Each device proves the key of its node inside the exchange, with a signature
+  that covers the code and the keys of this connection, and that node key is
+  what the fingerprints show and what is stored. The address that the other
+  device gets for later is the daemon's own.
 - If `config.toml` cannot be read, no relay is used, and a warning says so.
 - Pairing never asks the router to forward a port.
 
@@ -3685,9 +3691,8 @@ skips the browse, `--bind` the endpoint address, `--json` for scripts).
 `ENTANGLE-E0887` means the identity at the other end of the pairing is not
 the one it should be. It is raised when:
 
-- the device that answered authenticated with a different key from the one
-  announced or dialled (the transport proves who holds the key; the pairing
-  messages must name that same key), or
+- the device that answered has another key than the one that was announced or
+  dialled, or
 - you answered *no* to "Do both fingerprints match the other device's
   screen?".
 

@@ -24,6 +24,9 @@ pub struct PairingRequest {
 
 /// Responder's reply: their pubkey + signature over `(request.nonce || code)`.
 ///
+/// Over the network the same message carries a signature that also covers the
+/// connection and both devices; see [`crate::net`].
+///
 /// Initiator verifies and, if matched, sends a final [`PairingFinalize`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PairingAccept {
@@ -33,7 +36,8 @@ pub struct PairingAccept {
     pub responder_pubkey_hex: String,
     /// Human-readable display name of the responding device.
     pub responder_display_name: String,
-    /// Ed25519 signature over `signing_payload(code, nonce)`, 128 hex chars.
+    /// Ed25519 signature with that key, 128 hex chars. On the copy-paste
+    /// channel over `signing_payload(code, nonce)`.
     pub signature_hex: String,
     /// Unix timestamp (seconds) when this accept was created.
     pub created_at_secs: u64,
@@ -84,7 +88,8 @@ pub fn make_code_commit(code: PairingCode, initiator_pubkey: &[u8; 32]) -> [u8; 
     *hasher.finalize().as_bytes()
 }
 
-/// Build the canonical 64-byte payload that both sides sign.
+/// Build the canonical 64-byte payload that both sides sign on the copy-paste
+/// channel.
 ///
 /// Layout: `nonce[0..32] || code_le[0..4] || zeros[4..32]`.
 /// The zero padding makes the total a clean 64 bytes and is specified so both

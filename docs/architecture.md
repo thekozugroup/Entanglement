@@ -494,6 +494,8 @@ On device B: `entangle pair 734-291`
 
 4. On accept, both sides mint long-lived biscuit tokens granting `mesh.peer` to each other and persist them.
 
+> **Implementation note (keys).** Over the network each device signs the code, a nonce, the protocol version, its role, both node keys and the keys of both QUIC endpoints with its node key. The endpoint that uses a relay has a temporary key while the daemon of the node runs, because a relay keeps one connection for a key. What is compared, stored and used for the tokens is always the node key.
+
 > **Implementation note (order).** The tokens are minted after both users have agreed. Each device records the revocation ids of its token in `peers.toml` before it sends the token, and revokes them if the pairing is not finished, so no valid token is unrecorded. The device that showed the code stores the other one first. On the copy-paste channel the responder's token travels in a fourth message (`ENT-GRANT-…`), because the message in which it would otherwise go (`ENT-ACC-…`) leaves the device before the other user has agreed.
 
 > **Implementation note (deviations).** The `mesh.peer` tokens minted here have no expiry: they live until revoked locally (`entangle peers remove`; §6.5 gossip is not implemented), not 24 h as §6.1.1 states. Per-request attenuations carry the 60 s expiry. Control frames carry no token, since they execute nothing; task frames and stream `Open`s do.

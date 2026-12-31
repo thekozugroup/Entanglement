@@ -44,7 +44,7 @@ use entangle_pairing::confirm::CONFIRM_TIMEOUT;
 use entangle_pairing::grant;
 use entangle_pairing::mesh::{
     dial_and_pair, discover_pairing_hosts, format_node_addr, parse_node_addr,
-    start_pairing_transport, IrohPeer, PairingCandidate, PairingListener, PairingMeshError,
+    start_pairing_transport, PairingCandidate, PairingListener, PairingMeshError, PairingTarget,
     PairingTransportExt as _, DEFAULT_PAIRING_BIND,
 };
 use entangle_pairing::net::{
@@ -503,6 +503,7 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
         },
         args.bind_addr()?,
         &network.relays,
+        network.relay_key,
         mdns,
     )
     .await;
@@ -565,6 +566,12 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
     for addr in listener.node_addrs() {
         eprintln!("  Direct address: entangle pair --peer {addr}");
     }
+    if let Some(addr) = listener.temporary_addr() {
+        eprintln!(
+            "  Over a relay:   entangle pair --peer {addr}   (from any network; valid for this \
+             code only)"
+        );
+    }
     // The beacon answers until the pairing is decided, or the time is up.
     let (beacon, tailnet_result) = match announced {
         Some(Ok(announced)) => {
@@ -592,7 +599,12 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
     let mut tried = vec![
         Tried::new(
             "mesh.iroh (QUIC)",
-            listener.node_addrs().join(", "),
+            listener
+                .node_addrs()
+                .into_iter()
+                .chain(listener.temporary_addr())
+                .collect::<Vec<_>>()
+                .join(", "),
             "listening",
         ),
         Tried::new(
@@ -908,11 +920,12 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
     };
     let code = read_code(&args, &target_name)?;
 
-    network.restrict(&mut target);
+    network.restrict(&mut target.peer);
+    let (endpoint_key, relays, relays_text) = network.dialing(&kp, &target.peer);
     eprintln!("\nPairing with {target_name}…");
-    eprintln!("Relays: {}", network.describe_relays());
+    eprintln!("Relays: {relays_text}");
     let bind = args.bind_addr()?;
-    let transport = match start_pairing_transport(&kp, bind, &network.relays).await {
+    let transport = match start_pairing_transport(&endpoint_key, bind, &relays).await {
         Ok(t) => t,
         Err(e) => {
             tried.push(Tried::new(
@@ -933,15 +946,16 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
             return Err(err);
         }
     };
-    let pending = dial_and_pair(&transport, &target, &kp, &display_name, code).await;
+    let pending = dial_and_pair(&transport, target.clone(), &kp, &display_name, code).await;
     let dial_target = format!(
         "{} ({})",
         target
+            .peer
             .addrs()
             .map(|a| a.to_string())
             .collect::<Vec<_>>()
             .join(", "),
-        match &target.relay {
+        match &target.peer.relay {
             Some(url) => format!("direct UDP, and the relay {url}"),
             None => "direct UDP only".to_owned(),
         }
@@ -1085,13 +1099,18 @@ async fn resolve_target(
     network: &PairNetwork,
     local_peer_id: PeerId,
     tried: &mut Vec<Tried>,
-) -> anyhow::Result<(IrohPeer, String)> {
+) -> anyhow::Result<(PairingTarget, String)> {
     if let Some(spec) = args.peer.as_deref() {
         if spec.contains('@') {
             let peer = parse_node_addr(spec)
                 .map_err(|e| anyhow::anyhow!("invalid --peer address: {e}"))?;
-            let name = format!("{} ({})", peer.addr, peer.peer_id.to_hex());
-            return Ok((peer, name));
+            let target = PairingTarget::from(peer);
+            let name = match target.node_key {
+                Some(_) => format!("{} ({})", target.peer.addr, target.peer.peer_id.to_hex()),
+                // The key may be a temporary one, whose id means nothing.
+                None => target.peer.addr.to_string(),
+            };
+            return Ok((target, name));
         }
         if args.no_mdns && network.tailnet.is_none() {
             bail!("--peer must be a <pubkey-hex>@<host>:<port> long address when mDNS is off");
@@ -1109,7 +1128,7 @@ async fn resolve_target(
             })
             .collect();
         return match matched.as_slice() {
-            [one] => Ok((one.to_peer()?, describe(one))),
+            [one] => Ok((one.to_peer()?.into(), describe(one))),
             [] => Err(unreachable(
                 tried,
                 &format!("no device in pairing mode matches '{spec}'."),
@@ -1138,7 +1157,7 @@ async fn resolve_target(
         1 => {
             let only = &candidates[0];
             eprintln!("Found one device: {}", describe(only));
-            Ok((only.to_peer()?, describe(only)))
+            Ok((only.to_peer()?.into(), describe(only)))
         }
         _ => {
             eprintln!("Devices waiting to pair:");
@@ -1152,7 +1171,7 @@ async fn resolve_target(
                 .filter(|n| (1..=candidates.len()).contains(n))
                 .with_context(|| format!("'{pick}' is not one of the listed devices"))?;
             let chosen = &candidates[index - 1];
-            Ok((chosen.to_peer()?, describe(chosen)))
+            Ok((chosen.to_peer()?.into(), describe(chosen)))
         }
     }
 }

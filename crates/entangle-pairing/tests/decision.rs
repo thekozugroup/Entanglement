@@ -12,7 +12,9 @@ use entangle_mesh_iroh::{MeshConn, MeshTransport as _};
 use entangle_pairing::confirm::CONFIRM_TIMEOUT;
 use entangle_pairing::grant;
 use entangle_pairing::mesh::{dial_and_pair, IrohPeer, PairingMeshError};
-use entangle_pairing::net::{AbortReason, Dialer, PairingWire, PAIRING_PROTOCOL_VERSION};
+use entangle_pairing::net::{
+    AbortReason, ConnectionKeys, Dialer, PairingWire, PAIRING_PROTOCOL_VERSION,
+};
 use entangle_pairing::{ConfirmError, PairingCode, PendingPairing};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
@@ -99,7 +101,11 @@ async fn dial_by_hand(conn: &MeshConn, identity: &IdentityKeyPair, code: Pairing
     let PairingWire::Offer(offer) = without_token(&conn.request(&hello).await.unwrap()) else {
         panic!("expected an offer");
     };
-    let accept = PairingWire::Accept(dialer.accept_for(&offer));
+    let keys = ConnectionKeys {
+        host: conn.remote_public_key(),
+        dialer: *identity.public().as_bytes(),
+    };
+    let accept = PairingWire::Accept(dialer.accept_for(&keys, &offer).unwrap());
     let sent = accept.encode().unwrap();
     without_token(&sent);
     let answer = without_token(&conn.request(&sent).await.unwrap());

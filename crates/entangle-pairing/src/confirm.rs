@@ -15,7 +15,8 @@
 //! ([`ConfirmError::NotConfirmed`]).
 //!
 //! All frames use one stream of the connection on which the code was proved,
-//! so both ends are the devices whose fingerprints the users compared. Each
+//! so both ends are the devices whose fingerprints the users compared: the
+//! proofs name the keys of the connection ([`crate::net`]). Each
 //! frame may come once and in its place; anything else ends the pairing.
 //!
 //! **Who closes.** Closing a QUIC connection discards what the other end has
@@ -33,7 +34,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::grant;
-use crate::net::{AbortReason, PairingWire, PAIRING_PROTOCOL_VERSION};
+use crate::net::{decode_key, AbortReason, PairingWire, PAIRING_PROTOCOL_VERSION};
 use crate::PairedPeer;
 
 /// How long both users together have for the answer to "do the fingerprints
@@ -266,7 +267,7 @@ impl PendingPairing {
         Ok(Self(link))
     }
 
-    /// The other device, as the connection authenticated it.
+    /// The other device, as its proof authenticated it.
     pub fn peer(&self) -> &PairedPeer {
         &self.0.peer
     }
@@ -411,7 +412,9 @@ impl AcceptedPairing {
             } => (capability_token_hex, address),
             other => return Err(unexpected(&other, "its token")),
         };
-        let key = link.conn.remote_public_key();
+        // Its node key. That of the connection may be a temporary one.
+        let key = decode_key(&link.peer.pubkey_hex)
+            .ok_or_else(|| ConfirmError::Lost("its public key is not usable".into()))?;
         let token = grant::check(&token, &key, link.own_id)
             .map_err(|e| ConfirmError::Lost(e.to_string()))?;
         let address = address.filter(|a| {

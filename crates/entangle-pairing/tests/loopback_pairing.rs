@@ -19,7 +19,8 @@ use std::time::Duration;
 use entangle_mesh_iroh::{MeshIroh, MeshTransport};
 use entangle_pairing::mesh::{dial_and_pair, IrohPeer, PairingListener, PairingMeshError};
 use entangle_pairing::net::{
-    Dialer, HostConfig, PairingNetError, PairingOffer, PairingWire, RejectReason, SessionEnd,
+    ConnectionKeys, Dialer, HostConfig, PairingNetError, PairingOffer, PairingWire, RejectReason,
+    SessionEnd,
 };
 use entangle_pairing::{PairedPeer, PairingCode, PendingPairing};
 use entangle_peers::TrustedPeer;
@@ -359,7 +360,10 @@ async fn dial_and_read_finalize_late(
 ) -> Result<PairedPeer, String> {
     let dialer = Dialer::new(identity, "laptop", code);
     let conn = transport.connect(peer).await.map_err(|e| e.to_string())?;
-    let remote = conn.remote_public_key();
+    let keys = ConnectionKeys {
+        host: conn.remote_public_key(),
+        dialer: transport.local_public_key(),
+    };
 
     let hello = dialer.hello().encode().map_err(|e| e.to_string())?;
     let reply = conn.request(&hello).await.map_err(|e| e.to_string())?;
@@ -367,12 +371,15 @@ async fn dial_and_read_finalize_late(
         return Err("expected an offer".into());
     };
     dialer
-        .check_offer(remote, &offer)
+        .check_offer(Some(&keys.host), &offer)
         .map_err(|e| e.to_string())?;
 
     // A raw stream speaks the same framing as `MeshConn::request`, but lets the
     // read of the answer be delayed independently of the write.
-    let accept = PairingWire::Accept(dialer.accept_for(&offer))
+    let accept = dialer
+        .accept_for(&keys, &offer)
+        .map_err(|e| e.to_string())?;
+    let accept = PairingWire::Accept(accept)
         .encode()
         .map_err(|e| e.to_string())?;
     let mut io = conn.open_stream().await.map_err(|e| e.to_string())?;
@@ -392,7 +399,7 @@ async fn dial_and_read_finalize_late(
         return Err("expected a finalize".into());
     };
     let paired = dialer
-        .finish(remote, &offer, &finalize)
+        .finish(&keys, &offer, &finalize)
         .map_err(|e| e.to_string())?;
     // Only now, having read the last frame, does the dialer say so.
     let mut stream = conn.open_stream().await.map_err(|e| e.to_string())?;
@@ -591,9 +598,14 @@ async fn wait_is_bounded_when_the_frame_that_ends_the_session_cannot_be_delivere
         nonce: [0; 32],
         created_at_secs: 0,
     };
+    let any_keys = ConnectionKeys {
+        host: peer.public_key,
+        dialer: [0; 32],
+    };
     let accept = PairingWire::Accept(
         Dialer::new(&IdentityKeyPair::generate(), "x", PairingCode::generate())
-            .accept_for(&made_up_offer),
+            .accept_for(&any_keys, &made_up_offer)
+            .expect("an accept"),
     )
     .encode()
     .expect("encode accept");

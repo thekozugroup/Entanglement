@@ -167,17 +167,19 @@ pub async fn build(mdns_secs: u64, no_mdns: bool, bind: Option<&str>) -> Result<
             Check::new("failed", format!("--bind {bind_raw}: {e}")),
             Vec::new(),
         ),
-        Ok(addr) => match start_pairing_transport(&key, addr, &network.relays).await {
-            Ok(t) => {
-                let addresses = t.node_addrs();
-                t.shutdown().await;
-                (Check::new("ok", format!("bound {bind_raw}")), addresses)
+        Ok(addr) => {
+            match start_pairing_transport(&key, addr, &network.relays_with_node_key()).await {
+                Ok(t) => {
+                    let addresses = t.node_addrs();
+                    t.shutdown().await;
+                    (Check::new("ok", format!("bound {bind_raw}")), addresses)
+                }
+                Err(e) => (
+                    Check::new("failed", format!("cannot bind {bind_raw}: {e}")),
+                    Vec::new(),
+                ),
             }
-            Err(e) => (
-                Check::new("failed", format!("cannot bind {bind_raw}: {e}")),
-                Vec::new(),
-            ),
-        },
+        }
     };
     let quic = QuicCheck {
         check: quic.0,
