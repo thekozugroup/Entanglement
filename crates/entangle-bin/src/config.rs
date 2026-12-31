@@ -143,10 +143,11 @@ impl Config {
     /// anything (beyond those `toml::from_str` already makes): the OTLP
     /// exporter settings, the log buffer settings, the metrics listen address
     /// (when enabled), the inference server (when enabled), the transport
-    /// routing policy, `[scheduler] bind`, and the `mesh.tailscale` settings.
+    /// routing policy, the addresses in `[scheduler]`, and the
+    /// `mesh.tailscale` settings.
     ///
-    /// `entangle config set` runs this on the edited file before writing it,
-    /// so it never writes a file the daemon would refuse at startup.
+    /// `entangle config set`, `config validate`, `doctor` and the daemon's own
+    /// start all run this, so they accept the same files.
     pub fn validate(&self) -> anyhow::Result<()> {
         use anyhow::Context as _;
         self.telemetry
@@ -167,6 +168,10 @@ impl Config {
             .route_policy()
             .context("[mesh] preferred / [mesh.overrides]")?;
         self.scheduler.bind_addrs(false)?;
+        for entry in &self.scheduler.peers {
+            entangle_mesh_iroh::parse_node_addr(entry)
+                .with_context(|| format!("[scheduler] peers: {entry:?}"))?;
+        }
         crate::tailscale::build_config(&self.mesh, entangle_peers::PeerStore::new())?;
         Ok(())
     }
@@ -1215,42 +1220,33 @@ pub fn load_config(path: &std::path::Path) -> anyhow::Result<Config> {
     Ok(cfg)
 }
 
-/// Resolve the default socket path.
-///
-/// Preference order:
-/// 1. `~/.entangle/sock` when a home directory exists (spec §9.1);
-/// 2. `$XDG_RUNTIME_DIR/entangle/sock` — a per-user, mode-0700 runtime dir;
-/// 3. hard error. Never a predictable world-writable location like `/tmp`,
-///    where another local user could pre-create or squat the path.
+/// The default socket path, `~/.entangle/sock` (spec §9.1), where the CLI
+/// looks for it too.
 pub fn default_socket_path() -> anyhow::Result<PathBuf> {
-    if let Some(base) = directories::BaseDirs::new() {
-        return Ok(base.home_dir().join(".entangle").join("sock"));
-    }
-    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        let dir = PathBuf::from(runtime_dir);
-        if dir.is_absolute() {
-            return Ok(dir.join("entangle").join("sock"));
-        }
-    }
-    anyhow::bail!(
-        "cannot resolve a private socket path: no home directory and no absolute \
-         $XDG_RUNTIME_DIR (refusing to fall back to world-writable /tmp)"
-    )
+    Ok(default_config_dir()?.join("sock"))
 }
 
-/// Resolve the default config directory: `~/.entangle/`.
+/// The default config directory, `~/.entangle/` ([`entangle_fsutil::state_dir`]).
 ///
-/// Hard-errors when no home directory can be determined — the directory holds
-/// the identity private key, so falling back to a predictable world-writable
-/// path such as `/tmp` is never acceptable.
+/// It is an error if the home directory is not known: the directory holds the
+/// identity private key, so falling back to a predictable world-writable path
+/// such as `/tmp` is never acceptable.
 pub fn default_config_dir() -> anyhow::Result<PathBuf> {
-    if let Some(base) = directories::BaseDirs::new() {
-        return Ok(base.home_dir().join(".entangle"));
-    }
-    anyhow::bail!(
-        "cannot resolve the config directory: no home directory available — set $HOME \
-         (refusing to fall back to world-writable /tmp)"
-    )
+    Ok(entangle_fsutil::state_dir()?)
+}
+
+/// Refuse a socket path that is too long for the operating system, before
+/// anything is started for it.
+pub fn check_socket_path(path: &std::path::Path) -> anyhow::Result<()> {
+    const LIMIT: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+    let len = path.as_os_str().len();
+    anyhow::ensure!(
+        len <= LIMIT,
+        "the socket path {} is {len} bytes long, and this system allows at most {LIMIT}: use a \
+         shorter HOME, or `entangled run --socket <path>` with a shorter path",
+        path.display()
+    );
+    Ok(())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

@@ -48,15 +48,15 @@ pub struct MaintenanceConfig {
 
 impl Default for MaintenanceConfig {
     fn default() -> Self {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let base = PathBuf::from(home).join(".entangle");
+        // The daemon does not start without a home directory.
+        let home = entangle_fsutil::home_dir().unwrap_or_default();
         Self {
             log_rotate_threshold_bytes: 100 * 1024 * 1024,
             log_files: log_rotation::candidates(
-                std::env::var_os("HOME"),
+                Some(home.clone().into_os_string()).filter(|h| !h.is_empty()),
                 std::env::var_os(log_rotation::LOG_FILE_ENV),
             ),
-            identity_path: base.join("identity.key"),
+            identity_path: home.join(".entangle").join("identity.key"),
             key_rotation_warn_days: 365,
             backup_nag_days: 7,
             tick_interval_secs: 3600,

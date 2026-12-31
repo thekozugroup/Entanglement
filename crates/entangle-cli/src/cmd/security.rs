@@ -21,11 +21,11 @@
 //! so the record exists even when the daemon is down or restarts).
 
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context as _, Result};
 use clap::{Args, Subcommand};
-use entangle_bin::ownership::{DaemonLock, OwnershipError};
+use entangle_bin::ownership::DaemonLock;
 use entangle_bin::{ceiling, plugin_state};
 use entangle_rpc::{
     methods::{AffectedPlugin, MaxTierApplied, MaxTierPlan, PluginDrain, MAX_DRAIN_MS},
@@ -35,6 +35,7 @@ use entangle_types::tier::Tier;
 
 use crate::config;
 use crate::configedit::ConfigDoc;
+use crate::daemon::Daemon;
 
 // ---------------------------------------------------------------------------
 // CLI surface
@@ -267,55 +268,11 @@ fn daemon_down(e: &RpcError) -> bool {
     matches!(e, RpcError::DaemonNotRunning(_))
 }
 
-/// How long to wait for a daemon that holds the lock of the state directory but
-/// has no socket yet, or for another command that holds it for a moment.
-const START_WAIT: Duration = Duration::from_secs(5);
-
-enum Daemon {
-    /// It answered.
-    Running(MaxTierPlan),
-    /// None uses the state directory, and none can start while the lock is
-    /// held.
-    Stopped(DaemonLock),
-}
-
 /// The plan of the running daemon, or the proof that none runs. Fails if a
 /// daemon runs that cannot be asked: it has read config.toml already, so a
 /// change of the file alone would not hold.
-async fn find_daemon(client: &RpcClient, new: Tier) -> Result<Daemon> {
-    let socket = RpcClient::default_socket();
-    let deadline = Instant::now() + START_WAIT;
-    loop {
-        match client.security_plan_max_tier(new as u8).await {
-            Ok(plan) => return Ok(Daemon::Running(plan)),
-            Err(e) if daemon_down(&e) => {}
-            Err(e) => {
-                return Err(e).context(
-                    "asking the daemon which plugins the new ceiling affects (nothing was changed)",
-                )
-            }
-        }
-        match DaemonLock::for_socket(&socket).await {
-            Ok(lock) => return Ok(Daemon::Stopped(lock)),
-            Err(OwnershipError::InUse { .. }) if Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            Err(e) => match e.holder() {
-                Some(holder) => bail!(
-                    "ENTANGLE-E0879: {} is used by {holder}, but there is no daemon to talk to \
-                     at {}. Nothing was changed. If the daemon is starting, run this again when \
-                     it is ready. If it was started with another --socket, stop it, run this \
-                     again and start it.",
-                    config::entangle_dir().display(),
-                    socket.display()
-                ),
-                None => {
-                    return Err(e)
-                        .context("finding out whether a daemon is running (nothing was changed)")
-                }
-            },
-        }
-    }
+async fn find_daemon(client: &RpcClient, new: Tier) -> Result<Daemon<MaxTierPlan>> {
+    crate::daemon::find_daemon(|| client.security_plan_max_tier(new as u8)).await
 }
 
 fn audit_path() -> std::path::PathBuf {
@@ -809,7 +766,7 @@ async fn without_daemon(
         }
         disable = ids(&affected.plugins);
     }
-    ceiling::save_stopped(&path, new, &disable, ceiling::LOCK_WAIT)
+    ceiling::save(&path, new, &disable, ceiling::LOCK_WAIT)
         .with_context(|| format!("{} was not changed", path.display()))?;
     // A daemon that starts from here on reads the new ceiling.
     drop(lock);

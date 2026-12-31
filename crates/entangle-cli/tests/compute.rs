@@ -575,6 +575,56 @@ fn compute_stream_without_a_route_names_the_code_and_what_is_configured() {
         .stderr(predicate::str::contains("[scheduler] peers"));
 }
 
+/// A relay serves one connection per node: while a daemon runs with this
+/// identity the command leaves the relay to it and says so.
+#[test]
+fn compute_stream_leaves_the_relay_to_a_running_daemon() {
+    let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    relay.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", relay.local_addr().unwrap());
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join(".entangle");
+    std::fs::create_dir_all(&dir).unwrap();
+    let identity = entangle_signing::IdentityKeyPair::generate();
+    std::fs::write(dir.join("identity.key"), identity.to_pem()).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        format!("[mesh]\ntransports = [\"iroh\"]\n[scheduler]\nrelay_urls = [\"{url}\"]\n"),
+    )
+    .unwrap();
+    let paired = entangle_signing::IdentityKeyPair::generate();
+    let key = hex::encode(paired.public().as_bytes());
+    let paired_id =
+        entangle_types::peer_id::PeerId::from_public_key_bytes(paired.public().as_bytes());
+    entangle_peers::PeerStore::open(dir.join("peers.toml"))
+        .unwrap()
+        .add(entangle_peers::TrustedPeer::new(
+            paired_id,
+            key.clone(),
+            "desk".into(),
+        ))
+        .unwrap();
+    let peer = format!("{key}@{}?relay={url}", silent.local_addr().unwrap());
+    let stream = || {
+        let out = entangle(&tmp)
+            .args(["compute", "stream", PLUGIN, "--peer", &peer])
+            .assert()
+            .failure();
+        String::from_utf8_lossy(&out.get_output().stderr).into_owned()
+    };
+
+    let daemon = entangle_fsutil::FileLock::acquire(&dir.join("sock")).unwrap();
+    let err = stream();
+    assert!(err.contains("only direct addresses were tried"), "{err}");
+    assert!(relay.accept().is_err(), "connected to the relay");
+
+    drop(daemon);
+    let err = stream();
+    assert!(!err.contains("only direct addresses"), "{err}");
+    assert!(relay.accept().is_ok(), "the relay was not used: {err}");
+}
+
 /// `compute stream --help` documents the flags.
 #[test]
 fn compute_stream_help_lists_its_flags() {

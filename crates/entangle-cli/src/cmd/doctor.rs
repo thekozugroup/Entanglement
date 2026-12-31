@@ -371,17 +371,18 @@ async fn check_daemon() -> (CheckResult, CheckResult, bool) {
     let listens = !matches!(
         &version_result,
         Err(entangle_rpc::RpcError::DaemonNotRunning(_))
-    ) && !matches!(
-        &version_result,
-        Err(entangle_rpc::RpcError::Io(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused
     );
     let (reachable, vm) = match version_result {
-        Err(ref e) if !socket.exists() => {
-            let _ = e; // suppress unused-var warning
+        Err(entangle_rpc::RpcError::DaemonNotRunning(_)) => {
+            let detail = if socket.exists() {
+                format!("nothing listens on {}", socket.display())
+            } else {
+                format!("socket {} absent", socket.display())
+            };
             let reachable = CheckResult::warn(
                 "daemon-reachable",
                 "not running (start with `entangled run`)",
-                format!("socket {} absent", socket.display()),
+                detail,
             );
             let vm = CheckResult::skip("daemon-version-match", "skipped (daemon not reachable)");
             (reachable, vm)
@@ -407,6 +408,54 @@ async fn check_daemon() -> (CheckResult, CheckResult, bool) {
         }
     };
     (reachable, vm, listens)
+}
+
+/// Whether the daemon runs with the `[mesh] transports` of `config.toml`. It
+/// reads them once, at its start: after `entangle init` or `entangle config
+/// set` a daemon that was already running still uses the earlier ones.
+async fn check_daemon_transports(daemon_reachable: bool) -> CheckResult {
+    const NAME: &str = "daemon-transports";
+    if !daemon_reachable {
+        return CheckResult::skip(NAME, "skipped (daemon not reachable)");
+    }
+    let Ok(config) = config::load(&config::config_path()) else {
+        return CheckResult::skip(NAME, "skipped (see the config check)");
+    };
+    let client = entangle_rpc::Client::new(entangle_rpc::Client::default_socket());
+    match client.diag_mesh(Default::default()).await {
+        Ok(mesh) => daemon_transports(&mesh.transports_configured, &config.mesh.transports),
+        Err(e) => CheckResult::warn(NAME, "the daemon did not report them", e.to_string()),
+    }
+}
+
+fn daemon_transports(running: &[String], file: &[String]) -> CheckResult {
+    const NAME: &str = "daemon-transports";
+    let set = |names: &[String]| {
+        names
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let list = |names: std::collections::BTreeSet<String>| {
+        if names.is_empty() {
+            "no transport".to_owned()
+        } else {
+            names.into_iter().collect::<Vec<_>>().join(", ")
+        }
+    };
+    let (running, file) = (set(running), set(file));
+    if running == file {
+        return CheckResult::ok(NAME, format!("{}, as in config.toml", list(running)));
+    }
+    CheckResult::warn(
+        NAME,
+        format!(
+            "the daemon runs with {}, config.toml names {}",
+            list(running),
+            list(file)
+        ),
+        "restart the daemon to apply config.toml",
+    )
 }
 
 /// The user that the daemon runs as: the owner of the socket, which the daemon
@@ -1076,6 +1125,7 @@ pub async fn run() -> anyhow::Result<()> {
     results.push(daemon_reach);
     results.push(daemon_ver);
     results.push(check_daemon_user(listens));
+    results.push(check_daemon_transports(daemon_reachable).await);
 
     let policy = sandbox_policy();
     results.push(check_os_sandbox(policy));

@@ -311,8 +311,8 @@ pub fn spawn_stream_server(
 /// itself redirect work to a stranger. An entry of a peer that is not paired
 /// yet is logged, and used once the peer is paired.
 ///
-/// Unparseable entries are logged and skipped rather than failing startup —
-/// one bad line should not take the daemon down.
+/// The daemon does not start with an entry that cannot be parsed
+/// ([`crate::config::Config::validate`]); here one is logged and skipped.
 pub fn directory_from_config(
     cfg: &SchedulerConfig,
     store: &PeerStore,

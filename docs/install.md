@@ -26,7 +26,8 @@ Entanglement ships two binaries:
 Everything either binary reads or writes lives under `~/.entangle/`
 (`config.toml`, `identity.key`, `keyring.toml`, `peers.toml`, and the `sock`
 Unix socket). There is **no config-directory flag** — the daemon resolves that
-path from `$HOME`, so whatever runs `entangled` must have the same `$HOME` as
+path from `$HOME` (if it is unset, from the user's home directory in the
+password database), so whatever runs `entangled` must have the same `$HOME` as
 the user running `entangle`.
 
 ---
@@ -220,6 +221,12 @@ From the **repository root** (the build context needs `crates/` and `Cargo.lock`
 ```bash
 docker build -f docker/Dockerfile -t entangledev/entangle .
 
+# Before the first start: identity, keyring and config.toml in the volume
+docker run --rm \
+  -v ent:/var/lib/entangle \
+  --entrypoint entangle \
+  entangledev/entangle init --non-interactive
+
 docker run -d \
   --name entangled \
   -v ent:/var/lib/entangle \
@@ -235,11 +242,14 @@ also opens one UDP port for work from that peer (`[scheduler] bind`, random by
 default). Adding `iroh` or `tailscale` to `transports`, or setting `[metrics]
 enabled = true`, opens a UDP or TCP port at once.
 
+The daemon reads `config.toml` when it starts. If you run `init` in a container
+that already runs, restart it afterwards (`docker restart entangled`): without
+the file the daemon has no transports.
+
 Run CLI commands inside the container (they share the volume, hence the same
 `~/.entangle`):
 
 ```bash
-docker exec -it entangled entangle init --non-interactive
 docker exec -it entangled entangle doctor
 docker exec -it entangled entangle mesh status
 ```
@@ -302,8 +312,16 @@ sudo install -m0755 target/release/entangled /usr/local/bin/entangled
 sudo install -m0755 target/release/entangle  /usr/local/bin/entangle
 sudo install -m0644 packaging/entangled.service /etc/systemd/system/
 sudo systemctl daemon-reload
+
+# Before the first start: identity, keyring and config.toml
+sudo install -d -m0700 -o entangle -g entangle /var/lib/entangle
+sudo -u entangle env HOME=/var/lib/entangle entangle init --non-interactive
+
 sudo systemctl enable --now entangled
 ```
+
+The daemon reads `config.toml` when it starts. After a later `init` or
+`entangle config set`, run `sudo systemctl restart entangled`.
 
 Check on it:
 
@@ -312,14 +330,15 @@ systemctl status entangled
 journalctl -u entangled -f
 ```
 
-`Environment=HOME=/var/lib/entangle` in the unit is **required** — the daemon
-has no config-dir flag and a system service otherwise has no usable home. State
-therefore lives in `/var/lib/entangle/.entangle/`. To run CLI commands against
-that daemon, run them as the `entangle` user:
+`Environment=HOME=/var/lib/entangle` in the unit names the state directory: the
+daemon has no config-dir flag, and without `HOME` it would use the home
+directory of the user in the password database. State therefore lives in
+`/var/lib/entangle/.entangle/`. To run CLI commands against that daemon, run
+them as the `entangle` user:
 
 ```bash
-sudo -u entangle env HOME=/var/lib/entangle entangle init --non-interactive
 sudo -u entangle env HOME=/var/lib/entangle entangle doctor
+sudo -u entangle env HOME=/var/lib/entangle entangle mesh status
 ```
 
 > `MemoryDenyWriteExecute` is deliberately **not** set: the daemon embeds the
@@ -577,12 +596,16 @@ entangle plugins invoke <fingerprint>/hello-world@0.1.0 --input world
 The keyring takes the public key (64 hex characters); a plugin id starts with
 the fingerprint (32 hex characters). The build prints both.
 
-`entangle plugins new <name>` scaffolds a plugin project that builds and loads
-as it is, and `entangle plugins build <dir>` builds and signs any plugin
-directory, not only the examples of this repository. The directory `plugins/`
-of the clone holds more plugins: `entangle plugins available` lists them and
-`entangle plugins install <name>` installs one. A walkthrough with the output
-of each step is in [`tutorial.md`](./tutorial.md).
+`entangle quickstart` does the whole way with one command: it builds, signs,
+loads and runs a plugin of the catalog. `entangle plugins new <name>` scaffolds a
+plugin project that builds and loads as it is, and `entangle plugins build <dir>`
+builds and signs any plugin directory, not only the examples of this repository.
+The directory `plugins/` of the clone holds more plugins: `entangle plugins
+available` lists them and `entangle plugins install <name>` builds, signs and loads
+one. Outside the clone, name the directory with `--catalog` or `$ENTANGLE_CATALOG`,
+or copy it to `~/.entangle/catalog`. `entangle plugins --help` lists all plugin
+commands. A walkthrough with the output of each step is in
+[`tutorial.md`](./tutorial.md).
 
 ---
 
@@ -705,8 +728,7 @@ script's own error text lists both.
 
 **`error: failed to update submodule 'tools/graphify'`** (from
 `cargo install --git`) — a repository defect, not your setup. See
-[method 3](#3-cargo-install---git) for the cause and the
-workaround (clone, then `cargo install --path`).
+[method 3](#3-cargo-install---git) for the cause. It is fixed: use a newer commit.
 
 **`fatal: no submodule mapping found in .gitmodules for path 'tools/graphify'`**
 — the same defect, surfacing if you run `git submodule update --init` in a
@@ -769,8 +791,9 @@ reorder `PATH`.
 `entangled run`, or pass `--allow-local` to run a throwaway in-process kernel
 (no persistent state; testing only).
 
-**Daemon fails to start under systemd or Docker** — almost always `$HOME`. The
-daemon resolves `~/.entangle` from `$HOME`; the unit sets
+**Daemon fails to start or uses another state directory under systemd or
+Docker** — almost always `$HOME`. The daemon resolves `~/.entangle` from
+`$HOME`, and from the password database if it is unset; the unit sets
 `Environment=HOME=/var/lib/entangle` and the image sets
 `ENV HOME=/var/lib/entangle` for exactly this reason. Don't remove them.
 
@@ -804,7 +827,3 @@ further doc changes:
 - `scripts/verify-release.sh` against real `.sha256` / `.b3` / `.sigstore`
   sidecars. The release workflow does not produce `.ed25519` files; the holder
   of the release key adds them (`docs/governance/key-ceremony.md`).
-
-A release does **not** fix `cargo install --git` — that needs the
-`tools/graphify` gitlink removed (or a `.gitmodules` entry added) in a separate
-commit.

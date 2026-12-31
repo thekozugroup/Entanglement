@@ -563,22 +563,10 @@ fn purge_target() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// A daemon answers on the socket (or holds it but is too busy to answer).
-/// A missing socket, or a stale one nobody listens on, is not a daemon.
-async fn daemon_running() -> bool {
-    let client = entangle_rpc::Client::new(entangle_rpc::Client::default_socket());
-    matches!(
-        client.version().await,
-        Ok(_)
-            | Err(entangle_rpc::RpcError::ConnectTimeout { .. })
-            | Err(entangle_rpc::RpcError::Rpc { .. })
-    )
-}
-
 /// `entangle uninstall`.
 pub async fn run_uninstall(a: UninstallArgs) -> Result<i32> {
     let st = Style::stdout();
-    if a.purge && daemon_running().await {
+    if a.purge && crate::daemon::is_in_use().await {
         bail!(
             "ENTANGLE-E0890: the daemon is running; stop it first (e.g. `systemctl stop \
              entangled`), then re-run `entangle uninstall --purge`. Nothing was changed."

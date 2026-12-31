@@ -425,31 +425,16 @@ fn claude_codes_own_app_state_is_not_reported_as_changed() {
 /// nothing is deleted.
 #[test]
 fn purge_is_refused_while_the_daemon_is_running() {
-    use std::io::{BufRead, BufReader, Write};
     let env = Env::new();
     env.cmd().args(["init", "--headless"]).assert().success();
-    let listener = std::os::unix::net::UnixListener::bind(env.dot().join("sock")).unwrap();
-    let server = std::thread::spawn(move || {
-        // Answer whatever the CLI asks with a JSON-RPC error: a daemon that
-        // answers at all is a running daemon.
-        let (stream, _) = listener.accept().unwrap();
-        let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line).unwrap();
-        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
-        let resp = serde_json::json!({
-            "jsonrpc": "2.0", "id": req["id"],
-            "error": {"code": -32601, "message": "stub"}
-        });
-        let mut w = &stream;
-        writeln!(w, "{resp}").unwrap();
-    });
+    // A process that listens on the socket is a daemon, whatever it answers.
+    let _daemon = std::os::unix::net::UnixListener::bind(env.dot().join("sock")).unwrap();
     env.cmd()
         .args(["uninstall", "--purge", "--yes"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("ENTANGLE-E0890"))
         .stderr(predicate::str::contains("the daemon is running"));
-    server.join().unwrap();
     assert!(env.dot().join("identity.key").exists(), "nothing deleted");
 }
 

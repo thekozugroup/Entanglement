@@ -145,6 +145,11 @@ pub struct MeshPeer {
     /// queried, but not submit or run work.
     #[serde(default)]
     pub observer: bool,
+    /// What the local PeerStore says about the peer: `trusted`, `observer`,
+    /// `revoked`, `unpaired` (no record), or `unknown` while the store cannot
+    /// be read. Empty from a daemon that does not report it.
+    #[serde(default)]
+    pub trust: String,
 }
 
 /// Result of the `mesh/peers` RPC method.

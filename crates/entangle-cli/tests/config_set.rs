@@ -107,6 +107,8 @@ fn refused_edits_leave_the_file_byte_for_byte_unchanged() {
         (vec!["security.max_tier_allowed", "9"], "ENTANGLE-E0881"),
         (vec!["mesh.tailscale.prot", "1"], "ENTANGLE-E0880"),
         (vec!["mesh.overrides.bob", "iroh"], "ENTANGLE-E0882"),
+        (vec!["scheduler.bind", "0.0.0.0"], "ENTANGLE-E0881"),
+        (vec!["scheduler.peers", "abc"], "\"abc\""),
         // multi-node with no paired peer: the daemon would not start.
         (vec!["mesh.multi_node", "true"], "ENTANGLE-E0050"),
     ] {
@@ -459,5 +461,23 @@ fn every_writer_of_config_toml_waits_for_its_lock() {
             "{args:?} lost it:\n{text}"
         );
         assert_ne!(text, format!("{start}bus_capacity = 77\n"), "{args:?}");
+    }
+}
+
+/// `config validate` refuses the addresses that `config set` refuses.
+#[test]
+fn validate_names_an_invalid_scheduler_address() {
+    let home = TempDir::new().unwrap();
+    for (entry, reason) in [
+        ("bind = \"0.0.0.0\"", "[scheduler] bind"),
+        ("peers = [\"abc\"]", "\"abc\""),
+    ] {
+        write_cfg(&home, &format!("[scheduler]\n{entry}\n"));
+        entangle(&home)
+            .args(["config", "validate"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("ENTANGLE-E0882"))
+            .stderr(predicate::str::contains(reason));
     }
 }

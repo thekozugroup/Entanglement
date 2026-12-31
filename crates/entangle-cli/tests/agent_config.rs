@@ -119,6 +119,22 @@ fn stderr(cmd: &mut Command, success: bool) -> String {
     text
 }
 
+/// `--config` replaces the servers of the user's own files, so a wrong name
+/// must not start a session without any server.
+#[test]
+fn a_config_file_that_does_not_exist_is_an_error_for_every_agent() {
+    let f = Fixture::new();
+    for agent in ["claude-code", "codex", "opencode"] {
+        let missing = f.path("typo.json");
+        let err = stderr(
+            &mut f.run(agent, &["--config", missing.to_str().unwrap()]),
+            false,
+        );
+        assert!(err.contains(missing.to_str().unwrap()), "{agent}: {err}");
+        assert_eq!(f.out("args"), "", "{agent} was started");
+    }
+}
+
 #[test]
 fn claude_user_project_and_local_servers_are_routed() {
     let f = Fixture::new();

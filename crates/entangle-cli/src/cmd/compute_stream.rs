@@ -237,6 +237,11 @@ fn raw_config() -> anyhow::Result<toml::Value> {
     toml::from_str(&text.unwrap_or_default()).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// The note of a run that leaves the relay to the daemon.
+const RELAY_IN_USE: &str = "iroh relays: the daemon of this node uses them, and a relay serves \
+     one connection per node, so only direct addresses were tried; stop the daemon to reach a peer \
+     over a relay with this command";
+
 /// How long a `local` lookup listens for the peer's mDNS sighting.
 const LAN_BROWSE: Duration = Duration::from_millis(1500);
 
@@ -707,7 +712,7 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
             config::identity_path().display()
         )
     })?;
-    let routing = Routing::from_config(&raw_config()?)?;
+    let mut routing = Routing::from_config(&raw_config()?)?;
     let (peer, address) = resolve_target(spec, &routing)?;
     let store = PeerStore::open(config::entangle_dir().join("peers.toml"))?;
     let record = store.require_executor(&peer)?;
@@ -728,7 +733,14 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
              `entangle pair`"
         ),
     }
-    let dialers = start_dialers(&identity, &store, &routing, peer, address.as_ref()).await;
+    // A relay serves only the connection that a node id opened last, so this
+    // command would take the daemon's away for as long as it runs.
+    let leave_relay = routing.relay && crate::daemon::is_in_use().await;
+    routing.relay &= !leave_relay;
+    let mut dialers = start_dialers(&identity, &store, &routing, peer, address.as_ref()).await;
+    if leave_relay && dialers.iroh.is_some() {
+        dialers.notes.push(RELAY_IN_USE.to_owned());
+    }
     let local = PeerId::from_public_key_bytes(identity.public().as_bytes());
     let opened = match stream_router(local, &routing, address.as_ref(), &dialers, tokens) {
         Some(router) => open_routed(&router, peer, task)

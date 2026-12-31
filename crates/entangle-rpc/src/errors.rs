@@ -20,7 +20,8 @@ pub enum RpcError {
         data: Option<crate::methods::ErrorData>,
     },
 
-    /// The socket file does not exist; the daemon is not running.
+    /// The socket file does not exist, or nobody listens on it; the daemon is
+    /// not running.
     #[error("daemon not running at {0}")]
     DaemonNotRunning(std::path::PathBuf),
 

@@ -28,16 +28,21 @@ sudo useradd --system --user-group --home /var/lib/entangle entangle
 sudo install -m0755 entangled /usr/local/bin/entangled
 sudo install -m0755 entangle  /usr/local/bin/entangle
 sudo install -m0644 packaging/entangled.service /etc/systemd/system/
+sudo install -d -m0700 -o entangle -g entangle /var/lib/entangle
+sudo -u entangle env HOME=/var/lib/entangle entangle init --non-interactive
 sudo systemctl daemon-reload && sudo systemctl enable --now entangled
 ```
+
+`entangle init` comes before the first start, here and in a container: the daemon
+reads `config.toml` when it starts, and without the file it has no transports. After a
+later `init`, restart the daemon (§27).
 
 What the unit sets up:
 
 - **`User=entangle` / `Group=entangle`** — the daemon never runs as root.
-- **`Environment=HOME=/var/lib/entangle`** — required. The daemon has no
-  config-dir flag; it resolves its config, identity, keyring, and socket from
-  `$HOME/.entangle` (`crates/entangle-bin/src/config.rs`). Without `HOME` set,
-  a systemd service has no usable home and startup fails.
+- **`Environment=HOME=/var/lib/entangle`** — the daemon has no config-dir
+  flag; it resolves its config, identity, keyring, and socket from
+  `$HOME/.entangle` (§3).
 - **`StateDirectory=entangle`, `StateDirectoryMode=0700`** — systemd creates
   and owns `/var/lib/entangle` for you, mode `0700`, and keeps it writable
   under `ProtectSystem=strict` below.
@@ -226,19 +231,19 @@ Notes:
   thanks to `deny_unknown_fields`, not silently-ignored dead settings.
 - There is no daemon `--config` flag. The path is always
   `<default_config_dir>/config.toml`, where the default config dir is
-  `$HOME/.entangle` — see §3 for the exact resolution rules (the config dir
-  has no `$XDG_RUNTIME_DIR` fallback the way the socket path does; it hard-errors
-  if no home directory can be found at all).
+  `$HOME/.entangle` — see §3 for the exact resolution rules.
 
 ---
 
 ## 3. File / directory layout and required permissions
 
-All daemon and CLI state lives under one directory, resolved as
-`$HOME/.entangle` (falling back to `$XDG_RUNTIME_DIR/entangle` for the socket
-only, if `$HOME` can't be resolved — see `default_socket_path` in
-`crates/entangle-bin/src/config.rs`; there is deliberately no fallback to a
-world-writable path like `/tmp`).
+All daemon and CLI state lives under one directory, `$HOME/.entangle`. If `HOME`
+is unset or empty, both use the user's home directory in the password database.
+A `HOME` that is not an absolute path is an error, and so is a user without a
+home directory: there is no other fallback, in particular none to a
+world-writable path like `/tmp`. The socket path may have at most 107 bytes (103
+on macOS), a limit of the operating system; `entangled run --socket <path>` can
+use a shorter one.
 
 | Path | Contents | Required mode | Enforced by |
 |---|---|---|---|
@@ -294,7 +299,7 @@ Two independent tools answer "is it working," at different levels:
 
 ### `entangle doctor` — structured pre-flight / ongoing diagnostics
 
-Runs 15 checks and prints one `[ok] / [warn] / [fail] / [skip]` line each,
+Runs the checks below and prints one `[ok] / [warn] / [fail] / [skip]` line each,
 then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 
 1. `identity` — `identity.key` present and parses as a valid Ed25519 keypair.
@@ -326,6 +331,9 @@ daemon's socket and **warns** if it is root: the daemon does not drop
 privileges, so run it as a user of its own. It is skipped when nothing listens
 on the socket. The daemon logs the same warning
 at start. The systemd unit and the container image set a user.
+`daemon-transports` compares the transports that the daemon runs with to `[mesh]
+transports` in `config.toml` and **warns** if they differ: the daemon reads them
+only when it starts. It is skipped when the daemon is not reachable.
 `tailscale` and `wrapper` are described in §10 and §15. `shell history` is
 informational (always `[ok]` or `[skip]`): it reports how many of the last
 500 entries of your shell history files (`$HISTFILE`, `~/.bash_history`,
@@ -503,10 +511,10 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0876` | The daemon refused to change the tier ceiling: a hot reload or another change of the ceiling did not finish within 10 s; nothing was changed, retry (§16). |
 | `ENTANGLE-E0877` | `entangle security set-max-tier` / `config reload` refused: the running daemon does not save the ceiling itself (it is older than the CLI). Restart the daemon and run the command again; nothing was changed (§16). |
 | `ENTANGLE-E0878` | The daemon is stopped and `plugins.state.toml` cannot be read, so the affected plugins are unknown; nothing was changed (§16). |
-| `ENTANGLE-E0879` | `entangle security set-max-tier` / `config reload` refused: a daemon uses this state directory but does not serve `~/.entangle/sock` (it is starting, or was started with another `--socket`), so it would keep the old ceiling; nothing was changed (§16). |
+| `ENTANGLE-E0879` | `entangle security set-max-tier` / `config reload` / `plugins disable` refused: a daemon uses this state directory but does not serve `~/.entangle/sock` (it is starting, or was started with another `--socket`), so it has read `config.toml` already and would keep the old ceiling or load the plugin; nothing was changed (§16). |
 | `ENTANGLE-E0880` | `entangle config set/get/unset`: unknown key (the message lists the keys of that section), or a key managed by another command (`wrappers.install`, `plugins.disabled`) (§26). |
 | `ENTANGLE-E0881` | `entangle config set`: the value does not have the key's type (out of range, not a transport, not an address, ...); nothing was written (§26). |
-| `ENTANGLE-E0882` | The daemon would refuse the `config.toml` (its parser, the start-up checks of `[logs]`, `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`). `entangle config set/unset` writes nothing (§26), `config validate` fails, and `entangle doctor` fails its `config` check (§4). |
+| `ENTANGLE-E0882` | The daemon would refuse the `config.toml` (its parser, the start-up checks of `[logs]`, `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing, the addresses in `[scheduler]` and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`). `entangle config set/unset` and `security set-max-tier` write nothing (§26, §16), `config validate` fails, and `entangle doctor` fails its `config` check (§4). |
 | `ENTANGLE-E0883` | `entangle init` / `install`: input ended before a question was answered; use `--headless` and flags (§27). |
 | `ENTANGLE-E0884` | `entangle init`: a bad flag (unknown `--transport`, invalid `--label`), or the active Tailscale profile is not the one confirmed with `--tailscale-profile` / at the prompt (exit 64) (§27). |
 | `ENTANGLE-E0885` | `entangle keys gen`: the label is not a safe file name, or a key with that label exists (never overwritten) (§31). |
@@ -691,7 +699,8 @@ Docker, `docker logs -f entangled` shows the same JSON stream; pass
 |---|---|---|
 | Daemon exits immediately with `ENTANGLE-E0050` in the log | `multi_node = true` in `config.toml` but `peers.toml` is absent or holds no trusted peer | Run `entangle pair` to add at least one trusted peer, then restart. See §5. |
 | Daemon fails to start with a TOML parse error mentioning an unknown field | A typo'd config key, or a key left over from an old schema (e.g. `[runtime] multi_node` or `[runtime] max_tier`, which moved to `[mesh]`/`[security]`) | Fix or remove the offending key — `deny_unknown_fields` means every section rejects keys it doesn't recognize. Cross-check against the schema table in §2. |
-| Daemon fails to start: "cannot resolve a private socket path" / "cannot resolve the config directory" | `$HOME` is unset (common in minimal container/service environments) and no absolute `$XDG_RUNTIME_DIR` is set either | Set `HOME` explicitly (systemd: `Environment=HOME=...`; Docker: `ENV HOME=...`, already done in the shipped image). The code deliberately refuses to fall back to a world-writable path like `/tmp`. |
+| `entangled` or `entangle` ends with "cannot resolve the home directory" | `HOME` is not an absolute path, or it is unset and the password database has no home directory for this user (a container that runs under a numeric user id) | Set `HOME` explicitly (systemd: `Environment=HOME=...`; Docker: `ENV HOME=...`, already done in the shipped image). See §3. |
+| Daemon fails to start: "the socket path … is … bytes long" | The path of `~/.entangle/sock` is longer than the operating system allows | Use a shorter `HOME`, or `entangled run --socket <path>` with a shorter path (`entangle` commands then do not find the daemon). See §3. |
 | Daemon exits immediately with `ENTANGLE-E0868` | A daemon already runs on this socket or state directory, often one that a service manager started | Use the running daemon (`entangled status`), or stop it (`systemctl stop entangled`, `brew services stop entangle`, or `kill <pid>` with the process id from the message, if it shows one) and start again. See §3. |
 | Daemon logs "socket … is group/world accessible; refusing to serve" | Something (or someone) loosened the permissions on an existing socket path before bind, or a very permissive umask affected the parent dir | Remove the stale socket / fix the parent directory to `0700`, then restart. The server will not serve on a socket it can't restrict to `0600`. |
 | `entangle`/`entangled` fail identity checks with "PEM parse failed" / corrupt key | `identity.key` truncated, corrupted, or edited by hand | Restore from backup (§7, `entangle restore`); if none exists, `entangle init` can generate a fresh identity — but every existing pairing must be redone via `entangle pair`. |
@@ -2176,15 +2185,17 @@ Decision [u/c]:
   lists, confirms, disables and audits them as above; `config validate` and
   `config reload` list them and exit 1. Entries that failed at the last start or
   are disabled do not count. If the state file cannot be read, the commands stop
-  with `ENTANGLE-E0878`.
+  with `ENTANGLE-E0878`. `set-max-tier` does not change a file that the daemon would
+  refuse to start with (`ENTANGLE-E0882`).
 - **A daemon that does not serve `~/.entangle/sock`** is not a stopped one. While
-  another process holds `sock.lock` (§3), `set-max-tier` and `config reload` wait up
-  to 5 seconds for the socket: a daemon that is starting is then asked as usual.
-  After that they stop with `ENTANGLE-E0879` and change nothing. The usual cause is
-  a daemon started with another `--socket`, which these commands cannot reach:
-  stop it, run the command, start it again. `config validate` names such a daemon
-  and checks `plugins.state.toml`. While `set-max-tier` writes the file for a stopped
-  daemon it holds the lock itself, so a daemon that starts in this moment exits with
+  another process holds `sock.lock` (§3), `set-max-tier`, `config reload` and
+  `plugins disable` wait up to 5 seconds for the socket: a daemon that is starting
+  is then asked as usual. After that they stop with `ENTANGLE-E0879` and change
+  nothing. The usual cause is a daemon started with another `--socket`, which these
+  commands cannot reach: stop it, run the command, start it again. `config
+  validate` names such a daemon and checks `plugins.state.toml`. While
+  `set-max-tier` or `plugins disable` writes the file for a stopped daemon it holds
+  the lock itself, so a daemon that starts in this moment exits with
   `ENTANGLE-E0868`; its service manager starts it again.
 
 **Drain time.** A lowering and `plugins unload` give running calls and streams
@@ -2235,8 +2246,11 @@ installed manifest under `~/.entangle/plugins/`, or from the tier recorded in
 `audit.log` when the lowering disabled it) is above the current
 `max_tier_allowed`; raise the ceiling first. A plugin whose tier cannot be
 found on disk is enabled, and the load re-checks the ceiling
-(`ENTANGLE-E0043`). The daemon does not load plugins at startup, so re-load an
-enabled plugin explicitly.
+(`ENTANGLE-E0043`). A plugin that was disabled when the daemon started was not
+restored (§23), so load an enabled plugin explicitly. `disable` waits up to 5
+seconds for a daemon that is starting, because it has read the list already. If a
+daemon uses this state directory but does not serve `~/.entangle/sock`, `disable`
+changes nothing and fails with `ENTANGLE-E0879`.
 
 The Wasm runtime is capped at tier 3, so in practice the plugins a lowering to
 3 affects are native (tier 4–5) plugins; a lowering to 1 or 2 can also affect
@@ -2305,7 +2319,10 @@ Being its own process, it starts only what that order can use for the peer:
   loopback and serves nothing;
 * `iroh`: when the peer has a long address — `--peer <key>@host:port` or its
   `[scheduler] peers` entries, whose addresses are all tried — whether or not
-  `"iroh"` is listed. Relays are used only when it is listed.
+  `"iroh"` is listed. Relays are used only when it is listed, and only while no
+  daemon runs with this state directory: a relay serves one connection per node,
+  and the command would take the daemon's away. With a daemon it tries direct
+  addresses only, and says so if that fails.
 
 `--peer` may therefore be a bare peer id that only the tailnet or the LAN
 knows. With `--json` the final status object names the `transport` that
@@ -3252,7 +3269,8 @@ and either the panic's `location`, `thread` and message (`panic`), or the
 
 **Supervised core tasks.** The RPC server, the maintenance loop and the
 `mesh.iroh` task and stream servers run under a supervisor: if one returns
-(for example, the RPC socket cannot be bound) while the daemon is running, the
+while the daemon is running (for example, the RPC server cannot accept
+connections any more), the
 daemon logs `ENTANGLE-E0787` with the task's name and exits 70. The
 `mesh.tailscale` accept loops are covered by the panic hook only.
 
@@ -3537,7 +3555,7 @@ Before anything is written, `config set` checks:
    `deny_unknown_fields` section and field validator) and its start-up checks
    (`[telemetry.otlp]`, `[logs]`, an enabled `[metrics]` address, an enabled
    `[runtime.inference]`, `[mesh] preferred` / `[mesh.overrides]`,
-   `[mesh.tailscale]`), plus the multi-node rule: `[mesh]
+   `[scheduler] bind` and `peers`, `[mesh.tailscale]`), plus the multi-node rule: `[mesh]
    multi_node = true` needs a paired peer (`ENTANGLE-E0882`, naming
    `ENTANGLE-E0050`).
 
@@ -3566,7 +3584,9 @@ prints the pairing commands (§28).
 
 `entangle init` sets up `~/.entangle`: the Ed25519 identity, `config.toml`,
 an empty `peers.toml` and `keyring.toml` (spec §9.2). With all four present it
-changes nothing.
+changes nothing. Run it before the first start of the daemon: when a daemon is
+running and `init` changes `config.toml`, it says that the daemon must be
+restarted.
 
 When `config.toml` already exists (`entangle config set`, `entangle wrapper
 enable` and `entangle security set-max-tier` create it), init keeps its

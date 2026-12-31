@@ -19,25 +19,19 @@ use std::time::{Duration, Instant};
 /// How long a change waits for another process that holds the file's lock.
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 
-/// Set the ceiling to `new` and add `disabled` to `[plugins] disabled`, for
-/// a running daemon: the file must be one it can start with again, or the new
-/// ceiling would not hold. Returns whether the file changed. On an error it did
-/// not.
+/// Set the ceiling to `new` and add `disabled` to `[plugins] disabled`. The
+/// file must be one that a daemon can start with, or the new ceiling would not
+/// hold: at the next restart of the running daemon, or at the next start.
+/// Returns whether the file changed. On an error it did not.
 pub fn save(path: &Path, new: Tier, disabled: &[String], wait: Duration) -> Result<bool> {
-    edit(path, wait, check, |doc| set_both(doc, new, disabled))
-}
-
-/// [`save`] while no daemon runs: other sections of the file are not
-/// checked, because nothing depends on them yet.
-pub fn save_stopped(path: &Path, new: Tier, disabled: &[String], wait: Duration) -> Result<bool> {
-    edit(path, wait, |_| Ok(()), |doc| set_both(doc, new, disabled))
+    edit(path, wait, |doc| set_both(doc, new, disabled))
 }
 
 /// Put `current` back if the file holds `requested`: the operator edited
 /// the file and then cancelled the lowering. A file that holds something else
 /// by now is left alone. Returns whether the file changed.
 pub fn revert(path: &Path, requested: Tier, current: Tier, wait: Duration) -> Result<bool> {
-    edit(path, wait, check, |doc| {
+    edit(path, wait, |doc| {
         if doc.get_int("security", "max_tier_allowed") == Some(i64::from(requested as u8)) {
             set(doc, current)?;
         }
@@ -58,7 +52,10 @@ fn check(text: &str) -> Result<()> {
     toml::from_str::<Config>(text)
         .map_err(anyhow::Error::from)
         .and_then(|cfg| cfg.validate())
-        .context("the daemon would refuse to start with it; run `entangle config validate`")
+        .context(
+            "ENTANGLE-E0882: the daemon would refuse to start with it; run `entangle config \
+             validate`",
+        )
 }
 
 fn set(doc: &mut ConfigDoc, tier: Tier) -> Result<()> {
@@ -72,7 +69,6 @@ fn set(doc: &mut ConfigDoc, tier: Tier) -> Result<()> {
 fn edit(
     path: &Path,
     wait: Duration,
-    check: impl Fn(&str) -> Result<()>,
     change: impl Fn(&mut ConfigDoc) -> Result<()>,
 ) -> Result<bool> {
     let _lock = lock(path, wait)?;
@@ -151,16 +147,21 @@ mod tests {
         for text in [
             "[security]\nmax_tier_allowed = 5\ntypo = 1\n",
             "[logs]\ncapture_level = \"loud\"\n",
+            "[later]\nkey = 1\n",
             "security = { max_tier_allowed = 5 }\n",
             "[security\n",
         ] {
             let (_dir, path) = file(text);
-            save(&path, Tier::Networked, &[], LOCK_WAIT).unwrap_err();
+            let err = save(&path, Tier::Networked, &[], LOCK_WAIT).unwrap_err();
+            // The other two cannot be edited at all.
+            let checked = text.contains("key") || text.contains("typo") || text.contains("[logs]");
+            assert_eq!(
+                format!("{err:#}").contains("ENTANGLE-E0882"),
+                checked,
+                "{err:#}"
+            );
             assert_eq!(read(&path), text);
         }
-        let (_dir, path) = file("[later]\nkey = 1\n");
-        assert!(save_stopped(&path, Tier::Networked, &[], LOCK_WAIT).unwrap());
-        assert!(read(&path).contains("max_tier_allowed = 3"));
     }
 
     #[test]
