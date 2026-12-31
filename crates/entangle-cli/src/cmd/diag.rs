@@ -337,7 +337,12 @@ fn hint_for_unreachable(r: &DiagMeshResult) -> String {
         tips.push("is the peer on the same LAN with mDNS allowed?".to_owned());
     }
     if has("iroh") {
-        tips.push("add its address under [scheduler] peers".to_owned());
+        // Pairing stores an address only if it names a relay.
+        tips.push(
+            "add its address under [scheduler] peers, or pair with it again if both devices \
+             use relays"
+                .to_owned(),
+        );
     }
     if has("tailscale") {
         tips.push("is it online in the tailnet and running entangled?".to_owned());
@@ -461,7 +466,8 @@ mod tests {
             "rtt 4.2 ms",
             "(unnamed)  cc33  [observer]",
             "no path: no transport currently knows",
-            "[scheduler] peers",
+            "add its address under [scheduler] peers, or pair with it again if both devices use \
+             relays",
             "Probe: 1 of 2 trusted peer(s) answered",
             "1 untrusted mDNS sighting(s)",
             "route: iroh  (last used: iroh, 3s ago)",

@@ -2667,7 +2667,7 @@ impl Gateway {
     }
 
     /// Name the durable config file a user edits to add an MCP server
-    /// (e.g. `~/.claude/settings.json`). A request for a server that is not
+    /// (e.g. `~/.claude.json`). A request for a server that is not
     /// in the session config is refused with `ENTANGLE-E0668` either way;
     /// with a hint the error says where the durable change belongs (spec
     /// §8.3: a server added to the session's temporary config by hand is

@@ -15,9 +15,9 @@ use super::frame::{WireChannel, CHUNK_FRAME_OVERHEAD};
 use crate::work_unit::PolicyEnvelope;
 
 /// The hint every integrity refusal carries: what to use instead.
-pub const TRUSTED_EXECUTOR_HINT: &str = "use Integrity::TrustedExecutor: declare your own \
-     NodeIds in compute.peers.trusted, then submit with --integrity trusted-executor \
-     --allow <nodeid> (or Integrity::None to opt out of verification)";
+pub const TRUSTED_EXECUTOR_HINT: &str = "use Integrity::TrustedExecutor and name the executors \
+     the task may run on: submit with --integrity trusted-executor --allow <peer-id> (or \
+     Integrity::None to opt out of verification)";
 
 /// Refuse an integrity policy a stream cannot honour (spec §7.5, ATC-INT-4).
 ///

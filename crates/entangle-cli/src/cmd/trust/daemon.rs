@@ -6,11 +6,12 @@
 //! `--socket`, holds the lock of the default socket.
 
 use super::{Fingerprint, TrustError};
+use crate::daemon::{find_daemon_of, Daemon, Unreached};
 use entangle_bin::ownership::{DaemonLock, OwnershipError};
 use entangle_rpc::{Client, RpcError};
 use std::io::ErrorKind;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What came of telling the daemon.
 #[derive(Debug, PartialEq, Eq)]
@@ -103,80 +104,73 @@ async fn tell(
 ) -> Result<Answer, String> {
     const REPEAT: &str = "Repeat the command, or restart the daemon";
     let client = Client::new(socket);
-    let started = Instant::now();
-    loop {
-        let answer = tokio::time::timeout(patience.answer, client.trust_apply_revocations()).await;
-        let error = match answer {
-            Err(_) => {
-                return Err(format!(
-                    "the daemon did not answer within {} seconds. {REPEAT}",
-                    patience.answer.as_secs_f64()
-                ))
-            }
-            Ok(Ok(applied)) => {
-                for (key, revoked) in expected {
-                    let key = hex::encode(key);
-                    if applied.revoked.contains(&key) != *revoked {
-                        return Err(format!(
-                            "the running daemon has another state for the key {key}: it uses \
-                             another home directory, or the file was changed again meanwhile. \
-                             {REPEAT}"
-                        ));
-                    }
-                }
-                return Ok(Answer::Applied {
-                    unloaded: applied.unloaded,
-                    draining: applied.draining,
-                    grace: Duration::from_millis(applied.grace_ms),
-                });
-            }
-            Ok(Err(error)) => error,
-        };
-        match error {
-            error if nobody_listens(&error) => {}
-            RpcError::Rpc { code: -32601, .. } => {
-                return Err(
-                    "the running daemon is an older version that does not know revocations and \
-                     ignores them. Restart it with this version. Until then `entangle keyring \
-                     remove` stops new loads of a key and `entangle plugins unload` stops its \
-                     plugins"
-                        .into(),
-                )
-            }
-            other => return Err(format!("the daemon did not apply it: {other}. {REPEAT}")),
+    let (client, limit) = (&client, patience.answer);
+    // `None`: it listens and did not answer in time, which ends the wait.
+    let ask = move || async move {
+        match tokio::time::timeout(limit, client.trust_apply_revocations()).await {
+            Ok(answer) => answer.map(Some),
+            Err(_) => Ok(None),
         }
-        // Nobody listens. Whoever gets the lock of the default socket knows
-        // that no daemon uses this home; it is released at once.
-        match DaemonLock::for_socket(home).await {
-            Ok(_lock) => return Ok(Answer::NoDaemon),
-            Err(OwnershipError::InUse { .. }) if started.elapsed() < patience.lock => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            Err(OwnershipError::InUse { pid: Some(_), .. }) => {
-                return Err(format!(
-                    "the daemon of this home listens on {}, not on {}. Repeat the command \
-                     without --socket",
-                    home.display(),
-                    socket.display()
-                ))
-            }
-            Err(OwnershipError::InUse { .. }) => {
-                return Err(format!(
-                    "a process uses this home and does not listen on {}. If it is a daemon that \
-                     serves another --socket, name it here too: `--socket <PATH>`. Restarting \
-                     that daemon with this version also puts the change in force, but this \
-                     command cannot confirm it without the right --socket. If it is a daemon \
-                     that is still starting, or another entangle command, repeat this command",
-                    socket.display()
-                ))
-            }
-            Err(e) => {
-                return Err(format!(
-                    "it is not known whether a daemon is running: {e}. {REPEAT}"
-                ))
-            }
+    };
+    let applied = match find_daemon_of(home, patience.lock, ask).await {
+        Ok(Daemon::Stopped(_lock)) => return Ok(Answer::NoDaemon),
+        Ok(Daemon::Running(Some(applied))) => applied,
+        Ok(Daemon::Running(None)) => {
+            return Err(format!(
+                "the daemon did not answer within {} seconds. {REPEAT}",
+                limit.as_secs_f64()
+            ))
+        }
+        Err(Unreached::Asked(RpcError::Rpc { code: -32601, .. })) => {
+            return Err(
+                "the running daemon is an older version that does not know revocations and \
+                 ignores them. Restart it with this version. Until then `entangle keyring \
+                 remove` stops new loads of a key and `entangle plugins unload` stops its \
+                 plugins"
+                    .into(),
+            )
+        }
+        Err(Unreached::Asked(other)) => {
+            return Err(format!("the daemon did not apply it: {other}. {REPEAT}"))
+        }
+        Err(Unreached::Locked(OwnershipError::InUse { pid: Some(_), .. })) => {
+            return Err(format!(
+                "the daemon of this home listens on {}, not on {}. Repeat the command \
+                 without --socket",
+                home.display(),
+                socket.display()
+            ))
+        }
+        Err(Unreached::Locked(OwnershipError::InUse { .. })) => {
+            return Err(format!(
+                "a process uses this home and does not listen on {}. If it is a daemon that \
+                 serves another --socket, name it here too: `--socket <PATH>`. Restarting \
+                 that daemon with this version also puts the change in force, but this \
+                 command cannot confirm it without the right --socket. If it is a daemon \
+                 that is still starting, or another entangle command, repeat this command",
+                socket.display()
+            ))
+        }
+        Err(Unreached::Locked(e)) => {
+            return Err(format!(
+                "it is not known whether a daemon is running: {e}. {REPEAT}"
+            ))
+        }
+    };
+    for (key, revoked) in expected {
+        let key = hex::encode(key);
+        if applied.revoked.contains(&key) != *revoked {
+            return Err(format!(
+                "the running daemon has another state for the key {key}: it uses another home \
+                 directory, or the file was changed again meanwhile. {REPEAT}"
+            ));
         }
     }
+    Ok(Answer::Applied {
+        unloaded: applied.unloaded,
+        draining: applied.draining,
+        grace: Duration::from_millis(applied.grace_ms),
+    })
 }
 
 #[cfg(test)]

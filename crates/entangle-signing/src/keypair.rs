@@ -158,6 +158,12 @@ impl IdentityPublicKey {
     /// that brings its own key, such as a revocation or a change of identity:
     /// there a valid signature must prove that the holder of the key signed
     /// exactly this message.
+    ///
+    /// Like [`Self::verify`], it also refuses a scalar `s` that is not below
+    /// the group order and an `R` that is not the canonical encoding of the
+    /// point that the equation gives, so a signature has no second encoding
+    /// that passes. It does not require the public key itself to be encoded
+    /// canonically.
     pub fn verify_strict(&self, msg: &[u8], sig: &Signature) -> Result<(), SignatureError> {
         let raw = ed25519_dalek::Signature::from_bytes(&sig.0);
         self.verifying

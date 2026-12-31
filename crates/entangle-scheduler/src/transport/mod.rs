@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | `local` | the iroh endpoint, direct LAN addresses only | an mDNS sighting (public key + mesh port) |
 //! | `tailscale` | TCP between tailnet IPs, sealed session ([`entangle_mesh_tailscale`]) | tailnet discovery candidates |
-//! | `iroh` | the iroh endpoint (QUIC; hole punching, relays) | the `[scheduler] peers` address book |
+//! | `iroh` | the iroh endpoint (QUIC; hole punching, relays) | the address book: `[scheduler] peers` and the addresses from pairing |
 //!
 //! Each is a [`Link`]: it says whether it can carry traffic right now
 //! ([`Link::availability`] — `tailscale` is down while the tailnet is not
@@ -540,7 +540,8 @@ impl RoutePolicy {
 pub struct RouterInputs {
     /// The iroh endpoint (carries `local` and `iroh`).
     pub iroh: Option<Arc<entangle_mesh_iroh::MeshIroh>>,
-    /// `[scheduler] peers`, for the `iroh` link.
+    /// The address book of the `iroh` link: `[scheduler] peers` and the
+    /// addresses that peers sent while pairing.
     pub iroh_directory: Option<crate::remote::PeerDirectory>,
     /// Trusted mDNS sightings, for the `local` link (`mesh.local` running).
     pub local_sightings: Option<crate::remote::PeerDirectory>,
@@ -1415,7 +1416,7 @@ fn no_target_reason(kind: TransportKind) -> &'static str {
     match kind {
         TransportKind::Local => "no mDNS sighting with a dialable address",
         TransportKind::Tailscale => "not a tailnet discovery candidate",
-        TransportKind::Iroh => "not in the address book ([scheduler] peers)",
+        TransportKind::Iroh => "not in the address book ([scheduler] peers or pairing)",
     }
 }
 
