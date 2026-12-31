@@ -28,13 +28,15 @@
 //!                                      -> ERRNO(EACCES)
 //!       otherwise                      -> ALLOW
 //!     any other family                -> ERRNO(EACCES)
+//!   nr == sendto|sendmsg|sendmmsg with MSG_FASTOPEN, where only Landlock limits
+//!   connections               -> ERRNO(EOPNOTSUPP)
 //!   otherwise                 -> ALLOW
 //! ```
 
 use super::{
-    deny, flags_block, guarded, jump, socket_block, stmt, Arch, Filter, Sockets, CSIGNAL, JEQ_K,
-    LD_W_ABS, NAMESPACE_FLAGS, NATIVE, OFF_ARCH, OFF_ARG1_LO, OFF_NR, RET_ALLOW, RET_ENOSYS,
-    RET_EPERM, RET_K, RET_KILL_PROCESS, X32_SYSCALL_BIT,
+    deny, deny_fast_open, flags_block, guarded, jump, socket_block, stmt, Arch, Filter, Sockets,
+    CSIGNAL, JEQ_K, LD_W_ABS, NAMESPACE_FLAGS, NATIVE, OFF_ARCH, OFF_ARG1_LO, OFF_NR, RET_ALLOW,
+    RET_ENOSYS, RET_EPERM, RET_K, RET_KILL_PROCESS, X32_SYSCALL_BIT,
 };
 
 const JGE_K: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
@@ -129,6 +131,9 @@ pub(crate) fn assemble(arch: Arch, sockets: AgentSockets) -> Vec<libc::sock_filt
     let [socket, pair] = sockets.rules();
     guarded(&mut p, nr.socket, &socket_block(&socket));
     guarded(&mut p, nr.socketpair, &socket_block(&pair));
+    if sockets.tcp_only {
+        deny_fast_open(&mut p, &nr);
+    }
     p.push(stmt(RET_K, RET_ALLOW));
     p
 }
@@ -143,7 +148,7 @@ pub(crate) fn filter(sockets: AgentSockets) -> Option<Filter> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::run3;
+    use super::super::tests::{refuses_fast_open, run3};
     use super::super::{AARCH64, RET_EACCES, X86_64};
     use super::*;
 
@@ -244,6 +249,8 @@ mod tests {
     fn with_landlock_rules_every_ip_socket_is_tcp() {
         const MPTCP: u32 = 262;
         for arch in [X86_64, AARCH64] {
+            let elsewhere = assemble(arch, AgentSockets::default());
+            assert!(!refuses_fast_open(&elsewhere, arch));
             let p = assemble(
                 arch,
                 AgentSockets {
@@ -251,6 +258,7 @@ mod tests {
                     tcp_only: true,
                 },
             );
+            assert!(refuses_fast_open(&p, arch));
             let socket = |family: i32, ty: i32, protocol: u32| {
                 let args = [family as u32, ty as u32, protocol];
                 run3(&p, arch.audit_arch, arch.nr.socket, args)

@@ -23,6 +23,8 @@
 //!     domain in allowed set   -> ALLOW, with the egress proxy only for TCP
 //!                                and for netlink with NETLINK_ROUTE
 //!     otherwise               -> ERRNO(EACCES)
+//!   nr == sendto|sendmsg|sendmmsg with MSG_FASTOPEN, with the egress proxy
+//!                             -> ERRNO(EOPNOTSUPP)
 //!   otherwise                 -> ALLOW
 //! ```
 
@@ -59,6 +61,9 @@ pub(crate) struct Nr {
     pub(crate) request_key: u32,
     pub(crate) setsid: u32,
     pub(crate) setpgid: u32,
+    pub(crate) sendto: u32,
+    pub(crate) sendmsg: u32,
+    pub(crate) sendmmsg: u32,
 }
 
 /// Per-architecture constants. Only architectures listed here get a filter;
@@ -97,6 +102,9 @@ pub(crate) const X86_64: Arch = Arch {
         request_key: 249,
         setsid: 112,
         setpgid: 109,
+        sendto: 44,
+        sendmsg: 46,
+        sendmmsg: 307,
     },
 };
 
@@ -124,6 +132,9 @@ const GENERIC_NR: Nr = Nr {
     request_key: 218,
     setsid: 157,
     setpgid: 154,
+    sendto: 206,
+    sendmsg: 211,
+    sendmmsg: 269,
 };
 
 /// aarch64.
@@ -172,6 +183,7 @@ const OFF_ARCH: u32 = 4;
 const OFF_ARG0_LO: u32 = 16;
 const OFF_ARG1_LO: u32 = 24;
 const OFF_ARG2_LO: u32 = 32;
+const OFF_ARG3_LO: u32 = 40;
 
 const LD_W_ABS: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
 const JEQ_K: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
@@ -185,6 +197,7 @@ pub(crate) const RET_KILL_PROCESS: u32 = libc::SECCOMP_RET_KILL_PROCESS;
 pub(crate) const RET_EPERM: u32 = libc::SECCOMP_RET_ERRNO | (libc::EPERM as u32);
 pub(crate) const RET_EACCES: u32 = libc::SECCOMP_RET_ERRNO | (libc::EACCES as u32);
 pub(crate) const RET_ENOSYS: u32 = libc::SECCOMP_RET_ERRNO | (libc::ENOSYS as u32);
+pub(crate) const RET_EOPNOTSUPP: u32 = libc::SECCOMP_RET_ERRNO | (libc::EOPNOTSUPP as u32);
 
 /// Which sockets `socket()` may create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,6 +340,27 @@ fn socket_block(rules: &[(libc::c_int, Sockets)]) -> Vec<libc::sock_filter> {
     b
 }
 
+/// Refuse the send calls that open a TCP connection (`MSG_FASTOPEN`), so that
+/// `connect` is the one way to make one. Landlock's rules are checked at
+/// `connect`; whether every kernel checks them here too is not known. The
+/// answer is the one of a kernel without TCP Fast Open, after which programs
+/// use `connect`.
+fn deny_fast_open(p: &mut Vec<libc::sock_filter>, nr: &Nr) {
+    for (call, flags) in [
+        (nr.sendto, OFF_ARG3_LO),
+        (nr.sendmsg, OFF_ARG2_LO),
+        (nr.sendmmsg, OFF_ARG3_LO),
+    ] {
+        let block = [
+            stmt(LD_W_ABS, flags),
+            jump(JSET_K, libc::MSG_FASTOPEN as u32, 0, 1),
+            stmt(RET_K, RET_EOPNOTSUPP),
+            stmt(RET_K, RET_ALLOW),
+        ];
+        guarded(p, call, &block);
+    }
+}
+
 /// Every `CLONE_NEW*` flag (`unshare` and `clone` share the bit values).
 const NAMESPACE_FLAGS: u32 = (libc::CLONE_NEWNS
     | libc::CLONE_NEWCGROUP
@@ -433,6 +467,9 @@ pub(crate) fn assemble(arch: Arch, policy: SocketPolicy) -> Vec<libc::sock_filte
     let sockets = socket_block(&policy.rules());
     guarded(&mut p, nr.socket, &sockets);
     guarded(&mut p, nr.socketpair, &sockets);
+    if policy.network == Network::Scoped {
+        deny_fast_open(&mut p, &nr);
+    }
     p.push(stmt(RET_K, RET_ALLOW));
     p
 }
@@ -545,6 +582,11 @@ pub(super) mod tests {
     }
 
     pub(super) fn run3(prog: &[libc::sock_filter], arch: u32, nr: u32, args: [u32; 3]) -> u32 {
+        let [a, b, c] = args;
+        run4(prog, arch, nr, [a, b, c, 0])
+    }
+
+    fn run4(prog: &[libc::sock_filter], arch: u32, nr: u32, args: [u32; 4]) -> u32 {
         let mut a = 0u32;
         let mut pc = 0usize;
         loop {
@@ -557,6 +599,7 @@ pub(super) mod tests {
                         OFF_ARG0_LO => args[0],
                         OFF_ARG1_LO => args[1],
                         OFF_ARG2_LO => args[2],
+                        OFF_ARG3_LO => args[3],
                         other => panic!("unexpected load offset {other}"),
                     };
                     pc += 1;
@@ -669,6 +712,47 @@ pub(super) mod tests {
                 RET_EACCES
             );
             assert_eq!(socket(libc::AF_UNIX, libc::SOCK_STREAM, 0), RET_EACCES);
+        }
+    }
+
+    /// Whether the send calls of `prog` refuse `MSG_FASTOPEN`, and only that.
+    pub(super) fn refuses_fast_open(prog: &[libc::sock_filter], arch: Arch) -> bool {
+        const OTHER: u32 = (libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT) as u32;
+        const FAST_OPEN: u32 = libc::MSG_FASTOPEN as u32;
+        let nr = arch.nr;
+        // Every other argument has all bits set, so that a filter that reads
+        // the wrong one is noticed.
+        let refused = [(nr.sendto, 3), (nr.sendmsg, 2), (nr.sendmmsg, 3)].map(|(call, at)| {
+            let send = |flags| {
+                let mut args = [u32::MAX; 4];
+                args[at] = flags;
+                run4(prog, arch.audit_arch, call, args)
+            };
+            assert_eq!(send(0), RET_ALLOW);
+            assert_eq!(send(OTHER), RET_ALLOW);
+            let answer = send(OTHER | FAST_OPEN);
+            assert!([RET_ALLOW, RET_EOPNOTSUPP].contains(&answer));
+            answer == RET_EOPNOTSUPP
+        });
+        assert!(refused.iter().all(|r| *r == refused[0]), "{refused:?}");
+        refused[0]
+    }
+
+    #[test]
+    fn with_a_scoped_network_only_connect_opens_a_connection() {
+        for arch in [X86, ARM, RISCV64] {
+            for (network, refused) in [
+                (Network::None, false),
+                (Network::Scoped, true),
+                (Network::Open, false),
+            ] {
+                let policy = SocketPolicy {
+                    network,
+                    unix: false,
+                };
+                let prog = assemble(arch, policy);
+                assert_eq!(refuses_fast_open(&prog, arch), refused, "{network:?}");
+            }
         }
     }
 
@@ -893,6 +977,9 @@ pub(super) mod tests {
             (n.request_key, libc::SYS_request_key),
             (n.setsid, libc::SYS_setsid),
             (n.setpgid, libc::SYS_setpgid),
+            (n.sendto, libc::SYS_sendto),
+            (n.sendmsg, libc::SYS_sendmsg),
+            (n.sendmmsg, libc::SYS_sendmmsg),
         ];
         for (ours, theirs) in pairs {
             assert_eq!(*ours as libc::c_long, *theirs);

@@ -147,7 +147,10 @@ impl EgressEnforcement {
 /// Limits of one proxy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EgressLimits {
-    /// Connections at the same time. One more is closed at once.
+    /// Connections at the same time. One more is closed. In `HostLoopback` mode
+    /// a connection counts once it has given the password; there is a separate
+    /// limit for those that have not, and the oldest of them is closed for a
+    /// new one.
     pub connections: usize,
     /// Whether the connections also count towards the limit that all proxies
     /// of native plugins in this process share.

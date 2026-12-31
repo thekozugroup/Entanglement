@@ -76,6 +76,18 @@ fn set_rlimit(resource: Resource, soft: u64, hard: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// Limit the numbers of new descriptors, if there is a limit.
+///
+/// Call it after the last step that opens one. Until `exec` the child holds
+/// every descriptor of its parent, which can be more than the limit allows, and
+/// a new one would then get no number. Async-signal-safe.
+fn limit_open_files(limits: &ResourceLimits) -> io::Result<()> {
+    match limits.open_files {
+        Some(n) => set_rlimit(libc::RLIMIT_NOFILE, n, n),
+        None => Ok(()),
+    }
+}
+
 /// Highest descriptor the fallback loop will mark close-on-exec.
 const FD_SCAN_CAP: libc::c_int = 1 << 16;
 
@@ -142,9 +154,8 @@ impl ChildSetup {
             set_rlimit(libc::RLIMIT_CPU, secs, secs.saturating_add(1))?;
         }
         cloexec_inherited_fds()?;
-        if let Some(n) = self.limits.open_files {
-            set_rlimit(libc::RLIMIT_NOFILE, n, n)?;
-        }
+        #[cfg(not(target_os = "linux"))]
+        limit_open_files(&self.limits)?;
 
         #[cfg(target_os = "linux")]
         {
@@ -169,6 +180,7 @@ impl ChildSetup {
                     unsafe { listeners.open()? };
                 }
             }
+            limit_open_files(&self.limits)?;
             if self.drop_caps {
                 // SAFETY: forked child, before exec; after the namespace
                 // entry, whose map writes need no capability.

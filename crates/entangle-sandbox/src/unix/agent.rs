@@ -11,7 +11,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::Arc;
 
-use super::{cloexec_inherited_fds, set_rlimit};
+use super::{cloexec_inherited_fds, limit_open_files, set_rlimit};
 use crate::agent::paths::granted;
 use crate::agent::{AgentFilesystem, AgentPlan, AgentProfile, AgentSandboxError};
 use crate::egress::{EgressChild, EgressEnforcement};
@@ -45,9 +45,6 @@ impl AgentChildSetup {
             set_rlimit(libc::RLIMIT_CPU, secs, secs.saturating_add(1))?;
         }
         cloexec_inherited_fds()?;
-        if let Some(n) = self.limits.open_files {
-            set_rlimit(libc::RLIMIT_NOFILE, n, n)?;
-        }
         if let Some(maps) = &self.userns {
             // SAFETY: we are the single-threaded forked child.
             unsafe { userns::enter(maps)? };
@@ -57,6 +54,7 @@ impl AgentChildSetup {
             // before it gives up the capabilities it has there.
             unsafe { listeners.open()? };
         }
+        limit_open_files(&self.limits)?;
         if self.no_new_privs {
             // SAFETY: forked child, before exec.
             unsafe { caps::drop_all()? };

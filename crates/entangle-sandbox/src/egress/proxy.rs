@@ -1,14 +1,14 @@
 //! The proxy task: accepts connections, checks destinations, copies bytes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
@@ -20,6 +20,10 @@ use super::{EgressChild, EgressError, EgressMode, EgressOptions, PROXY_USER};
 /// Connections of all proxies of native plugins in this process: every client
 /// of the daemon can start invocations, and descriptors are limited.
 static SHARED_CONNECTIONS: Semaphore = Semaphore::const_new(256);
+/// Connections without the password, of all proxies of native plugins in this
+/// process, and most that a proxy of its own has.
+const MAX_WAITING: usize = 128;
+static SHARED_WAITING: LazyLock<Arc<Waiting>> = LazyLock::new(|| Waiting::new(MAX_WAITING));
 /// Name lookups of all proxies in this process. A lookup occupies a thread
 /// until the C library returns.
 static LOOKUPS: Semaphore = Semaphore::const_new(32);
@@ -72,6 +76,71 @@ fn same(a: &[u8], b: &[u8]) -> bool {
         && std::hint::black_box(a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y))) == 0
 }
 
+/// The places of a connection that is served, given back when it ends.
+type Places = (OwnedSemaphorePermit, Option<SemaphorePermit<'static>>);
+
+/// Connections to the host's loopback address that have not given the password
+/// yet. Every local user can make them, so they take no place of those that
+/// have, and when there are too many the oldest one is closed: a client of the
+/// child sends the password at once.
+struct Waiting {
+    limit: usize,
+    open: Mutex<WaitingList>,
+}
+
+#[derive(Default)]
+struct WaitingList {
+    next: u64,
+    /// By age. Dropping a sender closes the connection.
+    connections: BTreeMap<u64, oneshot::Sender<()>>,
+}
+
+impl Waiting {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            limit,
+            open: Mutex::default(),
+        })
+    }
+
+    fn enter(self: &Arc<Self>) -> WaitingPlace {
+        let (sender, evicted) = oneshot::channel();
+        let mut open = lock(&self.open);
+        while open.connections.len() >= self.limit.max(1) {
+            open.connections.pop_first();
+        }
+        let id = open.next;
+        open.next += 1;
+        open.connections.insert(id, sender);
+        WaitingPlace {
+            pool: Arc::clone(self),
+            id,
+            evicted,
+        }
+    }
+}
+
+struct WaitingPlace {
+    pool: Arc<Waiting>,
+    id: u64,
+    /// Ends when the connection has to be closed.
+    evicted: oneshot::Receiver<()>,
+}
+
+impl Drop for WaitingPlace {
+    fn drop(&mut self) {
+        lock(&self.pool.open).connections.remove(&self.id);
+    }
+}
+
+/// What an accepted connection occupies.
+enum Admission {
+    /// Only the child can connect to this proxy.
+    Placed(Places),
+    /// Until it has given the password.
+    Waiting(WaitingPlace),
+}
+
 struct Pin {
     addresses: Vec<IpAddr>,
     until: Option<Instant>,
@@ -80,6 +149,7 @@ struct Pin {
 struct Shared {
     options: EgressOptions,
     login: Option<Login>,
+    waiting: Arc<Waiting>,
     connections: Arc<Semaphore>,
     lookups: Arc<Semaphore>,
     pins: Mutex<HashMap<String, Pin>>,
@@ -147,6 +217,11 @@ pub(super) fn start(
     let shared = |login| {
         Arc::new(Shared {
             login,
+            waiting: if options.limits.shared {
+                Arc::clone(&SHARED_WAITING)
+            } else {
+                Waiting::new(options.limits.connections.min(MAX_WAITING))
+            },
             connections: Arc::new(Semaphore::new(options.limits.connections)),
             lookups: Arc::new(Semaphore::new(LOOKUPS_PER_PROXY)),
             pins: Mutex::default(),
@@ -287,24 +362,23 @@ async fn accept(shared: Arc<Shared>, proxy: TcpListener, gateway: Option<(TcpLis
                 continue;
             }
         };
-        let Ok(own) = Arc::clone(&shared.connections).try_acquire_owned() else {
-            continue;
-        };
-        let all: Option<SemaphorePermit<'static>> = if shared.options.limits.shared {
-            match SHARED_CONNECTIONS.try_acquire() {
-                Ok(permit) => Some(permit),
-                Err(_) => continue,
-            }
+        let admission = if shared.login.is_some() {
+            Admission::Waiting(shared.waiting.enter())
         } else {
-            None
+            match shared.places() {
+                Some(places) => Admission::Placed(places),
+                None => continue,
+            }
         };
         let shared = Arc::clone(&shared);
         open.spawn(async move {
-            let _places = (own, all);
             let _ = stream.set_nodelay(true);
             match forward_to {
-                Some(port) => forward(stream, port).await,
-                None => serve(&shared, stream).await,
+                Some(port) => {
+                    let _admission = admission;
+                    forward(stream, port).await;
+                }
+                None => serve(&shared, stream, admission).await,
             }
         });
     }
@@ -388,7 +462,7 @@ async fn relay(mut client: TcpStream, mut server: TcpStream) {
             }
         }
     }
-    close(client).await;
+    close(&mut client).await;
 }
 
 /// How to answer the client.
@@ -405,14 +479,33 @@ enum Failure {
     Unreachable(String),
 }
 
-async fn serve(shared: &Shared, stream: TcpStream) {
+async fn serve(shared: &Shared, stream: TcpStream, admission: Admission) {
     let mut client = Buffered::new(stream);
-    let negotiation = negotiate(&mut client, shared.login.as_ref());
-    let (protocol, destination) = match timeout(shared.options.limits.handshake, negotiation).await
-    {
-        Ok(Ok(Some(asked))) => asked,
-        Ok(Ok(None)) => return close(client.stream).await,
-        Ok(Err(_)) | Err(_) => return,
+    let request = async {
+        let negotiation = negotiate(&mut client, shared.login.as_ref());
+        match timeout(shared.options.limits.handshake, negotiation).await {
+            Ok(Ok(Some(asked))) => Some(asked),
+            Ok(Ok(None)) => {
+                close(&mut client.stream).await;
+                None
+            }
+            Ok(Err(_)) | Err(_) => None,
+        }
+    };
+    let (asked, places) = match admission {
+        Admission::Placed(places) => (request.await, Some(places)),
+        Admission::Waiting(mut place) => {
+            let asked = tokio::select! {
+                asked = request => asked,
+                _ = &mut place.evicted => return,
+            };
+            drop(place);
+            // With the password. One over the limit is closed.
+            (asked, shared.places())
+        }
+    };
+    let (Some((protocol, destination)), Some(_places)) = (asked, places) else {
+        return;
     };
     let reached = match &destination {
         Some(destination) => shared.connect(destination).await,
@@ -434,7 +527,7 @@ async fn serve(shared: &Shared, stream: TcpStream) {
                 _ => http::reply("502 Bad Gateway", "", &error.to_string()),
             };
             let _ = client.write_all(&answer).await;
-            return close(client).await;
+            return close(&mut client).await;
         }
     };
     let sent = match protocol {
@@ -458,7 +551,7 @@ async fn serve(shared: &Shared, stream: TcpStream) {
 /// Close a connection after a last answer. Bytes that the client still sends
 /// are read for a moment: closing with unread bytes would reset the
 /// connection, and the client could lose the answer.
-async fn close(mut stream: TcpStream) {
+async fn close(stream: &mut TcpStream) {
     let _ = stream.shutdown().await;
     let drain = async {
         let mut buf = vec![0u8; BUFFER];
@@ -516,6 +609,17 @@ async fn negotiate(
 }
 
 impl Shared {
+    /// The places for one more connection, or `None` when a limit is reached.
+    fn places(&self) -> Option<Places> {
+        let own = Arc::clone(&self.connections).try_acquire_owned().ok()?;
+        let all = if self.options.limits.shared {
+            Some(SHARED_CONNECTIONS.try_acquire().ok()?)
+        } else {
+            None
+        };
+        Some((own, all))
+    }
+
     /// Count and log a refusal; the error to show the client.
     fn report(&self, destination: Option<&Destination>, failure: Failure) -> EgressError {
         // Never the bytes of a request that could not be parsed.

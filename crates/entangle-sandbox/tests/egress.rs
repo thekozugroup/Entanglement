@@ -173,6 +173,8 @@ async fn a_scoped_plugin_reaches_the_granted_destination_and_no_other() {
         assert_eq!(errno(run("bind:127.0.0.1:0".into()).await.0), libc::EACCES);
     }
     assert_eq!(errno(run("mptcp".into()).await.0), libc::EACCES);
+    let fast_open = errno(run(format!("fastopen:{addr}")).await.0);
+    assert_eq!(fast_open, libc::EOPNOTSUPP);
 
     // The sandbox around it is the usual one.
     assert_eq!(text(run("fds".into()).await.0), "", "inherited descriptors");
@@ -183,6 +185,25 @@ async fn a_scoped_plugin_reaches_the_granted_destination_and_no_other() {
     let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
     let e = errno(run(format!("unix:{}", sock.display())).await.0);
     assert_eq!(e, libc::EACCES);
+}
+
+/// The daemon can have more descriptors open than a plugin may have, and the
+/// child holds them all until it executes the program.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_starts_while_many_descriptors_are_open() {
+    if !supported() {
+        return;
+    }
+    let limit = profile().limits.open_files.expect("a limit by default");
+    let held: Vec<_> = (0..limit + 40)
+        .map(|_| std::fs::File::open("/dev/null").unwrap())
+        .collect();
+    let plan = |network| plan(&profile().network(network), probe(), STRICT).unwrap();
+    let closed = sandboxed_command(&profile(), &plan(Network::None)).unwrap();
+    assert_eq!(text(invoke(closed, "nofile").await), limit.to_string());
+    let (r, _) = scoped(&plan(Network::Scoped), options(&[]), "nofile").await;
+    assert_eq!(text(r), limit.to_string());
+    drop(held);
 }
 
 /// Where only Landlock's port rules are left, a plugin runs only if the
@@ -225,6 +246,9 @@ async fn without_a_namespace_the_port_rules_apply() {
     ] {
         assert_eq!(errno(run(req.clone()).await), libc::EACCES, "{req}");
     }
+    // Refused by the filter, whatever Landlock says about it.
+    let fast_open = errno(run(format!("fastopen:{addr}")).await);
+    assert_eq!(fast_open, libc::EOPNOTSUPP);
 }
 
 /// A forgotten or wrong proxy never opens the network.

@@ -708,7 +708,8 @@ Docker, `docker logs -f entangled` shows the same JSON stream; pass
 | `entangle`/`entangled` fail identity checks with "PEM parse failed" / corrupt key | `identity.key` truncated, corrupted, or edited by hand | Restore from backup (§7, `entangle restore`); if none exists, `entangle init` can generate a fresh identity — but every existing pairing must be redone via `entangle pair`. |
 | `entangle doctor`'s `identity-perms` or `dir-perms` check warns | File/dir permissions loosened outside the tool (e.g. by a backup/restore process, or an `umask` override) | `chmod 600 ~/.entangle/identity.key` / `chmod 700 ~/.entangle` as suggested in the check's own output. |
 | `entangled status` fails | Daemon not running, socket path mismatch, or daemon wedged (`ENTANGLE-E0873`) | Check `systemctl status entangled` / `docker ps`; confirm the socket path matches (`--socket` override vs. default `$HOME/.entangle/sock`); check logs for the last activity before it stopped responding. |
-| Native plugin refused with `ENTANGLE-E0700` / `E0701` | No sandbox primitive on this host (E0700), or one exists but cannot take the network away (E0701) | Run `entangle doctor` (§12). Enable Landlock / install bubblewrap; or grant the plugin `net.*`; or, knowingly, set `allow_unsandboxed_native = true`. |
+| Native plugin refused with `ENTANGLE-E0700` / `E0701` | No sandbox primitive on this host (E0700), or one exists but cannot take the network away (E0701) | Run `entangle doctor` (§12). Enable Landlock / install bubblewrap; or, knowingly, set `allow_unsandboxed_native = true`. |
+| Native plugin with `net.lan` or `net.wan` refused with `ENTANGLE-E0672` | This host cannot limit the plugin to the granted destinations; the message names the missing layer | For "unprivileged user namespaces", allow them for the daemon (§12, AppArmor profile). Landlock and seccomp are needed too. Or, knowingly, set `allow_unsandboxed_native = true`. |
 | Native plugin invocation fails with `ENTANGLE-E0726` | A sandbox step failed in the child before `exec` (fail-closed), e.g. user namespaces blocked by a container's seccomp profile after the probe | Check `entangle doctor`'s `sandbox trial` line; the error carries the OS errno. |
 | Plugin load refused with `ENTANGLE-E0507` | The artifact is not what `runtime` declares (an executable shipped as `wasm`, a component shipped as `native`, or a binary for another OS) | Rebuild with `entangle plugins build`, which picks the artifact kind from the manifest. |
 | Plugin load refused with `ENTANGLE-E0043` | Plugin's declared tier exceeds `[security] max_tier_allowed` in `config.toml` | Either raise `max_tier_allowed` (understand the tier's capability implications first — see spec §4.2) or use a lower-tier plugin build. |
@@ -1144,9 +1145,11 @@ the profile; everything else is denied.
 
 Fallbacks: **bubblewrap** when Landlock is absent, and for a plugin without
 network grant when Landlock is below ABI 3 (kernel older than 6.2), which does not
-restrict truncation. That needs unprivileged user namespaces. `bwrap` installs the
-same seccomp filter. Without `bwrap` such a host uses Landlock, and the plan names
-what it leaves open. **Seatbelt** (`sandbox-exec
+restrict truncation. In that second case the daemon first runs `true` under `bwrap`
+with the same options: a host can allow user and network namespaces and refuse the
+others that `bwrap` needs, as `packaging/entangled.service` does. `bwrap` installs the
+same seccomp filter. Without a `bwrap` that works such a host uses Landlock, and the
+plan names what it leaves open. **Seatbelt** (`sandbox-exec
 -p <generated profile>`) on macOS. `bwrap` is used only from `/usr/bin`, `/bin`,
 `/usr/local/bin` or `/run/current-system/sw/bin`, never from `PATH`. On hosts that restrict unprivileged user
 namespaces (Ubuntu ≥ 23.10 by default) network denial still holds via seccomp
@@ -1219,7 +1222,10 @@ random port on all interfaces.
 
 On macOS the Seatbelt profile allows connections to the proxy on the host's
 loopback address only. There the proxy URL contains a password, because every
-local user can connect to that address.
+local user can connect to that address. The same holds on Linux with the opt-out
+where there is no network namespace. A connection there counts towards the limits
+above once it has given the password. At most 128 connections of a daemon wait
+without it; a new one closes the oldest.
 
 **Where things live.** Verified binaries are staged (never run from the
 package directory) under `~/.entangle/native/entangle-native-<name>-<random>/`

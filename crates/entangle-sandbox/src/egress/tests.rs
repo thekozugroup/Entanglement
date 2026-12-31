@@ -738,8 +738,8 @@ async fn one_connection_over_the_limit_is_closed_and_the_place_is_given_back() {
     let target = format!("x.org:{port}");
     let (first, _) = p.connect(&target).await;
     let (second, _) = p.connect(&target).await;
-    let mut third = p.open().await;
-    assert_eq!(read_all(&mut third).await, "", "closed at once");
+    let (_, third) = p.connect(&target).await;
+    assert_eq!(third, "", "closed without an answer");
     drop(first);
     // The proxy notices the end of the first connection a moment later.
     for _ in 0..500 {
@@ -754,6 +754,42 @@ async fn one_connection_over_the_limit_is_closed_and_the_place_is_given_back() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("the place of a closed connection was not given back");
+}
+
+/// Every local user can connect to the host's loopback address, so connections
+/// without the password must not keep those with it out.
+#[tokio::test]
+async fn silent_connections_take_no_places() {
+    let port = echo().await;
+    let names = Names::with(&[("x.org", &["127.0.0.1"])]);
+    let p = Proxy::start(EgressOptions {
+        limits: EgressLimits {
+            connections: 4,
+            // Longer than the test: nothing here waits for the limit.
+            handshake: Duration::from_secs(600),
+            ..EgressLimits::agent()
+        },
+        ..options(granted(&["x.org"]), &names)
+    });
+    let target = format!("x.org:{port}");
+    let mut served = Vec::new();
+    let mut silent = Vec::new();
+    for _ in 0..4 {
+        for _ in 0..10 {
+            silent.push(p.open().await);
+        }
+        let (s, head) = p.connect(&target).await;
+        assert!(head.starts_with("HTTP/1.1 200 "), "{head:?}");
+        served.push(s);
+    }
+    // The oldest ones were closed, so they cannot use up the descriptors.
+    for s in &mut silent[..30] {
+        let closed = tokio::time::timeout(Duration::from_secs(20), read_all(s)).await;
+        assert_eq!(closed.expect("closed"), "");
+    }
+    for s in served {
+        assert!(echoes(s).await);
+    }
 }
 
 #[tokio::test]

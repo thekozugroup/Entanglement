@@ -300,6 +300,21 @@ async fn an_open_network_is_the_network_of_the_host() {
     }
 }
 
+/// `--sandbox-max-open-files` counts for the agent, not for the descriptors
+/// that this process has open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_descriptor_limit_does_not_keep_the_agent_from_starting() {
+    let Some(plan) = host_plan() else { return };
+    let project = dir();
+    let mut profile = AgentProfile::new(testchild(), project.path());
+    profile.limits.open_files = Some(32);
+    let held: Vec<_> = (0..64)
+        .map(|_| std::fs::File::open("/dev/null").unwrap())
+        .collect();
+    assert_eq!(text(call(&profile, &plan, "nofile").await), "32");
+    drop(held);
+}
+
 /// Where there is no namespace the port rules of Landlock are left.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_namespace_landlock_limits_the_ports() {
@@ -333,6 +348,9 @@ async fn without_a_namespace_landlock_limits_the_ports() {
     ] {
         assert_eq!(errno(run(req.clone()).await), libc_eacces(), "{req}");
     }
+    // Refused by the filter, whatever Landlock says about it.
+    let fast_open = errno(run(format!("fastopen:{api}")).await);
+    assert_eq!(fast_open, libc::EOPNOTSUPP);
 }
 
 /// A missing proxy, or one of the wrong kind, stops the session.
@@ -474,6 +492,7 @@ async fn landlock_unavailable_runs_degraded_with_the_remaining_layers() {
         net_namespace: false,
         seccomp: probe().seccomp,
         bubblewrap: None,
+        bubblewrap_runs: None,
         sandbox_exec: None,
     };
     let plan = agent_plan(&host, AgentAccess::default());
@@ -511,6 +530,7 @@ async fn a_plan_that_engages_nothing_changes_nothing() {
         net_namespace: false,
         seccomp: false,
         bubblewrap: None,
+        bubblewrap_runs: None,
         sandbox_exec: None,
     };
     let access = AgentAccess {

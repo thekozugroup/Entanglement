@@ -45,6 +45,12 @@ pub struct HostSupport {
     /// Path of the `bwrap` executable, if one of [`BWRAP_PATHS`] holds one
     /// (Linux).
     pub bubblewrap: Option<PathBuf>,
+    /// Whether `bwrap` ran a program with every namespace and mount that a
+    /// plugin gets (Linux). It needs more than `user_namespaces` says: a
+    /// service manager or a container can allow only some kinds of namespace.
+    /// `None` when it was not tried, because the plan does not depend on it:
+    /// without a `bwrap`, without Landlock, and from Landlock ABI 3 on.
+    pub bubblewrap_runs: Option<bool>,
     /// Path of `sandbox-exec` (macOS).
     pub sandbox_exec: Option<PathBuf>,
 }
@@ -82,7 +88,11 @@ impl HostSupport {
                     "no unprivileged user namespaces".to_owned()
                 });
                 if let Some(b) = &self.bubblewrap {
-                    parts.push(format!("bubblewrap at {}", b.display()));
+                    let state = match self.bubblewrap_runs {
+                        Some(false) => " (it cannot run a program here)",
+                        _ => "",
+                    };
+                    parts.push(format!("bubblewrap at {}{state}", b.display()));
                 }
                 parts.join(", ")
             }
@@ -106,7 +116,7 @@ pub fn probe_uncached() -> HostSupport {
     #[cfg(target_os = "linux")]
     {
         let namespaces = crate::linux::userns::probe();
-        HostSupport {
+        let mut host = HostSupport {
             platform: Platform::Linux,
             landlock_abi: crate::linux::landlock::abi_version(),
             user_namespaces: namespaces.namespaces,
@@ -116,8 +126,13 @@ pub fn probe_uncached() -> HostSupport {
                 .iter()
                 .map(PathBuf::from)
                 .find(|p| is_executable(p)),
+            bubblewrap_runs: None,
             sandbox_exec: None,
+        };
+        if host.bubblewrap.is_some() && host.landlock_abi.is_some_and(|abi| abi < 3) {
+            host.bubblewrap_runs = Some(crate::trial::bubblewrap_runs(&host));
         }
+        host
     }
     #[cfg(target_os = "macos")]
     {
@@ -134,6 +149,7 @@ pub fn probe_uncached() -> HostSupport {
             net_namespace: false,
             seccomp: false,
             bubblewrap: None,
+            bubblewrap_runs: None,
             sandbox_exec,
         }
     }
@@ -152,6 +168,7 @@ pub fn probe_uncached() -> HostSupport {
             net_namespace: false,
             seccomp: false,
             bubblewrap: None,
+            bubblewrap_runs: None,
             sandbox_exec: None,
         }
     }
@@ -225,13 +242,14 @@ mod tests {
             net_namespace: false,
             seccomp: true,
             bubblewrap: Some(PathBuf::from("/usr/bin/bwrap")),
+            bubblewrap_runs: Some(false),
             sandbox_exec: None,
         };
         let d = h.describe();
         assert!(d.contains("Landlock ABI 4"), "{d}");
         assert!(d.contains("seccomp-bpf"), "{d}");
         assert!(d.contains("no unprivileged user namespaces"), "{d}");
-        assert!(d.contains("bubblewrap"), "{d}");
+        assert!(d.contains("bubblewrap at /usr/bin/bwrap (it cannot"), "{d}");
         assert!(h.has_primitive());
     }
 

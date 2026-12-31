@@ -122,13 +122,18 @@ impl Plan {
             || self.unfiltered()
     }
 
-    /// Landlock without the seccomp filter: path-named Unix sockets (the
-    /// daemon's RPC socket included) are reachable — Landlock does not cover
-    /// `connect()` on them and a network namespace does not isolate them —
-    /// and the process-control calls (`prlimit`, `setsid`, keyrings, nested
-    /// namespaces) are not filtered.
+    /// Linux, with Landlock or without a filesystem sandbox, and no seccomp
+    /// filter: path-named Unix sockets (the daemon's RPC socket included) are
+    /// reachable — Landlock does not cover `connect()` on them and a network
+    /// namespace does not isolate them — and the process-control calls
+    /// (`prlimit`, `setsid`, keyrings, nested namespaces) are not filtered.
     fn unfiltered(&self) -> bool {
-        matches!(self.mechanism, Mechanism::Landlock { .. }) && !self.seccomp
+        match self.mechanism {
+            Mechanism::Landlock { .. } => !self.seccomp,
+            // Every plan for Linux without bubblewrap sets `no_new_privs`.
+            Mechanism::Unsandboxed => self.no_new_privs && !self.seccomp,
+            Mechanism::Bubblewrap { .. } | Mechanism::Seatbelt { .. } => false,
+        }
     }
 
     /// Landlock without `LANDLOCK_SCOPE_SIGNAL` (ABI < 6): nothing stops the
@@ -174,6 +179,15 @@ impl Plan {
                 out.push_str("; ");
                 out.push_str(gap);
             }
+            if e.is_enforced() && self.mechanism == Mechanism::Unsandboxed {
+                out.push_str(
+                    "; which the plugin can go around, because it can write files that other \
+                     programs run",
+                );
+            }
+            if e.is_enforced() && self.unfiltered() {
+                out.push_str("; which the plugin can go around through Unix sockets");
+            }
         }
         if self.unfiltered() {
             out.push_str(
@@ -201,9 +215,9 @@ impl Plan {
 /// 2. **bubblewrap** when Landlock is missing, or present but unable to
 ///    isolate the network. Also when Landlock is below ABI 3 and the plugin
 ///    has no network: a plugin could then truncate files it may only read, and
-///    with bubblewrap those files are read-only mounts. This needs
-///    unprivileged user namespaces, without which bubblewrap fails at every
-///    start unless it is setuid root.
+///    with bubblewrap those files are read-only mounts. This only where
+///    bubblewrap was seen to work ([`HostSupport::bubblewrap_runs`]), because
+///    Landlock works in more places than the namespaces that it needs.
 /// 3. With [`Policy::allow_unsandboxed`]: Landlock with the network
 ///    [`NetworkIsolation::NotIsolated`] when Landlock works but cannot take
 ///    the network away, else **Unsandboxed**. Otherwise
@@ -265,7 +279,11 @@ fn granted_or(profile: &SandboxProfile, otherwise: NetworkIsolation) -> NetworkI
     }
 }
 
-fn bubblewrap(path: &std::path::Path, host: &HostSupport, network: NetworkIsolation) -> Plan {
+pub(crate) fn bubblewrap(
+    path: &std::path::Path,
+    host: &HostSupport,
+    network: NetworkIsolation,
+) -> Plan {
     Plan {
         mechanism: Mechanism::Bubblewrap {
             path: path.to_path_buf(),
@@ -364,7 +382,7 @@ fn plan_linux(
         if let Some(path) = host
             .bubblewrap
             .as_ref()
-            .filter(|_| abi < 3 && host.user_namespaces)
+            .filter(|_| abi < 3 && host.bubblewrap_runs == Some(true))
         {
             return Ok(bubblewrap(path, host, NetworkIsolation::Denied));
         }
@@ -457,6 +475,7 @@ mod tests {
             net_namespace: userns,
             seccomp,
             bubblewrap: bwrap.then(|| PathBuf::from("/usr/bin/bwrap")),
+            bubblewrap_runs: bwrap.then_some(userns),
             sandbox_exec: None,
         }
     }
@@ -592,8 +611,18 @@ mod tests {
             // Its network is all or nothing.
             assert!(!uses_bwrap(&net(), &host));
             assert!(!uses_bwrap(&no_net().network(Network::Scoped), &host));
-            // It fails without user namespaces, where Landlock works.
+            // Where it does not run, Landlock still works: without user
+            // namespaces, and where only user and network namespaces are
+            // allowed, as in packaging/entangled.service.
             assert!(!uses_bwrap(&no_net(), &linux(Some(abi), false, true, true)));
+            for runs in [Some(false), None] {
+                let host = HostSupport {
+                    bubblewrap_runs: runs,
+                    ..host.clone()
+                };
+                assert!(host.user_namespaces && host.net_namespace);
+                assert!(!uses_bwrap(&no_net(), &host), "ABI {abi}");
+            }
             assert!(!uses_bwrap(&no_net(), &linux(Some(abi), true, true, false)));
         }
         let p = plan(&no_net(), &linux(Some(2), true, true, true), STRICT).unwrap();
@@ -659,6 +688,7 @@ mod tests {
             assert!(p.net_namespace && p.seccomp && p.landlock_net && p.no_new_privs);
             assert_eq!(p.network, NetworkIsolation::Scoped(Namespace));
             assert!(!p.is_degraded(), "{}", p.describe());
+            assert!(!p.describe().contains("go around"), "{}", p.describe());
         }
 
         let no_loopback = HostSupport {
@@ -690,7 +720,7 @@ mod tests {
                 linux(Some(7), true, false, false),
                 "seccomp",
                 Namespace,
-                "Unix sockets",
+                "go around through Unix sockets",
             ),
             (
                 linux(Some(7), false, false, false),
@@ -702,7 +732,13 @@ mod tests {
                 linux(None, true, true, false),
                 "Landlock",
                 Namespace,
-                "NO filesystem sandbox",
+                "go around, because it can write files that other programs run",
+            ),
+            (
+                linux(None, true, false, false),
+                "seccomp",
+                Namespace,
+                "go around through Unix sockets; NO seccomp",
             ),
             (
                 linux(None, true, true, true),
@@ -774,6 +810,7 @@ mod tests {
             net_namespace: false,
             seccomp: false,
             bubblewrap: None,
+            bubblewrap_runs: None,
             sandbox_exec: Some(PathBuf::from("/usr/bin/sandbox-exec")),
         };
         let p = plan(&no_net(), &host, STRICT).unwrap();
@@ -799,6 +836,7 @@ mod tests {
             net_namespace: false,
             seccomp: false,
             bubblewrap: None,
+            bubblewrap_runs: None,
             sandbox_exec: None,
         };
         let err = plan(&no_net(), &host, OPT_OUT).unwrap_err();

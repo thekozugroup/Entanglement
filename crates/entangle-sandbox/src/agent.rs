@@ -746,6 +746,7 @@ mod tests {
     #[test]
     fn landlock_below_abi_3_is_degraded_and_names_the_gaps() {
         for abi in [1, 2] {
+            bubblewrap_runs: None,
             let p = agent_plan(&linux(Some(abi), true), DEFAULT);
             assert!(p.filesystem_confined() && p.is_degraded());
             assert!(!p.enforces_every_layer(), "ABI {abi}");
@@ -919,6 +920,7 @@ mod tests {
         }
         symlink(home.join("secret"), work.join("planted")).unwrap();
         symlink("sub/../planted", work.join("again")).unwrap();
+            bubblewrap_runs: None,
         symlink("loop", work.join("loop")).unwrap();
         // The user's own link into a directory the agent can write.
         symlink(&work, home.join("link")).unwrap();

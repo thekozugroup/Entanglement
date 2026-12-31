@@ -679,7 +679,8 @@ fn landlock_is_detected_via_the_abi_syscall() {
 
 /// Where Landlock does not restrict truncation, bubblewrap confines the
 /// plugin, with our filter. `ENTANGLE_TEST_BWRAP` names a `bwrap` that is not
-/// installed where the probe looks.
+/// installed where the probe looks. With `ENTANGLE_REQUIRE_BWRAP_TESTS=1` (CI)
+/// a host that cannot run this test is a failure.
 #[tokio::test(flavor = "multi_thread")]
 async fn bubblewrap_runs_a_plugin_with_the_seccomp_filter() {
     let mut host = probe().clone();
@@ -687,7 +688,13 @@ async fn bubblewrap_runs_a_plugin_with_the_seccomp_filter() {
         host.bubblewrap = Some(path.into());
     }
     host.landlock_abi = Some(2);
-    if host.bubblewrap.is_none() || !host.user_namespaces || !host.seccomp {
+    host.bubblewrap_runs = Some(entangle_sandbox::trial::bubblewrap_runs(&host));
+    if host.bubblewrap_runs != Some(true) || !host.seccomp {
+        assert!(
+            std::env::var("ENTANGLE_REQUIRE_BWRAP_TESTS").map_or(true, |v| v != "1"),
+            "ENTANGLE_REQUIRE_BWRAP_TESTS=1, but this host cannot run the test: {}",
+            host.describe()
+        );
         eprintln!("skipping: {}", host.describe());
         return;
     }
@@ -763,6 +770,7 @@ async fn each_network_layer_alone_denies_tcp() {
             net_namespace: userns,
             seccomp,
             bubblewrap: None,
+            bubblewrap_runs: None,
             ..real.clone()
         };
         let p = profile();

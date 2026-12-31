@@ -1153,6 +1153,7 @@ mod tests {
             net_namespace,
             seccomp: true,
             bubblewrap: None,
+            bubblewrap_runs: None,
             sandbox_exec: None,
         };
         let result = |net_namespace, allow_unsandboxed| {

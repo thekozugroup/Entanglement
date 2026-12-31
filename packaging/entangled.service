@@ -57,8 +57,10 @@ ProtectProc=invisible
 RestrictSUIDSGID=true
 RestrictRealtime=true
 # Native plugins get a user and a network namespace of their own
-# (docs/operations.md §12). The `bwrap` fallback, on kernels without Landlock,
-# would also need `mnt pid ipc uts cgroup` here and `SystemCallFilter=@mount`.
+# (docs/operations.md §12). `bwrap` needs `mnt pid ipc uts cgroup` here and
+# `SystemCallFilter=@mount` as well. Without them the daemon uses Landlock alone,
+# also on kernels before 6.2, where `bwrap` would be preferred; on a kernel
+# without Landlock native plugins do not run.
 RestrictNamespaces=user net
 LockPersonality=true
 SystemCallArchitectures=native

@@ -13,7 +13,9 @@
 //! | `bind:<addr>`        | TCP listen; ok("listening") or err(errno)              |
 //! | `local-server`       | listen on 127.0.0.1 and connect to it; ok("served")    |
 //! | `mptcp`              | `socket(AF_INET, SOCK_STREAM, IPPROTO_MPTCP)`          |
+//! | `fastopen:<addr>`    | `sendto(addr, MSG_FASTOPEN)` on a TCP socket; ok("sent") or err(errno) |
 //! | `fds`                | ok(numbers of the open descriptors above stderr)       |
+//! | `nofile`             | ok(soft limit of open descriptors)                     |
 //! | `pty`                | open a pseudo terminal pair; ok("pty") or err(errno)   |
 //! | `socketpair:<n>`     | `socketpair(AF_UNIX, n)`; ok("pair") or err(errno)     |
 //! | `abstract:<name>`    | connect to an abstract Unix socket                     |
@@ -93,6 +95,7 @@ fn handle(req: &str) -> Result<Vec<u8>, String> {
             Ok(b"served".to_vec())
         }
         "mptcp" => open_socket(libc::AF_INET, libc::SOCK_STREAM, 262),
+        "fastopen" => fast_open(arg),
         "fds" => {
             let open: Vec<String> = (3..1024)
                 // SAFETY: fcntl on any integer; EBADF for a closed one.
@@ -100,6 +103,17 @@ fn handle(req: &str) -> Result<Vec<u8>, String> {
                 .map(|fd| fd.to_string())
                 .collect();
             Ok(open.join(",").into_bytes())
+        }
+        "nofile" => {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: valid out-pointer.
+            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+                return Err(errno_msg(&io::Error::last_os_error()));
+            }
+            Ok(limit.rlim_cur.to_string().into_bytes())
         }
         "pty" => pty(),
         "socketpair" => {
@@ -307,6 +321,50 @@ fn open_socket(
     // SAFETY: closing the descriptor just created.
     unsafe { libc::close(fd) };
     Ok(b"socket".to_vec())
+}
+
+/// Open a TCP connection to the IPv4 address `target` with the data of a
+/// `sendto`, without `connect`.
+#[cfg(target_os = "linux")]
+fn fast_open(target: &str) -> Result<Vec<u8>, String> {
+    let target: std::net::SocketAddrV4 = target.parse().map_err(|e| format!("bad addr: {e}"))?;
+    // SAFETY: integer-only libc call.
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(errno_msg(&io::Error::last_os_error()));
+    }
+    let addr = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: target.port().to_be(),
+        sin_addr: libc::in_addr {
+            s_addr: u32::from(*target.ip()).to_be(),
+        },
+        sin_zero: [0; 8],
+    };
+    // SAFETY: valid descriptor, buffer and address of the stated length.
+    let n = unsafe {
+        libc::sendto(
+            fd,
+            b"ping".as_ptr().cast(),
+            4,
+            libc::MSG_FASTOPEN | libc::MSG_NOSIGNAL,
+            std::ptr::from_ref(&addr).cast(),
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        )
+    };
+    let result = if n < 0 {
+        Err(errno_msg(&io::Error::last_os_error()))
+    } else {
+        Ok(b"sent".to_vec())
+    };
+    // SAFETY: closing the descriptor just created.
+    unsafe { libc::close(fd) };
+    result
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fast_open(_target: &str) -> Result<Vec<u8>, String> {
+    Err("unsupported".into())
 }
 
 /// Open a pseudo terminal the way a shell or a test runner does.
