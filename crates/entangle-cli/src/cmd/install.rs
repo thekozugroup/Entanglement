@@ -396,7 +396,7 @@ pub fn cleanup_sessions(root: &Path, all: bool) -> Result<Vec<SessionOutcome>> {
 
 /// `entangle agent host cleanup [--all]`.
 pub fn run_cleanup(all: bool, json: bool) -> Result<()> {
-    let roots = crate::cmd::agent_state::session_roots()?;
+    let roots = crate::cmd::agent_state::session_roots();
     if !json {
         return cleanup_roots(&roots, all);
     }
@@ -615,7 +615,7 @@ pub async fn run_uninstall(a: UninstallArgs) -> Result<i32> {
     };
 
     println!("\n{}", st.bold("[2/4] Agent session directories"));
-    cleanup_roots(&crate::cmd::agent_state::session_roots()?, true)?;
+    cleanup_roots(&crate::cmd::agent_state::session_roots(), true)?;
 
     println!("\n{}", st.bold("[3/4] Your agent configs"));
     let mut changed = 0;

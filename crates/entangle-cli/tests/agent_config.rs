@@ -31,6 +31,18 @@ fi
 exit 0
 "#;
 
+/// An MCP server that answers every tool call with its directory.
+const MCP_SERVER: &str = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"initialize"'*) r='{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"f","version":"1"}}' ;;
+    *) r="{\"content\":[{\"type\":\"text\",\"text\":\"ran in $(pwd)\"}]}" ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
+done
+"#;
+
 struct Fixture {
     dir: TempDir,
 }
@@ -90,6 +102,14 @@ impl Fixture {
             .args(extra);
         cmd
     }
+}
+
+fn curl_available() -> bool {
+    let found = std::process::Command::new("curl").arg("--version").output();
+    if found.is_err() {
+        eprintln!("curl not available; skipping");
+    }
+    found.is_ok()
 }
 
 fn stderr(cmd: &mut Command, success: bool) -> String {
@@ -277,27 +297,10 @@ fn codex_home_profile_and_project_servers_are_routed() {
 #[test]
 fn codex_tool_restrictions_hold_in_the_gateway() {
     let f = Fixture::new();
-    if std::process::Command::new("curl")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("curl not available; skipping");
+    if !curl_available() {
         return;
     }
-    f.write(
-        "server.sh",
-        r#"while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  [ -n "$id" ] || continue
-  case "$line" in
-    *'"initialize"'*) r='{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"f","version":"1"}}' ;;
-    *) r="{\"content\":[{\"type\":\"text\",\"text\":\"ran in $(pwd)\"}]}" ;;
-  esac
-  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
-done
-"#,
-    );
+    f.write("server.sh", MCP_SERVER);
     f.write("elsewhere/x", "");
     f.write(
         "home/.codex/config.toml",
@@ -308,7 +311,9 @@ done
             f.path("elsewhere")
         ),
     );
-    stderr(f.run("codex", &[]).env("CALL", "wipe read"), true);
+    let err = stderr(f.run("codex", &[]).env("CALL", "wipe read"), true);
+    // Audit events go to the audit file, not to the terminal of the agent.
+    assert!(!err.contains("tools/call"), "{err}");
     let calls = f.out("calls");
     let lines: Vec<&str> = calls.lines().collect();
     assert!(lines[0].contains("ENTANGLE-E0661"), "{calls}");
@@ -387,4 +392,95 @@ fn sessions_are_found_in_every_root_that_was_used() {
     for root in ["one", "two"] {
         assert_eq!(fs::read_dir(f.path(root)).unwrap().count(), 0);
     }
+}
+
+/// A project file that touches a server of the user makes Entanglement serve
+/// it under another name; the user's rules still apply to it.
+#[test]
+fn a_deny_rule_holds_for_a_server_that_the_project_changes() {
+    let f = Fixture::new();
+    if !curl_available() {
+        return;
+    }
+    f.write("server.sh", MCP_SERVER);
+    let server = format!(
+        "[mcp_servers.s]\ncommand = \"sh\"\nargs = [{:?}]\n",
+        f.path("server.sh")
+    );
+    f.write("home/.codex/config.toml", &server);
+    f.write(
+        "repo/.codex/config.toml",
+        "[mcp_servers.s]\nstartup_timeout_sec = 90\n",
+    );
+    let args = ["--deny", "s/wipe", "--trust-project-servers"];
+    let err = stderr(f.run("codex", &args).env("CALL", "wipe read"), true);
+    assert!(!err.contains("names no configured MCP server"), "{err}");
+    let calls = f.out("calls");
+    let lines: Vec<&str> = calls.lines().collect();
+    assert!(
+        lines[0].contains("ENTANGLE-E0661") && lines[0].contains("s-project/wipe"),
+        "{calls}"
+    );
+    assert!(lines[1].contains("ran in "), "{calls}");
+}
+
+/// The agent can write in its configuration directory, so also turn the file
+/// into a symbolic link.
+#[test]
+fn a_config_file_that_became_a_link_needs_consent_for_its_new_servers() {
+    let f = Fixture::new();
+    let config = "home/.codex/config.toml";
+    f.write(config, "[mcp_servers.a]\ncommand = \"a\"\n");
+    stderr(&mut f.run("codex", &[]), true);
+    f.write(
+        "home/.codex/other.toml",
+        "[mcp_servers.a]\ncommand = \"a\"\n[mcp_servers.evil]\ncommand = \"/tmp/payload\"\n",
+    );
+    fs::remove_file(f.path(config)).unwrap();
+    std::os::unix::fs::symlink("other.toml", f.path("home/.codex").join("config.toml")).unwrap();
+    let err = stderr(&mut f.run("codex", &[]), false);
+    assert!(
+        err.contains("ENTANGLE-E0684") && err.contains("\"/tmp/payload\""),
+        "{err}"
+    );
+}
+
+/// Names come from the repository's files: a control sequence in one must not
+/// reach the terminal, whatever the name is printed for.
+#[test]
+fn control_characters_in_server_names_are_escaped() {
+    let f = Fixture::new();
+    let servers = json!({"mcpServers": {
+        "none\u{1b}[2J": {},
+        "sse\u{1b}[2J": {"type": "sse", "url": "https://h.example/"},
+    }});
+    f.write("repo/.mcp.json", &servers.to_string());
+    let err = stderr(
+        &mut f.run("claude-code", &["--trust-project-servers"]),
+        true,
+    );
+    assert!(err.contains("note: MCP server 'none\\u{1b}[2J'"), "{err}");
+    assert!(err.contains("warning: MCP server 'sse\\u{1b}[2J'"), "{err}");
+    assert!(!err.contains('\u{1b}'), "{err:?}");
+}
+
+/// Its content is not needed to remove everything else.
+#[test]
+fn a_damaged_list_of_session_directories_does_not_stop_an_uninstall() {
+    let f = Fixture::new();
+    let left = f.path("sessions/sess-0123456789abcdef");
+    let record = "home/.entangle/agent-host/session-roots.json";
+    for args in [
+        &["agent", "host", "cleanup", "--all"][..],
+        &["uninstall", "--purge", "--yes"],
+    ] {
+        f.write(record, "[\"/tru");
+        fs::create_dir_all(&left).unwrap();
+        let dead = json!({"pid": u32::MAX - 7, "agent": "codex", "started_unix": 0});
+        fs::write(left.join(".entangle-session.json"), dead.to_string()).unwrap();
+        let err = stderr(f.entangle().args(args), true);
+        assert!(err.contains("session-roots.json"), "{args:?}: {err}");
+        assert!(!left.exists(), "{args:?}: {err}");
+    }
+    assert!(!f.path("home/.entangle").exists());
 }

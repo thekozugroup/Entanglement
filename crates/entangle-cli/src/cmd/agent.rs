@@ -97,8 +97,9 @@ struct RunArgs {
     trust_project_servers: bool,
     /// Start user-level MCP servers that are new or changed since you last
     /// approved them (e.g. added to `~/.claude.json` between sessions,
-    /// possibly by the agent itself) without asking. Without this flag they
-    /// are listed and need a `y` at a terminal prompt.
+    /// possibly by the agent itself), or that your configuration no longer
+    /// turns off or restricts, without asking. Without this flag they are
+    /// listed and need a `y` at a terminal prompt.
     #[arg(long)]
     trust_new_servers: bool,
     /// Also give the agent the plugins loaded in the local daemon as MCP
@@ -358,7 +359,9 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         )?;
     }
     let source = args.config.clone().map(utf8).transpose()?;
+    // From here on, names and paths can come from the project's files.
     let mut session = AgentSession::prepare(&args.agent, source.as_deref())
+        .map_err(|e| anyhow!("{}", printable(&format!("{:#}", anyhow!(e)))))
         .with_context(|| format!("reading {} MCP config", args.agent))?;
 
     confirm_project_servers(&session, args.trust_project_servers)?;
@@ -371,9 +374,10 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         std::io::stdin().is_terminal(),
     )?;
     for note in &session.discovery().notes {
-        eprintln!("note: {note}");
+        eprintln!("note: {}", printable(note));
     }
     for (name, file) in session.unmediated_servers() {
+        let (name, file) = (printable(name), printable(file.as_str()));
         eprintln!(
             "warning: MCP server '{name}' is declared in {file}, not in {source}; it is \
              disabled in this session because the gateway only runs the servers of {source} \
@@ -410,8 +414,10 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     for (name, spec) in &servers {
         if let Err(why) = entangle_agent_host::gateway::check_downstream(spec) {
             eprintln!(
-                "warning: MCP server '{name}' is remote but the gateway will refuse it \
-                 (ENTANGLE-E0664): {why}"
+                "warning: MCP server '{}' is remote but the gateway will refuse it \
+                 (ENTANGLE-E0664): {}",
+                printable(name),
+                printable(&why)
             );
         }
     }
@@ -477,6 +483,14 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
             audit.path().display()
         );
     }
+    let not_written = audit.not_written();
+    if not_written > 0 {
+        eprintln!(
+            "warning: {not_written} event(s) of this session (denied or refused requests, or \
+             tool calls after the audit file was full) are only counted in {}",
+            audit.path().display()
+        );
+    }
     let cleanup = session.cleanup();
     let denied = calls
         .iter()
@@ -491,13 +505,21 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         // result, but a modified original config is something the operator
         // must see either way.
         (Err(e), Some(copy)) => eprintln!(
-            "warning: {e}. The configuration as it was when the session started is in {} (for \
+            "warning: {}. The configuration as it was when the session started is in {} (for \
              30 days)",
+            printable(&e.to_string()),
             copy.path().display()
         ),
-        (Err(e), None) => eprintln!("warning: {e}"),
+        (Err(e), None) => eprintln!("warning: {}", printable(&e.to_string())),
     }
     outcome
+}
+
+/// Text that can hold names from the project's files, for the terminal: with
+/// control characters escaped, except the line ends of a longer message.
+fn printable(text: &str) -> String {
+    let lines: Vec<_> = text.split('\n').map(super::logs::escape_controls).collect();
+    lines.join("\n")
 }
 
 /// Delete old audit files and create the one of this session. Without it
@@ -549,6 +571,7 @@ fn confirm_project_servers(session: &AgentSession, trusted: bool) -> Result<()> 
         .map(|s| s.file.as_str())
         .collect();
     let path = files.into_iter().collect::<Vec<_>>().join(", ");
+    let path = super::logs::escape_controls(&path);
     if !servers.is_empty() {
         eprintln!(
             "The project config {path} declares {} MCP server(s) that the gateway would start \

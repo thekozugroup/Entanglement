@@ -206,7 +206,12 @@ async fn main() -> std::process::ExitCode {
     // which the user can act on — relays are a WAN fallback, and LAN pairing
     // works without them. Silenced to `error` so genuine relay failures still
     // surface; `RUST_LOG` overrides this whole string when debugging.
-    entangle_observability::init_with_filter("warn,entangle=info,iroh::net_report=error");
+    // The audit events of an agent session go to its audit file. On the terminal
+    // that the agent uses, any local process could print lines with them by
+    // sending requests that the gateway refuses.
+    entangle_observability::init_with_filter(
+        "warn,entangle=info,entangle::audit=off,iroh::net_report=error",
+    );
 
     match run().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
