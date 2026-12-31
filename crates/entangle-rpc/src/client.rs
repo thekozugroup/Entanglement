@@ -246,6 +246,14 @@ impl Client {
         self.call(method::PERMS_REVOKE, p).await
     }
 
+    /// `trust/apply-revocations` — have the daemon read its set of revoked
+    /// publisher keys again. When this returns no new call to one of their
+    /// plugins starts.
+    pub async fn trust_apply_revocations(&self) -> Result<TrustApplyRevocationsResult, RpcError> {
+        self.call(method::TRUST_APPLY_REVOCATIONS, serde_json::Value::Null)
+            .await
+    }
+
     /// `mesh/peers` — list peers seen on the mesh.
     pub async fn mesh_peers(&self) -> Result<MeshPeersResult, RpcError> {
         self.call(method::MESH_PEERS, serde_json::Value::Null).await

@@ -56,4 +56,5 @@ pub mod server;
 pub mod state;
 pub mod status;
 pub mod tailscale;
+pub mod trust;
 pub mod worker_feed;

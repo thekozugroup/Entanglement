@@ -288,6 +288,7 @@ pub const RPC_METHODS: &[&str] = &[
     "security/cancel-max-tier",
     "perms/list",
     "perms/revoke",
+    "trust/apply-revocations",
     "logs/read",
     "trace/get",
 ];

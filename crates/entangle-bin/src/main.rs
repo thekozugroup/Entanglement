@@ -204,6 +204,12 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             .with_metrics(registry.clone()),
     );
 
+    // Before anything is loaded or served.
+    kernel
+        .apply_revocations()
+        .await
+        .context("applying the revoked publishers")?;
+
     // ── 3b. Worker pool + Dispatcher ─────────────────────────────────────────
     let executors = Arc::new(remote::PeerStoreAllowlist::new(peer_store.clone()));
     let worker_pool = WorkerPool::new().with_allowlist(executors.clone());
