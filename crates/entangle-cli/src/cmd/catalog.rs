@@ -528,6 +528,7 @@ pub fn prepare(entry: &CatalogEntry, opts: &InstallOptions) -> Result<Prepared> 
     // The tier ceiling comes first: a plugin this host refuses to load must
     // not be built, signed, trusted, or written anywhere (spec §9.4.1).
     check_tier_ceiling(entry, config::max_tier_allowed()?)?;
+    crate::cmd::cosign::refuse_unsigned_build(&entry.name, &entry.dir)?;
 
     // Fail before the slow build when there is no key to sign with.
     let key_path = opts.key.clone().unwrap_or_else(config::identity_path);

@@ -357,7 +357,8 @@ What it will do:
    non-zero.
 5. With `cosign` on `PATH`, downloads `<tarball>.sigstore` and verifies that the
    release workflow signed the tarball when it ran on the requested tag. A
-   missing or rejected signature stops the install. **Without `cosign` only the
+   missing or rejected signature, or a bundle without a certificate, stops the
+   install. **Without `cosign` only the
    checksum is verified**, and the script says so. The checksum is downloaded
    from the same release as the tarball, so it detects a damaged download, not a
    replaced release. Nothing is extracted before these checks pass.
@@ -438,7 +439,8 @@ install -m0755 "entanglement-${TAG}-${TARGET}/entangled" ~/.local/bin/
 
 - It compares the SHA-256 of the file you name with the digest in
   `<tarball>.sha256`. The file name inside the sidecar is not used.
-- It requires `cosign` and `<tarball>.sigstore`. The certificate identity is
+- It requires `cosign` and `<tarball>.sigstore`, a Sigstore bundle with a
+  certificate. The certificate identity is
   pinned to the release workflow run on one tag, taken from the file name
   `entanglement-<tag>-<target>.tar.gz`, so an older release renamed to a newer
   version fails. Pass `--tag vX.Y.Z` for a file with another name.

@@ -137,6 +137,19 @@ command -v cosign >/dev/null 2>&1 ||
     die "cosign is not installed, so the signature cannot be checked. $tarball is NOT verified."
 [ -f "$tarball.sigstore" ] ||
     die "missing $tarball.sigstore, so the signature cannot be checked. $tarball is NOT verified."
+# has_certificate <bundle-file>, as in install.sh
+# The signer's identity is read from the certificate in the bundle, so only the
+# Sigstore bundle format with a certificate, which the release workflow writes,
+# is accepted. `\u` could spell a field name in another way.
+has_certificate() {
+    LC_ALL=C awk '{ line = tolower($0) }
+        index(line, "\"certificate\"") { found = 1 }
+        index(line, "\"cert\"") || index(line, "\"publickey\"") ||
+            index(line, "\"public_key\"") || index(line, "\\u") { other = 1 }
+        END { exit !(found && !other) }' "$1"
+}
+has_certificate "$tarball.sigstore" ||
+    die "$tarball.sigstore carries no certificate, or is not in the format of a release. NOT verified."
 cosign verify-blob \
     --bundle "$tarball.sigstore" \
     --certificate-identity "https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/${tag}" \

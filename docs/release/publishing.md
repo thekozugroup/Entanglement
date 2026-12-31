@@ -63,7 +63,8 @@ delete the tag and the draft and push the tag again.
 
 ## 2. Sign with the release key
 
-Only people with write access see the draft. On the signing machine:
+Only people with write access see the draft. On the signing machine, with cosign
+2.6.5 or a later 2.x, or 3.1.3 or later:
 
 ```sh
 TAG=v0.1.0

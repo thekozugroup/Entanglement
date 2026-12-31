@@ -293,6 +293,18 @@ warn_checksum_only() {
   run this script again with --force."
 }
 
+# has_certificate <bundle-file>
+# The signer's identity is read from the certificate in the bundle, so only the
+# Sigstore bundle format with a certificate, which the release workflow writes,
+# is accepted. `\u` could spell a field name in another way.
+has_certificate() {
+    LC_ALL=C awk '{ line = tolower($0) }
+        index(line, "\"certificate\"") { found = 1 }
+        index(line, "\"cert\"") || index(line, "\"publickey\"") ||
+            index(line, "\"public_key\"") || index(line, "\\u") { other = 1 }
+        END { exit !(found && !other) }' "$1"
+}
+
 # verify_signature <tarball-file>
 verify_signature() {
     if ! have cosign; then
@@ -303,6 +315,9 @@ verify_signature() {
     fetch "${TARBALL_URL}.sigstore" "$1.sigstore" ||
         die "cosign is installed, but the signature bundle could not be downloaded: ${TARBALL_URL}.sigstore
   Refusing to install. NOTHING was extracted or installed."
+    has_certificate "$1.sigstore" ||
+        die "the signature bundle of ${TARBALL} carries no certificate, or is not in the format of
+  a release. NOTHING was extracted or installed."
     cosign verify-blob \
         --bundle "$1.sigstore" \
         --certificate-identity "https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/${TAG}" \

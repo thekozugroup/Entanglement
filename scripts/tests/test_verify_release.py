@@ -22,8 +22,9 @@ def identity(tag):
     return f"https://github.com/thekozugroup/Entanglement/.github/workflows/release.yml@refs/tags/{tag}"
 
 
-# A bundle here holds the certificate identity and the digest it signs. The stub
-# rejects any other identity or content, as cosign does.
+# A bundle here holds the certificate identity and the digest it signs, and the
+# name of the field with the certificate. The stub rejects any other identity or
+# content, as cosign does.
 COSIGN = r"""#!/bin/sh
 set -eu
 [ "$#" -eq 8 ]
@@ -67,7 +68,9 @@ class VerifyRelease(unittest.TestCase):
         tarball.write_bytes(content)
         digest = sha256(content).hexdigest()
         self.sidecar(tarball, ".sha256").write_text(f"{digest}  {name}\n")
-        self.sidecar(tarball, ".sigstore").write_text(f"{identity(tag)}\n{digest}\n")
+        self.sidecar(tarball, ".sigstore").write_text(
+            f'{identity(tag)}\n{digest}\n"certificate"\n'
+        )
         return tarball
 
     @staticmethod
@@ -111,6 +114,19 @@ class VerifyRelease(unittest.TestCase):
         self.release(NAME, "v1.2.3")
         self.sidecar(self.tarball, ".sha256").unlink()
         self.assertIn("missing", self.verify(ok=False))
+
+    def test_bundle_without_a_certificate_fails(self):
+        bundle = self.sidecar(self.tarball, ".sigstore")
+        good = bundle.read_text()
+        for bad in (
+            good.replace("certificate", "cert"),
+            good + '"CERT"\n',
+            good + '"\\u0063ert"\n',
+            good + '"publicKey"\n',
+        ):
+            with self.subTest(bundle=bad):
+                bundle.write_text(bad)
+                self.assertIn("carries no certificate", self.verify(ok=False))
 
     def test_changed_tarball_fails(self):
         self.tarball.write_bytes(b"other bytes")

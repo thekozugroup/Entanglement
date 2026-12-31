@@ -73,7 +73,7 @@ COSIGN = r"""#!/bin/sh
 set -eu
 [ "$#" -eq 8 ]
 [ "$1" = verify-blob ] && [ "$2" = --bundle ]
-[ "$(cat "$3")" = "fixture bundle" ]
+[ "$(cat "$3")" = '{"certificate":"fixture"}' ]
 [ "$4" = --certificate-identity ] && [ "$5" = "$EXPECT_IDENTITY" ]
 [ "$6" = --certificate-oidc-issuer ] && [ "$7" = "$EXPECT_ISSUER" ]
 cmp -s "$8" "$FIXTURE_ARCHIVE"
@@ -137,7 +137,7 @@ class Installer(unittest.TestCase):
                 archive.addfile(member, BytesIO(data))
         digest = sha256(self.archive.read_bytes()).hexdigest()
         self.sidecar(".sha256").write_text(f"{digest}  {self.archive.name}\n")
-        self.sidecar(".sigstore").write_text("fixture bundle\n")
+        self.sidecar(".sigstore").write_text('{"certificate":"fixture"}\n')
 
     def with_cosign(self):
         write_executable(self.stubs / "cosign", COSIGN)
@@ -237,6 +237,24 @@ class Installer(unittest.TestCase):
         self.assertIn("cosign did not verify", stderr)
         self.assertNotIn("Extracting", stderr)
         self.assertEqual(self.pair(), before)
+
+    def test_bundle_without_a_certificate_installs_nothing(self):
+        self.with_cosign()
+        self.previous()
+        before = self.pair()
+        for bundle in (
+            '{"cert":"key"}',
+            '{"certificate":"x","Cert":"key"}',
+            '{"certificate":"x","\\u0063ert":"key"}',
+            '{"certificate":"x","publicKey":{}}',
+        ):
+            with self.subTest(bundle=bundle):
+                self.sidecar(".sigstore").write_text(bundle)
+                stderr = self.install(expected=1)
+                self.assertIn("carries no certificate", stderr)
+                self.assertNotIn("Extracting", stderr)
+                self.assertFalse(self.cosign_log.exists())
+                self.assertEqual(self.pair(), before)
 
     def test_missing_signature_bundle_installs_nothing(self):
         self.with_cosign()

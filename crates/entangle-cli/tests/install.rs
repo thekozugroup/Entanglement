@@ -562,7 +562,11 @@ fn verify_release_script_checks_ed25519_with_the_real_binary() {
         format!("{}\n", hex::encode(Sha256::digest(b"release bytes"))),
     )
     .unwrap();
-    std::fs::write(sidecar(".sigstore"), "bundle").unwrap();
+    std::fs::write(
+        sidecar(".sigstore"),
+        r#"{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","messageSignature":{"signature":"AAAA"},"verificationMaterial":{"certificate":{"rawBytes":"MII="}}}"#,
+    )
+    .unwrap();
     std::os::unix::fs::symlink("/usr/bin/true", dir.path().join("cosign")).unwrap();
 
     let generate = |name: &str| {

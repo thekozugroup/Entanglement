@@ -22,7 +22,9 @@ use entangle_manifest::Runtime;
 use entangle_manifest::{loader::LoadError, validate::validate, ValidatedManifest};
 use entangle_observability::catalog::{self, names, PluginLabels};
 use entangle_observability::Registry;
-use entangle_signing::{verify_artifact, verify_publisher_binding, CosignPolicy, Keyring};
+use entangle_signing::{
+    verify_artifact, verify_publisher_binding, CosignPolicy, Keyring, SignatureBundle,
+};
 use entangle_types::{plugin_id::PluginId, tier::Tier};
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
@@ -239,6 +241,11 @@ pub struct ExpectedPackage {
     /// without them. A key the manifest does not declare is logged and
     /// skipped.
     pub revoked: Vec<String>,
+    /// How long the cosign program may run, if that is less than the kernel's
+    /// own limit.
+    pub cosign_timeout: Option<std::time::Duration>,
+    /// Refuse to replace another version of the plugin that is loaded.
+    pub only_if_absent: bool,
 }
 
 /// What [`Kernel::load_plugin`] did.
@@ -919,11 +926,41 @@ impl Kernel {
             .check_plugin_load(effective_tier)
             .map_err(BrokerError::from)?;
 
+        // Not yet under the plugin lock, so checked again below; here it
+        // saves the checks of step 2 for a plugin that is loaded.
+        if self.plugins.read().contains_key(&plugin_id) {
+            return Err(RuntimeError::AlreadyLoaded(plugin_id));
+        }
+
+        // The cosign program can run for a minute. It is done before the
+        // plugin lock and the reload gate are taken, so that unloading the
+        // plugin and lowering the tier ceiling do not wait for it. Step 2
+        // checks the publisher signature on the same bytes again, against the
+        // keyring as it is then.
+        let (pkg, manifest, signature) = {
+            let source = self.keyring.clone();
+            let mut cosign = self.config.cosign.clone();
+            if let (Some(policy), Some(limit)) =
+                (&mut cosign, expected.and_then(|e| e.cosign_timeout))
+            {
+                policy.timeout = policy.timeout.min(limit);
+            }
+            blocking(move || {
+                let signature = read_signature(&pkg.signature_path)?;
+                if let Some(policy) = &cosign {
+                    verify_publisher(&pkg, &manifest, &signature.1, &source.load()?)?;
+                    verify_cosign(&pkg, &signature.0, policy)?;
+                }
+                Ok((pkg, manifest, signature.1))
+            })
+            .await?
+        };
+
         // Loads, reloads and unloads of this plugin are serialised from here
         // to the swap: the version found loaded below stays the one loaded.
         let _plugin_lock = self.lock_plugin(&plugin_id).await;
 
-        // Duplicate check FIRST — before any broker or host state exists, so
+        // Duplicate check — before any broker or host state exists, so
         // a rejected re-load leaves the running plugin fully intact.
         if self.plugins.read().contains_key(&plugin_id) {
             return Err(RuntimeError::AlreadyLoaded(plugin_id));
@@ -942,6 +979,9 @@ impl Kernel {
         }
         // Another version of the same plugin: this load is a hot reload.
         let previous = self.loaded_version_of(&plugin_id);
+        if previous.is_some() && expected.is_some_and(|e| e.only_if_absent) {
+            return Err(RuntimeError::ReloadRaced(Box::new(plugin_id)));
+        }
         // A reload's `migrate` hook changes storage the old version keeps
         // using; every refusal must come before it. The ceiling is fixed from
         // here to the swap (a lowering waits for this gate), so it is checked
@@ -970,13 +1010,11 @@ impl Kernel {
         );
 
         // ── Step 2: Signature (artifact + manifest) ──────────────────────────
-        // Reads files, hashes the artifact and may run the cosign program: not
-        // on the async threads.
+        // Reads the keyring and hashes the artifact: not on the async threads.
         let (pkg, manifest) = {
             let source = self.keyring.clone();
-            let cosign = self.config.cosign.clone();
             blocking(move || {
-                verify_package(&pkg, &manifest, &source.load()?, cosign.as_ref())?;
+                verify_publisher(&pkg, &manifest, &signature, &source.load()?)?;
                 Ok((pkg, manifest))
             })
             .await?
@@ -2341,21 +2379,34 @@ async fn joined<T: Send + 'static>(
     }
 }
 
-/// Steps 2 and 2b of a load, which [`Kernel::precompile`] makes too.
-///
-/// The signature bundle beside the artifact must verify over the artifact and
-/// manifest bytes against `keyring`, and the verifying key must be the
-/// publisher the manifest names. With a `cosign` policy (`[trust]
-/// require_cosign`) the signature file needs an acceptable cosign signature as
-/// well; checking it runs a program and can take seconds.
+/// Every signature check of a load, for [`Kernel::precompile`]:
+/// [`verify_publisher`], and [`verify_cosign`] with a `cosign` policy
+/// (`[trust] require_cosign`), which runs a program and can take a minute.
 fn verify_package(
     pkg: &PluginPackage,
     manifest: &ValidatedManifest,
     keyring: &Keyring,
     cosign: Option<&CosignPolicy>,
 ) -> Result<(), RuntimeError> {
+    // The cosign signature is over the very bytes of the signature file that
+    // the publisher signature is taken from.
     let (signature_file, bundle) = read_signature(&pkg.signature_path)?;
-    let signer = verify_artifact(&pkg.bytes, &pkg.manifest_bytes, &bundle, keyring)?;
+    verify_publisher(pkg, manifest, &bundle, keyring)?;
+    match cosign {
+        Some(policy) => verify_cosign(pkg, &signature_file, policy),
+        None => Ok(()),
+    }
+}
+
+/// `bundle` must verify over the artifact and manifest bytes against
+/// `keyring`, and the verifying key must be the publisher the manifest names.
+fn verify_publisher(
+    pkg: &PluginPackage,
+    manifest: &ValidatedManifest,
+    bundle: &SignatureBundle,
+    keyring: &Keyring,
+) -> Result<(), RuntimeError> {
+    let signer = verify_artifact(&pkg.bytes, &pkg.manifest_bytes, bundle, keyring)?;
 
     // ── Step 2b: Publisher binding ───────────────────────────────────────
     let declared = manifest.raw.signature.as_ref();
@@ -2363,15 +2414,20 @@ fn verify_package(
         &manifest.plugin_id.publisher,
         declared.map(|s| (s.publisher.as_str(), s.algorithm.as_str())),
         signer,
-        &bundle,
+        bundle,
     )?;
-
-    // Over the very bytes of the signature file that was verified above.
-    if let Some(policy) = cosign {
-        let cosign_bundle = read_cosign_bundle(&pkg.cosign_path)?;
-        policy.verify(&signature_file, cosign_bundle.as_deref())?;
-    }
     Ok(())
+}
+
+/// The bundle beside the package's signature file must be an acceptable
+/// cosign signature of `signature_file`, the content of that file.
+fn verify_cosign(
+    pkg: &PluginPackage,
+    signature_file: &[u8],
+    policy: &CosignPolicy,
+) -> Result<(), RuntimeError> {
+    let bundle = read_cosign_bundle(&pkg.cosign_path)?;
+    Ok(policy.verify(signature_file, bundle.as_deref())?)
 }
 
 /// Parse and validate an `entangle.toml` manifest from raw bytes.
