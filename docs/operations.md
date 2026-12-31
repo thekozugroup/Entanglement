@@ -3451,9 +3451,7 @@ prints the pairing commands (§28).
 
 `entangle init` sets up `~/.entangle`: the Ed25519 identity, `config.toml`,
 an empty `peers.toml` and `keyring.toml` (spec §9.2). With all four present it
-changes nothing. If one of them is a symbolic link to a file that is not there
-(for example on a volume that is not mounted), init stops with an error before
-it writes anything.
+changes nothing.
 
 When `config.toml` already exists (`entangle config set`, `entangle wrapper
 enable` and `entangle security set-max-tier` create it), init keeps its
@@ -3462,6 +3460,10 @@ settings: the wizard does not ask about them, and only what `--label`,
 (checked as the daemon loads it first; defaults are not). The firewall and
 pairing notes describe the transports the file then holds. A `~/.entangle`
 another command created with group or other permissions is tightened to 0700.
+
+If one of the four files is a symbolic link to a file that is not there (for
+example on a volume that is not mounted), init stops with an error before it
+writes anything.
 
 **Interactive** (the default) it asks, one plain line each (`question
 [default]:`, Enter takes the default; no cursor movement or menus, so it works
