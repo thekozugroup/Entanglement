@@ -102,6 +102,8 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     // layers the global subscriber gets.
     let cfg = config::load_config(&config_path)
         .with_context(|| format!("loading config from {}", config_path.display()))?;
+    cfg.validate()
+        .with_context(|| format!("checking {}", config_path.display()))?;
     let otel_cfg = cfg
         .telemetry
         .otel_config()

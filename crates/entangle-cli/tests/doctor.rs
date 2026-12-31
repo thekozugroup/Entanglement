@@ -416,6 +416,8 @@ fn doctor_config_row_fails_on_anything_the_daemon_refuses() {
         ("[shceduler]\n", "shceduler"),
         ("[logs]\ncapture_level = \"loud\"\n", "capture_level"),
         ("[security]\nmax_tier_allowed = 9\n", "max_tier_allowed"),
+        ("[scheduler]\nbind = \"0.0.0.0\"\n", "[scheduler] bind"),
+        ("[scheduler]\npeers = [\"abc\"]\n", "\"abc\""),
     ] {
         let (stdout, ok) = doctor_with_config(config);
         let row = stdout

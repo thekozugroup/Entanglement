@@ -3411,7 +3411,7 @@ Before anything is written, `config set` checks:
    `deny_unknown_fields` section and field validator) and its start-up checks
    (`[telemetry.otlp]`, `[logs]`, an enabled `[metrics]` address, an enabled
    `[runtime.inference]`, `[mesh] preferred` / `[mesh.overrides]`,
-   `[mesh.tailscale]`), plus the multi-node rule: `[mesh]
+   `[scheduler] bind` and `peers`, `[mesh.tailscale]`), plus the multi-node rule: `[mesh]
    multi_node = true` needs a paired peer (`ENTANGLE-E0882`, naming
    `ENTANGLE-E0050`).
 

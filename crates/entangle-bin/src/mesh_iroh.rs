@@ -16,7 +16,6 @@
 //! again with a growing pause ([`Backoff`]). The links appear in the router,
 //! and the address in the mDNS announcement, when it runs.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -128,14 +127,9 @@ pub async fn start_endpoint(
     admission: Option<Arc<dyn PeerAdmission>>,
     relay: bool,
 ) -> anyhow::Result<Arc<MeshIroh>> {
-    let bind: SocketAddr = cfg
-        .bind
-        .parse()
-        .map_err(|e| anyhow::anyhow!("[scheduler] bind = {:?} is not host:port: {e}", cfg.bind))?;
-
     let transport = MeshIroh::start(
         MeshIrohConfig {
-            bind,
+            bind: cfg.bind_addr()?,
             allow_derp_relay: relay,
             relay_urls: cfg.relays()?,
             alpn: ALPN_SCHEDULER.to_vec(),

@@ -143,10 +143,11 @@ impl Config {
     /// anything (beyond those `toml::from_str` already makes): the OTLP
     /// exporter settings, the log buffer settings, the metrics listen address
     /// (when enabled), the inference server (when enabled), the transport
-    /// routing policy, and the `mesh.tailscale` settings.
+    /// routing policy, the addresses in `[scheduler]`, and the
+    /// `mesh.tailscale` settings.
     ///
-    /// `entangle config set` runs this on the edited file before writing it,
-    /// so it never writes a file the daemon would refuse at startup.
+    /// `entangle config set`, `config validate`, `doctor` and the daemon's own
+    /// start all run this, so they accept the same files.
     pub fn validate(&self) -> anyhow::Result<()> {
         use anyhow::Context as _;
         self.telemetry
@@ -166,6 +167,11 @@ impl Config {
         self.mesh
             .route_policy()
             .context("[mesh] preferred / [mesh.overrides]")?;
+        self.scheduler.bind_addr()?;
+        for entry in &self.scheduler.peers {
+            entangle_mesh_iroh::parse_node_addr(entry)
+                .with_context(|| format!("[scheduler] peers: {entry:?}"))?;
+        }
         crate::tailscale::build_config(&self.mesh, entangle_peers::PeerStore::new())?;
         Ok(())
     }
@@ -571,6 +577,17 @@ pub struct SchedulerConfig {
 }
 
 impl SchedulerConfig {
+    /// `bind`, parsed.
+    pub fn bind_addr(&self) -> anyhow::Result<std::net::SocketAddr> {
+        self.bind.parse().map_err(|e| {
+            anyhow::anyhow!(
+                "[scheduler] bind = {:?} is not an IP address and a port, such as \
+                 \"0.0.0.0:41641\": {e}",
+                self.bind
+            )
+        })
+    }
+
     /// `relay_urls`, parsed.
     pub fn relays(
         &self,
