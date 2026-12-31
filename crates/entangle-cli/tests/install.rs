@@ -483,6 +483,33 @@ fn purge_is_refused_while_a_daemon_holds_the_directory() {
     assert!(!env.dot().exists());
 }
 
+/// Root runs the purge with the HOME of a user and does not confirm it, or it
+/// is refused. The lock file that stays must not keep the user's daemon from
+/// starting.
+#[test]
+fn a_purge_by_root_that_deletes_nothing_leaves_a_lock_the_user_can_open() {
+    use std::os::unix::fs::{chown, MetadataExt as _};
+    const USER: u32 = 65534;
+    for listening in [false, true] {
+        let env = Env::new();
+        std::fs::create_dir(env.dot()).unwrap();
+        if chown(env.dot(), Some(USER), Some(USER)).is_err() {
+            eprintln!("skipped: only root can give a directory to another user");
+            return;
+        }
+        let _daemon = listening
+            .then(|| std::os::unix::net::UnixListener::bind(env.dot().join("sock")).unwrap());
+        env.cmd()
+            .args(["uninstall", "--purge"])
+            .write_stdin("no\n")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("ENTANGLE-E0890"));
+        let lock = std::fs::metadata(env.dot().join("sock.lock")).unwrap();
+        assert_eq!(lock.uid(), USER, "listening: {listening}");
+    }
+}
+
 /// `install --headless` with neither wrapper flag installs no wrappers and
 /// records no choice (documented in the architecture note to spec §8.3).
 #[test]
