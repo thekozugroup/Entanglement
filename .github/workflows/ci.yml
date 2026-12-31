@@ -137,6 +137,11 @@ jobs:
       # Also a stand-alone crate. Uses a fake Docker server, not the runner's.
       - name: Docker plugin tests
         run: cd plugins/docker && cargo test --locked
+      # The docs job covers the workspace only, and this crate is outside it.
+      - name: Docker plugin documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cd plugins/docker && cargo doc --locked --no-deps
       - name: Rebuild fixtures and compare with the committed blobs
         run: |
           crates/entangle-scheduler/tests/fixtures/build.sh
