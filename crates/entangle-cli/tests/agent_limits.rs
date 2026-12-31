@@ -570,6 +570,46 @@ fn the_count_goes_on_after_ctrl_z() {
     ended_while_stopped(&session, &unit, &terminal, &mut child);
 }
 
+/// The guard takes the end of its input for the end of the session, so no other
+/// child of the program may have the other end.
+#[test]
+fn the_pipes_of_the_guard_are_closed_in_every_other_child() {
+    let Some(unit) = Delegated::new() else { return };
+    let session = Session::new(&format!("{PARENT}{BACKGROUND}echo > ready\nread line\n"));
+    let terminal = Terminal::open();
+    let mut child = session.start_job(&terminal, &unit, &[]);
+    eventually("the agent runs", || session.file("ready").exists());
+    let guard = processes(&unit.dir.join("cli"))
+        .into_iter()
+        .find(|pid| {
+            fs::read_to_string(format!("/proc/{pid}/cmdline"))
+                .is_ok_and(|line| line.contains("agent-session-guard"))
+        })
+        .expect("a guard");
+    let environment = fs::read(format!("/proc/{guard}/environ")).unwrap();
+    assert!(environment.is_empty(), "{environment:?}");
+    let pipe = |fd: &str| fs::read_link(format!("/proc/{guard}/fd/{fd}")).unwrap();
+    let pipes = [pipe("0"), pipe("1")];
+    let parent = fs::read_to_string(session.file("parent")).unwrap();
+    let parent = format!("/proc/{}", parent.trim());
+    let mut found = 0;
+    for entry in fs::read_dir(format!("{parent}/fd")).unwrap().flatten() {
+        if !fs::read_link(entry.path()).is_ok_and(|to| pipes.contains(&to)) {
+            continue;
+        }
+        found += 1;
+        let fd = entry.file_name().into_string().unwrap();
+        let info = fs::read_to_string(format!("{parent}/fdinfo/{fd}")).unwrap();
+        let flags = info.lines().find_map(|l| l.strip_prefix("flags:")).unwrap();
+        let flags = u32::from_str_radix(flags.trim(), 8).unwrap();
+        assert_ne!(flags & 0o2_000_000, 0, "O_CLOEXEC: {info}");
+    }
+    assert_eq!(found, 2, "one end of each pipe");
+    terminal.press("\n");
+    assert_eq!(code(&mut child), Some(0), "{}", terminal.text());
+    nothing_is_left(&session, &unit);
+}
+
 /// The quit character ends this program without a cleanup.
 #[test]
 fn nothing_is_left_after_the_quit_character() {
