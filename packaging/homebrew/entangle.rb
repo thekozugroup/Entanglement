@@ -6,7 +6,7 @@
 # loudly on the placeholder sha256 strings — that is deliberate: a formula that
 # silently installs an unverified bottle is worse than one that refuses.
 #
-# What the release job (or a human cutting a release) must fill in:
+# What a maintainer must fill in after a release (no workflow does it):
 #
 #   1. `version "PLACEHOLDER_VERSION"`
 #      → the release version WITHOUT the leading "v", e.g. "0.1.0".

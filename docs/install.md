@@ -264,6 +264,10 @@ A pushed tag alone does not. Once v0.1.0 is published:
 docker pull ghcr.io/thekozugroup/entanglement:<version>
 ```
 
+The image is **not signed**, and neither are its SBOM and provenance. Only the
+release archives carry the two signatures that `entangle release verify` checks.
+If you need that check, install from an archive.
+
 ---
 
 ## 3. `cargo install --git`
@@ -843,14 +847,14 @@ see [`docs/operations.md`](./operations.md).
 ## What a `v0.1.0` release unblocks
 
 Pushing a `v0.1.0` tag creates a draft. Publishing that draft
-([`docs/release/publishing.md`](./release/publishing.md)) turns on, with no
-further doc changes:
+([`docs/release/publishing.md`](./release/publishing.md)) turns on:
 
 - `curl … | sh` via [`scripts/install.sh`](../scripts/install.sh) — the script is
   already correct and only fails today because tag resolution finds nothing.
-- Homebrew, once the release job substitutes `version` and the four `sha256`
-  values into [`packaging/homebrew/entangle.rb`](../packaging/homebrew/entangle.rb)
-  and copies it into the tap.
+- Homebrew, after a further step by hand: a maintainer puts `version` and the four
+  `sha256` values into
+  [`packaging/homebrew/entangle.rb`](../packaging/homebrew/entangle.rb) and copies
+  it into the tap (`docs/release/publishing.md`, "After publishing").
 - `docker pull ghcr.io/thekozugroup/entanglement:<version>`.
 - `scripts/verify-release.sh` against real `.sha256` / `.b3` / `.sigstore`
   sidecars. The release workflow does not produce `.ed25519` files; the holder

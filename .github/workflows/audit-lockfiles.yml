@@ -1,0 +1,56 @@
+name: Audit lockfiles
+
+# Checks every tracked Cargo.lock against the RustSec advisory database as it is
+# now. The plugins, examples and test fixtures are workspaces of their own, so a
+# check of the root lockfile says nothing about them.
+#
+# advisories.yml runs it for the current commit, publish-release.yml for the
+# commit that is about to be published.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to check. Empty: the commit of the calling run."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  lockfiles:
+    name: List the lockfiles
+    runs-on: ubuntu-24.04
+    outputs:
+      directories: ${{ steps.list.outputs.directories }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - id: list
+        shell: bash
+        run: |
+          directories=$(python3 scripts/lockfile-directories.py)
+          echo "directories=$directories" | tee -a "$GITHUB_OUTPUT"
+
+  audit:
+    name: advisories (${{ matrix.directory }})
+    needs: lockfiles
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: ${{ fromJSON(needs.lockfiles.outputs.directories) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: ./${{ matrix.directory }}/Cargo.toml
+          # The rules of the root deny.toml apply to every lockfile. --locked
+          # fails when a lockfile does not match its Cargo.toml.
+          arguments: --all-features --locked --config deny.toml
+          command: check advisories

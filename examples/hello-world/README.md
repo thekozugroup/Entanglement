@@ -37,10 +37,12 @@ This command:
 
 ## Trust your own key
 
-Add your publisher fingerprint to the local keyring (printed by the build step):
+Add your public key to the local keyring. The build step prints the complete
+command under "Next steps". It takes the public key (64 hex digits), not the
+fingerprint (32 hex digits) that is part of the plugin id:
 
 ```sh
-entangle keyring add <fingerprint_hex> --name "self"
+entangle keyring add <public_key_hex> --name self
 ```
 
 ## Load the plugin
@@ -106,8 +108,3 @@ The invoke command:
 2. Calls the plugin's `run` export with the input bytes.
 3. Emits `Idled` on the lifecycle bus.
 4. Prints the output as UTF-8 text (or base64 if the bytes are not printable).
-
-**Note**: the actual byte-level roundtrip (`Hello, world!` output) requires
-WIT-generated host-side bindings that are completed in a later iteration. The
-`Activated` / `Idled` lifecycle events and the `invoke` CLI plumbing are
-available now.
