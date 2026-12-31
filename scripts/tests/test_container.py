@@ -69,31 +69,32 @@ class LocalImage(unittest.TestCase):
                     self.assertIn(f" {self.NAME}", run)
 
 
-class RestartAfterInit(unittest.TestCase):
-    """The daemon reads config.toml only when it starts."""
+class InitBeforeStart(unittest.TestCase):
+    """The daemon reads config.toml only when it starts, so in the documented
+    commands its start or restart follows each `entangle init`."""
 
-    # `entangle init` for a daemon that runs as a service, and its restart.
-    SERVICES = (
-        (r"docker exec .*\bentangle init\b", "docker restart entangled"),
-        (r"sudo -u entangle .*\bentangle init\b", "sudo systemctl restart entangled"),
+    INIT = (
+        r"docker (?:run --rm|exec) .*\binit\b",
+        r"sudo -u entangle .*\bentangle init\b",
     )
-    EXPECTED = {
-        "docker/README.md": ["docker restart entangled"],
-        "docs/install.md": ["docker restart entangled", "sudo systemctl restart entangled"],
-        "docs/operations.md": ["docker restart entangled"],
-    }
+    START = (
+        r"docker run -d .*\bentangled\b",
+        r"docker restart entangled\b",
+        r"sudo systemctl .*\b(?:start|restart|enable --now) entangled\b",
+    )
+    # The number of times each document shows it.
+    DOCUMENTS = {"docker/README.md": 1, "docs/install.md": 2, "docs/operations.md": 2}
 
-    def test_documented_init_is_followed_by_a_restart(self):
-        for document, expected in self.EXPECTED.items():
-            lines = (ROOT / document).read_text().splitlines()
-            found = []
-            for line, following in zip(lines, lines[1:]):
-                for init, restart in self.SERVICES:
-                    if re.match(init, line):
-                        found.append(restart)
-                        with self.subTest(document=document, line=line):
-                            self.assertEqual(following.split("#")[0].strip(), restart)
-            self.assertEqual(found, expected, document)
+    def test_a_documented_init_comes_before_a_start(self):
+        for document, times in self.DOCUMENTS.items():
+            steps = []
+            text = (ROOT / document).read_text().replace("\\\n", " ")
+            for line in text.splitlines():
+                for step, commands in (("init", self.INIT), ("start", self.START)):
+                    if any(re.match(command, line) for command in commands):
+                        steps.append(step)
+            with self.subTest(document=document):
+                self.assertEqual(steps, ["init", "start"] * times)
 
 
 if __name__ == "__main__":
