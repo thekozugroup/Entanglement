@@ -367,8 +367,12 @@ async fn check_daemon() -> (CheckResult, CheckResult) {
 
     let version_result = client.version().await;
     match version_result {
-        Err(ref e) if !socket.exists() => {
-            let _ = e; // suppress unused-var warning
+        Err(entangle_rpc::RpcError::DaemonNotRunning(_)) => {
+            let detail = if socket.exists() {
+                format!("nothing listens on {}", socket.display())
+            } else {
+                format!("socket {} absent", socket.display())
+            };
             let reachable = CheckResult::warn(
                 "daemon-reachable",
                 "not running (start with `entangled run`)",

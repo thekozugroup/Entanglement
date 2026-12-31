@@ -1,5 +1,6 @@
 use crate::{envelope, errors::RpcError, limits, methods::*};
 use serde::{de::DeserializeOwned, Serialize};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -98,7 +99,14 @@ impl Client {
                 .map_err(|_| RpcError::ConnectTimeout {
                     socket: self.socket_path.clone(),
                     timeout: self.connect_timeout,
-                })??;
+                })?
+                .map_err(|e| match e.kind() {
+                    // A daemon that was killed leaves its socket file behind.
+                    ErrorKind::ConnectionRefused | ErrorKind::NotFound => {
+                        RpcError::DaemonNotRunning(self.socket_path.clone())
+                    }
+                    _ => e.into(),
+                })?;
         let (rd, mut wr) = stream.into_split();
 
         // Authenticate the connection first (see [`crate::auth`]). Without a
@@ -372,5 +380,22 @@ mod tests {
             }
             other => panic!("expected DaemonNotRunning, got: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_nobody_listens_on_yields_daemon_not_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists());
+        let err = Client::new(&socket).version().await.unwrap_err();
+        assert!(matches!(err, RpcError::DaemonNotRunning(p) if p == socket));
+
+        // A listener that does not answer is not a missing daemon.
+        std::fs::remove_file(&socket).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || listener.accept().map(drop));
+        let err = Client::new(&socket).version().await.unwrap_err();
+        assert!(!matches!(err, RpcError::DaemonNotRunning(_)), "{err:?}");
     }
 }
