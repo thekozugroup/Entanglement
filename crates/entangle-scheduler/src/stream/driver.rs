@@ -690,7 +690,11 @@ where
         match (&mut task.0).await {
             Ok(result) => result,
             Err(e) if e.is_cancelled() => Err("the plugin task was cancelled".to_owned()),
-            Err(e) => Err(format!("the plugin task panicked: {e}")),
+            Err(e) => {
+                // The submitter gets the short text, this node's log the whole.
+                tracing::error!(error = %e, "scheduler: a stream plugin panicked");
+                Err("the plugin task panicked".to_owned())
+            }
         }
     }
 }

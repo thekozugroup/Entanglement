@@ -30,8 +30,8 @@ pub trait StreamExecutor: std::fmt::Debug + Send + Sync {
     /// Run `plugin` on `input`, if `component` is still the digest that
     /// [`StreamExecutor::serves`] gives for it, and fail otherwise: the peer
     /// was told that this is what runs. Read further input from `port` and write the
-    /// output to it. Return when the output is complete, or with an error
-    /// text after `timeout_ms` at the latest.
+    /// output to it. Return when the output is complete, or after `timeout_ms`
+    /// at the latest with an error, whose text the peer is told.
     ///
     /// The stream may close at any time. Its calls on `port` then fail, and
     /// this future is dropped. Dropping it must stop the work.

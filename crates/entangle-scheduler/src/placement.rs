@@ -9,7 +9,8 @@
 //! Where:
 //! - `resource_fit` = 1.0 if all required resources are present and sufficient; 0.0 otherwise.
 //! - `locality` = 1.0 if rtt_ms < 5 (LAN); decays linearly to 0 at rtt_ms = 200.
-//! - `bandwidth_match` = clamp(actual_bw / required_bw, 0, 1).
+//! - `bandwidth_match` = clamp(actual_bw / required_bw, 0, 1), and 1.0 for a node that reports
+//!   no bandwidth.
 //! - `load` = tasks running divided by task slots.
 //! - `cost` = relative cost factor.
 //!
@@ -349,7 +350,7 @@ pub(crate) fn score(w: &WorkerInfo, spec: &ResourceSpec) -> f32 {
     } else {
         1.0 - (w.rtt_ms.saturating_sub(5) as f32) / 195.0
     };
-    // 0 means not measured, which counts for no node and against none.
+    // A worker with 0 has not measured it and counts as if it had enough.
     let bw = if spec.network_bandwidth_bps == 0 || w.network_bandwidth_bps == 0 {
         1.0
     } else {
