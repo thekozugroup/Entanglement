@@ -952,7 +952,7 @@ pub(crate) async fn ensure_initialised(
         println!("{line}");
     }
 
-    let daemon_runs = crate::daemon::is_in_use().await.unwrap_or(true);
+    let daemon_runs = crate::daemon::is_in_use().await;
     if daemon_runs && config_changed {
         println!(
             "\n{} a daemon is running and has not read this config.toml: restart it \

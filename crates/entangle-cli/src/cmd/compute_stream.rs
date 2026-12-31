@@ -737,11 +737,7 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
     }
     // A relay serves only the connection that a node id opened last, so this
     // command would take the daemon's away for as long as it runs.
-    let leave_relay = routing.relay
-        && crate::daemon::is_in_use().await.unwrap_or_else(|e| {
-            eprintln!("warning: treating the daemon as running, because this is not known: {e}");
-            true
-        });
+    let leave_relay = routing.relay && crate::daemon::is_in_use().await;
     routing.relay &= !leave_relay;
     let mut dialers = start_dialers(&identity, &store, &routing, peer, address.as_ref()).await;
     if leave_relay && dialers.iroh.is_some() {

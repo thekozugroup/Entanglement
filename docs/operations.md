@@ -512,7 +512,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0887` | Pairing: fingerprint mismatch — a hard error; nothing is stored. See [Fingerprint mismatch](#fingerprint-mismatch). |
 | `ENTANGLE-E0888` | Pairing: the other device could not be reached; the message lists each transport tried and why it failed, and suggests `entangle diag pair` (§28). |
 | `ENTANGLE-E0889` | `entangle init`: the tailnet is not usable for `mesh.tailscale` — binary not found (exit 64), not logged in or stopped (65), running but offline (75) (§27). |
-| `ENTANGLE-E0890` | `entangle uninstall --purge` refused: not confirmed, the daemon is running or that cannot be found out, or the directory does not look like Entanglement's (§30). |
+| `ENTANGLE-E0890` | `entangle uninstall --purge` refused: not confirmed, the daemon is running, or the directory does not look like Entanglement's (§30). |
 | `ENTANGLE-E0891` | The host `tailscale` (the CLI or tailscaled) is older than 1.62.0: `entangle init` refuses to enable `mesh.tailscale` (exit 69) and the daemon does not start the transport (§10, §27). |
 | `ENTANGLE-E0892` | `entangle uninstall`: the install checksum record is unreadable (§30). |
 | `ENTANGLE-E0893` | Neither `tailscale version` nor tailscaled's status reports a version, so the 1.62.0 floor cannot be checked: `entangle init` refuses `mesh.tailscale` (exit 69) and the daemon does not start the transport (§10, §27). |
@@ -3021,6 +3021,12 @@ requests (`ENTANGLE-E0459`, retry shortly) rather than accepting them
 unchecked. A refusal is logged with the frame's size and the grace it
 earned.
 
+The column `ISSUED` of `entangle peers list` shows whether the token that this
+node issued to a peer is valid (`yes`) or `revoked`; `no` means that it issued
+none. It shows `unknown` (`"issued_token_revoked": null` with `--json`) and a
+warning when `revoked-tokens.toml` cannot be read; every remote request is
+refused then (§21a).
+
 **Upgrading.** A peer paired before this release has no token, and a
 worker that requires tokens refuses its requests with `ENTANGLE-E0450`.
 Re-run `entangle pair` with each such peer; `entangle peers list` shows which
@@ -3107,9 +3113,7 @@ cannot be read or parsed denies **every** peer until it is fixed: the daemon
 keeps running and serves local work. It logs `ENTANGLE-E0107` once per change
 of the file, and `entangle doctor` (`peers`, `revoked-tokens`) and
 `entangle diag mesh` show the reason. A daemon that is started with such a
-file does not start. `entangle peers list` still lists the peers when only
-`revoked-tokens.toml` is damaged; it warns, and shows `unknown` in the column
-`ISSUED` (`"issued_token_revoked": null` with `--json`).
+file does not start.
 
 ---
 
@@ -3696,7 +3700,7 @@ Only `sess-*` directories directly under these roots are removed, never through 
    never writes them, so a change was made by you or something else; the
    files are reported, never restored);
 4. keeps `~/.entangle` (identity, paired peers, keyrings, config, plugin data)
-   unless `--purge`. `--purge` refuses while the daemon is running or when that cannot be found out, and when
+   unless `--purge`. `--purge` refuses while the daemon is running, and when
    `~/.entangle` is a symbolic link (deleting it would remove only the link;
    the error names the real directory, to delete yourself) — both before
    anything else is changed. It reminds you to `entangle backup` first, and deletes the directory only when you type

@@ -566,20 +566,11 @@ fn purge_target() -> Result<PathBuf> {
 /// `entangle uninstall`.
 pub async fn run_uninstall(a: UninstallArgs) -> Result<i32> {
     let st = Style::stdout();
-    if a.purge {
-        match crate::daemon::is_in_use().await {
-            Ok(false) => {}
-            Ok(true) => bail!(
-                "ENTANGLE-E0890: the daemon is running; stop it first (e.g. `systemctl stop \
-                 entangled`), then re-run `entangle uninstall --purge`. Nothing was changed."
-            ),
-            Err(e) => bail!(
-                "ENTANGLE-E0890: cannot find out whether a daemon is running ({e}). Nothing was \
-                 changed. If none is, delete `sock` and `sock.lock` in {} and re-run `entangle \
-                 uninstall --purge`.",
-                config::entangle_dir().display()
-            ),
-        }
+    if a.purge && crate::daemon::is_in_use().await {
+        bail!(
+            "ENTANGLE-E0890: the daemon is running; stop it first (e.g. `systemctl stop \
+             entangled`), then re-run `entangle uninstall --purge`. Nothing was changed."
+        );
     }
     // Refuse a directory --purge would not really delete before changing
     // anything else.

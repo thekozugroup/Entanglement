@@ -61,19 +61,22 @@ where
     }
 }
 
-/// Whether a daemon uses the state directory now; an error if that cannot be
-/// found out. Creates nothing: where no daemon has ever run there is neither a
-/// lock file nor a socket.
-pub(crate) async fn is_in_use() -> Result<bool, OwnershipError> {
+/// Whether a daemon uses the state directory now. If that cannot be found out,
+/// it says why on stderr and the answer is yes. Creates nothing: where no
+/// daemon has ever run there is neither a lock file nor a socket.
+pub(crate) async fn is_in_use() -> bool {
     let socket = RpcClient::default_socket();
     let is_missing = |path: &Path| matches!(path.try_exists(), Ok(false));
     if is_missing(&lock_path(&socket)) && is_missing(&socket) {
-        return Ok(false);
+        return false;
     }
     match DaemonLock::for_socket(&socket).await {
         // The daemon refuses to start with something else in place of its socket.
-        Ok(_) | Err(OwnershipError::NotASocket { .. }) => Ok(false),
-        Err(OwnershipError::InUse { .. }) => Ok(true),
-        Err(e @ (OwnershipError::Lock { .. } | OwnershipError::Probe { .. })) => Err(e),
+        Ok(_) | Err(OwnershipError::NotASocket { .. }) => false,
+        Err(OwnershipError::InUse { .. }) => true,
+        Err(e @ (OwnershipError::Lock { .. } | OwnershipError::Probe { .. })) => {
+            eprintln!("warning: it is not known whether a daemon runs, so one is assumed: {e}");
+            true
+        }
     }
 }
