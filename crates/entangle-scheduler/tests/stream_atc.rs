@@ -1991,3 +1991,63 @@ async fn a_gate_for_another_identity_refuses_every_stream() {
     let (reason, _) = refused_open(srv, events, &submitter, &executor, open).await;
     assert_eq!(reason, Reason::CapabilityRejected);
 }
+
+/// A peer that is taken off the endpoint's allowlist while a stream runs
+/// gets no new stream on that connection, and loses the connection when the
+/// stream that runs has ended.
+#[tokio::test]
+async fn a_connection_ends_with_the_streams_that_were_open_when_trust_ended() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Debug)]
+    struct Admits(Arc<AtomicBool>);
+    impl entangle_mesh_iroh::PeerAdmission for Admits {
+        fn may_connect(&self, _peer: &PeerId) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+    /// Lets everybody submit, and tells when a stream asks.
+    #[derive(Debug)]
+    struct Asked(mpsc::UnboundedSender<()>);
+    impl entangle_scheduler::PeerAllowlist for Asked {
+        fn is_authorized(&self, _peer: &PeerId) -> bool {
+            self.0.send(()).is_ok()
+        }
+    }
+
+    let (a_key, b_key) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+    let admitted = Arc::new(AtomicBool::new(true));
+    let mut config = loopback(ALPN_SCHEDULER, vec![ALPN_STREAM.to_vec()]);
+    config.admission = Some(Arc::new(Admits(Arc::clone(&admitted))));
+    config.limits.admission_recheck = Duration::from_millis(100);
+    let b = Arc::new(MeshIroh::start(config, &b_key).await.unwrap());
+    let kernel = Arc::new(Kernel::new(KernelConfig::default(), Keyring::new()).unwrap());
+    let (asked, mut asks) = mpsc::unbounded_channel();
+    let server = StreamServer::new(kernel, Arc::new(Asked(asked)), b_key);
+    tokio::spawn(entangle_scheduler::serve_streams(
+        Arc::clone(&b),
+        Arc::new(server),
+    ));
+
+    // Streams of which only the first byte arrives, so that they stay open.
+    let a = MeshIroh::start(loopback(ALPN_STREAM, vec![]), &a_key)
+        .await
+        .unwrap();
+    let dial = a.endpoint().connect(b.endpoint().addr(), ALPN_STREAM);
+    let conn = deadline("connect", dial).await.unwrap();
+    let (mut first, _answer) = conn.open_bi().await.unwrap();
+    first.write_all(&[0]).await.unwrap();
+    deadline("the first stream is served", asks.recv()).await;
+
+    admitted.store(false, Ordering::SeqCst);
+    let (mut second, mut answer) = conn.open_bi().await.unwrap();
+    second.write_all(&[0]).await.unwrap();
+    let answer = deadline("the second stream ends", answer.read_to_end(1024)).await;
+    // A server that took it would wait for its `Open` and then send a frame.
+    assert!(answer.is_err(), "reset, not served: {answer:?}");
+    assert!(asks.try_recv().is_err());
+    assert!(conn.close_reason().is_none(), "the first stream goes on");
+
+    first.finish().unwrap();
+    deadline("the connection ends", conn.closed()).await;
+}
