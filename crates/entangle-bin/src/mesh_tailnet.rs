@@ -47,6 +47,23 @@ pub struct TailnetSlots {
 }
 
 impl TailnetSlots {
+    /// Resolves when one of the loops of the transport has ended, which is a
+    /// fault while the daemon runs. Waits for the transport to start first.
+    pub fn ended(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut runtime = self.runtime.subscribe();
+        async move {
+            let ended = match runtime.wait_for(Option::is_some).await {
+                Ok(running) => running.as_ref().map(|r| r.ended()),
+                // Nobody can start it any more.
+                Err(_) => None,
+            };
+            match ended {
+                Some(ended) => ended.await,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
     /// Stop the transport if it runs.
     pub async fn shutdown(&self) {
         if let Some(runtime) = self.runtime.get() {

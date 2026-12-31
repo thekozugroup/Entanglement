@@ -74,9 +74,27 @@ pub struct TailscaleRuntime {
     /// Liveness poller (dropping it stops polling).
     pub liveness: LivenessHandle,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// Each closed when the task in the same place in `tasks` ends.
+    running: [watch::Receiver<()>; 2],
 }
 
 impl TailscaleRuntime {
+    /// Resolves when the accept loop, the discovery loop or the liveness
+    /// poller has ended: after [`TailscaleRuntime::shutdown`], or through a
+    /// fault. A tailnet that goes down ends none of them.
+    pub fn ended(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let [mut serve, mut discover] = self.running.clone();
+        let liveness = self.liveness.ended();
+        async move {
+            // Nothing is ever sent, so a change is the end.
+            tokio::select! {
+                _ = serve.changed() => {}
+                _ = discover.changed() => {}
+                () = liveness => {}
+            }
+        }
+    }
+
     /// Stop everything.
     pub async fn shutdown(&self) {
         self.liveness.shutdown();
@@ -290,6 +308,18 @@ pub async fn check_version(
     Ok(Some(v))
 }
 
+/// Run `task`, with a receiver that is closed when it ends.
+fn watched(
+    task: impl std::future::Future<Output = ()> + Send + 'static,
+) -> (tokio::task::JoinHandle<()>, watch::Receiver<()>) {
+    let (running, ended) = watch::channel(());
+    let handle = tokio::spawn(async move {
+        let _running = running;
+        task.await;
+    });
+    (handle, ended)
+}
+
 /// Start the transport, serving loop, liveness poller and discovery task.
 ///
 /// Refuses (before binding anything) when the host `tailscale` is older
@@ -316,12 +346,12 @@ pub async fn start(
         "mesh.tailscale transport listening",
     );
 
-    let serve = tokio::spawn(entangle_scheduler::serve_tailscale(
+    let (serve, serving) = watched(entangle_scheduler::serve_tailscale(
         transport.clone(),
         tasks,
         streams,
     ));
-    let discover = tokio::spawn(run_discovery(
+    let (discover, discovering) = watched(run_discovery(
         transport.clone(),
         liveness.state(),
         liveness.status(),
@@ -332,6 +362,7 @@ pub async fn start(
         transport,
         liveness,
         tasks: vec![serve, discover],
+        running: [serving, discovering],
     })
 }
 

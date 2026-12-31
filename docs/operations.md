@@ -3296,11 +3296,19 @@ and either the panic's `location`, `thread` and message (`panic`), or the
 | Metric components run by the submitter's verifier (`SemanticEquivalent`) | Exit 70 (not a `Kernel::invoke` call). |
 | Wasm traps, timeouts, resource-limit hits, a plugin returning an error | Not panics: the call returns its error as before. |
 
-**Supervised core tasks.** The RPC server, the maintenance loop and the
-`mesh.iroh` task and stream servers run under a supervisor: if one returns
+**Supervised core tasks.** The RPC server, the maintenance loop, the
+`mesh.iroh` task and stream servers and the background loops run under a
+supervisor: if one returns
 (for example, the RPC socket cannot be bound) while the daemon is running, the
-daemon logs `ENTANGLE-E0787` with the task's name and exits 70. The
-`mesh.tailscale` accept loops are covered by the panic hook only.
+daemon logs `ENTANGLE-E0787` with the task's name and exits 70. The background
+loops are the worker feed (`worker-feed`), the questions for capability reports
+(`worker-reports`), the round-trip probes (`rtt-prober`), the saving of
+reputations (`reputation-saver`), the mDNS browser and announcement
+(`mdns-browser`, `mesh-announcer`), the metrics endpoint (`metrics-server`) and
+the listener, discovery and liveness loops of the tailnet (`mesh-tailscale`). A
+transport that does not start, a tailnet that goes down and an endpoint that
+closes because no peer is trusted any more end none of them. The task that
+publishes the tailnet state as a metric is not supervised.
 
 **The tradeoff (spec §2.1).** A core fault restarts the whole daemon: calls
 and streams in flight on this node are lost (their callers see the
@@ -3311,7 +3319,7 @@ daemon is one process by design; this is the price of that simplicity.
 
 **Fault injection (debug builds only).** Tests arm named fault points with
 `ENTANGLE_FAULT_INJECT=<point>[,<point>…]`: `maintenance` (panic in the
-maintenance loop), `maintenance-return` (it returns early), `rpc` (panic
+maintenance loop), `<task>-return` for each background loop above, `maintenance-return` (it returns early), `rpc` (panic
 handling a request), `broker` (panic in `grant_by_key`), `host-call` (panic in
 the `host-info` import). The hook exists only when `debug_assertions` are on;
 in a release build the variable has no effect.

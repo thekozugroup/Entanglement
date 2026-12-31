@@ -327,6 +327,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
                     metrics: registry.clone(),
                 })
                 .await;
+            supervisor.spawn_guarded("mesh-tailscale", tailscale.ended());
         }
     }
 
@@ -361,7 +362,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             worker_pool.clone(),
             dispatcher.worker_ttl,
         ));
-        supervisor.spawn("worker-reports", Arc::clone(&reports).run());
+        supervisor.spawn_guarded("worker-reports", Arc::clone(&reports).run());
         dispatcher = dispatcher.with_reports(reports);
     }
     // Measure the round trip to every live worker for placement (spec §7.3),
@@ -373,9 +374,8 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
                 worker_pool.clone(),
                 dispatcher.worker_ttl,
             );
-            tokio::spawn(prober.run(std::time::Duration::from_secs(
-                cfg.scheduler.rtt_probe_interval_secs,
-            )));
+            let every = std::time::Duration::from_secs(cfg.scheduler.rtt_probe_interval_secs);
+            supervisor.spawn_guarded("rtt-prober", prober.run(every));
         }
     }
     let dispatcher = Arc::new(dispatcher);
@@ -385,7 +385,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         config_dir.join(reputation_file::FILE),
         Arc::clone(dispatcher.verifier().reputation()),
     ));
-    supervisor.spawn("reputation-saver", Arc::clone(&reputation).run());
+    supervisor.spawn_guarded("reputation-saver", Arc::clone(&reputation).run());
 
     // ── 3c. Assemble shared DaemonState ──────────────────────────────────────
     // `[node] label` (spec §9.4), else the host name.
@@ -429,17 +429,23 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
                 if let Err(e) = d.start_announcing() {
                     tracing::warn!(error = %e, "mDNS announce failed — discovery disabled");
                 } else {
-                    if let Err(e) = d.spawn_browser() {
-                        tracing::warn!(error = %e, "mDNS browse failed — peer discovery degraded");
+                    match d.spawn_browser() {
+                        Ok(()) => supervisor.spawn_guarded("mdns-browser", d.browser_ended()),
+                        Err(e) => {
+                            tracing::warn!(error = %e, "mDNS browse failed — peer discovery degraded");
+                        }
                     }
                     let d = Arc::new(d);
                     daemon_state.set_discovery(d.clone());
                     // Announce the endpoint's key and address while it runs, so
                     // that trusted peers on the LAN can dial it.
-                    tokio::spawn(entangle_bin::mesh_iroh::announce_endpoint(
-                        d.clone(),
-                        iroh_endpoint.clone(),
-                    ));
+                    supervisor.spawn_guarded(
+                        "mesh-announcer",
+                        entangle_bin::mesh_iroh::announce_endpoint(
+                            d.clone(),
+                            iroh_endpoint.clone(),
+                        ),
+                    );
                     lan = Some(LanSource {
                         discovery: d,
                         routes: local_sightings.clone(),
@@ -455,7 +461,10 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
 
     // Without a remote transport there is nobody to feed.
     if servers.is_some() {
-        tokio::spawn(worker_feed.run(lan, worker_feed::REFRESH_INTERVAL));
+        supervisor.spawn_guarded(
+            "worker-feed",
+            worker_feed.run(lan, worker_feed::REFRESH_INTERVAL),
+        );
     }
 
     // ── 3e. Metrics endpoint (fails the start on a bad `[metrics]` section) ──
@@ -463,6 +472,9 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         entangle_bin::metrics_server::MetricsServer::start(&cfg.metrics, registry.clone())
             .await
             .context("starting the metrics endpoint")?;
+    if let Some(server) = &metrics_server {
+        supervisor.spawn_guarded("metrics-server", server.ended());
+    }
 
     // ── 3e'. Plugin state (spec §2.1): reload what was loaded before the
     // daemon stopped, through the normal load path, before serving RPC.

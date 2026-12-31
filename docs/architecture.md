@@ -106,7 +106,9 @@ A panic in the capability broker would kill the daemon. commits:
 > 70; the broker's grant-table updates are critical sections that always
 > exit; one plugin call (`Kernel::invoke` / `invoke_stream`) is contained
 > (`ENTANGLE-E0788`: that call fails, the daemon keeps running); and the
-> long-lived core tasks (RPC server, maintenance loop, scheduler servers) run
+> long-lived core tasks (RPC server, maintenance loop, scheduler servers, and
+> the background loops for discovery, the worker pool, probes, reports,
+> reputation, metrics and the tailnet) run
 > under a supervisor that exits with status 70 when one ends. Plugin state is
 > reconstructed from `~/.entangle/plugins.state.toml` through the full load
 > path. See `docs/operations.md` §22–§23.
