@@ -109,9 +109,9 @@ against Claude Code 2.1.357, Codex 0.180.0 and OpenCode 1.19.6.
   session config and refuses an entry with both a command and a URL, so the
   original entry is turned off and the gateway's is added next to it.
   `--allow` and `--deny` patterns with either name apply to it.
-* **Files are read up to 64 MiB** and must be regular files (or links to one).
-  Anything else stops the session, except for a file above the project, which
-  is only noted.
+* **Files are read up to 64 MiB** and must be regular files (or links to one);
+  the file of `--config` may be a pipe. Anything else stops the session, except
+  for a file above the project, which is only noted.
 * **A linked git work tree** uses the servers that Claude Code keeps for its
   main repository, when the repository's `.git/worktrees` knows the work tree.
 

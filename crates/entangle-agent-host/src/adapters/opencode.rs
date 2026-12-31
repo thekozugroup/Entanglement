@@ -34,8 +34,8 @@ use super::{
     gateway_route_url, Adapter, ConfigFormat, LaunchPlan, McpServerSpec, SandboxPaths, Snapshot,
 };
 use crate::discovery::{
-    duration, env_dir, file_context, home, read_optional, sent_env, Discovery, FoundServer,
-    Original, Scope, ServerSettings,
+    duration, env_dir, file_context, home, read_named, read_optional, sent_env, Discovery,
+    FoundServer, Original, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -463,7 +463,7 @@ impl Adapter for OpenCodeAdapter {
     }
 
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError> {
-        let bytes = read_optional(path)?.unwrap_or_default();
+        let bytes = read_named(path)?;
         let format = if path.extension() == Some("jsonc") {
             ConfigFormat::Jsonc
         } else {

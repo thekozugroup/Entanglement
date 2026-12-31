@@ -387,9 +387,13 @@ fn opencode_servers_read_the_documented_mcp_schema() {
     let src = dir.path().join("opencode.json");
     fs::write(&src, OPENCODE_SOURCE).unwrap();
     let s = AgentSession::with_adapter(isolated_opencode(dir.path()), Some(&utf8(&src))).unwrap();
+    // The gateway runs them with the references to the environment expanded;
+    // as declared, they keep them.
+    let servers = s.gateway_servers();
+    assert!(format!("{:?}", s.servers()["fs"]).contains("{env:PATH}"));
     let path = std::env::var("PATH").unwrap();
     assert_eq!(
-        s.servers().get("fs"),
+        servers.get("fs"),
         Some(&McpServerSpec::Stdio {
             command: "npx".into(),
             args: vec![
@@ -399,11 +403,10 @@ fn opencode_servers_read_the_documented_mcp_schema() {
             ],
             env: [("FS_TOKEN".to_string(), "secret-value".to_string())].into(),
         }),
-        "{:?}",
-        s.servers()
+        "{servers:?}"
     );
     assert_eq!(
-        s.servers().get("search"),
+        servers.get("search"),
         Some(&McpServerSpec::Http {
             url: "https://search.example/mcp".into(),
             headers: [(
@@ -414,10 +417,10 @@ fn opencode_servers_read_the_documented_mcp_schema() {
         })
     );
     assert!(
-        !s.servers().contains_key("off"),
+        !servers.contains_key("off"),
         "a disabled server is not started"
     );
-    assert_eq!(s.servers().len(), 2);
+    assert_eq!(servers.len(), 2);
 }
 
 #[test]

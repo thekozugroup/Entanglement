@@ -5,7 +5,7 @@ use super::{
     gateway_route_url, parse_server_entry, Adapter, ConfigFormat, LaunchPlan, McpServerSpec,
     SandboxPaths, Snapshot,
 };
-use crate::discovery::{read_optional, Discovery};
+use crate::discovery::{read_named, Discovery, Original};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::BTreeMap;
@@ -28,7 +28,15 @@ impl Adapter for CodexAdapter {
 
     fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
         let files = CodexFiles::from_env(source)?;
-        files.discover(&self.snapshot(&files.user)?)
+        let snapshot = match source {
+            Some(_) => self.snapshot(&files.user)?,
+            // Not named by the user: only a regular file is read.
+            None => Snapshot {
+                original_bytes: Original::read(&files.user, false)?.bytes,
+                format: ConfigFormat::Toml,
+            },
+        };
+        files.discover(&snapshot)
     }
 
     /// `$CODEX_HOME` (default `~/.codex`): the session's `CODEX_HOME` links every file of it except
@@ -50,7 +58,7 @@ impl Adapter for CodexAdapter {
     }
 
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError> {
-        let bytes = read_optional(path)?.unwrap_or_default();
+        let bytes = read_named(path)?;
         Ok(Snapshot {
             original_bytes: bytes,
             format: ConfigFormat::Toml,

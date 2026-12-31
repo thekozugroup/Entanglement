@@ -5,7 +5,7 @@ use super::{
     gateway_route_url, parse_server_entry, Adapter, ConfigFormat, LaunchPlan, McpServerSpec,
     SandboxPaths, Snapshot,
 };
-use crate::discovery::{env_dir, read_optional, Discovery};
+use crate::discovery::{env_dir, read_named, Discovery};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::{json, Value};
@@ -64,7 +64,7 @@ impl Adapter for ClaudeCodeAdapter {
     }
 
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError> {
-        let bytes = read_optional(path)?.unwrap_or_default();
+        let bytes = read_named(path)?;
         Ok(Snapshot {
             original_bytes: bytes,
             format: ConfigFormat::Json,

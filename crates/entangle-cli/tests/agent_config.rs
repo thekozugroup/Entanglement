@@ -410,7 +410,7 @@ fn a_deny_rule_holds_for_a_server_that_the_project_changes() {
     f.write("home/.codex/config.toml", &server);
     f.write(
         "repo/.codex/config.toml",
-        "[mcp_servers.s]\nstartup_timeout_sec = 90\n",
+        &format!("{server}startup_timeout_sec = 90\n"),
     );
     let args = ["--deny", "s/wipe", "--trust-project-servers"];
     let err = stderr(f.run("codex", &args).env("CALL", "wipe read"), true);
@@ -483,4 +483,18 @@ fn a_damaged_list_of_session_directories_does_not_stop_an_uninstall() {
         assert!(!left.exists(), "{args:?}: {err}");
     }
     assert!(!f.path("home/.entangle").exists());
+}
+
+/// The agent can write there, so it must not be able to make the next
+/// session wait forever.
+#[test]
+fn a_pipe_in_place_of_the_config_file_is_refused() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.path("home/.codex")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(f.path("home/.codex").join("config.toml"))
+        .status();
+    assert!(made.unwrap().success());
+    let err = stderr(&mut f.run("codex", &[]), false);
+    assert!(err.contains("is not a regular file"), "{err}");
 }
