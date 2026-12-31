@@ -64,6 +64,11 @@ impl TailnetSlots {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_runtime(&self, runtime: Arc<TailscaleRuntime>) {
+        self.runtime.set(Some(runtime));
+    }
+
     /// Stop the transport if it runs.
     pub async fn shutdown(&self) {
         if let Some(runtime) = self.runtime.get() {

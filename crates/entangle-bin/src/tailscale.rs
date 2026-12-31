@@ -345,7 +345,17 @@ pub async fn start(
         addr = %transport.local_addr(),
         "mesh.tailscale transport listening",
     );
+    Ok(run(transport, liveness, tasks, streams, workers))
+}
 
+/// Start the loops of a transport that listens.
+fn run(
+    transport: MeshTailscale,
+    liveness: LivenessHandle,
+    tasks: Option<Arc<RemoteTaskServer>>,
+    streams: Option<Arc<StreamServer>>,
+    workers: Option<Arc<WorkerFeed>>,
+) -> TailscaleRuntime {
     let (serve, serving) = watched(entangle_scheduler::serve_tailscale(
         transport.clone(),
         tasks,
@@ -358,12 +368,12 @@ pub async fn start(
         DISCOVERY_INTERVAL,
         workers,
     ));
-    Ok(TailscaleRuntime {
+    TailscaleRuntime {
         transport,
         liveness,
         tasks: vec![serve, discover],
         running: [serving, discovering],
-    })
+    }
 }
 
 #[cfg(test)]
@@ -540,6 +550,128 @@ mod version_tests {
             text.contains("ENTANGLE-E0891") && text.contains("1.50.0"),
             "{text}"
         );
+    }
+}
+
+/// The loops of the transport and what the daemon learns about their end.
+#[cfg(test)]
+mod ended_tests {
+    use super::*;
+    use crate::mesh_tailnet::TailnetSlots;
+    use entangle_mesh_tailscale::{
+        spawn_liveness, LivenessConfig, Observation, StatusSource, TailnetState, TokioClock,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A tailnet that can be taken down.
+    #[derive(Default)]
+    struct Tailnet {
+        down: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl StatusSource for Tailnet {
+        async fn observe(&self) -> Observation {
+            Observation {
+                state: if self.down.load(Ordering::Relaxed) {
+                    TailnetState::Stopped {
+                        reason: "NeedsLogin".into(),
+                    }
+                } else {
+                    TailnetState::Active
+                },
+                status: None,
+            }
+        }
+    }
+
+    async fn running(tailnet: Arc<Tailnet>) -> (TailnetSlots, Arc<TailscaleRuntime>) {
+        let cfg = MeshTailscaleConfig {
+            acl_mode: AclMode::TrustTailnet,
+            bind_ip: [127, 0, 0, 1].into(),
+            port: 0,
+            ..MeshTailscaleConfig::default()
+        };
+        let transport = MeshTailscale::start(&IdentityKeyPair::generate(), cfg)
+            .await
+            .unwrap();
+        let liveness = spawn_liveness(
+            tailnet,
+            Arc::new(TokioClock::default()),
+            LivenessConfig {
+                poll_interval: Duration::from_millis(10),
+                grace: Duration::ZERO,
+                ..LivenessConfig::default()
+            },
+        );
+        let runtime = Arc::new(run(transport, liveness, None, None, None));
+        let slots = TailnetSlots::default();
+        slots.set_runtime(Arc::clone(&runtime));
+        (slots, runtime)
+    }
+
+    const LONG: Duration = Duration::from_secs(30);
+
+    #[tokio::test]
+    async fn the_end_of_each_loop_is_noticed() {
+        type End = fn(&TailscaleRuntime);
+        let ends: [(&str, End); 3] = [
+            ("accept loop", |r| r.tasks[0].abort()),
+            ("discovery loop", |r| r.tasks[1].abort()),
+            ("liveness poller", |r| r.liveness.shutdown()),
+        ];
+        for (name, end) in ends {
+            let (slots, runtime) = running(Arc::default()).await;
+            let ended = slots.ended();
+            tokio::pin!(ended);
+            let early = tokio::time::timeout(Duration::from_millis(100), &mut ended).await;
+            assert!(early.is_err(), "{name}: nothing has ended yet");
+            end(&runtime);
+            let noticed = tokio::time::timeout(LONG, ended).await;
+            assert!(noticed.is_ok(), "{name}");
+            slots.shutdown().await;
+        }
+
+        // The accept loop returns by itself when its listener is closed.
+        let (slots, runtime) = running(Arc::default()).await;
+        runtime.transport.shutdown().await;
+        let noticed = tokio::time::timeout(LONG, slots.ended()).await;
+        assert!(noticed.is_ok(), "a loop that returns");
+    }
+
+    #[tokio::test]
+    async fn a_tailnet_that_goes_down_ends_no_loop() {
+        let tailnet = Arc::new(Tailnet::default());
+        let (slots, runtime) = running(Arc::clone(&tailnet)).await;
+        let ended = slots.ended();
+        tokio::pin!(ended);
+        let mut state = runtime.liveness.state();
+        let around = async {
+            for down in [false, true, false] {
+                tailnet.down.store(down, Ordering::Relaxed);
+                state.wait_for(|s| s.is_active() != down).await.unwrap();
+            }
+            // Time for the loops to react.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        tokio::select! {
+            () = &mut ended => panic!("no loop has ended"),
+            r = tokio::time::timeout(LONG, around) => r.expect("the poller sees the changes"),
+        }
+        slots.shutdown().await;
+        assert!(tokio::time::timeout(LONG, ended).await.is_ok());
+    }
+
+    /// Before the transport runs there is nothing that could end.
+    #[tokio::test]
+    async fn a_transport_that_does_not_start_has_not_ended() {
+        let slots = TailnetSlots::default();
+        let early = tokio::time::timeout(Duration::from_millis(100), slots.ended()).await;
+        assert!(early.is_err());
+        let ended = slots.ended();
+        drop(slots);
+        let early = tokio::time::timeout(Duration::from_millis(100), ended).await;
+        assert!(early.is_err(), "nobody can start it any more");
     }
 }
 
