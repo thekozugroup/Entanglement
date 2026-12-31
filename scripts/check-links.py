@@ -5,7 +5,10 @@
 
 The directory is the top of a git working tree; the default is the repository
 that holds this script. Every tracked `*.md` file is read, except those below
-a directory named in SKIPPED_DIRECTORIES.
+a directory named in SKIPPED_DIRECTORIES. The files are read as they are in
+the working tree. A tracked file that is missing there is no link target. A
+Markdown file that git does not track is named on stderr and not read: run
+`git add` first.
 
 Checked: a relative link or image has a tracked file, or a directory with
 tracked files, as its target, in the same upper and lower case, inside the
@@ -20,11 +23,13 @@ in a heading and anchors of headings written in HTML are not known; a branch
 name with a `/` in a GitHub link is read as a branch and a path.
 
 One line `file:line: message` for each problem, then one line with the numbers
-of files and links. Exit status: 0 no problem, 1 a problem or no link found.
+of files and links. Exit status: 0 no problem, 1 a problem or no link found,
+2 nothing was checked (wrong argument, no git, not the top of a working tree).
 """
 
 import bisect
 import html
+import os
 from pathlib import Path
 import posixpath
 import re
@@ -414,28 +419,58 @@ def trim_url(url):
     return url
 
 
+class Unusable(Exception):
+    """The directory cannot be checked."""
+
+
+def git(root, *arguments):
+    """Return the output of one git command in the directory `root`."""
+    try:
+        result = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True)
+    except FileNotFoundError:
+        raise Unusable("git is not installed or not in PATH") from None
+    if result.returncode:
+        reason = result.stderr.decode("utf-8", "replace").strip().partition("\n")[0]
+        raise Unusable(f"git cannot read `{root}`: {reason}")
+    return result.stdout.decode("utf-8", "surrogateescape")
+
+
+def directories_of(files):
+    """The directories that hold the files, with "" for the top."""
+    found = {""}
+    for path in files:
+        parts = path.split("/")[:-1]
+        found.update("/".join(parts[: n + 1]) for n in range(len(parts)))
+    return found
+
+
+def is_document(path):
+    return path.lower().endswith(".md") and not SKIPPED_DIRECTORIES & set(path.split("/")[:-1])
+
+
 class Repository:
     def __init__(self, root):
         self.root = root
-        listing = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z"], stdout=subprocess.PIPE, check=True
-        ).stdout.decode("utf-8", "surrogateescape")
-        self.files = {path for path in listing.split("\0") if path}
-        self.directories = {""}
-        for path in self.files:
-            parts = path.split("/")[:-1]
-            self.directories.update("/".join(parts[: n + 1]) for n in range(len(parts)))
+        top = git(root, "rev-parse", "--show-toplevel").removesuffix("\n")
+        if not os.path.samefile(top, root):
+            raise Unusable(f"`{root}` is not the top of its working tree, which is `{top}`")
+
+        def listed(*options):
+            return {path for path in git(root, "ls-files", "-z", *options).split("\0") if path}
+
+        tracked = listed()
+        self.files = tracked - listed("--deleted")
+        self.directories = directories_of(self.files)
+        # Tracked files and directories that the working tree does not have.
+        self.missing = (tracked | directories_of(tracked)) - self.files - self.directories
+        self.untracked = sorted(filter(is_document, listed("--others", "--exclude-standard")))
         self.any_case = {}
         for path in sorted(self.files | self.directories):
             self.any_case.setdefault(path.casefold(), path)
         self._documents = {}
 
     def documents(self):
-        return sorted(
-            path
-            for path in self.files
-            if path.lower().endswith(".md") and not SKIPPED_DIRECTORIES & set(path.split("/")[:-1])
-        )
+        return sorted(filter(is_document, self.files))
 
     def document(self, path):
         if path not in self._documents:
@@ -480,6 +515,8 @@ class Repository:
             if fragment and readme not in self.files:
                 return f"link `{target}`: `{path}` has no README.md that could hold the anchor"
             return self._check_anchor(target, readme, fragment)
+        if path in self.missing:
+            return f"link `{target}`: `{path}` is tracked but missing from the working tree"
         other = self.any_case.get(path.casefold())
         if other is not None:
             return f"link `{target}`: `{path}` differs in upper and lower case from `{other}`"
@@ -493,24 +530,28 @@ class Repository:
         return f"link `{target}`: `{path}` has no anchor `#{unquote(fragment)}`"
 
 
-def run(root):
+def run(repository):
     """Return (problems, files, links checked, links to other sites)."""
-    repository = Repository(root)
     problems = set()
     checked = external = 0
     files = repository.documents()
     for path in files:
         try:
             document = repository.document(path)
-            for line, target in document.links:
-                is_local, problem = repository.check(path, target)
-                checked += is_local
-                external += not is_local
-                if problem:
-                    problems.add((path, line, problem))
         except OSError as error:
-            problems.add((error.filename or path, 0, f"cannot be read: {error.strerror}"))
+            problems.add((path, 0, f"cannot be read: {error.strerror}"))
             continue
+        for line, target in document.links:
+            try:
+                is_local, problem = repository.check(path, target)
+            except OSError as error:  # the file that should hold the anchor
+                other = os.path.relpath(error.filename, repository.root)
+                is_local = True
+                problem = f"link `{target}`: `{other}` cannot be read: {error.strerror}"
+            checked += is_local
+            external += not is_local
+            if problem:
+                problems.add((path, line, problem))
         for line, label in document.undefined:
             checked += 1
             problems.add((path, line, f"reference `[{label}]` is not defined"))
@@ -518,10 +559,21 @@ def run(root):
 
 
 def main(arguments):
-    if len(arguments) > 1:
-        sys.exit("usage: check-links.py [directory]")
+    if "-h" in arguments or "--help" in arguments:
+        print(__doc__.strip())
+        return 0
+    if len(arguments) > 1 or any(argument.startswith("-") for argument in arguments):
+        print("usage: check-links.py [directory]", file=sys.stderr)
+        return 2
     root = Path(arguments[0]) if arguments else Path(__file__).resolve().parents[1]
-    problems, files, checked, external = run(root)
+    try:
+        repository = Repository(root)
+    except Unusable as error:
+        print(f"check-links.py: {error}", file=sys.stderr)
+        return 2
+    for path in repository.untracked:
+        print(f"{path}: not read, because git does not track it (git add)", file=sys.stderr)
+    problems, files, checked, external = run(repository)
     for path, line, message in problems:
         print(f"{path}:{line}: {message}")
     if not checked + external:

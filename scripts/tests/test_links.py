@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ SCRIPT = ROOT / "scripts" / "check-links.py"
 OWN = "https://github.com/thekozugroup/Entanglement"
 
 SUMMARY = re.compile(r"(\d+) files, (\d+) links checked, (\d+) links to other places not checked")
+NOTE = re.compile(r"(.+): not read, because git does not track it \(git add\)")
 
 # Each case: name, files (a text is dedented), problem lines, links checked,
 # links to other places.
@@ -343,16 +345,22 @@ class Links(unittest.TestCase):
     def git(self, root, *arguments):
         subprocess.run(["git", "-C", str(root), *arguments], env=self.env, check=True, timeout=60)
 
-    def run_script(self, *arguments):
-        """Return (exit status, problem lines, links checked, other links)."""
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), *arguments],
-            env=self.env,
+    def python(self, *arguments, **env):
+        return subprocess.run(
+            [sys.executable, *arguments],
+            env=self.env | env,
             capture_output=True,
             encoding="utf-8",
             timeout=120,
         )
-        self.assertEqual(result.stderr, "")
+
+    def run_script(self, *arguments):
+        """Return (exit status, problem lines, links checked, other links).
+        `self.unread` gets the files that the script named as not read."""
+        result = self.python(str(SCRIPT), *arguments)
+        notes = [NOTE.fullmatch(line) for line in result.stderr.splitlines()]
+        self.assertNotIn(None, notes, result.stderr)
+        self.unread = [note[1] for note in notes]
         *problems, last = result.stdout.splitlines()
         summary = SUMMARY.fullmatch(last)
         self.assertIsNotNone(summary, result.stdout)
@@ -364,14 +372,97 @@ class Links(unittest.TestCase):
                 root = self.repository(str(number), files)
                 status = 1 if problems else 0
                 self.assertEqual(self.run_script(str(root)), (status, problems, checked, external))
+                self.assertEqual(self.unread, [])
 
-    def test_an_untracked_file_is_no_target_and_is_not_read(self):
-        root = self.repository("r", {"a.md": "[x](b.md)\n"})
-        (root / "b.md").write_text("[y](no)\n")
+    def test_an_untracked_file_is_no_target_and_is_named_as_not_read(self):
+        root = self.repository("r", {"a.md": "[x](b.md)\n", ".gitignore": "ignored.md\n"})
+        for path in ["b.md", "new/c.md", "ignored.md", "vendor/d.md", "e.txt"]:
+            (root / path).parent.mkdir(exist_ok=True)
+            (root / path).write_text("[y](no)\n")
         self.assertEqual(
             self.run_script(str(root))[1],
             ["a.md:1: link `b.md`: `b.md` is not a tracked file or directory"],
         )
+        self.assertEqual(self.unread, ["b.md", "new/c.md"])
+
+    def test_a_tracked_file_that_is_missing_is_no_target(self):
+        root = self.repository(
+            "r",
+            {
+                "a.md": "[x](t.yml) [y](d) [z](docs/b.md#gone) [w](nope) [v][none]\n",
+                "t.yml": "",
+                "d/e": "",
+                "docs/b.md": "[not read](no)\n",
+            },
+        )
+        (root / "t.yml").rename(root / "u.yml")
+        (root / "d" / "e").unlink()
+        (root / "d").rmdir()
+        (root / "docs" / "b.md").unlink()
+        missing = "is tracked but missing from the working tree"
+        self.assertEqual(
+            self.run_script(str(root)),
+            (
+                1,
+                [
+                    f"a.md:1: link `d`: `d` {missing}",
+                    f"a.md:1: link `docs/b.md#gone`: `docs/b.md` {missing}",
+                    "a.md:1: link `nope`: `nope` is not a tracked file or directory",
+                    f"a.md:1: link `t.yml`: `t.yml` {missing}",
+                    "a.md:1: reference `[none]` is not defined",
+                ],
+                5,
+                0,
+            ),
+        )
+
+    def test_a_file_that_cannot_be_read_does_not_end_the_check(self):
+        root = self.repository("r", {"a.md": "[x](b.md#gone) [y](nope) [z][none]\n"})
+        (root / "b.md").symlink_to("nowhere")
+        self.git(root, "add", "--all")
+        self.assertEqual(
+            self.run_script(str(root))[:3],
+            (
+                1,
+                [
+                    "a.md:1: link `b.md#gone`: `b.md` cannot be read: No such file or directory",
+                    "a.md:1: link `nope`: `nope` is not a tracked file or directory",
+                    "a.md:1: reference `[none]` is not defined",
+                    "b.md:0: cannot be read: No such file or directory",
+                ],
+                3,
+            ),
+        )
+
+    def test_nothing_is_checked_without_the_top_of_a_working_tree(self):
+        root = self.repository("r", {"docs/a.md": "[x](../b.md)\n", "b.md": ""})
+        plain = self.work / "plain"
+        plain.mkdir()
+        cases = [
+            ("a directory below the top", [str(root / "docs")], {}, "is not the top of"),
+            ("no repository", [str(plain)], {}, "not a git repository"),
+            ("no such directory", [str(self.work / "none")], {}, "git cannot read"),
+            ("no git", [str(root)], {"PATH": str(plain)}, "git is not installed"),
+            ("an unknown option", ["--all"], {}, "usage:"),
+            ("two directories", [str(root), str(root)], {}, "usage:"),
+        ]
+        for name, arguments, env, message in cases:
+            with self.subTest(name):
+                # Without the ceiling, a repository around the temporary
+                # directory would be found.
+                result = self.python(
+                    str(SCRIPT), *arguments, GIT_CEILING_DIRECTORIES=str(self.work), **env
+                )
+                self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_help(self):
+        for option in ["-h", "--help"]:
+            with self.subTest(option):
+                result = self.python(str(SCRIPT), option)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertIn("check-links.py [directory]", result.stdout)
 
     def test_finding_no_link_is_a_failure(self):
         root = self.repository("r", {"a.md": "`[x](no)`\n"})
@@ -380,10 +471,49 @@ class Links(unittest.TestCase):
             (1, ["no link found: the documents or this script are broken"], 0, 0),
         )
 
-    def test_the_repository_has_no_broken_link(self):
-        status, problems, checked, _ = self.run_script()
-        self.assertEqual((status, problems), (0, []))
+    def assert_no_broken_link(self, *arguments):
+        status, problems, checked, _ = self.run_script(*arguments)
+        # A comparison of the lists would shorten them in the message.
+        self.assertEqual(status, 0, "\n".join(problems))
         self.assertGreater(checked, 0)
+
+    @unittest.skipUnless((ROOT / ".git").exists(), "this copy of the repository has no git data")
+    def test_the_repository_has_no_broken_link(self):
+        self.assert_no_broken_link()
+
+    def test_a_failure_names_every_problem(self):
+        root = self.repository("r", {"a.md": "".join(f"[x](no-{n})\n" for n in range(40))})
+        with self.assertRaises(AssertionError) as failure:
+            self.assert_no_broken_link(str(root))
+        for n in range(40):
+            self.assertIn(f"a.md:{n + 1}: link `no-{n}`", str(failure.exception))
+
+    def test_a_copy_without_git_data_skips_the_check_of_the_repository(self):
+        tests = self.work / "copy" / "scripts" / "tests"
+        tests.mkdir(parents=True)
+        shutil.copy(SCRIPT, tests.parent)
+        shutil.copy(__file__, tests)
+        result = self.python(
+            "-m",
+            "unittest",
+            "discover",
+            "--start-directory",
+            str(tests),
+            "-k",
+            "test_the_repository_has_no_broken_link",
+            PYTHONDONTWRITEBYTECODE="1",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("OK (skipped=1)", result.stderr)
+
+    def test_ci_lists_the_problems_also_after_a_failed_test(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        [step] = [
+            step
+            for step in workflow.split("\n      - ")
+            if "run: python3 scripts/check-links.py" in step
+        ]
+        self.assertIn("\n        if: ${{ !cancelled() }}\n", step)
 
 
 if __name__ == "__main__":

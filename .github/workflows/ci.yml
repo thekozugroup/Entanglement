@@ -202,6 +202,9 @@ jobs:
           python3 -m unittest discover --start-directory scripts/release/tests
           python3 -m unittest discover --start-directory scripts/tests
       - name: Check the links in the documents
+        # The tests above check this repository too. This step also runs after
+        # a failure there: its output has one line for each problem.
+        if: ${{ !cancelled() }}
         run: python3 scripts/check-links.py
       - name: Check the workflows
         env:
