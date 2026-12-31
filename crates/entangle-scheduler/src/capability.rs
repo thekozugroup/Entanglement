@@ -535,20 +535,6 @@ mod tests {
         );
     }
 
-    /// Collects what a subscriber writes.
-    #[derive(Clone, Default)]
-    struct Lines(Arc<parking_lot::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Lines {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[test]
     fn repeated_refusals_are_counted_but_logged_once_for_each_reason() {
         let worker = IdentityKeyPair::generate();
@@ -556,24 +542,17 @@ mod tests {
         let gate = CapabilityGate::for_identity(&worker)
             .unwrap()
             .with_metrics(reg.clone());
-        let lines = Lines::default();
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
+        let (lines, _guard) = crate::refusals::tests::Lines::capture();
         let peers = [3, 4].map(|n| PeerId::from_public_key_bytes(&[n; 32]));
-        tracing::subscriber::with_default(subscriber, || {
-            for _ in 0..20 {
-                for peer in peers {
-                    for token in [None, Some(&b"no token"[..])] {
-                        gate.check(peer, token, [0; 32], GatePath::Stream, 0)
-                            .unwrap_err();
-                    }
+        for _ in 0..20 {
+            for peer in peers {
+                for token in [None, Some(&b"no token"[..])] {
+                    gate.check(peer, token, [0; 32], GatePath::Stream, 0)
+                        .unwrap_err();
                 }
             }
-        });
-        let text = String::from_utf8(lines.0.lock().clone()).unwrap();
+        }
+        let text = lines.text();
         assert_eq!(text.lines().count(), 4, "{text}");
         for peer in peers {
             assert_eq!(text.matches(&peer.to_string()).count(), 2, "{text}");

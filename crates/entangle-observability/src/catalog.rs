@@ -88,6 +88,8 @@ pub mod names {
     pub const REMOTE_SERVE: &str = "entangle_remote_serve_total";
     /// Streams this node opened to peers, by `outcome` and `transport`.
     pub const REMOTE_STREAM_OPENS: &str = "entangle_remote_stream_opens_total";
+    /// Streams of peers that this node refused, by `reason` and `transport`.
+    pub const REMOTE_STREAM_REFUSALS: &str = "entangle_remote_stream_refusals_total";
     /// Capability-token checks on requests peers sent this node, by `path`
     /// (`task`, `stream`) and `outcome`
     /// ([`REMOTE_CAPABILITY_OUTCOMES`](super::REMOTE_CAPABILITY_OUTCOMES)).
@@ -559,6 +561,21 @@ pub fn remote_stream_open(reg: &Registry, outcome: &str, transport: &str) {
         "Streams opened to remote peers by outcome and transport",
         &[
             ("outcome", outcome),
+            ("transport", transport_label(transport)),
+        ],
+        1.0,
+    );
+}
+
+/// This node refused a stream of a peer, which arrived over `transport`,
+/// before its plugin ran. `reason` is one of the fixed reasons of the stream
+/// protocol.
+pub fn remote_stream_refusal(reg: &Registry, reason: &str, transport: &str) {
+    reg.inc_counter(
+        names::REMOTE_STREAM_REFUSALS,
+        "Streams of remote peers refused, by reason and transport",
+        &[
+            ("reason", reason),
             ("transport", transport_label(transport)),
         ],
         1.0,

@@ -2181,6 +2181,7 @@ scrape_configs:
 | `entangle_remote_dispatch_total` | counter | `outcome`, `transport` | Tasks this node sent to a peer: `ok`, `transport_error`, `output_too_large`, `error`, or `rejected_<code>` for a peer's refusal (`rejected_not_authorized`, `rejected_plugin_not_loaded`, ...). `transport` is the one that carried it (or was being tried when it failed): `local`, `tailscale`, `iroh`, or `none` when no transport had a route. |
 | `entangle_remote_serve_total` | counter | `outcome`, `transport` | Frames this node answered for peers: `ok`, `ack`, `report` (a capability report), or the refusal code (`not-authorized`, `plugin-not-loaded`, ...), and `abandoned` for a request whose sender was gone before it was answered. `transport` is the one the frame arrived on: `iroh` (which includes LAN dialling, `local` on the sender's side) or `tailscale`. |
 | `entangle_remote_stream_opens_total` | counter | `outcome` (`ok`, `transport_error`, `no_route`), `transport` | Streams this node opened to peers through the transport router (§20). |
+| `entangle_remote_stream_refusals_total` | counter | `reason` (`not-authorized`, `capability-required`, `plugin-not-loaded`, `busy`, ...), `transport` | Streams of peers that this node refused before the plugin ran. `transport` as for `entangle_remote_serve_total`. |
 | `entangle_integrity_verdicts_total` | counter | `policy`, `outcome` | One per `compute/dispatch`: `policy` is `none`, `deterministic`, `semantic-equivalent`, `trusted-executor` or `attested`; `outcome` is `accepted`, `rejected` (integrity refusal), `output_size_exceeded` or `failed` (placement/transport/execution). |
 | `entangle_integrity_spot_checks_total` | counter | `policy`, `outcome` (`confirmed`, `mismatch`, `inconclusive`, `skipped_saturated`, `skipped_no_checker`) | Layer-2 spot-checks (§11): finished re-runs by verdict (`mismatch` is an attestation failure, `ENTANGLE-E0319`), and sampled tasks that were not re-run. |
 | `entangle_integrity_spot_checks_inflight` | gauge | — | Spot-checks running right now (at most `[scheduler] spot_check_max_concurrent`). |
@@ -3770,8 +3771,16 @@ and the revocation set, and counts the outcome in
 
 The log gets one warning for each peer and reason at the first refusal, and
 then at most one a minute, whose `refusals` says how many it stands for. The
-counter counts every refusal. The same holds for requests of a peer that may
-not run work here (§21a), task or stream.
+same holds for requests of a peer that may not run work here (§21a), task or
+stream. Refusals after the last line of a peer are in the log only once this
+peer is refused again. When more than 1024 pairs of peer and reason are refused
+within a minute, the others get no line of their own, but one common line a
+minute that says how many they are. Peers that may not run work here (unknown
+ones, observers and revoked ones) are followed apart from those that may, so
+they never take the lines of the latter.
+The counters have every refusal at once: `entangle_remote_serve_total` those of
+tasks and `entangle_remote_stream_refusals_total` those of streams, whatever
+the reason, and `entangle_remote_capability_checks_total` those for the token.
 
 **When the token is attenuated, and late arrival.** The submitter
 attenuates its token per attempt, once that attempt's transport has
