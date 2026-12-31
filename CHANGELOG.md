@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-Covers the work since commit `43cdef5`, up to commit `834c4467` (895 non-merge commits). No release has been published.
+Covers the work since commit `43cdef5`, up to commit `a90809e4` (1056 non-merge commits). No release has been published.
 
 ### Changes that need action
 
@@ -138,6 +138,7 @@ Distribution and release
 - Release workflows: a tag builds each target twice and creates a signed draft; a separate manual run checks that the commit is on `main`, the CI results, current advisories and every file again, then publishes it. Linux programs need glibc 2.35 or later.
 - Acceptance scripts (`scripts/acceptance`) check the programs on a LAN, behind NAT, on a private tailnet, with a real Docker daemon, from a release archive, and in a virtual machine with systemd control groups; `docs/testing.md` describes them. CI also checks links and anchors in the Markdown files.
 - The direct dependencies of the trust layer are pinned to exact versions, and every CI build uses the committed lock files. CI checks with cargo-vet that every dependency in the root `Cargo.lock` has an imported audit or a recorded exemption. The project has no audit of its own yet, and an exemption is not a review.
+- The lock files of all plugins, examples and test fixtures have no known advisory. The prebuilt test components rebuild to the same bytes in any directory, and CI checks all of them.
 - A CI job records which acceptance proposition passed on which platform (`cargo xtask acceptance`). ATC-MAX-1 to ATC-MAX-3 are tested on Linux only. The job has not run on GitHub yet.
 - CI runs the tests of every catalog plugin and calls each of them once (`scripts/catalog-smoke.py`), and runs the tests that need multicast in a private network namespace (`scripts/ci/multicast-tests.sh`).
 - Maintainer checks `cargo xtask bus-factor`, `commit-share`, `maintainers-check` and `rotation-note-check`; a daily advisory check of all lockfiles; key ceremony and shutdown documents under `docs/governance/`.

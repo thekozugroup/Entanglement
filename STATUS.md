@@ -1,6 +1,6 @@
 # Status
 
-Snapshot of the code on `claude/pensive-darwin-8e8jd5` at commit `834c4467`.
+Snapshot of the code on `claude/pensive-darwin-8e8jd5` at commit `a90809e4`.
 `main` is still at `43cdef5`, the commit this work started from. Nothing is
 tagged or released.
 
@@ -8,24 +8,27 @@ tagged or released.
 
 | Commit | Check | Result |
 |---|---|---|
-| `834c4467` | formatting (`cargo fmt --check`) | clean |
-| `834c4467` | clippy, warnings are errors | clean |
-| `834c4467` | complete test suite (`cargo nextest`) | 3,419 passed, 0 failed, 8 skipped |
-| `834c4467` | the 7 skipped tests: they need multicast, and ran in a private network namespace | 7 passed |
-| `5e42a764` | `scripts/acceptance/lan.py`: LAN, devices behind NAT, a relay | 27 of 27 checks passed |
-| `5e42a764` | `scripts/acceptance/tailnet.py`: private tailnet | 17 of 17 checks passed |
-| `5e42a764` | `scripts/acceptance/docker-plugin.py`: the Docker plugin with a real Docker daemon | 12 of 12 checks passed |
-| `5e42a764` | `scripts/acceptance/release-archive.py`: programs from a release archive | 12 of 12 checks passed |
-| `834c4467` | doc tests | 5 passed, 0 failed, 4 ignored |
-| `834c4467` | rustdoc, warnings are errors | clean |
+| `a90809e4` | formatting (`cargo fmt --check`) | clean |
+| `a90809e4` | clippy, warnings are errors | clean |
+| `a90809e4` | complete test suite (`cargo nextest`) | 3,668 passed, 0 failed, 7 skipped |
+| `a90809e4` | the 7 skipped tests: they need multicast, and ran in a private network namespace | 7 passed |
+| `a90809e4` | `scripts/acceptance/lan.py`: LAN, devices behind NAT, a relay | 27 of 27 checks passed |
+| `a90809e4` | `scripts/acceptance/tailnet.py`: private tailnet | 17 of 17 checks passed |
+| `a90809e4` | `scripts/acceptance/docker-plugin.py`: the Docker plugin with a real Docker daemon | 12 of 12 checks passed |
+| `a90809e4` | `scripts/acceptance/release-archive.py`: programs from a release archive | 12 of 12 checks passed |
+| `a90809e4` | doc tests | 5 passed, 0 failed, 4 ignored |
+| `a90809e4` | rustdoc, warnings are errors | clean |
+| `a90809e4` | clippy for macOS on ARM and Intel and for Linux on ARM (compiled on Linux, not run) | clean |
+| `a90809e4` | `cargo deny` and `cargo vet` for the root `Cargo.lock` | passed |
 | `43cdef5` | complete test suite, for comparison | 624 passed, 0 failed, 28 ignored |
 
 What these numbers do not cover:
 
-- All results come from Linux. Continuous integration on macOS and on ARM has
-  not run on this branch.
-- Independent reviewers have read all merged work, except the last changes to documents
-  and tests. Their findings are corrected, apart from some of low severity.
+- All test results come from Linux on x86-64. For macOS and for Linux on ARM the code
+  was only compiled. Continuous integration has not run on this branch.
+- Independent reviewers have read all merged work, except the last small corrections and
+  the last changes to documents and tests. Their findings are corrected, apart from some
+  of low severity.
 - No test ran on several physical machines. Tests with two nodes run two daemons
   or two endpoints on one machine. The scripts in `scripts/acceptance`
   ([`docs/testing.md`](docs/testing.md)) use separate networks, a private tailnet and
@@ -35,12 +38,12 @@ What these numbers do not cover:
   step that calls it has not run on GitHub yet.
 - The machines that ran the complete test suite cannot put memory and process limits
   on a control group, so the tests of these limits pass there without testing them.
-  The tests for native plugins passed in an emulated virtual machine (Ubuntu 24.04,
-  Linux 6.8), in which the systemd unit ran too
+  They passed on earlier commits of the same day in an emulated virtual machine
+  (Ubuntu 24.04, Linux 6.8 and 7.0), in which the systemd unit ran too
   ([`docs/testing.md`](docs/testing.md#virtual-machine)).
 
 The trust footprint (`cargo xtask loc-budget`, CI job `trust-footprint`) is
-24,435 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust
+24,189 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust
 1.91.1.
 
 ## Acceptance matrix (architecture.md §16)
