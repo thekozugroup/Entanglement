@@ -1051,7 +1051,9 @@ same flags:
 | `--prefer <peer-id>` | `dispatch` only. This node before others that can run the task and have a free slot. Excludes no node; replicas and retries follow it too. May be repeated, up to 64. |
 
 `compute stream` runs on its `--peer`; there the flags only let that peer refuse
-the stream before it starts.
+the stream before it starts. Without a daemon, `--allow-local` compares the
+flags with the hardware of this machine and with `[compute.resources]` of its
+config file.
 
 **A node that lost the plugin** since its report answers `plugin-not-loaded`.
 In the same way a node that has the plugin as another component than the task

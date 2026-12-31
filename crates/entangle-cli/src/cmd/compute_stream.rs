@@ -91,7 +91,7 @@ use tokio::sync::watch;
 use crate::cmd::logs::escape_controls;
 use crate::cmd::plugins::allow_local;
 use crate::cmd::resource_args::ResourceArgs;
-use crate::cmd::trusted_executors;
+use crate::cmd::{this_node, trusted_executors};
 use crate::config;
 
 /// `entangle compute stream` flags.
@@ -846,15 +846,6 @@ fn with_notes(error: anyhow::Error, notes: &[String]) -> anyhow::Error {
     }
 }
 
-/// What this machine has, for a stream that runs in this process.
-fn this_node(identity: &IdentityKeyPair) -> anyhow::Result<Offer> {
-    let hardware = entangle_mesh_local::hardware::detect();
-    let peer = PeerId::from_public_key_bytes(identity.public().as_bytes());
-    let mut node = entangle_bin::capabilities::describe(peer, "this node", &hardware);
-    node.custom = trusted_executors::compute_policy()?.custom;
-    Ok(Offer::new(node))
-}
-
 async fn run_local(a: &StreamArgs, task: &StreamingTask, plugin: &PluginId) -> anyhow::Result<()> {
     let keyring = Keyring::load(&config::keyring_path())?;
     // The same config-honouring kernel as `compute dispatch --allow-local`:
@@ -880,6 +871,7 @@ async fn run_local(a: &StreamArgs, task: &StreamingTask, plugin: &PluginId) -> a
     // The executor is this node (its identity signs the chunks); the
     // submitter end is a throwaway key the in-process executor admits.
     let executor = node_identity()?.unwrap_or_else(IdentityKeyPair::generate);
+    let node = this_node::describe(PeerId::from_public_key_bytes(executor.public().as_bytes()))?;
     let submitter = IdentityKeyPair::generate();
     let submitter_id = PeerId::from_public_key_bytes(submitter.public().as_bytes());
     let server = StreamServer::new(
@@ -887,7 +879,7 @@ async fn run_local(a: &StreamArgs, task: &StreamingTask, plugin: &PluginId) -> a
         Arc::new(StaticAllowlist::new().allow(submitter_id)),
         executor.clone(),
     )
-    .with_offer(this_node(&executor)?);
+    .with_offer(Offer::new(node));
     let (sub_io, exec_io) = entangle_mesh_iroh::duplex_pair(
         *submitter.public().as_bytes(),
         *executor.public().as_bytes(),

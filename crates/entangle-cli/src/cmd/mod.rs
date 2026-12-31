@@ -46,6 +46,7 @@ pub mod scaffold;
 pub mod security;
 pub mod shell_history;
 pub mod source_git;
+pub(crate) mod this_node;
 pub mod trace;
 pub(crate) mod trusted_executors;
 pub mod ui;

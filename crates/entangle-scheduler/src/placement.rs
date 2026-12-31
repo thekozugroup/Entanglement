@@ -227,7 +227,9 @@ impl std::fmt::Display for Exclusion {
             Self::GpuBackend { have, need } => write!(f, "GPU is {have:?}, {need:?} asked"),
             Self::Npu => f.write_str("no such NPU"),
             Self::Custom { name, have, need } => write!(f, "{have} {name}, {need} asked"),
-            Self::OtherComponent => f.write_str("the plugin is loaded there as another component"),
+            Self::OtherComponent => {
+                f.write_str("the plugin is loaded there as another component (ENTANGLE-E0214)")
+            }
             Self::PluginMissing => f.write_str("plugin not loaded"),
             Self::PluginKind { stream: true } => f.write_str("the plugin is not a stream plugin"),
             Self::PluginKind { stream: false } => f.write_str("the plugin is a stream plugin"),

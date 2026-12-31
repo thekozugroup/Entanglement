@@ -8,10 +8,8 @@
 //! The local kernel starts empty, so the task plugin is loaded first from its
 //! signed package (`--plugin-dir`, default `~/.entangle/plugins/<name>`).
 //!
-//! Phase 1 note: the daemon's WorkerPool is empty — dispatches with zero
-//! resource requirements fall back to local kernel execution. Tasks that
-//! specify non-zero resources will fail until the pool is populated via
-//! mesh-local advertisement.
+//! This process knows no other node: the task runs if this machine has what the
+//! task asks for (`this_node`), and is refused otherwise.
 //!
 //! `--integrity semantic-equivalent` replicates the task and compares the
 //! outputs pairwise with a signed metric component (spec §7.5). The metric
@@ -31,7 +29,7 @@ use entangle_rpc::{
     Client as RpcClient, RpcError,
 };
 use entangle_runtime::Kernel;
-use entangle_scheduler::{Dispatcher, SubmitError, WorkerPool, Workload};
+use entangle_scheduler::{Dispatcher, NodeCapabilities, SubmitError, WorkerPool, Workload};
 use entangle_signing::Keyring;
 use entangle_types::{
     peer_id::PeerId,
@@ -45,7 +43,7 @@ use crate::cmd::logs::{escape_controls, task_error};
 use crate::cmd::plugin_ref::{self, PluginRef};
 use crate::cmd::plugins::{allow_local, OutputSink};
 use crate::cmd::resource_args::ResourceArgs;
-use crate::cmd::trusted_executors;
+use crate::cmd::{this_node, trusted_executors};
 use crate::config;
 use crate::daemon_not_running_error;
 
@@ -683,7 +681,9 @@ async fn dispatch_local(a: &DispatchArgs, params: ComputeDispatchParams) -> anyh
         );
     }
 
-    let dispatcher = Dispatcher::new(WorkerPool::new(), kernel, trusted_executors::own_id());
+    let me = trusted_executors::own_id();
+    let node = NodeCapabilities::new(kernel.clone(), this_node::describe(me)?);
+    let dispatcher = Dispatcher::new(WorkerPool::new(), kernel, me).with_local(Arc::new(node));
 
     // Map integrity.
     let integrity_policy = match params.integrity.clone() {

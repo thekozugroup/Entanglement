@@ -320,6 +320,50 @@ fn allow_local_dispatch_checks_the_component_and_the_trusted_list() {
     assert_eq!(result["chosen_peer"], own.to_hex());
 }
 
+/// Without the daemon a task that asks for resources runs if this machine has
+/// them, and is refused otherwise.
+#[test]
+fn allow_local_dispatch_compares_the_resources_with_this_machine() {
+    let tmp = TempDir::new().unwrap();
+    let pkg = tmp.path().join("pkg");
+    let id = install_hello(&tmp, &pkg);
+    let run = |flags: &[&str]| {
+        let mut cmd = entangle(&tmp);
+        cmd.args(["--allow-local", "compute", "dispatch", &id])
+            .args(["--input", "world", "--plugin-dir"])
+            .arg(&pkg)
+            .args(flags);
+        cmd.assert()
+    };
+    run(&["--cpu-cores", "0.5"])
+        .success()
+        .stdout(predicate::str::contains("Hello, world!"));
+    run(&["--cpu-cores", "1000000"])
+        .failure()
+        .stderr(predicate::str::contains("CPU cores, 1000000 asked"));
+
+    let licence = ["--resource", "licence=1"];
+    run(&licence)
+        .failure()
+        .stderr(predicate::str::contains("0 licence, 1 asked"));
+    std::fs::write(
+        tmp.path().join(".entangle/config.toml"),
+        "[compute.resources]\nlicence = 1\n",
+    )
+    .unwrap();
+    run(&licence).success();
+    // The replicas of a replicated task run here as well.
+    run(&[
+        "--resource",
+        "licence=1",
+        "--integrity",
+        "deterministic",
+        "--replicas",
+        "2",
+    ])
+    .success();
+}
+
 /// `--raw` and `--output-file` deliver the output bytes alone; the report
 /// moves to stderr.
 #[test]
