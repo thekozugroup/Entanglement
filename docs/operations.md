@@ -490,9 +490,10 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0876` | The daemon refused to change the tier ceiling: a hot reload or another change of the ceiling did not finish within 10 s; nothing was changed, retry (§16). |
 | `ENTANGLE-E0877` | `entangle security set-max-tier` / `config reload` refused: the running daemon does not save the ceiling itself (it is older than the CLI). Restart the daemon and run the command again; nothing was changed (§16). |
 | `ENTANGLE-E0878` | The daemon is stopped and `plugins.state.toml` cannot be read, so the affected plugins are unknown; nothing was changed (§16). |
+| `ENTANGLE-E0879` | `entangle plugins disable` refused: a daemon uses this state directory but does not serve `~/.entangle/sock` (it is starting, or was started with another `--socket`), so it has read the list already; nothing was changed (§16). |
 | `ENTANGLE-E0880` | `entangle config set/get/unset`: unknown key (the message lists the keys of that section), or a key managed by another command (`wrappers.install`, `plugins.disabled`) (§26). |
 | `ENTANGLE-E0881` | `entangle config set`: the value does not have the key's type (out of range, not a transport, not an address, ...); nothing was written (§26). |
-| `ENTANGLE-E0882` | The daemon would refuse the `config.toml` (its parser, the start-up checks of `[logs]`, `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`). `entangle config set/unset` writes nothing (§26), `config validate` fails, and `entangle doctor` fails its `config` check (§4). |
+| `ENTANGLE-E0882` | The daemon would refuse the `config.toml` (its parser, the start-up checks of `[logs]`, `[metrics]`, `[telemetry.otlp]`, `[mesh]` routing, the addresses in `[scheduler]` and `[mesh.tailscale]`, or `multi_node = true` with no paired peer, `ENTANGLE-E0050`). `entangle config set/unset` and `security set-max-tier` write nothing (§26, §16), `config validate` fails, and `entangle doctor` fails its `config` check (§4). |
 | `ENTANGLE-E0883` | `entangle init` / `install`: input ended before a question was answered; use `--headless` and flags (§27). |
 | `ENTANGLE-E0884` | `entangle init`: a bad flag (unknown `--transport`, invalid `--label`), or the active Tailscale profile is not the one confirmed with `--tailscale-profile` / at the prompt (exit 64) (§27). |
 | `ENTANGLE-E0885` | `entangle keys gen`: the label is not a safe file name, or a key with that label exists (never overwritten) (§31). |
@@ -2195,8 +2196,11 @@ installed manifest under `~/.entangle/plugins/`, or from the tier recorded in
 `audit.log` when the lowering disabled it) is above the current
 `max_tier_allowed`; raise the ceiling first. A plugin whose tier cannot be
 found on disk is enabled, and the load re-checks the ceiling
-(`ENTANGLE-E0043`). The daemon does not load plugins at startup, so re-load an
-enabled plugin explicitly.
+(`ENTANGLE-E0043`). A plugin that was disabled when the daemon started was not
+restored (§23), so load an enabled plugin explicitly. `disable` waits up to 5
+seconds for a daemon that is starting, because it has read the list already. If a
+daemon uses this state directory but does not serve `~/.entangle/sock`, `disable`
+changes nothing and fails with `ENTANGLE-E0879`.
 
 The Wasm runtime is capped at tier 3, so in practice the plugins a lowering to
 3 affects are native (tier 4–5) plugins; a lowering to 1 or 2 can also affect

@@ -12,6 +12,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 mod cmd;
 mod config;
 mod identity;
+mod daemon;
 
 use entangle_bin::configedit;
 

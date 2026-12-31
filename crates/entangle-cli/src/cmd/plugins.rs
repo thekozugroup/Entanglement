@@ -401,7 +401,7 @@ pub async fn run(args: PluginsArgs) -> anyhow::Result<()> {
             force,
         }),
         PluginsCmd::Enable { plugin_id } => enable_plugin(&plugin_id),
-        PluginsCmd::Disable { plugin_id } => disable_plugin(&plugin_id),
+        PluginsCmd::Disable { plugin_id } => disable_plugin(&plugin_id).await,
         PluginsCmd::Build {
             dir,
             key,
@@ -936,8 +936,23 @@ fn parse_plugin_id(raw: &str) -> anyhow::Result<PluginId> {
     })
 }
 
-fn disable_plugin(raw: &str) -> anyhow::Result<()> {
+async fn disable_plugin(raw: &str) -> anyhow::Result<()> {
+    use crate::daemon::{find_daemon, Daemon};
     let id = parse_plugin_id(raw)?.to_string();
+    // A running daemon reads the list before each load. One that is starting
+    // has read it already and is loading the plugins of its last run.
+    // Which answer it gives does not matter, so a busy one is good enough.
+    let client = rpc_client();
+    let listens = || async {
+        match client.version().await {
+            Err(e @ RpcError::DaemonNotRunning(_)) => Err(e),
+            _ => Ok(()),
+        }
+    };
+    let _no_daemon_starts = match find_daemon(listens).await? {
+        Daemon::Running(()) => None,
+        Daemon::Stopped(lock) => Some(lock),
+    };
     let ((), changed) = crate::configedit::ConfigDoc::update(&config::config_path(), |doc| {
         doc.add_to_str_array("plugins", "disabled", &id)
     })?;
