@@ -1,16 +1,16 @@
 use crate::{
     cache::{FileCache, MAX_FILE_BYTES},
     errors::PeerStoreError,
+    last_seen::{Times, LAST_SEEN_FILE},
     peer::{TrustLevel, TrustedPeer},
 };
 use entangle_fsutil::{read_state_file, write_private_atomically, FileLock};
 use entangle_types::peer_id::PeerId;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, MutexGuard, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 /// On-disk TOML envelope.  Uses `[[peer]]` array-of-tables for readability.
 #[derive(Default, Serialize, Deserialize)]
@@ -20,7 +20,7 @@ struct DiskFormat {
 }
 
 /// Every peer on the allowlist, by id.
-type PeerMap = HashMap<PeerId, TrustedPeer>;
+pub(crate) type PeerMap = HashMap<PeerId, TrustedPeer>;
 
 /// Thread-safe, optionally-persistent peer allowlist.
 ///
@@ -37,8 +37,8 @@ pub struct PeerStore {
 }
 
 enum Backing {
-    /// In-memory only (useful in tests).
-    Memory(RwLock<Arc<PeerMap>>),
+    /// In-memory only (useful in tests), with the last-seen times.
+    Memory(RwLock<Arc<PeerMap>>, Mutex<Times>),
     File(FileCache<PeerMap>),
 }
 
@@ -46,7 +46,7 @@ impl PeerStore {
     /// Create an in-memory-only store (no persistence).
     pub fn new() -> Self {
         Self {
-            backing: Arc::new(Backing::Memory(RwLock::default())),
+            backing: Arc::new(Backing::Memory(RwLock::default(), Mutex::default())),
         }
     }
 
@@ -74,7 +74,7 @@ impl PeerStore {
     /// The backing file, if persistent.
     pub fn path(&self) -> Option<&Path> {
         match &*self.backing {
-            Backing::Memory(_) => None,
+            Backing::Memory(..) => None,
             Backing::File(file) => Some(file.path()),
         }
     }
@@ -82,7 +82,7 @@ impl PeerStore {
     /// The allowlist as it is now, or [`PeerStoreError::Unusable`].
     pub(crate) fn current(&self) -> Result<Arc<PeerMap>, PeerStoreError> {
         match &*self.backing {
-            Backing::Memory(map) => Ok(Arc::clone(&map.read())),
+            Backing::Memory(map, _) => Ok(Arc::clone(&map.read())),
             Backing::File(file) => file.current(),
         }
     }
@@ -189,26 +189,22 @@ impl PeerStore {
         })
     }
 
-    /// Update `last_seen_at` for `peer_id` to the current Unix second.
-    ///
-    /// No-ops (without error) if the peer is not in the store.
-    pub fn touch_last_seen(&self, peer_id: &PeerId) -> Result<(), PeerStoreError> {
-        self.locked_mutate(|map| {
-            if let Some(entry) = map.get_mut(peer_id) {
-                entry.last_seen_at = Some(
-                    SystemTime::now()
-                        .duration_since(SystemTime::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0),
-                );
-            }
-            Ok(())
-        })
-    }
-
     // ------------------------------------------------------------------
     // Private helpers
     // ------------------------------------------------------------------
+
+    /// Where the last-seen times are kept; `None` for a store without a file.
+    pub(crate) fn last_seen_path(&self) -> Option<PathBuf> {
+        Some(self.path()?.with_file_name(LAST_SEEN_FILE))
+    }
+
+    /// The last-seen times of a store without a file.
+    pub(crate) fn memory_times(&self) -> Option<MutexGuard<'_, Times>> {
+        match &*self.backing {
+            Backing::Memory(_, times) => Some(times.lock()),
+            Backing::File(_) => None,
+        }
+    }
 
     /// Run a read-modify-write and persist it.
     ///
@@ -223,7 +219,7 @@ impl PeerStore {
         F: FnOnce(&mut PeerMap) -> Result<R, PeerStoreError>,
     {
         let path = match &*self.backing {
-            Backing::Memory(map) => return f(Arc::make_mut(&mut map.write())),
+            Backing::Memory(map, _) => return f(Arc::make_mut(&mut map.write())),
             Backing::File(file) => file.path(),
         };
         if let Some(parent) = path.parent() {
@@ -407,18 +403,6 @@ mod tests {
             assert!(names.contains("beta"));
             assert!(names.contains("gamma"));
         }
-    }
-
-    #[test]
-    fn touch_last_seen_updates_field() {
-        let store = PeerStore::new();
-        let peer = make_peer(20, "dave");
-        let id = peer.peer_id;
-        store.add(peer).unwrap();
-
-        assert!(store.get(&id).unwrap().last_seen_at.is_none());
-        store.touch_last_seen(&id).unwrap();
-        assert!(store.get(&id).unwrap().last_seen_at.is_some());
     }
 
     #[test]

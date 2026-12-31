@@ -119,6 +119,10 @@ pub async fn mesh_report(
                 .since
                 .and_then(|t| SystemTime::now().duration_since(t).ok())
                 .map(|d| d.as_secs()),
+            since_unix_secs: snap
+                .since
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()),
             transitions: snap.transitions,
             candidates: ts.transport.candidates().len(),
         }
@@ -356,6 +360,11 @@ fn route_of(router: &TransportRouter, peer: &PeerId) -> DiagRoute {
             .and_then(|r| SystemTime::now().duration_since(r.at).ok())
             .map(|d| d.as_secs()),
         overridden: router.policy().has_override(peer),
+        unanswered: router
+            .unanswered(peer)
+            .iter()
+            .map(|k| k.as_str().to_owned())
+            .collect(),
     }
 }
 

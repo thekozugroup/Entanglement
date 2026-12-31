@@ -371,6 +371,10 @@ pub struct DiagTailscale {
     /// Seconds since the last confirmed transition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_secs: Option<u64>,
+    /// When the daemon confirmed that transition, in seconds since the Unix
+    /// epoch. For the state found at its start, when it first confirmed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_unix_secs: Option<u64>,
     /// Confirmed transitions so far.
     #[serde(default)]
     pub transitions: u64,
@@ -429,6 +433,9 @@ pub struct DiagWorker {
     /// What the last question for a report came to: `current`, `unsupported`,
     /// `other-version`, `not-authorized`, `failed`, or `none` (not asked).
     pub report: String,
+    /// The seconds since that question ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_age_secs: Option<u64>,
     /// The age of the last report.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report_age_secs: Option<u64>,
@@ -476,6 +483,10 @@ pub struct DiagRoute {
     /// Whether a per-peer override (`[mesh.overrides]`) decides the order.
     #[serde(default)]
     pub overridden: bool,
+    /// Transports whose last try for this peer got no answer: no connection,
+    /// or nothing came back. Probes are not counted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unanswered: Vec<String>,
 }
 
 /// Result of the `diag/mesh` RPC method.

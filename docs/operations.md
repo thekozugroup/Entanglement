@@ -254,6 +254,7 @@ world-writable path like `/tmp`).
 | `~/.entangle/aot/` | AOT compilation cache: `cache.key` (32-byte per-node MAC key), `<key>.cwasm` (compiled component) + `<key>.meta` (sidecar with its keyed MAC). See §24. | `0700` directory, `0600` files | Created that way by the daemon; a directory or key file with group/other bits or another owner disables the cache (`ENTANGLE-E0786`); an entry file with them is refused and deleted. |
 | `~/.entangle/plugins.state.toml` | Plugins loaded at shutdown, reloaded at the next start (§23). | `0600` | Written atomically (temp file + rename) with mode `0600` on every load, unload and reload. |
 | `~/.entangle/reputation.toml` | What this node observed about the results of its peers (§11, "Reputation"). Not part of a backup; a missing file only means that nothing was observed yet. An older daemon ignores it. | `0600` | Written atomically (temp file + rename) with mode `0600`, 5 s after a change and when the daemon stops. |
+| `~/.entangle/last-seen.toml` | When each paired peer last answered a request of this node (§29, `LAST SEEN`). Grants nothing. Not part of a backup; a missing or damaged file only means that no time is known. | `0600` | Written atomically (temp file + rename) with mode `0600`, by the daemon, at most once a minute. |
 | `~/.entangle/publishers/` | Publisher keypairs from `entangle keys gen` (`<label>.key` PEM, `<label>.pub` hex), §31. | `0700` dir, `0600` keys | Created with the mode applied at creation; an existing key is never overwritten. |
 | `~/.entangle/pairing-attempts.json` | The last 20 `entangle pair` attempts (what was tried, the outcome; no codes or tokens), read by `entangle diag pair` (§28). | `0600` | Written atomically by `entangle pair`. |
 | `~/.entangle/agent-host/install-checksums.json` | SHA-256 of your own agent config files at `entangle install`, verified by `entangle uninstall` (§30). | `0600` | Written atomically by `entangle install`. |
@@ -1924,6 +1925,7 @@ This node
 
 Trusted peers (2)
   desk  7a21…  [trusted]
+    reachability: local, iroh
     mdns       192.168.1.31:41641  sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
     iroh       192.168.1.31:41641  address book ([scheduler] peers)  rtt 3.2 ms
     route: local -> iroh  (last used: local, 12s ago)
@@ -1939,12 +1941,17 @@ Probe: 1 of 2 trusted peer(s) answered
 
 `--json` prints the daemon's structured report (the `diag/mesh` RPC result).
 The report lists configured vs running transports, this node's endpoint
-addresses, the tailnet state (state, reason, time in state, candidate count)
+addresses, the tailnet state (state, reason, when it began, time in state,
+candidate count; "began" is when the daemon confirmed the state, which for the
+state found at its start is shortly after that start)
 when `mesh.tailscale` runs, and for every paired peer (trusted or observer,
 not revoked) each path a transport currently knows: an mDNS sighting, an iroh address-book entry
 (`[scheduler] peers`), a tailscale candidate. Untrusted mDNS sightings are only
 counted. When `peers.toml` cannot be used, the report says why
 (`peer_store_error` in the JSON) and lists no peer.
+
+A `reachability:` line says which transports are reachable, only configured or
+not reachable, by the rule of `entangle mesh routes` (§29).
 
 Each trusted peer also has a `route:` line: the transports remote dispatch
 would try for it right now, in order (§20), the transports it would skip and
@@ -3323,7 +3330,8 @@ supervisor: if one returns
 daemon logs `ENTANGLE-E0787` with the task's name and exits 70. The background
 loops are the worker feed (`worker-feed`), the questions for capability reports
 (`worker-reports`), the round-trip probes (`rtt-prober`), the saving of
-reputations (`reputation-saver`), the mDNS browser and announcement
+reputations (`reputation-saver`), the keeping of the times at which peers last
+answered (`last-seen`), the mDNS browser and announcement
 (`mdns-browser`, `mesh-announcer`), the metrics endpoint (`metrics-server`) and
 the listener, discovery and liveness loops of the tailnet (`mesh-tailscale`). A
 transport that does not start, a tailnet that goes down and an endpoint that
@@ -3817,7 +3825,53 @@ as `local`, an address-book entry as `iroh`, a tailnet candidate as
 is shown as `NOT REACHABLE (seen: ...)`: an mDNS sighting without an address
 to dial (the peer trusts nobody yet), or a transport the peer's `[mesh.overrides]` entry leaves out (the row then
 says `route set by [mesh.overrides]`, and the hint names `entangle config get`
-/ `unset mesh.overrides.<peer-id>`). Also: the transport the router tries
+/ `unset mesh.overrides.<peer-id>`). An observer gets no work, so the router
+plans no route for it (the `skipped` lines say so). Its paths count when the
+transport runs here and its route policy (`[mesh.overrides]`) allows it.
+
+A path alone is not a connection. Without `--probe` a transport is reachable
+only when a request to the peer was answered over it in the last 180 s (the
+daemon asks a trusted peer for its capability report about every 20 s and
+measures its round trip once a minute), or when the peer is a tailnet
+candidate, which answered discovery. Otherwise an address-book entry or an
+mDNS sighting is shown as `configured: iroh (no contact)` (`configured` in the
+JSON). The daemon asks an observer nothing, so only `--probe` shows an
+observer's address-book entry or sighting as reachable.
+
+A try that got no answer counts against its own transport only. That
+transport is left out of the reachable and configured lists and named in a
+`last try failed:` line (`failed` in the JSON), until a request over it is
+answered. A transport that was not tried keeps what is known about it. When the
+last report question failed, no request was answered after it and the daemon
+names no transport, all of them are left out. A task that ran out of its time
+does not count, and probes are not counted. The record is not kept over a
+restart of the daemon. A transport that stands behind one that answers is tried
+again only when that one fails to connect, so its line can be old. A peer that
+stops answering stays reachable until a try fails.
+
+Two cases make a peer not reachable:
+
+- `NOT REACHABLE (last try failed)`: the last try over every transport the
+  router would use got no answer (no connection, or nothing came back after the
+  request was sent).
+- `NOT REACHABLE (that peer does not accept work from this node)` or
+  `(that peer speaks another protocol version)`: the peer answered the report
+  question that way (`refusal` in the JSON). The daemon asks such a peer again
+  after 10 minutes; `--probe` asks at once, and with it `(that peer refused the
+  request)` can also appear.
+
+The table also shows the short fingerprint of this node and of each peer, marks
+an observer with `(observer)` (nothing marks a device as a control surface),
+and has a `LAST SEEN` column: how long ago the peer last answered a request or,
+with `--probe`, the probe. The daemon writes the time of the last answered
+request to `~/.entangle/last-seen.toml`, in steps of at least 5 minutes, so it
+is still known after a restart and without a daemon. Probes are not stored, and
+requests that the peer sends to this node are not counted. The daemon never
+writes `peers.toml` for this; a `last_seen_at` in that file is read too. A time
+that is ahead of the clock is ignored. When `last-seen.toml` cannot be written,
+the daemon logs a warning once, and `LAST SEEN` is not kept over a restart.
+
+Also: the transport the router tries
 first and the order, the transport last used, and — when none can reach it —
 a prescriptive hint: the
 literal `entangle config set mesh.<transport>.enabled true` for each transport

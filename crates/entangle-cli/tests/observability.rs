@@ -59,6 +59,7 @@ fn sample_report() -> DiagMeshResult {
             state: "stopped".into(),
             reason: Some("NeedsLogin".into()),
             since_secs: Some(5),
+            since_unix_secs: None,
             transitions: 1,
             candidates: 0,
         }),

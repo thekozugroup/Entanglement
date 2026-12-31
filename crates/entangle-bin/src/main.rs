@@ -378,6 +378,13 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             supervisor.spawn_guarded("rtt-prober", prober.run(every));
         }
     }
+    // `last_seen_at` of the peers, for `entangle mesh routes` after a restart.
+    if let Some(remote) = dispatcher.remote() {
+        supervisor.spawn_guarded(
+            "last-seen",
+            entangle_bin::last_seen::run(Arc::clone(remote.router()), peer_store.clone()),
+        );
+    }
     let dispatcher = Arc::new(dispatcher);
 
     // What earlier runs observed about the peers, before any task is placed.
