@@ -141,12 +141,13 @@ pub fn other_inputs(
                 std::fs::read(&real).with_context(|| format!("reading {}", real.display()))?;
             format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
         };
-        // The place of the file depends on the checkout; its name does not.
+        // The place of the file depends on the checkout; its name does not,
+        // unless it is a directory that holds the source, such as the
+        // checkout itself.
         let name = input
             .file_name()
-            .or(real.file_name())
-            .unwrap_or_default()
-            .to_string_lossy()
+            .filter(|_| !dirs.iter().any(|d| d.starts_with(&real)))
+            .map_or("..".into(), |n| n.to_string_lossy())
             .into_owned();
         entries.insert((name, digest));
         paths.insert(real);
@@ -308,6 +309,18 @@ mod tests {
         assert!(of(&["../common"]).digest.is_some());
         write(&top.join("common/a.rs"), "two");
         assert_ne!(of(&["../common/a.rs"]).digest, outside.digest);
+
+        // The directory that holds the project has no name of its own.
+        let above = |checkout: &str, input: &str| {
+            let project = top.join(checkout).join("p");
+            write(&project.join("src/lib.rs"), "");
+            other_inputs(&[project.join(input)], &[project], &[], None).unwrap()
+        };
+        let one = above("one", "..").digest;
+        assert!(one.is_some());
+        for (checkout, input) in [("two", ".."), ("two", "../../two"), ("one", "src/../..")] {
+            assert_eq!(above(checkout, input).digest, one, "{checkout} {input}");
+        }
 
         symlink("loop", top.join("loop")).unwrap();
         assert!(resolve(&top.join("loop/x")).is_none());

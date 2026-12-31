@@ -43,7 +43,7 @@ pub enum PackageFileError {
     #[error("ENTANGLE-E0440: package file refused: {0}")]
     Refused(String),
     /// The signature bundle is not a TOML signature bundle.
-    #[error("ENTANGLE-E0441: the signature bundle {} is not valid: {reason}", path.display())]
+    #[error("ENTANGLE-E0441: the signature bundle {} is not valid: {reason:?}", path.display())]
     MalformedSignature {
         /// The signature bundle file.
         path: PathBuf,

@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::error::{OciError, Result};
+use crate::package::quoted;
 
 /// Domain prefix of the signed message.
 const ARCHIVE_DOMAIN: &[u8] = b"entangle package archive v2\0";
@@ -149,8 +150,8 @@ pub fn verify_archive_signature(
             None => "not a signature document (no version)".into(),
         }));
     }
-    let doc: ArchiveSignature =
-        toml::from_str(text).map_err(|e| bad(format!("not a signature document: {e}")))?;
+    let doc: ArchiveSignature = toml::from_str(text)
+        .map_err(|e| bad(format!("not a signature document: {}", quoted(text, &e))))?;
     if !valid_plugin_id(&doc.plugin_id) {
         return Err(bad(format!("malformed plugin id {:?}", doc.plugin_id)));
     }
@@ -164,7 +165,7 @@ pub fn verify_archive_signature(
     let sha: [u8; 32] = Sha256::digest(archive).into();
     if !doc.archive_sha256.eq_ignore_ascii_case(&hex::encode(sha)) {
         return Err(bad(format!(
-            "it covers an archive with sha256 {}, but the archive fetched has sha256 {}",
+            "it covers an archive with sha256 {:?}, but the archive fetched has sha256 {}",
             doc.archive_sha256,
             hex::encode(sha)
         )));

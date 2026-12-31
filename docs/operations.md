@@ -3212,7 +3212,11 @@ normalised and zstd uses fixed parameters.
   rustc through the `entangle` executable, which replaces the value by a hash of the package
   name and version, crate name, crate types, target and features. The same hash in the
   path of code that a build script generates (`OUT_DIR`) is remapped. `provenance.json` names the scheme (`"crate_ids": "entangle-crate-ids-1"`). The build
-  uses `entangle-package/` in cargo's target directory, apart from ordinary builds.
+  uses `entangle-package/` in cargo's target directory, apart from ordinary builds, and marks
+  it with a `CACHEDIR.TAG` as cargo does. Source digests leave directories with this file out.
+  The build does not add the file to a target directory that already holds other files. If the
+  target directory of a project in a subdirectory of its path dependency has no `CACHEDIR.TAG`,
+  its contents count as source of that dependency: run `cargo clean` in the project once.
   Not covered: code that stores `env!("OUT_DIR")` or `env!("CARGO_MANIFEST_DIR")` as text
   contains that path, and packages that `Cargo.lock` lists with one name and version from
   two sources keep cargo's value.
@@ -3315,7 +3319,10 @@ normalised and zstd uses fixed parameters.
   optional `[signature]` section (`ENTANGLE-E0105`), as an install does.
   With `--clone` the source is a fresh local clone of the git repository that holds
   `--source`, at the recorded commit; changes in the working directory do not matter then.
-  The clone is made below `~/.entangle` and removed afterwards. A cargo configuration or
+  The clone is made in `~/.entangle/.verify-clone-*` and removed afterwards. If the command
+  is interrupted, the directory stays until the next run with `--clone`, which removes every
+  clone whose `entangle` process has ended. It does not check whether a `cargo` that this
+  process started still works there. A cargo configuration or
   toolchain file in a directory above it is refused (`ENTANGLE-E0974`), except the one in
   `$CARGO_HOME`.
   **A rebuild runs code**: the build scripts and macros of the source and of its dependencies,
