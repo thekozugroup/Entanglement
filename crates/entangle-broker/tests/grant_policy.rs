@@ -186,11 +186,31 @@ fn a_grant_names_its_method_and_scope() {
                 scope,
                 grant_id: id,
                 ..
-            } if capability.starts_with("net.wan") => Some(GrantRef { id, method, scope }),
+            } if capability == "net.wan" => Some(GrantRef { id, method, scope }),
             _ => None,
         })
         .collect();
     assert_eq!(logged, expected);
+
+    // The hosts are in the event of a grant once, and in no other.
+    broker.release(&id, load).unwrap();
+    broker.unregister_plugin(&id).unwrap();
+    let (mut granted, mut released) = (0, 0);
+    for event in broker.audit_log().snapshot() {
+        let hosts = format!("{event:?}").matches("a.example.com").count();
+        match event {
+            AuditEvent::CapabilityGranted { capability, .. } if capability == "net.wan" => {
+                assert_eq!(hosts, 1);
+                granted += 1;
+            }
+            AuditEvent::CapabilityReleased { capability, .. } if capability == "net.wan" => {
+                assert_eq!(hosts, 0);
+                released += 1;
+            }
+            _ => assert_eq!(hosts, 0),
+        }
+    }
+    assert_eq!((granted, released), (3, 3));
 }
 
 /// The log has the method and the scope as fields, not only in the text of the

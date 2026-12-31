@@ -339,7 +339,7 @@ impl Broker {
         for (gid, grant) in removed.table.into_inner().grants {
             self.audit.record(AuditEvent::CapabilityReleased {
                 plugin: plugin.clone(),
-                capability: format_cap(&grant.kind),
+                capability: grant.kind.key(),
                 grant_id: gid,
                 at: SystemTime::now(),
             });
@@ -710,7 +710,6 @@ impl Broker {
         decision: Result<GrantId, Denial>,
         at: SystemTime,
     ) -> Result<GrantedCapability, BrokerError> {
-        let capability = format_cap(requested);
         if let Some(reg) = &self.metrics {
             match &decision {
                 Ok(_) => {
@@ -725,6 +724,7 @@ impl Broker {
         }
         match decision {
             Err(denial) => {
+                let capability = format_cap(requested);
                 self.audit.record(AuditEvent::CapabilityDenied {
                     plugin: plugin.clone(),
                     capability: capability.clone(),
@@ -736,7 +736,9 @@ impl Broker {
             Ok(gid) => {
                 self.audit.record(AuditEvent::CapabilityGranted {
                     plugin: plugin.clone(),
-                    capability,
+                    // The parameters are in `scope`, and only there: a list of
+                    // hosts can be long.
+                    capability: requested.key(),
                     method,
                     scope: requested.params(),
                     grant_id: gid,
@@ -772,7 +774,7 @@ impl Broker {
         if let Some((kind, at)) = removed {
             self.audit.record(AuditEvent::CapabilityReleased {
                 plugin: plugin.clone(),
-                capability: format_cap(&kind),
+                capability: kind.key(),
                 grant_id,
                 at,
             });
@@ -997,7 +999,8 @@ fn biscuit_surface(c: &CapabilityKind) -> Cow<'static, str> {
     }
 }
 
-/// Render a capability as its canonical audit-log name.
+/// Render a capability with its parameters, for a denial. The events of a grant
+/// have the manifest key, and the grant its parameters in a field of their own.
 ///
 /// Returns a [`Cow`] because the overwhelmingly common capabilities are the
 /// fieldless variants, whose names are compile-time constants — a grant of
