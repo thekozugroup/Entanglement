@@ -908,14 +908,16 @@ async fn a_ceiling_lowered_during_a_reload_never_strands_a_migration() {
     }
 }
 
-/// A version that a hot reload replaced keeps draining without a deadline,
-/// but not above a ceiling lowered since: its calls are stopped with those
-/// of the loaded plugins, although only loaded plugins are listed as
-/// affected.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn lowering_the_ceiling_stops_calls_of_a_replaced_version_above_it() {
-    use entangle_types::tier::Tier;
-    let f = Fixture::new();
+/// Load tier-3 `probe@0.1.0`, start a call on it that computes for five
+/// minutes, and replace it by tier-1 `probe@0.2.0`.
+async fn busy_replaced_version(
+    f: &Fixture,
+) -> (
+    PluginId,
+    PluginId,
+    tokio::task::JoinHandle<Result<Vec<u8>, RuntimeError>>,
+    entangle_runtime::Replaced,
+) {
     let (v1, v2) = (f.id("probe", "0.1.0"), f.id("probe", "0.2.0"));
     f.kernel
         .load_plugin_from_dir(&f.package("probe", "0.1.0", PROBE, 3, ""))
@@ -941,16 +943,71 @@ async fn lowering_the_ceiling_stops_calls_of_a_replaced_version_above_it() {
         .replaced
         .unwrap();
     assert!(!*replaced.drained.borrow(), "the call still runs on 0.1.0");
+    (v1, v2, call, replaced)
+}
 
-    let change = entangle_runtime::MaxTierChange {
+/// Unloading a plugin ends the calls on its replaced versions too, and a
+/// replaced version can be named itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unload_stops_calls_of_replaced_versions() {
+    for only_replaced in [false, true] {
+        let f = Fixture::new();
+        let (v1, v2, call, _replaced) = busy_replaced_version(&f).await;
+        let named = if only_replaced { &v1 } else { &v2 };
+        let report = f.kernel.unload_within(named, Duration::ZERO).await.unwrap();
+        assert_eq!(&report.plugin, named);
+        assert_eq!((report.finished, report.cancelled), (0, 1), "{report:?}");
+        let err = call.await.unwrap().unwrap_err();
+        assert!(
+            matches!(&err, RuntimeError::Stopped(id) if *id == v1),
+            "{err}"
+        );
+        // The replaced version has no grants any more when the unload ends.
+        assert!(f.kernel.broker().effective_tier(&v1).is_none());
+        let left = if only_replaced { vec![v2] } else { vec![] };
+        assert_eq!(f.kernel.list_plugins(), left);
+        let again = f.kernel.unload_within(&v1, Duration::ZERO).await;
+        assert!(
+            matches!(again, Err(RuntimeError::NotLoaded(_))),
+            "{again:?}"
+        );
+    }
+}
+
+/// A version that a hot reload replaced keeps draining without a deadline,
+/// but not above a ceiling lowered since: its calls are stopped with those
+/// of the loaded plugins, once the caller has agreed to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lowering_the_ceiling_stops_calls_of_a_replaced_version_above_it() {
+    use entangle_runtime::{MaxTierChange, MaxTierRefusal};
+    use entangle_types::tier::Tier;
+    let f = Fixture::new();
+    let (v1, v2, call, replaced) = busy_replaced_version(&f).await;
+
+    let mut change = MaxTierChange {
         drain: Duration::ZERO,
-        ..entangle_runtime::MaxTierChange::to(Tier::Pure)
+        ..MaxTierChange::to(Tier::Pure)
     };
-    let outcome = f
+    let refused = f
         .kernel
-        .change_max_tier(change, |_| async { Ok(()) })
-        .await
-        .expect("0.2.0 is not above the ceiling");
+        .change_max_tier(change, |_| async { panic!("nothing is saved") })
+        .await;
+    match &refused {
+        Err(MaxTierRefusal::NeedsUnload(affected)) => {
+            assert_eq!(affected.len(), 1, "{affected:?}");
+            assert!(affected[0].draining && affected[0].plugin == v1);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.kernel.max_tier_allowed(), Tier::Native);
+    assert!(!call.is_finished());
+
+    change.unload = true;
+    let save = |disable: Vec<PluginId>| async move {
+        assert!(disable.is_empty(), "only loaded plugins are disabled");
+        Ok(())
+    };
+    let outcome = f.kernel.change_max_tier(change, save).await.unwrap();
     assert!(outcome.unloaded.is_empty(), "{outcome:?}");
     assert_eq!(outcome.drains.len(), 1, "{outcome:?}");
     assert_eq!(outcome.drains[0].plugin, v1);
