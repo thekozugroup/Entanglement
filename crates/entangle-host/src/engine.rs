@@ -103,6 +103,18 @@ impl HostEngine {
             wasmtime::component::HasSelf<HostState>,
         >(&mut linker, |s| s)
         .context("replace wasi:sockets/udp")?;
+        // Whether a guest may open a socket at all, and how many
+        // (`crate::socket_create`).
+        wasmtime_wasi::p2::bindings::sockets::tcp_create_socket::add_to_linker::<
+            HostState,
+            wasmtime::component::HasSelf<HostState>,
+        >(&mut linker, |s| s)
+        .context("replace wasi:sockets/tcp-create-socket")?;
+        wasmtime_wasi::p2::bindings::sockets::udp_create_socket::add_to_linker::<
+            HostState,
+            wasmtime::component::HasSelf<HostState>,
+        >(&mut linker, |s| s)
+        .context("replace wasi:sockets/udp-create-socket")?;
         linker.allow_shadowing(false);
         // The `stream-plugin` world imports everything above plus
         // `entangle:plugin/stream`; only that interface is added here (the

@@ -4,6 +4,7 @@ use crate::capability::{CapTable, CapabilityContext, NetLiveness, WasiGrants};
 use crate::errors::HostError;
 use crate::lookup::NameLookup;
 use crate::net::Via;
+use crate::socket_create::OpenSockets;
 use crate::udp_inbound::InboundRules;
 use entangle_types::{plugin_id::PluginId, tier::Tier};
 use wasmtime::component::ResourceTable;
@@ -129,8 +130,11 @@ pub struct HostState {
     /// How the guest's name lookups are answered (see `crate::lookup`).
     pub(crate) lookup: NameLookup,
     /// Which sources its UDP sockets may receive from (see
-    /// `crate::udp_inbound`); `None` (no network grant): none.
+    /// `crate::udp_inbound`); `None` (no network grant): none, and it may
+    /// not open a socket either (see `crate::socket_create`).
     pub(crate) inbound: Option<InboundRules>,
+    /// The sockets it has open.
+    pub(crate) sockets: OpenSockets,
     /// The chunk channels of a streaming invocation (`stream-plugin` world);
     /// `None` for a one-shot call.
     pub(crate) stream: Option<crate::stream::StreamPort>,
@@ -161,7 +165,9 @@ impl HostState {
         let (out, err) = crate::output::CapturedOutput::pair(&plugin_id);
         builder.stdout(out).stderr(err);
         // No network: no TCP, no UDP, no DNS (addresses are denied by
-        // default too; this makes the refusal explicit).
+        // default too; this makes the refusal explicit). wasmtime-wasi 36
+        // asks these switches when a socket is used; that none is opened is
+        // decided in `crate::socket_create`.
         builder
             .allow_tcp(false)
             .allow_udp(false)
@@ -272,6 +278,7 @@ impl HostState {
             caps: CapTable::new(ctx, plugin_id.clone()),
             lookup,
             inbound,
+            sockets: OpenSockets::default(),
             plugin_id,
             effective_tier,
             log_buffer: Vec::new(),
