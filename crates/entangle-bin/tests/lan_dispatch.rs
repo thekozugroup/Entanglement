@@ -209,6 +209,25 @@ async fn paired_daemons_with_the_default_configuration_share_work() {
             .await
             .expect("load");
     }
+    // Each knows the other from its own report, plugins included.
+    for (node, other) in [(&a, &b), (&b, &a)] {
+        let report = node
+            .wait_report("a report with the plugin", |r| {
+                r.peers.iter().any(|p| {
+                    p.worker
+                        .as_ref()
+                        .is_some_and(|w| w.source == "report" && w.plugins == [plugin.id.clone()])
+                })
+            })
+            .await;
+        let seen = report.peers[0].worker.clone().unwrap();
+        let own = other.report().await.and_then(|r| r.local_worker).unwrap();
+        assert_eq!(own.source, "local");
+        assert_eq!(
+            (seen.cpu_cores, seen.memory_bytes, seen.task_slots),
+            (own.cpu_cores, own.memory_bytes, own.task_slots)
+        );
+    }
     let done = a
         .client()
         .compute_dispatch(ComputeDispatchParams {

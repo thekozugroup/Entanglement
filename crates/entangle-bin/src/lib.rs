@@ -8,6 +8,7 @@
 //! Exposes internal modules for integration tests and potential future embedding.
 //!
 //! # Key modules
+//! - [`capabilities`] — this node and its peers as places for tasks.
 //! - [`ceiling`] — saves the tier ceiling in `config.toml` (spec §9.4.1).
 //! - [`config`] — daemon config schema and `~/.entangle/config.toml` loader.
 //! - [`configedit`] — format-preserving edits of `config.toml`.
@@ -35,6 +36,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod capabilities;
 pub mod ceiling;
 pub mod config;
 pub mod configedit;

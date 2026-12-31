@@ -22,7 +22,9 @@
 //! The default entry (`default_worker`) is one core and no memory, GPU or
 //! NPU, because nothing told this node what the peer has. Tasks that state
 //! no resources, or at most one core, can be placed on such a peer; a task
-//! that needs memory or an accelerator cannot.
+//! that needs memory or an accelerator cannot. Once the peer has given a
+//! capability report ([`entangle_scheduler::report_poll`]), the pool
+//! describes it by that report and none of these entries.
 //!
 //! # Trust
 //!
@@ -45,7 +47,6 @@ use entangle_mesh_tailscale::TailscalePeer;
 use entangle_peers::PeerStore;
 use entangle_scheduler::{PeerDirectory, WorkerInfo, WorkerPool};
 use entangle_types::peer_id::PeerId;
-use entangle_types::resource::{GpuRequirement, NpuRequirement};
 use parking_lot::Mutex;
 use tokio::sync::broadcast;
 
@@ -252,29 +253,11 @@ fn default_worker(peer_id: PeerId, display_name: &str, rtt_ms: u32) -> WorkerInf
 
 /// Convert an mDNS sighting into a [`WorkerInfo`], or `None` when it
 /// advertises no hardware, or numbers that make no sense.
-fn worker_info_from_sighting(p: &PeerSeen) -> Option<WorkerInfo> {
+pub(crate) fn worker_info_from_sighting(p: &PeerSeen) -> Option<WorkerInfo> {
     let hw = p.hardware.as_ref()?;
     let info = WorkerInfo {
-        peer_id: p.peer_id,
-        display_name: p.display_name.clone(),
-        cpu_cores: hw.cpu_cores,
-        memory_bytes: hw.memory_bytes,
-        gpu: hw.gpu_backend.map(|backend| GpuRequirement {
-            vram_min_bytes: hw.gpu_vram_bytes,
-            backend,
-        }),
-        // The NPU the peer advertised (`npu_vendor` in its mDNS record).
-        npu: hw
-            .npu_vendor
-            .as_ref()
-            .filter(|v| !v.is_empty())
-            .map(|vendor| NpuRequirement {
-                vendor: vendor.clone(),
-            }),
-        network_bandwidth_bps: hw.network_bandwidth_bps,
         rtt_ms: LAN_RTT_MS,
-        load: 0.0,
-        cost: 1.0,
+        ..crate::capabilities::describe(p.peer_id, &p.display_name, hw)
     };
     info.validate().is_ok().then_some(info)
 }

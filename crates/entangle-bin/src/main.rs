@@ -8,14 +8,17 @@ use clap::{Parser, Subcommand};
 use entangle_bin::status::{version_line, STATUS_TIMEOUT};
 use entangle_bin::worker_feed::{self, LanSource, WorkerFeed};
 use entangle_bin::{
-    config, maintenance::MaintenanceLoop, ownership::DaemonLock, remote, server, state::DaemonState,
+    capabilities, config, maintenance::MaintenanceLoop, ownership::DaemonLock, remote, server,
+    state::DaemonState,
 };
 use entangle_broker::BrokerPolicy;
 use entangle_mesh_iroh::MeshTransport;
 use entangle_mesh_local::{Discovery, DiscoveryConfig, HardwareAdvert, LocalPeer};
 use entangle_peers::PeerStore;
 use entangle_runtime::{Kernel, KeyringSource};
-use entangle_scheduler::{Dispatcher, PeerDirectory, RemoteDispatch, WorkerPool};
+use entangle_scheduler::{
+    Dispatcher, NodeCapabilities, PeerDirectory, RemoteDispatch, ReportPoller, WorkerPool,
+};
 use entangle_signing::{IdentityKeyPair, Keyring};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -233,6 +236,19 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     } else {
         None
     };
+    // This node as a place for tasks: told to peers, and a candidate for the
+    // tasks that start here.
+    let hardware = detect_hardware();
+    let mut node = NodeCapabilities::new(
+        kernel.clone(),
+        capabilities::describe(local_peer_id, "this node", &hardware),
+    );
+    if let Some(servers) = &servers {
+        node = node.with_streams(Arc::clone(&servers.streams));
+    }
+    let node = Arc::new(node);
+    let servers = servers.map(|s| s.with_capabilities(Arc::clone(&node)));
+
     // The daemon's long-lived core tasks: any one ending while the daemon
     // runs (returning or panicking) is a fault and exits with status 70
     // rather than leaving a half-working daemon (spec §2.1).
@@ -331,6 +347,15 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         entangle_bin::mesh::warn_unavailable_choices(&cfg.mesh, &enabled);
         dispatcher = dispatcher.with_remote(Arc::new(RemoteDispatch::with_router(router)));
     }
+    // Ask the workers what they can run and how busy they are.
+    if let Some(remote) = dispatcher.remote() {
+        let poller = Arc::new(ReportPoller::new(
+            Arc::clone(remote),
+            worker_pool.clone(),
+            dispatcher.worker_ttl,
+        ));
+        supervisor.spawn("worker-reports", poller.run());
+    }
     // Measure the round trip to every live worker for placement (spec §7.3),
     // a bounded number per round.
     if let Some(remote) = dispatcher.remote() {
@@ -377,7 +402,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             display_name: daemon_state.local_display_name.clone(),
             port: 0, // no endpoint yet; its port is announced when it runs
             version: env!("CARGO_PKG_VERSION").into(),
-            hardware: Some(detect_hardware()),
+            hardware: Some(hardware),
         };
         let discovery_cfg = DiscoveryConfig {
             local,
@@ -440,6 +465,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         iroh_directory,
         tailscale: tailscale.diag.clone(),
         metrics_listen: metrics_server.as_ref().map(|m| m.local_addr()),
+        node: Some(node),
     });
 
     let state = Arc::new(daemon_state);

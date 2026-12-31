@@ -447,6 +447,10 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
+| `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. |
+| `ENTANGLE-E0405` | No node is known that could run the task: no worker is in the pool, and this node was not considered. |
+| `ENTANGLE-E0407` | A peer sent a capability report that is not valid (damaged, too large, or with impossible values). It is ignored; the older one stays in use for 60 s. Both nodes should run the same version (§11, "Capability reports"). |
+| `ENTANGLE-E0408` | A peer gives no capability report because it runs an older version. It is placed by its mDNS record, or as a node with one core (§11). |
 | `ENTANGLE-E0410`–`E0413` | Biscuit-auth parse / mint / verify / malformed-claim failures. |
 | `ENTANGLE-E0436` | A keyring file exists but cannot be read, is not a regular file, or is larger than 4 MiB. Nothing is trusted until it is readable again; it is not treated as an empty keyring. |
 | `ENTANGLE-E0437` | A keyring file is not valid TOML, or an entry lacks a field. The message gives the line. Fix the line, or restore the file from a backup. |
@@ -952,6 +956,36 @@ refuse each other's tasks at once with `ENTANGLE-E0330` (`unsupported scheduler
 wire version`); upgrade both ends.
 
 ---
+
+### Capability reports
+
+Spec §7.2. Every node asks its workers what they have and how busy they are:
+CPU cores, memory, GPU, NPU, cost, task slots, running tasks, free places for
+streams, and the loaded plugins with their digest (at most 256 plugins and
+48 KiB; the report says how many ids did not fit). A worker is asked
+
+* as soon as it is known, and then about every 20 s;
+* again at once when it refuses a task because the plugin is not loaded there;
+* only every 10 minutes when it refuses the question: it runs a version
+  without reports (`ENTANGLE-E0408` in the log, once), speaks another scheduler
+  protocol, or does not trust this node. The last two run no task of this node
+  and are left out.
+
+What a report changes:
+
+* The hardware and the cost of the worker come from the report from then on,
+  and not from mDNS, whose records are not authenticated. That stays so for as
+  long as the peer is trusted and known, also when the report is old.
+* The list of plugins and the number of running tasks count for 60 s. After
+  that they are "not known", which excludes nobody.
+* A report that is damaged or has impossible values is ignored as a whole
+  (`ENTANGLE-E0407`, a warning, once).
+
+Only a peer that is `trusted` here can ask, as for a task. The question carries
+no capability token, so a trusted peer whose token is missing or revoked still
+sees the hardware, the load and the plugin ids of this node, but cannot run
+anything. A report is what the peer says about itself; it decides where work is
+sent and nothing else. `entangle diag mesh` shows it (§14c).
 
 ### Failure handling: retries and speculative copies
 
@@ -1643,7 +1677,7 @@ scrape_configs:
 | `entangle_rpc_requests_total` | counter | `method`, `outcome` (`ok`/`error`) | RPC requests. |
 | `entangle_rpc_request_duration_seconds` | histogram | `method` | RPC handling time. |
 | `entangle_remote_dispatch_total` | counter | `outcome`, `transport` | Tasks this node sent to a peer: `ok`, `transport_error`, `output_too_large`, `error`, or `rejected_<code>` for a peer's refusal (`rejected_not_authorized`, `rejected_plugin_not_loaded`, ...). `transport` is the one that carried it (or was being tried when it failed): `local`, `tailscale`, `iroh`, or `none` when no transport had a route. |
-| `entangle_remote_serve_total` | counter | `outcome`, `transport` | Frames this node answered for peers: `ok`, `ack`, or the refusal code (`not-authorized`, `plugin-not-loaded`, ...), and `abandoned` for a request whose sender was gone before it was answered. `transport` is the one the frame arrived on: `iroh` (which includes LAN dialling, `local` on the sender's side) or `tailscale`. |
+| `entangle_remote_serve_total` | counter | `outcome`, `transport` | Frames this node answered for peers: `ok`, `ack`, `report` (a capability report), or the refusal code (`not-authorized`, `plugin-not-loaded`, ...), and `abandoned` for a request whose sender was gone before it was answered. `transport` is the one the frame arrived on: `iroh` (which includes LAN dialling, `local` on the sender's side) or `tailscale`. |
 | `entangle_remote_stream_opens_total` | counter | `outcome` (`ok`, `transport_error`, `no_route`), `transport` | Streams this node opened to peers through the transport router (§20). |
 | `entangle_integrity_verdicts_total` | counter | `policy`, `outcome` | One per `compute/dispatch`: `policy` is `none`, `deterministic`, `semantic-equivalent`, `trusted-executor` or `attested`; `outcome` is `accepted`, `rejected` (integrity refusal), `output_size_exceeded` or `failed` (placement/transport/execution). |
 | `entangle_integrity_spot_checks_total` | counter | `policy`, `outcome` (`confirmed`, `mismatch`, `inconclusive`, `skipped_saturated`, `skipped_no_checker`) | Layer-2 spot-checks (§11): finished re-runs by verdict (`mismatch` is an attestation failure, `ENTANGLE-E0319`), and sampled tasks that were not re-run. |
@@ -1780,12 +1814,18 @@ Transports
 Local endpoints
   iroh        3f9c…@192.168.1.20:41641
 
+This node
+    worker: 8 core(s), 16.0 GiB; 8 task slot(s), 0 running, 0 of them from this node; cost 1
+      plugins: 0f3c…/thumbnail@1.2.0
+
 Trusted peers (2)
   desk  7a21…  [trusted]
     mdns       192.168.1.31:41641  sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
     iroh       192.168.1.31:41641  address book ([scheduler] peers)  rtt 3.2 ms
     route: local -> iroh  (last used: local, 12s ago)
       skipped tailscale: not running on this node
+    worker: 16 core(s), 64.0 GiB, GPU cuda, 24.0 GiB; 16 task slot(s), 2 running, 1 of them from this node; cost 1; reported 8s ago
+      plugins: 0f3c…/thumbnail@1.2.0
   ghost  c0de…  [trusted]
     no path: no transport currently knows how to reach this peer
     hint: is the peer on the same LAN with mDNS allowed?; add its address under [scheduler] peers
@@ -1808,6 +1848,14 @@ why (`tailscale: tailnet stopped (NeedsLogin)`, `iroh: not in the address
 book ([scheduler] peers)`, `... [mesh.overrides]`), and the transport the
 last successful dispatch or stream to it used (the peer record's chosen
 transport). It is absent when this node dispatches nothing remotely.
+
+The `worker:` lines say what placement knows about this node and each peer
+that may run work (`local_worker` and `worker` in the JSON), and where it comes
+from: the peer's own report with its age, its mDNS record, or nothing, in which
+case one core is assumed. `report:` is the answer to the last question:
+`current`, `unsupported` (an older version), `other-version`, `not-authorized`
+(that peer does not trust this node), `failed` (no valid answer) or `none` (not
+asked yet). See §11, "Capability reports".
 
 `--probe` (with `--timeout-ms`, default 3000, at most 30000) measures a round
 trip per path, through the daemon, concurrently, each over its own transport
@@ -2732,8 +2780,11 @@ peer describes it:
 | the tailnet (last discovery round) | the default: one core, no memory, GPU or NPU | 20 ms |
 | `[scheduler] peers` | the default | 50 ms |
 
-With the default, a peer fits tasks that state no resources or at most one
-core; a task that states memory or an accelerator is not placed on it. The
+This table holds until the peer has answered with a capability report (§11),
+normally less than a second after it entered the pool. From then on its
+hardware comes from the report. With the default, a peer fits tasks that state
+no resources or at most one core; a task that states memory or an accelerator
+is not placed on it. The
 pool is refreshed every 3 s, so a peer stays in it although nothing about it
 changes. A peer paired while the daemon runs enters at the next refresh; one
 that loses its trust is not chosen from that moment on. Peers in `[scheduler]
