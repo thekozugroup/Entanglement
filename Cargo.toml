@@ -120,8 +120,14 @@ parking_lot = "0.12"
 num_cpus = "1"
 
 # WebAssembly
-wasmtime = { version = "43.0.2", features = ["component-model"] }
-wasmtime-wasi = "43.0.2"
+# The 36 LTS line, which gets security fixes and builds with the toolchain of
+# this workspace. Only the features the host uses: without `gc` and `threads` a
+# component that uses `externref`, shared memory or atomics is refused at load.
+wasmtime = { version = "36.0.25", default-features = false, features = [
+    "async", "component-model", "cranelift", "demangle", "parallel-compilation",
+    "runtime", "std",
+] }
+wasmtime-wasi = { version = "36.0.25", default-features = false }
 wit-parser = "0.245"
 
 # Networking
@@ -160,7 +166,7 @@ iroh = { version = "1.0", default-features = false, features = [
 ] }
 
 # OCI distribution client (entangle-oci): TLS, URL handling, zstd package layer.
-# All already in Cargo.lock (rustls/ring via iroh+reqwest; zstd via wasmtime).
+# rustls and ring are in the tree anyway, through iroh and reqwest.
 url = "2"
 zstd = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

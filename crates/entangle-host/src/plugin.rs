@@ -4,12 +4,13 @@ use crate::bindings::PluginPre;
 use crate::capability::{CapabilityContext, NetLiveness, WasiGrants};
 use crate::engine::{HostEngine, EPOCH_TICK_MS};
 use crate::errors::HostError;
-use crate::state::{HostState, ResourceLimits};
+use crate::state::{guest_store, HostState, ResourceLimits};
 use entangle_types::{plugin_id::PluginId, tier::Tier};
+use std::fmt::Write as _;
 use std::future::Future;
 use std::time::{Duration, Instant};
 use wasmtime::component::Component;
-use wasmtime::{Store, Trap, UpdateDeadline};
+use wasmtime::{Trap, UpdateDeadline, WasmBacktrace};
 
 /// Extra wall-clock slack, beyond `timeout_ms`, granted to the tokio backstop
 /// timeout. The (precise) epoch deadline normally fires first; the backstop
@@ -133,7 +134,7 @@ impl std::fmt::Debug for LoadedPlugin {
 impl Clone for LoadedPlugin {
     fn clone(&self) -> Self {
         Self {
-            // PluginPre is cheaply cloneable in wasmtime 43 (Arc-backed).
+            // PluginPre is cheaply cloneable (Arc-backed).
             pre: self.pre.clone(),
             plugin_id: self.plugin_id.clone(),
             effective_tier: self.effective_tier,
@@ -181,7 +182,7 @@ impl LoadedPlugin {
         let instance_pre = engine
             .linker()
             .instantiate_pre(&component)
-            .map_err(|e| HostError::Instantiate(e.into()))?;
+            .map_err(HostError::Instantiate)?;
         Self::from_instance_pre(instance_pre, plugin_id, effective_tier)
     }
 
@@ -191,7 +192,7 @@ impl LoadedPlugin {
         effective_tier: Tier,
     ) -> Result<Self, HostError> {
         let migrate = crate::migrate::hook_pre(&instance_pre)?;
-        let pre = PluginPre::new(instance_pre).map_err(|e| HostError::Instantiate(e.into()))?;
+        let pre = PluginPre::new(instance_pre).map_err(HostError::Instantiate)?;
         Ok(Self {
             pre,
             plugin_id,
@@ -291,10 +292,7 @@ impl LoadedPlugin {
             self.caps.clone(),
         )?;
         let watch = net_watch(self.caps.as_ref(), &self.plugin_id, &grants);
-        let mut store = Store::new(engine.engine(), state);
-        // Enforce memory/table/instance caps on everything this store
-        // allocates, including instantiation-time initial memories.
-        store.limiter(|s| &mut s.limits);
+        let mut store = guest_store(engine.engine(), state);
         // Independent per-store deadline against the shared engine epoch,
         // checked every few ticks. At each check a computing guest yields to
         // the executor, so that the caller can stop the invocation by dropping
@@ -312,7 +310,7 @@ impl LoadedPlugin {
             let withdrawn = tick_watch.as_ref().is_some_and(|w| w.withdrawn().is_some());
             let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
             if withdrawn || left.is_some_and(|l| l.is_zero()) {
-                return Ok(UpdateDeadline::Interrupt);
+                return Err(Trap::Interrupt.into());
             }
             let left_ms = left.map_or(u64::MAX, |l| {
                 u64::try_from(l.as_millis()).unwrap_or(u64::MAX)
@@ -330,13 +328,13 @@ impl LoadedPlugin {
                 .pre
                 .instantiate_async(&mut store)
                 .await
-                .map_err(|e| classify_instantiate_error(e.into(), timeout_ms))?;
+                .map_err(|e| classify_instantiate_error(e, timeout_ms))?;
 
             // Call the `run` export.
             plugin
                 .call_run(&mut store, input)
                 .await
-                .map_err(|e| classify_call_error(e.into(), timeout_ms))
+                .map_err(|e| classify_call_error(e, timeout_ms))
         };
 
         let call = tokio::time::timeout(backstop(timeout_ms), invoke);
@@ -423,7 +421,7 @@ impl CompiledPlugin {
         let instance_pre = engine
             .linker()
             .instantiate_pre(component)
-            .map_err(|e| HostError::Instantiate(e.into()))?;
+            .map_err(HostError::Instantiate)?;
         let one_shot = match LoadedPlugin::from_instance_pre(
             instance_pre.clone(),
             plugin_id.clone(),
@@ -527,7 +525,7 @@ impl CompiledPlugin {
 /// (memory/table growth, or the instance/table/memory count caps).
 ///
 /// wasmtime does not expose a typed error for limiter denials, so this matches
-/// the message text produced by wasmtime 43: `StoreLimits` with
+/// the message text produced by wasmtime 36: `StoreLimits` with
 /// `trap_on_grow_failure` ("forcing trap when growing …" / "… growth failure
 /// to be a trap"), instantiation-time minimum-size checks ("… exceeds
 /// memory/table limits"), and store count caps ("resource limit exceeded: …").
@@ -542,14 +540,71 @@ fn is_resource_limit_error(err: &anyhow::Error) -> bool {
     })
 }
 
+/// Most frames of a guest's call stack that an error message shows.
+const MAX_BACKTRACE_FRAMES: usize = 20;
+
+/// Keep only the innermost [`MAX_BACKTRACE_FRAMES`] frames of the backtrace in
+/// `err`. A guest decides how deep it recurses, wasmtime 36 records every frame,
+/// and the text goes into logs and to the caller. The error below the
+/// backtrace stays a [`Trap`] if it is one.
+fn limit_backtrace(err: anyhow::Error) -> anyhow::Error {
+    let Some(trace) = err.downcast_ref::<WasmBacktrace>() else {
+        return err;
+    };
+    let hidden = trace.frames().len().saturating_sub(MAX_BACKTRACE_FRAMES);
+    if hidden == 0 {
+        return err;
+    }
+    // The heading, then one line for each frame.
+    let shown = |text: &dyn std::fmt::Display| {
+        let mut out = FirstLines {
+            text: String::new(),
+            left: 1 + MAX_BACKTRACE_FRAMES,
+        };
+        // An error only means that the rest was left out.
+        let _ = write!(out, "{text}");
+        out.text
+    };
+    let text = format!("{}\n  ... {hidden} more frames", shown(trace));
+    match err.downcast_ref::<Trap>() {
+        Some(trap) => anyhow::Error::new(*trap),
+        None => {
+            let causes: Vec<String> = err.chain().skip(1).map(|cause| shown(&cause)).collect();
+            anyhow::Error::msg(causes.join(": "))
+        }
+    }
+    .context(text)
+}
+
+/// Keeps the first `left` lines written to it and then stops the formatting.
+struct FirstLines {
+    text: String,
+    left: usize,
+}
+
+impl std::fmt::Write for FirstLines {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        for c in s.chars() {
+            if c == '\n' {
+                self.left -= 1;
+                if self.left == 0 {
+                    return Err(std::fmt::Error);
+                }
+            }
+            self.text.push(c);
+        }
+        Ok(())
+    }
+}
+
 /// Classify an error from `instantiate_async`.
 pub(crate) fn classify_instantiate_error(err: anyhow::Error, timeout_ms: u64) -> HostError {
     if matches!(err.downcast_ref::<Trap>(), Some(Trap::Interrupt)) {
         HostError::Timeout(timeout_ms)
     } else if is_resource_limit_error(&err) {
-        HostError::ResourceExhausted(err)
+        HostError::ResourceExhausted(limit_backtrace(err))
     } else {
-        HostError::Instantiate(err)
+        HostError::Instantiate(limit_backtrace(err))
     }
 }
 
@@ -560,9 +615,9 @@ pub(crate) fn classify_call_error(err: anyhow::Error, timeout_ms: u64) -> HostEr
         // this store's per-invocation deadline.
         HostError::Timeout(timeout_ms)
     } else if is_resource_limit_error(&err) {
-        HostError::ResourceExhausted(err)
+        HostError::ResourceExhausted(limit_backtrace(err))
     } else {
-        HostError::Trap(err)
+        HostError::Trap(limit_backtrace(err))
     }
 }
 
@@ -594,6 +649,96 @@ mod tests {
             "expected Compile error, got: {:?}",
             result.err()
         );
+    }
+
+    /// Run the function `f` of a component made of one core module, in a store
+    /// like that of an invocation.
+    async fn call_f<R>(wat: &str) -> anyhow::Result<R>
+    where
+        R: wasmtime::component::ComponentNamedList + wasmtime::component::Lift + Send + Sync,
+        R: 'static,
+    {
+        let engine = HostEngine::new()?;
+        let component = Component::from_binary(engine.engine(), &wat::parse_str(wat)?)?;
+        let state = HostState::new(test_plugin_id(), Tier::Pure);
+        let mut store = guest_store(engine.engine(), state);
+        store.set_epoch_deadline(u64::MAX / 2);
+        let instance = engine
+            .linker()
+            .instantiate_async(&mut store, &component)
+            .await?;
+        let f = instance.get_typed_func::<(), R>(&mut store, "f")?;
+        f.call_async(&mut store, ()).await
+    }
+
+    /// A guest that recurses until its stack is used up reports a bounded
+    /// message, and the cause stays a trap.
+    #[tokio::test]
+    async fn a_deep_guest_stack_gives_a_short_error() {
+        let err = call_f::<()>(
+            r#"(component
+                 (core module $m (func $f (export "f") (call $f) (call $f)))
+                 (core instance $i (instantiate $m))
+                 (func (export "f") (canon lift (core func $i "f"))))"#,
+        )
+        .await
+        .unwrap_err();
+        let frames = err.downcast_ref::<WasmBacktrace>().unwrap().frames().len();
+        assert!(frames > 1_000, "the guest did not recurse: {frames}");
+        let HostError::Trap(err) = classify_call_error(err, 1) else {
+            panic!("not a trap");
+        };
+        assert_eq!(err.downcast_ref::<Trap>(), Some(&Trap::StackOverflow));
+        let text = format!("{err:?}");
+        assert!(text.contains("wasm backtrace"), "{text}");
+        assert!(text.contains(&format!("{} more frames", frames - MAX_BACKTRACE_FRAMES)));
+        assert!(text.lines().count() < MAX_BACKTRACE_FRAMES + 10, "{text}");
+    }
+
+    /// What one host call takes over from a guest is bounded below the memory
+    /// a guest may have.
+    #[tokio::test]
+    async fn one_call_cannot_hand_over_more_than_the_hostcall_limit() {
+        let list = |len: usize| {
+            format!(
+                r#"(component
+                     (core module $m
+                       (memory (export "memory") 2200)
+                       (func (export "f") (result i32)
+                         (i32.store (i32.const 4) (i32.const {len}))
+                         (i32.const 0)))
+                     (core instance $i (instantiate $m))
+                     (func (export "f") (result (list u8))
+                       (canon lift (core func $i "f") (memory (core memory $i "memory")))))"#
+            )
+        };
+        let over = crate::state::MAX_HOSTCALL_BYTES + 1;
+        assert!(over < 2200 * 65536);
+        let err = call_f::<(Vec<u8>,)>(&list(over)).await.unwrap_err();
+        assert!(format!("{err:?}").contains("fuel"), "{err:?}");
+        let (bytes,) = call_f::<(Vec<u8>,)>(&list(1 << 20)).await.unwrap();
+        assert_eq!(bytes.len(), 1 << 20);
+    }
+
+    /// A guest that waits on a shared memory would block its thread, where no
+    /// deadline reaches it. `externref` needs a garbage collector, which this
+    /// build does not have.
+    #[test]
+    fn shared_memory_atomics_and_externref_are_refused_at_load() {
+        let engine = HostEngine::new().unwrap();
+        for body in [
+            "(memory 1 2 shared)",
+            "(memory 1) (func (drop (i32.atomic.load (i32.const 0))))",
+            "(table 1 externref)",
+        ] {
+            let bytes = wat::parse_str(format!("(component (core module {body}))")).unwrap();
+            let result = LoadedPlugin::from_bytes(&engine, &bytes, test_plugin_id(), Tier::Pure);
+            assert!(
+                matches!(result, Err(HostError::Compile(_))),
+                "{body}: {:?}",
+                result.err()
+            );
+        }
     }
 
     /// Test 3: a component without the required `run` export is rejected at

@@ -23,7 +23,7 @@ stability (M4), and `cargo entangle` plumbing (M4).
 
 | Risk | Fallback the spec describes | What happened | State |
 |---|---|---|---|
-| **Wasmtime async / Component-Model async** (M3) | Sync-only host with a documented latency cost | Not needed. The host uses Wasmtime 43 (`component-model`), where async is always on: `instantiate_async` / `call_run(..).await`, per-invocation resource limits and epoch/timeout watchdogs (`crates/entangle-host`). Streaming plugins use host-side chunk channels (`stream-plugin` world), not guest async. | Primary path works; fallback unused |
+| **Wasmtime async / Component-Model async** (M3) | Sync-only host with a documented latency cost | Not needed. The host uses the Wasmtime 36 LTS line with async support on: `instantiate_async` / `call_run(..).await`, per-invocation resource limits and epoch/timeout watchdogs (`crates/entangle-host`). Streaming plugins use host-side chunk channels (`stream-plugin` world), not guest async. | Primary path works; fallback unused |
 | **`cargo-component` stability** (M4) | Build plugins without it | Taken. Plugins are plain `cargo build --target wasm32-wasip2` crates against `entangle-sdk` and the WIT in `entangle-wit`; `entangle plugins build` drives cargo directly (`crates/entangle-cli/src/cmd/package.rs`). The `wasm32-wasip2` target is installed in CI. | Fell back |
 | **`cargo entangle` plumbing** (M4) | n/a in the spec; a separate `cargo-entangle` crate | Folded into the main CLI: `entangle plugins new/build/verify/publish`, with `cargo xtask plugin build` delegating to it so there is one implementation. No `cargo-entangle` crate exists and none is reserved on crates.io from this repository. | Fell back |
 

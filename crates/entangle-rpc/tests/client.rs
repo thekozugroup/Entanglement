@@ -26,7 +26,7 @@ async fn test_version_happy_path() {
 
     fake_server(
         sock.clone(),
-        r#"{"jsonrpc":"2.0","id":1,"result":{"entangled":"0.1.0","runtime":"wasmtime-43","types":"0.1.0"}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"entangled":"0.1.0","runtime":"wasmtime-36","types":"0.1.0"}}"#,
     )
     .await;
 
@@ -36,7 +36,7 @@ async fn test_version_happy_path() {
     let client = Client::new(&sock);
     let v = client.version().await.expect("version call");
     assert_eq!(v.entangled, "0.1.0");
-    assert_eq!(v.runtime, "wasmtime-43");
+    assert_eq!(v.runtime, "wasmtime-36");
     assert_eq!(v.types, "0.1.0");
 }
 

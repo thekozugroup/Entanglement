@@ -2441,7 +2441,7 @@ audited and counted the same way.
   single path components (`ENTANGLE-E0510`). A grant whose directory is a
   symbolic link or not a directory fails the load (`ENTANGLE-E0509`), as does
   a storage grant on a kernel with no data directory (`ENTANGLE-E0508`).
-  Inside the guest, wasmtime-wasi (cap-std) confines every path to its
+  Inside the guest, wasmtime-wasi confines every path to its
   preopen: absolute paths elsewhere, `..` above it, and symbolic links that
   point out of it — whether the guest or anyone else created them — fail.
   Back up or delete a plugin's data by copying or removing its directory
@@ -2488,6 +2488,11 @@ audited and counted the same way.
   cannot use lookups of names like `<data>.attacker.example` to send data to
   outside name servers. Without a `net.*` grant nothing resolves.
 - **Resource limits** (fuel/epoch deadline, memory) are unchanged by grants.
+  One host call may take over at most 128 MiB of values from the guest, one
+  request for random bytes may ask for at most 64 MiB, and an error message
+  shows at most 20 frames of the guest's stack.
+- **Wasm features.** A component whose core modules use shared memory, atomic
+  instructions or `externref` is refused when it is loaded (`ENTANGLE-E0500`).
 
 ### Inspecting and revoking grants
 

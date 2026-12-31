@@ -13,10 +13,9 @@ use crate::capability::CapabilityContext;
 use crate::engine::{HostEngine, EPOCH_TICK_MS};
 use crate::errors::HostError;
 use crate::plugin::{backstop, classify_call_error, classify_instantiate_error, instance_grants};
-use crate::state::{HostState, ResourceLimits};
+use crate::state::{guest_store, HostState, ResourceLimits};
 use entangle_types::{plugin_id::PluginId, tier::Tier};
 use wasmtime::component::InstancePre;
-use wasmtime::Store;
 
 #[allow(missing_docs)] // generated code
 mod bindings {
@@ -84,17 +83,16 @@ pub(crate) async fn run(
         &grants,
         caps.cloned(),
     )?;
-    let mut store = Store::new(engine.engine(), state);
-    store.limiter(|s| &mut s.limits);
+    let mut store = guest_store(engine.engine(), state);
     store.set_epoch_deadline(timeout_ms.div_ceil(EPOCH_TICK_MS).max(1));
     let call = async {
         let hook = pre
             .instantiate_async(&mut store)
             .await
-            .map_err(|e| classify_instantiate_error(e.into(), timeout_ms))?;
+            .map_err(|e| classify_instantiate_error(e, timeout_ms))?;
         hook.call_migrate(&mut store, from_version)
             .await
-            .map_err(|e| classify_call_error(e.into(), timeout_ms))
+            .map_err(|e| classify_call_error(e, timeout_ms))
     };
     match tokio::time::timeout(backstop(timeout_ms), call).await {
         Ok(Ok(Ok(()))) => Ok(MigrateOutcome::Migrated),
