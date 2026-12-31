@@ -282,6 +282,41 @@ fn tailscale_failure_modes_exit_with_the_spec_codes_and_write_nothing() {
         .stderr(predicate::str::contains("--transport local,iroh"));
 }
 
+/// Files that root creates in another user's `~/.entangle` shut that user
+/// out: `init` as root ends before it writes any, whichever file is missing.
+#[test]
+fn root_does_not_set_up_the_directory_of_another_user() {
+    use std::os::unix::fs::chown;
+
+    for present in [None, Some("keyring.toml")] {
+        let tmp = TempDir::new().unwrap();
+        let dir = entangle_dir(&tmp);
+        std::fs::create_dir(&dir).unwrap();
+        if let Some(name) = present {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        // Only root can give a directory away, and only root is refused here.
+        if chown(&dir, Some(65534), None).is_err() {
+            eprintln!("skipping: this test needs root");
+            return;
+        }
+
+        entangle(&tmp)
+            .args(["init", "--headless"])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("ENTANGLE-E0439"))
+            .stderr(predicate::str::contains("sudo -u '#65534'"));
+
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let expected: Vec<std::ffi::OsString> = present.into_iter().map(Into::into).collect();
+        assert_eq!(names, expected, "init wrote files as root");
+    }
+}
+
 /// Spec §11 #17: the 1.62.0 floor holds when `tailscale version` cannot
 /// say its version — tailscaled's own (`Version` in `status --json`) is
 /// checked instead, and with no version at all the transport is refused —
