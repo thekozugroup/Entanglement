@@ -150,6 +150,12 @@ impl DaemonLock {
         Self::take(default_socket).await.map(Some)
     }
 
+    /// Own the state directory of `default_socket` for a command that must not
+    /// run beside a daemon. What is at the socket path stays there.
+    pub async fn for_command(default_socket: &Path) -> Result<Self, OwnershipError> {
+        Self::take(default_socket).await
+    }
+
     /// The socket path this lock is for.
     pub fn socket(&self) -> &Path {
         &self.socket
@@ -313,6 +319,20 @@ mod tests {
         let err = DaemonLock::for_socket(&socket).await.unwrap_err();
         assert!(matches!(err, OwnershipError::NotASocket { .. }), "{err}");
         assert_eq!(std::fs::read(&socket).unwrap(), b"not a socket");
+    }
+
+    #[tokio::test]
+    async fn a_command_owns_the_state_directory_and_removes_nothing() {
+        let (_dir, socket) = tmp();
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        let command = DaemonLock::for_command(&socket).await.unwrap();
+        assert!(socket.exists());
+        let err = DaemonLock::for_socket(&socket).await.unwrap_err();
+        assert!(matches!(err, OwnershipError::InUse { .. }), "{err}");
+        drop(command);
+        let _daemon = DaemonLock::for_socket(&socket).await.unwrap();
+        let err = DaemonLock::for_command(&socket).await.unwrap_err();
+        assert!(matches!(err, OwnershipError::InUse { .. }), "{err}");
     }
 
     #[tokio::test]

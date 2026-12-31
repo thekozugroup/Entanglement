@@ -3672,7 +3672,9 @@ Only `sess-*` directories directly under these roots are removed, never through 
    never writes them, so a change was made by you or something else; the
    files are reported, never restored);
 4. keeps `~/.entangle` (identity, paired peers, keyrings, config, plugin data)
-   unless `--purge`. `--purge` refuses while the daemon is running, and when
+   unless `--purge`. `--purge` refuses while a daemon uses the directory (also
+   one that serves another `--socket`), while any program listens on
+   `~/.entangle/sock`, when neither can be found out, and when
    `~/.entangle` is a symbolic link (deleting it would remove only the link;
    the error names the real directory, to delete yourself) — both before
    anything else is changed. It reminds you to `entangle backup` first, and deletes the directory only when you type

@@ -421,36 +421,66 @@ fn claude_codes_own_app_state_is_not_reported_as_changed() {
     );
 }
 
-/// `--purge` is refused while a daemon answers on `~/.entangle/sock`, and
-/// nothing is deleted.
+/// `--purge` is refused while anything listens on `~/.entangle/sock`, whatever
+/// it answers, and nothing is deleted. A daemon closes the connection of
+/// another user (root, with this HOME) without a word, and one of another
+/// build can answer in a way that this build does not accept.
 #[test]
 fn purge_is_refused_while_the_daemon_is_running() {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::Write;
+    for answer in [
+        None,
+        Some(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"stub"}}"#),
+        Some(r#"{"jsonrpc":"2.0","id":77,"result":{}}"#),
+        Some("not json"),
+    ] {
+        let env = Env::new();
+        env.cmd().args(["init", "--headless"]).assert().success();
+        let listener = std::os::unix::net::UnixListener::bind(env.dot().join("sock")).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if let Some(answer) = answer {
+                    let _ = writeln!(stream.unwrap(), "{answer}");
+                }
+            }
+        });
+        env.cmd()
+            .args(["uninstall", "--purge", "--yes"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("ENTANGLE-E0890"))
+            .stderr(predicate::str::contains("the daemon is running"));
+        assert!(
+            env.dot().join("identity.key").exists(),
+            "deleted with {answer:?}"
+        );
+    }
+}
+
+/// A daemon that serves another `--socket`, or that has not opened its socket
+/// yet, holds the lock of the directory.
+#[test]
+fn purge_is_refused_while_a_daemon_holds_the_directory() {
     let env = Env::new();
     env.cmd().args(["init", "--headless"]).assert().success();
-    let listener = std::os::unix::net::UnixListener::bind(env.dot().join("sock")).unwrap();
-    let server = std::thread::spawn(move || {
-        // Answer whatever the CLI asks with a JSON-RPC error: a daemon that
-        // answers at all is a running daemon.
-        let (stream, _) = listener.accept().unwrap();
-        let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line).unwrap();
-        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
-        let resp = serde_json::json!({
-            "jsonrpc": "2.0", "id": req["id"],
-            "error": {"code": -32601, "message": "stub"}
-        });
-        let mut w = &stream;
-        writeln!(w, "{resp}").unwrap();
-    });
+    let daemon = entangle_fsutil::FileLock::try_acquire(&env.dot().join("sock"))
+        .unwrap()
+        .expect("nobody else has it");
     env.cmd()
         .args(["uninstall", "--purge", "--yes"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("ENTANGLE-E0890"))
-        .stderr(predicate::str::contains("the daemon is running"));
-    server.join().unwrap();
+        .stderr(predicate::str::contains("ENTANGLE-E0890"));
     assert!(env.dot().join("identity.key").exists(), "nothing deleted");
+
+    // A socket and a lock file that a dead daemon left do not matter.
+    drop(daemon);
+    drop(std::os::unix::net::UnixListener::bind(env.dot().join("sock")).unwrap());
+    env.cmd()
+        .args(["uninstall", "--purge", "--yes"])
+        .assert()
+        .success();
+    assert!(!env.dot().exists());
 }
 
 /// `install --headless` with neither wrapper flag installs no wrappers and
