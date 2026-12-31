@@ -41,8 +41,8 @@
 //!   `io_uring_setup` is refused (io_uring creates sockets without the
 //!   `socket` syscall), as is creating or joining namespaces (a user namespace
 //!   would hand the agent capabilities of its own).
-//! - **rlimits**: core dumps off; address-space, CPU-time and open-file
-//!   limits when the caller sets them.
+//! - **rlimits**: core dumps off; address-space, CPU-time, open-file,
+//!   process and file-size limits when the caller sets them.
 //!
 //! The user can open the network ([`AgentAccess::open_network`]) and Unix
 //! sockets ([`AgentAccess::unix_sockets`]) again.
@@ -163,16 +163,16 @@ impl AgentProfile {
     /// A profile for `program` working in `project_dir`, with no extra
     /// paths and no resource limits beyond disabled core dumps.
     pub fn new(program: impl Into<PathBuf>, project_dir: impl Into<PathBuf>) -> Self {
-        // The three coarse limits are off for agents (V8 reserves a large
-        // address space, sessions run for hours, and language servers hold
-        // many descriptors). The struct update keeps the default of any
-        // limit added to `ResourceLimits` later; today it sets nothing.
-        #[allow(clippy::needless_update)]
+        // Every limit is off for agents: V8 reserves a large address space,
+        // sessions run for hours, language servers hold many descriptors, and
+        // builds start many processes and write large files. All fields are
+        // named, so that a limit added later needs a decision here.
         let limits = ResourceLimits {
             address_space_bytes: None,
             cpu_time_secs: None,
             open_files: None,
-            ..ResourceLimits::default()
+            max_processes: None,
+            max_file_bytes: None,
         };
         Self {
             program: program.into(),
@@ -249,6 +249,9 @@ pub struct AgentPlan {
     pub no_new_privs: bool,
     /// Landlock scopes signals and abstract Unix sockets (ABI ≥ 6).
     pub scopes: bool,
+    /// `RLIMIT_NPROC` limits the processes and threads of the session (see
+    /// [`Plan::nproc`](crate::Plan::nproc)).
+    pub nproc: bool,
 }
 
 impl AgentPlan {
@@ -406,6 +409,7 @@ pub const MIN_FULL_LANDLOCK_ABI: u32 = 3;
 /// see [`seatbelt_agent_plan`] for macOS.
 pub fn agent_plan(host: &HostSupport, access: AgentAccess) -> AgentPlan {
     let unix_sockets = access.unix_sockets;
+    let nproc = !access.open_network && host.net_namespace && host.nproc_per_namespace;
     let egress = match host.landlock_abi {
         _ if access.open_network => EgressEnforcement::Open,
         _ if host.net_namespace => EgressEnforcement::Namespace,
@@ -422,6 +426,7 @@ pub fn agent_plan(host: &HostSupport, access: AgentAccess) -> AgentPlan {
                 seccomp: host.seccomp,
                 no_new_privs: true,
                 scopes: abi >= 6,
+                nproc,
             },
             None => AgentPlan {
                 filesystem: AgentFilesystem::NotConfined {
@@ -434,6 +439,7 @@ pub fn agent_plan(host: &HostSupport, access: AgentAccess) -> AgentPlan {
                 seccomp: host.seccomp,
                 no_new_privs: true,
                 scopes: false,
+                nproc,
             },
         },
         Platform::MacOs => unconfined(
@@ -461,6 +467,7 @@ pub fn seatbelt_agent_plan(host: &HostSupport, access: AgentAccess) -> Option<Ag
         seccomp: false,
         no_new_privs: false,
         scopes: false,
+        nproc: false,
     })
 }
 
@@ -474,6 +481,7 @@ fn unconfined(reason: &str, egress: EgressEnforcement) -> AgentPlan {
         seccomp: false,
         no_new_privs: false,
         scopes: false,
+        nproc: false,
     }
 }
 
@@ -698,6 +706,7 @@ mod tests {
             landlock_abi: landlock,
             user_namespaces: true,
             net_namespace: true,
+            nproc_per_namespace: true,
             seccomp,
             bubblewrap: None,
             sandbox_exec: None,
@@ -719,6 +728,29 @@ mod tests {
             "{d}"
         );
         assert!(!d.contains("Unix sockets"), "{d}");
+    }
+
+    #[test]
+    fn the_process_limit_needs_the_namespace() {
+        let host = linux(Some(7), true);
+        assert!(agent_plan(&host, DEFAULT).nproc);
+        let open = AgentAccess {
+            open_network: true,
+            ..DEFAULT
+        };
+        assert!(!agent_plan(&host, open).nproc);
+        for host in [
+            HostSupport {
+                nproc_per_namespace: false,
+                ..host.clone()
+            },
+            HostSupport {
+                net_namespace: false,
+                ..host
+            },
+        ] {
+            assert!(!agent_plan(&host, DEFAULT).nproc);
+        }
     }
 
     #[test]
@@ -871,6 +903,7 @@ mod tests {
             landlock_abi: None,
             user_namespaces: false,
             net_namespace: false,
+            nproc_per_namespace: false,
             seccomp: false,
             bubblewrap: None,
             sandbox_exec: Some(PathBuf::from("/usr/bin/sandbox-exec")),
@@ -899,9 +932,23 @@ mod tests {
     #[test]
     fn profile_defaults_set_no_coarse_limits() {
         let p = AgentProfile::new("/usr/bin/agent", "/work/project");
-        assert_eq!(p.limits.address_space_bytes, None);
-        assert_eq!(p.limits.cpu_time_secs, None);
-        assert_eq!(p.limits.open_files, None);
+        let ResourceLimits {
+            address_space_bytes,
+            cpu_time_secs,
+            open_files,
+            max_processes,
+            max_file_bytes,
+        } = p.limits;
+        assert_eq!(
+            [
+                address_space_bytes,
+                cpu_time_secs,
+                open_files,
+                max_processes,
+                max_file_bytes
+            ],
+            [None; 5]
+        );
         assert_eq!(p.writable_roots()[0], PathBuf::from("/work/project"));
     }
 

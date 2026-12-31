@@ -83,6 +83,10 @@ pub struct Plan {
     pub no_new_privs: bool,
     /// Resulting network isolation.
     pub network: NetworkIsolation,
+    /// Linux: `RLIMIT_NPROC` limits the processes and threads of the child.
+    /// It needs a user namespace of its own and a kernel that counts for each
+    /// namespace, and it never applies to root.
+    pub nproc: bool,
 }
 
 /// What Landlock at `abi` leaves open, for the operator; empty from ABI 6 on.
@@ -222,6 +226,19 @@ pub fn plan(
     host: &HostSupport,
     policy: Policy,
 ) -> Result<Plan, SandboxError> {
+    let chosen = choose(profile, host, policy)?;
+    Ok(Plan {
+        nproc: chosen.net_namespace && host.nproc_per_namespace,
+        ..chosen
+    })
+}
+
+/// [`plan`] without [`Plan::nproc`], which follows from the rest.
+fn choose(
+    profile: &SandboxProfile,
+    host: &HostSupport,
+    policy: Policy,
+) -> Result<Plan, SandboxError> {
     match &host.platform {
         Platform::Linux => plan_linux(profile, host, policy),
         Platform::MacOs => match &host.sandbox_exec {
@@ -236,6 +253,7 @@ pub fn plan(
                     Network::Scoped => NetworkIsolation::Scoped(EgressEnforcement::Seatbelt),
                     _ => granted_or(profile, NetworkIsolation::Denied),
                 },
+                nproc: false,
             }),
             None if policy.allow_unsandboxed => Ok(Plan {
                 mechanism: Mechanism::Unsandboxed,
@@ -245,6 +263,7 @@ pub fn plan(
                 landlock_scopes: false,
                 no_new_privs: false,
                 network: granted_or(profile, NetworkIsolation::NotIsolated),
+                nproc: false,
             }),
             None => Err(SandboxError::Unavailable {
                 reason: "sandbox-exec not found — Seatbelt unavailable".into(),
@@ -280,6 +299,7 @@ fn bubblewrap(path: &std::path::Path, host: &HostSupport, network: NetworkIsolat
         // would stop it from working at all.
         no_new_privs: false,
         network,
+        nproc: false,
     }
 }
 
@@ -329,6 +349,7 @@ fn plan_scoped(host: &HostSupport, policy: Policy) -> Result<Plan, SandboxError>
         landlock_scopes: abi.is_some_and(|a| a >= 6),
         no_new_privs: true,
         network: NetworkIsolation::Scoped(egress),
+        nproc: false,
     })
 }
 
@@ -357,6 +378,7 @@ fn plan_linux(
                 landlock_scopes,
                 no_new_privs: true,
                 network: NetworkIsolation::Granted,
+                nproc: false,
             });
         }
         let net_namespace = host.user_namespaces;
@@ -385,6 +407,7 @@ fn plan_linux(
                 landlock_scopes,
                 no_new_privs: true,
                 network,
+                nproc: false,
             });
         }
         landlock_without_network = Some(abi);
@@ -411,6 +434,7 @@ fn plan_linux(
                 landlock_scopes: abi >= 6,
                 no_new_privs: true,
                 network: NetworkIsolation::NotIsolated,
+                nproc: false,
             });
         }
         // No filesystem confinement, but keep whatever network layers exist.
@@ -434,6 +458,7 @@ fn plan_linux(
             landlock_scopes: false,
             no_new_privs: true,
             network,
+            nproc: false,
         });
     }
 
@@ -455,6 +480,7 @@ mod tests {
             landlock_abi: abi,
             user_namespaces: userns,
             net_namespace: userns,
+            nproc_per_namespace: userns,
             seccomp,
             bubblewrap: bwrap.then(|| PathBuf::from("/usr/bin/bwrap")),
             sandbox_exec: None,
@@ -485,6 +511,46 @@ mod tests {
         assert!(p.no_new_privs);
         assert_eq!(p.network, NetworkIsolation::Denied);
         assert!(!p.is_degraded());
+    }
+
+    /// The process limit needs a namespace that Entangle makes itself, and a
+    /// kernel that counts for each namespace. A missing limit is no missing
+    /// isolation.
+    #[test]
+    fn the_process_limit_needs_a_namespace_and_a_count_for_each() {
+        let host = linux(Some(7), true, true, true);
+        let scoped = no_net().network(Network::Scoped);
+        assert!(plan(&no_net(), &host, STRICT).unwrap().nproc);
+        assert!(plan(&scoped, &host, STRICT).unwrap().nproc);
+        // An open network has no namespace.
+        assert!(!plan(&net(), &host, STRICT).unwrap().nproc);
+        // Root, or an old kernel.
+        let uncounted = HostSupport {
+            nproc_per_namespace: false,
+            ..host.clone()
+        };
+        let p = plan(&no_net(), &uncounted, STRICT).unwrap();
+        assert!(p.net_namespace && !p.nproc && !p.is_degraded());
+        // bubblewrap makes its namespace after the limits are set.
+        for host in [
+            linux(None, true, true, true),
+            linux(Some(2), true, true, true),
+        ] {
+            let p = plan(&no_net(), &host, STRICT).unwrap();
+            assert!(matches!(p.mechanism, Mechanism::Bubblewrap { .. }));
+            assert!(!p.nproc);
+        }
+        assert!(
+            !plan(&no_net(), &linux(Some(7), false, true, false), STRICT)
+                .unwrap()
+                .nproc
+        );
+        let mac = HostSupport {
+            platform: Platform::MacOs,
+            sandbox_exec: Some(PathBuf::from("/usr/bin/sandbox-exec")),
+            ..linux(None, false, false, false)
+        };
+        assert!(!plan(&no_net(), &mac, STRICT).unwrap().nproc);
     }
 
     /// GitHub's ubuntu-24.04: Landlock 4, user namespaces restricted by
@@ -772,6 +838,7 @@ mod tests {
             landlock_abi: None,
             user_namespaces: false,
             net_namespace: false,
+            nproc_per_namespace: false,
             seccomp: false,
             bubblewrap: None,
             sandbox_exec: Some(PathBuf::from("/usr/bin/sandbox-exec")),
@@ -797,6 +864,7 @@ mod tests {
             landlock_abi: None,
             user_namespaces: false,
             net_namespace: false,
+            nproc_per_namespace: false,
             seccomp: false,
             bubblewrap: None,
             sandbox_exec: None,

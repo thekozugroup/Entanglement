@@ -60,8 +60,10 @@
 //! - **No capabilities**: the ambient, bounding, effective, permitted and
 //!   inheritable sets are emptied, so a plugin of a daemon run as root holds
 //!   none (no raw sockets, no module loading, no netlink administration).
-//! - `PR_SET_NO_NEW_PRIVS`, `RLIMIT_CORE = 0`, address-space / CPU / fd
-//!   rlimits, every inherited descriptor above stderr marked close-on-exec,
+//! - `PR_SET_NO_NEW_PRIVS`, `RLIMIT_CORE = 0`, address-space / CPU / fd /
+//!   file-size rlimits with the soft limit equal to the hard one, a limit on
+//!   processes and threads (`RLIMIT_NPROC`) where the kernel counts them for
+//!   each namespace ([`Plan::nproc`]), every inherited descriptor above stderr marked close-on-exec,
 //!   an empty environment plus what the profile sets, its own process group
 //!   so a timeout (or a dropped invocation) can kill everything it forked,
 //!   and `PR_SET_PDEATHSIG(SIGKILL)` so it dies with the thread that
@@ -120,10 +122,11 @@
 //!   it (`PR_SET_PDEATHSIG`), but its own descendants are only reached
 //!   through the group kill. PID namespaces or cgroups would close this;
 //!   neither is used yet.
-//! - No cgroup memory/CPU accounting: limits are per-process rlimits, and
-//!   there is no process-count (`RLIMIT_NPROC`) or file-size
-//!   (`RLIMIT_FSIZE`) limit yet — a plugin can fork, or fill its writable
-//!   scopes, until its deadline.
+//! - No cgroup memory/CPU accounting: the limits on memory and CPU time are
+//!   for each process, not for all processes of a plugin together. The number
+//!   of processes is limited only with [`Plan::nproc`], never for root.
+//! - `RLIMIT_FSIZE` limits each file, not their sum: a plugin can still fill
+//!   its writable scopes with many files.
 
 #![warn(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]

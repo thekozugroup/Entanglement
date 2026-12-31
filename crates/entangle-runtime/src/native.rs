@@ -71,6 +71,11 @@ pub struct NativeConfig {
     pub staging_dir: Option<PathBuf>,
     /// Address-space limit per plugin process (`RLIMIT_AS`).
     pub memory_limit_bytes: Option<u64>,
+    /// Processes and threads of one invocation, where the host can count them
+    /// ([`Plan::nproc`]).
+    pub max_processes: Option<u64>,
+    /// Size of each file that a plugin writes (`RLIMIT_FSIZE`).
+    pub max_file_bytes: Option<u64>,
     /// Largest request accepted.
     pub max_input_bytes: usize,
     /// Largest response accepted; larger ones kill the plugin.
@@ -80,11 +85,14 @@ pub struct NativeConfig {
 impl Default for NativeConfig {
     fn default() -> Self {
         let inv = InvokeLimits::default();
+        let limits = ResourceLimits::default();
         Self {
             allow_unsandboxed: false,
             data_dir: None,
             staging_dir: None,
-            memory_limit_bytes: ResourceLimits::default().address_space_bytes,
+            memory_limit_bytes: limits.address_space_bytes,
+            max_processes: limits.max_processes,
+            max_file_bytes: limits.max_file_bytes,
             max_input_bytes: inv.max_input_bytes,
             max_output_bytes: inv.max_output_bytes,
         }
@@ -321,8 +329,9 @@ pub struct ProfileInputs<'a> {
     pub package_dir: Option<&'a Path>,
     /// Root of storage scopes.
     pub data_dir: Option<&'a Path>,
-    /// Address-space limit.
-    pub memory_limit_bytes: Option<u64>,
+    /// Resource limits of every invocation. The CPU time is set for each one
+    /// from its deadline.
+    pub limits: ResourceLimits,
 }
 
 /// Uppercase, `[A-Z0-9_]` form of a share name for an environment variable.
@@ -349,11 +358,7 @@ pub fn profile_for(
     let mut p = SandboxProfile::new(inputs.binary)
         .env("ENTANGLE_PLUGIN_ID", id.to_string())
         .env("ENTANGLE_PROTOCOL", "frame-v1")
-        .limits(ResourceLimits {
-            address_space_bytes: inputs.memory_limit_bytes,
-            cpu_time_secs: None, // set per invocation from the deadline
-            open_files: ResourceLimits::default().open_files,
-        });
+        .limits(inputs.limits.clone());
     if let Some(dir) = inputs.package_dir {
         p = p.read_only(dir);
     }
@@ -536,6 +541,14 @@ impl NativePlugin {
         let package_dir = package_dir.as_deref();
         let data_dir = config.data_dir.as_deref().map(resolve_trusted);
 
+        let limits = ResourceLimits {
+            address_space_bytes: config.memory_limit_bytes,
+            cpu_time_secs: None,
+            open_files: ResourceLimits::default().open_files,
+            max_processes: config.max_processes,
+            max_file_bytes: config.max_file_bytes,
+        };
+
         // Plan against a placeholder binary path first: the decision depends
         // only on the capabilities and the host, and refusing must not leave
         // a staged copy behind.
@@ -546,7 +559,7 @@ impl NativePlugin {
                 binary: placeholder,
                 package_dir,
                 data_dir: data_dir.as_deref(),
-                memory_limit_bytes: config.memory_limit_bytes,
+                limits: limits.clone(),
             },
             grants,
         )?;
@@ -578,7 +591,7 @@ impl NativePlugin {
                 binary: &binary,
                 package_dir,
                 data_dir: data_dir.as_deref(),
-                memory_limit_bytes: config.memory_limit_bytes,
+                limits: limits.clone(),
             },
             grants,
         )?;
@@ -691,7 +704,7 @@ mod tests {
             binary: Path::new("/stage/plugin"),
             package_dir: Some(Path::new("/pkg")),
             data_dir: data,
-            memory_limit_bytes: Some(1 << 30),
+            limits: ResourceLimits::default(),
         }
     }
 

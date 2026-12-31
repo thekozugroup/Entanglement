@@ -11,7 +11,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::Arc;
 
-use super::{cloexec_inherited_fds, set_rlimit};
+use super::{apply_limits, cloexec_inherited_fds};
 use crate::agent::paths::granted;
 use crate::agent::{AgentFilesystem, AgentPlan, AgentProfile, AgentSandboxError};
 use crate::egress::{EgressChild, EgressEnforcement};
@@ -22,6 +22,8 @@ use crate::profile::ResourceLimits;
 /// Pre-built state the forked child consumes.
 struct AgentChildSetup {
     limits: ResourceLimits,
+    /// See [`AgentPlan::nproc`].
+    nproc: bool,
     no_new_privs: bool,
     userns: Option<userns::IdMaps>,
     /// The listeners of the egress proxy, to open inside the namespace.
@@ -37,17 +39,7 @@ impl AgentChildSetup {
     /// only raw syscalls on fields built by the parent; no allocation, no
     /// locks. The first failure aborts the spawn.
     fn run(&self) -> io::Result<()> {
-        set_rlimit(libc::RLIMIT_CORE, 0, 0)?;
-        if let Some(bytes) = self.limits.address_space_bytes {
-            set_rlimit(libc::RLIMIT_AS, bytes, bytes)?;
-        }
-        if let Some(secs) = self.limits.cpu_time_secs {
-            set_rlimit(libc::RLIMIT_CPU, secs, secs.saturating_add(1))?;
-        }
         cloexec_inherited_fds()?;
-        if let Some(n) = self.limits.open_files {
-            set_rlimit(libc::RLIMIT_NOFILE, n, n)?;
-        }
         if let Some(maps) = &self.userns {
             // SAFETY: we are the single-threaded forked child.
             unsafe { userns::enter(maps)? };
@@ -57,6 +49,7 @@ impl AgentChildSetup {
             // before it gives up the capabilities it has there.
             unsafe { listeners.open()? };
         }
+        apply_limits(&self.limits, self.nproc)?;
         if self.no_new_privs {
             // SAFETY: forked child, before exec.
             unsafe { caps::drop_all()? };
@@ -133,6 +126,7 @@ pub(crate) fn confine(
     };
     let setup = Arc::new(AgentChildSetup {
         limits: profile.limits.clone(),
+        nproc: plan.nproc,
         no_new_privs: plan.no_new_privs,
         userns: (plan.egress == EgressEnforcement::Namespace).then(userns::IdMaps::identity),
         listeners: egress.and_then(|e| e.listeners),

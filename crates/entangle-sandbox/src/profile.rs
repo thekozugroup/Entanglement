@@ -25,11 +25,18 @@ pub struct ResourceLimits {
     /// memory); runtimes that reserve large virtual regions up front (V8's
     /// pointer cage) need a generous value or `None`.
     pub address_space_bytes: Option<u64>,
-    /// `RLIMIT_CPU`: CPU seconds. The soft limit delivers `SIGXCPU`, the hard
-    /// limit (one second later) `SIGKILL`.
+    /// `RLIMIT_CPU`: CPU seconds of one process. The kernel ends the process
+    /// with `SIGKILL`; a child starts with a count of its own.
     pub cpu_time_secs: Option<u64>,
     /// `RLIMIT_NOFILE`: maximum number of open file descriptors.
     pub open_files: Option<u64>,
+    /// `RLIMIT_NPROC`: maximum number of processes and threads. Set only
+    /// where the kernel counts those of the child alone
+    /// ([`Plan::nproc`](crate::Plan::nproc)).
+    pub max_processes: Option<u64>,
+    /// `RLIMIT_FSIZE`: maximum size of each file that the child writes, in
+    /// bytes. This does not limit how many files it writes.
+    pub max_file_bytes: Option<u64>,
 }
 
 impl Default for ResourceLimits {
@@ -38,6 +45,12 @@ impl Default for ResourceLimits {
             address_space_bytes: Some(2 * 1024 * 1024 * 1024),
             cpu_time_secs: Some(60),
             open_files: Some(256),
+            // More than the threads that a program starts for the cores of a
+            // large machine.
+            max_processes: Some(512),
+            // Stops a log that grows without end, and leaves room for the
+            // files of a model.
+            max_file_bytes: Some(4 << 30),
         }
     }
 }

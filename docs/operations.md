@@ -1140,7 +1140,7 @@ the profile; everything else is denied.
 | Landlock (ABI ≥ 1) | Filesystem allowlist: the staged binary (read+exec), system libraries and loader cache (read+exec), the package directory (read), the plugin's storage scopes (read+write, never exec), `/dev/null`. Scopes are resolved without following symbolic links (the daemon resolves its own data and package directories first), so a plugin that can write into a share cannot redirect another plugin's grant with a planted link. ABI ≥ 4: TCP bind denied, and TCP connect except to the port of the egress proxy. ABI ≥ 6: signals and abstract Unix sockets scoped to the sandbox (the plugin cannot signal the daemon). Below ABI 6 the plan is reported as *reduced*: the plugin runs under the daemon's uid with no PID namespace and can signal it. |
 | user + network namespace | When unprivileged user namespaces work: the plugin sees only a loopback interface of its own. It is down without a network grant; with one, the egress proxy listens on it. |
 | seccomp-bpf | `socket()` and `socketpair()` refused for every address family not granted (with a network grant only TCP sockets; `AF_UNIX` only with `host.docker-socket` — this is what keeps the daemon's RPC socket out of reach); creating or joining namespaces refused (`clone3` reports `ENOSYS`, libc falls back to `clone`); `prlimit`/`setpriority`/`sched_set*`/`ioprio_set` refused on any process but the plugin itself (it shares the daemon's uid); `keyctl`/`add_key`/`request_key` refused; `setsid`/`setpgid` refused (descendants stay in the group that is killed); `io_uring_setup`, x32 and foreign-arch syscalls refused. |
-| process | no capabilities (ambient, bounding, effective, permitted and inheritable sets emptied — a daemon run as root does not hand root to its plugins), a fresh, empty session keyring (the daemon's or login session's keys are not reachable; with seccomp the key syscalls are refused outright), `no_new_privs`, `RLIMIT_CORE=0`, address-space / CPU-time / fd rlimits, inherited fds closed at exec, empty environment, own process group (killed on timeout or when the invocation is dropped), killed if the spawning daemon/CLI dies (`PR_SET_PDEATHSIG`). |
+| process | no capabilities (ambient, bounding, effective, permitted and inheritable sets emptied — a daemon run as root does not hand root to its plugins), a fresh, empty session keyring (the daemon's or login session's keys are not reachable; with seccomp the key syscalls are refused outright), `no_new_privs`, `RLIMIT_CORE=0`, limits on address space (2 GiB), CPU time (the deadline of the call plus one second) and open files (256) of each process and on the size of each file it writes (4 GiB), at most 512 processes and threads where the kernel can count them for each namespace (Linux 5.14 or later, and not for a daemon that runs as root), inherited fds closed at exec, empty environment, own process group (killed on timeout or when the invocation is dropped), killed if the spawning daemon/CLI dies (`PR_SET_PDEATHSIG`). |
 
 Fallbacks: **bubblewrap** when Landlock is absent, and for a plugin without
 network grant when Landlock is below ABI 3 (kernel older than 6.2), which does not
@@ -1242,7 +1242,9 @@ network access (check 11), the one with it (`plugin network`), and runs a real
 trial under the first (check 12).
 
 Known limits: on a host without seccomp, descendants that call `setsid()`
-escape the timeout kill (they stay sandboxed); no cgroup accounting; Landlock (through ABI 7) does not cover
+escape the timeout kill (they stay sandboxed); memory and CPU time are limited for each
+process, not for all processes of a call together; the file size limit holds for each file,
+so a plugin can fill the disk with many files; Landlock (through ABI 7) does not cover
 path-based Unix sockets, which is why the seccomp `AF_UNIX` rule matters — on a
 host without seccomp that protection is absent, and the plan is reported as *reduced*.
 

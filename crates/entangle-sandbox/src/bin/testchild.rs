@@ -35,6 +35,17 @@
 //! | `stderr:<text>`      | write text to stderr, then ok("logged")                |
 //! | `env:<NAME>`         | ok(value) or err("unset")                              |
 //! | `linger`             | ok("lingering"), then ignore EOF and sleep forever     |
+//! | `getrlimit:<name>`   | ok("<soft> <hard>")                                    |
+//! | `threads:<n>`        | start up to n threads that stay; ok(number started)    |
+//! | `meet:<dir>:<k>:<n>` | the same, once k processes wait in dir                 |
+//! | `procs:<n>`          | the same with child processes                          |
+//! | `fill:<path>:<n>`    | write a file of n bytes; ok("filled") or err(errno)    |
+//! | `spin:<n>`           | compute without end in n processes                     |
+//!
+//! Started as `testchild drive <processes> <request>...` it is not the child
+//! but the supervisor: it runs one invocation for each request, all at the
+//! same time, with that process limit, and prints one line for each. The tests
+//! start it as another user, because the kernel does not limit root.
 //!
 //! Errors carry the raw OS errno (`errno=13 ...`) so tests can assert on the
 //! exact denial (EACCES, ENETUNREACH, ...).
@@ -218,6 +229,43 @@ fn handle(req: &str) -> Result<Vec<u8>, String> {
             std::thread::sleep(Duration::from_millis(ms));
             Ok(b"slept".to_vec())
         }
+        "getrlimit" => getrlimit(arg),
+        "threads" => threads(arg),
+        "meet" => {
+            let mut parts = arg.splitn(3, ':');
+            let (Some(dir), Some(k), Some(n)) = (parts.next(), parts.next(), parts.next()) else {
+                return Err("usage: meet:<dir>:<k>:<n>".into());
+            };
+            let k: usize = k.parse().map_err(|e| format!("bad number: {e}"))?;
+            meet(dir, "ready", k)?;
+            let started = threads(n);
+            // Nobody leaves before the others have counted.
+            meet(dir, "done", k)?;
+            started
+        }
+        "procs" => procs(arg),
+        "fill" => {
+            let (path, n) = arg.rsplit_once(':').ok_or("usage: fill:<path>:<n>")?;
+            let n: u64 = n.parse().map_err(|e| format!("bad number: {e}"))?;
+            let mut f = std::fs::File::create(path).map_err(|e| errno_msg(&e))?;
+            io::copy(&mut io::repeat(7).take(n), &mut f)
+                .map(|_| b"filled".to_vec())
+                .map_err(|e| errno_msg(&e))
+        }
+        "spin" => {
+            let n: u32 = arg.parse().map_err(|e| format!("bad number: {e}"))?;
+            for _ in 1..n {
+                // SAFETY: this helper is single-threaded here; the child
+                // computes until it is killed.
+                if unsafe { libc::fork() } == 0 {
+                    break;
+                }
+            }
+            let mut x = 0u64;
+            loop {
+                x = std::hint::black_box(x.wrapping_add(1));
+            }
+        }
         "fail" => Err(arg.to_owned()),
         "stderr" => {
             eprintln!("{arg}");
@@ -228,6 +276,101 @@ fn handle(req: &str) -> Result<Vec<u8>, String> {
             .map_err(|_| "unset".to_owned()),
         other => Err(format!("unknown command {other:?}")),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn getrlimit(name: &str) -> Result<Vec<u8>, String> {
+    let resource = match name {
+        "core" => libc::RLIMIT_CORE,
+        "as" => libc::RLIMIT_AS,
+        "cpu" => libc::RLIMIT_CPU,
+        "nofile" => libc::RLIMIT_NOFILE,
+        "fsize" => libc::RLIMIT_FSIZE,
+        "nproc" => libc::RLIMIT_NPROC,
+        _ => return Err(format!("unknown limit {name:?}")),
+    };
+    let mut l = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: valid out-pointer.
+    if unsafe { libc::getrlimit(resource, &mut l) } != 0 {
+        return Err(errno_msg(&io::Error::last_os_error()));
+    }
+    Ok(format!("{} {}", l.rlim_cur, l.rlim_max).into_bytes())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn getrlimit(_name: &str) -> Result<Vec<u8>, String> {
+    Err("unsupported".into())
+}
+
+/// Start up to `n` threads that stay until the process ends. Their stacks are
+/// small, so that a limit on memory is not what stops them.
+fn threads(n: &str) -> Result<Vec<u8>, String> {
+    let n: usize = n.parse().map_err(|e| format!("bad number: {e}"))?;
+    let started = (0..n)
+        .take_while(|_| {
+            std::thread::Builder::new()
+                .stack_size(64 * 1024)
+                .spawn(|| loop {
+                    std::thread::park();
+                })
+                .is_ok()
+        })
+        .count();
+    Ok(started.to_string().into_bytes())
+}
+
+/// Wait until `k` processes came to this point.
+fn meet(dir: &str, point: &str, k: usize) -> Result<(), String> {
+    let mine = format!("{dir}/{point}-{}", std::process::id());
+    std::fs::write(mine, "").map_err(|e| errno_msg(&e))?;
+    for _ in 0..3000 {
+        let here = std::fs::read_dir(dir)
+            .map_err(|e| errno_msg(&e))?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(point))
+            .count();
+        if here >= k {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(format!("nobody else came to {point:?}"))
+}
+
+/// Start up to `n` child processes, then end them.
+#[cfg(unix)]
+fn procs(n: &str) -> Result<Vec<u8>, String> {
+    let n: usize = n.parse().map_err(|e| format!("bad number: {e}"))?;
+    let mut children = Vec::new();
+    for _ in 0..n {
+        // SAFETY: this helper is single-threaded here; the child only waits
+        // for its end.
+        match unsafe { libc::fork() } {
+            0 => loop {
+                // SAFETY: no arguments.
+                unsafe { libc::pause() };
+            },
+            pid if pid > 0 => children.push(pid),
+            _ => break,
+        }
+    }
+    for pid in &children {
+        let mut status = 0;
+        // SAFETY: our own child, which is not waited for yet.
+        unsafe {
+            libc::kill(*pid, libc::SIGKILL);
+            libc::waitpid(*pid, &mut status, 0);
+        }
+    }
+    Ok(children.len().to_string().into_bytes())
+}
+
+#[cfg(not(unix))]
+fn procs(_n: &str) -> Result<Vec<u8>, String> {
+    Err("unsupported".into())
 }
 
 /// Ask the proxy named in the environment for a tunnel to `target`, an echo
@@ -539,7 +682,62 @@ fn ioctl_tcgets(_path: &str) -> Result<Vec<u8>, String> {
     Err("unsupported".into())
 }
 
+/// See the module docs. A request that starts with `meet:` gets its directory
+/// as a writable scope.
+#[cfg(target_os = "linux")]
+fn drive(processes: &str, requests: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use entangle_sandbox::{
+        plan, probe, sandboxed_command, InvokeLimits, Policy, SandboxProfile, Supervisor,
+    };
+    println!("host: {}", probe().describe());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let mut running = Vec::new();
+    for request in requests {
+        let mut profile = SandboxProfile::new(std::env::current_exe()?);
+        profile.limits.max_processes = Some(processes.parse()?);
+        profile.limits.address_space_bytes = None;
+        if let Some(dir) = request
+            .strip_prefix("meet:")
+            .and_then(|r| r.split(':').next())
+        {
+            profile = profile.read_write(dir);
+        }
+        let plan = plan(&profile, probe(), Policy::default())?;
+        println!("nproc: {}", plan.nproc);
+        let cmd = sandboxed_command(&profile, &plan)?;
+        let input = request.clone().into_bytes();
+        running.push(runtime.spawn(async move {
+            Supervisor::new("driven", InvokeLimits::default())
+                .invoke(cmd, &input)
+                .await
+        }));
+    }
+    for r in running {
+        match runtime.block_on(r)? {
+            Ok(out) => println!("ok: {}", String::from_utf8_lossy(&out)),
+            Err(e) => println!("err: {e}"),
+        }
+    }
+    Ok(())
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if let [mode, processes, requests @ ..] = args.as_slice() {
+            if mode == "drive" {
+                if let Err(e) = drive(processes, requests) {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+        }
+    }
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let stdout = io::stdout();

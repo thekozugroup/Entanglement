@@ -22,6 +22,8 @@ pub(crate) mod agent;
 /// Pre-built state the forked child consumes.
 struct ChildSetup {
     limits: ResourceLimits,
+    /// See [`Plan::nproc`].
+    nproc: bool,
     #[cfg(target_os = "linux")]
     no_new_privs: bool,
     /// Drop every capability (not for bubblewrap, which may be setuid root
@@ -52,9 +54,9 @@ type Resource = libc::__rlimit_resource_t;
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 type Resource = libc::c_int;
 
-/// `setrlimit(resource, min(soft, hard'), hard')` where `hard'` never exceeds
-/// the current hard limit (raising it needs privilege). Async-signal-safe.
-fn set_rlimit(resource: Resource, soft: u64, hard: u64) -> io::Result<()> {
+/// Set the soft and the hard limit to `value`, or to the current hard limit
+/// if that is lower (raising it needs privilege). Async-signal-safe.
+fn set_rlimit(resource: Resource, value: u64) -> io::Result<()> {
     let mut cur = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -63,15 +65,44 @@ fn set_rlimit(resource: Resource, soft: u64, hard: u64) -> io::Result<()> {
     if unsafe { libc::getrlimit(resource, &mut cur) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let hard = (hard as libc::rlim_t).min(cur.rlim_max);
-    let soft = (soft as libc::rlim_t).min(hard);
+    let value = (value as libc::rlim_t).min(cur.rlim_max);
     let new = libc::rlimit {
-        rlim_cur: soft,
-        rlim_max: hard,
+        rlim_cur: value,
+        rlim_max: value,
     };
     // SAFETY: `new` is a valid in-pointer for the duration of the call.
     if unsafe { libc::setrlimit(resource, &new) } != 0 {
         return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Set every limit of `limits` with the soft limit equal to the hard one, so
+/// that the child cannot raise it. Async-signal-safe.
+///
+/// `nproc` says whether `RLIMIT_NPROC` counts the processes of this child
+/// alone. The kernel takes the limit of a namespace's creator for the count
+/// outside of it, so this must run after the child entered its namespace.
+fn apply_limits(limits: &ResourceLimits, nproc: bool) -> io::Result<()> {
+    set_rlimit(libc::RLIMIT_CORE, 0)?;
+    // Address-space limits are Linux-only: macOS accepts RLIMIT_AS
+    // inconsistently and does not enforce it.
+    if cfg!(target_os = "linux") {
+        if let Some(bytes) = limits.address_space_bytes {
+            set_rlimit(libc::RLIMIT_AS, bytes)?;
+        }
+    }
+    if let Some(secs) = limits.cpu_time_secs {
+        set_rlimit(libc::RLIMIT_CPU, secs)?;
+    }
+    if let Some(n) = limits.open_files {
+        set_rlimit(libc::RLIMIT_NOFILE, n)?;
+    }
+    if let Some(bytes) = limits.max_file_bytes {
+        set_rlimit(libc::RLIMIT_FSIZE, bytes)?;
+    }
+    if let (true, Some(n)) = (nproc, limits.max_processes) {
+        set_rlimit(libc::RLIMIT_NPROC, n)?;
     }
     Ok(())
 }
@@ -131,20 +162,9 @@ impl ChildSetup {
     /// locks. The first failure aborts the spawn (std reports it as the
     /// spawn error), so no child ever execs half-sandboxed.
     fn run(&self) -> io::Result<()> {
-        set_rlimit(libc::RLIMIT_CORE, 0, 0)?;
-        // Address-space limits are Linux-only: macOS accepts RLIMIT_AS
-        // inconsistently and does not enforce it.
-        #[cfg(target_os = "linux")]
-        if let Some(bytes) = self.limits.address_space_bytes {
-            set_rlimit(libc::RLIMIT_AS, bytes, bytes)?;
-        }
-        if let Some(secs) = self.limits.cpu_time_secs {
-            set_rlimit(libc::RLIMIT_CPU, secs, secs.saturating_add(1))?;
-        }
         cloexec_inherited_fds()?;
-        if let Some(n) = self.limits.open_files {
-            set_rlimit(libc::RLIMIT_NOFILE, n, n)?;
-        }
+        #[cfg(not(target_os = "linux"))]
+        apply_limits(&self.limits, self.nproc)?;
 
         #[cfg(target_os = "linux")]
         {
@@ -169,6 +189,7 @@ impl ChildSetup {
                     unsafe { listeners.open()? };
                 }
             }
+            apply_limits(&self.limits, self.nproc)?;
             if self.drop_caps {
                 // SAFETY: forked child, before exec; after the namespace
                 // entry, whose map writes need no capability.
@@ -423,6 +444,7 @@ fn build_setup(
     };
     Ok(ChildSetup {
         limits: profile.limits.clone(),
+        nproc: plan.nproc,
         no_new_privs: plan.no_new_privs,
         drop_caps: matches!(
             plan.mechanism,
@@ -441,10 +463,11 @@ fn build_setup(
 #[cfg(not(target_os = "linux"))]
 fn build_setup(
     profile: &SandboxProfile,
-    _plan: &Plan,
+    plan: &Plan,
     _egress: Option<EgressChild>,
 ) -> Result<ChildSetup, SandboxError> {
     Ok(ChildSetup {
         limits: profile.limits.clone(),
+        nproc: plan.nproc,
     })
 }
