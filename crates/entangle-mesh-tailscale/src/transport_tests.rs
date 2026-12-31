@@ -310,6 +310,39 @@ async fn client_rejects_a_server_that_signs_with_the_client_role_label() {
     assert_eq!(err.code(), "ENTANGLE-E0644");
 }
 
+/// The nonces of both sides are random for every handshake.
+#[tokio::test]
+async fn every_handshake_has_fresh_nonces() {
+    let (server, _) = node(AclMode::TrustTailnet, None).await;
+    let client_pk = *IdentityKeyPair::generate().public().as_bytes();
+    let mut server_nonces = Vec::new();
+    for _ in 0..2 {
+        let mut s = TcpStream::connect(server.local_addr()).await.unwrap();
+        let (t, _) = raw_hello(&mut s, &client_pk).await;
+        server_nonces.push(t.server_nonce);
+    }
+
+    let listener = TcpListener::bind((LO, 0)).await.unwrap();
+    let peer = TailscalePeer::new(client_pk, listener.local_addr().unwrap());
+    let mut client_nonces = Vec::new();
+    for _ in 0..2 {
+        // The listener closes after the hello, so each dial fails.
+        let (dial, nonce) = tokio::join!(server.connect(&peer), async {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut hello = [0u8; CLIENT_HELLO_LEN];
+            s.read_exact(&mut hello).await.unwrap();
+            arr32(&hello[37..])
+        });
+        assert!(dial.is_err());
+        client_nonces.push(nonce);
+    }
+
+    for (side, n) in [("server", server_nonces), ("client", client_nonces)] {
+        assert_ne!(n[0], n[1], "{side}");
+        assert!(n.iter().all(|n| *n != [0; 32]), "{side}");
+    }
+}
+
 #[tokio::test]
 async fn client_rejects_a_replayed_server_signature_over_a_stale_nonce() {
     let skp = IdentityKeyPair::generate();

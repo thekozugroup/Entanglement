@@ -16,6 +16,7 @@ use std::process::{Command as StdCommand, Stdio};
 use std::time::Duration;
 
 use assert_cmd::Command;
+use base64::Engine as _;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
@@ -491,6 +492,12 @@ fn pair_manual_round_trip_exchanges_capability_tokens() {
     }
     let code = code.unwrap();
     wait_for_file(&req);
+    let blob = std::fs::read_to_string(&req).unwrap();
+    let request = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(blob.trim().strip_prefix("ENT-REQ-").unwrap())
+        .unwrap();
+    let request: entangle_pairing::PairingRequest = serde_json::from_slice(&request).unwrap();
+    assert_ne!(request.nonce, [0; 32], "both sides sign a random nonce");
 
     let mut responder = StdCommand::new(binary())
         .args([
@@ -861,7 +868,6 @@ fn unreachable_device_lists_what_was_tried_and_diag_pair_shows_it() {
 /// The copy-paste channel's expiry says so with a stable code and the remedy.
 #[test]
 fn manual_request_past_its_expiry_says_the_code_expired() {
-    use base64::Engine as _;
     let home = TempDir::new().unwrap();
     let work = TempDir::new().unwrap();
     let kp = entangle_signing::IdentityKeyPair::generate();

@@ -878,6 +878,23 @@ mod tests {
         assert_eq!(back.files, c.files);
     }
 
+    /// Salt and nonce are random for every archive, each on its own.
+    #[test]
+    fn every_archive_has_its_own_salt_and_nonce() {
+        let t = tempfile::tempdir().unwrap();
+        let c = sample(t.path());
+        let a = seal(&c, "correct horse", CHEAP).unwrap();
+        let b = seal(&c, "correct horse", CHEAP).unwrap();
+        let salt = HEADER_LEN - NONCE_LEN - SALT_LEN..HEADER_LEN - NONCE_LEN;
+        let nonce = HEADER_LEN - NONCE_LEN..HEADER_LEN;
+        for (what, field) in [("salt", salt), ("nonce", nonce)] {
+            assert_ne!(a[field.clone()], b[field.clone()], "{what}");
+            for archive in [&a, &b] {
+                assert!(archive[field.clone()].iter().any(|x| *x != 0), "{what}");
+            }
+        }
+    }
+
     #[test]
     fn wrong_passphrase_is_a_clear_error() {
         let t = tempfile::tempdir().unwrap();

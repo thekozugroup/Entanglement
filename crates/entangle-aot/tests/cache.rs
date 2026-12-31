@@ -46,6 +46,24 @@ fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
+/// The key is what keeps an entry of another origin out, so it is random for
+/// every cache directory.
+#[test]
+fn every_cache_directory_has_its_own_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let key = |name: &str| {
+        let dir = tmp.path().join(name);
+        open(&dir, &Registry::new());
+        std::fs::read(dir.join("cache.key")).unwrap()
+    };
+    let (a, b) = (key("a"), key("b"));
+    assert!(a != b, "two directories share a key");
+    for key in [a, b] {
+        assert_eq!(key.len(), 32);
+        assert!(key != [0; 32], "the key is all zeros");
+    }
+}
+
 #[test]
 fn second_load_is_a_hit_and_survives_a_reopen() {
     let tmp = tempfile::tempdir().unwrap();
