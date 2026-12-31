@@ -286,10 +286,7 @@ fn a_config_link_that_leads_nowhere_stops_the_start() {
     std::fs::create_dir(&state).unwrap();
     let target = home.path().join("dotfiles.toml");
     std::os::unix::fs::symlink(&target, state.join("config.toml")).unwrap();
-    let out = entangled(home.path(), None).output().unwrap();
-    let text = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert!(text.contains("config.toml"), "{text}");
+    assert_start_fails(entangled(home.path(), None), &["config.toml"]);
 
     const NOTE: &str = "no config file; using the defaults";
     std::fs::write(&target, "[security]\nmax_tier_allowed = 3\n").unwrap();
@@ -316,10 +313,11 @@ fn a_state_directory_open_to_others_is_closed_at_start() {
     assert!(daemon.log().contains("had mode 0775"), "{}", daemon.log());
 }
 
-fn assert_start_fails(cmd: &mut Command, reasons: &[&str]) {
-    let out = cmd.output().unwrap();
-    let text = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{text}");
+fn assert_start_fails(cmd: Command, reasons: &[&str]) {
+    let mut daemon = Daemon::spawn(cmd, Path::new(""));
+    let status = daemon.wait();
+    let text = daemon.log();
+    assert_eq!(status, Some(1), "{text}");
     for reason in reasons {
         assert!(text.contains(reason), "no {reason:?} in {text}");
     }
@@ -335,7 +333,7 @@ fn a_socket_path_that_is_too_long_is_an_error_of_the_start() {
     } else {
         "at most 103"
     };
-    assert_start_fails(&mut entangled(&long, None), &[limit, "--socket"]);
+    assert_start_fails(entangled(&long, None), &[limit, "--socket"]);
     // A short path for the same HOME.
     let socket = home.path().join("s");
     Daemon::start(entangled(&long, Some(&socket)), &socket).assert_answers();
@@ -346,7 +344,7 @@ fn a_socket_path_that_is_too_long_is_an_error_of_the_start() {
 fn invalid_scheduler_addresses_are_an_error_of_the_start() {
     for (scheduler, reason) in [
         ("bind = \"0.0.0.0\"", "[scheduler] bind"),
-        ("peers = [\"abc\"]", "\\\"abc\\\""),
+        ("peers = [\"abc\"]", "\"abc\""),
     ] {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join(".entangle");
@@ -356,14 +354,16 @@ fn invalid_scheduler_addresses_are_an_error_of_the_start() {
             format!("[mesh]\ntransports = [\"iroh\"]\n[scheduler]\n{scheduler}\n"),
         )
         .unwrap();
-        let mut cmd = entangled(home.path(), None);
-        assert_start_fails(&mut cmd, &[&reason.replace('\\', ""), "config.toml"]);
+        assert_start_fails(entangled(home.path(), None), &[reason, "config.toml"]);
     }
 }
 
 #[test]
 fn a_home_that_is_no_absolute_path_is_refused() {
-    assert_start_fails(&mut entangled(Path::new("somewhere"), None), &["Set HOME"]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = entangled(Path::new("somewhere"), None);
+    cmd.current_dir(dir.path());
+    assert_start_fails(cmd, &["Set HOME"]);
 }
 
 /// A task for a plugin that is still being loaded would be refused for good.
