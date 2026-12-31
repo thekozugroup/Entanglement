@@ -809,6 +809,10 @@ placement score first, skipping peers whose reputation for that policy is
 below 0.80); replicas without a remote target run on the submitter's own
 kernel.
 
+The plugin must be loaded on the submitter as well as on the workers, for these
+and for all other tasks of `compute dispatch`: the submitter checks the task
+against the plugin's manifest, and may run the task or a check of it itself.
+
 * `--integrity deterministic --replicas N` — a hash quorum: a strict
   majority of the `N` outputs (`N/2 + 1`, e.g. 2 of 3) must be byte-identical
   (BLAKE3), so up to `(N-1)/2` faulty or unreachable workers are tolerated.

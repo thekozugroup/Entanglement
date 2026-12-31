@@ -766,7 +766,12 @@ async fn handle_compute_dispatch(
     // Verify the plugin is loaded before dispatching (an id replaced by a
     // hot reload counts: its calls run on the version that replaced it).
     if state.kernel.resolve(&plugin_id).is_none() {
-        return error_resp(id, -32000, "plugin not loaded");
+        let message = format!(
+            "plugin not loaded on this node: {plugin_id}. The node that submits a task needs the \
+             plugin too, also when another node runs it: load it here with `entangle plugins \
+             load <directory>`."
+        );
+        return error_resp(id, -32000, message);
     }
 
     // Build ResourceSpec from flat params.
