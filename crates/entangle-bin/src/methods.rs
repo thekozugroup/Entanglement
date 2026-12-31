@@ -826,7 +826,11 @@ async fn handle_compute_dispatch(
     // Without, say at once that it is not loaded (an id replaced by a hot
     // reload counts: its calls run on the version that replaced it).
     if !state.dispatcher.has_remote() && state.kernel.resolve(&plugin_id).is_none() {
-        return error_resp(id, -32000, "plugin not loaded");
+        let message = format!(
+            "plugin not loaded on this node: {plugin_id}, and this node has no transport to \
+             another one. Load it here with `entangle plugins load <directory>`."
+        );
+        return error_resp(id, -32000, message);
     }
 
     // Build ResourceSpec from flat params.
