@@ -458,13 +458,19 @@ pub fn verify_package(bytes: &[u8], keyring: &Keyring) -> Result<VerifiedPackage
     verify_files(unpack(bytes)?, keyring)
 }
 
+/// The parser's message about a file of a package. It can contain text from the
+/// file, so it is quoted and stays on one line.
+pub(crate) fn quoted(e: &toml::de::Error) -> String {
+    format!("{:?}", e.message())
+}
+
 /// [`verify_package`] for a package that is already read, for example from a
 /// directory ([`PackageFiles::read_dir`]).
 pub fn verify_files(files: PackageFiles, keyring: &Keyring) -> Result<VerifiedPackage> {
     let sig_text = std::str::from_utf8(&files.signature)
         .map_err(|_| OciError::InvalidPackage("signature bundle is not UTF-8".into()))?;
     let bundle: SignatureBundle = toml::from_str(sig_text)
-        .map_err(|e| OciError::InvalidPackage(format!("signature bundle TOML: {e}")))?;
+        .map_err(|e| OciError::InvalidPackage(format!("signature bundle TOML: {}", quoted(&e))))?;
 
     let entry = verify_artifact(&files.wasm, &files.manifest, &bundle, keyring)?;
     let signer = hex::encode(entry.fingerprint);
@@ -472,7 +478,7 @@ pub fn verify_files(files: PackageFiles, keyring: &Keyring) -> Result<VerifiedPa
     let manifest_text = std::str::from_utf8(&files.manifest)
         .map_err(|_| OciError::InvalidPackage("entangle.toml is not UTF-8".into()))?;
     let doc: toml::Value = toml::from_str(manifest_text)
-        .map_err(|e| OciError::InvalidPackage(format!("entangle.toml: {e}")))?;
+        .map_err(|e| OciError::InvalidPackage(format!("entangle.toml: {}", quoted(&e))))?;
     let id_text = doc
         .get("plugin")
         .and_then(|p| p.get("id"))

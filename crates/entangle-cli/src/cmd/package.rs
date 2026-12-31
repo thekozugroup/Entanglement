@@ -40,7 +40,7 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use entangle_signing::{sign_artifact_at, IdentityKeyPair};
 
-use crate::cmd::logs::{escape_controls, escape_controls_in_lines};
+use crate::cmd::logs::escape_controls;
 use crate::cmd::{build_env, build_inputs, repro};
 use crate::config;
 
@@ -489,7 +489,7 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
     if let Some(policy) = config::cosign_policy()? {
         policy
             .verify(&files.signature, files.cosign.as_deref())
-            .map_err(|e| anyhow::anyhow!("FAIL: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("FAIL: {}", escape_controls(&e.to_string())))?;
         println!("[entangle] cosign signature accepted");
     }
     let kr_path = opts.keyring.clone().unwrap_or_else(config::keyring_path);
@@ -497,9 +497,9 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
         config::load_keyring(&kr_path).with_context(|| format!("loading {}", kr_path.display()))?;
     if !opts.rebuild {
         let manifest = package.files.manifest.clone();
-        // An error about the signature file quotes a line of it.
+        // The errors can contain text from the package, so they stay on one line.
         let verified = entangle_oci::verify_files(package.files, &keyring)
-            .map_err(|e| anyhow::anyhow!("FAIL: {}", escape_controls_in_lines(&e.to_string())))?;
+            .map_err(|e| anyhow::anyhow!("FAIL: {}", escape_controls(&e.to_string())))?;
         check_signed_manifest(&manifest)?;
         println!(
             "PASS: {} is signed by its publisher, whose key is in the keyring (no rebuild \
@@ -556,7 +556,9 @@ fn check_signed_manifest(manifest: &[u8]) -> Result<()> {
         entangle_manifest::limits::parse(text, runtime)?;
         Ok(())
     };
-    check().context("FAIL: the package's entangle.toml is not a valid plugin manifest")
+    check()
+        .map_err(|e| anyhow::anyhow!("{}", escape_controls(&format!("{e:#}"))))
+        .context("FAIL: the package's entangle.toml is not a valid plugin manifest")
 }
 
 /// Build + sign the plugin project described by `opts`.

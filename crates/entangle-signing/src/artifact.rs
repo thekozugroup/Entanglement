@@ -47,7 +47,7 @@ pub enum VerificationError {
         expected_hex: String,
     },
     /// The bundle declares an algorithm other than `"ed25519"`.
-    #[error("ENTANGLE-E0103: unsupported algorithm: {0}")]
+    #[error("ENTANGLE-E0103: unsupported algorithm: {0:?}")]
     UnsupportedAlgorithm(String),
     /// The manifest bytes do not hash to the value recorded in the bundle.
     #[error(
@@ -62,7 +62,7 @@ pub enum VerificationError {
     /// The verified signer is not the publisher named in the manifest.
     #[error(
         "ENTANGLE-E0105: publisher mismatch: manifest names publisher \
-         '{manifest_publisher}' but the artifact was signed by '{signer_fingerprint}'"
+         {manifest_publisher:?} but the artifact was signed by '{signer_fingerprint}'"
     )]
     PublisherMismatch {
         /// The publisher fingerprint hex declared in the manifest's plugin id.

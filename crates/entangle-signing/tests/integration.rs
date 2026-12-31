@@ -153,13 +153,15 @@ fn test_unsupported_algorithm() {
     let kp = IdentityKeyPair::generate();
     let artifact = b"data";
     let mut bundle = sign_artifact(artifact, MANIFEST, &kp);
-    bundle.algorithm = "rsa-pss".to_owned();
+    bundle.algorithm = "rsa\npss".to_owned();
     let kr = keyring_with(&kp);
     let err = verify_artifact(artifact, MANIFEST, &bundle, &kr).unwrap_err();
     assert!(
-        matches!(err, VerificationError::UnsupportedAlgorithm(ref s) if s == "rsa-pss"),
-        "expected UnsupportedAlgorithm(rsa-pss), got {err}"
+        matches!(err, VerificationError::UnsupportedAlgorithm(ref s) if s == "rsa\npss"),
+        "expected UnsupportedAlgorithm, got {err}"
     );
+    // The name comes from the package: it is quoted.
+    assert!(err.to_string().ends_with(r#": "rsa\npss""#), "{err}");
 }
 
 // Test 8: deterministic fingerprint from a known seed.
