@@ -161,7 +161,7 @@ fn check_config() -> CheckResult {
             Err(e) => Err(format!("{e:#}")),
         });
     match checked {
-        Ok(agent) => match crate::cmd::agent_limits::SessionLimits::check(&agent) {
+        Ok(agent) => match crate::cmd::agent::check_config(&agent) {
             Ok(()) => CheckResult::ok("config", path.display().to_string()),
             // The daemon ignores these values.
             Err(e) => CheckResult::fail(

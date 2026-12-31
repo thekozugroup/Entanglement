@@ -546,22 +546,27 @@ fn doctor_config_row_fails_on_anything_the_daemon_refuses() {
     }
 }
 
-/// Limits of agent sessions that the daemon ignores and `agent run` refuses.
+/// Values for agent sessions that the daemon ignores and `agent run` refuses.
 #[test]
-fn doctor_names_limits_that_agent_run_refuses() {
-    let (stdout, ok) = doctor_with_config("[agent]\nmax_cpu_time_secs = 0\n");
-    assert!(!ok, "{stdout}");
-    let row = stdout
-        .lines()
-        .find(|l| l.split_whitespace().nth(1) == Some("config"))
-        .unwrap_or_else(|| panic!("no config row in:\n{stdout}"));
-    assert!(row.contains("[fail]"), "{stdout}");
-    assert!(
-        stdout.contains("`entangle agent run` would refuse this file"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("ENTANGLE-E0990"), "{stdout}");
-    assert!(!stdout.contains("ENTANGLE-E0882"), "{stdout}");
+fn doctor_names_values_that_agent_run_refuses() {
+    for (config, code) in [
+        ("[agent]\nmax_cpu_time_secs = 0\n", "ENTANGLE-E0990"),
+        ("[agent]\nallow_hosts = [\"localhost\"]\n", "ENTANGLE-E0674"),
+    ] {
+        let (stdout, ok) = doctor_with_config(config);
+        assert!(!ok, "{stdout}");
+        let row = stdout
+            .lines()
+            .find(|l| l.split_whitespace().nth(1) == Some("config"))
+            .unwrap_or_else(|| panic!("no config row in:\n{stdout}"));
+        assert!(row.contains("[fail]"), "{stdout}");
+        assert!(
+            stdout.contains("`entangle agent run` would refuse this file"),
+            "{stdout}"
+        );
+        assert!(stdout.contains(code), "{stdout}");
+        assert!(!stdout.contains("ENTANGLE-E0882"), "{stdout}");
+    }
 }
 
 /// `multi_node` without a peer is the peers row's finding, not the config's.

@@ -349,7 +349,7 @@ then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 
 1. `identity` — `identity.key` present and parses as a valid Ed25519 keypair.
 2. `identity-perms` — mode is `0600` (unix only).
-3. `config` — `config.toml` absent (warns; defaults apply), or the whole file as the daemon loads it: every section and key, the value checks and the start-up checks (§26). **Fails** with `ENTANGLE-E0882` when the daemon would refuse it, and with `ENTANGLE-E0990` when `entangle agent run` would refuse a limit in `[agent]`. The multi-node rule is reported by `peers`, not here.
+3. `config` — `config.toml` absent (warns; defaults apply), or the whole file as the daemon loads it: every section and key, the value checks and the start-up checks (§26). **Fails** with `ENTANGLE-E0882` when the daemon would refuse it, and with `ENTANGLE-E0990` or `ENTANGLE-E0674` when `entangle agent run` would refuse a limit or a host in `[agent]`. The multi-node rule is reported by `peers`, not here.
 4. `keyring` — `keyring.toml` absent (ok) or usable, reporting trusted-publisher count. Fails with the reason when the file cannot be read or is damaged. `revoked-publishers` — the number of revoked publisher keys; **fails** if `revoked-publishers.toml` cannot be used, because every load is refused then and the daemon does not start (§13).
 5. `peers` — the number of trusted, observer and revoked peers in `peers.toml`; **warns** if `multi_node = true` but the file is absent or holds no trusted peer (daemon will refuse to start — see §5); **fails** if the file cannot be read or parsed, because every peer is refused then (§21a). `revoked-tokens` — the same check of `revoked-tokens.toml`, without which every remote request is refused.
 6. `dir-perms` — `~/.entangle/` is `0700` (unix only).
@@ -546,7 +546,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0620`–`E0624`, `E0660`–`E0671` | MCP gateway and agent sessions — see [agents.md](agents.md). E0620 is retired. |
 | `ENTANGLE-E0672` | A native plugin was granted `net.lan` or `net.wan`, and this host cannot limit it to the granted destinations. The text names what is missing — see §12 |
 | `ENTANGLE-E0673` | The egress proxy of a native plugin or agent, or its listener, could not be set up. Nothing was started |
-| `ENTANGLE-E0674` | An entry of `--allow-host` or `[agent] allow_hosts` that cannot be used — see [agents.md](agents.md) |
+| `ENTANGLE-E0674` | An entry of `--allow-host` or `[agent] allow_hosts` that cannot be used — see [agents.md](agents.md). `entangle config set`, `entangle config validate` and `entangle doctor` report such an entry in `config.toml` too |
 | `ENTANGLE-E0675` | Your own proxy (`HTTPS_PROXY`, `ALL_PROXY`, `HTTP_PROXY`) cannot be used for an agent session: only `http://` proxies are supported — see [agents.md](agents.md) |
 | `ENTANGLE-E0676` | A native plugin or agent asked for a destination that it was not granted. The program gets this text with HTTP status 403, or SOCKS5 reply 2; for a plugin the daemon also logs it |
 | `ENTANGLE-E0677` | The destination is allowed, but its name was not resolved or no connection was made (HTTP status 502, SOCKS5 reply 4) |
