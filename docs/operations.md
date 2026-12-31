@@ -3722,7 +3722,7 @@ entangle image dehaze --recursive ./photos --output-dir ./clear --resume
 | `-r, --recursive` | process directories; symbolic links in them are not followed |
 | `--resume` | keep results that are up to date, process the rest |
 | `--allow PEER` | machines that may work (repeatable); this machine only if it is listed |
-| `--replicas N` | process every tile on N different machines (2 to 16), accept it if most agree; a photo fails if fewer take part |
+| `--replicas N` | process every tile on N different machines (2 to 16), accept it if most agree; a photo fails if fewer take part, and a machine that fails does not count |
 | `--plugin ID` | which plugin, if several versions are loaded |
 | `--jobs N`, `--tile-edge N`, `--timeout-ms N` | tiles at once, tile side in pixels, time per tile |
 | `--raw-converter FILE` | path of `dcraw_emu` |
