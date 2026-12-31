@@ -10,6 +10,24 @@ use tokio::net::UnixStream;
 /// long enough to tolerate a daemon that's just started up.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long to wait before the next attempt to connect to a socket whose queue
+/// is full.
+const QUEUE_FULL_PAUSE: Duration = Duration::from_millis(10);
+
+/// Connect to `socket`. While the queue of connections that the daemon has not
+/// accepted yet is full, Linux refuses a non-blocking connect with `EAGAIN`:
+/// try again until there is a place. The caller limits the time.
+async fn connect_when_free(socket: &Path) -> std::io::Result<UnixStream> {
+    loop {
+        match UnixStream::connect(socket).await {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                tokio::time::sleep(QUEUE_FULL_PAUSE).await;
+            }
+            done => return done,
+        }
+    }
+}
+
 /// A typed JSON-RPC 2.0 client that connects to the `entangled` daemon over
 /// its Unix-domain socket.
 ///
@@ -89,7 +107,7 @@ impl Client {
         }
 
         let stream =
-            tokio::time::timeout(self.connect_timeout, UnixStream::connect(&self.socket_path))
+            tokio::time::timeout(self.connect_timeout, connect_when_free(&self.socket_path))
                 .await
                 .map_err(|_| RpcError::ConnectTimeout {
                     socket: self.socket_path.clone(),

@@ -274,7 +274,10 @@ The RPC socket serves at most 128 clients at once; further ones wait. A
 connection counts only after it has presented the token. It has 10 seconds for
 that, its first line must be the token, and of more than 128 connections without
 the token the oldest is closed. So a process that can connect but cannot read the
-token does not keep `entangle` commands out.
+token cannot keep `entangle` commands out by holding connections open. While it
+opens new ones without pause, commands can still fail: they wait up to 2 seconds
+for a place in the queue of the socket, and their connection can be the oldest
+one that is closed. Stop that process and repeat the command.
 
 The lock needs a filesystem with `flock`. It does not protect a state
 directory that two machines share over a network filesystem that has only
@@ -322,7 +325,8 @@ reachable: the agent sandbox is defence in depth, not a containment boundary. Se
 `daemon-user` (after `daemon-version-match`) shows the user that owns the
 daemon's socket and **warns** if it is root: the daemon does not drop
 privileges, so run it as a user of its own. It is skipped when nothing listens
-on the socket. The daemon logs the same warning
+on the socket. If this user may not connect to the socket, the row names its
+owner and says that it is not known whether a daemon runs. The daemon logs the same warning
 at start. The systemd unit and the container image set a user.
 `tailscale` and `wrapper` are described in §10 and §15. `shell history` is
 informational (always `[ok]` or `[skip]`): it reports how many of the last

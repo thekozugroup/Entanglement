@@ -372,6 +372,9 @@ Stated plainly:
   your environment: `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`, `AWS_*`,
   `GH_TOKEN`, `GITHUB_TOKEN`, API keys. Unset what it should not have before
   starting the session.
+* **An agent that reaches the daemon's socket can hold up your commands.** It
+  gets no request served without the token, but while it opens connections
+  without pause, `entangle` commands can fail ([operations.md](operations.md) §3).
 * **What Landlock never restricts:** changing permissions, owner,
   timestamps and extended attributes of files the agent can reach. Below
   ABI 3 it also does not restrict truncation (a readable file can be
