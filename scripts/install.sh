@@ -8,8 +8,9 @@
 #
 # Before anything is extracted, the SHA-256 checksum must match. When `cosign` is
 # installed, the release signature must verify too. Without cosign only the
-# checksum is checked, and the script says so. The checksum comes from the same
-# place as the tarball, so it does not detect a replaced release.
+# checksum is checked, and the script says so; with --require-signature it stops
+# instead. The checksum comes from the same place as the tarball, so it does not
+# detect a replaced release.
 #
 # Both binaries are staged inside the destination directory and must report the
 # requested version before they replace anything. If replacing them fails, the
@@ -35,6 +36,8 @@ if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi
 REPO="thekozugroup/Entanglement"
 RELEASES_URL="https://github.com/${REPO}/releases"
 PROJECT="entanglement"
+# Older versions cannot read the signature bundles that release.yml creates.
+COSIGN_MINIMUM="2.4.2"
 
 # ── Defaults (overridable by flags / env) ────────────────────────────────────
 VERSION=""                       # empty = resolve the latest published release
@@ -42,6 +45,10 @@ PREFIX="${PREFIX:-}"             # empty = ${HOME}/.local  (bin dir gets appende
 DRY_RUN=0
 ALLOW_ROOT=0
 FORCE=0
+case "${ENTANGLE_INSTALL_REQUIRE_SIGNATURE:-0}" in
+0) REQUIRE_SIGNATURE=0 ;;
+*) REQUIRE_SIGNATURE=1 ;;
+esac
 
 # ── Output helpers ───────────────────────────────────────────────────────────
 # Everything informational goes to stderr so the script stays pipe-friendly.
@@ -65,11 +72,14 @@ Usage:
 Options:
   --version X.Y.Z     Install a specific release (default: latest).
                       A leading "v" is optional; "0.1.0" and "v0.1.0" are equal.
+                      Without it, a newer installed version is not replaced.
   --prefix DIR        Install prefix. If DIR ends in /bin it is used verbatim,
                       otherwise "/bin" is appended.
                       Default: \$PREFIX, else \$HOME/.local  (=> \$HOME/.local/bin)
   --dry-run           Print everything that would happen; download and install
                       nothing. Useful for checking OS/arch detection and URLs.
+  --require-signature Stop when cosign is not installed, instead of checking
+                      only the checksum.
   --allow-root        Permit running as root (refused by default).
   --force             Reinstall even when the requested version is already
                       present.
@@ -77,6 +87,8 @@ Options:
 
 Environment:
   PREFIX                    Same as --prefix.
+  ENTANGLE_INSTALL_REQUIRE_SIGNATURE=1
+                            Same as --require-signature.
   ENTANGLE_INSTALL_OS       Override detected OS   (testing only: linux|darwin)
   ENTANGLE_INSTALL_ARCH     Override detected arch (testing only: x86_64|aarch64)
 
@@ -90,7 +102,9 @@ Verification:
   The SHA-256 checksum published next to the tarball must always match. When
   cosign is on PATH, the keyless signature (<tarball>.sigstore) must also come
   from the release workflow run on the requested tag; a missing or rejected
-  signature stops the install. Without cosign the signature is NOT checked.
+  signature stops the install. cosign must be ${COSIGN_MINIMUM} or newer. Without
+  cosign the signature is NOT checked, unless --require-signature is given: then
+  nothing is downloaded or installed.
   scripts/verify-release.sh, from a repository checkout, does the same checks on
   a downloaded tarball and also the BLAKE3 and Ed25519 ones.
 EOF
@@ -101,21 +115,29 @@ parse_args() {
     while [ $# -gt 0 ]; do
         case "$1" in
         --version)
-            [ $# -ge 2 ] || die "--version requires an argument (e.g. --version 0.1.0)"
+            # An empty value is an unset variable of the caller, not a request
+            # for the default.
+            [ -n "${2:-}" ] || die "--version requires an argument (e.g. --version 0.1.0)"
             VERSION="$2"
             shift 2
             ;;
         --version=*)
             VERSION="${1#--version=}"
+            [ -n "$VERSION" ] || die "--version requires an argument (e.g. --version=0.1.0)"
             shift
             ;;
         --prefix)
-            [ $# -ge 2 ] || die "--prefix requires an argument (e.g. --prefix \$HOME/.local)"
+            [ -n "${2:-}" ] || die "--prefix requires an argument (e.g. --prefix \$HOME/.local)"
             PREFIX="$2"
             shift 2
             ;;
         --prefix=*)
             PREFIX="${1#--prefix=}"
+            [ -n "$PREFIX" ] || die "--prefix requires an argument (e.g. --prefix=\$HOME/.local)"
+            shift
+            ;;
+        --require-signature)
+            REQUIRE_SIGNATURE=1
             shift
             ;;
         --dry-run)
@@ -207,44 +229,110 @@ require_downloader() {
     fi
 }
 
+# wget follows a redirect to http://, and its --https-only does not prevent that
+# for a single file. So redirects are followed here, one request at a time.
+#   wget_https <url> <dest-file>   download
+#   wget_https <url>               only follow the redirects
+# WGET_URL is the address of the last request.
+wget_https() {
+    WGET_URL="$1"
+    _hops=0
+    while :; do
+        case "$WGET_URL" in
+        https://*) ;;
+        *)
+            warn "refusing the redirect to ${WGET_URL}: it does not use https"
+            return 1
+            ;;
+        esac
+        if [ $# -gt 1 ]; then
+            _log="$(wget -nv -S --max-redirect=0 -O "$2" "$WGET_URL" 2>&1)" && return 0
+        else
+            _log="$(wget -nv -S --max-redirect=0 --spider "$WGET_URL" 2>&1)" && return 0
+        fi
+        _next="$(printf '%s\n' "$_log" | tr -d '\r' |
+            awk 'tolower($1) == "location:" { u = $2 } END { print u }')"
+        _hops=$((_hops + 1))
+        if [ -z "$_next" ] || [ "$_hops" -gt 5 ]; then
+            printf '%s\n' "$_log" >&2
+            return 1
+        fi
+        WGET_URL="$_next"
+    done
+}
+
 # fetch <url> <dest-file>
 fetch() {
     case "$DOWNLOADER" in
     curl) curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1" ;;
-    wget) wget -q --https-only -O "$2" "$1" ;;
+    wget) wget_https "$1" "$2" ;;
     esac
 }
 
 # Print the tag the /releases/latest redirect lands on, e.g. "v0.1.0".
+# Status 1: it lands on the list of releases, so there is none. Status 2:
+# anything else, with the reason on stderr.
 resolve_latest_tag() {
-    _url=""
     case "$DOWNLOADER" in
     curl)
         _url="$(curl -fsSL --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' \
-            "${RELEASES_URL}/latest" 2>/dev/null || true)"
+            "${RELEASES_URL}/latest")" || return 2
         ;;
     wget)
-        _url="$(wget -q -S --spider --https-only "${RELEASES_URL}/latest" 2>&1 |
-            tr -d '\r' | awk '/^[ \t]*Location:/ { u = $2 } END { print u }' || true)"
-        [ -n "$_url" ] || _url="${RELEASES_URL}/latest"
+        wget_https "${RELEASES_URL}/latest" || return 2
+        _url="$WGET_URL"
         ;;
     esac
     _tag="${_url##*/}"
-    case "$_tag" in
-    v[0-9]*) printf '%s\n' "$_tag" ;;
-    *) return 1 ;;
-    esac
+    if [ "$_tag" = "releases" ]; then
+        return 1
+    elif [ "$_tag" = "v${_tag#v}" ] && is_version "${_tag#v}"; then
+        printf '%s\n' "$_tag"
+    else
+        warn "${RELEASES_URL}/latest led to ${_url}, which names no release"
+        return 2
+    fi
 }
 
-# Normalize a user-supplied version into a release tag (adds the leading "v")
-# and reject anything that is not a plain semver-ish string — the value is
-# interpolated into a URL and a filename.
+# ── Versions ─────────────────────────────────────────────────────────────────
+# X.Y.Z with an optional suffix. The value goes into a URL and into file names,
+# so nothing else is accepted. The first test also refuses a line break, which
+# grep would take as a second line.
+is_version() {
+    case "$1" in *[!A-Za-z0-9.+_-]*) return 1 ;; esac
+    printf '%s\n' "$1" | LC_ALL=C grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9._-]+)?$'
+}
+
+# Turn a user-supplied version into a release tag (adds the leading "v").
 normalize_tag() {
-    _t="v${1#v}"
-    if ! printf '%s' "$_t" | LC_ALL=C grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9._-]+)?$'; then
+    is_version "${1#v}" ||
         die "invalid --version '$1' (expected X.Y.Z, optionally with a -pre suffix)"
-    fi
-    printf '%s\n' "$_t"
+    printf 'v%s\n' "${1#v}"
+}
+
+# version_order <a> <b>: print "older", "same" or "newer" for <a> compared with
+# <b>, in the order of semantic versioning (1.2.3-rc.1 is older than 1.2.3).
+version_order() {
+    LC_ALL=C awk -v a="$1" -v b="$2" '
+        function answer(less) { print (less ? "older" : "newer"); exit }
+        BEGIN {
+            sub(/\+.*/, "", a); sub(/\+.*/, "", b)
+            if (i = index(a, "-")) { pre_a = substr(a, i + 1); a = substr(a, 1, i - 1) }
+            if (i = index(b, "-")) { pre_b = substr(b, i + 1); b = substr(b, 1, i - 1) }
+            split(a, x, "."); split(b, y, ".")
+            for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) answer(x[i] + 0 < y[i] + 0)
+            if (pre_a == pre_b) { print "same"; exit }
+            if (pre_a == "" || pre_b == "") answer(pre_b == "")
+            n = split(pre_a, x, "."); m = split(pre_b, y, ".")
+            for (i = 1; i <= n && i <= m; i++) {
+                if (x[i] "" == y[i] "") continue
+                number_x = x[i] ~ /^[0-9]+$/; number_y = y[i] ~ /^[0-9]+$/
+                if (number_x && number_y) answer(x[i] + 0 < y[i] + 0)
+                if (number_x != number_y) answer(number_x)
+                answer(x[i] "" < y[i] "")
+            }
+            answer(n < m)
+        }'
 }
 
 # ── Checksums ────────────────────────────────────────────────────────────────
@@ -305,6 +393,26 @@ has_certificate() {
         END { exit !(found && !other) }' "$1"
 }
 
+# Decide before the download whether the signature can be checked.
+COSIGN_VERSION=""
+check_cosign() {
+    if ! have cosign; then
+        [ "$REQUIRE_SIGNATURE" -eq 0 ] ||
+            die "--require-signature: cosign is not on PATH, so the release signature cannot be checked.
+  Nothing was downloaded or installed. PATH is ${PATH}"
+        return 0
+    fi
+    COSIGN_VERSION="$(cosign version 2>&1 |
+        awk '$1 == "GitVersion:" { v = $2; sub(/^v/, "", v) } END { print v }' || true)"
+    # A build of cosign without a version number is tried.
+    if is_version "$COSIGN_VERSION"; then
+        _order="$(version_order "$COSIGN_VERSION" "$COSIGN_MINIMUM")"
+        [ "$_order" != older ] ||
+            die "cosign ${COSIGN_VERSION} is too old: it cannot read the signature bundles of the releases.
+  Update cosign to ${COSIGN_MINIMUM} or newer. Nothing was downloaded or installed."
+    fi
+}
+
 # verify_signature <tarball-file>
 verify_signature() {
     if ! have cosign; then
@@ -324,6 +432,8 @@ verify_signature() {
         --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
         "$1" >&2 ||
         die "cosign did not verify ${TARBALL} as built by the release workflow for ${TAG}.
+  Its own message is above. It also fails when it cannot reach Sigstore, or when
+  it is older than ${COSIGN_MINIMUM} (found: ${COSIGN_VERSION:-unknown version}).
   NOTHING was extracted or installed."
     SIGNATURE_CHECKED=1
 }
@@ -352,13 +462,13 @@ restore_previous() {
 }
 
 cleanup() {
-    trap '' HUP INT TERM
+    trap '' HUP INT TERM QUIT PIPE
     if [ -n "$STAGE" ]; then
         if [ "$PUBLISHING" -eq 0 ] || restore_previous; then
             rm -rf "$STAGE"
         else
             warn "could not restore the previous installation. The previous binaries are in
-  ${STAGE}/previous. Copy them back into ${BINDIR}, then remove ${STAGE}."
+  ${STAGE}/previous. Copy them back into ${BINDIR}, then remove ${STAGE}." || true
         fi
     fi
     [ -z "$TMPDIR_INSTALL" ] || rm -rf "$TMPDIR_INSTALL"
@@ -366,25 +476,31 @@ cleanup() {
 }
 
 # A trap that returns lets the shell go on with the next command, so each signal
-# trap exits. The EXIT trap then cleans up.
+# trap exits. The EXIT trap then cleans up. dash does not run the EXIT trap for a
+# signal that has no trap of its own. PIPE arrives when the reader of the output
+# ends, as in "install.sh 2>&1 | head".
 trap_signals() {
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    trap 'exit 131' QUIT
+    trap 'exit 141' PIPE
 }
 
 # reports_version <path> <name>: succeed only if "<path> --version" prints
-# "<name> <requested version>". Prints what went wrong otherwise.
+# "<name> <requested version>" on stdout. Prints what went wrong otherwise. The
+# dynamic loader can write harmless warnings to stderr, so stderr is shown only
+# with a failure.
 reports_version() {
-    if ! reported="$("$1" --version 2>&1)"; then
+    _status=0
+    reported="$("$1" --version 2>/dev/null)" || _status=$?
+    if [ "$_status" -eq 0 ] && [ "$reported" = "$2 ${TAG#v}" ]; then
         printf '%s\n' "$reported"
-        return 1
+        return 0
     fi
-    if [ "$reported" != "$2 ${TAG#v}" ]; then
-        printf "expected '%s %s', got '%s'\n" "$2" "${TAG#v}" "$reported"
-        return 1
-    fi
-    printf '%s\n' "$reported"
+    printf "expected '%s %s', got '%s' (exit status %s)\n" "$2" "${TAG#v}" \
+        "$("$1" --version 2>&1 || true)" "$_status"
+    return 1
 }
 
 exit_if_installed() {
@@ -395,6 +511,26 @@ exit_if_installed() {
         info "Re-run with --force to reinstall, or --version X.Y.Z to change versions."
         exit 0
     fi
+}
+
+# Name the versions that are replaced. An older release replaces a newer one only
+# when the user asked for that version: what "latest" points to can be changed by
+# whoever can write to the releases.
+check_replaced_versions() {
+    for bin in entangle entangled; do
+        _old="$("${BINDIR}/${bin}" --version 2>/dev/null || true)"
+        _old="${_old#"$bin" }"
+        is_version "$_old" || continue
+        _order="$(version_order "${TAG#v}" "$_old")"
+        if [ "$_order" = older ]; then
+            [ -n "$VERSION" ] || die "the latest release is ${TAG#v}, but ${bin} ${_old} is installed, which is newer.
+  Nothing was downloaded or replaced. To install the older release anyway:
+      install.sh --version ${TAG#v}"
+            step "Replacing ${bin} ${_old} with ${TAG#v}, which is OLDER"
+        else
+            step "Replacing ${bin} ${_old} with ${TAG#v}"
+        fi
+    done
 }
 
 # ── Main ─────────────────────────────────────────────────────────────────────
@@ -419,21 +555,11 @@ main() {
         TAG="$(normalize_tag "$VERSION")"
     else
         step "Resolving the latest release of ${REPO}"
-        if TAG="$(resolve_latest_tag)"; then
-            :
-        elif [ "$DRY_RUN" -eq 1 ]; then
-            TAG="vX.Y.Z"
-            warn "could not resolve the latest tag (offline?) — using a placeholder for the dry run"
-        else
-            die "could not resolve a release to download.
+        latest=0
+        TAG="$(resolve_latest_tag)" || latest=$?
+        other_ways="Two install paths do not need a release (full details in docs/install.md):
 
-  ${REPO} has no published releases yet, so this script — which only
-  ever installs prebuilt release tarballs — has nothing to fetch. That is
-  expected right now, not a bug in the script or your network.
-
-  Two install paths DO work today (full details in docs/install.md):
-
-    1. From source — needs a Rust toolchain (1.91+), no release required:
+    1. From source — needs a Rust toolchain (1.91+):
          git clone https://github.com/${REPO}
          cd Entanglement
          ./scripts/bootstrap.sh
@@ -441,12 +567,22 @@ main() {
     2. Docker — needs no Rust toolchain, builds in the image:
          git clone https://github.com/${REPO}
          cd Entanglement
-         docker compose -f docker/docker-compose.yml up --build
+         docker compose -f docker/docker-compose.yml up --build"
+        if [ "$latest" -ne 0 ] && [ "$DRY_RUN" -eq 1 ]; then
+            TAG="vX.Y.Z"
+            warn "could not resolve the latest tag — using a placeholder for the dry run"
+        elif [ "$latest" -eq 1 ]; then
+            die "could not resolve a release to download: ${REPO} has no published release.
+  This script only installs prebuilt release tarballs, so it has nothing to fetch.
 
-  If a release has since been cut and you are merely offline or behind a proxy
-  that blocks the redirect, pass the version explicitly:
-         install.sh --version X.Y.Z
-  Published releases: ${RELEASES_URL}"
+  ${other_ways}"
+        elif [ "$latest" -ne 0 ]; then
+            die "could not resolve a release to download: the request for the latest release failed.
+  The error is above. Usual causes are no network, or a proxy that blocks
+  ${RELEASES_URL}/latest
+  If you know which release you want, name it: install.sh --version X.Y.Z
+
+  ${other_ways}"
         fi
     fi
 
@@ -462,6 +598,8 @@ main() {
     info "  checksum    ${SHA_URL}"
     if have cosign; then
         info "  signature   ${TARBALL_URL}.sigstore (checked with cosign)"
+    elif [ "$REQUIRE_SIGNATURE" -eq 1 ]; then
+        info "  signature   required, but cosign is not installed: the install will stop"
     else
         info "  signature   not checked: cosign is not installed"
     fi
@@ -486,11 +624,16 @@ main() {
         if [ ! -w "$BINDIR" ]; then
             # A complete installation in a read-only prefix needs no change.
             exit_if_installed
+            sudo_options="--allow-root"
+            # sudo can have a PATH without cosign. The check must not get weaker.
+            if have cosign || [ "$REQUIRE_SIGNATURE" -eq 1 ]; then
+                sudo_options="--allow-root --require-signature"
+            fi
             die "${BINDIR} exists but is not writable by $(id -un 2>/dev/null || echo "this user").
   Either re-run with a writable prefix:
       install.sh --prefix \"\$HOME/.local\"
   or install there yourself with elevated privileges (this script will not call sudo):
-      sudo install.sh --prefix $(dirname "$BINDIR") --allow-root"
+      sudo install.sh --prefix $(dirname "$BINDIR") ${sudo_options}"
         fi
     else
         parent="$(dirname "$BINDIR")"
@@ -502,11 +645,13 @@ main() {
 
     trap cleanup EXIT
     # No signal may arrive between creating the lock and recording that it is ours.
-    trap '' HUP INT TERM
+    trap '' HUP INT TERM QUIT PIPE
     if mkdir -m 700 "$lock" 2>/dev/null; then STAGE="$lock"; fi
     trap_signals
     [ -n "$STAGE" ] || die "$lock_error"
     exit_if_installed
+    check_replaced_versions
+    check_cosign
 
     TMPDIR_INSTALL="$(mktemp -d 2>/dev/null || mktemp -d -t entangle-install)"
 
@@ -633,13 +778,19 @@ Shell completions:
 Run it as a service (Linux):
   packaging/entangled.service — hardened systemd unit; see docs/install.md.
 
-To check a downloaded tarball yourself, from a repository checkout (needs cosign):
+To check a downloaded tarball yourself, from a repository checkout (needs cosign
+${COSIGN_MINIMUM} or newer):
   curl -fsSLO ${TARBALL_URL}
   curl -fsSLO ${TARBALL_URL}.sha256
   curl -fsSLO ${TARBALL_URL}.b3
   curl -fsSLO ${TARBALL_URL}.sigstore
-  ./scripts/verify-release.sh ${TARBALL}
-If the release has a ${TARBALL}.ed25519 file, download it too.
+  curl -fsSLO ${TARBALL_URL}.ed25519
+  ENTANGLE=TRUSTED ./scripts/verify-release.sh --release-key HEX ${TARBALL}
+TRUSTED is the path of an 'entangle' you trusted before, not of the one just
+installed. HEX is the release public key: see "Production records" in
+docs/governance/key-ceremony.md on the main branch. Without a trusted 'entangle',
+replace --release-key HEX by --without-release-key: the Ed25519 signature is then
+not checked.
 EOF
 
     # Last, so that it is not lost above the next steps.

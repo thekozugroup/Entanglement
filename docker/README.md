@@ -12,10 +12,13 @@ error codes, backup/restore, troubleshooting), see
 Run from the **repository root** (the build context must include `crates/` and `Cargo.lock`):
 
 ```bash
-docker build -f docker/Dockerfile -t entangledev/entangle .
+docker build -f docker/Dockerfile -t localhost/entangle:dev .
 ```
 
-The builder stage (`rust:1.91.1-slim-trixie`) and the runtime stage
+The name starts with `localhost/` so that Docker never looks for it in a public
+registry.
+
+Both base images are pinned by digest. The builder stage (`rust:1.91.1-slim-trixie`) and the runtime stage
 (`debian:trixie-slim`) must stay on the same Debian release: a binary linked
 against a newer glibc than the runtime has does not start. The build ends by
 running `entangle --version` and `entangled --version` as the runtime user, so
@@ -26,8 +29,18 @@ such a mismatch fails the build.
 ```bash
 docker run -d \
   --name entangled \
+  --pull=never \
   -v ent:/var/lib/entangle \
-  entangledev/entangle
+  localhost/entangle:dev
+```
+
+On a new volume there is no `config.toml` yet, and the daemon then runs without a
+mesh transport. Create one and restart the daemon, which reads it only when it
+starts:
+
+```bash
+docker exec -it entangled entangle init --non-interactive
+docker restart entangled
 ```
 
 The daemon resolves its socket from `$HOME/.entangle/sock` (no config-dir flag;

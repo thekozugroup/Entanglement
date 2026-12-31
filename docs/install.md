@@ -187,8 +187,10 @@ builder stage. It builds both binaries and runs `entangled` as a non-root
 `entangle` user with `HOME=/var/lib/entangle`, so all state lands in
 `/var/lib/entangle/.entangle/`.
 
-Note there is **no published image to pull yet** either (the GHCR push happens
-on a release tag), so build it locally.
+Note there is **no published image to pull yet** either (`publish-release.yml`
+pushes it to GHCR when a release is published, not when a tag is pushed), so build
+it locally. The local image has a name on `localhost`, so Docker never looks for it
+in a public registry.
 
 Both stages of [`docker/Dockerfile`](../docker/Dockerfile) use Debian trixie
 (glibc 2.41), and the build ends by running `entangle --version` and
@@ -218,12 +220,12 @@ reaches the LAN. That works on **Linux hosts only**; on Docker Desktop for Mac
 From the **repository root** (the build context needs `crates/` and `Cargo.lock`):
 
 ```bash
-docker build -f docker/Dockerfile -t entangledev/entangle .
-
+docker build -f docker/Dockerfile -t localhost/entangle:dev . &&
 docker run -d \
   --name entangled \
+  --pull=never \
   -v ent:/var/lib/entangle \
-  entangledev/entangle
+  localhost/entangle:dev
 ```
 
 The image's `ENTRYPOINT` is `entangled` with a default command of `run`, so the
@@ -240,9 +242,13 @@ Run CLI commands inside the container (they share the volume, hence the same
 
 ```bash
 docker exec -it entangled entangle init --non-interactive
+docker restart entangled
 docker exec -it entangled entangle doctor
 docker exec -it entangled entangle mesh status
 ```
+
+The restart is needed once after `init`: the daemon reads `config.toml` only when
+it starts, and without one it runs no mesh transport.
 
 Both the image `HEALTHCHECK` and the compose `healthcheck` run
 `entangled status`, which round-trips a `version` RPC over the socket — unlike
@@ -250,8 +256,9 @@ Both the image `HEALTHCHECK` and the compose `healthcheck` run
 
 ### Published image (after a release)
 
-Tagged releases also push a multi-arch (`linux/amd64`, `linux/arm64`) image
-with SBOM and provenance. Once v0.1.0 exists:
+Publishing a release ([`docs/release/publishing.md`](./release/publishing.md)) also
+pushes a multi-arch (`linux/amd64`, `linux/arm64`) image with SBOM and provenance.
+A pushed tag alone does not. Once v0.1.0 is published:
 
 ```bash
 docker pull ghcr.io/thekozugroup/entanglement:<version>
@@ -319,6 +326,7 @@ that daemon, run them as the `entangle` user:
 
 ```bash
 sudo -u entangle env HOME=/var/lib/entangle entangle init --non-interactive
+sudo systemctl restart entangled      # the daemon reads config.toml when it starts
 sudo -u entangle env HOME=/var/lib/entangle entangle doctor
 ```
 
@@ -331,8 +339,9 @@ sudo -u entangle env HOME=/var/lib/entangle entangle doctor
 
 > **Not usable yet.** This project has **zero published releases**, so there is
 > no tarball to download. Run today, the script exits non-zero and points you
-> back at methods 1 and 2. Everything below becomes correct the moment a
-> `v0.1.0` tag is pushed — nothing here needs to change.
+> back at methods 1 and 2. Everything below becomes correct when `v0.1.0` is
+> published. A pushed tag only creates a draft, which the script cannot see: see
+> [`docs/release/publishing.md`](./release/publishing.md).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/thekozugroup/Entanglement/main/scripts/install.sh | sh
@@ -351,7 +360,9 @@ What it will do:
 1. Detects your OS and CPU and maps them to one of the four release targets
    above (Rosetta-translated shells on Apple silicon are detected and get the
    native `aarch64` build).
-2. Resolves the latest release tag, or the one you passed with `--version`.
+2. Resolves the latest release tag, or takes the one you passed with `--version`.
+   When a newer version is installed than the latest release, it stops before the
+   download: an older version is only installed when you name it.
 3. Downloads `entanglement-<tag>-<target>.tar.gz` **and** its `.sha256`.
 4. Verifies the SHA-256 digest. On a mismatch it deletes the archive and exits
    non-zero.
@@ -361,12 +372,17 @@ What it will do:
    install. **Without `cosign` only the
    checksum is verified**, and the script says so. The checksum is downloaded
    from the same release as the tarball, so it detects a damaged download, not a
-   replaced release. Nothing is extracted before these checks pass.
+   replaced release. With `--require-signature` it stops without `cosign`, before
+   the download. Use that in scripts, and under `sudo`, which can hide a `cosign`
+   that your own `PATH` finds. `cosign` must be 2.4.2 or newer; an older one cannot
+   read the signature bundles, and the script stops. Nothing is extracted before
+   these checks pass.
 6. Copies both binaries into a lock directory in the destination,
    `.entangle-install.lock`, and requires `entangle --version` and
    `entangled --version` to report the requested version.
 7. Renames both into `$HOME/.local/bin` (or your `--prefix`). If that fails, or
-   the script gets `HUP`, `INT` or `TERM`, the previous files are put back.
+   the script gets `HUP`, `INT`, `QUIT`, `PIPE` or `TERM`, the previous files are
+   put back.
 
 It does nothing when both binaries already report the requested version. The
 Ed25519 release signature is not checked by the installer: see
@@ -382,12 +398,16 @@ lock directory.
 
 ```
 --version X.Y.Z     Install a specific release (default: latest).
-                    The leading "v" is optional.
+                    The leading "v" is optional. Without it, a newer
+                    installed version is not replaced.
 --prefix DIR        Install prefix. If DIR ends in /bin it is used verbatim,
                     otherwise "/bin" is appended.
                     Default: $PREFIX, else $HOME/.local  (=> $HOME/.local/bin)
 --dry-run           Print the resolved platform, URLs and destination; download
                     and install nothing.
+--require-signature Stop when cosign is not installed, instead of checking only
+                    the checksum. ENTANGLE_INSTALL_REQUIRE_SIGNATURE=1 does the
+                    same.
 --allow-root        Permit running as root (refused by default).
 --force             Reinstall even when that version is already present.
 -h, --help          Show help.
@@ -414,7 +434,9 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
 ### Verify the release yourself
 
 Every release tarball is signed with cosign (keyless / sigstore, with SLSA
-build provenance) and has SHA-256 and BLAKE3 sidecars.
+build provenance) and with the offline Ed25519 release key, and has SHA-256 and
+BLAKE3 sidecars. A release without the `.ed25519` files did not go through
+[`publish-release.yml`](./release/publishing.md): do not install it.
 [`scripts/verify-release.sh`](../scripts/verify-release.sh) checks a downloaded
 tarball and fails when it cannot check the cosign signature.
 
@@ -428,14 +450,30 @@ curl -fsSLO "${BASE}/${TARBALL}"
 curl -fsSLO "${BASE}/${TARBALL}.sha256"
 curl -fsSLO "${BASE}/${TARBALL}.b3"
 curl -fsSLO "${BASE}/${TARBALL}.sigstore"
+curl -fsSLO "${BASE}/${TARBALL}.ed25519"
 
-./scripts/verify-release.sh "${TARBALL}"   # from a repo checkout; continue only if it succeeds
-tar -xzf "${TARBALL}"
-install -m0755 "entanglement-${TAG}-${TARGET}/entangle"  ~/.local/bin/
-install -m0755 "entanglement-${TAG}-${TARGET}/entangled" ~/.local/bin/
+# From a repository checkout. Each step runs only if the one before succeeded.
+./scripts/verify-release.sh "${TARBALL}" &&
+  tar -xzf "${TARBALL}" &&
+  mkdir -p ~/.local/bin &&
+  install -m0755 "entanglement-${TAG}-${TARGET}/entangle"  ~/.local/bin/ &&
+  install -m0755 "entanglement-${TAG}-${TARGET}/entangled" ~/.local/bin/
 ```
 
-`verify-release.sh` needs `bash`, `sha256sum` or `shasum`, and `cosign`:
+Without an `entangle` program, `verify-release.sh` cannot check the Ed25519
+signature and says so. If you have one that you already trust, give the script that
+program and the release public key:
+
+```bash
+ENTANGLE=/path/to/trusted/entangle ./scripts/verify-release.sh --release-key HEX "${TARBALL}"
+```
+
+`HEX` is the line `Public key (hex)` under "Production records" in
+[`docs/governance/key-ceremony.md`](./governance/key-ceremony.md) on the `main`
+branch. There is no such record before the first release.
+
+`verify-release.sh` needs `bash`, `sha256sum` or `shasum`, and `cosign` 2.4.2 or
+newer:
 
 - It compares the SHA-256 of the file you name with the digest in
   `<tarball>.sha256`. The file name inside the sidecar is not used.
@@ -449,9 +487,11 @@ install -m0755 "entanglement-${TAG}-${TARGET}/entangled" ~/.local/bin/
 - It checks the Ed25519 release signature with `entangle release verify` when
   `<tarball>.ed25519` and an `entangle` binary are present, and says when it did
   not. That needs the release public key, either in your release keyring
-  (`entangle release key add`) or as `--release-key <hex>`; with
-  `--release-key` the check must run. Set `ENTANGLE` to choose the binary, and
-  use one you already trust, not one from the tarball being verified.
+  (`entangle release key add`) or as `--release-key <hex>`; without the key the
+  script fails. With `--release-key`, or when `~/.entangle/release-keyring.toml`
+  exists, a missing `.ed25519` file or `entangle` binary is a failure too.
+  `--without-release-key` leaves this check out. Set `ENTANGLE` to choose the
+  binary, and use one you already trust, not one from the tarball being verified.
 
 A run without the Ed25519 check is weaker than `entangle release verify`, which
 requires both signatures.
@@ -616,8 +656,9 @@ entangle uninstall --purge    # also delete ~/.entangle (asks you to type `purge
 
 `entangle uninstall` removes the shell wrappers, deletes every per-session
 agent config directory (`entangle agent host cleanup --all`), and compares
-your `~/.claude/settings.json`, `~/.codex/config.toml` and OpenCode configs
-with the checksums `entangle install` recorded, reporting any that changed
+your `~/.claude/settings.json`, Codex's `config.toml` (in `$CODEX_HOME`, default
+`~/.codex`) and OpenCode's configs (its global directory, `~/.opencode` and
+`$OPENCODE_CONFIG_DIR`) with the checksums `entangle install` recorded, reporting any that changed
 (Entanglement never writes them). It keeps `~/.entangle` unless
 `--purge`, which refuses while the daemon is running. It does not remove the
 binaries or a service unit: do that as below.
@@ -659,7 +700,7 @@ docker compose -f docker/docker-compose.yml down -v   # -v also deletes the stat
 # or, for a plain `docker run`:
 docker rm -f entangled
 docker volume rm ent
-docker rmi entangledev/entangle
+docker rmi localhost/entangle:dev
 ```
 
 **Homebrew:**
@@ -700,21 +741,23 @@ rustup target remove wasm32-wasip2   # if you added it only for this project
 
 ### Install-time
 
-**`error: could not resolve a release to download`** (from `install.sh`) — the
-expected result today: there are no published releases. Use
-[method 1](#1-from-source-recommended-today) or [method 2](#2-docker). The
-script's own error text lists both.
+**`error: could not resolve a release to download`** (from `install.sh`) — with
+"has no published release" this is the expected result today: use
+[method 1](#1-from-source-recommended-today) or [method 2](#2-docker). With "the
+request for the latest release failed", the script could not reach GitHub; the
+error of `curl` or `wget` is printed above it.
+
+**`error: the latest release is X, but entangle Y is installed, which is newer`**
+(from `install.sh`) — if you want the older release, name it with `--version X`. If
+you did not expect this, look at the release page first.
+
+**`cosign X is too old`** (from `install.sh` or `verify-release.sh`) — update
+`cosign` to 2.4.2 or newer.
 
 **`error: failed to update submodule 'tools/graphify'`** (from
-`cargo install --git`) — a repository defect, not your setup. See
-[method 3](#3-cargo-install---git-currently-broken) for the cause and the
-workaround (clone, then `cargo install --path`).
-
-**`fatal: no submodule mapping found in .gitmodules for path 'tools/graphify'`**
-— the same defect, surfacing if you run `git submodule update --init` in a
-clone. You do not need to: nothing in the workspace builds from
-`tools/graphify`, and it is not a workspace member. Ignore it and build
-normally.
+`cargo install --git`), or **`fatal: no submodule mapping found in .gitmodules for
+path 'tools/graphify'`** (from `git submodule update`) — you are on an older commit.
+Update; see [method 3](#3-cargo-install---git).
 
 **`Rust X.Y.Z is too old`** (from `bootstrap.sh`) — the workspace MSRV is
 **1.91** because iroh 1.0 requires it. With rustup, `rust-toolchain.toml`
@@ -780,7 +823,9 @@ daemon resolves `~/.entangle` from `$HOME`; the unit sets
 later (Ubuntu 22.04, Debian 12). On older distros or on musl (Alpine), use the
 container image or build from source.
 
-**Peers are not discovered** — automatic discovery is mDNS on the LAN
+**Peers are not discovered** — if `entangle mesh status` shows no active transport,
+the daemon started before `config.toml` existed (`entangle init` writes it) or the
+file lists none: restart the daemon after `init`. Automatic discovery is mDNS on the LAN
 (`mesh.local`) and, with `mesh.tailscale` enabled, probing of the online
 tailnet peers. `mesh.iroh` peers are not discovered; list them in
 `[scheduler] peers`. Under Docker it needs `network_mode: host` on a Linux host;
@@ -806,7 +851,3 @@ further doc changes:
 - `scripts/verify-release.sh` against real `.sha256` / `.b3` / `.sigstore`
   sidecars. The release workflow does not produce `.ed25519` files; the holder
   of the release key adds them (`docs/governance/key-ceremony.md`).
-
-A release does **not** fix `cargo install --git` — that needs the
-`tools/graphify` gitlink removed (or a `.gitmodules` entry added) in a separate
-commit.

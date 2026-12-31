@@ -27,6 +27,10 @@ def identity(tag):
 # content, as cosign does.
 COSIGN = r"""#!/bin/sh
 set -eu
+if [ "$*" = version ]; then
+    printf 'cosign\n\nGitVersion:    %s\nGitCommit:     0\n' "${FIXTURE_COSIGN_VERSION:-v2.4.2}"
+    exit 0
+fi
 [ "$#" -eq 8 ]
 [ "$1" = verify-blob ] && [ "$2" = --bundle ] && [ "$4" = --certificate-identity ]
 [ "$6" = --certificate-oidc-issuer ] && [ "$7" = "https://token.actions.githubusercontent.com" ]
@@ -43,6 +47,7 @@ sha256sum 2>/dev/null || shasum -a 256
 
 ENTANGLE = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$FIXTURE_ENTANGLE_LOG"
+printf '%s\n' "${FIXTURE_ENTANGLE_ERROR:-}" >&2
 exit "${FIXTURE_ENTANGLE_EXIT:-0}"
 """
 
@@ -107,6 +112,25 @@ class VerifyRelease(unittest.TestCase):
     def test_missing_cosign_fails(self):
         (self.stubs / "cosign").unlink()
         self.assertIn("cosign is not installed", self.verify(ok=False))
+
+    def test_too_old_cosign_is_named(self):
+        for version in ("v2.4.1", "v2.4.0", "v1.13.6"):
+            output = self.verify(ok=False, FIXTURE_COSIGN_VERSION=version)
+            self.assertIn(f"cosign {version[1:]} is too old", output)
+            self.assertIn("2.4.2 or newer", output)
+        for version in ("v2.4.10", "v2.10.0", "v3.0.2", "devel"):
+            self.verify(ok=True, FIXTURE_COSIGN_VERSION=version)
+
+    def test_malformed_checksum_file_fails(self):
+        for content in ("", "abc\n", "<html>not found</html>\n", "0" * 63 + "g\n"):
+            with self.subTest(content=content):
+                self.sidecar(self.tarball, ".sha256").write_text(content)
+                self.assertIn("malformed checksum file", self.verify(ok=False))
+
+    def test_empty_values_are_refused(self):
+        for option in ("--release-key", "--tag"):
+            output = self.verify(option, "", self.tarball, ok=False)
+            self.assertIn(f"{option} needs a value", output)
 
     def test_missing_bundle_or_checksum_fails(self):
         self.sidecar(self.tarball, ".sigstore").unlink()
@@ -202,6 +226,41 @@ class VerifyRelease(unittest.TestCase):
         self.assertIn("no 'entangle' binary was found", output)
         self.assertIn("NOT checked: Ed25519", output)
         self.assertIn("NOT verified", self.verify("--release-key", "ab", self.tarball, ok=False))
+
+    def test_a_release_keyring_makes_the_ed25519_check_required(self):
+        keyring = self.work / ".entangle" / "release-keyring.toml"
+        keyring.parent.mkdir()
+        keyring.write_text("")
+        write_executable(self.stubs / "entangle", ENTANGLE)
+        output = self.verify(ok=False)
+        self.assertIn("you have a release keyring", output)
+        self.assertIn("Every published release has this file", output)
+        output = self.verify("--without-release-key", self.tarball, ok=True)
+        self.assertIn("NOT checked: Ed25519", output)
+        self.sidecar(self.tarball, ".ed25519").write_text("signature\n")
+        self.assertNotIn("NOT checked", self.verify(ok=True))
+        (self.stubs / "entangle").unlink()
+        self.assertIn("no 'entangle' binary was found", self.verify(ok=False))
+
+    def test_the_ed25519_check_can_be_left_out_only_explicitly(self):
+        self.sidecar(self.tarball, ".ed25519").write_text("signature\n")
+        write_executable(self.stubs / "entangle", ENTANGLE)
+        output = self.verify("--without-release-key", self.tarball, ok=True, FIXTURE_ENTANGLE_EXIT="1")
+        self.assertIn("NOT checked: Ed25519", output)
+        self.assertEqual(self.entangle_calls(), [])
+        self.assertIn(
+            "exclude each other",
+            self.verify("--without-release-key", "--release-key", "ab", self.tarball, ok=False),
+        )
+
+    def test_an_unknown_release_key_is_not_reported_as_a_bad_signature(self):
+        self.sidecar(self.tarball, ".ed25519").write_text("signature\n")
+        write_executable(self.stubs / "entangle", ENTANGLE)
+        error = "ENTANGLE-E0843: release key 00 is not in the release keyring"
+        output = self.verify(ok=False, FIXTURE_ENTANGLE_EXIT="1", FIXTURE_ENTANGLE_ERROR=error)
+        self.assertIn(error, output)
+        self.assertIn("is not a release key you trust", output)
+        self.assertIn("entangle release key add", output)
 
 
 if __name__ == "__main__":
