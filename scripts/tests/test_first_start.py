@@ -24,6 +24,7 @@ def blocks(document):
 class FirstStart(unittest.TestCase):
     def test_init_comes_before_the_daemon(self):
         for document, expected in {
+            "README.md": 1,
             "docs/install.md": 2,
             "docs/operations.md": 2,
             "docker/README.md": 1,

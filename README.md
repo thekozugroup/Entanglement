@@ -49,17 +49,18 @@ The script checks the toolchain, offers to add the `wasm32-wasip2` target, insta
 `entangle` and `entangled`, and creates an identity if there is none. It does not use
 `sudo`.
 
-With Docker instead: `docker compose -f docker/docker-compose.yml up --build` (see
-[`docker/README.md`](./docker/README.md)). The container and the systemd unit start
-without a configuration, so other devices cannot give work to this daemon yet. To
-turn on the LAN transport in the container:
+With Docker instead (see [`docker/README.md`](./docker/README.md)), `entangle init`
+runs once before the first start. It creates the identity and a configuration with
+the LAN transport:
 
 ```bash
-docker exec entangled entangle config set mesh.local.enabled true
-docker restart entangled
+docker compose -f docker/docker-compose.yml build
+docker compose -f docker/docker-compose.yml run --rm --entrypoint entangle entangled init --non-interactive
+docker compose -f docker/docker-compose.yml up
 ```
 
-This does not pair any device. Pairing is a separate step, see
+Without a configuration the container and the systemd unit start too, but the daemon
+uses no transport. Pairing is a separate step, see
 [First steps](#first-steps); run the `entangle` command in the container. On Docker
 Desktop for macOS, discovery in the container does not reach the LAN; run `entangled`
 outside Docker there.

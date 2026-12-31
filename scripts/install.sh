@@ -571,7 +571,9 @@ main() {
     2. Docker — needs no Rust toolchain, builds in the image:
          git clone https://github.com/${REPO}
          cd Entanglement
-         docker compose -f docker/docker-compose.yml up --build"
+         docker compose -f docker/docker-compose.yml build
+         docker compose -f docker/docker-compose.yml run --rm --entrypoint entangle entangled init --non-interactive
+         docker compose -f docker/docker-compose.yml up"
         if [ "$latest" -ne 0 ] && [ "$DRY_RUN" -eq 1 ]; then
             TAG="vX.Y.Z"
             warn "could not resolve the latest tag — using a placeholder for the dry run"
