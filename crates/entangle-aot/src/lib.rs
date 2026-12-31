@@ -62,7 +62,7 @@ use wasmtime::Engine;
 /// and recorded in every sidecar; an entry from another version is a miss
 /// (and Wasmtime itself refuses such artifacts deterministically). Kept in
 /// step with `Cargo.lock` by this crate's tests.
-pub const WASMTIME_VERSION: &str = "43.0.2";
+pub const WASMTIME_VERSION: &str = "36.0.25";
 
 /// First line of every sidecar: format name and version.
 const META_MAGIC: &str = "entangle-aot-cache 1";
@@ -257,11 +257,15 @@ impl AotCache {
     /// The entry key for `bytes` compiled by `engine` (hex): the file stem
     /// of its artifact and sidecar.
     pub fn entry_key(engine: &Engine, bytes: &[u8]) -> String {
+        Self::entry_key_for(engine, bytes, WASMTIME_VERSION)
+    }
+
+    fn entry_key_for(engine: &Engine, bytes: &[u8], wasmtime: &str) -> String {
         let mut engine_hash = Blake3StdHasher(blake3::Hasher::new());
         std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut engine_hash);
         let mut h = blake3::Hasher::new_derive_key("entangle aot cache entry key v1");
         h.update(blake3::hash(bytes).as_bytes());
-        h.update(WASMTIME_VERSION.as_bytes());
+        h.update(wasmtime.as_bytes());
         h.update(&[0]);
         h.update(engine_hash.0.finalize().as_bytes());
         h.update(target().as_bytes());
@@ -910,6 +914,46 @@ mod tests {
         assert_eq!(
             version, WASMTIME_VERSION,
             "update entangle_aot::WASMTIME_VERSION with the wasmtime bump"
+        );
+    }
+
+    /// An artifact of another Wasmtime version has another key, so it is not
+    /// even looked at. Moved to the key of this version it is still refused,
+    /// although this node wrote it and its MAC is right.
+    #[test]
+    fn an_artifact_of_another_wasmtime_version_is_never_loaded() {
+        const OTHER: &str = "43.0.2";
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = AotCache::open(AotCacheConfig::new(tmp.path().join("aot"))).unwrap();
+        let engine = Engine::default();
+        let bytes = wat::parse_str("(component)").unwrap();
+        let key = AotCache::entry_key(&engine, &bytes);
+        let other_key = AotCache::entry_key_for(&engine, &bytes, OTHER);
+        assert_ne!(key, other_key);
+
+        let artifact = b"compiled by another version";
+        let write = |key: &str| {
+            let header = Header {
+                entry: key.to_owned(),
+                wasmtime: OTHER.to_owned(),
+                target: target(),
+                length: artifact.len() as u64,
+                mac: String::new(),
+            };
+            let mac = cache.mac(&header.signed_text(), artifact).to_hex();
+            let meta = format!("{}mac {mac}\n", header.signed_text());
+            write_private(&cache.cfg.dir, &cache.artifact_path(key), artifact).unwrap();
+            write_private(&cache.cfg.dir, &cache.meta_path(key), meta.as_bytes()).unwrap();
+        };
+        write(&other_key);
+        let (_, lookup) = cache.load_or_compile(&engine, &bytes).unwrap();
+        assert_eq!(lookup, Lookup::Miss);
+        write(&key);
+        let (_, lookup) = cache.load_or_compile(&engine, &bytes).unwrap();
+        assert_eq!(lookup, Lookup::Rejected(Rejection::Version));
+        assert_eq!(
+            cache.load_or_compile(&engine, &bytes).unwrap().1,
+            Lookup::Hit
         );
     }
 

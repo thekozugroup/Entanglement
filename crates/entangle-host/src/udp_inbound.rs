@@ -24,7 +24,8 @@ use wasmtime_wasi::p2::bindings::sockets::udp::{
     IncomingDatagramStream, OutgoingDatagram, OutgoingDatagramStream, UdpSocket,
 };
 use wasmtime_wasi::p2::{DynPollable, SocketResult};
-use wasmtime_wasi::sockets::{SocketAddrUse, WasiSocketsView};
+use wasmtime_wasi::sockets::SocketAddrUse;
+use wasmtime_wasi::WasiView;
 
 /// Which sources an instance's UDP sockets may receive from: the same
 /// rules (and grant liveness) that decide where it may send.
@@ -54,11 +55,11 @@ impl HostUdpSocket for HostState {
         network: Resource<Network>,
         local_address: IpSocketAddress,
     ) -> SocketResult<()> {
-        HostUdpSocket::start_bind(&mut self.sockets(), this, network, local_address).await
+        HostUdpSocket::start_bind(&mut self.ctx(), this, network, local_address).await
     }
 
     fn finish_bind(&mut self, this: Resource<UdpSocket>) -> SocketResult<()> {
-        HostUdpSocket::finish_bind(&mut self.sockets(), this)
+        HostUdpSocket::finish_bind(&mut self.ctx(), this)
     }
 
     async fn stream(
@@ -69,31 +70,31 @@ impl HostUdpSocket for HostState {
         Resource<IncomingDatagramStream>,
         Resource<OutgoingDatagramStream>,
     )> {
-        HostUdpSocket::stream(&mut self.sockets(), this, remote_address).await
+        HostUdpSocket::stream(&mut self.ctx(), this, remote_address).await
     }
 
     fn local_address(&mut self, this: Resource<UdpSocket>) -> SocketResult<IpSocketAddress> {
-        HostUdpSocket::local_address(&mut self.sockets(), this)
+        HostUdpSocket::local_address(&mut self.ctx(), this)
     }
 
     fn remote_address(&mut self, this: Resource<UdpSocket>) -> SocketResult<IpSocketAddress> {
-        HostUdpSocket::remote_address(&mut self.sockets(), this)
+        HostUdpSocket::remote_address(&mut self.ctx(), this)
     }
 
     fn address_family(&mut self, this: Resource<UdpSocket>) -> wasmtime::Result<IpAddressFamily> {
-        HostUdpSocket::address_family(&mut self.sockets(), this)
+        HostUdpSocket::address_family(&mut self.ctx(), this)
     }
 
     fn unicast_hop_limit(&mut self, this: Resource<UdpSocket>) -> SocketResult<u8> {
-        HostUdpSocket::unicast_hop_limit(&mut self.sockets(), this)
+        HostUdpSocket::unicast_hop_limit(&mut self.ctx(), this)
     }
 
     fn set_unicast_hop_limit(&mut self, this: Resource<UdpSocket>, value: u8) -> SocketResult<()> {
-        HostUdpSocket::set_unicast_hop_limit(&mut self.sockets(), this, value)
+        HostUdpSocket::set_unicast_hop_limit(&mut self.ctx(), this, value)
     }
 
     fn receive_buffer_size(&mut self, this: Resource<UdpSocket>) -> SocketResult<u64> {
-        HostUdpSocket::receive_buffer_size(&mut self.sockets(), this)
+        HostUdpSocket::receive_buffer_size(&mut self.ctx(), this)
     }
 
     fn set_receive_buffer_size(
@@ -101,23 +102,23 @@ impl HostUdpSocket for HostState {
         this: Resource<UdpSocket>,
         value: u64,
     ) -> SocketResult<()> {
-        HostUdpSocket::set_receive_buffer_size(&mut self.sockets(), this, value)
+        HostUdpSocket::set_receive_buffer_size(&mut self.ctx(), this, value)
     }
 
     fn send_buffer_size(&mut self, this: Resource<UdpSocket>) -> SocketResult<u64> {
-        HostUdpSocket::send_buffer_size(&mut self.sockets(), this)
+        HostUdpSocket::send_buffer_size(&mut self.ctx(), this)
     }
 
     fn set_send_buffer_size(&mut self, this: Resource<UdpSocket>, value: u64) -> SocketResult<()> {
-        HostUdpSocket::set_send_buffer_size(&mut self.sockets(), this, value)
+        HostUdpSocket::set_send_buffer_size(&mut self.ctx(), this, value)
     }
 
     fn subscribe(&mut self, this: Resource<UdpSocket>) -> wasmtime::Result<Resource<DynPollable>> {
-        HostUdpSocket::subscribe(&mut self.sockets(), this)
+        HostUdpSocket::subscribe(&mut self.ctx(), this)
     }
 
     fn drop(&mut self, this: Resource<UdpSocket>) -> wasmtime::Result<()> {
-        HostUdpSocket::drop(&mut self.sockets(), this)
+        HostUdpSocket::drop(&mut self.ctx(), this)
     }
 }
 
@@ -127,8 +128,7 @@ impl HostIncomingDatagramStream for HostState {
         this: Resource<IncomingDatagramStream>,
         max_results: u64,
     ) -> SocketResult<Vec<IncomingDatagram>> {
-        let datagrams =
-            HostIncomingDatagramStream::receive(&mut self.sockets(), this, max_results)?;
+        let datagrams = HostIncomingDatagramStream::receive(&mut self.ctx(), this, max_results)?;
         let received = datagrams.len();
         let kept: Vec<IncomingDatagram> = datagrams
             .into_iter()
@@ -152,17 +152,17 @@ impl HostIncomingDatagramStream for HostState {
         &mut self,
         this: Resource<IncomingDatagramStream>,
     ) -> wasmtime::Result<Resource<DynPollable>> {
-        HostIncomingDatagramStream::subscribe(&mut self.sockets(), this)
+        HostIncomingDatagramStream::subscribe(&mut self.ctx(), this)
     }
 
     fn drop(&mut self, this: Resource<IncomingDatagramStream>) -> wasmtime::Result<()> {
-        HostIncomingDatagramStream::drop(&mut self.sockets(), this)
+        HostIncomingDatagramStream::drop(&mut self.ctx(), this)
     }
 }
 
 impl HostOutgoingDatagramStream for HostState {
     fn check_send(&mut self, this: Resource<OutgoingDatagramStream>) -> SocketResult<u64> {
-        HostOutgoingDatagramStream::check_send(&mut self.sockets(), this)
+        HostOutgoingDatagramStream::check_send(&mut self.ctx(), this)
     }
 
     async fn send(
@@ -170,17 +170,17 @@ impl HostOutgoingDatagramStream for HostState {
         this: Resource<OutgoingDatagramStream>,
         datagrams: Vec<OutgoingDatagram>,
     ) -> SocketResult<u64> {
-        HostOutgoingDatagramStream::send(&mut self.sockets(), this, datagrams).await
+        HostOutgoingDatagramStream::send(&mut self.ctx(), this, datagrams).await
     }
 
     fn subscribe(
         &mut self,
         this: Resource<OutgoingDatagramStream>,
     ) -> wasmtime::Result<Resource<DynPollable>> {
-        HostOutgoingDatagramStream::subscribe(&mut self.sockets(), this)
+        HostOutgoingDatagramStream::subscribe(&mut self.ctx(), this)
     }
 
     fn drop(&mut self, this: Resource<OutgoingDatagramStream>) -> wasmtime::Result<()> {
-        HostOutgoingDatagramStream::drop(&mut self.sockets(), this)
+        HostOutgoingDatagramStream::drop(&mut self.ctx(), this)
     }
 }

@@ -20,7 +20,7 @@ pub struct ErrorData {
 pub struct VersionResult {
     /// `entangled` daemon version string.
     pub entangled: String,
-    /// Underlying Wasm runtime version string (e.g. `wasmtime-43`).
+    /// Underlying Wasm runtime version string (e.g. `wasmtime-36`).
     pub runtime: String,
     /// `entangle-types` crate version string.
     pub types: String,

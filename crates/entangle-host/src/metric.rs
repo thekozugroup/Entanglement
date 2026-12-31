@@ -42,13 +42,12 @@
 use crate::engine::{HostEngine, EPOCH_TICK_MS};
 use crate::errors::HostError;
 use crate::plugin::{classify_call_error, classify_instantiate_error};
-use crate::state::{HostState, ResourceLimits};
+use crate::state::{guest_store, HostState, ResourceLimits};
 use entangle_types::{plugin_id::PluginId, tier::Tier};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use wasmtime::component::Component;
-use wasmtime::Store;
 
 /// Generated host bindings for the `entangle:integrity@0.1.0` `metric-plugin`
 /// world.
@@ -124,9 +123,8 @@ impl LoadedMetric {
         let instance_pre = engine
             .linker()
             .instantiate_pre(&component)
-            .map_err(|e| HostError::Instantiate(e.into()))?;
-        let pre = bindings::MetricPluginPre::new(instance_pre)
-            .map_err(|e| HostError::Instantiate(e.into()))?;
+            .map_err(HostError::Instantiate)?;
+        let pre = bindings::MetricPluginPre::new(instance_pre).map_err(HostError::Instantiate)?;
         Ok(Self {
             pre,
             plugin_id,
@@ -155,11 +153,10 @@ impl LoadedMetric {
         timeout_ms: u64,
         limits: ResourceLimits,
     ) -> Result<f64, HostError> {
-        let mut store = Store::new(
+        let mut store = guest_store(
             engine.engine(),
             HostState::with_limits(self.plugin_id.clone(), METRIC_TIER, limits),
         );
-        store.limiter(|s| &mut s.limits);
         store.set_epoch_deadline(timeout_ms.div_ceil(EPOCH_TICK_MS).max(1));
 
         let count = self.instantiations.fetch_add(1, Ordering::SeqCst) + 1;
@@ -177,12 +174,12 @@ impl LoadedMetric {
                 .pre
                 .instantiate_async(&mut store)
                 .await
-                .map_err(|e| classify_instantiate_error(e.into(), timeout_ms))?;
+                .map_err(|e| classify_instantiate_error(e, timeout_ms))?;
             metric
                 .entangle_integrity_metric()
                 .call_compare(&mut store, a, b)
                 .await
-                .map_err(|e| classify_call_error(e.into(), timeout_ms))
+                .map_err(|e| classify_call_error(e, timeout_ms))
         };
 
         let backstop = Duration::from_millis(timeout_ms.saturating_add(TIMEOUT_BACKSTOP_SLACK_MS));
