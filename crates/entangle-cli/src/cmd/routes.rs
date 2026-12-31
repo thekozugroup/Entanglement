@@ -683,6 +683,7 @@ mod tests {
             state: "stopped".into(),
             reason: Some("NeedsLogin".into()),
             since_secs: None,
+            since_unix_secs: None,
             transitions: 1,
             candidates: 0,
         });

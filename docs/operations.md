@@ -1939,7 +1939,9 @@ Probe: 1 of 2 trusted peer(s) answered
 
 `--json` prints the daemon's structured report (the `diag/mesh` RPC result).
 The report lists configured vs running transports, this node's endpoint
-addresses, the tailnet state (state, reason, time in state, candidate count)
+addresses, the tailnet state (state, reason, when it began, time in state,
+candidate count; "began" is when the daemon confirmed the state, which for the
+state found at its start is shortly after that start)
 when `mesh.tailscale` runs, and for every paired peer (trusted or observer,
 not revoked) each path a transport currently knows: an mDNS sighting, an iroh address-book entry
 (`[scheduler] peers`), a tailscale candidate. Untrusted mDNS sightings are only

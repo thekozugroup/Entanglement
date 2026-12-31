@@ -119,6 +119,10 @@ pub async fn mesh_report(
                 .since
                 .and_then(|t| SystemTime::now().duration_since(t).ok())
                 .map(|d| d.as_secs()),
+            since_unix_secs: snap
+                .since
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()),
             transitions: snap.transitions,
             candidates: ts.transport.candidates().len(),
         }

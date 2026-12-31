@@ -371,6 +371,10 @@ pub struct DiagTailscale {
     /// Seconds since the last confirmed transition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_secs: Option<u64>,
+    /// When the daemon confirmed that transition, in seconds since the Unix
+    /// epoch. For the state found at its start, when it first confirmed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_unix_secs: Option<u64>,
     /// Confirmed transitions so far.
     #[serde(default)]
     pub transitions: u64,
