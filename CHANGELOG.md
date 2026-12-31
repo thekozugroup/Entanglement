@@ -162,6 +162,7 @@ Tokens
 - `entangle init` says when the daemon must be restarted, and `entangle doctor` compares the transports of the running daemon with `config.toml`.
 - An `entangle` command whose output is no longer read (`entangle ... | head -1`) ends without a message, with status 141.
 - `security set-max-tier`, `config reload` and `plugins disable` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`). While `set-max-tier` works without a daemon, no daemon starts. `entangle uninstall --purge` refuses while a daemon uses `~/.entangle` (`E0890`).
+- `compute dispatch` for a plugin that is not loaded fails with `ENTANGLE-E0293` when this node has no connection to another one that could run the task.
 - When a task fails on another node, the submitter gets the error code, the limit that was reached or the plugin's own answer. The complete error is in the log of that node.
 - The daemon logs a plugin load that it refuses. When it refuses requests of peers, it logs one warning for each peer and reason, then at most one a minute with the number of refusals; peers that may not run work here have a log of their own. Refused streams are counted in `entangle_remote_stream_refusals_total`.
 - An entry of `peers.toml` whose key does not belong to its id is refused like a revoked peer, also with `acl-mode = "trust-tailnet"`, until it is corrected, paired again or removed. A change of another entry no longer drops it.
@@ -192,7 +193,7 @@ Tokens
 - Changes to `config.toml` or the keyring made at the same time are all kept.
 - `security set-max-tier` does not write a `config.toml` that the daemon would refuse (`ENTANGLE-E0882`).
 - The daemon's log is also cut when the disk is too full to archive it (`ENTANGLE-E0929`), and its size is checked every minute.
-- After a daemon was killed, every command treats its socket like that of a stopped daemon.
+- After a daemon was killed, every command treats its socket like that of a stopped daemon. When the socket cannot be looked up, commands show the reason and not "daemon not running".
 - `entangle plugins new` names the toolchain that the new project needs.
 - A native plugin with `host.docker-socket` starts when Docker is not running.
 - The `quickstart` sample input is valid, and a failed invocation fails the command.
@@ -225,7 +226,7 @@ Tokens
 - Incoming connections are limited on iroh, LAN and tailnet; over iroh and LAN, a peer that is not paired is closed after the handshake. The number of dialled mDNS addresses is limited.
 - While a stream runs, the node that runs it asks at least every 5 s whether the submitter is still trusted and its token unrevoked, and ends the stream if not (`ENTANGLE-E0372`).
 - An iroh connection holds at most 64 KiB of a peer that is not admitted yet and at most 5 MB after that; a peer has at most four streams open on it. From its second handshake at the same time on, a source must first prove that it receives packets at its address. A peer that does not take its answer is given up.
-- Names, paths and error texts that come from project files or from other nodes are printed with their control characters escaped, error texts on one line.
+- Names, paths and error texts that come from project files, packages, configuration files of agents or other nodes are printed with their control characters escaped, error texts on one line.
 - Configuration files of agents must be regular files and have a size limit.
 - Trust files are read again when they change. The publisher keyring is read for every load; a keyring that cannot be used refuses the load. Plugins that are already loaded keep running.
 - Tokens with unknown or malformed content are refused, and so are tokens that contain a key of another algorithm than Ed25519 (`ENTANGLE-E0410`, `E0451`), a block signed by a third party (`E0461`) or a check without a query (`E0130`). `mesh.peer` tokens may hold no checks; in bridge tokens a check may only compare the time.
