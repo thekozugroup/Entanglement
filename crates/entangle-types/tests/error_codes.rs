@@ -24,6 +24,8 @@ use std::path::PathBuf;
 /// `CARGO_MANIFEST_DIR` (`crates/entangle-types`).
 const ERROR_SOURCES: &[&str] = &[
     "src/errors.rs",
+    // Resources and preferred nodes of a task (E0218).
+    "src/resource.rs",
     "../entangle-runtime/src/integrity.rs",
     // Reloads, drains and stopped calls (E0759, E0781-E0791, E0874).
     "../entangle-runtime/src/errors.rs",

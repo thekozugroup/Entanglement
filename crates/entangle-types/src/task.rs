@@ -6,7 +6,7 @@
 
 use crate::peer_id::PeerId;
 use crate::plugin_id::PluginId;
-use crate::resource::ResourceSpec;
+use crate::resource::{ResourceSpec, ResourceSpecError};
 
 /// Opaque unique identifier for a single task invocation (UUID v4).
 pub type TaskId = uuid::Uuid;
@@ -303,6 +303,41 @@ impl Default for RetryPolicy {
     }
 }
 
+/// Which nodes a task should run on if they can (spec §7.1 `affinity`).
+///
+/// A preference orders the nodes that can run the task; it makes no node
+/// eligible and excludes none. A fixed set of nodes is
+/// [`IntegrityPolicy::TrustedExecutor`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Affinity {
+    /// Preferred nodes, the best first; this node's own id is allowed. At
+    /// most [`Affinity::MAX_PREFERRED`].
+    pub prefer: Vec<PeerId>,
+}
+
+impl Affinity {
+    /// The most preferred nodes one task names.
+    pub const MAX_PREFERRED: usize = 64;
+
+    /// Whether no node is preferred.
+    pub fn is_empty(&self) -> bool {
+        self.prefer.is_empty()
+    }
+
+    /// Check the number of preferred nodes.
+    pub fn validate(&self) -> Result<(), ResourceSpecError> {
+        if self.prefer.len() > Self::MAX_PREFERRED {
+            return Err(ResourceSpecError::new(format!(
+                "{} preferred nodes given, at most {} are possible",
+                self.prefer.len(),
+                Self::MAX_PREFERRED
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// A single-input / single-output task invocation.
 ///
 /// # §7.1
@@ -328,6 +363,23 @@ pub struct OneShotTask {
     /// §7.1, §7.6). Defaults to [`RetryPolicy::default`] when absent.
     #[serde(default)]
     pub retry: RetryPolicy,
+    /// BLAKE3 digest of the artifact that must run. An executor that has
+    /// another artifact under the plugin's id refuses the task. `None`: any
+    /// artifact with that id.
+    #[serde(default)]
+    pub component: Option<[u8; 32]>,
+    /// Which nodes to prefer. It stays on the submitter.
+    #[serde(default)]
+    pub affinity: Affinity,
+    /// Run the task under [`IntegrityPolicy::Deterministic`] although its
+    /// component imports functions whose results can differ. It does not
+    /// override what the manifest declares.
+    #[serde(default)]
+    pub assume_deterministic: bool,
+    /// Run the task once more if the plugin itself fails, and report a
+    /// success of the second run as flaky. It stays on the submitter.
+    #[serde(default)]
+    pub rerun_failed: bool,
 }
 
 impl OneShotTask {
@@ -350,6 +402,10 @@ impl OneShotTask {
             integrity: IntegrityPolicy::None,
             timeout_ms: Self::DEFAULT_TIMEOUT_MS,
             retry: RetryPolicy::default(),
+            component: None,
+            affinity: Affinity::default(),
+            assume_deterministic: false,
+            rerun_failed: false,
         }
     }
 }
@@ -493,6 +549,10 @@ pub struct StreamingTask {
     /// useful. Never sent to the executor.
     #[serde(default)]
     pub minimum_useful_bytes: u64,
+    /// BLAKE3 digest of the artifact that must run; see
+    /// [`OneShotTask::component`].
+    #[serde(default)]
+    pub component: Option<[u8; 32]>,
 }
 
 impl StreamingTask {
@@ -522,6 +582,7 @@ impl StreamingTask {
             restart_after_delivery: false,
             expected_output_bytes: None,
             minimum_useful_bytes: 0,
+            component: None,
         }
     }
 }
@@ -617,6 +678,18 @@ mod tests {
         assert_eq!(zero.attempts(), 1, "0 attempts still runs the task once");
     }
 
+    #[test]
+    fn at_most_64_nodes_can_be_preferred() {
+        let peers = |n: u8| Affinity {
+            prefer: (0..n)
+                .map(|i| PeerId::from_public_key_bytes(&[i; 32]))
+                .collect(),
+        };
+        assert_eq!(peers(64).validate(), Ok(()));
+        let err = peers(65).validate().unwrap_err().to_string();
+        assert!(err.starts_with("ENTANGLE-E0218"), "{err}");
+    }
+
     /// A task serialised before `retry` existed gets the default policy;
     /// a partial policy fills in the rest.
     #[test]
@@ -624,9 +697,25 @@ mod tests {
         let plugin: PluginId = "0123456789abcdef0123456789abcdef/s@0.1.0".parse().unwrap();
         let task = OneShotTask::with_defaults(plugin.clone(), b"x".to_vec());
         let mut json = serde_json::to_value(&task).unwrap();
-        json.as_object_mut().unwrap().remove("retry");
+        for k in [
+            "retry",
+            "component",
+            "affinity",
+            "assume_deterministic",
+            "rerun_failed",
+        ] {
+            assert!(json.as_object_mut().unwrap().remove(k).is_some(), "{k}");
+        }
+        assert!(
+            json["resources"].get("custom").is_none(),
+            "left out while it is empty: {json}"
+        );
         let back: OneShotTask = serde_json::from_value(json).unwrap();
         assert_eq!(back.retry, RetryPolicy::default());
+        assert_eq!(back.component, None);
+        assert_eq!(back.affinity, Affinity::default());
+        assert!(back.resources.custom.is_empty());
+        assert!(!back.assume_deterministic && !back.rerun_failed);
         let partial: RetryPolicy = serde_json::from_str(r#"{"max_attempts":1}"#).unwrap();
         assert_eq!(
             partial,
@@ -638,7 +727,12 @@ mod tests {
 
         let stream = StreamingTask::with_defaults(plugin, b"p".to_vec());
         let mut json = serde_json::to_value(&stream).unwrap();
-        for k in ["retry", "restart_after_delivery", "expected_output_bytes"] {
+        for k in [
+            "retry",
+            "restart_after_delivery",
+            "expected_output_bytes",
+            "component",
+        ] {
             json.as_object_mut().unwrap().remove(k);
         }
         let back: StreamingTask = serde_json::from_value(json).unwrap();

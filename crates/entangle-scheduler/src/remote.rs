@@ -1550,6 +1550,10 @@ impl RemoteTaskServer {
             timeout_ms,
             // Retrying is the submitter's decision; one frame is one run.
             retry: entangle_types::task::RetryPolicy::never(),
+            component: None,
+            affinity: Default::default(),
+            assume_deterministic: false,
+            rerun_failed: false,
         };
 
         // Audit: which policy (and, for SemanticEquivalent, which metric) the

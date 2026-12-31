@@ -406,6 +406,7 @@ canonical range table, maintained in
 | E0123–E0127 | Capability broker: duplicate registration (E0123), operator `deny_capabilities` refusal (E0124), revoked capability (E0125), invalid `deny_capabilities` pattern (E0126), tier ceiling on a grant (E0127) — see §18 |
 | E0128–E0140 | Bridge tokens and the content of capability tokens (`entangle_biscuits::bridge::BridgeError`, `entangle_biscuits::ContentError`; E0128–E0136 in use) |
 | E0200–E0203 | Manifest / plugin id validation; malformed (E0202) or unknown (E0203) capability parameters |
+| E0214–E0229 | What a task asks for and what a node offers (§11): the single codes are in the table below |
 | E0230–E0239 | Cosign requirement for plugins (`[trust] require_cosign`, §21): the program is missing, cannot run or does not finish in 60 s (E0230); the plugin has no cosign signature (E0231); cosign refused it, or the identity or issuer does not match (E0232); the settings name no identity or issuer, or are not valid (E0233). Each refuses the plugin. E0234–E0239 are reserved |
 | E0250–E0259 | The Docker plugin ([`plugins/docker`](../plugins/docker/README.md)): unusable `docker.toml` (E0250), malformed request (E0251), image not in the allowlist (E0252), container of another creator (E0253), mount refused (E0254), Docker unreachable (E0255), refused by Docker (E0256), unusable answer (E0257), too many containers (E0258), forbidden by the configuration (E0259) |
 | E0300–E0301 | Task execution (output-size limit, timeout) |
@@ -449,6 +450,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0050` | Multi-node mode with no trusted peer in `peers.toml` — daemon refuses to start (§5). |
 | `ENTANGLE-E0107` | `peers.toml` or `revoked-tokens.toml` exists but cannot be read or parsed. Until it is fixed, every peer (or every remote request) is refused (§21a). |
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
+| `ENTANGLE-E0218` | A task or a node states its resources wrongly (a number that is negative or not finite, more than 16 custom resources, a name that is not 1 to 64 characters of `a-z 0-9 . _ -`), or a task names more than 64 preferred nodes. |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
 | `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. |

@@ -399,6 +399,10 @@ fn task(plugin: PluginId, input: &[u8], integrity: IntegrityPolicy) -> OneShotTa
         integrity,
         timeout_ms: 20_000,
         retry: Default::default(),
+        component: None,
+        affinity: Default::default(),
+        assume_deterministic: false,
+        rerun_failed: false,
     }
 }
 

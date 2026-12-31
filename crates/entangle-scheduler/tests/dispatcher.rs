@@ -112,6 +112,10 @@ async fn dispatch_with_empty_pool_falls_back_to_local_when_no_resources_required
         integrity: entangle_types::task::IntegrityPolicy::None,
         timeout_ms: 30_000,
         retry: Default::default(),
+        component: None,
+        affinity: Default::default(),
+        assume_deterministic: false,
+        rerun_failed: false,
     };
 
     let result = dispatcher
@@ -164,6 +168,10 @@ async fn strict_remote_returns_not_implemented_when_placement_picks_remote_peer(
         integrity: entangle_types::task::IntegrityPolicy::None,
         timeout_ms: 5_000,
         retry: Default::default(),
+        component: None,
+        affinity: Default::default(),
+        assume_deterministic: false,
+        rerun_failed: false,
     };
 
     let err = dispatcher

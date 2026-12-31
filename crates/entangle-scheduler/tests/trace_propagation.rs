@@ -230,6 +230,10 @@ fn task_for(plugin: PluginId, input: &[u8]) -> OneShotTask {
         integrity: IntegrityPolicy::None,
         timeout_ms: 10_000,
         retry: Default::default(),
+        component: None,
+        affinity: Default::default(),
+        assume_deterministic: false,
+        rerun_failed: false,
     }
 }
 
