@@ -17,7 +17,8 @@ use entangle_mesh_local::{Discovery, DiscoveryConfig, HardwareAdvert, LocalPeer}
 use entangle_peers::PeerStore;
 use entangle_runtime::{Kernel, KeyringSource};
 use entangle_scheduler::{
-    Dispatcher, NodeCapabilities, PeerDirectory, RemoteDispatch, ReportPoller, WorkerPool,
+    Dispatcher, NodeCapabilities, PeerDirectory, RemoteDispatch, ReportPoller, WorkerInfo,
+    WorkerPool,
 };
 use entangle_signing::{IdentityKeyPair, Keyring};
 use std::path::{Path, PathBuf};
@@ -241,8 +242,12 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let hardware = detect_hardware();
     let mut node = NodeCapabilities::new(
         kernel.clone(),
-        capabilities::describe(local_peer_id, "this node", &hardware),
-    );
+        WorkerInfo {
+            cost: cfg.scheduler.cost,
+            ..capabilities::describe(local_peer_id, "this node", &hardware)
+        },
+    )
+    .with_task_slots(cfg.scheduler.task_slots);
     if let Some(servers) = &servers {
         node = node.with_streams(Arc::clone(&servers.streams));
     }
@@ -326,6 +331,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
 
     let mut dispatcher = Dispatcher::new(worker_pool.clone(), kernel.clone(), local_peer_id)
         .with_metrics(registry.clone())
+        .with_local(Arc::clone(&node))
         .with_spot_checks(cfg.scheduler.spot_checks())
         .with_speculation(cfg.scheduler.speculation());
     if let Some(router) = router {
@@ -348,13 +354,14 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         dispatcher = dispatcher.with_remote(Arc::new(RemoteDispatch::with_router(router)));
     }
     // Ask the workers what they can run and how busy they are.
-    if let Some(remote) = dispatcher.remote() {
-        let poller = Arc::new(ReportPoller::new(
-            Arc::clone(remote),
+    if let Some(remote) = dispatcher.remote().cloned() {
+        let reports = Arc::new(ReportPoller::new(
+            remote,
             worker_pool.clone(),
             dispatcher.worker_ttl,
         ));
-        supervisor.spawn("worker-reports", poller.run());
+        supervisor.spawn("worker-reports", Arc::clone(&reports).run());
+        dispatcher = dispatcher.with_reports(reports);
     }
     // Measure the round trip to every live worker for placement (spec §7.3),
     // a bounded number per round.

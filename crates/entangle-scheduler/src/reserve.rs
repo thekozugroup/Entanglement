@@ -223,6 +223,7 @@ fn refusal(request: &PlacementRequest<'_>, nodes: Vec<ExcludedNode>) -> Placemen
     PlacementError::NoMatch(Box::new(NoMatch {
         plugin: Some(request.plugin.clone()),
         nodes,
+        ..NoMatch::default()
     }))
 }
 
@@ -242,11 +243,12 @@ fn evaluate(
         {
             reasons.push(Exclusion::NotAllowed);
         }
-        if request.exclude.contains(&candidate.info.peer_id) {
-            reasons.push(Exclusion::Used);
-        }
         if request.needs_free_slot && candidate.full() {
             reasons.push(Exclusion::Full);
+        }
+        // Said only of a node that nothing else speaks against.
+        if reasons.is_empty() && request.exclude.contains(&candidate.info.peer_id) {
+            reasons.push(Exclusion::Used);
         }
         if reasons.is_empty() && candidate.score.is_finite() {
             candidates.push(candidate);

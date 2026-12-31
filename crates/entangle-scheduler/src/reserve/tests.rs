@@ -149,7 +149,7 @@ fn tasks_placed_at_the_same_time_spread_over_the_workers() {
     for b in 1..=4 {
         assert_eq!(s.held(b), 0, "worker {b}");
     }
-    s.pool.reserve(&backup, &s.view()).expect("free again");
+    drop(s.pool.reserve(&backup, &s.view()).expect("free again"));
 }
 
 #[test]

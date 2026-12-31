@@ -55,13 +55,23 @@ pub const MAX_NAMED_NODES: usize = 16;
 pub struct NoMatch {
     /// The plugin of the task, if the question was about one.
     pub plugin: Option<PluginId>,
-    /// The nodes and what they lack.
+    /// How many nodes can run it all the same, and how many are needed (for
+    /// a replicated task; 0 otherwise).
+    pub found: usize,
+    /// See `found`.
+    pub needed: usize,
+    /// The other nodes and what they lack.
     pub nodes: Vec<ExcludedNode>,
 }
 
 impl std::fmt::Display for NoMatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.plugin {
+            Some(plugin) if self.needed > 1 => write!(
+                f,
+                "{plugin} needs {} nodes, and {} can run it: ",
+                self.needed, self.found
+            )?,
             Some(plugin) => write!(f, "no node can run {plugin}: ")?,
             None => write!(f, "no node fits the task: ")?,
         }
@@ -172,6 +182,9 @@ pub enum Exclusion {
     Full,
     /// It has run, or holds, a copy of the same task.
     Used,
+    /// The task asks for resources, and nothing is known about the hardware
+    /// of the node.
+    HardwareUnknown,
 }
 
 impl std::fmt::Display for Exclusion {
@@ -217,6 +230,7 @@ impl std::fmt::Display for Exclusion {
             Self::NoTransport => f.write_str("no transport is running"),
             Self::Full => f.write_str("no free task slot"),
             Self::Used => f.write_str("already used for this task"),
+            Self::HardwareUnknown => f.write_str("hardware not known"),
         }
     }
 }
@@ -253,7 +267,6 @@ pub fn rank(
 
     let no_match = |reasons: &dyn Fn(&WorkerInfo) -> Vec<Exclusion>| {
         PlacementError::NoMatch(Box::new(NoMatch {
-            plugin: None,
             nodes: workers
                 .iter()
                 .map(|w| ExcludedNode {
@@ -262,6 +275,7 @@ pub fn rank(
                     reasons: reasons(w),
                 })
                 .collect(),
+            ..NoMatch::default()
         }))
     };
     let mut scored: Vec<(f32, &WorkerInfo)> = workers

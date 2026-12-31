@@ -203,20 +203,19 @@ async fn paired_daemons_with_the_default_configuration_share_work() {
     }
 
     // A daemon dispatches only plugins it has loaded itself.
-    for node in [&a, &b] {
-        node.client()
-            .plugins_load(plugin.dir.path())
-            .await
-            .expect("load");
-    }
+    // Only b has the plugin.
+    b.client()
+        .plugins_load(plugin.dir.path())
+        .await
+        .expect("load");
     // Each knows the other from its own report, plugins included.
-    for (node, other) in [(&a, &b), (&b, &a)] {
+    for (node, other, plugins) in [(&a, &b, vec![plugin.id.clone()]), (&b, &a, vec![])] {
         let report = node
-            .wait_report("a report with the plugin", |r| {
+            .wait_report("a report with the plugins", |r| {
                 r.peers.iter().any(|p| {
                     p.worker
                         .as_ref()
-                        .is_some_and(|w| w.source == "report" && w.plugins == [plugin.id.clone()])
+                        .is_some_and(|w| w.source == "report" && w.plugins == plugins)
                 })
             })
             .await;
@@ -235,7 +234,8 @@ async fn paired_daemons_with_the_default_configuration_share_work() {
             input: b"over the LAN".to_vec(),
             timeout_ms: 30_000,
             cpu_cores: 1.0,
-            memory_bytes: 0,
+            // More than is known about a peer without a report.
+            memory_bytes: 1 << 20,
             gpu_required: false,
             gpu_vram_min_bytes: 0,
             integrity: ComputeIntegrity::None,

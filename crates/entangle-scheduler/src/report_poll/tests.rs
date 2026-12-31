@@ -190,7 +190,7 @@ async fn a_new_worker_is_asked_at_once_and_then_every_twenty_seconds() {
     assert!((9..=13).contains(&times), "{times}");
 
     // A task was refused because its plugin is gone: asked again soon, but
-    // not more often than every two seconds.
+    // not more often than every second.
     pass(3).await;
     let plugin = "0123456789abcdef0123456789abcdef/x@1.0.0".parse().unwrap();
     let before = s.peers.times(a);
@@ -199,7 +199,7 @@ async fn a_new_worker_is_asked_at_once_and_then_every_twenty_seconds() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let asked = s.peers.times(a) - before;
-    assert!((2..=4).contains(&asked), "{asked}");
+    assert!((4..=6).contains(&asked), "{asked}");
     run.abort();
 }
 
@@ -238,7 +238,7 @@ async fn refusals_are_told_apart_and_asked_again_after_ten_minutes() {
 
     // A refresh does not wait for the ten minutes.
     s.peers.set(closed, Answer::Report(2.0));
-    pass(3).await;
+    pass(11).await;
     s.poller.refresh(Duration::from_secs(2)).await;
     assert_eq!(s.status(closed), ReportStatus::Current);
     run.abort();

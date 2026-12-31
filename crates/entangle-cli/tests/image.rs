@@ -355,7 +355,10 @@ async fn a_job_without_a_usable_machine_fails_and_writes_nothing() {
     assert_eq!(rows[0]["status"], "failed");
     let error = rows[0]["error"].as_str().unwrap();
     assert!(error.contains("ENTANGLE-E0568"), "{error}");
-    assert!(error.contains("no live workers"), "the reason: {error}");
+    assert!(
+        error.contains("ENTANGLE-E0404") && error.contains("not known or not trusted"),
+        "the reason: {error}"
+    );
     let failure = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(failure.contains("ENTANGLE-E0571: 2 of 2"), "{failure}");
     assert!(!mesh.path("none/a.png.dehazed.png").exists());

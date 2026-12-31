@@ -343,7 +343,7 @@ async fn a_configured_peer_is_given_work_while_it_is_trusted() {
     feed.refresh();
     let e = run().await.to_string();
     assert!(
-        e.contains(&b.local_peer_id().to_hex()) && e.contains("plugin"),
+        e.contains(&b.local_peer_id().to_hex()[..8]) && e.contains("refused the task: plugin"),
         "B was asked and has no such plugin: {e}"
     );
 

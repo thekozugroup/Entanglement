@@ -33,7 +33,9 @@ pub const ASK_INTERVAL: Duration = Duration::from_secs(20);
 /// The same for a worker that refuses the question.
 pub const REFUSED_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// The shortest time between two questions to a worker.
-pub const ASK_AGAIN: Duration = Duration::from_secs(2);
+pub const ASK_AGAIN: Duration = Duration::from_secs(1);
+/// The same for a worker that refused the last question.
+const REFUSED_AGAIN: Duration = Duration::from_secs(10);
 /// How long a worker has to answer.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most questions open at a time. A refresh has as many of its own.
@@ -157,22 +159,27 @@ impl ReportPoller {
         let mut set = tokio::task::JoinSet::new();
         let places = Arc::new(Semaphore::new(CONCURRENT));
         for (peer, status) in self.workers() {
-            // A worker that did not answer the last question would use up the
-            // time of the caller.
-            if status == ReportStatus::Failed {
-                continue;
-            }
-            let recent = self
-                .asked
-                .lock()
-                .get(&peer)
-                .is_some_and(|a| !a.open && now.duration_since(a.at) < ASK_AGAIN);
-            if recent && status != ReportStatus::None {
-                continue;
+            let last = self.asked.lock().get(&peer).map(|a| a.at);
+            let since = last.map(|at| now.duration_since(at));
+            match status {
+                // It would use up the time of the caller.
+                ReportStatus::Failed => continue,
+                ReportStatus::Unsupported
+                | ReportStatus::OtherVersion(_)
+                | ReportStatus::NotAuthorized
+                    if since.is_some_and(|s| s < REFUSED_AGAIN) =>
+                {
+                    continue
+                }
+                _ => {}
             }
             wanted.insert(peer);
             let (this, places) = (Arc::clone(self), Arc::clone(&places));
+            // What was asked a moment ago may have changed since: ask again
+            // as soon as that is allowed.
+            let from = last.map_or(now, |at| at + ASK_AGAIN);
             set.spawn(async move {
+                tokio::time::sleep_until(from).await;
                 let _place = places.acquire_owned().await;
                 if this.begin(peer) {
                     this.ask(peer).await;

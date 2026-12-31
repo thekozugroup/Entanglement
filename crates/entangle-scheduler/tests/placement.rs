@@ -1,0 +1,582 @@
+//! Where the dispatcher sends a task (spec §7.3): by hardware, plugins, load
+//! and cost, with this node as a candidate; what happens when a node does not
+//! have the plugin any more; and what a refusal says.
+//!
+//! Every node runs a real kernel behind a real `RemoteTaskServer`. They are
+//! reached through an in-process link that can make a node misbehave.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use entangle_mesh_iroh::IrohPeer;
+use entangle_runtime::{Kernel, KernelConfig, LifecyclePhase};
+use entangle_scheduler::capability::CapabilityGate;
+use entangle_scheduler::transport::{DialTarget, Link, LinkError, Outbound, StreamIo};
+use entangle_scheduler::wire::{decode_request, ControlAction, RequestFrame};
+use entangle_scheduler::{
+    AttemptKind, DispatchError, DispatchResult, Dispatcher, NodeCapabilities, RemoteDispatch,
+    RemoteTaskServer, ReportPoller, ReportStatus, RetryCause, SpeculationConfig, StaticAllowlist,
+    TransportKind, TransportRouter, WorkerInfo, WorkerPool,
+};
+use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
+use entangle_types::peer_id::PeerId;
+use entangle_types::plugin_id::PluginId;
+use entangle_types::resource::{GpuBackend, GpuRequirement};
+use entangle_types::task::{IntegrityPolicy, OneShotTask, RetryPolicy};
+use parking_lot::Mutex;
+
+const WASM: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
+const GIB: u64 = 1 << 30;
+const TTL: Duration = Duration::from_secs(3600);
+
+/// How a node treats what it is sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Behaviour {
+    #[default]
+    Normal,
+    /// Knows no reports.
+    NoReports,
+    /// Takes a task, and then its connection dies.
+    DiesOnTask,
+    /// Takes a task and answers this much later.
+    Slow(Duration),
+    /// Takes everything and never answers.
+    Silent,
+}
+
+struct Node {
+    id: PeerId,
+    key: [u8; 32],
+    kernel: Arc<Kernel>,
+    server: Arc<RemoteTaskServer>,
+}
+
+/// The network of the submitter `me`.
+struct Net {
+    me: PeerId,
+    nodes: HashMap<PeerId, ([u8; 32], Arc<RemoteTaskServer>)>,
+    behaviour: Mutex<HashMap<PeerId, Behaviour>>,
+    log: Mutex<Vec<(PeerId, &'static str)>>,
+}
+
+impl std::fmt::Debug for Net {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Net")
+    }
+}
+
+#[async_trait::async_trait]
+impl Link for Net {
+    fn kind(&self) -> TransportKind {
+        TransportKind::Iroh
+    }
+    fn target(&self, peer: &PeerId) -> Option<DialTarget> {
+        let (key, _) = self.nodes.get(peer)?;
+        let addr = "127.0.0.1:9".parse().ok()?;
+        Some(DialTarget::Iroh(IrohPeer::new(*key, addr)))
+    }
+    async fn request(
+        &self,
+        target: &DialTarget,
+        outbound: &Outbound<'_>,
+    ) -> Result<Vec<u8>, LinkError> {
+        let peer = target.peer_id();
+        let frame = outbound.frame();
+        let kind = match decode_request(&frame).expect("a frame").frame {
+            RequestFrame::Task(_) => "task",
+            RequestFrame::Control(c) if c.action == ControlAction::Cancel => "cancel",
+            RequestFrame::Control(_) => "report",
+        };
+        self.log.lock().push((peer, kind));
+        let behaviour = self.behaviour.lock().get(&peer).copied();
+        match behaviour.unwrap_or_default() {
+            Behaviour::Silent => std::future::pending().await,
+            Behaviour::DiesOnTask if kind == "task" => {
+                return Err(LinkError::Transport("connection lost".into()));
+            }
+            Behaviour::Slow(d) if kind == "task" => tokio::time::sleep(d).await,
+            Behaviour::NoReports if kind == "report" => {
+                let no = entangle_scheduler::RemoteTaskResponse::err(
+                    entangle_scheduler::RemoteErrorCode::MalformedRequest,
+                    "unknown",
+                );
+                return Ok(entangle_scheduler::wire::encode_response(&no).expect("encode"));
+            }
+            _ => {}
+        }
+        let (_, server) = &self.nodes[&peer];
+        Ok(server.handle(self.me, frame).await)
+    }
+    async fn open_stream(&self, _target: &DialTarget) -> Result<StreamIo, LinkError> {
+        Err(LinkError::Connect("no streams here".into()))
+    }
+}
+
+fn hardware(id: PeerId, name: &str) -> WorkerInfo {
+    WorkerInfo {
+        peer_id: id,
+        display_name: name.into(),
+        cpu_cores: 2.0,
+        memory_bytes: 8 * GIB,
+        gpu: None,
+        npu: None,
+        network_bandwidth_bps: 0,
+        rtt_ms: 1,
+        load: 0.0,
+        cost: 1.0,
+    }
+}
+
+/// A submitter, some workers, and one signed plugin that nobody has loaded.
+struct World {
+    net: Arc<Net>,
+    nodes: Vec<Node>,
+    me: PeerId,
+    kernel: Arc<Kernel>,
+    pool: WorkerPool,
+    remote: Arc<RemoteDispatch>,
+    reports: Arc<ReportPoller>,
+    plugin: PluginId,
+    package: tempfile::TempDir,
+}
+
+impl World {
+    fn new(workers: usize) -> Self {
+        let publisher = IdentityKeyPair::generate();
+        let mut keyring = Keyring::new();
+        keyring.add(TrustEntry {
+            fingerprint: publisher.fingerprint(),
+            public_key: *publisher.public().as_bytes(),
+            publisher_name: "placement".into(),
+            added_at: 0,
+            note: String::new(),
+        });
+        let id = format!("{}/demo@0.1.0", publisher.fingerprint_hex());
+        let package = tempfile::tempdir().unwrap();
+        let manifest =
+            format!("[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n");
+        let file = |name: &str| package.path().join(name);
+        std::fs::write(file("entangle.toml"), &manifest).unwrap();
+        std::fs::write(file("plugin.wasm"), WASM).unwrap();
+        let signature = sign_artifact(WASM, manifest.as_bytes(), &publisher);
+        std::fs::write(
+            file("plugin.wasm.sig"),
+            toml::to_string(&signature).unwrap(),
+        )
+        .unwrap();
+
+        let kernel = || Arc::new(Kernel::new(KernelConfig::default(), keyring.clone()).unwrap());
+        let me = PeerId::from_public_key_bytes(&[0xAA; 32]);
+        let pool = WorkerPool::new();
+        let nodes: Vec<Node> = (0..workers)
+            .map(|i| {
+                let identity = IdentityKeyPair::generate();
+                let key = *identity.public().as_bytes();
+                let id = PeerId::from_public_key_bytes(&key);
+                let kernel = kernel();
+                let info = hardware(id, &format!("w{i}"));
+                let gate = CapabilityGate::for_identity(&identity)
+                    .unwrap()
+                    .require_tokens(false);
+                let server = RemoteTaskServer::new(
+                    kernel.clone(),
+                    Arc::new(StaticAllowlist::new().allow(me)),
+                    Arc::new(gate),
+                )
+                .with_capabilities(Arc::new(NodeCapabilities::new(
+                    kernel.clone(),
+                    info.clone(),
+                )));
+                pool.upsert(WorkerInfo {
+                    memory_bytes: 0,
+                    cpu_cores: 1.0,
+                    ..info
+                });
+                Node {
+                    id,
+                    key,
+                    kernel,
+                    server: Arc::new(server),
+                }
+            })
+            .collect();
+        let net = Arc::new(Net {
+            me,
+            nodes: nodes
+                .iter()
+                .map(|n| (n.id, (n.key, n.server.clone())))
+                .collect(),
+            behaviour: Mutex::default(),
+            log: Mutex::default(),
+        });
+        let router = TransportRouter::new(me).with_link(net.clone() as Arc<dyn Link>);
+        let remote = Arc::new(RemoteDispatch::with_router(Arc::new(router)));
+        Self {
+            net,
+            nodes,
+            me,
+            kernel: kernel(),
+            reports: Arc::new(ReportPoller::new(remote.clone(), pool.clone(), TTL)),
+            pool,
+            remote,
+            plugin: id.parse().unwrap(),
+            package,
+        }
+    }
+
+    async fn load(&self, kernel: &Kernel) {
+        kernel
+            .load_plugin_from_dir(self.package.path())
+            .await
+            .expect("load");
+    }
+
+    /// Load the plugin on these workers and learn about all of them.
+    async fn load_on(&self, workers: &[usize]) {
+        for i in workers {
+            self.load(&self.nodes[*i].kernel).await;
+        }
+        self.learn().await;
+    }
+
+    async fn learn(&self) {
+        self.reports.refresh(Duration::from_secs(30)).await;
+    }
+
+    fn behave(&self, worker: usize, behaviour: Behaviour) {
+        self.net
+            .behaviour
+            .lock()
+            .insert(self.nodes[worker].id, behaviour);
+    }
+
+    /// The dispatcher of the daemon: this node, with this cost, is a
+    /// candidate.
+    fn dispatcher(&self, cost: f32) -> Dispatcher {
+        let me = WorkerInfo {
+            cost,
+            ..hardware(self.me, "me")
+        };
+        Dispatcher::new(self.pool.clone(), self.kernel.clone(), self.me)
+            .with_remote(self.remote.clone())
+            .with_local(Arc::new(NodeCapabilities::new(self.kernel.clone(), me)))
+            .with_reports(self.reports.clone())
+    }
+
+    fn task(&self) -> OneShotTask {
+        let mut task = OneShotTask::with_defaults(self.plugin.clone(), b"x".to_vec());
+        task.retry = RetryPolicy {
+            max_attempts: 3,
+            backoff_ms: 10,
+            max_backoff_ms: 20,
+        };
+        task
+    }
+
+    fn sent(&self, kind: &str) -> usize {
+        self.net.log.lock().iter().filter(|l| l.1 == kind).count()
+    }
+
+    fn reserved(&self) -> u32 {
+        self.nodes
+            .iter()
+            .map(|n| n.id)
+            .chain([self.me])
+            .map(|p| self.pool.reserved(&p))
+            .sum()
+    }
+}
+
+fn output(result: &DispatchResult) -> &[u8] {
+    &result.output
+}
+
+fn refused(err: DispatchError) -> String {
+    let text = err.to_string();
+    assert!(text.starts_with("ENTANGLE-E0404"), "{text}");
+    text
+}
+
+/// A task that asks for a GPU runs on no node without one, whichever way the
+/// dispatcher comes to choose this node.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_requirement_holds_for_this_node_too() {
+    let w = World::new(1);
+    w.load(&w.kernel).await;
+    w.load_on(&[0]).await;
+    let mut events = w.kernel.bus().subscribe();
+    let mut task = w.task();
+    task.resources.gpu = Some(GpuRequirement {
+        vram_min_bytes: 0,
+        backend: GpuBackend::Any,
+    });
+    let alone = |local: bool| {
+        let mut d = Dispatcher::new(WorkerPool::new(), w.kernel.clone(), w.me);
+        if local {
+            let node = NodeCapabilities::new(w.kernel.clone(), hardware(w.me, "me"));
+            d = d.with_local(Arc::new(node));
+        }
+        d
+    };
+    for d in [w.dispatcher(1.0), alone(true)] {
+        for integrity in [
+            IntegrityPolicy::None,
+            IntegrityPolicy::Deterministic { replicas: 3 },
+        ] {
+            let mut task = task.clone();
+            task.integrity = integrity;
+            let why = refused(d.dispatch_one_shot(task).await.unwrap_err());
+            assert!(why.contains("this node: no GPU"), "{why}");
+        }
+    }
+    // A dispatcher that was not told about its node knows no GPU either.
+    let err = alone(false).dispatch_one_shot(task).await.unwrap_err();
+    assert!(matches!(err, DispatchError::Placement(_)), "{err}");
+    assert_eq!(w.sent("task"), 0);
+    // What was published so far; a call would have said `Activated`.
+    let mut ran = false;
+    while let Ok(Ok(e)) = tokio::time::timeout(Duration::from_millis(50), events.recv()).await {
+        ran |= e.payload.phase == LifecyclePhase::Activated;
+    }
+    assert!(!ran, "the kernel ran nothing");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn this_node_runs_what_fits_here_and_shares_when_it_is_busy() {
+    let w = World::new(1);
+    w.load(&w.kernel).await;
+    w.load_on(&[0]).await;
+    let d = w.dispatcher(1.0);
+    // Both are idle and could run it: nothing has to be sent.
+    let mut task = w.task();
+    task.resources.memory_bytes = 2 * GIB;
+    let result = d.dispatch_one_shot(task.clone()).await.expect("runs");
+    assert_eq!(output(&result), b"Hello, x!");
+    assert_eq!(result.chosen.peer_id, w.me);
+    assert!(!result.attempts[0].remote);
+
+    // One of the two slots here is taken, so the other node is less busy.
+    let _busy = w.pool.hold(w.me);
+    let result = d.dispatch_one_shot(task).await.expect("runs");
+    assert_eq!(result.chosen.peer_id, w.nodes[0].id);
+    assert_eq!(w.reserved(), 1, "only the one held here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_that_only_a_worker_has_runs_there() {
+    let w = World::new(3);
+    w.load_on(&[1]).await;
+    let d = w.dispatcher(1.0);
+    let result = d.dispatch_one_shot(w.task()).await.expect("runs");
+    assert_eq!(result.chosen.peer_id, w.nodes[1].id);
+    assert_eq!(w.sent("task"), 1);
+
+    // Loaded a moment ago, after the last report.
+    let w = World::new(1);
+    w.learn().await;
+    w.load(&w.nodes[0].kernel).await;
+    let d = w.dispatcher(1.0);
+    let result = d.dispatch_one_shot(w.task()).await.expect("runs");
+    assert_eq!(result.chosen.peer_id, w.nodes[0].id);
+    assert_eq!(w.sent("task"), 1);
+}
+
+/// A worker unloaded the plugin after its report. The task moves on, although
+/// it may be tried only once, because nothing ran.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_moves_the_task_on_and_costs_no_attempt() {
+    let w = World::new(2);
+    w.load_on(&[0, 1]).await;
+    let first = usize::from(w.nodes[1].id < w.nodes[0].id);
+    w.nodes[first].kernel.unload(&w.plugin).await.unwrap();
+    let d = w.dispatcher(1.0);
+    let mut task = w.task();
+    task.retry = RetryPolicy::never();
+    let result = d.dispatch_one_shot(task).await.expect("runs");
+    assert_eq!(result.chosen.peer_id, w.nodes[1 - first].id);
+    assert_eq!(
+        result.attempts.iter().map(|a| a.kind).collect::<Vec<_>>(),
+        [AttemptKind::First, AttemptKind::Retry(RetryCause::Refused)]
+    );
+}
+
+/// Ten workers that give no report and do not have the plugin: the input goes
+/// to nine of them, not to more, and not to the same ones with the next task.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_nobody_can_run_stops_moving() {
+    let w = World::new(10);
+    for i in 0..10 {
+        w.behave(i, Behaviour::NoReports);
+    }
+    w.learn().await;
+    let d = w.dispatcher(1.0);
+    for (total, named) in [(9, 9), (10, 10), (10, 10)] {
+        let why = refused(d.dispatch_one_shot(w.task()).await.unwrap_err());
+        assert_eq!(w.sent("task"), total, "{why}");
+        assert_eq!(
+            why.matches("refused the task: plugin not loaded").count(),
+            named,
+            "{why}"
+        );
+    }
+    assert_eq!(w.reserved(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn this_node_takes_over_when_a_worker_dies() {
+    let w = World::new(1);
+    w.load(&w.kernel).await;
+    w.load_on(&[0]).await;
+    w.behave(0, Behaviour::DiesOnTask);
+    // This node costs more, so the worker is first.
+    let d = w.dispatcher(5.0);
+    let result = d.dispatch_one_shot(w.task()).await.expect("runs here");
+    let ran: Vec<_> = result.attempts.iter().map(|a| (a.peer, a.remote)).collect();
+    assert_eq!(ran, [(w.nodes[0].id, true), (w.me, false)]);
+    assert_eq!(result.chosen.peer_id, w.me);
+
+    // Unless the task names who may run it.
+    let mut task = w.task();
+    task.integrity = IntegrityPolicy::TrustedExecutor {
+        allowlist: vec![w.nodes[0].id],
+    };
+    let err = d.dispatch_one_shot(task).await.unwrap_err();
+    assert!(
+        matches!(err, DispatchError::RemoteTransport { .. }),
+        "{err}"
+    );
+    let mut task = w.task();
+    let stranger = PeerId::from_public_key_bytes(&[0x77; 32]);
+    task.integrity = IntegrityPolicy::TrustedExecutor {
+        allowlist: vec![stranger],
+    };
+    let why = refused(d.dispatch_one_shot(task).await.unwrap_err());
+    assert!(why.contains("not known or not trusted"), "{why}");
+    assert!(why.contains("this node: not on the allowlist"), "{why}");
+}
+
+/// Tasks that start together go to different nodes, and a caller that gives up
+/// gives the places back.
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_at_the_same_time_spread_and_a_dropped_one_frees_its_place() {
+    let w = World::new(3);
+    w.load_on(&[0, 1, 2]).await;
+    for i in 0..3 {
+        w.behave(i, Behaviour::Slow(Duration::from_secs(60)));
+    }
+    let d = w.dispatcher(1.0);
+    let calls: Vec<_> = (0..6)
+        .map(|_| {
+            let (d, task) = (d.clone(), w.task());
+            tokio::spawn(async move { d.dispatch_one_shot(task).await.map(|_| ()) })
+        })
+        .collect();
+    let started = Instant::now();
+    while w.sent("task") < 6 {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    for node in &w.nodes {
+        assert_eq!(w.pool.reserved(&node.id), 2, "two slots each");
+    }
+    for call in calls {
+        call.abort();
+        let _ = call.await;
+    }
+    while w.reserved() > 0 {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A backup copy may run here, and is not started on a node without a free
+/// slot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_copy_needs_a_free_slot() {
+    let w = World::new(2);
+    w.load_on(&[0, 1]).await;
+    let slow = usize::from(w.nodes[1].id < w.nodes[0].id);
+    w.behave(slow, Behaviour::Slow(Duration::from_millis(1500)));
+    let d = w
+        .dispatcher(1.0)
+        .with_speculation(SpeculationConfig::After(Duration::from_millis(200)));
+    let full = [
+        w.pool.hold(w.nodes[1 - slow].id),
+        w.pool.hold(w.nodes[1 - slow].id),
+    ];
+    let result = d.dispatch_one_shot(w.task()).await.expect("runs");
+    assert_eq!(result.attempts.len(), 1, "{:?}", result.attempts);
+    drop(full);
+
+    // Now this node has the plugin and is the dearest.
+    w.load(&w.kernel).await;
+    let _full = [
+        w.pool.hold(w.nodes[1 - slow].id),
+        w.pool.hold(w.nodes[1 - slow].id),
+    ];
+    let d = w
+        .dispatcher(5.0)
+        .with_speculation(SpeculationConfig::After(Duration::from_millis(200)));
+    let result = d.dispatch_one_shot(w.task()).await.expect("runs");
+    let ran: Vec<_> = result
+        .attempts
+        .iter()
+        .map(|a| (a.peer, a.outcome.label()))
+        .collect();
+    assert_eq!(ran, [(w.nodes[slow].id, "cancelled"), (w.me, "used")]);
+}
+
+/// The workers alone can decide a replicated task, and one that cannot be
+/// decided is not started.
+#[tokio::test(flavor = "multi_thread")]
+async fn replicas_run_only_where_they_can() {
+    let w = World::new(2);
+    let mut task = w.task();
+    task.integrity = IntegrityPolicy::Deterministic { replicas: 3 };
+    w.load_on(&[0]).await;
+    let d = w.dispatcher(1.0);
+    let why = refused(d.dispatch_one_shot(task.clone()).await.unwrap_err());
+    assert!(why.contains("needs 2 nodes, and 1 can run it"), "{why}");
+    assert!(why.contains("this node: plugin not loaded; w1"), "{why}");
+    assert_eq!(w.sent("task"), 0);
+
+    // Two of three are a majority. The third fails without a call.
+    w.load(&w.nodes[1].kernel).await;
+    let result = d.dispatch_one_shot(task).await.expect("two agree");
+    assert_eq!(output(&result), b"Hello, x!");
+    let local = result.replicas.iter().find(|r| !r.remote).unwrap();
+    let why = local.status.error().expect("failed");
+    assert!(why.contains("ENTANGLE-E0404"), "{why}");
+    assert_eq!(w.sent("task"), 2);
+    assert_eq!(w.reserved(), 0);
+}
+
+/// Waiting for reports is part of the time of the task.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_ends_with_the_time_of_the_task() {
+    let w = World::new(2);
+    w.load(&w.nodes[1].kernel).await;
+    for i in 0..2 {
+        w.behave(i, Behaviour::NoReports);
+    }
+    w.learn().await;
+    for node in &w.nodes {
+        assert_eq!(
+            w.pool.snapshot(TTL)[&node.id].status,
+            ReportStatus::Unsupported
+        );
+    }
+    // Nobody can run it: the plugin was refused by both.
+    for node in &w.nodes {
+        w.pool.forget_plugin(&node.id, &w.plugin, 0);
+        w.net.behaviour.lock().insert(node.id, Behaviour::Silent);
+    }
+    let mut task = w.task();
+    task.timeout_ms = 400;
+    let started = Instant::now();
+    refused(w.dispatcher(1.0).dispatch_one_shot(task).await.unwrap_err());
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(200), "{took:?}");
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+}

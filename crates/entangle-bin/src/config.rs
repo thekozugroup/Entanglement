@@ -508,6 +508,8 @@ impl TelemetrySection {
 /// speculation_min_samples = 5       # median: durations needed first
 /// speculation_floor_ms = 1000       # median: never earlier than this
 /// rtt_probe_interval_secs = 60      # measured worker RTT for placement; 0 disables
+/// task_slots = 0                    # tasks at once; 0 = one per CPU core
+/// cost = 1.0                        # 0 to 1000: higher is chosen later
 /// ```
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -568,6 +570,17 @@ pub struct SchedulerConfig {
     /// workers per round, 4 at a time. `0` disables the probes: placement
     /// then uses the advertised constants (5 ms LAN, 20 ms tailnet).
     pub rtt_probe_interval_secs: u64,
+    /// How many tasks this node wants to run at once, told to peers and used
+    /// for its own placement: a node without a free slot is chosen last. `0`
+    /// (the default): one per whole CPU core. At most 4096. It is advice; no
+    /// task is refused because of it. Validated when the file is loaded.
+    #[serde(deserialize_with = "de_task_slots")]
+    pub task_slots: u32,
+    /// The cost of running work on this node, from 0 to 1000 (default 1): a
+    /// node with a higher cost is chosen later. Validated when the file is
+    /// loaded.
+    #[serde(deserialize_with = "de_cost")]
+    pub cost: f32,
 }
 
 impl SchedulerConfig {
@@ -619,6 +632,8 @@ impl Default for SchedulerConfig {
             speculation_min_samples: 5,
             speculation_floor_ms: 1_000,
             rtt_probe_interval_secs: 60,
+            task_slots: 0,
+            cost: 1.0,
         }
     }
 }
@@ -647,6 +662,26 @@ impl SchedulerConfig {
             max_concurrent: self.spot_check_max_concurrent,
         }
     }
+}
+
+fn de_task_slots<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let n = u32::deserialize(d)?;
+    if n > 4096 {
+        return Err(serde::de::Error::custom(format!(
+            "[scheduler] task_slots must be from 0 to 4096, got {n}"
+        )));
+    }
+    Ok(n)
+}
+
+fn de_cost<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let cost = f32::deserialize(d)?;
+    if !(0.0..=1000.0).contains(&cost) {
+        return Err(serde::de::Error::custom(format!(
+            "[scheduler] cost must be a number from 0 to 1000, got {cost}"
+        )));
+    }
+    Ok(cost)
 }
 
 fn de_probability<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
@@ -1314,6 +1349,26 @@ max_tier_allowed = 2
         // A round trip keeps the settings.
         let again: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
         assert_eq!(again.scheduler.spot_check_max_concurrent, 2);
+    }
+
+    #[test]
+    fn slots_and_cost_have_a_default_and_a_range() {
+        let default = SchedulerConfig::default();
+        assert_eq!((default.task_slots, default.cost), (0, 1.0));
+        let cfg: Config = toml::from_str("[scheduler]\ntask_slots = 3\ncost = 0\n").unwrap();
+        assert_eq!((cfg.scheduler.task_slots, cfg.scheduler.cost), (3, 0.0));
+        for (key, bad) in [
+            ("cost", "nan"),
+            ("cost", "inf"),
+            ("cost", "-1.0"),
+            ("cost", "1001.0"),
+            ("task_slots", "4097"),
+            ("task_slots", "-1"),
+        ] {
+            let text = format!("[scheduler]\n{key} = {bad}\n");
+            let err = toml::from_str::<Config>(&text).expect_err(bad);
+            assert!(err.to_string().contains(key), "{key} = {bad}: {err}");
+        }
     }
 
     /// A concurrency the dispatcher cannot build (tokio's semaphore panics

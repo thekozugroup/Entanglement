@@ -185,6 +185,8 @@ service_name = "entangled"
 | `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, `peers`, `relay`, `relay_urls` configure the QUIC endpoint of `local` and `iroh`, §20.) |
 | `[scheduler]` | `speculation`, `speculation_delay_ms`, `speculation_factor`, `speculation_min_samples`, `speculation_floor_ms` | `"off"`/`"fixed"`/`"median"`, integer ≥ 1, float > 1, integer, integer | `"off"`, `10000`, `3.0`, `5`, `1000` | Daemon-only (settable with `entangle config set scheduler.<key>`). Speculative backup copies of slow remote attempts (§11, *Failure handling*): `fixed` starts a backup once an attempt has run `speculation_delay_ms`; `median` once it has run `speculation_factor` × the median of that plugin's last 32 successful attempts on this node (after `speculation_min_samples`, never before `speculation_floor_ms`). **Off by default**: a backup is a second execution on another machine. |
 | `[scheduler]` | `rtt_probe_interval_secs` | integer | `60` | Daemon-only. Seconds between rounds of round-trip-time probes to live workers (at most 16 per round, 4 at a time, 2 s each); placement uses the measured RTT for 10 minutes (a probe with no answer counts as the 2 s probe timeout, so a worker that stops answering ranks behind those that answer), else — for a worker not yet probed — the advertised constant (5 ms LAN, 20 ms tailnet). `0` disables the probes. |
+| `[scheduler]` | `task_slots` | integer | `0` | Daemon-only. How many tasks this node wants to run at once, from 0 to 4096; `0` means one per whole CPU core. Peers are told, and a node without a free slot is chosen last. It is advice: a full node still runs what it is given. See §11, "Which node runs a task". |
+| `[scheduler]` | `cost` | number | `1.0` | Daemon-only. From 0 to 1000. Peers are told, and a node with a higher cost is chosen later, for example a laptop on battery or a metered machine. |
 | `[metrics]` | `enabled`, `listen`, `allow_non_loopback` | bool, `ip:port`, bool | `false`, `127.0.0.1:9464`, `false` | Prometheus scrape endpoint (§14). A non-loopback `listen` is refused (`ENTANGLE-E0656`) unless `allow_non_loopback = true`. |
 | `[telemetry.otlp]` | `enabled`, `endpoint`, `service_name`, `include_plugin_output` | bool, URL, string, bool | `false`, `http://localhost:4318`, `entangled`, `false` | OTLP/HTTP trace export (§14). `endpoint` must be `http://`; `4318` is OTLP/HTTP (`4317` is gRPC, which is not spoken). `include_plugin_output` also sends what plugins print (§14b). |
 | `[security]` | `max_tier_allowed` | integer 1–5 | `5` | Ceiling on the plugin tier the daemon will load (`Tier::Native` = 5 down to `Tier::Pure` = 1). A load above the ceiling is refused with `ENTANGLE-E0043` before anything is verified, granted or written. **`4` disables tier-5 native plugins globally; `3` disables every native plugin.** Out-of-range values (`0` or `>5`) fail to parse. |
@@ -809,7 +811,10 @@ Spec §7.5. The node that **submits** a task verifies it; the workers only run
 it. Both policies place their replicas on **distinct** trusted peers (best
 placement score first, skipping peers whose reputation for that policy is
 below 0.80); replicas without a remote target run on the submitter's own
-kernel.
+kernel. If this node cannot run the task (a resource or the plugin is missing),
+those replicas fail and the others decide. A task for which not even a majority
+of the replicas has a node is refused with `ENTANGLE-E0404` before anything is
+sent.
 
 * `--integrity deterministic --replicas N` — a hash quorum: a strict
   majority of the `N` outputs (`N/2 + 1`, e.g. 2 of 3) must be byte-identical
@@ -957,6 +962,65 @@ wire version`); upgrade both ends.
 
 ---
 
+### Which node runs a task
+
+Spec §7.3. This node is a candidate for its own tasks like every trusted peer.
+`entangle compute dispatch` therefore also runs a plugin that only a peer has
+loaded.
+
+**Left out** is a node that
+
+* has fewer cores, less memory, no such GPU or NPU than the task asks for, or
+  whose memory is not known when the task asks for some. This holds for this
+  node too, in every case: without a worker, without a transport, and for the
+  replicas that no worker takes. Network bandwidth never excludes a node,
+  because nothing measures it;
+* does not have the plugin loaded, as far as is known;
+* has a reputation for the integrity policy that is excluded, also when
+  `--allow` names it;
+* is not on the allowlist of a `trusted-executor` task;
+* speaks another version of the scheduler protocol, or does not trust this
+  node.
+
+**Among the others** the first difference in this list decides:
+
+1. a worker that did not answer the last question for its report comes last;
+2. a node with a free task slot comes before a full one (`[scheduler]
+   task_slots`, by default one per core);
+3. a node that has the plugin comes before one of which this is not known;
+4. among full nodes, the one with the lower load comes first;
+5. the higher score: measured round trip, share of the slots that is taken, and
+   `[scheduler] cost`;
+6. this node comes first, because nothing has to be sent;
+7. the lower peer id.
+
+So a task whose plugin is loaded here runs here while the node is not busier
+than the others, and spreads over the workers when it is. To force a task to
+another node, name it: `--integrity trusted-executor` with its peer id. Each
+task counts on its node from the moment it is placed, so tasks that start
+together do not all go to the same one.
+
+**A node that lost the plugin** since its report answers `plugin-not-loaded`.
+Nothing ran there, so the task moves on at once and this uses up none of its
+attempts. It asks each node once and stops after 8 moves, because each one
+sends the input again. The node is not asked for this plugin again for 60 s,
+unless a new report lists it.
+
+**When nobody is left** this node asks the workers for new reports, waits at
+most 2 s and at most half of the task's `timeout_ms`, and then refuses the
+task. The message names up to 16 nodes with everything that speaks against
+each:
+
+```text
+ENTANGLE-E0404: no node can run 0f3c…/upscale@1.0.0: this node: plugin not
+loaded; desk (4f12a0b3...): no GPU; attic (9a01c4d5...): 8.0 GiB memory, 16.0
+GiB asked
+```
+
+A worker that gives no reports may have the plugin, so it is tried. The input
+of a task with a mistyped plugin id can therefore reach such a peer; use
+`trusted-executor` to say who may see an input.
+
 ### Capability reports
 
 Spec §7.2. Every node asks its workers what they have and how busy they are:
@@ -997,10 +1061,12 @@ back up:
   (`ENTANGLE-E0432`: the worker crashed, the connection was lost, or the
   worker sent nothing for 20 s, see below), or the
   worker **could not be reached** (`E0430`, `E0431`). An answer from the worker
-  (a plugin error, a plugin that is not loaded, a policy, capability-token or
+  (a plugin error, a policy, capability-token or
   allowlist refusal), an integrity failure (oversized output, policy-hash
   mismatch) and a **timeout** (`E0331`: no answer within the task's own
-  `timeout_ms` plus 10 s for the network) are final.
+  `timeout_ms` plus 10 s for the network) are final. A worker that does not
+  have the plugin loaded any more is not a failure of the task either: it moves
+  on to another node ("Which node runs a task" above).
 * **How long a task may run** — as long as its `timeout_ms` says, on every
   transport; a worker runs no remote task for longer than 5 minutes. The
   transports' own request timeout (30 s) is for control traffic and does not
@@ -1023,8 +1089,8 @@ back up:
   the dispatcher sends that attempt's worker a `Cancel` control frame and
   waits for its answer (at most 2 s) before the retry starts: only the
   connection may have been lost, and the worker may still run the copy.
-* **Where** — another eligible live worker, best placement score first,
-  never one that holds a replica of the same task and never one this replica
+* **Where** — another node that can run the task, in the order above, this
+  node included; never one that holds a replica of the same task and never one this replica
   already tried. A single-replica task lost after send may go back to the
   same worker when there is no other (it may have restarted) and it is still
   eligible; an unreachable worker is never retried. The target is chosen
@@ -1037,7 +1103,8 @@ back up:
   fresh per-attempt capability token.
 * **Speculative copies** (`[scheduler] speculation`, off by default) — a
   remote attempt still running past the threshold gets one backup copy on
-  another eligible worker (same rules). The first **valid** result (within
+  another eligible node (same rules) that has a free task slot. A task that
+  runs on this node gets none. The first **valid** result (within
   `max_output_bytes`, echoing the dispatched policy hash) wins; the other copy
   is cancelled: its request is dropped and a `Cancel` control frame tells its
   worker, which stops the run at its next await point (for a computing wasm
