@@ -172,6 +172,15 @@ fn a_fixture_build_copies_the_component_that_cargo_just_wrote() {
     copy("scripts/fixture-rustc.sh");
     let scripts = build_scripts();
     scripts.iter().for_each(|script| copy(script));
+    // One script also lists the digests of its sources.
+    for file in [
+        "Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        "src/lib.rs",
+    ] {
+        copy(&format!("plugins/image-dehaze/{file}"));
+    }
 
     // Every component with the directory of its source and its file name in
     // the target directory.
