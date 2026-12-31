@@ -258,7 +258,11 @@ fn default_log_filter(args: impl Iterator<Item = std::ffi::OsString>) -> &'stati
         .find(|a| !a.starts_with('-'));
     match command.as_deref() {
         Some("pair" | "init" | "diag") => "off,entangle=info,entangle::audit=off",
-        _ => "warn,entangle=info,entangle::audit=off,iroh::net_report=error",
+        // `compute stream` has a scheduler of its own. With `--json` the final
+        // status names the transport that its router chose.
+        _ => {
+            "warn,entangle=info,entangle_scheduler=warn,entangle::audit=off,iroh::net_report=error"
+        }
     }
 }
 
@@ -387,7 +391,25 @@ fn print_platform() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::error_report;
+    use super::{default_log_filter, error_report};
+
+    #[test]
+    fn a_stream_logs_only_warnings_of_the_scheduler() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let args = ["compute", "stream"].map(std::ffi::OsString::from);
+        let filter = tracing_subscriber::EnvFilter::new(default_log_filter(args.into_iter()));
+        let subscriber = tracing_subscriber::registry().with(filter);
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(
+                !tracing::enabled!(target: "entangle_scheduler::transport", tracing::Level::INFO)
+            );
+            assert!(
+                tracing::enabled!(target: "entangle_scheduler::transport", tracing::Level::WARN)
+            );
+            assert!(tracing::enabled!(target: "entangle_cli", tracing::Level::INFO));
+        });
+    }
 
     #[test]
     fn an_error_cannot_control_the_terminal() {
