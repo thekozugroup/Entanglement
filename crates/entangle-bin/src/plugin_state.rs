@@ -30,6 +30,11 @@
 //! at the next start (after the keyring is fixed, the plugin re-enabled, …).
 //! It is dropped when the operator loads that plugin again or runs
 //! `entangle plugins unload <id>` for it.
+//!
+//! With `[trust] require_cosign` on, the start does not wait long for a
+//! cosign program that does not answer: the first check that cannot be made
+//! (`ENTANGLE-E0230`) ends all of them. [`retry_unchecked`] tries those
+//! entries again while the daemon runs.
 
 use entangle_broker::GrantState;
 use entangle_runtime::Kernel;
@@ -37,6 +42,19 @@ use entangle_types::plugin_id::PluginId;
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long one cosign check may take while the daemon starts. The RPC socket
+/// exists only afterwards. A check that needs longer is made again by
+/// [`retry_unchecked`], with the full limit.
+const RESTORE_COSIGN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// When [`retry_unchecked`] tries first; the wait doubles up to
+/// [`RETRY_MAX`].
+pub const RETRY_FIRST: Duration = Duration::from_secs(30);
+
+/// The longest wait between two tries of [`retry_unchecked`].
+const RETRY_MAX: Duration = Duration::from_secs(600);
 
 /// File name of the plugin-state file inside the config directory.
 pub const STATE_FILE: &str = "plugins.state.toml";
@@ -235,6 +253,38 @@ impl PluginStateStore {
                 .any(|e| e.id == id.to_string() && e.failed.is_some())
         })
     }
+
+    /// The entries whose cosign signature could not be checked.
+    fn unchecked(&self) -> Vec<PluginEntry> {
+        let _serial = self.lock.lock();
+        let mut plugins = PluginStateFile::read(&self.path)
+            .unwrap_or_default()
+            .plugins;
+        plugins.retain(|e| {
+            e.failed
+                .as_ref()
+                .is_some_and(|f| f.contains("ENTANGLE-E0230"))
+        });
+        plugins
+    }
+
+    /// Record a new reason for the failed entry `id`. `false`: there is none
+    /// any more.
+    fn set_failed(&self, id: &str, reason: &str) -> bool {
+        let _serial = self.lock.lock();
+        let Ok(mut file) = PluginStateFile::read(&self.path) else {
+            return false;
+        };
+        let entry = file.plugins.iter_mut().find(|e| e.id == id);
+        let Some(entry) = entry.filter(|e| e.failed.is_some()) else {
+            return false;
+        };
+        entry.failed = Some(reason.to_owned());
+        if let Err(e) = file.write(&self.path) {
+            tracing::error!(path = %self.path.display(), error = %e, "cannot write the plugin-state file");
+        }
+        true
+    }
 }
 
 /// What [`restore`] did.
@@ -271,10 +321,18 @@ pub async fn restore(
         }
     };
     let mut failures: Vec<(String, String)> = Vec::new();
+    // Why cosign could not be used, once that is known.
+    let mut no_cosign: Option<String> = None;
     for entry in &file.plugins {
-        let outcome = restore_one(kernel, entry).await;
+        let outcome = match &no_cosign {
+            Some(reason) if !is_disabled(kernel, entry) => Err(Skip::Unchecked(reason.clone())),
+            _ => restore_one(kernel, entry, Attempt::Start).await,
+        };
+        if let Err(Skip::Unchecked(reason)) = &outcome {
+            no_cosign.get_or_insert_with(|| reason.clone());
+        }
         let label = match &outcome {
-            Ok(()) => {
+            Ok(_) => {
                 report.restored.push(entry.id.clone());
                 "restored"
             }
@@ -284,7 +342,7 @@ pub async fn restore(
                 failures.push((entry.id.clone(), reason.clone()));
                 "disabled"
             }
-            Err(Skip::Failed(reason)) => {
+            Err(Skip::Failed(reason) | Skip::Unchecked(reason)) => {
                 warn_skipped(entry, reason);
                 report.failed.push((entry.id.clone(), reason.clone()));
                 failures.push((entry.id.clone(), reason.clone()));
@@ -331,9 +389,73 @@ pub async fn restore(
     report
 }
 
+/// Load the entries whose cosign signature could not be checked at startup,
+/// trying again until none is left. The first try is after `wait`.
+///
+/// An entry that fails for another reason now stays in the file with that
+/// reason until the next start, as after [`restore`].
+pub async fn retry_unchecked(
+    kernel: &Kernel,
+    store: &PluginStateStore,
+    metrics: Option<&entangle_observability::Registry>,
+    mut wait: Duration,
+) {
+    loop {
+        if store.unchecked().is_empty() {
+            return;
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(RETRY_MAX);
+        for entry in store.unchecked() {
+            match restore_one(kernel, &entry, Attempt::Retry).await {
+                Ok(id) => {
+                    // The operator dropped the entry while cosign ran.
+                    if !store.has_failed_entry(&id) {
+                        let _ = kernel.unload(&id).await;
+                        continue;
+                    }
+                    store.record(kernel, None);
+                    if let Some(reg) = metrics {
+                        entangle_observability::catalog::plugin_restore(reg, "restored");
+                    }
+                    tracing::info!(plugin = %id, "plugin restored: its cosign signature could be checked now");
+                }
+                // Not usable for the others either.
+                Err(Skip::Unchecked(reason)) => {
+                    tracing::debug!(plugin = %entry.id, reason = %reason, "cosign still cannot be used");
+                    break;
+                }
+                Err(Skip::Failed(reason) | Skip::Disabled(reason)) => {
+                    if store.set_failed(&entry.id, &reason) {
+                        warn_skipped(&entry, &reason);
+                    }
+                }
+            }
+        }
+    }
+}
+
 enum Skip {
     Disabled(String),
     Failed(String),
+    /// The cosign program could not be used (`ENTANGLE-E0230`).
+    Unchecked(String),
+}
+
+/// When an entry is loaded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attempt {
+    /// By [`restore`], before the daemon serves RPC.
+    Start,
+    /// By [`retry_unchecked`], next to the operator's own loads.
+    Retry,
+}
+
+fn is_disabled(kernel: &Kernel, entry: &PluginEntry) -> bool {
+    entry
+        .id
+        .parse()
+        .is_ok_and(|id| kernel.is_plugin_disabled(&id))
 }
 
 fn warn_skipped(entry: &PluginEntry, reason: &str) {
@@ -348,7 +470,11 @@ fn warn_skipped(entry: &PluginEntry, reason: &str) {
     );
 }
 
-async fn restore_one(kernel: &Kernel, entry: &PluginEntry) -> Result<(), Skip> {
+async fn restore_one(
+    kernel: &Kernel,
+    entry: &PluginEntry,
+    attempt: Attempt,
+) -> Result<PluginId, Skip> {
     let expected: PluginId = entry
         .id
         .parse()
@@ -367,12 +493,17 @@ async fn restore_one(kernel: &Kernel, entry: &PluginEntry) -> Result<(), Skip> {
         artifact_digest: entry.artifact_digest.clone(),
         manifest_digest: entry.manifest_digest.clone(),
         revoked: entry.revoked.clone(),
+        cosign_timeout: (attempt == Attempt::Start).then_some(RESTORE_COSIGN_TIMEOUT),
+        only_if_absent: attempt == Attempt::Retry,
     };
     kernel
         .load_plugin_expecting(&entry.dir, entangle_runtime::LoadOptions::default(), &want)
         .await
         .map_err(|e| match e {
             entangle_runtime::RuntimeError::PluginDisabled(_) => Skip::Disabled(e.to_string()),
+            entangle_runtime::RuntimeError::Cosign(entangle_signing::CosignError::Program {
+                ..
+            }) => Skip::Unchecked(e.to_string()),
             entangle_runtime::RuntimeError::PackageChanged { found, .. } => Skip::Failed(format!(
                 "the package in {} changed since it was recorded (now {found}); it was not \
                      reloaded automatically — load it again with `entangle plugins load`",
@@ -380,5 +511,5 @@ async fn restore_one(kernel: &Kernel, entry: &PluginEntry) -> Result<(), Skip> {
             )),
             e => Skip::Failed(e.to_string()),
         })?;
-    Ok(())
+    Ok(expected)
 }

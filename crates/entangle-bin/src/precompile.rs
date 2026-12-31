@@ -9,13 +9,22 @@
 //! while a plugin call or stream is running. A package is looked at once per
 //! daemon run, and again when its files or the keyring change, so that an
 //! entry the cache's size limit evicts is not compiled again every time.
+//!
+//! When the cosign program that `[trust] require_cosign` asks for cannot be
+//! used, nothing is known about the package: the step ends, and all packages
+//! wait for [`COSIGN_PAUSE`].
 
 use entangle_fsutil::FileStamp;
-use entangle_runtime::{Kernel, Precompiled};
+use entangle_runtime::{Kernel, Precompiled, RuntimeError};
 use entangle_signing::Keyring;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// How long nothing is precompiled after the cosign program could not be used.
+pub const COSIGN_PAUSE: Duration = Duration::from_secs(600);
 
 /// The files whose change makes a package worth another look.
 type Stamps = [Option<FileStamp>; 6];
@@ -27,6 +36,7 @@ pub struct Precompiler {
     keyring: PathBuf,
     seen: HashMap<PathBuf, Stamps>,
     keyring_unreadable: bool,
+    paused_until: Option<Instant>,
 }
 
 impl Precompiler {
@@ -39,12 +49,16 @@ impl Precompiler {
             keyring,
             seen: HashMap::new(),
             keyring_unreadable: false,
+            paused_until: None,
         }
     }
 
     /// Compile the next package that needs it, if the daemon is idle.
     /// Returns the directory compiled.
     pub async fn step(&mut self) -> Option<PathBuf> {
+        if self.paused_until.is_some_and(|t| Instant::now() < t) {
+            return None;
+        }
         // Read at each step, so a publisher removed since the daemon started
         // is not compiled for. A keyring that cannot be read trusts nobody.
         let keyring = match Keyring::load(&self.keyring) {
@@ -86,12 +100,19 @@ impl Precompiler {
                 Ok(Precompiled::Skipped(why)) => {
                     tracing::debug!(dir = %dir.display(), why, "maintenance: not precompiled");
                 }
-                Err(error) => tracing::warn!(
-                    code = "ENTANGLE-E0926",
-                    dir = %dir.display(),
-                    error = %error,
-                    "ENTANGLE-E0926: an installed package was not precompiled"
-                ),
+                Err((error, no_cosign)) => {
+                    tracing::warn!(
+                        code = "ENTANGLE-E0926",
+                        dir = %dir.display(),
+                        error = %error,
+                        "ENTANGLE-E0926: an installed package was not precompiled"
+                    );
+                    if no_cosign {
+                        self.seen.remove(&dir);
+                        self.paused_until = Some(Instant::now() + COSIGN_PAUSE);
+                        return None;
+                    }
+                }
             }
         }
         None
@@ -112,17 +133,28 @@ impl Precompiler {
 
     /// Off the async worker threads, and contained: a compiler panic on one
     /// package must not take the daemon down (and again after every restart).
-    async fn compile(&self, dir: PathBuf, keyring: Arc<Keyring>) -> Result<Precompiled, String> {
+    /// The error says whether the cosign program could not be used.
+    async fn compile(
+        &self,
+        dir: PathBuf,
+        keyring: Arc<Keyring>,
+    ) -> Result<Precompiled, (String, bool)> {
         let kernel = Arc::clone(&self.kernel);
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             runtime.block_on(entangle_core::fault::contain(async {
-                kernel.precompile(&dir, &keyring).map_err(|e| e.to_string())
+                kernel.precompile(&dir, &keyring).map_err(|e| {
+                    let no_cosign = matches!(
+                        &e,
+                        RuntimeError::Cosign(entangle_signing::CosignError::Program { .. })
+                    );
+                    (e.to_string(), no_cosign)
+                })
             }))
         })
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|panic| format!("the compiler panicked: {}", panic.message))?
+        .map_err(|e| (e.to_string(), false))?
+        .map_err(|panic| (format!("the compiler panicked: {}", panic.message), false))?
     }
 }
 

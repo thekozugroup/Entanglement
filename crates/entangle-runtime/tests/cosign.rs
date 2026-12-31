@@ -2,19 +2,24 @@
 //! without an acceptable cosign signature is refused at load, and one with
 //! such a signature still needs its publisher signature.
 //!
-//! The cosign program is a stand-in script that accepts a bundle holding the
-//! checksum of the blob; the argument vector is covered by
+//! The cosign program is a stand-in script that accepts a bundle whose
+//! signature field holds the checksum of the blob; the argument vector is covered by
 //! `entangle_signing::cosign`'s own tests. Real cosign is not run.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
-use entangle_runtime::{Kernel, KernelConfig, MetricRegistry, RuntimeError};
+use entangle_runtime::{
+    ExpectedPackage, Kernel, KernelConfig, KeyringSource, LoadOptions, MaxTierChange,
+    MetricRegistry, RuntimeError,
+};
 use entangle_signing::{
     sign_artifact, CosignError, CosignPolicy, IdentityKeyPair, Keyring, TrustEntry,
 };
+use entangle_types::tier::Tier;
 
 const HELLO: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
 
@@ -25,8 +30,12 @@ fn stand_in() -> &'static Path {
         let bin = tempfile::tempdir().unwrap().keep().join("cosign");
         std::fs::write(
             &bin,
-            "#!/bin/sh\nfor blob; do :; done\n\
-             [ \"$(cat \"$3\")\" = \"$(cksum < \"$blob\")\" ] || { echo 'invalid signature' >&2; exit 1; }\n",
+            r#"#!/bin/sh
+for blob; do :; done
+echo run >> "$0.runs"
+while [ -e "$0.hang" ]; do sleep 0.1; done
+[ "$(sed 's/.*"base64Signature":"\([^"]*\)".*/\1/' "$3")" = "$(cksum < "$blob")" ] || { echo 'invalid signature' >&2; exit 1; }
+"#,
         )
         .unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -54,8 +63,12 @@ fn keyring(kp: &IdentityKeyPair) -> Keyring {
 }
 
 fn write_package(dir: &Path, kp: &IdentityKeyPair) {
+    write_version(dir, kp, "0.1.0");
+}
+
+fn write_version(dir: &Path, kp: &IdentityKeyPair, version: &str) {
     let manifest = format!(
-        "[plugin]\nid = \"{}/hello@0.1.0\"\nversion = \"0.1.0\"\ntier = 1\nruntime = \"wasm\"\n",
+        "[plugin]\nid = \"{}/hello@{version}\"\nversion = \"{version}\"\ntier = 1\nruntime = \"wasm\"\n",
         kp.fingerprint_hex()
     );
     std::fs::write(dir.join("entangle.toml"), &manifest).unwrap();
@@ -74,7 +87,15 @@ fn cosign_sign(dir: &Path) {
         .stdin(sig)
         .output()
         .unwrap();
-    std::fs::write(dir.join("plugin.wasm.sig.sigstore"), out.stdout).unwrap();
+    write_bundle(dir, String::from_utf8(out.stdout).unwrap().trim());
+}
+
+fn write_bundle(dir: &Path, signature: &str) {
+    // The certificate is a PEM block without a real certificate in it.
+    let bundle = format!(
+        r#"{{"base64Signature":"{signature}","cert":"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCkFBQUEKLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo="}}"#
+    );
+    std::fs::write(dir.join("plugin.wasm.sig.sigstore"), bundle).unwrap();
 }
 
 fn kernel(kp: &IdentityKeyPair, cosign: Option<CosignPolicy>) -> Kernel {
@@ -101,7 +122,7 @@ async fn a_kernel_that_requires_cosign_loads_only_packages_that_carry_it() {
     let e = k.load_plugin_from_dir(pkg.path()).await.unwrap_err();
     refused(e, "ENTANGLE-E0231");
     // A bundle for something else.
-    std::fs::write(pkg.path().join("plugin.wasm.sig.sigstore"), "1 2").unwrap();
+    write_bundle(pkg.path(), "1 2");
     let e = k.load_plugin_from_dir(pkg.path()).await.unwrap_err();
     refused(e, "ENTANGLE-E0232");
     // A good one, but no program to check it with.
@@ -136,7 +157,7 @@ async fn a_kernel_that_requires_cosign_loads_only_packages_that_carry_it() {
     assert!(matches!(e, RuntimeError::Signing(_)), "{e}");
 
     // Without the setting a bundle is not looked at, good or bad.
-    std::fs::write(pkg.path().join("plugin.wasm.sig.sigstore"), "1 2").unwrap();
+    write_bundle(pkg.path(), "1 2");
     let plain = kernel(&kp, None);
     plain.load_plugin_from_dir(pkg.path()).await.unwrap();
 }
@@ -167,4 +188,96 @@ fn metric_packages_need_the_cosign_signature_too() {
         e.to_string().contains(&CosignError::Missing.to_string()),
         "{e}"
     );
+}
+
+/// While the program runs for a new version, the operator can still lower
+/// the ceiling and unload the loaded one; and what changed meanwhile counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_cosign_holds_up_neither_the_ceiling_nor_an_unload() {
+    const LIMIT: Duration = Duration::from_secs(40);
+    let own = tempfile::tempdir().unwrap();
+    let program = own.path().join("cosign");
+    std::os::unix::fs::symlink(stand_in(), &program).unwrap();
+    let kp = IdentityKeyPair::generate();
+    let (v1, v2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_package(v1.path(), &kp);
+    write_version(v2.path(), &kp, "0.2.0");
+    cosign_sign(v1.path());
+    cosign_sign(v2.path());
+    let policy = CosignPolicy {
+        timeout: Duration::from_secs(600),
+        ..policy(&program)
+    };
+    let config = KernelConfig {
+        cosign: Some(policy),
+        ..KernelConfig::default()
+    };
+    let trusted = own.path().join("keyring.toml");
+    keyring(&kp).save(&trusted).unwrap();
+    let k = Arc::new(Kernel::new(config, KeyringSource::file(&trusted)).unwrap());
+    let old = k.load_plugin_from_dir(v1.path()).await.unwrap();
+
+    let hang = own.path().join("cosign.hang");
+    std::fs::write(&hang, "").unwrap();
+    let load = tokio::spawn({
+        let (k, dir) = (Arc::clone(&k), v2.path().to_path_buf());
+        async move { k.load_plugin_from_dir(&dir).await }
+    });
+    let runs = || std::fs::read_to_string(own.path().join("cosign.runs")).unwrap();
+    let started = std::time::Instant::now();
+    while runs().lines().count() < 2 {
+        assert!(started.elapsed() < LIMIT, "the program was not started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let change = MaxTierChange::to(Tier::Pure);
+    tokio::time::timeout(LIMIT, k.change_max_tier(change, |_| async { Ok(()) }))
+        .await
+        .expect("does not wait for cosign")
+        .expect("is not refused");
+    tokio::time::timeout(LIMIT, k.unload(&old))
+        .await
+        .expect("does not wait for cosign")
+        .unwrap();
+
+    // The publisher is removed before the program ends.
+    Keyring::new().save(&trusted).unwrap();
+    std::fs::remove_file(&hang).unwrap();
+    let e = load.await.unwrap().unwrap_err();
+    assert!(matches!(e, RuntimeError::Signing(_)), "{e}");
+    assert!(k.list_plugins().is_empty());
+}
+
+/// What the daemon's later tries ask for: never replace what was loaded since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_load_can_refuse_to_replace_another_version() {
+    let kp = IdentityKeyPair::generate();
+    let (v1, v2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_package(v1.path(), &kp);
+    write_version(v2.path(), &kp, "0.2.0");
+    let k = kernel(&kp, None);
+    let old = k.load_plugin_from_dir(v1.path()).await.unwrap();
+    let digest = |file: &str| {
+        let bytes = std::fs::read(v2.path().join(file)).unwrap();
+        blake3::hash(&bytes).to_hex().to_string()
+    };
+    let mut expected = ExpectedPackage {
+        plugin_id: old.to_string().replace("0.1.0", "0.2.0").parse().unwrap(),
+        artifact_digest: digest("plugin.wasm"),
+        manifest_digest: digest("entangle.toml"),
+        revoked: Vec::new(),
+        cosign_timeout: None,
+        only_if_absent: true,
+    };
+    let load = |e: ExpectedPackage| {
+        let (k, dir) = (&k, v2.path());
+        async move {
+            k.load_plugin_expecting(dir, LoadOptions::default(), &e)
+                .await
+        }
+    };
+    let e = load(expected.clone()).await.unwrap_err();
+    assert!(matches!(e, RuntimeError::ReloadRaced(_)), "{e}");
+    assert_eq!(k.list_plugins(), [old]);
+    expected.only_if_absent = false;
+    load(expected).await.unwrap();
 }

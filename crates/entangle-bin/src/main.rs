@@ -430,7 +430,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         config_dir.join(entangle_bin::plugin_state::STATE_FILE),
     ));
     entangle_bin::plugin_state::restore(&kernel, &plugin_state, Some(&registry)).await;
-    daemon_state = daemon_state.with_plugin_state(plugin_state);
+    daemon_state = daemon_state.with_plugin_state(plugin_state.clone());
     daemon_state = daemon_state.with_observability(log_hub, trace_store);
 
     daemon_state = daemon_state.with_config_path(config_path.clone());
@@ -493,6 +493,18 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             tracing::error!(error = %e, "RPC server fatal error");
         }
     });
+    if kernel.cosign_policy().is_some() {
+        let (kernel, registry) = (kernel.clone(), registry.clone());
+        tokio::spawn(async move {
+            entangle_bin::plugin_state::retry_unchecked(
+                &kernel,
+                &plugin_state,
+                Some(&registry),
+                entangle_bin::plugin_state::RETRY_FIRST,
+            )
+            .await;
+        });
+    }
 
     // ── 7. Block on shutdown signal (or a core task ending) ──────────────────
     tokio::select! {
@@ -506,6 +518,11 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
 
     // Signal the maintenance loop (and any other watchers) to stop.
     shutdown_tx.send(true).ok();
+    // The end of the process waits for blocking work, and a cosign check can
+    // take a minute.
+    if let Some(policy) = kernel.cosign_policy() {
+        policy.stop.stop();
+    }
 
     // Stop the core tasks: the accept loop is aborted (in-flight client
     // tasks finish naturally), the maintenance loop has been told to stop.
