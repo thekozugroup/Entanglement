@@ -234,5 +234,16 @@ class Failures(unittest.TestCase):
         self.assertIn("TMPDIR", str(stop.exception))
 
 
+class Workflow(unittest.TestCase):
+    def test_ci_tests_every_plugin_and_runs_the_script(self):
+        ci = (SCRIPTS.parent / ".github" / "workflows" / "ci.yml").read_text()
+        self.assertIn("for manifest in plugins/*/Cargo.toml; do", ci)
+        self.assertIn("python3 scripts/catalog-smoke.py", ci)
+        self.assertIn("--pattern 'test_*smoke.py'", ci)
+        for manifest in (SCRIPTS.parent / "plugins").glob("*/Cargo.toml"):
+            # The build cache; the loop needs no list.
+            self.assertIn(f"plugins/{manifest.parent.name}\n", ci)
+
+
 if __name__ == "__main__":
     unittest.main()

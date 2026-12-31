@@ -107,8 +107,8 @@ jobs:
 
   metric-plugins:
     name: metric-plugins
-    # plugins/metric-* are stand-alone crates (own [workspace]), so
-    # `cargo test --workspace` never runs their math tests, and the committed
+    # The catalog plugins are stand-alone crates (own [workspace]), so
+    # `cargo test --workspace` never runs their tests, and the committed
     # scheduler fixtures are prebuilt blobs. Run the native tests and prove the
     # committed .wasm files are exactly what the sources build to.
     runs-on: ubuntu-24.04
@@ -121,6 +121,14 @@ jobs:
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
           workspaces: |
+            plugins/compress
+            plugins/csv-stats
+            plugins/image-dehaze
+            plugins/image-resize
+            plugins/json-query
+            plugins/markdown-html
+            plugins/qr-encode
+            plugins/stream-lines
             plugins/metric-bleu-4
             plugins/metric-numerical-l2-relative
             plugins/metric-embedding-cosine
@@ -129,14 +137,12 @@ jobs:
             plugins/docker
             crates/entangle-host/fixtures-src/caps-probe
             crates/entangle-host/fixtures-src/stream-caps-probe
-      - name: Native math tests
+      # The docker plugin's tests use a fake Docker server, not the runner's.
+      - name: Native tests of every catalog plugin
         run: |
-          for d in metric-bleu-4 metric-numerical-l2-relative metric-embedding-cosine metric-image-ssim metric-logprob-kl; do
-            (cd plugins/$d && cargo test --locked)
+          for manifest in plugins/*/Cargo.toml; do
+            (cd "$(dirname "$manifest")" && cargo test --locked)
           done
-      # Also a stand-alone crate. Uses a fake Docker server, not the runner's.
-      - name: Docker plugin tests
-        run: cd plugins/docker && cargo test --locked
       - name: Rebuild fixtures and compare with the committed blobs
         run: |
           crates/entangle-scheduler/tests/fixtures/build.sh
@@ -152,6 +158,23 @@ jobs:
           crates/entangle-host/fixtures-src/stream-caps-probe/build.sh
           git diff --exit-code --stat -- crates/entangle-host/tests/fixtures/stream-caps-probe.wasm \
             || { echo "committed stream-caps-probe.wasm differs from a rebuild: run fixtures-src/stream-caps-probe/build.sh and commit"; exit 1; }
+
+  catalog-smoke:
+    name: catalog-smoke
+    # Every catalog plugin, built, signed and run on a real daemon.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
+        with:
+          toolchain: "1.91.1"
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - name: Test the smoke scripts
+        run: python3 -m unittest discover --start-directory scripts/tests --pattern 'test_*smoke.py'
+      - run: cargo build --locked -p entangle-cli -p entangle-bin
+      - run: python3 scripts/catalog-smoke.py
 
   deny:
     name: cargo-deny
@@ -226,6 +249,7 @@ jobs:
       - trust-footprint
       - build-wasm
       - metric-plugins
+      - catalog-smoke
       - deny
       - docs
       - docker-build
