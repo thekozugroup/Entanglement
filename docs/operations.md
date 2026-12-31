@@ -349,7 +349,7 @@ then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 
 1. `identity` — `identity.key` present and parses as a valid Ed25519 keypair.
 2. `identity-perms` — mode is `0600` (unix only).
-3. `config` — `config.toml` absent (warns; defaults apply), or the whole file as the daemon loads it: every section and key, the value checks and the start-up checks (§26). **Fails** with `ENTANGLE-E0882` when the daemon would refuse it, and with `ENTANGLE-E0990` when `entangle agent run` would refuse a limit in `[agent]`. The multi-node rule is reported by `peers`, not here.
+3. `config` — `config.toml` absent (warns; defaults apply), or the whole file as the daemon loads it: every section and key, the value checks and the start-up checks (§26). **Fails** with `ENTANGLE-E0882` when the daemon would refuse it, and with `ENTANGLE-E0990` or `ENTANGLE-E0674` when `entangle agent run` would refuse a limit or a host in `[agent]`. The multi-node rule is reported by `peers`, not here.
 4. `keyring` — `keyring.toml` absent (ok) or usable, reporting trusted-publisher count. Fails with the reason when the file cannot be read or is damaged. `revoked-publishers` — the number of revoked publisher keys; **fails** if `revoked-publishers.toml` cannot be used, because every load is refused then and the daemon does not start (§13).
 5. `peers` — the number of trusted, observer and revoked peers in `peers.toml`; **warns** if `multi_node = true` but the file is absent or holds no trusted peer (daemon will refuse to start — see §5); **fails** if the file cannot be read or parsed, because every peer is refused then (§21a). `revoked-tokens` — the same check of `revoked-tokens.toml`, without which every remote request is refused.
 6. `dir-perms` — `~/.entangle/` is `0700` (unix only).
@@ -377,9 +377,10 @@ containment boundary. See [agents.md](agents.md#the-os-sandbox).
 `daemon-user` (after `daemon-version-match`) shows the user that owns the
 daemon's socket and **warns** if it is root: the daemon does not drop
 privileges, so run it as a user of its own. It is skipped when nothing listens
-on the socket. If this user may not connect to the socket, the row names its
-owner and says that it is not known whether a daemon runs. The daemon logs the same warning
-at start. The systemd unit and the container image set a user.
+on the socket. If this user may not connect to the socket, or its path cannot be
+looked up, the row **warns** that it is not known whether a daemon runs. It names
+the owner of the socket if this user may see it, otherwise the reason. The daemon
+logs the warning about root at start. The systemd unit and the container image set a user.
 `daemon-transports` compares the transports that the daemon runs with to `[mesh]
 transports` in `config.toml` and **warns** if they differ: the daemon reads them
 only when it starts. It is skipped when the daemon is not reachable.
@@ -472,6 +473,7 @@ canonical range table, maintained in
 | E0200–E0203 | Manifest / plugin id validation; malformed (E0202) or unknown (E0203) capability parameters |
 | E0230–E0239 | Cosign requirement for plugins (`[trust] require_cosign`, §21): the program is missing, cannot run or does not finish in 60 s (E0230); the plugin has no cosign signature (E0231); cosign refused it, or the identity or issuer does not match (E0232); the settings name no identity or issuer, or are not valid (E0233). Each refuses the plugin. E0234–E0239 are reserved |
 | E0250–E0259 | The Docker plugin ([`plugins/docker`](../plugins/docker/README.md)): unusable `docker.toml` (E0250), malformed request (E0251), image not in the allowlist (E0252), container of another creator (E0253), mount refused (E0254), Docker unreachable (E0255), refused by Docker (E0256), unusable answer (E0257), too many containers (E0258), forbidden by the configuration (E0259) |
+| E0290–E0293 | Requests that the daemon refuses (`entangle-bin`): a task for a plugin that is not loaded (E0293) |
 | E0300–E0301 | Task execution (output-size limit, timeout) |
 | E0302–E0305 | Integrity policy enforcement (`entangle-runtime`) |
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
@@ -517,6 +519,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0050` | Multi-node mode with no trusted peer in `peers.toml` — daemon refuses to start (§5). |
 | `ENTANGLE-E0107` | `peers.toml` or `revoked-tokens.toml` exists but cannot be read or parsed. Until it is fixed, every peer (or every remote request) is refused (§21a). |
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
+| `ENTANGLE-E0293` | `compute/dispatch`: the plugin is not loaded on this node, and this node has no transport to another one that could run the task. Nothing was run. Load it with `entangle plugins load <directory>`. |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
 | `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. (When an earlier attempt was sent and lost, the error is `ENTANGLE-E0402` with the reason of that attempt, because the task may have run; the nodes and what they lack are named at its end.) |
@@ -546,7 +549,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0620`–`E0624`, `E0660`–`E0671` | MCP gateway and agent sessions — see [agents.md](agents.md). E0620 is retired. |
 | `ENTANGLE-E0672` | A native plugin was granted `net.lan` or `net.wan`, and this host cannot limit it to the granted destinations. The text names what is missing — see §12 |
 | `ENTANGLE-E0673` | The egress proxy of a native plugin or agent, or its listener, could not be set up. Nothing was started |
-| `ENTANGLE-E0674` | An entry of `--allow-host` or `[agent] allow_hosts` that cannot be used — see [agents.md](agents.md) |
+| `ENTANGLE-E0674` | An entry of `--allow-host` or `[agent] allow_hosts` that cannot be used — see [agents.md](agents.md). `entangle config set agent.allow_hosts` refuses such a value; `entangle config validate` and `entangle doctor` report one that is in `config.toml` |
 | `ENTANGLE-E0675` | Your own proxy (`HTTPS_PROXY`, `ALL_PROXY`, `HTTP_PROXY`) cannot be used for an agent session: only `http://` proxies are supported — see [agents.md](agents.md) |
 | `ENTANGLE-E0676` | A native plugin or agent asked for a destination that it was not granted. The program gets this text with HTTP status 403, or SOCKS5 reply 2; for a plugin the daemon also logs it |
 | `ENTANGLE-E0677` | The destination is allowed, but its name was not resolved or no connection was made (HTTP status 502, SOCKS5 reply 4) |
@@ -1635,7 +1638,7 @@ stays refused until you lift the revocation:
 - A running daemon unloads all plugins of the key at once, one
   `ENTANGLE-W0950` in its log for each. New calls fail from then on. A new
   `entangle compute dispatch` of such a plugin fails too (`ENTANGLE-E0951`,
-  or `plugin not loaded` when this node has no transport to a peer), also when
+  or `ENTANGLE-E0293` when this node has no transport to a peer), also when
   a peer has the plugin loaded, and a task that was sent does not go on to
   another node. Calls and
   streams that are running have 10 seconds to finish, all at the same time;
@@ -2432,6 +2435,11 @@ line (`seq`, `unix_ms`, `level`, `target`, `event`, `message`, `fields`).
 `next_cursor` and `wait_ms` (the daemon holds the request up to 25 s, never
 more than 30 s, until a matching line arrives). Ctrl-C ends it with status 0.
 If lines were evicted before they were read, a notice is printed on stderr.
+
+When the reader of the output goes away (`entangle logs scheduler | head -1`),
+`entangle logs` ends with status 0, and so do `--help` and `--version`. Other
+`entangle` commands end without a message too, but with status 141, as a program
+does that SIGPIPE ended.
 
 Bounds and limits:
 

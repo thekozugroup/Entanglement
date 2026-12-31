@@ -74,14 +74,12 @@ impl CheckResult {
 
 fn check_identity() -> CheckResult {
     let path = config::identity_path();
-    if !path.exists() {
-        return CheckResult::fail(
+    match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => CheckResult::fail(
             "identity",
             "missing",
             format!("{} not found — run `entangle init`", path.display()),
-        );
-    }
-    match std::fs::read_to_string(&path) {
+        ),
         Err(e) => CheckResult::fail("identity", "io error", format!("cannot read: {e}")),
         Ok(pem) => match IdentityKeyPair::from_pem(&pem) {
             Err(e) => CheckResult::fail("identity", "corrupt", format!("PEM parse failed: {e}")),
@@ -102,10 +100,10 @@ fn check_identity() -> CheckResult {
 fn check_identity_perms() -> CheckResult {
     use std::os::unix::fs::MetadataExt;
     let path = config::identity_path();
-    if !path.exists() {
-        return CheckResult::skip("identity-perms", "identity.key absent");
-    }
     match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            CheckResult::skip("identity-perms", "identity.key absent")
+        }
         Err(e) => CheckResult::warn(
             "identity-perms",
             "cannot stat",
@@ -161,7 +159,7 @@ fn check_config() -> CheckResult {
             Err(e) => Err(format!("{e:#}")),
         });
     match checked {
-        Ok(agent) => match crate::cmd::agent_limits::SessionLimits::check(&agent) {
+        Ok(agent) => match crate::cmd::agent::check_config(&agent) {
             Ok(()) => CheckResult::ok("config", path.display().to_string()),
             // The daemon ignores these values.
             Err(e) => CheckResult::fail(
@@ -302,10 +300,10 @@ fn one_line(e: &dyn std::fmt::Display) -> String {
 fn check_dir_perms() -> CheckResult {
     use std::os::unix::fs::MetadataExt;
     let dir = entangle_dir();
-    if !dir.exists() {
-        return CheckResult::skip("dir-perms", "~/.entangle/ absent");
-    }
     match std::fs::metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            CheckResult::skip("dir-perms", "~/.entangle/ absent")
+        }
         Err(e) => CheckResult::warn(
             "dir-perms",
             "cannot stat",
@@ -393,17 +391,18 @@ async fn check_daemon() -> (CheckResult, CheckResult, Option<bool>) {
     let cli_version = env!("CARGO_PKG_VERSION");
 
     let version_result = client.version().await;
-    // The kernel can check the permission before it looks for a listener, so a
-    // refusal for want of permission does not tell whether there is one.
-    let denied = matches!(
-        &version_result,
-        Err(entangle_rpc::RpcError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied
-    );
-    // Any other failure (no answer) needs a listener.
-    let listens = !matches!(
-        &version_result,
-        Err(entangle_rpc::RpcError::DaemonNotRunning(_))
-    );
+    let listens = match &version_result {
+        Err(entangle_rpc::RpcError::DaemonNotRunning(_)) => Some(false),
+        // Only somebody who accepted the connection can end it. Any other I/O
+        // error can come before the kernel looks for a listener: no
+        // permission, or a path that cannot be looked up.
+        Err(entangle_rpc::RpcError::Io(e)) => {
+            use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+            matches!(e.kind(), BrokenPipe | ConnectionReset).then_some(true)
+        }
+        // An answer, or a full queue of connections, needs a listener.
+        _ => Some(true),
+    };
     let (reachable, vm) = match version_result {
         Err(entangle_rpc::RpcError::DaemonNotRunning(_)) => {
             let detail = if socket.exists() {
@@ -439,7 +438,7 @@ async fn check_daemon() -> (CheckResult, CheckResult, Option<bool>) {
             (reachable, vm)
         }
     };
-    (reachable, vm, (!denied).then_some(listens))
+    (reachable, vm, listens)
 }
 
 /// Whether the daemon runs with the `[mesh] transports` of `config.toml`. It
@@ -499,14 +498,23 @@ fn check_daemon_user(listens: Option<bool>) -> CheckResult {
         return CheckResult::skip("daemon-user", "no daemon listens on the socket");
     }
     let socket = entangle_rpc::Client::default_socket();
-    let owner = std::fs::symlink_metadata(socket).ok().map(|m| m.uid());
+    // Follows links, as connecting does: the owner of a link does not tell
+    // whose socket it leads to.
+    let owner = std::fs::metadata(socket).map(|m| m.uid());
     daemon_user(owner, listens.is_some())
 }
 
-fn daemon_user(socket_owner: Option<u32>, running: bool) -> CheckResult {
+fn daemon_user(socket_owner: std::io::Result<u32>, running: bool) -> CheckResult {
     match socket_owner {
-        None => CheckResult::skip("daemon-user", "no daemon socket"),
-        Some(uid) if !running => {
+        Err(e) if running || e.kind() == std::io::ErrorKind::NotFound => {
+            CheckResult::skip("daemon-user", "no daemon socket")
+        }
+        Err(e) => CheckResult::warn(
+            "daemon-user",
+            "not known whether a daemon runs",
+            format!("the socket cannot be looked up: {e}"),
+        ),
+        Ok(uid) if !running => {
             let owner = match uid {
                 0 => "root".to_owned(),
                 uid => format!("uid {uid}"),
@@ -514,15 +522,18 @@ fn daemon_user(socket_owner: Option<u32>, running: bool) -> CheckResult {
             CheckResult::warn(
                 "daemon-user",
                 format!("the socket belongs to {owner}; not known whether a daemon runs"),
-                format!("run `entangle doctor` as {owner} to find out"),
+                format!(
+                    "daemon-reachable names the reason; if it is a missing permission, \
+                     run `entangle doctor` as {owner}"
+                ),
             )
         }
-        Some(0) => CheckResult::warn(
+        Ok(0) => CheckResult::warn(
             "daemon-user",
             "the daemon runs as root and does not drop privileges",
             "run it as a user of its own, as packaging/entangled.service does",
         ),
-        Some(uid) => CheckResult::ok("daemon-user", format!("runs as uid {uid}, not root")),
+        Ok(uid) => CheckResult::ok("daemon-user", format!("runs as uid {uid}, not root")),
     }
 }
 
@@ -1287,8 +1298,14 @@ mod tests {
 
     #[test]
     fn only_a_root_daemon_is_a_warning() {
-        assert!(matches!(daemon_user(Some(0), true).status, Status::Warn(_)));
-        assert!(matches!(daemon_user(Some(1000), true).status, Status::Ok));
-        assert!(matches!(daemon_user(None, true).status, Status::Skip(_)));
+        assert!(matches!(daemon_user(Ok(0), true).status, Status::Warn(_)));
+        assert!(matches!(daemon_user(Ok(1000), true).status, Status::Ok));
+        let gone = || Err(std::io::ErrorKind::NotFound.into());
+        for running in [true, false] {
+            assert!(matches!(
+                daemon_user(gone(), running).status,
+                Status::Skip(_)
+            ));
+        }
     }
 }

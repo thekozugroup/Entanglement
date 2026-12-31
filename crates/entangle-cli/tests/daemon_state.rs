@@ -231,16 +231,19 @@ async fn init_and_doctor_tell_when_the_daemon_needs_a_restart() {
 #[test]
 fn a_closed_output_ends_the_command_quietly() {
     let dir = tempfile::tempdir().unwrap();
-    for args in [
-        &["init", "--headless"][..],
-        &["version"],
-        &["completions", "bash"],
+    for (args, status) in [
+        (&["init", "--headless"][..], 141),
+        (&["version"], 141),
+        (&["completions", "bash"], 141),
+        // clap prints these and ignores a failed write.
+        (&["--help"], 0),
+        (&["--version"], 0),
     ] {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
         let out = command(dir.path(), args).stdout(writer).output().unwrap();
         assert_eq!(text(&out), "", "{args:?}");
-        assert_eq!(out.status.code(), Some(141), "{args:?}");
+        assert_eq!(out.status.code(), Some(status), "{args:?}");
     }
     for file in ["identity.key", "config.toml", "peers.toml", "keyring.toml"] {
         let path = dir.path().join(".entangle").join(file);

@@ -16,6 +16,13 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Whether `agent run` would accept `[agent]` of config.toml, for the commands
+/// that check the file. The daemon ignores the section.
+pub(crate) fn check_config(config: &entangle_bin::config::AgentSection) -> Result<()> {
+    agent_limits::SessionLimits::check(config)?;
+    agent_network::check(config)
+}
+
 /// Environment variable carrying the bearer token to the agent.
 const TOKEN_ENV: &str = "ENTANGLE_SESSION_TOKEN";
 
