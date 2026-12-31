@@ -28,7 +28,7 @@ Daemon and configuration
 - The daemon removes the access of the group and of others from its state directory when it starts, and logs that. If another user needs to read that directory, change this before you update.
 - The daemon checks the whole `config.toml` when it starts, and does not start with an invalid one. Run `entangle config validate` before you restart the daemon. That command also fails in two cases in which the daemon starts: a limit in `[agent]` that is out of range, and a `max_tier_allowed` below the tier of a loaded plugin.
 - The home directory is `HOME`, or without it the one in the password database. A `HOME` that is not an absolute path is an error, and the socket is no longer looked for in the runtime directory.
-- `entangle keyring` and `entangle trust` commands do not change a keyring or a set of revoked keys that belongs to another user, also not as root (`ENTANGLE-E0439`, `E0952`), because its owner could not read the new file. For a system service, run the command as the user of the service. `entangle init`, `install` and `quickstart` refuse the state directory of another user before they ask or write anything.
+- `entangle keyring` and `entangle trust` commands do not change a keyring or a set of revoked keys that belongs to another user, also not as root (`ENTANGLE-E0439`, `E0952`), because its owner could not read the new file. The same holds for `peers.toml` and `revoked-tokens.toml` (`E0290`) and for `config.toml` (`E0754`). For a system service, run the command as the user of the service. `entangle init`, `install` and `quickstart` refuse the state directory of another user before they ask or write anything.
 
 Commands and scripts
 - `entangle plugins invoke` prints the output itself, without the `output: ` prefix.
@@ -162,6 +162,9 @@ Tokens
 - `entangle init` says when the daemon must be restarted, and `entangle doctor` compares the transports of the running daemon with `config.toml`.
 - An `entangle` command whose output is no longer read (`entangle ... | head -1`) ends without a message, with status 141.
 - `security set-max-tier`, `config reload` and `plugins disable` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`). While `set-max-tier` works without a daemon, no daemon starts. `entangle uninstall --purge` refuses while a daemon uses `~/.entangle` (`E0890`).
+- When a task fails on another node, the submitter gets the error code, the limit that was reached or the plugin's own answer. The complete error is in the log of that node.
+- The daemon logs a plugin load that it refuses. When it refuses requests of peers, it logs one warning for each peer and reason, then at most one a minute with the number of refusals.
+- `entangle release verify` needs a writable `~/.entangle` and creates it if it is missing.
 - When a peer is revoked or removed, its open iroh connection takes no new request, and is closed about 3 s after its running work has ended.
 - `entangle doctor` checks the whole `config.toml`, the limits in `[agent]`, peer trust, the daemon's user, the agent sandbox, and the `wasm32-wasip2` target of the Rust release that a new plugin would pin. The daemon warns when it runs as root.
 - In the audit log, the events of a grant and of its release name the capability by its manifest key, for example `net.wan`. Hosts and other parameters are in the field `scope` of the grant.
@@ -214,6 +217,9 @@ Tokens
 - Agent and native sandboxes: the child drops all capabilities, and cannot create namespaces or change the resource limits of another process. A native plugin also leaves the parent's keyrings. `bwrap` is taken only from system directories, `sandbox-exec` only from `/usr/bin`. A `cosign` without a path is looked for only in absolute directories of `PATH`, and refused if every user can replace it, a link or a directory on the way to it.
 - On Linux with user namespaces, Landlock and seccomp, native plugins and agents reach only hosts that they were granted, and their proxy refuses loopback, link-local and cloud metadata addresses. `--net open` and `--no-sandbox` turn this off for an agent, and `[security] allow_unsandboxed_native = true` lets a native plugin run without it on a host that cannot enforce it.
 - The RPC socket requires a per-start token.
+- With `acl-mode = "trust-tailnet"`, `mesh.tailscale` refuses a peer that is revoked in `peers.toml`, also on an open connection.
+- An instance of a wasm plugin has at most 256 files and directories open at a time.
+- The private copies that `cosign` checks are made below `~/.entangle/tmp` and compared with the checked bytes afterwards.
 - MCP servers of project files need consent, remote servers included. So do user-level servers that are added or changed after the first session of an agent, in whichever file. The prompt names the variables of your environment whose values a remote server gets.
 - Incoming connections are limited on iroh, LAN and tailnet; over iroh and LAN, a peer that is not paired is closed after the handshake. The number of dialled mDNS addresses is limited.
 - While a stream runs, the node that runs it asks at least every 5 s whether the submitter is still trusted and its token unrevoked, and ends the stream if not (`ENTANGLE-E0372`).
