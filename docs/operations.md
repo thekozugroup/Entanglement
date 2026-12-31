@@ -244,6 +244,7 @@ world-writable path like `/tmp`).
 | `~/.entangle/identity.key` | PEM-encoded Ed25519 keypair — the node's cryptographic identity. `peer_id` is derived from its public key. | `0600` | Created with `create_new` + mode `0o600` applied **atomically at creation** (no write-then-chmod window where it's briefly world-readable). `entangle doctor`'s `identity-perms` check warns otherwise. |
 | `~/.entangle/config.toml` | Daemon/CLI config (§2). | no enforced mode | Absence is fine (defaults apply); a file the daemon would refuse fails `entangle doctor`'s `config` check and, in the daemon, fails startup outright. |
 | `~/.entangle/keyring.toml` | Trusted publisher public keys (for verifying signed plugin artifacts). | `0600` | Every change takes the lock `keyring.toml.lock`, then replaces the file atomically (temp file + rename) with mode `0600`, also when the old file had a looser mode. Do not edit the file while an `entangle` command changes it: an editor does not take the lock. |
+| `~/.entangle/revoked-publishers.toml` | The publisher keys that are revoked on this node, as signed records, and the revocations that were lifted (`entangle trust`, §13). | `0600` | Every change takes the lock `revoked-publishers.toml.lock`, then replaces the file atomically with mode `0600`. A missing file means that no key is revoked; a file that cannot be used refuses every publisher key (`ENTANGLE-E0950`). |
 | `~/.entangle/peers.toml` | Persistent trusted-peer allowlist (pairing results). | `0600` | Written atomically via a mode-`0600` sibling temp file + rename. A running daemon follows the file. A missing file means no peers; a file that cannot be read or parsed denies every peer (`ENTANGLE-E0107`, §21a). |
 | `~/.entangle/sock` | The daemon's Unix-domain RPC socket. | `0600` | The server **forces** mode `0600` after bind and **refuses to serve** if any group/other bit remains; every accepted connection is additionally checked against the socket owner's uid via `SO_PEERCRED` (defense-in-depth beyond the mode bit), and its first line must present the token from `~/.entangle/sock.token` (below) or it gets a `-32001` error and is closed before any method runs. |
 | `~/.entangle/sock.token` | Connection token of the RPC socket (`<socket>.token` for a `--socket` elsewhere): 64 hex characters, new at each daemon start. `entangle` and `entangle_rpc::Client` read it and send `{"jsonrpc":"2.0","method":"auth","params":{"token":"…"}}` as the first line of each connection; a raw client (`nc -U`) must do the same. It keeps processes that can connect but cannot read `~/.entangle` — an agent confined by `entangle agent run`'s sandbox — out of the daemon. | `0600` | Written atomically (temp file + rename) before the socket is bound, and only by the daemon that holds `sock.lock`. |
@@ -579,6 +580,9 @@ ENTANGLE_BACKUP_PASSPHRASE=... entangle backup --to node.bak          # automati
 
 The archive holds `identity.key`, `keyring.toml`, `release-keyring.toml` and
 `peers.toml` (whichever exist) and, with `--include-config`, `config.toml`.
+It does **not** hold `revoked-publishers.toml` (§13): a revoked key whose entry
+is in the archived keyring is trusted on the restored node. Copy the file with
+the archive, or revoke the key again after the restore.
 Plugin data under `~/.entangle/data` is **not** archived (a deviation from
 architecture.md §9.6; back that directory up with your usual file backup). It
 is encrypted with a passphrase: Argon2id (64 MiB, 3 passes, 1 lane; above the
@@ -1203,6 +1207,9 @@ the next load on, without a restart. What a removal does not do:
   does not restore them (`ENTANGLE-E0784`).
 - A load that has passed the signature check before the removal completes.
 - Other nodes are not told. Remove the key on each node.
+- The key is not remembered: `keyring add` trusts it again.
+
+To stop a key that leaked, revoke it instead (below).
 
 A metric is different: its publisher is checked again before each comparison,
 so a loaded metric of a removed publisher is refused at once
@@ -1213,6 +1220,105 @@ A `keyring.toml` that exists but cannot be used (`ENTANGLE-E0436`, `E0437`,
 until it is fixed; the daemon logs the reason and does not start with such a
 file, and `entangle doctor` reports it. Loaded plugins keep running. A missing
 file means that no publisher is trusted.
+
+### Revoking a publisher key: `entangle trust`
+
+```bash
+entangle trust revoke acme --reason "laptop stolen"   # name, fingerprint or ed25519:<hex>
+entangle trust revocations                            # who revoked what, when and why (--json)
+entangle trust lift <fingerprint>                     # end a revocation
+```
+
+Use it when a publisher key leaked or its owner is no longer trusted. The key
+stays refused until you lift the revocation:
+
+- Nothing signed with the key is accepted on this node any more, whatever
+  keyring or option names it: packages from a file, a URL, a registry or a
+  pack, metrics, releases and mirror listings (`ENTANGLE-E0951`). The date of
+  a signature does not matter; older packages of the key are refused too.
+- The key cannot be added to a keyring. An entry that exists stays and counts
+  for nothing; `entangle keyring list` marks it `REVOKED`.
+- A running daemon unloads all plugins of the key at once, one
+  `ENTANGLE-W0950` in its log for each. New calls fail from then on. Calls and
+  streams that are running have 10 seconds to finish, all at the same time;
+  then they are stopped and fail with `ENTANGLE-E0951`, and the processes of a
+  native plugin are killed. This includes versions that a hot reload replaced
+  and that still finish their calls, and a `migrate` hook.
+
+The command does not ask, because it is urgent and `trust lift` undoes it.
+After a lift the key is trusted again if it still has its keyring entry; the
+command says so. It does not load the unloaded plugins again. Every revocation
+is signed with `identity.key`, which is created if there is none.
+
+**Run it as the user of the daemon.** The command changes the
+`~/.entangle` of the user who runs it. For the packaged systemd service that
+is `sudo -u entangle env HOME=/var/lib/entangle entangle trust revoke …`.
+Without `sudo -u entangle`, root would leave files there that the daemon cannot read; it
+then refuses every load and does not start (`ENTANGLE-E0950`) until you
+`chown` them to its user.
+
+**What the exit code says.** `0`: the key is saved, and the daemon has applied
+it or no daemon uses this home (the output says which). `1` with
+`ENTANGLE-E0956`: the key is saved and this home accepts nothing from it, but
+a daemon that may be running did not confirm it. The message names the
+reason: no answer within 30 seconds, a daemon with another `--socket` or
+another home, one that is still starting, or an older version that does not
+know revocations. Repeat the command, which tells the daemon again, or restart
+the daemon. `1` with another code: nothing was saved and the key is **not**
+revoked. Until that is repaired, `entangle plugins unload` or stopping the
+daemon stops the plugins of the key.
+
+**Other nodes** are not told: there is no gossip. Carry the revocations there
+as a file:
+
+```bash
+entangle trust export-revocations > revocations.toml          # on this node
+entangle trust import-revocations revocations.toml            # on the other node
+entangle trust import-revocations revocations.toml --from <peer-id> --yes
+```
+
+The export holds the active revocations that this node issued, with their
+reasons, but not the ones it imported. The other node accepts the file only if
+this node is one of its peers with the trust level `trusted` (§21a), if this
+node's own key is not revoked there as a publisher key, and if every signature
+is right; one wrong record refuses the whole file. It shows the keys first
+that have loaded plugins, then the other keys it knows, and asks. Without a terminal it only
+shows them and exits with 1; `--yes` imports without the question, and a
+script that uses it gives the decision to its peers. A revocation that you
+lifted does not come back with the same file, only with a new record of the
+issuer, which the list marks. The imported records stay when the peer is
+removed or revoked later; lift the ones you do not want. A peer that changed
+its identity since the export has to export again.
+
+**What it does not reach.**
+
+- A task that this node sends to a peer is run by that peer under its own
+  keyring and revocations.
+- `entangle compute stream --local` checks the key when it loads the plugin,
+  not while the stream runs.
+- Host work that cannot be interrupted, such as compiling a component, runs to
+  its end; its result is dropped.
+- On a host with neither seccomp nor bubblewrap, a process that a native
+  plugin started with `setsid()` survives, as after a timeout (§12).
+- If the key is also the key of a paired peer, that peer can still connect
+  until `entangle mesh revoke`. The command warns about it.
+- A version of entangle that does not know revocations ignores the file.
+  Before you go back to one, run `entangle keyring remove` for each revoked
+  key.
+
+**A damaged `revoked-publishers.toml`** (`ENTANGLE-E0950`) stops every load and
+the start of the daemon, since nothing says any more which keys are revoked.
+Restore the file from a copy, or repair it with an editor while no `entangle`
+command and no daemon runs. If that is not possible, remove the revoked keys
+from `keyring.toml`, `release-keyring.toml` and `mirror-keys.toml`, delete the
+file, and revoke the keys again.
+
+**Limits.** A reason has at most 200 bytes and no control characters. An import
+file has at most 1 MiB and 1024 records. A node keeps at most 1024 records of
+one other node and 4096 of all others (`ENTANGLE-E0957`); its own do not count.
+Lifted records count, because they keep the same record from coming back. To
+make room, revoke or remove the peer that issued them, then delete its
+`[[records]]` in the file while no `entangle` command and no daemon runs.
 
 **What is installed is what you asked for.** A valid signature proves who
 signed the bytes, not that they are the plugin you named, so the install also
@@ -3112,7 +3218,7 @@ process exit with a distinct status, and lets the service manager restart it:
 | Exit status | Meaning |
 |---|---|
 | `0` | Clean stop (SIGTERM / SIGINT). Not restarted by `Restart=on-failure` or the launchd plist. |
-| `1` | Startup error: another daemon owns the socket or the state directory (`ENTANGLE-E0868`, §3), the socket path is not a socket (`ENTANGLE-E0870`), bad `config.toml`, unreadable keyring or identity, the multi-node peer check (§5), an unusable `[metrics]` section. Restarted, and fails again until fixed. |
+| `1` | Startup error: another daemon owns the socket or the state directory (`ENTANGLE-E0868`, §3), the socket path is not a socket (`ENTANGLE-E0870`), bad `config.toml`, unreadable keyring or identity, an unusable `revoked-publishers.toml` (`ENTANGLE-E0950`, §13), the multi-node peer check (§5), an unusable `[metrics]` section. Restarted, and fails again until fixed. |
 | `70` | **Core fault** (`EX_SOFTWARE`): a panic outside a contained plugin call, or a supervised core task that ended while the daemon was running. Restarted. |
 
 Before exiting with 70 the daemon writes **one** structured error line at
@@ -3847,8 +3953,8 @@ none while a plugin call or stream is running.
 
 Before compiling, the daemon makes the checks a load makes: `[plugins]
 disabled`, the tier ceiling, the signature over artifact and manifest against
-`keyring.toml` as it is on disk now, the publisher named in the manifest, and
-with `[trust] require_cosign` the cosign signature.
+`keyring.toml` and `revoked-publishers.toml` as they are on disk now, the
+publisher named in the manifest, and with `[trust] require_cosign` the cosign signature.
 A package that fails a signature check is not given to the compiler
 (`ENTANGLE-E0926`); an unreadable keyring stops all of it (`ENTANGLE-E0927`).
 Each package is looked at once per daemon run and again when its files or the
