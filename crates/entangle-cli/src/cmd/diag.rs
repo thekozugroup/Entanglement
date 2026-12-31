@@ -337,7 +337,7 @@ fn hint_for_unreachable(r: &DiagMeshResult) -> String {
         tips.push("is the peer on the same LAN with mDNS allowed?".to_owned());
     }
     if has("iroh") {
-        tips.push("add its address under [scheduler] peers".to_owned());
+        tips.push("pair with it again, or add its address under [scheduler] peers".to_owned());
     }
     if has("tailscale") {
         tips.push("is it online in the tailnet and running entangled?".to_owned());

@@ -967,7 +967,9 @@ async fn diag_mesh_reports_paths_and_probes_round_trips() {
     assert_eq!(asked.report, "failed");
     assert!(asked.question_age_secs.is_some(), "{asked:?}");
     assert!(by_name("node-b").paths.iter().any(|p| p.transport == "iroh"
-        && p.address.as_deref() == Some(&loopback_peer(&b).addr.to_string())));
+        && p.address.as_deref() == Some(&loopback_peer(&b).addr.to_string())
+        && p.detail
+            .starts_with("address book ([scheduler] peers or pairing")));
     assert!(
         by_name("lost").paths.is_empty(),
         "no transport knows this peer"

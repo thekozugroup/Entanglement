@@ -2322,14 +2322,14 @@ Trusted peers (2)
   desk  7a21…  [trusted]
     reachability: local, iroh
     mdns       192.168.1.31:41641  sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
-    iroh       192.168.1.31:41641  address book ([scheduler] peers)  rtt 3.2 ms
+    iroh       192.168.1.31:41641  address book ([scheduler] peers or pairing)  rtt 3.2 ms
     route: local -> iroh  (last used: local, 12s ago)
       skipped tailscale: not running on this node
     worker: 16 core(s), 64.0 GiB, GPU cuda, 24.0 GiB; 16 task slot(s), 2 running, 1 of them from this node; cost 1; reported 8s ago
       plugins: 0f3c…/thumbnail@1.2.0
   ghost  c0de…  [trusted]
     no path: no transport currently knows how to reach this peer
-    hint: is the peer on the same LAN with mDNS allowed?; add its address under [scheduler] peers
+    hint: is the peer on the same LAN with mDNS allowed?; pair with it again, or add its address under [scheduler] peers
 
 Probe: 1 of 2 trusted peer(s) answered
 ```
@@ -3756,7 +3756,7 @@ the task or stream server.
 | `... the endpoint failed to start: ...` | The reason is in the text, usually a `[scheduler] bind` port that another program uses. The daemon goes on trying. |
 | `... iroh: ...` times out and the peer is behind another router | Its address needs a relay: copy it again from `entangle diag mesh` on the peer, with the `?relay=` part. |
 | `... iroh: ... its address ... is IPv6, and this endpoint has no IPv6 socket ...` | `[scheduler] bind` names only an IPv4 address, or this machine has no IPv6. See *IPv4 and IPv6* above. |
-| `... iroh: not in the address book ([scheduler] peers)` | Add the peer's long address under `[scheduler] peers` (it must also be trusted). |
+| `... iroh: not in the address book ([scheduler] peers or pairing)` | Pair with the peer again, or add its long address under `[scheduler] peers` (it must also be trusted). |
 | `ENTANGLE-E0431 ... tailscale: ... rejected us (we are not in its allowlist)` | The peer runs `entangle-on-top` and has not trusted this node: pair the two (`entangle pair`) or `entangle mesh trust` this node on the peer. |
 | `... does not serve entangle/scheduler/1 over mesh.tailscale` | The peer's tailnet listener predates this release (it answered without protocol selection). Upgrade it; until then the router falls back to the next transport. |
 | Traffic uses a slower transport than expected | Check the `route:` line in `entangle diag mesh` (order, skips, last used) and `[mesh] preferred` / `[mesh.overrides]`. A connect failure on the first candidate (e.g. a stale tailnet address) silently falls back; `RUST_LOG=entangle_scheduler=debug` logs each failed attempt. |

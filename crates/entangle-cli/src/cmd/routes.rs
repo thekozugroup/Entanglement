@@ -158,13 +158,13 @@ fn hints_for(
     }
     if has(running, "iroh") && has_address {
         out.push(format!(
-            "mesh.iroh: is {name} running, and is its address in [scheduler] peers still right \
-             (`entangle config get scheduler.peers`)?"
+            "mesh.iroh: is {name} running, and is its address still right? It comes from \
+             pairing or from [scheduler] peers (`entangle config get scheduler.peers`)"
         ));
     } else if has(running, "iroh") {
         out.push(format!(
-            "mesh.iroh: add {name}'s <pubkey-hex>@host:port address to [scheduler] peers \
-             (`entangle config get scheduler.peers`, then `entangle config set scheduler.peers \
+            "mesh.iroh: pair with {name} again, or add its <pubkey-hex>@host:port address to \
+             [scheduler] peers (`entangle config get scheduler.peers`, then `entangle config set scheduler.peers \
              <list>`)"
         ));
     }

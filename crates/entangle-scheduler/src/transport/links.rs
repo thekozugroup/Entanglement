@@ -45,8 +45,8 @@ pub(crate) fn iroh_error(e: MeshIrohError) -> LinkError {
 
 /// The iroh endpoint as a link.
 ///
-/// As [`TransportKind::Iroh`] its targets come from the `[scheduler] peers`
-/// address book; as [`TransportKind::Local`] ([`IrohLink::local`]) from mDNS
+/// As [`TransportKind::Iroh`] its targets come from the address book
+/// (`[scheduler] peers` and the addresses from pairing); as [`TransportKind::Local`] ([`IrohLink::local`]) from mDNS
 /// sightings — LAN addresses dialled directly over the same endpoint (spec
 /// §6.1 `mesh.local`: "mDNS discovery + Iroh direct streams"). Either way
 /// the QUIC handshake authenticates the key the target names.
