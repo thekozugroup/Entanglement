@@ -15,9 +15,10 @@ Mesh
 - The scheduler wire version is 3. Update all nodes of a mesh together: nodes with different versions refuse each other's tasks (`ENTANGLE-E0330`).
 - Remote work needs a capability token. Run `entangle pair` again with each peer that holds none (`ENTANGLE-E0450`). While you migrate, `[trust] require_capability_tokens = false` accepts requests without a token.
 - Only peers with trust level `trusted` submit and run work. A `peers.toml` that cannot be used denies every peer (`ENTANGLE-E0107`), and the daemon does not start with it. With a `revoked-tokens.toml` that cannot be used the daemon starts, but accepts no capability token (`ENTANGLE-E0463`).
-- `[mesh] transports = ["local"]` now carries work. While at least one peer is trusted, the node listens on a UDP port (`[scheduler] bind`; by default a random port on all IPv4 interfaces). No relay is used.
+- `[mesh] transports = ["local"]` now carries work. While at least one peer is trusted, the node listens on a UDP port (`[scheduler] bind`; by default a random port on all IPv4 interfaces). No relay is used, and the router is not asked for a port.
 - The order of `[mesh] transports` is now the order of preference. Check lists that are not in the order local, tailscale, iroh. `preferred` and `[mesh.overrides]` still come first.
 - `mesh.tailscale` needs Tailscale 1.62.0 or later (`ENTANGLE-E0891`; `E0893` if no version can be read).
+- With `"iroh"` in `[mesh] transports` the daemon also listens on IPv6, and asks the router (UPnP, PCP, NAT-PMP) to forward a public UDP port to its endpoint. Turn these off with `[scheduler] bind = "0.0.0.0:0"` and `port_mapping = false`.
 
 Daemon and configuration
 - An older build refuses a `config.toml` with sections or keys it does not know, such as `[node]`, `[logs]`, `[trust]`, `[runtime.inference]` or `[telemetry.trace_store]`. Remove them before you go back.
@@ -34,20 +35,22 @@ Commands and scripts
 Agents
 - On Linux, `entangle agent run` starts the agent in an OS sandbox by default. Grant further paths with `--sandbox-read` and `--sandbox-write`, or turn the sandbox off with `--no-sandbox`.
 - A sandboxed session is refused if its project directory exposes the home directory, credential locations or Entanglement's state (`ENTANGLE-E0683`).
-- MCP servers of project files need consent (`--trust-project-servers` or the prompt). Your own servers are recorded at the first session of an agent and config file without a question; later additions and changes need consent (`--trust-new-servers` or the prompt).
+- MCP servers of project files need consent (`--trust-project-servers` or the prompt). Your own servers are recorded at the first session of an agent and config file without a question; later additions and changes need consent (`--trust-new-servers` or the prompt). So does a server that your settings turned off or limited to some tools, once they no longer do.
 
 Plugin authors
 - `entangle plugins build` needs a committed `Cargo.lock` (`ENTANGLE-E0830`). Earlier scaffolds listed `Cargo.lock` in the generated `.gitignore`: remove that line and commit the file.
 - `entangle plugins build` needs an exact toolchain pin in `rust-toolchain.toml` that is the compiler in use, exact WIT versions, and no `RUSTC` override or compiler wrapper (`ENTANGLE-E0942`, `E0943`). Cargo settings from outside the plugin are cleared or refused (`E0970`).
 - Provenance schema 2: the same source can give a different component, archive and digest than before. Packages with schema 1 are still rebuilt by the earlier rules; an older `entangle` cannot rebuild-check new packages.
 - `net.lan` no longer reaches 169.254.0.0/16, the address ranges in which cloud providers serve instance metadata, and the IPv6 range of Tailscale. `net.wan` reaches IPv6 addresses only in 2000::/3, without its special-purpose ranges, and a manifest names at most 512 hosts there.
+- A component whose core modules use shared memory, atomic instructions or `externref` is refused when it is loaded (`ENTANGLE-E0500`).
+- The Rust API changed: `entangle_biscuits::mint` and `templates::root_keypair` use `biscuit_auth::PrivateKey` instead of `KeyPair`, and `shamir::split_with_rng` is removed.
 
 ### Added
 
 Transports and scheduling
 - `mesh.tailscale` transport: authenticated key exchange (X25519, Ed25519), ChaCha20-Poly1305 frames, tailnet-only source filter, connection caps, liveness polling; `acl-mode` `entangle-on-top` or `trust-tailnet` (alias `tailscale-only`). It serves one-shot tasks and streams. It is off by default and runs only with both `[mesh.tailscale] enabled = true` and `"tailscale"` in `[mesh] transports`; `entangle config set mesh.tailscale.enabled true` sets both.
 - A transport is chosen per peer, in the order of `[mesh] transports`, with `[mesh] preferred` and `[mesh.overrides]`. The next one is tried only if a connection fails. Metrics and diag name the transport.
-- Peer addresses may name a host, and may name a relay (`?relay=<url>`); `[scheduler] relay_urls` selects other relays than the public ones. Relays and `relay_urls` have an effect only with `"iroh"` in `[mesh] transports`. Pairing and mDNS do not pass the relay on: copy the address with `?relay=` by hand.
+- Peer addresses may name a host, and may name a relay (`?relay=<url>`); `[scheduler] relay_urls` selects other relays than the public ones. Relays and `relay_urls` have an effect only with `"iroh"` in `[mesh] transports`. Pairing and mDNS do not pass the relay on: copy the address with `?relay=` by hand. A peer is dialled over every address and relay that is known; `[scheduler] bind` takes one IPv4 and one IPv6 address.
 - Hardware detection for scheduler adverts: memory, GPU backend and VRAM, NPU. Only mDNS adverts carry it. A peer known only from the tailnet or from `[scheduler] peers` counts as one core with no memory, GPU or NPU, so a task that states memory or an accelerator is not placed on it.
 - `entangle diag mesh [--probe]`, `entangle mesh routes`.
 
@@ -100,11 +103,11 @@ Operations
 - `[runtime.inference]`: settings and adapter for a local OpenAI-compatible server on loopback, off by default. The adapter reports whether an answer is complete or was cut off at the token limit. On Linux it sends requests only to a server that is run by root, by the daemon's user or by `server_uid` (`ENTANGLE-E0594`). Peers cannot use it yet.
 
 Agents
-- MCP gateway over HTTP with bearer authentication, allow and deny policy, limits, and stdio and Streamable HTTP downstream servers. Legacy `type: "sse"` servers are refused.
+- MCP gateway over HTTP with bearer authentication, allow and deny policy, limits, and stdio and Streamable HTTP downstream servers. A pattern of the policy applies to the name in the agent's configuration, also when the session serves the server under another one. Legacy `type: "sse"` servers are refused.
 - `entangle agent run` for claude-code, codex and opencode with a configuration per session.
 - A session has the MCP servers of every file the agent reads; disabled servers stay disabled, tool lists and timeouts are kept. MCP servers of Claude Code plugins and claude.ai connectors are turned off in a session. Codex plugin servers and those in OpenCode's `/etc/opencode` run outside the gateway, and the gateway does not perform OAuth or helper-command logins.
 - Agent sandbox on Linux (Landlock, seccomp, `no_new_privs`, rlimits); `--require-sandbox` refuses to start without it. It does not restrict network connections or connections to local Unix sockets. On a kernel without Landlock the agent starts with a warning and no file confinement, unless `--require-sandbox` is given. MCP servers run outside the sandbox. macOS has no agent sandbox. The sandbox has been tried with test programs and `claude --version`, not with a full agent session.
-- One audit file per session, read with `entangle logs gateway`. Arguments and results are written only with `--audit-payloads`.
+- One audit file per session, read with `entangle logs gateway`. Arguments and results are written only with `--audit-payloads`. No tool call runs once the file is full.
 - The original MCP configuration is copied at the start of a session; if the original changed during the session (`ENTANGLE-E0660`), the copy is kept until the first session after 30 days. `entangle agent host cleanup` removes session files.
 - `--entangle-tools` offers loaded plugins as MCP tools.
 
@@ -123,8 +126,10 @@ Tokens
 
 ### Changed
 
-- A remote task runs as long as its own deadline, not at most 30 s; a worker runs none for longer than 5 minutes. A worker that is silent for 20 s counts as lost (`ENTANGLE-E0328`, `E0329`). A missed deadline (`E0331`) cancels the task.
+- A remote task runs as long as its own deadline, not at most 30 s; a worker runs none for longer than 5 minutes. A worker that is silent for a third of the task's timeout (at least 6 s, at most 20 s) counts as lost (`ENTANGLE-E0328`, `E0329`), and the retry starts at once. A missed deadline (`E0331`) cancels the task.
 - A transport that does not start is tried again, after 2 s at first and at most every 5 minutes.
+- A node has at most 12 tasks open to one peer over one transport. A further task waits for a place until its own deadline and then fails with `ENTANGLE-E0332`; the peer does not count as unreachable. Control frames have two places of their own.
+- `entangle_plugin_invocations_total` has the outcome `cancelled` for a call that was dropped before the plugin returned.
 - Trusted peers stay in the worker pool, and `[scheduler] peers` enter it. A change of the online tailnet nodes starts a discovery round.
 - Unloading a plugin and lowering the tier ceiling stop calls that still run after the drain time (default 10 s, `--drain-timeout`; `ENTANGLE-E0874`). The daemon saves a new ceiling before it applies it.
 - A second daemon on the same socket or state directory is refused (`ENTANGLE-E0868`); the message names the process and the socket of the one that runs. `entangled status` gives up after 5 s (`E0873`).
@@ -134,6 +139,8 @@ Tokens
 - When a peer is revoked or removed, its open iroh connection takes no new request, and is closed about 3 s after its running work has ended.
 - `entangle doctor` checks the whole `config.toml`, peer trust, the daemon's user and the agent sandbox. The daemon warns when it runs as root.
 - `entangle version` prints the exact Wasmtime version.
+- The wasm runtime uses the LTS line of Wasmtime (36.0.25). The daemon compiles each plugin once more after the update. One host call takes over at most 128 MiB from a plugin, a request for random bytes returns at most 64 MiB, and an error message shows at most 20 frames of the plugin's stack, without source lines.
+- Capability tokens use `biscuit-auth` 7.1, and signatures use `ed25519-dalek` 3. Keys, packages, tokens, revocation lists, share sets and backups of earlier builds stay valid.
 - `scripts/verify-release.sh` fails when `cosign` or the signature bundle is missing, and pins the tag. `install.sh` replaces both programs in one transaction and checks the signature when `cosign` is installed; otherwise it checks only the checksum and says so.
 
 ### Fixed
@@ -152,16 +159,23 @@ Tokens
 - An open iroh endpoint stays open while `peers.toml` cannot be used, so work that is running goes on; no peer gets a new connection.
 - Proxy settings accept host names with `_` and with a final dot. An unencoded `/`, `?` or `#` in the password gives an error that says so.
 - `entangle doctor` names the daemon's user only while something listens on the socket.
+- A stop of the daemon right after its start removes the socket and the token file, like every other stop.
+- A stream to a peer that refuses this node fails with the reason (`ENTANGLE-E0320`) or goes over the next transport.
+- `entangle agent run` ends when it is stopped while an MCP server is still starting. A session has the same Claude Code servers as Claude Code itself when `allowedMcpServers` is set or when a project server is turned off.
+- `entangle uninstall` and `entangle agent host cleanup` go on when the list of session directories cannot be read.
 
 ### Security
 
 - MCP gateway: a `tools/call` without an id is denied and audited; connections, header read time and audit size are limited.
 - Agent and native sandboxes: the child drops all capabilities and cannot create namespaces. A native plugin also leaves the parent's keyrings. `bwrap` is taken only from system directories.
 - The RPC socket requires a per-start token.
-- MCP servers of project files need consent, remote servers included. So do user-level servers that are added or changed after the first session of an agent and config file.
+- MCP servers of project files need consent, remote servers included. So do user-level servers that are added or changed after the first session of an agent, in whichever file. The prompt names the variables of your environment whose values a remote server gets.
 - Incoming connections are limited on iroh, LAN and tailnet; over iroh and LAN, a peer that is not paired is closed after the handshake. The number of dialled mDNS addresses is limited.
+- An iroh connection holds at most 64 KiB of a peer that is not admitted yet and at most 5 MB after that; a peer has at most four streams open on it. From its second handshake at the same time on, a source must first prove that it receives packets at its address. A peer that does not take its answer is given up.
+- Names, paths and error texts that come from project files or from other nodes are printed with their control characters escaped.
+- Configuration files of agents must be regular files and have a size limit.
 - Trust files are read again when they change. The publisher keyring is read for every load; a keyring that cannot be used refuses the load. Plugins that are already loaded keep running.
-- Tokens with unknown or malformed content are refused. `mesh.peer` tokens may hold no checks; in bridge tokens a check may only compare the time.
+- Tokens with unknown or malformed content are refused, and so are tokens that contain a key of another algorithm than Ed25519 (`ENTANGLE-E0410`, `E0451`) and checks without a query (`E0130`). `mesh.peer` tokens may hold no checks; in bridge tokens a check may only compare the time.
 - Error messages about refused tokens quote at most 160 bytes of token content, with control characters escaped, and name one failed check and the number of the others. Messages about a damaged trust file give the line and the column, not the text.
 - The byte count of a bridge token is kept until the token has expired by the wall clock and by the monotonic clock.
 - `entangle plugins verify` without `--rebuild` also checks that the signer is the publisher that the manifest names.
