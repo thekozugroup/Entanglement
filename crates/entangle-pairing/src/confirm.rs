@@ -27,14 +27,15 @@
 use std::future::Future;
 use std::time::Duration;
 
-use entangle_mesh_iroh::{parse_node_addr, FramedSend, FramedStream, MeshConn};
+use entangle_mesh_iroh::{parse_node_addr, FramedSend, FramedStream, HostAddr, MeshConn};
 use entangle_types::peer_id::PeerId;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use crate::errors::shown;
 use crate::grant;
-use crate::net::{decode_key, AbortReason, PairingWire, PAIRING_PROTOCOL_VERSION};
+use crate::net::{decode_key, AbortReason, PairingWire, NOT_UNDERSTOOD, PAIRING_PROTOCOL_VERSION};
 use crate::PairedPeer;
 
 /// How long both users together have for the answer to "do the fingerprints
@@ -79,8 +80,9 @@ pub enum ConfirmError {
     /// `ENTANGLE-E0710` — the other device went away, gave up, or sent
     /// something that does not belong there.
     #[error(
-        "ENTANGLE-E0710: the pairing was not finished: {0}. This device stored nothing; run \
-         `entangle pair` again"
+        "ENTANGLE-E0710: the pairing was not finished: {}. This device stored nothing; run \
+         `entangle pair` again",
+        shown(.0)
     )]
     Lost(String),
     /// `ENTANGLE-E0711` — this device could not write its trust files.
@@ -93,8 +95,9 @@ pub enum ConfirmError {
     /// confirm that it stored this one.
     #[error(
         "ENTANGLE-E0712: this device stored '{name}', but '{name}' did not confirm that it \
-         stored this device. Look at `entangle peers list` there: if this device is missing, run \
-         `entangle peers remove {peer}` here and pair again"
+         stored this device. Pair the two again: until then each may refuse the requests of the \
+         other, also if they were paired before and `entangle peers list` shows them on both. \
+         To give up instead, run `entangle peers remove {peer}` here"
     )]
     NotConfirmed {
         /// The other device's name.
@@ -146,7 +149,9 @@ impl Link {
         reader.spawn(async move {
             loop {
                 let next = match recv.recv().await {
-                    Ok(Some(frame)) => PairingWire::decode(&frame).map_err(|e| e.to_string()),
+                    Ok(Some(frame)) => {
+                        PairingWire::decode(&frame).map_err(|_| NOT_UNDERSTOOD.into())
+                    }
                     Ok(None) => Err("the other device ended the exchange".to_owned()),
                     Err(e) => Err(format!("the connection was lost ({e})")),
                 };
@@ -484,10 +489,13 @@ impl AcceptedPairing {
     }
 }
 
-/// Whether `address` is a long address with `key` that names a relay.
+/// Whether `address` is a long address with `key` that names a relay and an
+/// IP address. A host name would make this node look it up.
 fn is_address_of(address: &str, key: &[u8; 32]) -> bool {
     address.len() <= MAX_ADDRESS_LEN
-        && parse_node_addr(address).is_ok_and(|p| p.public_key == *key && p.relay.is_some())
+        && parse_node_addr(address).is_ok_and(|p| {
+            p.public_key == *key && p.relay.is_some() && matches!(p.addr, HostAddr::Ip(_))
+        })
 }
 
 #[cfg(test)]
@@ -508,6 +516,8 @@ mod tests {
         let long = format!("{good}{}", "x".repeat(MAX_ADDRESS_LEN));
         assert!(!is_address_of(&long, &key), "too long");
         assert!(!is_address_of("nonsense", &key));
+        let named = good.replace("192.0.2.1", "host.example");
+        assert!(!is_address_of(&named, &key), "a host name");
     }
 
     #[test]
@@ -530,5 +540,19 @@ mod tests {
             let text = error.to_string();
             assert!(text.starts_with(&format!("ENTANGLE-{code}: ")), "{text}");
         }
+    }
+
+    /// Two devices that were paired before still list each other, so the list
+    /// does not tell whether they work: the remedy is the same in every case.
+    #[test]
+    fn e0712_says_to_pair_again_in_every_case() {
+        let text = ConfirmError::NotConfirmed {
+            name: "studio".into(),
+            peer: "ab".into(),
+        }
+        .to_string();
+        assert!(text.contains("Pair the two again"), "{text}");
+        assert!(!text.contains("missing"), "{text}");
+        assert!(text.contains("entangle peers remove ab"), "{text}");
     }
 }

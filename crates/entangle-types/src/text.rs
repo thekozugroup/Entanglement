@@ -29,6 +29,17 @@ pub fn clean_text(text: &str) -> String {
     text.chars().filter(|c| !is_hidden(*c)).collect()
 }
 
+/// [`clean_text`], cut to at most `max` characters, the last of which is then
+/// an ellipsis: for text of another device inside an error message.
+pub fn clean_line(text: &str, max: usize) -> String {
+    let clean = clean_text(text);
+    if clean.chars().count() <= max {
+        return clean;
+    }
+    let kept = clean.chars().take(max.saturating_sub(1));
+    kept.chain(std::iter::once('…')).collect()
+}
+
 fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(c,
@@ -99,6 +110,14 @@ mod tests {
         ] {
             assert_eq!(clean_text(text), want, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_long_line_is_cut_after_cleaning() {
+        assert_eq!(clean_line("\u{1b}abc", 3), "abc");
+        assert_eq!(clean_line("ab\u{7}cd", 3), "ab…");
+        assert_eq!(clean_line("ééé", 3), "ééé");
+        assert_eq!(clean_line("éééé", 3), "éé…");
     }
 
     /// Every character that the design names is removed, each one alone, and

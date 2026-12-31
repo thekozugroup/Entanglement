@@ -8,14 +8,14 @@ use std::future::{pending, ready};
 use std::sync::Arc;
 use std::time::Duration;
 
-use entangle_mesh_iroh::{MeshConn, MeshTransport as _};
+use entangle_mesh_iroh::{MeshConn, MeshIrohError, MeshTransport as _};
 use entangle_pairing::confirm::CONFIRM_TIMEOUT;
 use entangle_pairing::grant;
 use entangle_pairing::mesh::{dial_and_pair, IrohPeer, PairingMeshError};
 use entangle_pairing::net::{
-    AbortReason, ConnectionKeys, Dialer, PairingWire, PAIRING_PROTOCOL_VERSION,
+    AbortReason, ConnectionKeys, Dialer, PairingNetError, PairingWire, PAIRING_PROTOCOL_VERSION,
 };
-use entangle_pairing::{ConfirmError, PairingCode, PendingPairing};
+use entangle_pairing::{ConfirmError, PairingCode, PairingError, PendingPairing};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 
@@ -427,4 +427,75 @@ async fn a_frame_out_of_place_ends_the_pairing() {
         "{told:?}"
     );
     host.shutdown().await;
+}
+
+// ── Text of the other device ─────────────────────────────────────────────
+
+/// A message whose name clears the screen and writes to the clipboard of a
+/// terminal that prints it.
+const HOSTILE_FRAME: &[u8] =
+    br#"{"msg":"\u001b[2J\u001b[H\u001b]52;c;ZXZpbA==\u0007 added to peers.toml"}"#;
+
+/// Nothing of the frame is in `error`, which its device prints to a terminal.
+fn assert_harmless(error: impl std::fmt::Display) {
+    let text = error.to_string();
+    assert!(text.contains("does not understand"), "{text:?}");
+    assert!(!text.contains(char::is_control), "{text:?}");
+    assert!(!text.contains("added to"), "{text:?}");
+}
+
+/// A frame that cannot be decoded, while the user of the other device is being
+/// asked about the fingerprints.
+#[tokio::test]
+async fn an_unknown_message_is_not_repeated_while_the_user_is_asked() {
+    let host = listener(TTL, 5).await;
+    let id = IdentityKeyPair::generate();
+    let endpoint = transport(&id).await;
+    let conn = endpoint.connect(&dialable(&host)).await.unwrap();
+    deadline("the proof", dial_by_hand(&conn, &id, host.code())).await;
+    let mut stream = conn.open_stream().await.unwrap();
+    let verified = PairingWire::Verified.encode().unwrap();
+    for frame in [&verified, HOSTILE_FRAME] {
+        stream.send(frame).await.unwrap();
+    }
+    let pairing = deadline("wait", host.wait()).await.unwrap();
+    let ended = deadline("the end", confirm(pairing, pending())).await;
+    assert_harmless(ended.expect_err("no answer"));
+    host.shutdown().await;
+}
+
+/// The same for the device that enters the code, before anything is proved.
+#[tokio::test]
+async fn an_unknown_answer_is_not_repeated_to_the_dialer() {
+    let server = transport(&IdentityKeyPair::generate()).await;
+    tokio::spawn(entangle_mesh_iroh::serve(
+        Arc::clone(&server),
+        |_peer, _request| async { HOSTILE_FRAME.to_vec() },
+    ));
+    let peer = IrohPeer::new(server.local_public_key(), server.local_addrs()[0]);
+    let id = IdentityKeyPair::generate();
+    let dialer = transport(&id).await;
+    let code = PairingCode::generate();
+    let dial = dial_and_pair(&dialer, &peer, &id, "laptop", code);
+    let refused = deadline("the dial", dial).await;
+    assert_harmless(refused.expect_err("no offer"));
+}
+
+/// Text of the other device inside an error is shown without control
+/// characters and not at any length, wherever it came from.
+#[test]
+fn errors_show_foreign_text_cleaned_and_cut() {
+    let foreign = || format!("bye\u{1b}[2J\u{202e}\n{}", "x".repeat(5000));
+    let errors = [
+        ConfirmError::Lost(foreign()).to_string(),
+        PairingNetError::Protocol(foreign()).to_string(),
+        PairingNetError::Identity(foreign()).to_string(),
+        PairingError::Grant(foreign()).to_string(),
+        PairingMeshError::from(MeshIrohError::Stream(foreign())).to_string(),
+    ];
+    for text in errors {
+        assert!(text.contains("bye[2Jx"), "{text:?}");
+        assert!(!text.contains(char::is_control), "{text:?}");
+        assert!(text.chars().count() < 1000, "{}", text.len());
+    }
 }

@@ -26,8 +26,10 @@ impl PeerStore {
     /// send to `peer`. Send the token only if this succeeds.
     ///
     /// A known peer keeps its trust level and its tokens: only the ids are
-    /// added to its record, so a pairing that then fails does not break the
-    /// one that works.
+    /// added to its record, so a pairing that fails before
+    /// [`PeerStore::add_paired`] does not break the one that works.
+    /// `add_paired` revokes the tokens issued before. If the other device then
+    /// does not store its side, the two must be paired again.
     pub fn begin_pairing(
         &self,
         peer: &TrustedPeer,

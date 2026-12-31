@@ -13,7 +13,7 @@
 //! # Roles
 //!
 //! ```text
-//!   host  (entangle pair --responder)        dialer (entangle pair)
+//!   host  (entangle pair)                    dialer (entangle pair <code>)
 //!   ── displays the code ──                  ── types the code ──
 //!
 //!        <───────────────  Hello { version }
@@ -93,6 +93,7 @@ use entangle_signing::{IdentityKeyPair, IdentityPublicKey, Signature};
 use entangle_types::peer_id::PeerId;
 
 use crate::envelope::{PairingAccept, PairingFinalize};
+use crate::errors::shown;
 use crate::{PairedPeer, PairingCode, ShortFingerprint};
 
 /// Wire-protocol version. Bumped when the frame grammar changes; a mismatch is
@@ -204,6 +205,10 @@ pub enum AbortReason {
     Failed,
 }
 
+/// What the user learns about a frame that cannot be decoded.
+pub(crate) const NOT_UNDERSTOOD: &str =
+    "the other device sent a message that this version does not understand";
+
 impl PairingWire {
     /// Encode to a frame.
     pub fn encode(&self) -> Result<Vec<u8>, PairingNetError> {
@@ -240,7 +245,12 @@ impl PairingWire {
                 frame.len()
             )));
         }
-        serde_json::from_slice(frame).map_err(|e| PairingNetError::Protocol(format!("decode: {e}")))
+        serde_json::from_slice(frame).map_err(|e| {
+            // The decoder repeats parts of the frame. They are for the log,
+            // escaped, and not for the user of this device.
+            tracing::debug!(error = ?e.to_string(), "pairing: a frame cannot be decoded");
+            PairingNetError::Protocol(NOT_UNDERSTOOD.into())
+        })
     }
 }
 
@@ -330,11 +340,11 @@ pub enum PairingNetError {
     #[error("peer refused: {0}")]
     Rejected(RejectReason),
     /// Framing/encoding problem or an out-of-sequence message.
-    #[error("protocol: {0}")]
+    #[error("protocol: {}", shown(.0))]
     Protocol(String),
     /// The other device has another identity than the one that was dialled, or
     /// states one that contradicts itself.
-    #[error("identity: {0}")]
+    #[error("identity: {}", shown(.0))]
     Identity(String),
     /// A signature did not verify. On the dialer this means the host does not
     /// know the code that was typed — i.e. the wrong device, or the wrong code.
