@@ -392,16 +392,8 @@ async fn check_daemon() -> (CheckResult, CheckResult, Option<bool>) {
 
     let version_result = client.version().await;
     let listens = match &version_result {
-        Err(entangle_rpc::RpcError::DaemonNotRunning(_)) => Some(false),
-        // Only somebody who accepted the connection can end it. Any other I/O
-        // error can come before the kernel looks for a listener: no
-        // permission, or a path that cannot be looked up.
-        Err(entangle_rpc::RpcError::Io(e)) => {
-            use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
-            matches!(e.kind(), BrokenPipe | ConnectionReset).then_some(true)
-        }
-        // An answer, or a full queue of connections, needs a listener.
-        _ => Some(true),
+        Ok(_) => Some(true),
+        Err(e) => crate::daemon::listens(e),
     };
     let (reachable, vm) = match version_result {
         Err(entangle_rpc::RpcError::DaemonNotRunning(_)) => {

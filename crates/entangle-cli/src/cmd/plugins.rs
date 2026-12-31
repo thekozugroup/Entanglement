@@ -944,7 +944,7 @@ async fn disable_plugin(raw: &str) -> anyhow::Result<()> {
     let client = rpc_client();
     let listens = || async {
         match client.version().await {
-            Err(e @ RpcError::DaemonNotRunning(_)) => Err(e),
+            Err(e) if crate::daemon::listens(&e) != Some(true) => Err(e),
             _ => Ok(()),
         }
     };

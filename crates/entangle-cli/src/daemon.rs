@@ -28,6 +28,21 @@ pub(crate) enum Daemon<T> {
     Stopped(DaemonLock),
 }
 
+/// Whether somebody listens on the socket, by the error of a request to it.
+/// `None`: that is not known.
+pub(crate) fn listens(error: &RpcError) -> Option<bool> {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+    match error {
+        RpcError::DaemonNotRunning(_) => Some(false),
+        // Only somebody who accepted the connection can end it. Any other I/O
+        // error can come before the kernel looks for a listener: no
+        // permission, or a path that cannot be looked up.
+        RpcError::Io(e) => matches!(e.kind(), BrokenPipe | ConnectionReset).then_some(true),
+        // An answer, or a full queue of connections, needs a listener.
+        _ => Some(true),
+    }
+}
+
 /// Why [`find_daemon_of`] has neither an answer nor the proof that no daemon
 /// runs.
 pub(crate) enum Unreached {

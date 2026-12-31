@@ -169,6 +169,17 @@ async fn plugins_disable_waits_for_a_daemon_that_is_starting() {
     assert!(config(&home).contains(PLUGIN));
 }
 
+/// A socket that cannot be looked up does not tell whether a daemon runs.
+#[test]
+fn plugins_disable_changes_nothing_when_the_socket_cannot_be_looked_up() {
+    let (home, socket) = home("# mine\n");
+    std::os::unix::fs::symlink(&socket, &socket).unwrap();
+    let out = run(home.path(), &["plugins", "disable", PLUGIN]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("nothing was changed"), "{}", text(&out));
+    assert_eq!(config(&home), "# mine\n");
+}
+
 /// With the daemon stopped, a file that it would refuse to start with is not
 /// changed: the new ceiling would never apply.
 #[test]
