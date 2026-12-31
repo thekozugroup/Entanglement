@@ -13,9 +13,12 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+entangle-types = { workspace = true }
+base64 = { workspace = true }
+rand_core = { workspace = true, features = ["getrandom"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-tokio = { workspace = true, features = ["process", "io-util", "time", "rt", "macros", "sync"] }
+tokio = { workspace = true, features = ["process", "io-util", "time", "rt", "macros", "sync", "net"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

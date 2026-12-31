@@ -123,6 +123,7 @@ pub mod agent;
 pub mod bwrap;
 pub mod error;
 pub mod frame;
+pub mod net;
 pub mod plan;
 pub mod probe;
 pub mod profile;

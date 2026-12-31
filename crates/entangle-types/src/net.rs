@@ -3,7 +3,7 @@
 //! The network rules of plugins and agents decide by these classes, and the
 //! manifest check uses them too, so the classification exists once and does
 //! no I/O. Whether an address belongs to this host itself needs a socket and
-//! is not decided here: see `entangle_host::net::is_own_address`.
+//! is not decided here: see `entangle_sandbox::net::is_own_address`.
 //!
 //! Loopback is not LAN, and neither are the cloud instance-metadata
 //! endpoints ([`METADATA_V4`], [`METADATA_V6`]), which hand out the machine's
