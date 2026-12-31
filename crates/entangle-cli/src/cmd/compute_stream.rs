@@ -86,6 +86,7 @@ use entangle_types::{
 };
 use tokio::sync::watch;
 
+use crate::cmd::logs::escape_controls;
 use crate::cmd::plugins::allow_local;
 use crate::config;
 
@@ -743,9 +744,10 @@ async fn run_remote(a: &StreamArgs, task: &StreamingTask, spec: &str) -> anyhow:
     }
     let local = PeerId::from_public_key_bytes(identity.public().as_bytes());
     let opened = match stream_router(local, &routing, address.as_ref(), &dialers, tokens) {
-        Some(router) => open_routed(&router, peer, task)
-            .await
-            .map_err(|e| with_notes(e.into(), &dialers.notes)),
+        Some(router) => open_routed(&router, peer, task).await.map_err(|e| {
+            let e = anyhow::anyhow!("{}", escape_controls(&e.to_string()));
+            with_notes(e, &dialers.notes)
+        }),
         None => Err(no_route(peer, &routing, address.as_ref(), &dialers).into()),
     };
     let result = match opened {
@@ -991,7 +993,7 @@ fn partial_label(p: PartialResultPolicy) -> &'static str {
 fn interrupted(error: StreamError, partial: PartialResultPolicy) -> anyhow::Error {
     anyhow::anyhow!(
         "stream interrupted ({}); partial output {}",
-        error,
+        escape_controls(&error.to_string()),
         partial_label(partial)
     )
 }

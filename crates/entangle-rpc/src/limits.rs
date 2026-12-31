@@ -16,6 +16,10 @@ use entangle_types::task::OneShotTask;
 pub const MAX_INPUT_REQUEST_BYTES: usize =
     4 * OneShotTask::DEFAULT_MAX_INPUT_BYTES as usize + 64 * 1024;
 
+/// The limit of `security/apply-max-tier`, whose parameters list every plugin
+/// the operator agreed to unload: about 10,000 ids of 100 bytes.
+pub const MAX_PLUGIN_LIST_REQUEST_BYTES: usize = 1024 * 1024;
+
 /// The limit of every other method.
 pub const MAX_CONTROL_REQUEST_BYTES: usize = 64 * 1024;
 
@@ -23,6 +27,10 @@ pub const MAX_CONTROL_REQUEST_BYTES: usize = 64 * 1024;
 const LIMITS: &[(&str, usize)] = &[
     (method::PLUGINS_INVOKE, MAX_INPUT_REQUEST_BYTES),
     (method::COMPUTE_DISPATCH, MAX_INPUT_REQUEST_BYTES),
+    (
+        method::SECURITY_APPLY_MAX_TIER,
+        MAX_PLUGIN_LIST_REQUEST_BYTES,
+    ),
 ];
 
 /// The largest limit of any method: what the daemon reads at most.
@@ -52,13 +60,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_methods_with_task_input_get_the_large_limit() {
+    fn only_task_input_and_the_list_of_plugins_get_more_than_the_small_limit() {
         for m in method::ALL {
-            let large = [method::PLUGINS_INVOKE, method::COMPUTE_DISPATCH].contains(m);
-            let want = if large {
-                MAX_INPUT_REQUEST_BYTES
-            } else {
-                MAX_CONTROL_REQUEST_BYTES
+            let want = match *m {
+                method::PLUGINS_INVOKE | method::COMPUTE_DISPATCH => MAX_INPUT_REQUEST_BYTES,
+                method::SECURITY_APPLY_MAX_TIER => MAX_PLUGIN_LIST_REQUEST_BYTES,
+                _ => MAX_CONTROL_REQUEST_BYTES,
             };
             assert_eq!(max_request_bytes(m), want, "{m}");
         }

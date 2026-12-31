@@ -29,6 +29,12 @@ async fn deadline<F: Future>(what: &str, fut: F) -> F::Output {
 #[derive(Clone, Debug)]
 struct Only(Arc<Mutex<HashSet<PeerId>>>);
 
+impl FromIterator<PeerId> for Only {
+    fn from_iter<T: IntoIterator<Item = PeerId>>(peers: T) -> Self {
+        Self(Arc::new(Mutex::new(peers.into_iter().collect())))
+    }
+}
+
 impl PeerAdmission for Only {
     fn may_connect(&self, peer: &PeerId) -> bool {
         self.0.lock().unwrap().contains(peer)
@@ -41,8 +47,7 @@ async fn server(limits: ServerLimits, allowed: &[&MeshIroh]) -> Arc<MeshIroh> {
 }
 
 async fn server_with_list(limits: ServerLimits, allowed: &[&MeshIroh]) -> (Arc<MeshIroh>, Only) {
-    let allowed = allowed.iter().map(|c| c.local_peer_id()).collect();
-    let allowed = Only(Arc::new(Mutex::new(allowed)));
+    let allowed: Only = allowed.iter().map(|c| c.local_peer_id()).collect();
     let config = MeshIrohConfig {
         alpn: ALPN_SCHEDULER.to_vec(),
         extra_alpns: vec![ALPN_STREAM.to_vec()],
@@ -508,7 +513,7 @@ async fn a_peer_with_several_addresses_is_reached_if_every_dial_needs_a_proof() 
         max_handshakes: 1,
         ..ServerLimits::default()
     };
-    let only: Arc<dyn PeerAdmission> = Arc::new(Only(HashSet::from([peer.local_peer_id()])));
+    let only: Arc<dyn PeerAdmission> = Arc::new(Only::from_iter([peer.local_peer_id()]));
     let server = MeshIroh::start(any(limits, Some(only)), &IdentityKeyPair::generate()).await;
     let server = Arc::new(server.expect("bind"));
     echo(&server);
@@ -618,9 +623,9 @@ async fn unread_streams_of_a_peer_hold_a_fixed_amount() {
     let peer = plain_endpoint().await;
     let config = MeshIrohConfig {
         alpn: ALPN_STREAM.to_vec(),
-        admission: Some(Arc::new(Only(HashSet::from([
-            PeerId::from_public_key_bytes(peer.id().as_bytes()),
-        ])))),
+        admission: Some(Arc::new(Only::from_iter([PeerId::from_public_key_bytes(
+            peer.id().as_bytes(),
+        )]))),
         ..MeshIrohConfig::loopback()
     };
     let server = MeshIroh::start(config, &IdentityKeyPair::generate()).await;

@@ -1095,7 +1095,7 @@ async fn invoke(
                 Err(daemon_not_running_error())
             }
         }
-        Err(e) => Err(e.into()),
+        Err(e) => Err(super::logs::task_error(e)),
     }
 }
 
@@ -1109,7 +1109,10 @@ async fn invoke_local(
     let plugin_id = plugin_ref::resolve(&plugin_id, &loaded_ids(&kernel))?;
     let id =
         PluginId::from_str(&plugin_id).map_err(|e| anyhow::anyhow!("invalid plugin id: {e}"))?;
-    let output = kernel.invoke(&id, &input_bytes, timeout_ms).await?;
+    let output = kernel
+        .invoke(&id, &input_bytes, timeout_ms)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", super::logs::escape_controls(&e.to_string())))?;
     sink.write(&output)
 }
 

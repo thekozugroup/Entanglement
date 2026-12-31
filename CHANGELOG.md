@@ -25,11 +25,14 @@ Daemon and configuration
 - Update `entangle` and `entangled` together. Every RPC connection presents the token from `<socket>.token`, raw socket clients included. `security set-max-tier` and `config reload` do not change the tier ceiling of an older daemon (`ENTANGLE-E0877`).
 - A state file that is a symbolic link to a missing file counts as a file that cannot be read, not as an absent one. With such a `config.toml` the daemon does not start; such a trust file denies what it governs.
 - The daemon removes the access of the group and of others from its state directory when it starts, and logs that. If another user needs to read that directory, change this before you update.
+- The daemon checks the whole `config.toml` when it starts, and does not start with one that `entangle config validate` refuses. Run that command before you restart the daemon.
+- The home directory is `HOME`, or without it the one in the password database. A `HOME` that is not an absolute path is an error, and the socket is no longer looked for in the runtime directory.
 - `entangle keyring` commands do not change a keyring that belongs to another user, also not as root (`ENTANGLE-E0439`), because its owner could not read the new file. For a system service, run the command as the user of the service.
 
 Commands and scripts
 - `entangle plugins invoke` prints the output itself, without the `output: ` prefix.
 - `ENTANGLE_ALLOW_LOCAL` turns the local fallback on only for `1`, `true`, `yes` or `on`.
+- `entangle agent run --config <file>` fails if the file does not exist, for every agent.
 - Installing or loading an older version of a plugin needs `--allow-downgrade`. A hot reload that adds capabilities or raises the tier needs consent (`--accept-new-capabilities`).
 
 Agents
@@ -133,9 +136,14 @@ Tokens
 - Trusted peers stay in the worker pool, and `[scheduler] peers` enter it. A change of the online tailnet nodes starts a discovery round.
 - Unloading a plugin and lowering the tier ceiling stop calls that still run after the drain time (default 10 s, `--drain-timeout`; `ENTANGLE-E0874`). The daemon saves a new ceiling before it applies it.
 - A second daemon on the same socket or state directory is refused (`ENTANGLE-E0868`); the message names the process and the socket of the one that runs. `entangled status` gives up after 5 s (`E0873`).
-- RPC requests have a size limit per method (`ENTANGLE-E0604`; 64 KiB except for `plugins/invoke` and `compute/dispatch`). Error replies carry the error code in `error.data`.
-- A connection to the RPC socket has 10 s to present its token, and counts towards the limit of 128 clients only after that.
-- `security set-max-tier` and `config reload` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`).
+- RPC requests have a size limit per method (`ENTANGLE-E0604`): about 64 MiB for `plugins/invoke` and `compute/dispatch`, 1 MiB for `security/apply-max-tier`, 64 KiB for the others. The daemon holds at most 4 requests over 64 KiB at a time (`ENTANGLE-E0606`). A request id that is a string may have at most 1024 bytes. Error replies carry the error code in `error.data`.
+- A connection to the RPC socket has 10 s to present its token, and counts towards the limit of 128 clients only after that. The daemon closes a connection whose client takes no byte of its reply for 60 s.
+- The daemon loads the plugins of its last run again before it accepts connections from peers. If it cannot open its RPC socket, it ends with status 1 and the reason.
+- `entangle compute stream` uses only direct addresses while a daemon with the same identity runs, because a relay serves one connection per node.
+- `entangle mesh peers` and `entangle peers list` show the trust of each peer, and tell a revoked peer from an unpaired one.
+- `entangle init` says when the daemon must be restarted, and `entangle doctor` compares the transports of the running daemon with `config.toml`.
+- An `entangle` command whose output is no longer read (`entangle ... | head -1`) ends without a message, with status 141.
+- `security set-max-tier`, `config reload` and `plugins disable` wait for a daemon that is starting, and change nothing if a daemon runs that they cannot ask (`ENTANGLE-E0879`). `entangle uninstall --purge` refuses while a daemon uses `~/.entangle` (`E0890`).
 - When a peer is revoked or removed, its open iroh connection takes no new request, and is closed about 3 s after its running work has ended.
 - `entangle doctor` checks the whole `config.toml`, peer trust, the daemon's user and the agent sandbox. The daemon warns when it runs as root.
 - `entangle version` prints the exact Wasmtime version.
@@ -149,6 +157,9 @@ Tokens
 - mDNS announces the bound address and follows interface changes; bad records are rejected; old sightings are removed. Advertised memory respects the cgroup limit.
 - Streams: output that the executor sent before it closed the connection is delivered. Calls that read the next chunk, send input or finish input no longer wait forever when the stream ends at the same moment.
 - Changes to `config.toml` or the keyring made at the same time are all kept.
+- `security set-max-tier` does not write a `config.toml` that the daemon would refuse (`ENTANGLE-E0882`).
+- After a daemon was killed, every command treats its socket like that of a stopped daemon.
+- `entangle plugins new` names the toolchain that the new project needs.
 - A native plugin with `host.docker-socket` starts when Docker is not running.
 - The `quickstart` sample input is valid, and a failed invocation fails the command.
 - The daemon binds its RPC socket before other tasks start. `[runtime] bus_capacity = 0` is refused instead of causing a panic.

@@ -184,6 +184,34 @@ fn the_holder_of_a_lock_can_leave_a_note() {
     }
 }
 
+/// Root works on the state directory of another user: that user can open the
+/// lock file afterwards. A symbolic link there gives away no other file.
+#[test]
+fn a_lock_file_that_root_creates_belongs_to_the_owner_of_the_directory() {
+    const OTHER: u32 = 65534;
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    if std::os::unix::fs::chown(d.path(), Some(OTHER), Some(OTHER)).is_err() {
+        eprintln!("skipped: only root can give a directory to another user");
+        return;
+    }
+    let owner = |path: &Path| std::fs::metadata(path).unwrap().uid();
+
+    let state = d.path().join("state");
+    drop(FileLock::try_acquire(&state).unwrap().unwrap());
+    assert_eq!(owner(&lock_path(&state)), OTHER);
+    assert_eq!(mode_of(&lock_path(&state)), 0o600);
+
+    let existing = outside.path().join("existing");
+    std::fs::write(&existing, "").unwrap();
+    for target in [existing, outside.path().join("missing")] {
+        let state = d.path().join(target.file_name().unwrap());
+        symlink(&target, lock_path(&state)).unwrap();
+        drop(FileLock::acquire(&state).unwrap());
+        assert_eq!(owner(&target), 0, "{}", target.display());
+    }
+}
+
 /// Without the lock, two writers read the same old value and one change is
 /// lost.
 #[test]

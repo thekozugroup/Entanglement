@@ -225,6 +225,10 @@ fn parent_dir(path: &Path) -> &Path {
 /// The holder can leave a note in the lock file ([`FileLock::write_note`]) for
 /// whoever finds the lock held ([`read_lock_note`]). The note stays when the
 /// lock is released.
+///
+/// A lock file that root creates gets the owner of its directory: a command
+/// that root runs on the state directory of another user must not leave a
+/// lock file there that this user cannot open.
 #[derive(Debug)]
 pub struct FileLock {
     file: File,
@@ -274,14 +278,30 @@ pub fn lock_path(path: &Path) -> PathBuf {
 }
 
 fn open_lock_file(path: &Path) -> io::Result<File> {
-    create_private_dir(parent_dir(path))?;
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(lock_path(path))
+    let dir = parent_dir(path);
+    create_private_dir(dir)?;
+    let lock = lock_path(path);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).truncate(false).mode(0o600);
+    match options.open(&lock) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        opened => return opened,
+    }
+    // `create_new` follows no symlink, so only a file that this call created
+    // can change its owner.
+    match options.clone().create_new(true).open(&lock) {
+        Ok(file) => {
+            if let Ok(owner) = std::fs::metadata(dir) {
+                // Refused to anybody but root when the owner differs. The
+                // file then stays the caller's.
+                let _ = std::os::unix::fs::fchown(&file, Some(owner.uid()), Some(owner.gid()));
+            }
+            Ok(file)
+        }
+        // Another process created it in between, or it is a dangling symlink.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => options.create(true).open(&lock),
+        Err(e) => Err(e),
+    }
 }
 
 // ── Change detection ─────────────────────────────────────────────────────────

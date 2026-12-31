@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::net::{unix::OwnedReadHalf, UnixStream};
 
 /// Default connect timeout: 2 seconds. Short enough to fail fast in the CLI;
 /// long enough to tolerate a daemon that's just started up.
@@ -111,15 +111,38 @@ impl Client {
 
         // Authenticate the connection first (see [`crate::auth`]). Without a
         // readable token nothing is sent and the daemon refuses the request.
-        if let Some(token) = crate::auth::read_token(&self.socket_path) {
-            wr.write_all(crate::auth::auth_line(&token).as_bytes())
-                .await?;
+        let sent = async {
+            if let Some(token) = crate::auth::read_token(&self.socket_path) {
+                wr.write_all(crate::auth::auth_line(&token).as_bytes())
+                    .await?;
+                wr.write_all(b"\n").await?;
+            }
+            wr.write_all(line.as_bytes()).await?;
             wr.write_all(b"\n").await?;
+            wr.flush().await
         }
-        wr.write_all(line.as_bytes()).await?;
-        wr.write_all(b"\n").await?;
-        wr.flush().await?;
+        .await;
+        match sent {
+            Ok(()) => self.read_response(rd, id).await,
+            // The daemon refuses some requests before it has read them to the
+            // end (no token, too long) and closes the connection. Its answer
+            // is still there to read and says why; the write error does not.
+            Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => {
+                match self.read_response::<R>(rd, id).await {
+                    Err(refusal @ RpcError::Rpc { .. }) => Err(refusal),
+                    _ => Err(e.into()),
+                }
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
 
+    /// Read one response line and decode it as the answer to request `id`.
+    async fn read_response<R: DeserializeOwned>(
+        &self,
+        rd: OwnedReadHalf,
+        id: u64,
+    ) -> Result<R, RpcError> {
         let resp_line = match self.max_response_bytes {
             None => BufReader::new(rd)
                 .lines()

@@ -683,3 +683,52 @@ fn allow_local_variable_must_say_yes() {
         assert!(err.contains("--plugin-dir"), "{on:?}: {err}");
     }
 }
+
+/// The text of a refusal can come from another node or a plugin. It is shown
+/// without control sequences, which the terminal would run, and for a task on
+/// one line. (Other errors, of a manifest for example, have several lines.)
+#[test]
+fn text_from_another_node_cannot_control_the_terminal() {
+    use std::io::{BufRead, BufReader, Write};
+    let id = "0123456789abcdef0123456789abcdef/demo@0.1.0";
+    for (args, method, line_break) in [
+        (vec!["compute", "dispatch", id], "compute/dispatch", r"\n"),
+        (vec!["plugins", "invoke", id], "plugins/invoke", r"\n"),
+        (vec!["plugins", "list"], "plugins/list", "\n"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let dot = tmp.path().join(".entangle");
+        std::fs::create_dir_all(&dot).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(dot.join("sock")).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let mut reply = serde_json::json!({"jsonrpc": "2.0", "id": request["id"]});
+                if request["method"] == method {
+                    reply["error"] = serde_json::json!({
+                        "code": -32000,
+                        "message": "ENTANGLE-E0403: peer x: \r\u{1b}[2K\u{1b}]0;t\u{7}\nok: finished",
+                    });
+                } else {
+                    reply["result"] = serde_json::json!({ "plugins": [id] });
+                }
+                writeln!(&stream, "{reply}").unwrap();
+            }
+        });
+        let out = entangle(&tmp).args(args).assert().failure();
+        let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+        assert!(
+            !stderr.chars().any(|c| c.is_control() && c != '\n'),
+            "{stderr:?}"
+        );
+        assert!(
+            stderr.contains(&format!(
+                r"peer x: \r\u{{1b}}[2K\u{{1b}}]0;t\u{{7}}{line_break}ok: finished"
+            )),
+            "{stderr:?}"
+        );
+    }
+}

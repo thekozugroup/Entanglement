@@ -163,6 +163,34 @@ async fn max_response_bytes_refuses_an_oversized_reply() {
     assert_eq!(out.output, vec![1, 2, 3, 4, 5, 6, 7, 8]);
 }
 
+/// A server that closes before it has read a request to its end: its answer is
+/// reported if there is one, and otherwise that the connection broke.
+#[tokio::test]
+async fn the_answer_to_a_request_that_was_cut_off_is_reported() {
+    const REFUSAL: &[u8] =
+        b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,\"message\":\"unauthorized\"}}\n";
+    for answer in [REFUSAL, b""] {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cut.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(answer).await.unwrap();
+        });
+        // More than the buffers of a socket hold.
+        let input = vec![7; 4_000_000];
+        let err = Client::new(&sock)
+            .plugins_invoke("p", input, 1000)
+            .await
+            .unwrap_err();
+        if answer.is_empty() {
+            assert!(matches!(&err, RpcError::Io(_)), "{err}");
+        } else {
+            assert!(matches!(&err, RpcError::Rpc { code: -32001, .. }), "{err}");
+        }
+    }
+}
+
 /// A request over the daemon's limit for its method is not sent.
 #[tokio::test]
 async fn an_oversized_request_is_refused_before_it_is_sent() {

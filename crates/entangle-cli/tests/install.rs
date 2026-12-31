@@ -421,21 +421,93 @@ fn claude_codes_own_app_state_is_not_reported_as_changed() {
     );
 }
 
-/// `--purge` is refused while a daemon answers on `~/.entangle/sock`, and
-/// nothing is deleted.
+/// `--purge` is refused while anything listens on `~/.entangle/sock`, whatever
+/// it answers, and nothing is deleted. A daemon closes the connection of
+/// another user (root, with this HOME) without a word, and one of another
+/// build can answer in a way that this build does not accept.
 #[test]
 fn purge_is_refused_while_the_daemon_is_running() {
+    use std::io::Write;
+    for answer in [
+        None,
+        Some(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"stub"}}"#),
+        Some(r#"{"jsonrpc":"2.0","id":77,"result":{}}"#),
+        Some("not json"),
+    ] {
+        let env = Env::new();
+        env.cmd().args(["init", "--headless"]).assert().success();
+        let listener = std::os::unix::net::UnixListener::bind(env.dot().join("sock")).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if let Some(answer) = answer {
+                    let _ = writeln!(stream.unwrap(), "{answer}");
+                }
+            }
+        });
+        env.cmd()
+            .args(["uninstall", "--purge", "--yes"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("ENTANGLE-E0890"))
+            .stderr(predicate::str::contains("a running daemon"));
+        assert!(
+            env.dot().join("identity.key").exists(),
+            "deleted with {answer:?}"
+        );
+    }
+}
+
+/// A daemon that serves another `--socket`, or that has not opened its socket
+/// yet, holds the lock of the directory.
+#[test]
+fn purge_is_refused_while_a_daemon_holds_the_directory() {
     let env = Env::new();
     env.cmd().args(["init", "--headless"]).assert().success();
-    // A process that listens on the socket is a daemon, whatever it answers.
-    let _daemon = std::os::unix::net::UnixListener::bind(env.dot().join("sock")).unwrap();
+    let daemon = entangle_fsutil::FileLock::try_acquire(&env.dot().join("sock"))
+        .unwrap()
+        .expect("nobody else has it");
     env.cmd()
         .args(["uninstall", "--purge", "--yes"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("ENTANGLE-E0890"))
-        .stderr(predicate::str::contains("the daemon is running"));
+        .stderr(predicate::str::contains("ENTANGLE-E0890"));
     assert!(env.dot().join("identity.key").exists(), "nothing deleted");
+
+    // A socket and a lock file that a dead daemon left do not matter.
+    drop(daemon);
+    drop(std::os::unix::net::UnixListener::bind(env.dot().join("sock")).unwrap());
+    env.cmd()
+        .args(["uninstall", "--purge", "--yes"])
+        .assert()
+        .success();
+    assert!(!env.dot().exists());
+}
+
+/// Root runs the purge with the HOME of a user and does not confirm it, or it
+/// is refused. The lock file that stays must not keep the user's daemon from
+/// starting.
+#[test]
+fn a_purge_by_root_that_deletes_nothing_leaves_a_lock_the_user_can_open() {
+    use std::os::unix::fs::{chown, MetadataExt as _};
+    const USER: u32 = 65534;
+    for listening in [false, true] {
+        let env = Env::new();
+        std::fs::create_dir(env.dot()).unwrap();
+        if chown(env.dot(), Some(USER), Some(USER)).is_err() {
+            eprintln!("skipped: only root can give a directory to another user");
+            return;
+        }
+        let _daemon = listening
+            .then(|| std::os::unix::net::UnixListener::bind(env.dot().join("sock")).unwrap());
+        env.cmd()
+            .args(["uninstall", "--purge"])
+            .write_stdin("no\n")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("ENTANGLE-E0890"));
+        let lock = std::fs::metadata(env.dot().join("sock.lock")).unwrap();
+        assert_eq!(lock.uid(), USER, "listening: {listening}");
+    }
 }
 
 /// `install --headless` with neither wrapper flag installs no wrappers and

@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
 use clap::Args;
+use entangle_bin::ownership::DaemonLock;
 use serde::{Deserialize, Serialize};
 
 use crate::cmd::ui::{Prompter, Style};
@@ -563,18 +564,42 @@ fn purge_target() -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Make sure that no daemon uses `~/.entangle`, and that none starts until the
+/// returned lock is dropped. Only a socket that is missing or refuses
+/// connections, with a lock that is free, means that no daemon runs; what a
+/// listening program answers does not matter. `None` without a directory,
+/// which locking would create.
+async fn lock_out_the_daemon(dir: &Path) -> Result<Option<DaemonLock>> {
+    if !dir.exists() {
+        return Ok(None);
+    }
+    match DaemonLock::for_socket(&entangle_rpc::Client::default_socket()).await {
+        Ok(lock) => Ok(Some(lock)),
+        Err(e) => match e.holder() {
+            Some(holder) => bail!(
+                "ENTANGLE-E0890: {} is used by {holder}; stop it first (e.g. `systemctl stop \
+                 entangled`), then re-run `entangle uninstall --purge`. Nothing was changed.",
+                dir.display()
+            ),
+            None => bail!(
+                "ENTANGLE-E0890: refusing to purge {}: it is not known whether a daemon uses it \
+                 ({e}). Nothing was changed.",
+                dir.display()
+            ),
+        },
+    }
+}
+
 /// `entangle uninstall`.
 pub async fn run_uninstall(a: UninstallArgs) -> Result<i32> {
     let st = Style::stdout();
-    if a.purge && crate::daemon::is_in_use().await {
-        bail!(
-            "ENTANGLE-E0890: the daemon is running; stop it first (e.g. `systemctl stop \
-             entangled`), then re-run `entangle uninstall --purge`. Nothing was changed."
-        );
-    }
-    // Refuse a directory --purge would not really delete before changing
-    // anything else.
+    // Refuse a directory --purge would not really delete, or that a daemon
+    // uses, before changing anything else.
     let purge_dir = if a.purge { Some(purge_target()?) } else { None };
+    let _no_daemon = match &purge_dir {
+        Some(dir) => lock_out_the_daemon(dir).await?,
+        None => None,
+    };
 
     println!("{}", st.bold("[1/4] Shell wrappers"));
     // The rc blocks are always removed: they are what Entanglement wrote

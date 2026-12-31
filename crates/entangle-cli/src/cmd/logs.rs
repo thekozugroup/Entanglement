@@ -130,11 +130,30 @@ pub fn escape_controls(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// [`escape_controls`] for a message that may have several lines, such as an
-/// error with hints: its line breaks are kept.
+/// [`escape_controls`] for a text of several lines, which stay separate.
 pub fn escape_controls_in_lines(s: &str) -> String {
-    let lines: Vec<_> = s.split('\n').map(escape_controls).collect();
-    lines.join("\n")
+    s.split('\n')
+        .map(escape_controls)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The error of a call that runs a plugin or a task. Its text can come from
+/// the plugin or from another node, so it stays on one line.
+pub(crate) fn task_error(e: RpcError) -> anyhow::Error {
+    match e {
+        RpcError::Rpc {
+            code,
+            message,
+            data,
+        } => RpcError::Rpc {
+            code,
+            message: escape_controls(&message).into_owned(),
+            data,
+        },
+        e => e,
+    }
+    .into()
 }
 
 /// One line as text:

@@ -1,6 +1,7 @@
 //! `entangle agent {run,list}` — launch an AI coding agent behind the MCP
 //! gateway (spec §8.3).
 
+use crate::cmd::logs::escape_controls_in_lines as printable;
 use crate::cmd::{agent_consent, agent_sandbox, agent_state};
 use anyhow::{anyhow, bail, Context, Result};
 use camino::Utf8PathBuf;
@@ -517,13 +518,6 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         (Err(e), None) => eprintln!("warning: {}", printable(&e.to_string())),
     }
     outcome
-}
-
-/// Text that can hold names from the project's files, for the terminal: with
-/// control characters escaped, except the line ends of a longer message.
-fn printable(text: &str) -> String {
-    let lines: Vec<_> = text.split('\n').map(super::logs::escape_controls).collect();
-    lines.join("\n")
 }
 
 /// Delete old audit files and create the one of this session. Without it
