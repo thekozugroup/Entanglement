@@ -14,7 +14,7 @@ use entangle_mesh_iroh::{
 };
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
-use iroh::endpoint::{presets, ConnectOptions, QuicTransportConfig};
+use iroh::endpoint::{presets, ConnectOptions, QuicTransportConfig, WriteError};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 
 const TEST_DEADLINE: Duration = Duration::from_secs(30);
@@ -589,13 +589,23 @@ async fn early_data_of_a_stranger_is_bounded_and_not_read() {
     let served = echo(&server);
     let stranger = plain_endpoint().await;
     // An earlier connection leaves the ticket that early data needs.
-    let early = deadline("a ticket", async {
+    let (_early, mut send, _recv, taken) = deadline("early data", async {
         loop {
             let options = ConnectOptions::default();
             let to = plain_address(&server);
             let dialled = stranger.connect_with_opts(to, ALPN_SCHEDULER, options);
             match dialled.await.expect("dial").into_0rtt() {
-                Ok(early) => break early,
+                Ok(early) => {
+                    let Ok((mut send, recv)) = early.open_bi().await else {
+                        continue;
+                    };
+                    match send.write(&vec![0u8; 1 << 20]).await {
+                        Ok(taken) => break (early, send, recv, taken),
+                        // The refusal was there before the data.
+                        Err(WriteError::ConnectionLost(_)) => {}
+                        Err(e) => panic!("early data: {e}"),
+                    }
+                }
                 Err(connecting) => {
                     connecting.await.expect("handshake").closed().await;
                 }
@@ -603,8 +613,6 @@ async fn early_data_of_a_stranger_is_bounded_and_not_read() {
         }
     })
     .await;
-    let (mut send, _recv) = early.open_bi().await.expect("a stream");
-    let taken = send.write(&vec![0u8; 1 << 20]).await.expect("early data");
     assert!(taken <= 64 * 1024, "{taken} bytes were taken");
     // Nothing more is taken until the server closes the connection.
     let more = deadline("the refusal", send.write(&[0u8; 1024])).await;
