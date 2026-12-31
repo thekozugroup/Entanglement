@@ -116,8 +116,23 @@ pub const RESPONSE_OVERHEAD_BYTES: usize = 64 * 1024;
 
 /// The longest [`RemoteOutcome::Err`] message an executor sends; a longer one
 /// (a plugin chooses the text of its errors) is cut, so that every refusal
-/// fits the [`response_cap`] of every task.
+/// fits the [`response_cap`] of every task. [`decode_response`] cuts it too:
+/// the other node need not keep to the limit.
 pub const MAX_ERROR_MESSAGE_BYTES: usize = 16 * 1024;
+
+/// Cut `message` to [`MAX_ERROR_MESSAGE_BYTES`].
+fn cut_error_message(message: &mut String) {
+    const CUT: &str = "... (cut)";
+    if message.len() > MAX_ERROR_MESSAGE_BYTES {
+        let mut end = MAX_ERROR_MESSAGE_BYTES - CUT.len();
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        message.truncate(end);
+        message.push_str(CUT);
+        message.shrink_to_fit();
+    }
+}
 
 /// The byte after the version in a [`running_frame`]. No [`RemoteOutcome`]
 /// starts with it, so the frame can never be taken for an answer.
@@ -403,15 +418,7 @@ impl RemoteTaskResponse {
     /// to [`MAX_ERROR_MESSAGE_BYTES`].
     pub fn err(code: RemoteErrorCode, message: impl Into<String>) -> Self {
         let mut message = message.into();
-        if message.len() > MAX_ERROR_MESSAGE_BYTES {
-            const CUT: &str = "... (cut)";
-            let mut end = MAX_ERROR_MESSAGE_BYTES - CUT.len();
-            while !message.is_char_boundary(end) {
-                end -= 1;
-            }
-            message.truncate(end);
-            message.push_str(CUT);
-        }
+        cut_error_message(&mut message);
         Self {
             v: WIRE_VERSION,
             outcome: RemoteOutcome::Err { code, message },
@@ -804,6 +811,9 @@ pub fn decode_response(
         }
     }
     reject_trailing(rest)?;
+    if let RemoteOutcome::Err { message, .. } = &mut resp.outcome {
+        cut_error_message(message);
+    }
     Ok(resp)
 }
 
@@ -1309,6 +1319,27 @@ mod tests {
             RemoteOutcome::Err { message, .. } => {
                 assert!(message.len() <= MAX_ERROR_MESSAGE_BYTES);
                 assert!(message.ends_with("\u{e9}... (cut)"));
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// Another node may send a longer text than this one would.
+    #[test]
+    fn a_long_error_message_from_another_node_is_cut() {
+        let resp = RemoteTaskResponse {
+            v: WIRE_VERSION,
+            outcome: RemoteOutcome::Err {
+                code: RemoteErrorCode::Execution,
+                message: "x".repeat(MAX_ERROR_MESSAGE_BYTES + 1),
+            },
+            component: None,
+        };
+        let bytes = encode_response(&resp).expect("encode");
+        match decode_response(&bytes, 0).expect("decodes").outcome {
+            RemoteOutcome::Err { message, .. } => {
+                assert_eq!(message.len(), MAX_ERROR_MESSAGE_BYTES);
+                assert!(message.ends_with("... (cut)"));
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
