@@ -13,6 +13,10 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 /// On-disk TOML envelope.  Uses `[[peer]]` array-of-tables for readability.
+/// The smallest step by which [`PeerStore::record_last_seen`] moves
+/// `last_seen_at`.
+pub const LAST_SEEN_STEP_SECS: u64 = 300;
+
 #[derive(Default, Serialize, Deserialize)]
 struct DiskFormat {
     #[serde(default, rename = "peer")]
@@ -193,17 +197,53 @@ impl PeerStore {
     ///
     /// No-ops (without error) if the peer is not in the store.
     pub fn touch_last_seen(&self, peer_id: &PeerId) -> Result<(), PeerStoreError> {
-        self.locked_mutate(|map| {
-            if let Some(entry) = map.get_mut(peer_id) {
-                entry.last_seen_at = Some(
-                    SystemTime::now()
-                        .duration_since(SystemTime::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0),
-                );
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.record_last_seen(&[(*peer_id, now)]).map(drop)
+    }
+
+    /// Move `last_seen_at` forward for each `(peer, Unix seconds)` given, and
+    /// return how many entries changed. An entry moves only by at least
+    /// [`LAST_SEEN_STEP_SECS`], so that a peer in constant contact does not
+    /// have the file rewritten all the time. Peers that are not in the store
+    /// are left out. A file with an entry that does not load is left as it
+    /// is, because writing it again would drop that entry.
+    pub fn record_last_seen(&self, seen: &[(PeerId, u64)]) -> Result<usize, PeerStoreError> {
+        fn apply(map: &mut PeerMap, seen: &[(PeerId, u64)]) -> usize {
+            let mut changed = 0;
+            for (peer_id, at) in seen {
+                if let Some(entry) = map.get_mut(peer_id) {
+                    let due = entry
+                        .last_seen_at
+                        .map_or(true, |old| *at >= old.saturating_add(LAST_SEEN_STEP_SECS));
+                    if due {
+                        entry.last_seen_at = Some(*at);
+                        changed += 1;
+                    }
+                }
             }
-            Ok(())
-        })
+            changed
+        }
+        let path = match &*self.backing {
+            Backing::Memory(map) => return Ok(apply(Arc::make_mut(&mut map.write()), seen)),
+            Backing::File(file) => file.path(),
+        };
+        // Without the lock first: most calls change nothing.
+        if apply(&mut (*self.current_or_deny()).clone(), seen) == 0 {
+            return Ok(0);
+        }
+        let _lock = FileLock::acquire(path)?;
+        let mut loaded = load(path)?;
+        if !loaded.skipped.is_empty() {
+            return Ok(0);
+        }
+        let changed = apply(&mut loaded.map, seen);
+        if changed > 0 {
+            save_map(path, &loaded.map)?;
+        }
+        Ok(changed)
     }
 
     // ------------------------------------------------------------------
@@ -328,6 +368,36 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
+
+    #[test]
+    fn last_seen_moves_forward_in_steps_and_keeps_entries_that_do_not_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let store = PeerStore::open(&path).unwrap();
+        let peer = make_peer(1, "a");
+        let id = peer.peer_id;
+        store.add(peer).unwrap();
+        let at = |store: &PeerStore| store.get(&id).unwrap().last_seen_at;
+        assert_eq!(store.record_last_seen(&[(id, 10_000)]).unwrap(), 1);
+        for too_soon in [9_000, 10_000 + LAST_SEEN_STEP_SECS - 1] {
+            assert_eq!(store.record_last_seen(&[(id, too_soon)]).unwrap(), 0);
+        }
+        assert_eq!(at(&PeerStore::open(&path).unwrap()), Some(10_000));
+        let next = 10_000 + LAST_SEEN_STEP_SECS;
+        assert_eq!(store.record_last_seen(&[(id, next)]).unwrap(), 1);
+        assert_eq!(at(&store), Some(next));
+
+        // An entry whose key does not match its id is skipped on load.
+        let mut bad = make_peer(2, "b");
+        bad.public_key_hex = hex::encode([3u8; 32]);
+        let mut map = load(&path).unwrap().map;
+        map.insert(bad.peer_id, bad);
+        save_map(&path, &map).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let store = PeerStore::open(&path).unwrap();
+        assert_eq!(store.record_last_seen(&[(id, next * 2)]).unwrap(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
 
     #[test]
     fn empty_store_is_empty() {

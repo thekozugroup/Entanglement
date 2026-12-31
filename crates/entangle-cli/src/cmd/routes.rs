@@ -17,6 +17,7 @@ use std::fmt::Write as _;
 
 use entangle_rpc::methods::{DiagMeshParams, DiagMeshResult};
 use entangle_rpc::{Client as RpcClient, RpcError};
+use entangle_types::peer_id::PeerId;
 use serde::Serialize;
 
 /// What the output says about bridging.
@@ -39,6 +40,11 @@ pub struct RouteRow {
     pub display_name: String,
     /// Short fingerprint of its key, when known.
     pub fingerprint: Option<String>,
+    /// `trusted` or `observer`.
+    pub trust: String,
+    /// Seconds since this node last heard from it: an answered request, its
+    /// capability report, or `last_seen_at` in `peers.toml`.
+    pub last_seen_secs: Option<u64>,
     /// This node's transports that know a path to it **and** that the
     /// router would use for it (`local`, `iroh`, `tailscale`); with
     /// `--probe`, only those that answered. Without it, a transport counts
@@ -79,6 +85,8 @@ pub struct RoutesReport {
     pub label: String,
     /// This node's peer id, when known.
     pub peer_id: Option<String>,
+    /// Short fingerprint of this node's key, when known.
+    pub fingerprint: Option<String>,
     /// `[mesh] transports`.
     pub transports_configured: Vec<String>,
     /// Transports actually running (`None` when the daemon is not running).
@@ -256,10 +264,19 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                     tailnet,
                 )
             };
+            // The record of the router and the age of the report are both
+            // times at which the peer answered.
+            let report_age = p.worker.as_ref().and_then(|w| w.report_age_secs);
+            let last_seen_secs = [route.last_used_secs, report_age]
+                .into_iter()
+                .flatten()
+                .min();
             RouteRow {
                 peer_id: p.peer_id.clone(),
                 display_name: p.display_name.clone(),
                 fingerprint: fingerprint_of(keys, &p.peer_id),
+                trust: p.trust.clone(),
+                last_seen_secs,
                 reachable,
                 configured,
                 last_try_failed,
@@ -277,6 +294,7 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
     RoutesReport {
         label: r.local_display_name.clone(),
         peer_id: Some(r.local_peer_id.clone()),
+        fingerprint: None,
         transports_configured: r.transports_configured.clone(),
         transports_running: Some(r.transports_active.clone()),
         daemon_running: true,
@@ -309,6 +327,12 @@ pub fn offline(
             };
             RouteRow {
                 fingerprint: fingerprint_of(&keys, &id),
+                trust: if p.trust.may_execute() {
+                    "trusted".into()
+                } else {
+                    "observer".into()
+                },
+                last_seen_secs: None,
                 peer_id: id,
                 display_name: p.display_name.clone(),
                 reachable: Vec::new(),
@@ -328,11 +352,47 @@ pub fn offline(
     RoutesReport {
         label,
         peer_id,
+        fingerprint: None,
         transports_configured: configured,
         transports_running: None,
         daemon_running: false,
         peers: rows,
         bridging: NO_BRIDGING,
+    }
+}
+
+/// Add what only this side has: `last_seen_at` of `peers.toml`, which
+/// outlives a restart of the daemon, and the fingerprint of this node's key
+/// (only when the key belongs to the node the report is about). `now` is in
+/// Unix seconds.
+pub fn add_local(
+    report: &mut RoutesReport,
+    peers: &[entangle_peers::TrustedPeer],
+    own_key: Option<&[u8; 32]>,
+    now: u64,
+) {
+    report.fingerprint = own_key
+        .filter(|key| {
+            report.peer_id.as_deref() == Some(&*PeerId::from_public_key_bytes(key).to_hex())
+        })
+        .map(|key| entangle_pairing::ShortFingerprint::from_public_key(key).to_string());
+    for row in &mut report.peers {
+        let stored = peers
+            .iter()
+            .find(|p| p.peer_id.to_hex() == row.peer_id)
+            .and_then(|p| p.last_seen_at)
+            .map(|at| now.saturating_sub(at));
+        row.last_seen_secs = [row.last_seen_secs, stored].into_iter().flatten().min();
+    }
+}
+
+/// An age in the largest unit that is at least one.
+fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{secs}s ago"),
+        60..=3599 => format!("{}m ago", secs / 60),
+        3600..=86_399 => format!("{}h ago", secs / 3600),
+        _ => format!("{}d ago", secs / 86_400),
     }
 }
 
@@ -348,7 +408,10 @@ pub fn render_text(r: &RoutesReport) -> String {
     };
     let rows: Vec<[String; 5]> = std::iter::once([
         format!("{}  (this node)", r.label),
-        String::new(),
+        r.fingerprint
+            .clone()
+            .or_else(|| r.peer_id.clone())
+            .unwrap_or_else(|| "-".into()),
         r.transports_running
             .as_deref()
             .map_or_else(|| list(&r.transports_configured), list),
@@ -380,10 +443,18 @@ pub fn render_text(r: &RoutesReport) -> String {
         } else {
             "NOT REACHABLE".to_owned()
         };
-        let last = match (&p.last_used, p.last_used_secs) {
-            (Some(t), Some(s)) => format!("{s}s ago ({t})"),
-            (Some(t), None) => t.clone(),
-            _ => "-".into(),
+        // Nothing marks a device as a control surface; an observer is the
+        // kind of peer that hosts no work for this node.
+        let reach = if p.trust == "observer" {
+            format!("{reach} (observer)")
+        } else {
+            reach
+        };
+        // The transport is named when the age is that of its contact.
+        let last = match (p.last_seen_secs, &p.last_used) {
+            (Some(s), Some(t)) if p.last_used_secs == Some(s) => format!("{} ({t})", ago(s)),
+            (Some(s), _) => ago(s),
+            (None, _) => "-".into(),
         };
         [
             name,
@@ -399,7 +470,7 @@ pub fn render_text(r: &RoutesReport) -> String {
         "FINGERPRINT",
         "TRANSPORT(S) REACHABLE",
         "PICKS",
-        "LAST USED",
+        "LAST SEEN",
     ];
     let mut w = header.map(str::len);
     for row in &rows {
@@ -468,7 +539,11 @@ pub async fn run(json: bool, probe: bool, timeout_ms: u64) -> anyhow::Result<()>
         .map(|p| (p.peer_id.to_hex(), p.public_key_hex.clone()))
         .collect();
     let client = RpcClient::new(RpcClient::default_socket());
-    let report = match client
+    let own_key = std::fs::read_to_string(crate::config::identity_path())
+        .ok()
+        .and_then(|pem| entangle_signing::IdentityKeyPair::from_pem(&pem).ok())
+        .map(|kp| *kp.public().as_bytes());
+    let mut report = match client
         .diag_mesh(DiagMeshParams {
             probe,
             probe_timeout_ms: timeout_ms,
@@ -478,13 +553,7 @@ pub async fn run(json: bool, probe: bool, timeout_ms: u64) -> anyhow::Result<()>
         Ok(r) => from_diag(&r, &keys),
         Err(RpcError::DaemonNotRunning(_)) => {
             let cfg = entangle_bin::config::load_config(&crate::config::config_path())?;
-            let peer_id = std::fs::read_to_string(crate::config::identity_path())
-                .ok()
-                .and_then(|pem| entangle_signing::IdentityKeyPair::from_pem(&pem).ok())
-                .map(|kp| {
-                    entangle_types::peer_id::PeerId::from_public_key_bytes(kp.public().as_bytes())
-                        .to_hex()
-                });
+            let peer_id = own_key.map(|key| PeerId::from_public_key_bytes(&key).to_hex());
             offline(
                 crate::config::device_label(),
                 peer_id,
@@ -494,6 +563,10 @@ pub async fn run(json: bool, probe: bool, timeout_ms: u64) -> anyhow::Result<()>
         }
         Err(e) => return Err(e.into()),
     };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    add_local(&mut report, &peers, own_key.as_ref(), now);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -744,6 +817,44 @@ mod tests {
         d.peers[0].route.as_mut().unwrap().last_used = None;
         let r = from_diag(&d, &HashMap::new());
         assert_eq!(r.peers[0].reachable, ["iroh"]);
+    }
+
+    #[test]
+    fn last_seen_this_nodes_fingerprint_and_observers_are_shown() {
+        let key = [7u8; 32];
+        let peer_key = [8u8; 32];
+        let id = PeerId::from_public_key_bytes(&peer_key);
+        let mut stored =
+            entangle_peers::TrustedPeer::new(id, hex::encode(peer_key), "bob".to_owned());
+        stored.last_seen_at = Some(1_000);
+        let mut d = sample(&["tailscale"], &["tailscale"]);
+        d.local_peer_id = PeerId::from_public_key_bytes(&key).to_hex();
+        d.peers = vec![peer(&id.to_hex(), "bob", vec![("tailscale", None)], &[])];
+        d.peers[0].trust = "observer".into();
+        d.peers[0].route = None;
+
+        // Only the stored time is known.
+        let mut r = from_diag(&d, &HashMap::new());
+        add_local(&mut r, &[stored.clone()], Some(&key), 1_000 + 12 * 60);
+        assert_eq!(r.peers[0].last_seen_secs, Some(720));
+        let own = entangle_pairing::ShortFingerprint::from_public_key(&key).to_string();
+        assert_eq!(r.fingerprint.as_deref(), Some(own.as_str()));
+        let text = render_text(&r);
+        for needle in ["LAST SEEN", "12m ago", "(observer)", own.as_str()] {
+            assert!(text.contains(needle), "missing {needle:?}:\n{text}");
+        }
+
+        // A report that is newer than the stored time counts; a key of
+        // another node is not shown as this node's.
+        d.peers[0].worker = Some(entangle_rpc::methods::DiagWorker {
+            report: "current".into(),
+            report_age_secs: Some(4),
+            ..Default::default()
+        });
+        let mut r = from_diag(&d, &HashMap::new());
+        add_local(&mut r, &[stored], Some(&peer_key), 2_000);
+        assert_eq!(r.peers[0].last_seen_secs, Some(4));
+        assert_eq!(r.fingerprint, None);
     }
 
     #[test]

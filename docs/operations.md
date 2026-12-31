@@ -3830,6 +3830,14 @@ JSON). When the last report question got no answer the row says
 until that question fails. The daemon asks an observer nothing, so only
 `--probe` shows an observer's address-book entry or sighting as reachable.
 
+The table also shows the short fingerprint of this node and of each peer, marks
+an observer with `(observer)` (nothing marks a device as a control surface),
+and has a `LAST SEEN` column: how long ago the peer last answered a request.
+The daemon writes that time to `last_seen_at` in `peers.toml`, in steps of at
+least 5 minutes, so it is still known after a restart and without a daemon.
+Requests that the peer sends to this node are not counted, and a `peers.toml`
+with an entry that does not load is not rewritten.
+
 Also: the transport the router tries
 first and the order, the transport last used, and — when none can reach it —
 a prescriptive hint: the
