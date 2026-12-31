@@ -1278,13 +1278,20 @@ impl Kernel {
     ///
     /// Emits [`LifecyclePhase::Activated`] before calling into the plugin and
     /// [`LifecyclePhase::Idled`] after it returns (whether or not it errors).
+    /// Dropping the future stops the plugin; the call is then counted as
+    /// `cancelled`, and `Idled` is emitted as well.
     pub async fn invoke(
         &self,
         plugin_id: &PluginId,
         input: &[u8],
         timeout_ms: u64,
     ) -> Result<Vec<u8>, RuntimeError> {
-        let started = Instant::now();
+        let mut recorder = InvocationRecorder {
+            kernel: self,
+            plugin_id,
+            started: Instant::now(),
+            done: false,
+        };
         let span = tracing::info_span!(
             "plugin.invoke",
             plugin = %plugin_id,
@@ -1302,21 +1309,7 @@ impl Kernel {
             entangle_observability::context::record_error(&span, &e.to_string());
         }
         drop(span);
-        if let Some(m) = &self.metrics {
-            // A call for an id that is not loaded must not mint a label
-            // value: it is filed under `unknown`.
-            let label = match &result {
-                Err(RuntimeError::NotLoaded(_)) => "unknown".to_owned(),
-                _ => m.labels.label(&plugin_id.to_string()),
-            };
-            let error = result.as_ref().err().map(ToString::to_string);
-            catalog::plugin_invocation(
-                &m.registry,
-                &label,
-                error.as_deref(),
-                started.elapsed().as_secs_f64(),
-            );
-        }
+        recorder.finish(&result);
         result
     }
 
@@ -1349,6 +1342,11 @@ impl Kernel {
             .ok_or_else(stopped)??;
 
         self.emit(plugin_id, effective_tier, LifecyclePhase::Activated);
+        let _idle = IdleOnDrop {
+            kernel: self,
+            plugin_id,
+            effective_tier,
+        };
         // The plugin call is contained (spec §2.1, `entangle_core::fault`):
         // a panic in host code it reaches — outside the broker's critical
         // sections — fails this call, whose store and instance are discarded
@@ -1370,7 +1368,7 @@ impl Kernel {
                 (PluginImpl::Wasm(_), None) => unreachable!("a wasm plugin has an instance"),
             }
         };
-        let result = match inflight.run(entangle_core::fault::contain(call)).await {
+        match inflight.run(entangle_core::fault::contain(call)).await {
             None => Err(stopped()),
             Some(contained) => contained.unwrap_or_else(|p| {
                 Err(RuntimeError::HostPanicked {
@@ -1378,10 +1376,7 @@ impl Kernel {
                     message: p.message,
                 })
             }),
-        };
-        self.emit(plugin_id, effective_tier, LifecyclePhase::Idled);
-
-        result
+        }
     }
 
     /// The sandbox plan a loaded native plugin runs under (`None` for wasm
@@ -2272,6 +2267,53 @@ fn parse_manifest(bytes: &[u8]) -> Result<(ValidatedManifest, Lifecycle), Runtim
     Ok((manifest, lifecycle))
 }
 
+/// Records one one-shot invocation's metrics exactly once: from
+/// [`InvocationRecorder::finish`] when it returns, or as `cancelled` when its
+/// future is dropped first.
+struct InvocationRecorder<'a> {
+    kernel: &'a Kernel,
+    plugin_id: &'a PluginId,
+    started: Instant,
+    done: bool,
+}
+
+impl InvocationRecorder<'_> {
+    fn finish(&mut self, result: &Result<Vec<u8>, RuntimeError>) {
+        self.done = true;
+        let Some(m) = &self.kernel.metrics else {
+            return;
+        };
+        // A call for an id that is not loaded must not mint a label value:
+        // it is filed under `unknown`.
+        let label = match result {
+            Err(RuntimeError::NotLoaded(_)) => "unknown".to_owned(),
+            _ => m.labels.label(&self.plugin_id.to_string()),
+        };
+        let error = result.as_ref().err().map(ToString::to_string);
+        catalog::plugin_invocation(
+            &m.registry,
+            &label,
+            error.as_deref(),
+            self.started.elapsed().as_secs_f64(),
+        );
+    }
+}
+
+impl Drop for InvocationRecorder<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if let Some(m) = &self.kernel.metrics {
+            catalog::plugin_invocation_cancelled(
+                &m.registry,
+                &m.labels.label(&self.plugin_id.to_string()),
+                self.started.elapsed().as_secs_f64(),
+            );
+        }
+    }
+}
+
 /// Records one stream-plugin invocation's metrics exactly once: from
 /// [`StreamRecorder::finish`] when the invocation returns, or as `cancelled`
 /// when its future is dropped first.
@@ -2333,8 +2375,8 @@ impl Drop for StreamRecorder<'_> {
     }
 }
 
-/// Publishes [`LifecyclePhase::Idled`] when dropped, so a stream future that
-/// is dropped mid-run still balances its `Activated`.
+/// Publishes [`LifecyclePhase::Idled`] when dropped, so an invocation whose
+/// future is dropped mid-run still balances its `Activated`.
 struct IdleOnDrop<'a> {
     kernel: &'a Kernel,
     plugin_id: &'a PluginId,
