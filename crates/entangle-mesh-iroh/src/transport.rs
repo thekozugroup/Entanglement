@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
-use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream};
+use iroh::endpoint::{
+    ConnectError, ConnectingError, Connection, ConnectionError, PathId, PortmapperConfig,
+    QuicTransportConfig, RecvStream, SendStream, TransportErrorCode,
+};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::admission::{
     refusal, Admitted, Gate, PeerAdmission, Slot, CLOSE_BUSY, CLOSE_IDLE, CLOSE_NOT_ALLOWED,
@@ -45,17 +48,28 @@ const STREAM_WINDOW: u32 = 1_250_000;
 /// is being read from receiving data.
 const CONNECTION_WINDOW: u32 = MAX_PEER_STREAMS * STREAM_WINDOW;
 
-/// The flow control of every connection, inbound and outbound. It bounds what
-/// one peer can make this node hold, whatever is read of it. Unidirectional
-/// streams and datagrams are not part of any protocol here and are refused.
+/// The same before the peer is known and allowed: a dialler can send data
+/// together with its first packets.
+const START_WINDOW: u32 = 64 * 1024;
+
+/// The flow control of every connection, inbound and outbound. Without
+/// limits of its own an endpoint accepts 100 streams of each kind and has no
+/// limit for all of them together. Unidirectional streams and datagrams are
+/// not part of any protocol here and are refused.
 fn flow_control() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(MAX_PEER_STREAMS.into())
         .max_concurrent_uni_streams(0u32.into())
         .stream_receive_window(STREAM_WINDOW.into())
-        .receive_window(CONNECTION_WINDOW.into())
+        .receive_window(START_WINDOW.into())
         .datagram_receive_buffer_size(None)
         .build()
+}
+
+/// Let the peer of `conn`, which is known and allowed, send as much as the
+/// protocols need.
+pub(crate) fn open_window(conn: &Connection) {
+    conn.set_receive_window(CONNECTION_WINDOW.into());
 }
 
 /// A live `mesh.iroh` transport.
@@ -194,38 +208,14 @@ impl MeshIroh {
         let secret = SecretKey::from_bytes(seed);
         let public_key = *secret.public().as_bytes();
 
-        let relay_mode = if !config.allow_derp_relay {
-            RelayMode::Disabled
-        } else if config.relay_urls.is_empty() {
-            RelayMode::Default
-        } else {
-            RelayMode::custom(config.relay_urls.iter().cloned())
-        };
-
-        let builder = Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .secret_key(secret)
-            .alpns(config.accepted_alpns())
-            .relay_mode(relay_mode)
-            .transport_config(flow_control())
-            // Replace iroh's default `0.0.0.0` + `[::]` sockets with exactly
-            // the address the operator configured, so `bind` means bind.
-            .clear_ip_transports()
-            .bind_addr(config.bind)
-            .map_err(|e| MeshIrohError::Bind {
-                bind: config.bind,
-                reason: e.to_string(),
-            })?;
-
-        let endpoint = builder.bind().await.map_err(|e| MeshIrohError::Bind {
-            bind: config.bind,
-            reason: e.to_string(),
-        })?;
+        let endpoint = bind_endpoint(&config, secret).await?;
 
         let peer_id = PeerId::from_public_key_bytes(&public_key);
         debug!(
             peer_id = %peer_id,
-            bind = %config.bind,
+            bound = ?endpoint.bound_sockets(),
             relay = config.allow_derp_relay,
+            port_mapping = config.port_mapping,
             alpn = %String::from_utf8_lossy(&config.alpn),
             extra_alpns = config.extra_alpns.len(),
             "mesh.iroh endpoint bound"
@@ -254,13 +244,18 @@ impl MeshIroh {
     ) -> Result<MeshConn, MeshIrohError> {
         let dialing = async {
             let addr = self.peer_addr(peer).await?;
-            self.endpoint
-                .connect(addr, alpn)
-                .await
-                .map_err(|e| MeshIrohError::Connect {
-                    peer: peer.peer_id,
-                    reason: e.to_string(),
-                })
+            let mut again = MAX_REPEATED_DIALS;
+            loop {
+                match self.endpoint.connect(addr.clone(), alpn).await {
+                    Err(e) if again > 0 && is_misplaced_token(&e) => again -= 1,
+                    dialled => {
+                        return dialled.map_err(|e| MeshIrohError::Connect {
+                            peer: peer.peer_id,
+                            reason: e.to_string(),
+                        })
+                    }
+                }
+            }
         };
         let conn = match timeout(self.config.connect_timeout, dialing).await {
             Ok(conn) => conn?,
@@ -281,6 +276,7 @@ impl MeshIroh {
                 conn.remote_peer_id()
             )));
         }
+        open_window(&conn.inner);
         Ok(conn)
     }
 
@@ -377,29 +373,160 @@ impl MeshIroh {
         &self.endpoint
     }
 
-    /// Where to dial `peer`. A host name is looked up now.
+    /// Where to dial `peer`. A host name is looked up now. The relay is
+    /// enough, so with one a name without an address is no error.
     async fn peer_addr(&self, peer: &IrohPeer) -> Result<EndpointAddr, MeshIrohError> {
         let id = iroh::EndpointId::from_bytes(&peer.public_key).map_err(|e| {
             MeshIrohError::Identity(format!("peer public key is not a valid Ed25519 point: {e}"))
         })?;
-        let hints = peer
-            .resolve_addrs()
-            .await
-            .map_err(|e| MeshIrohError::Connect {
-                peer: peer.peer_id,
-                reason: format!("{} cannot be looked up: {e}", peer.addr),
-            })?;
+        let failed = |reason| MeshIrohError::Connect {
+            peer: peer.peer_id,
+            reason,
+        };
+        let relay = peer.relay.as_ref().filter(|_| self.config.allow_derp_relay);
+        let hints = match peer.resolve_addrs(relay.is_some()).await {
+            Ok(hints) => hints,
+            Err(e) if relay.is_some() => {
+                debug!(peer = %peer.peer_id, addr = %peer.addr, error = %e, "mesh.iroh: no address found, dialling the relay only");
+                Vec::new()
+            }
+            Err(e) => return Err(failed(format!("{} cannot be looked up: {e}", peer.addr))),
+        };
+        let (usable, other): (Vec<_>, Vec<_>) = {
+            let bound = self.endpoint.bound_sockets();
+            let has_socket = |a: &SocketAddr| bound.iter().any(|b| b.is_ipv4() == a.is_ipv4());
+            hints.into_iter().partition(has_socket)
+        };
+        if let (true, None, Some(first)) = (usable.is_empty(), relay, other.first()) {
+            let family = if first.is_ipv6() { "IPv6" } else { "IPv4" };
+            return Err(failed(format!(
+                "its address {first} is {family}, and this endpoint has no {family} socket \
+                 (it is bound to {:?}; the daemon's addresses are set with [scheduler] bind)",
+                self.endpoint.bound_sockets()
+            )));
+        }
         let mut addr = EndpointAddr::new(id);
-        for hint in hints {
+        for hint in usable {
             addr = addr.with_ip_addr(hint);
         }
-        if self.config.allow_derp_relay {
-            if let Some(relay) = &peer.relay {
-                addr = addr.with_relay_url(relay.clone());
-            }
+        if let Some(relay) = relay {
+            addr = addr.with_relay_url(relay.clone());
         }
         Ok(addr)
     }
+}
+
+/// How often a dial is repeated after [`is_misplaced_token`].
+const MAX_REPEATED_DIALS: usize = 4;
+
+/// Whether a dial failed because the packet that proves this node's address
+/// reached the peer from another one of its addresses first. A dial sends its
+/// first packets to every known address of the peer, which can be from
+/// several addresses of this node, and the peer accepts the proof only from
+/// the one it was made for. Another dial may arrive in the right order.
+fn is_misplaced_token(e: &ConnectError) -> bool {
+    let (ConnectError::Connection { source, .. }
+    | ConnectError::Connecting {
+        source: ConnectingError::ConnectionError { source, .. },
+        ..
+    }) = e
+    else {
+        return false;
+    };
+    matches!(source, ConnectionError::ConnectionClosed(close)
+        if close.error_code == TransportErrorCode::INVALID_TOKEN)
+}
+
+/// Bind the iroh endpoint that `config` describes.
+async fn bind_endpoint(
+    config: &MeshIrohConfig,
+    secret: SecretKey,
+) -> Result<Endpoint, MeshIrohError> {
+    /// How often another port is tried when the one that was free for IPv4
+    /// is taken for IPv6.
+    const PORTS_TRIED: usize = 16;
+
+    let sockets = usable_sockets(config, has_ipv6());
+    let choose = sockets.len() > 1 && sockets.iter().all(|a| a.port() == 0);
+    let failed = |reason: String| MeshIrohError::Bind {
+        bind: sockets[0],
+        reason,
+    };
+    let mut tried = 1;
+    loop {
+        let mut sockets = sockets.clone();
+        if choose {
+            let port = std::net::UdpSocket::bind(sockets[0])
+                .and_then(|s| s.local_addr())
+                .map_err(|e| failed(e.to_string()))?
+                .port();
+            sockets.iter_mut().for_each(|a| a.set_port(port));
+        }
+        let builder = endpoint_builder(config, &sockets, secret.clone())?;
+        match builder.bind().await {
+            Ok(endpoint) => return Ok(endpoint),
+            Err(_) if choose && tried < PORTS_TRIED => tried += 1,
+            Err(e) => return Err(failed(e.to_string())),
+        }
+    }
+}
+
+/// The addresses to bind: those of `config`, without the IPv6 one if the
+/// machine has no IPv6 and there is an IPv4 one.
+fn usable_sockets(config: &MeshIrohConfig, ipv6: bool) -> Vec<SocketAddr> {
+    let mut sockets: Vec<_> = std::iter::once(config.bind)
+        .chain(config.also_bind)
+        .collect();
+    sockets.sort_by_key(SocketAddr::is_ipv6);
+    if !ipv6 && sockets[0].is_ipv4() {
+        sockets.retain(SocketAddr::is_ipv4);
+        if config.bind.is_ipv6() || config.also_bind.is_some() {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| info!("mesh.iroh: this machine has no IPv6, using IPv4 only"));
+        }
+    }
+    sockets
+}
+
+fn has_ipv6() -> bool {
+    std::net::UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, 0)).is_ok()
+}
+
+/// The iroh endpoint `config` describes, for `sockets`, not bound yet.
+fn endpoint_builder(
+    config: &MeshIrohConfig,
+    sockets: &[SocketAddr],
+    secret: SecretKey,
+) -> Result<iroh::endpoint::Builder, MeshIrohError> {
+    let relay_mode = if !config.allow_derp_relay {
+        RelayMode::Disabled
+    } else if config.relay_urls.is_empty() {
+        RelayMode::Default
+    } else {
+        RelayMode::custom(config.relay_urls.iter().cloned())
+    };
+    let port_mapping = if config.port_mapping {
+        // The default is on.
+        PortmapperConfig::default()
+    } else {
+        PortmapperConfig::Disabled
+    };
+    let mut builder = Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(secret)
+        .alpns(config.accepted_alpns())
+        .relay_mode(relay_mode)
+        .portmapper_config(port_mapping)
+        .transport_config(flow_control())
+        // Replace iroh's default `0.0.0.0` + `[::]` sockets with exactly
+        // the address the operator configured, so `bind` means bind.
+        .clear_ip_transports();
+    for addr in sockets {
+        builder = builder.bind_addr(*addr).map_err(|e| MeshIrohError::Bind {
+            bind: *addr,
+            reason: e.to_string(),
+        })?;
+    }
+    Ok(builder)
 }
 
 fn secret_seed(identity: &IdentityKeyPair) -> Result<[u8; 32], MeshIrohError> {
@@ -426,7 +553,9 @@ impl MeshTransport for MeshIroh {
     }
 
     fn local_addrs(&self) -> Vec<SocketAddr> {
-        self.endpoint.bound_sockets()
+        let mut bound = self.endpoint.bound_sockets();
+        bound.sort_by_key(SocketAddr::is_ipv6);
+        bound
     }
 
     async fn connect(&self, peer: &IrohPeer) -> Result<MeshConn, MeshIrohError> {
@@ -561,13 +690,22 @@ impl MeshConn {
     /// `error`, or the refusal the peer closed this connection with before
     /// it read anything.
     fn or_refusal(&self, error: MeshIrohError) -> MeshIrohError {
-        match self.inner.close_reason().as_ref().and_then(refusal) {
-            Some(reason) => MeshIrohError::Refused {
-                peer: self.remote_peer_id,
-                reason,
-            },
-            None => error,
-        }
+        or_refusal(&self.inner, self.remote_peer_id, error)
+    }
+
+    /// The refusal of the peer, if it arrives in the time that one needs.
+    ///
+    /// The handshake is over for the dialler before the peer has decided
+    /// whether to let it in, and nothing tells it that the peer has. So a
+    /// caller that would use another path instead waits here before it relies
+    /// on the connection: two round trips, at least 10 ms, at most 500 ms. A
+    /// refusal that takes longer is the error of the first stream operation
+    /// after it.
+    pub async fn refused_early(&self) -> Option<MeshIrohError> {
+        let round_trip = self.inner.rtt(PathId::ZERO).unwrap_or_default();
+        let wait = (2 * round_trip).clamp(Duration::from_millis(10), Duration::from_millis(500));
+        let closed = timeout(wait, self.inner.closed()).await.ok()?;
+        refused(self.remote_peer_id, &closed)
     }
 
     /// The ALPN this connection negotiated.
@@ -579,19 +717,18 @@ impl MeshConn {
     ///
     /// The peer learns of the stream when the first frame is sent on it.
     /// Frames are capped at the transport's per-frame cap; see
-    /// [`FramedStream`].
+    /// [`FramedStream`]. If the peer refuses this node, this or a later
+    /// operation on the stream fails with [`MeshIrohError::Refused`]; see
+    /// [`MeshConn::refused_early`].
     pub async fn open_stream(&self) -> Result<FramedStream, MeshIrohError> {
-        let (send, recv) = self
-            .inner
-            .open_bi()
-            .await
-            .map_err(|e| MeshIrohError::Stream(format!("opening stream: {e}")))?;
-        Ok(FramedStream::from_quic(
-            send,
-            recv,
-            self.remote_public_key,
-            self.max_frame_bytes,
-        ))
+        let (send, recv) =
+            self.inner.open_bi().await.map_err(|e| {
+                self.or_refusal(MeshIrohError::Stream(format!("opening stream: {e}")))
+            })?;
+        Ok(
+            FramedStream::from_quic(send, recv, self.remote_public_key, self.max_frame_bytes)
+                .with_connection(&self.inner),
+        )
     }
 
     /// Wait for the peer to open a framed stream on this connection.
@@ -874,6 +1011,17 @@ impl MeshConn {
     }
 }
 
+/// `closed` as the refusal of `peer`, if it is one.
+fn refused(peer: PeerId, closed: &ConnectionError) -> Option<MeshIrohError> {
+    refusal(closed).map(|reason| MeshIrohError::Refused { peer, reason })
+}
+
+/// `error`, or the refusal `peer` closed `conn` with before it read anything.
+pub(crate) fn or_refusal(conn: &Connection, peer: PeerId, error: MeshIrohError) -> MeshIrohError {
+    let closed = conn.close_reason();
+    closed.and_then(|c| refused(peer, &c)).unwrap_or(error)
+}
+
 fn is_clean_close(err: &iroh::endpoint::ConnectionError) -> bool {
     use iroh::endpoint::ConnectionError;
     matches!(
@@ -1084,6 +1232,55 @@ fn routable_local_ip(want_v6: bool) -> Option<std::net::IpAddr> {
 #[cfg(test)]
 mod addr_tests {
     use super::*;
+
+    /// Whether the endpoint for `config` may ask the router for a port.
+    fn asks_the_router(config: &MeshIrohConfig) -> bool {
+        let secret = SecretKey::from_bytes(&[7; 32]);
+        let builder = endpoint_builder(config, &[config.bind], secret).unwrap();
+        let shown = format!("{builder:?}");
+        match shown
+            .split_once("portmapper_config: ")
+            .map(|(_, rest)| rest)
+        {
+            Some(rest) if rest.starts_with("Disabled") => false,
+            Some(rest) if rest.starts_with("Enabled") => true,
+            _ => panic!("the builder does not show its port mapping: {shown}"),
+        }
+    }
+
+    #[test]
+    fn the_router_is_asked_for_a_port_only_on_request() {
+        assert!(!asks_the_router(&MeshIrohConfig::default()));
+        assert!(!asks_the_router(&MeshIrohConfig::loopback()));
+        assert!(asks_the_router(&MeshIrohConfig {
+            port_mapping: true,
+            ..MeshIrohConfig::default()
+        }));
+    }
+
+    #[test]
+    fn a_missing_ipv6_leaves_out_only_the_second_address() {
+        let config = MeshIrohConfig {
+            bind: "[::]:7".parse().unwrap(),
+            also_bind: Some("0.0.0.0:7".parse().unwrap()),
+            ..MeshIrohConfig::default()
+        };
+        let shown = |config: &MeshIrohConfig, ipv6| {
+            let sockets = usable_sockets(config, ipv6);
+            sockets.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&config, true), ["0.0.0.0:7", "[::]:7"]);
+        assert_eq!(shown(&config, false), ["0.0.0.0:7"]);
+        let only_ipv6 = MeshIrohConfig {
+            also_bind: None,
+            ..config
+        };
+        assert_eq!(
+            shown(&only_ipv6, false),
+            ["[::]:7"],
+            "an error, not nothing"
+        );
+    }
 
     #[test]
     fn concrete_bind_passes_through_unchanged() {

@@ -392,7 +392,8 @@ fn cross_node_dispatch_is_off_in_a_default_config() {
         "a default config must not open a scheduler endpoint"
     );
     assert!(cfg.scheduler.peers.is_empty());
-    assert_eq!(cfg.scheduler.bind, "0.0.0.0:0");
+    let bind = cfg.scheduler.bind_addrs(false).unwrap();
+    assert_eq!(bind, ["0.0.0.0:0".parse().unwrap()]);
 }
 
 /// A config file written without a `[scheduler]` section — everything the CLI
@@ -427,7 +428,7 @@ peers = ["aa@bb"]
 "#;
     let cfg: Config = toml::from_str(toml_src).expect("parse");
     assert!(scheduler_transport_enabled(&cfg.mesh.transports));
-    assert_eq!(cfg.scheduler.bind, "127.0.0.1:0");
+    assert_eq!(cfg.scheduler.bind, "127.0.0.1:0".into());
     assert!(!cfg.scheduler.relay);
     assert_eq!(cfg.scheduler.peers, vec!["aa@bb".to_owned()]);
 }
@@ -459,7 +460,7 @@ fn a_configured_address_alone_grants_nothing() {
 async fn the_scheduler_endpoint_does_not_answer_the_control_alpn() {
     let identity = IdentityKeyPair::generate();
     let cfg = SchedulerConfig {
-        bind: "127.0.0.1:0".to_owned(),
+        bind: "127.0.0.1:0".into(),
         relay: false,
         ..SchedulerConfig::default()
     };
@@ -502,7 +503,7 @@ async fn the_scheduler_endpoint_does_not_answer_the_control_alpn() {
 async fn an_unparseable_bind_is_a_typed_startup_error() {
     let identity = IdentityKeyPair::generate();
     let cfg = SchedulerConfig {
-        bind: "not-a-socket-addr".to_owned(),
+        bind: "not-a-socket-addr".into(),
         ..SchedulerConfig::default()
     };
     let err = start_scheduler_transport(&cfg, &identity)
@@ -550,7 +551,7 @@ async fn stream_outcome(
 async fn the_daemon_serves_streams_behind_the_peer_store_gate() {
     let (id_client, id_daemon) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
     let cfg = SchedulerConfig {
-        bind: "127.0.0.1:0".to_owned(),
+        bind: "127.0.0.1:0".into(),
         relay: false,
         ..SchedulerConfig::default()
     };

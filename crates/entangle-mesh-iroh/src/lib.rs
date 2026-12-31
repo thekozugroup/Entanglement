@@ -150,8 +150,15 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Configuration for the `mesh.iroh` transport.
 #[derive(Clone, Debug)]
 pub struct MeshIrohConfig {
-    /// Local endpoint to bind. `0` selects an ephemeral port.
+    /// Local endpoint to bind. `0` selects an ephemeral port. An IPv4
+    /// address carries IPv4 only and an IPv6 address, also `[::]`, IPv6 only.
     pub bind: SocketAddr,
+    /// A second address, of the other family, for an endpoint that uses both.
+    /// Of the two, the IPv6 one is left out on a machine without IPv6. If
+    /// both ports are `0`, one free port is chosen for both. `None` (the
+    /// default): the endpoint uses the family of [`MeshIrohConfig::bind`]
+    /// only.
+    pub also_bind: Option<SocketAddr>,
     /// Whether relay servers may be used. The endpoint then keeps a
     /// connection to one relay, which carries the traffic of peers whose
     /// address names it ([`IrohPeer::relay`]) until a direct path is found,
@@ -163,6 +170,12 @@ pub struct MeshIrohConfig {
     /// The relays the endpoint chooses its own from. Empty (the default):
     /// the public relays of n0, the company behind iroh.
     pub relay_urls: Vec<RelayUrl>,
+    /// Whether to ask the router of the local network (UPnP, PCP, NAT-PMP)
+    /// to forward a public UDP port to this endpoint, which makes it
+    /// reachable from the internet. The router keeps the forwarding for up
+    /// to two hours after the endpoint is gone. Off (the default): no such
+    /// request, and no search for a router, is sent.
+    pub port_mapping: bool,
     /// ALPN this transport speaks. One of the `ALPN_*` constants.
     pub alpn: Vec<u8>,
     /// Further ALPNs the endpoint accepts on the same socket, each taken
@@ -191,8 +204,10 @@ impl Default for MeshIrohConfig {
     fn default() -> Self {
         Self {
             bind: "0.0.0.0:0".parse().expect("default bind parses"),
+            also_bind: None,
             allow_derp_relay: true,
             relay_urls: Vec::new(),
+            port_mapping: false,
             alpn: ALPN_CONTROL.to_vec(),
             extra_alpns: Vec::new(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
@@ -216,6 +231,16 @@ impl MeshIrohConfig {
             allow_derp_relay: false,
             ..Self::default()
         }
+    }
+
+    /// This config for both address families, if it is bound to every IPv4
+    /// address: also to every IPv6 address, on the same port.
+    #[must_use]
+    pub fn with_ipv6(mut self) -> Self {
+        if self.bind.ip() == std::net::Ipv4Addr::UNSPECIFIED {
+            self.also_bind = Some((std::net::Ipv6Addr::UNSPECIFIED, self.bind.port()).into());
+        }
+        self
     }
 
     /// Return a copy with out-of-range values clamped into range.
@@ -346,6 +371,11 @@ mod tests {
     fn loopback_config_is_offline() {
         let c = MeshIrohConfig::loopback();
         assert!(c.bind.ip().is_loopback());
+        assert_eq!(
+            c.clone().with_ipv6().also_bind,
+            None,
+            "loopback stays loopback"
+        );
         assert!(!c.allow_derp_relay, "loopback must not dial relays");
     }
 

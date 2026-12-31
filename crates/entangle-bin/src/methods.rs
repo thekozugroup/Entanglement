@@ -1125,7 +1125,11 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
 /// the two are distinct and must not be conflated. `transports_active` is the
 /// list `diag/mesh` reports ([`crate::diag::active_transports`]).
 async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> String {
+    use entangle_mesh_iroh::MeshTransport as _;
+
     let trusted_peer_count = state.peer_store.trusted_count();
+
+    let endpoint = state.diag.iroh.get();
 
     let seen_peer_count = match &state.discovery {
         Some(d) => d.snapshot_peers().await.len(),
@@ -1138,6 +1142,12 @@ async fn handle_mesh_status(id: serde_json::Value, state: &Arc<DaemonState>) -> 
             local_peer_id: state.local_peer_id.to_hex(),
             local_display_name: state.local_display_name.clone(),
             transports_active: crate::diag::active_transports(state),
+            endpoint: endpoint
+                .iter()
+                .flat_map(|t| t.local_addrs())
+                .map(|a| a.to_string())
+                .collect(),
+            port_mapping: endpoint.is_some_and(|t| t.config().port_mapping),
             seen_peer_count,
             trusted_peer_count,
         },

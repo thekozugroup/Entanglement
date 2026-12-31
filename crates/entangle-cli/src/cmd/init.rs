@@ -756,7 +756,11 @@ fn print_firewall_notes(transports: &[String]) {
                 "  mesh.local      UDP 5353 (mDNS multicast) and the UDP port of [scheduler] bind, \
                  on the LAN interface"
             ),
-            "iroh" => println!("  mesh.iroh       the UDP port of [scheduler] bind"),
+            "iroh" => println!(
+                "  mesh.iroh       the UDP port of [scheduler] bind. The daemon asks your router to \
+                 forward a public port to it (UPnP, PCP, NAT-PMP); `entangle config set \
+                 scheduler.port_mapping false` turns that off"
+            ),
             "tailscale" => println!(
                 "  mesh.tailscale  nothing on the host firewall: TCP {} arrives over the tailnet \
                  (restrict it with a Tailscale ACL, below)",
@@ -766,9 +770,14 @@ fn print_firewall_notes(transports: &[String]) {
         }
     }
     if transports.iter().any(|t| t == "local" || t == "iroh") {
+        let bind = if transports.iter().any(|t| t == "iroh") {
+            "0.0.0.0:41641,[::]:41641"
+        } else {
+            "0.0.0.0:41641"
+        };
         println!(
             "                  (that port is random by default; fix one with `entangle config set \
-             scheduler.bind 0.0.0.0:41641`, then allow UDP 41641)"
+             scheduler.bind '{bind}'`, then allow UDP 41641)"
         );
     }
     println!(

@@ -331,10 +331,7 @@ pub fn directory_from_config(
             tracing::debug!(entry = %entry, "[scheduler] peers: skipping our own address");
             continue;
         }
-        match peers.iter_mut().find(|p| p.peer_id == peer.peer_id) {
-            Some(known) => known.merge(peer),
-            None => peers.push(peer),
-        }
+        peer.merge_into(&mut peers);
     }
     let directory = PeerDirectory::new().with_allowlist(Arc::new(PeerStoreContacts {
         store: store.clone(),

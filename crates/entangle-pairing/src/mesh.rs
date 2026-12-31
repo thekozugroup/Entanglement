@@ -97,7 +97,8 @@ pub enum PairingMeshError {
 ///
 /// Relay is left enabled so a cross-network `--peer <long-address>` pairing can
 /// still hole-punch, but the frame cap is tightened to the pairing protocol's
-/// own maximum: this endpoint never carries anything else.
+/// own maximum: this endpoint never carries anything else. Bound to every IPv4
+/// address, it also uses IPv6.
 pub fn pairing_transport_config(bind: SocketAddr) -> MeshIrohConfig {
     MeshIrohConfig {
         bind,
@@ -107,6 +108,7 @@ pub fn pairing_transport_config(bind: SocketAddr) -> MeshIrohConfig {
         max_frame_bytes: MAX_PAIRING_FRAME_BYTES,
         ..MeshIrohConfig::default()
     }
+    .with_ipv6()
 }
 
 /// The same config with relays disabled and bound to `127.0.0.1:0`.

@@ -251,7 +251,7 @@ struct Routing {
     /// `[mesh] preferred` and `[mesh.overrides]`, validated as the daemon
     /// validates them (`ENTANGLE-E0434` / `E0435`).
     policy: RoutePolicy,
-    /// `[scheduler] peers`.
+    /// `[scheduler] peers`, with all addresses of a peer in one entry.
     book: Vec<IrohPeer>,
     /// Whether relays may be used: `"iroh"` in `[mesh] transports`, and
     /// `[scheduler] relay` (default `true`), as for the daemon.
@@ -319,16 +319,15 @@ impl Routing {
                 .context("[mesh] preferred / [mesh.overrides] in ~/.entangle/config.toml")?;
 
         let scheduler = cfg.get("scheduler");
-        let book = scheduler
+        let mut book = Vec::new();
+        scheduler
             .and_then(|s| s.get("peers"))
             .and_then(toml::Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(toml::Value::as_str)
-                    .filter_map(|s| parse_node_addr(s).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .filter_map(|s| parse_node_addr(s).ok())
+            .for_each(|peer| peer.merge_into(&mut book));
         let relay = transports.iter().any(|t| t == "iroh")
             && scheduler
                 .and_then(|s| s.get("relay"))
@@ -486,7 +485,8 @@ async fn start_dialers(
             allow_derp_relay: routing.relay,
             relay_urls: routing.relay_urls.clone(),
             ..MeshIrohConfig::default()
-        };
+        }
+        .with_ipv6();
         match MeshIroh::start(config, identity).await {
             Ok(iroh) => dialers.iroh = Some(Arc::new(iroh)),
             Err(e) => dialers
@@ -1081,6 +1081,28 @@ mod tests {
             (other, None)
         );
         assert!(resolve_target("nonsense", &routing).is_err());
+    }
+
+    /// The daemon dials every address of a peer, and so does this command.
+    #[test]
+    fn several_entries_of_a_peer_are_one_target_with_all_addresses() {
+        let key = hex::encode([0xaa; 32]);
+        let cfg: toml::Value = toml::from_str(&format!(
+            "[scheduler]\npeers = [\"{key}@192.168.1.20:41641\", \
+             \"{key}@studio.example:41641?relay=https://relay.example\"]\n"
+        ))
+        .unwrap();
+        let routing = Routing::from_config(&cfg).unwrap();
+        let id = PeerId::from_public_key_bytes(&[0xaa; 32]);
+        let (_, target) = resolve_target(&id.to_hex(), &routing).unwrap();
+        let target = target.expect("in the book");
+        assert_eq!(target.addr.to_string(), "192.168.1.20:41641");
+        assert_eq!(target.extra_addrs.len(), 1);
+        assert_eq!(target.extra_addrs[0].to_string(), "studio.example:41641");
+        assert_eq!(
+            target.relay,
+            Some(parse_relay_url("https://relay.example").unwrap())
+        );
     }
 
     #[test]

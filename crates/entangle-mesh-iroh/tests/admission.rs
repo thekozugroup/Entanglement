@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,6 +14,8 @@ use entangle_mesh_iroh::{
 };
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
+use iroh::endpoint::{presets, ConnectOptions, QuicTransportConfig};
+use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 
 const TEST_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -364,4 +367,295 @@ async fn a_refused_request_is_answered_unread() {
         let answer = deadline("large request", conn.request(&vec![7; 16 << 20])).await;
         assert_eq!(answer.expect("answered"), b"no");
     }
+}
+
+/// The datagrams a peer sends, on their way to `server`: `pass` sees each one
+/// and sends it on, or does not. Answers go back if `back`. Returns the
+/// address to dial.
+fn on_the_way(
+    server: SocketAddr,
+    back: bool,
+    mut pass: impl FnMut(&[u8], &dyn Fn()) + Send + 'static,
+) -> SocketAddr {
+    let front = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("bind"));
+    let rear = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("bind"));
+    let address = front.local_addr().expect("address");
+    let dialler: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
+    if back {
+        let (front, rear, dialler) = (front.clone(), rear.clone(), dialler.clone());
+        std::thread::spawn(move || {
+            let mut buffer = vec![0u8; 65536];
+            while let Ok((n, _)) = rear.recv_from(&mut buffer) {
+                if let Some(to) = *dialler.lock().unwrap() {
+                    let _ = front.send_to(&buffer[..n], to);
+                }
+            }
+        });
+    }
+    std::thread::spawn(move || {
+        let mut buffer = vec![0u8; 65536];
+        while let Ok((n, from)) = front.recv_from(&mut buffer) {
+            *dialler.lock().unwrap() = Some(from);
+            let datagram = &buffer[..n];
+            pass(datagram, &|| {
+                let _ = rear.send_to(datagram, server);
+            });
+        }
+    });
+    address
+}
+
+/// Whether a datagram starts a handshake with the proof of address that the
+/// server asked for: an Initial packet with a token.
+fn has_token(datagram: &[u8]) -> bool {
+    let initial = datagram.first().is_some_and(|b| b & 0xb0 == 0x80);
+    // After the first byte and the version come the two connection ids, each
+    // after its length, and then the length of the token.
+    let skip = |at: usize| Some(at + 1 + usize::from(*datagram.get(at)?));
+    let token_length = skip(5).and_then(skip).and_then(|at| datagram.get(at));
+    initial && token_length.is_some_and(|n| *n != 0)
+}
+
+fn dial_in_background(client: MeshIroh, to: IrohPeer) {
+    tokio::spawn(async move {
+        let _ = client.connect(&to).await;
+    });
+}
+
+/// Eight hosts start a handshake from the address of a trusted peer and never
+/// answer, as with a forged source address. The peer still gets in.
+#[tokio::test(flavor = "multi_thread")]
+async fn forged_packets_do_not_take_the_places_of_the_peer_at_that_address() {
+    let friend = client().await;
+    let server = server(ServerLimits::default(), &[&friend]).await;
+    echo(&server);
+
+    let arrived = Arc::new(AtomicUsize::new(0));
+    for _ in 0..8 {
+        let (arrived, mut first) = (Arc::clone(&arrived), true);
+        let via = on_the_way(server.local_addrs()[0], false, move |_, send| {
+            send();
+            if std::mem::take(&mut first) {
+                arrived.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let to = IrohPeer::new(server.local_public_key(), via);
+        dial_in_background(client().await, to);
+    }
+    deadline("eight packets", async {
+        while arrived.load(Ordering::SeqCst) < 8 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    // They are in the server's socket before anything the friend sends.
+    let answer = deadline("friend", friend.request(&address(&server), b"hello")).await;
+    assert_eq!(answer.expect("let in"), b"hello");
+}
+
+/// A dial sends its packets to every address of the peer. Here the proof of
+/// address that belongs to one path arrives first over the other one, which
+/// ends that attempt, but not the dial.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proof_that_arrives_over_another_path_does_not_fail_the_dial() {
+    let peer = client().await;
+    // Every handshake needs the proof.
+    let limits = ServerLimits {
+        max_handshakes: 1,
+        ..ServerLimits::default()
+    };
+    let server = server(limits, &[&peer]).await;
+    echo(&server);
+    let at = server.local_addrs()[0];
+
+    let crossed = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&crossed);
+    let main = on_the_way(at, true, move |datagram, send| {
+        // Nothing with a proof passes here before it has passed on the other
+        // path.
+        if !has_token(datagram) || seen.load(Ordering::SeqCst) > 0 {
+            send();
+        }
+    });
+    let count = Arc::clone(&crossed);
+    let other = on_the_way(at, true, move |datagram, send| {
+        if has_token(datagram) && count.load(Ordering::SeqCst) == 0 {
+            send();
+            count.store(1, Ordering::SeqCst);
+        }
+    });
+    let to = IrohPeer::new(server.local_public_key(), main).with_addr(other);
+    let answer = deadline("request", peer.request(&to, b"hi")).await;
+    assert_eq!(answer.expect("dialled again"), b"hi");
+    assert_eq!(crossed.load(Ordering::SeqCst), 1, "the paths were crossed");
+}
+
+/// The same with the real addresses of this machine, from which packets go out
+/// with different source addresses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_with_several_addresses_is_reached_if_every_dial_needs_a_proof() {
+    let any = |limits, admission| MeshIrohConfig {
+        bind: "0.0.0.0:0".parse().expect("address"),
+        alpn: ALPN_SCHEDULER.to_vec(),
+        limits,
+        admission,
+        ..MeshIrohConfig::loopback()
+    };
+    let key = IdentityKeyPair::generate();
+    let peer = MeshIroh::start(any(ServerLimits::default(), None), &key).await;
+    let peer = peer.expect("bind");
+    let limits = ServerLimits {
+        max_handshakes: 1,
+        ..ServerLimits::default()
+    };
+    let only: Arc<dyn PeerAdmission> = Arc::new(Only(HashSet::from([peer.local_peer_id()])));
+    let server = MeshIroh::start(any(limits, Some(only)), &IdentityKeyPair::generate()).await;
+    let server = Arc::new(server.expect("bind"));
+    echo(&server);
+    let mut known = Vec::new();
+    for address in server.node_addrs() {
+        let address = parse_node_addr(&address).expect("own address parses");
+        address.merge_into(&mut known);
+    }
+    for round in 0..10 {
+        let answer = deadline("request", peer.request(&known[0], b"hi")).await;
+        assert_eq!(answer.expect("reached"), b"hi", "dial {round}");
+    }
+}
+
+/// A stream says why the peer did not take it, like a request does, whether
+/// the refusal arrives before or after the stream is opened.
+#[tokio::test]
+async fn a_refused_stream_says_so() {
+    let stranger = client().await;
+    let server = server(ServerLimits::default(), &[]).await;
+    let at = address(&server);
+    let dial = || async {
+        let conn = stranger.connect_alpn(&at, ALPN_STREAM).await;
+        conn.expect("the handshake itself succeeds")
+    };
+    let refused = |e: MeshIrohError| assert_refused(Err(e), &server, RefusalReason::NotAllowed);
+
+    let conn = deadline("connect", dial()).await;
+    deadline("the refusal", conn.closed()).await;
+    refused(conn.refused_early().await.expect("it has arrived"));
+    refused(conn.open_stream().await.expect_err("closed"));
+
+    let conn = deadline("connect", dial()).await;
+    if let Ok(stream) = conn.open_stream().await {
+        let (mut send, mut recv) = stream.split();
+        refused(deadline("receive", recv.recv()).await.expect_err("closed"));
+        refused(send.send(b"frame").await.expect_err("closed"));
+        refused(send.finish().await.expect_err("closed"));
+    }
+}
+
+/// An open connection is not taken for a refused one.
+#[tokio::test]
+async fn an_accepted_connection_is_not_refused() {
+    let peer = client().await;
+    let server = server(ServerLimits::default(), &[&peer]).await;
+    echo(&server);
+    let conn = hold(&peer, &address(&server)).await;
+    assert!(conn.refused_early().await.is_none());
+}
+
+/// A dialler that is not bound to the protocols of this crate and buffers
+/// more than any limit here, so that a write takes what the server allows.
+async fn plain_endpoint() -> Endpoint {
+    let transport = QuicTransportConfig::builder().send_window(1 << 30).build();
+    Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::generate())
+        .relay_mode(RelayMode::Disabled)
+        .transport_config(transport)
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .expect("address")
+        .bind()
+        .await
+        .expect("bind")
+}
+
+fn plain_address(server: &MeshIroh) -> EndpointAddr {
+    EndpointAddr::new(server.endpoint().id()).with_ip_addr(server.local_addrs()[0])
+}
+
+/// What a peer sends with its first packets arrives before the server knows
+/// who it is. The server takes little of it, and passes none on.
+#[tokio::test(flavor = "multi_thread")]
+async fn early_data_of_a_stranger_is_bounded_and_not_read() {
+    let server = server(ServerLimits::default(), &[]).await;
+    let served = echo(&server);
+    let stranger = plain_endpoint().await;
+    // An earlier connection leaves the ticket that early data needs.
+    let early = deadline("a ticket", async {
+        loop {
+            let options = ConnectOptions::default();
+            let to = plain_address(&server);
+            let dialled = stranger.connect_with_opts(to, ALPN_SCHEDULER, options);
+            match dialled.await.expect("dial").into_0rtt() {
+                Ok(early) => break early,
+                Err(connecting) => {
+                    connecting.await.expect("handshake").closed().await;
+                }
+            }
+        }
+    })
+    .await;
+    let (mut send, _recv) = early.open_bi().await.expect("a stream");
+    let taken = send.write(&vec![0u8; 1 << 20]).await.expect("early data");
+    assert!(taken <= 64 * 1024, "{taken} bytes were taken");
+    // Nothing more is taken until the server closes the connection.
+    let more = deadline("the refusal", send.write(&[0u8; 1024])).await;
+    assert!(more.is_err(), "{more:?}");
+    assert_eq!(served.load(Ordering::SeqCst), 0);
+}
+
+/// A peer that is let in and opens streams that nobody reads fills a fixed
+/// amount, however many it opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn unread_streams_of_a_peer_hold_a_fixed_amount() {
+    let peer = plain_endpoint().await;
+    let config = MeshIrohConfig {
+        alpn: ALPN_STREAM.to_vec(),
+        admission: Some(Arc::new(Only(HashSet::from([
+            PeerId::from_public_key_bytes(peer.id().as_bytes()),
+        ])))),
+        ..MeshIrohConfig::loopback()
+    };
+    let server = MeshIroh::start(config, &IdentityKeyPair::generate()).await;
+    let server = Arc::new(server.expect("bind"));
+    let accepting = Arc::clone(&server);
+    let held = tokio::spawn(async move { accepting.accept_alpn(ALPN_STREAM).await });
+    let conn = deadline("dial", peer.connect(plain_address(&server), ALPN_STREAM)).await;
+    let conn = conn.expect("let in");
+    let _unread = held.await.unwrap().expect("accept").expect("a connection");
+
+    let taken = Arc::new(AtomicUsize::new(0));
+    let mut writers = tokio::task::JoinSet::new();
+    for kind in 0..16 {
+        let (conn, taken) = (conn.clone(), Arc::clone(&taken));
+        writers.spawn(async move {
+            let mut send = if kind % 2 == 0 {
+                conn.open_uni().await.expect("open")
+            } else {
+                conn.open_bi().await.expect("open").0
+            };
+            let chunk = vec![0u8; 256 * 1024];
+            while let Ok(n) = send.write(&chunk).await {
+                taken.fetch_add(n, Ordering::SeqCst);
+            }
+        });
+    }
+    // The peer gets more than a stranger does...
+    deadline("the full window", async {
+        while taken.load(Ordering::SeqCst) < 4_000_000 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    // ...and then no more. Without a limit this much arrives in far less.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let taken = taken.load(Ordering::SeqCst);
+    assert!(taken <= 5_000_000, "{taken} bytes were taken");
 }

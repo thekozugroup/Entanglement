@@ -783,3 +783,15 @@ async fn a_pairing_beacon_is_discoverable_and_dialable() {
         .expect("a discovered candidate must be dialable");
     host.shutdown().await;
 }
+
+/// The endpoint of `entangle pair` uses both address families unless a
+/// certain address is asked for, and leaves nothing behind on the router.
+#[test]
+fn the_pairing_endpoint_uses_both_families_and_no_router() {
+    use entangle_pairing::mesh::{pairing_transport_config, DEFAULT_PAIRING_BIND};
+    let config = |bind: &str| pairing_transport_config(bind.parse().unwrap());
+    let default = config(DEFAULT_PAIRING_BIND);
+    assert_eq!(default.also_bind, Some("[::]:0".parse().unwrap()));
+    assert!(!default.port_mapping);
+    assert_eq!(config("192.0.2.1:7").also_bind, None);
+}

@@ -88,6 +88,8 @@ pub enum Kind {
     Ip,
     /// An `ip:port` socket address.
     SocketAddr,
+    /// One `ip:port` socket address, or a list of them.
+    SocketAddrs,
 }
 
 impl Kind {
@@ -105,6 +107,9 @@ impl Kind {
             Self::Transport => format!("one of {}", TRANSPORTS.join(", ")),
             Self::Ip => "an IP address".into(),
             Self::SocketAddr => "an ip:port address".into(),
+            Self::SocketAddrs => {
+                "an ip:port address, or a comma-separated list or a TOML array of them".into()
+            }
         }
     }
 }
@@ -421,9 +426,11 @@ pub const KEYS: &[KeySpec] = &[
         "scheduler.bind",
         &["scheduler"],
         "bind",
-        Kind::SocketAddr,
+        Kind::SocketAddrs,
         R,
-        "UDP address of the mesh.iroh endpoint (:0 picks a port)",
+        "UDP address of the endpoint of mesh.local and mesh.iroh, or one IPv4 and one IPv6 \
+         address (:0 picks a port; default: every IPv4 address and, with mesh.iroh, every IPv6 \
+         address)",
     ),
     plain(
         "scheduler.peers",
@@ -448,6 +455,14 @@ pub const KEYS: &[KeySpec] = &[
         Kind::StrList,
         R,
         "relay servers to use (https:// URLs); empty: the public relays of n0",
+    ),
+    plain(
+        "scheduler.port_mapping",
+        &["scheduler"],
+        "port_mapping",
+        Kind::Bool,
+        R,
+        "ask the router (UPnP, PCP, NAT-PMP) for a public port (mesh.iroh only)",
     ),
     plain(
         "scheduler.spot_check_probability",
@@ -862,6 +877,16 @@ pub fn parse_value(key: &str, kind: Kind, raw: &str) -> Result<Value> {
         Kind::SocketAddr => {
             t.parse::<std::net::SocketAddr>().map_err(|e| bad(&e))?;
             Value::from(t)
+        }
+        Kind::SocketAddrs => {
+            let items = split_list(raw).map_err(|e| bad(&e))?;
+            for i in &items {
+                i.parse::<std::net::SocketAddr>().map_err(|e| bad(&e))?;
+            }
+            match items.as_slice() {
+                [one] => Value::from(one.as_str()),
+                _ => Value::Array(items.into_iter().collect()),
+            }
         }
     })
 }
@@ -1325,6 +1350,7 @@ mod tests {
                 (_, Kind::Transport) => "iroh",
                 (_, Kind::Ip) => "100.64.0.1",
                 (_, Kind::SocketAddr) => "127.0.0.1:9464",
+                (_, Kind::SocketAddrs) => "0.0.0.0:41641,[::]:41641",
                 (_, Kind::StrList | Kind::TransportList) => "a,b",
                 (_, Kind::Str) => "x",
             }
@@ -1442,6 +1468,7 @@ mod tests {
             ("mesh.preferred", "udp"),
             ("mesh.tailscale.acl-mode", "open"),
             ("mesh.tailscale.bind-ip", "tailnet"),
+            ("scheduler.bind", "0.0.0.0:41641,localhost:41641"),
             ("scheduler.spot_check_probability", "nan"),
             ("node.label", "  "),
         ] {

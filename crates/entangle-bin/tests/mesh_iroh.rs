@@ -215,11 +215,50 @@ async fn a_lan_endpoint_exists_only_while_a_peer_is_trusted() {
     node.server.update().await;
     assert!(endpoint.get().is_some());
     assert_eq!(node.router.transports(), [TransportKind::Local]);
-    assert!(!endpoint.get().unwrap().config().allow_derp_relay);
+    let running = endpoint.get().unwrap();
+    assert!(!running.config().allow_derp_relay);
+    assert!(!running.config().port_mapping, "the router is not asked");
 
     node.store.revoke(&other.id()).unwrap();
     node.server.update().await;
     assert!(endpoint.get().is_none() && !node.router.has_links());
+}
+
+/// `mesh/status` names the bound addresses and whether the router is asked
+/// for a port.
+#[tokio::test]
+async fn the_status_shows_what_the_endpoint_uses() {
+    let (mut node, other) = (Node::new("127.0.0.1:0"), Node::new("127.0.0.1:0"));
+    let kernel = Arc::new(Kernel::new(KernelConfig::default(), Keyring::new()).unwrap());
+    let pool = WorkerPool::new();
+    let state = Arc::new(
+        DaemonState::new(
+            kernel.clone(),
+            Arc::new(Dispatcher::new(pool.clone(), kernel, node.id())),
+            pool,
+            node.store.clone(),
+            IdentityKeyPair::generate(),
+            "node".into(),
+        )
+        .with_diag(MeshDiagSources {
+            iroh: node.server.endpoint(),
+            ..MeshDiagSources::default()
+        }),
+    );
+    let status = || async {
+        let request = r#"{"jsonrpc":"2.0","id":1,"method":"mesh/status","params":{}}"#;
+        let answer = entangle_bin::methods::dispatch(request, &state).await;
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        answer["result"].clone()
+    };
+    assert_eq!(status().await["endpoint"], serde_json::json!([]));
+
+    node.trust(&other);
+    node.server.update().await;
+    let bound = node.server.endpoint().get().unwrap().local_addrs();
+    let shown = status().await;
+    assert_eq!(shown["endpoint"], serde_json::json!([bound[0].to_string()]));
+    assert_eq!(shown["port_mapping"], false);
 }
 
 /// A port that is taken delays the endpoint; it does not disable it until
