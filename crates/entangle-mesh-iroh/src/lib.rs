@@ -171,7 +171,8 @@ pub struct MeshIrohConfig {
     /// Deadline for [`MeshTransport::connect`].
     pub connect_timeout: Duration,
     /// Deadline for one [`MeshConn::request`] round-trip. Requests with their
-    /// own limits ([`MeshConn::request_within`]) do not use it.
+    /// own limits ([`MeshConn::request_within`]) do not use it. Also how long
+    /// a requester may take no byte of an answer ([`MeshRequest::respond`]).
     pub request_timeout: Duration,
     /// Per-frame payload cap. Clamped to [`MAX_FRAME_BYTES`]; a smaller value
     /// is honoured, a larger one is not.
