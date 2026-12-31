@@ -6,6 +6,7 @@
 //! (`E0402`), so a remote dispatch that fails for a routing reason carries
 //! both codes; streams carry them inside `StreamError::Transport` (`E0363`).
 
+use entangle_mesh_iroh::RefusalReason;
 use entangle_types::peer_id::PeerId;
 
 use super::TransportKind;
@@ -38,6 +39,10 @@ pub enum RouteError {
         attempts: String,
         /// The last transport tried.
         last: TransportKind,
+        /// What the peer said, if it was reached and closed the connection
+        /// ([`super::LinkError::Refused`]). `NotAllowed` when it said so on
+        /// any transport.
+        refusal: Option<RefusalReason>,
     },
 
     /// `ENTANGLE-E0432` — the transport failed after the request may have
@@ -138,6 +143,7 @@ mod tests {
                 peer,
                 attempts: "x".into(),
                 last: TransportKind::Iroh,
+                refusal: None,
             },
             RouteError::Failed {
                 peer,

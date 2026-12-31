@@ -79,13 +79,15 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use entangle_mesh_iroh::{ExchangeLimits, IrohPeer};
+use entangle_mesh_iroh::{ExchangeLimits, IrohPeer, RefusalReason};
 use entangle_mesh_tailscale::TailscalePeer;
 use entangle_types::peer_id::PeerId;
 use entangle_types::task::StreamingTask;
 use parking_lot::{Mutex, RwLock};
 
 pub use error::RouteError;
+#[cfg(test)]
+pub(crate) use links::iroh_error;
 pub use links::{IrohLink, IrohSlots, TailscaleLink};
 pub use serve::serve_tailscale;
 pub use stream_io::{FrameError, FrameRecv, FrameSend, StreamIo};
@@ -209,6 +211,15 @@ pub enum LinkError {
     /// admission, protocol selection): nothing was delivered, so another
     /// transport may be tried.
     Connect(String),
+    /// The peer closed the connection right after the handshake and read
+    /// nothing from it. Another transport may be tried, as after
+    /// [`LinkError::Connect`].
+    Refused {
+        /// What the peer said.
+        reason: RefusalReason,
+        /// The transport's error.
+        why: String,
+    },
     /// A frame was over the transport's cap (refused from its header).
     FrameTooLarge {
         /// The declared length.
@@ -1011,6 +1022,7 @@ impl TransportRouter {
         }
         let mut queue = queue(candidates);
         let mut failures = Vec::new();
+        let mut refusal = None;
         while let Some(next) = queue.pop_front() {
             let (link, target) = (next.link, next.target);
             let kind = link.kind();
@@ -1034,6 +1046,12 @@ impl TransportRouter {
                     continue;
                 }
             };
+            if let Err(LinkError::Refused { reason, .. }) = &result {
+                // Missing trust stays true on every path; a limit does not.
+                if refusal != Some(RefusalReason::NotAllowed) {
+                    refusal = Some(*reason);
+                }
+            }
             match result {
                 Ok(answer) => {
                     self.note_connect(peer, kind, false, only);
@@ -1044,7 +1062,7 @@ impl TransportRouter {
                     }
                     return Ok((answer, kind));
                 }
-                Err(LinkError::Connect(why)) => {
+                Err(LinkError::Connect(why) | LinkError::Refused { why, .. }) => {
                     tracing::debug!(%peer, transport = kind.as_str(), error = %why, "mesh: connect failed, trying the next transport");
                     self.note_connect(peer, kind, true, only);
                     failures.push((kind, why));
@@ -1075,7 +1093,7 @@ impl TransportRouter {
                 }
             }
         }
-        Err(unreachable(peer, failures))
+        Err(unreachable(peer, failures, refusal))
     }
 
     /// Validate `task` (ATC-INT-4), check its policy trusts `peer`, and open
@@ -1145,7 +1163,7 @@ impl TransportRouter {
                     self.count_stream("ok", Some(kind));
                     return StreamHandle::start(io, task, options);
                 }
-                Err(LinkError::Connect(why)) => {
+                Err(LinkError::Connect(why) | LinkError::Refused { why, .. }) => {
                     tracing::debug!(%peer, transport = kind.as_str(), error = %why, "mesh: stream connect failed, trying the next transport");
                     self.note_connect(peer, kind, true, None);
                     failures.push((kind, why));
@@ -1176,7 +1194,7 @@ impl TransportRouter {
                 }
             }
         }
-        let err = unreachable(peer, failures);
+        let err = unreachable(peer, failures, None);
         self.count_stream("transport_error", err.transport());
         Err(StreamError::Transport(err.to_string()))
     }
@@ -1287,7 +1305,11 @@ fn render_skipped(skipped: &[SkippedRoute]) -> String {
         .join("; ")
 }
 
-fn unreachable(peer: PeerId, failures: Vec<(TransportKind, String)>) -> RouteError {
+fn unreachable(
+    peer: PeerId,
+    failures: Vec<(TransportKind, String)>,
+    refusal: Option<RefusalReason>,
+) -> RouteError {
     let last = failures.last().map_or(TransportKind::Iroh, |(k, _)| *k);
     RouteError::Unreachable {
         peer,
@@ -1297,6 +1319,7 @@ fn unreachable(peer: PeerId, failures: Vec<(TransportKind, String)>) -> RouteErr
             .collect::<Vec<_>>()
             .join("; "),
         last,
+        refusal,
     }
 }
 

@@ -89,7 +89,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use entangle_mesh_iroh::{DynMeshTransport, ExchangeLimits, IrohPeer, MeshIroh, Progress};
+use entangle_mesh_iroh::{
+    DynMeshTransport, ExchangeLimits, IrohPeer, MeshIroh, Progress, RefusalReason,
+};
 use entangle_runtime::{IntegrityError, Kernel, RuntimeError};
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
@@ -570,16 +572,13 @@ impl RemoteDispatch {
             Ok(RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. }) => Err(ReportError::Invalid(
                 "the answer to another question".into(),
             )),
-            Err(e) => {
-                let text = e.to_string();
-                // The peer closed the connection right after the handshake,
-                // because it does not trust this node.
-                Err(if text.contains(entangle_mesh_iroh::REFUSED_CODE) {
-                    ReportError::NotAuthorized
-                } else {
-                    ReportError::Failed(text)
-                })
-            }
+            // The peer closed the connection right after the handshake. Only
+            // missing trust lasts; a peer at its connection limit is asked
+            // again like one that did not answer.
+            Err(e) => Err(match trip.refusal {
+                Some(RefusalReason::NotAllowed) => ReportError::NotAuthorized,
+                Some(RefusalReason::Busy) | None => ReportError::Failed(e.to_string()),
+            }),
         }
     }
 
@@ -734,14 +733,21 @@ impl RemoteDispatch {
                     }
                     _ => None,
                 };
-                return RoundTrip::failed(
-                    DispatchError::RemoteTransport {
-                        peer,
-                        reason: e.to_string(),
-                    },
-                    kind,
-                    cause.filter(|_| is_task),
-                );
+                let refusal = match &e {
+                    RouteError::Unreachable { refusal, .. } => *refusal,
+                    _ => None,
+                };
+                return RoundTrip {
+                    refusal,
+                    ..RoundTrip::failed(
+                        DispatchError::RemoteTransport {
+                            peer,
+                            reason: e.to_string(),
+                        },
+                        kind,
+                        cause.filter(|_| is_task),
+                    )
+                };
             }
         };
 
@@ -772,6 +778,7 @@ impl RemoteDispatch {
             transport: Some(kind),
             cause: None,
             other_version,
+            refusal: None,
         }
     }
 
@@ -812,6 +819,9 @@ struct RoundTrip {
     cause: Option<RetryCause>,
     /// The envelope version of the peer, if it is not this node's.
     other_version: Option<u16>,
+    /// What the peer said when it closed the connection without reading the
+    /// request, if it did.
+    refusal: Option<RefusalReason>,
 }
 
 impl RoundTrip {
@@ -825,6 +835,7 @@ impl RoundTrip {
             transport,
             cause,
             other_version: None,
+            refusal: None,
         }
     }
 }
@@ -984,9 +995,12 @@ pub async fn send_control_over(
     let outbound = Outbound::new(&build);
     let raw = match tokio::time::timeout(timeout, link.request(target, &outbound)).await {
         Ok(Ok(raw)) => raw,
-        Ok(Err(LinkError::Connect(why) | LinkError::Transport(why) | LinkError::TimedOut(why))) => {
-            return Err(DispatchError::RemoteTransport { peer, reason: why })
-        }
+        Ok(Err(
+            LinkError::Connect(why)
+            | LinkError::Refused { why, .. }
+            | LinkError::Transport(why)
+            | LinkError::TimedOut(why),
+        )) => return Err(DispatchError::RemoteTransport { peer, reason: why }),
         Ok(Err(LinkError::FrameTooLarge { declared, max })) => {
             return Err(DispatchError::RemoteTransport {
                 peer,

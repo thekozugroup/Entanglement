@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use entangle_mesh_iroh::IrohPeer;
+use entangle_mesh_iroh::{IrohPeer, MeshIrohError, RefusalReason};
 
 use super::*;
 use crate::remote::PeerAllowlist;
@@ -54,6 +54,8 @@ enum Answer {
     Report(f32),
     Bytes(Vec<u8>),
     Refuse(RemoteErrorCode),
+    /// Closes the connection after the handshake.
+    Close(RefusalReason),
     /// Accepts the question and never answers.
     Silence,
     After(Duration, f32),
@@ -123,6 +125,12 @@ impl Link for Peers {
             Some(Answer::After(d, cores)) => {
                 tokio::time::sleep(d).await;
                 RemoteTaskResponse::capabilities(report(cores).encode().unwrap())
+            }
+            Some(Answer::Close(reason)) => {
+                return Err(crate::transport::iroh_error(MeshIrohError::Refused {
+                    peer: p,
+                    reason,
+                }))
             }
             Some(Answer::Refuse(code)) => RemoteTaskResponse::err(code, "no"),
             Some(Answer::Silence) | None => std::future::pending().await,
@@ -244,6 +252,31 @@ async fn refusals_are_told_apart_and_asked_again_after_ten_minutes() {
     run.abort();
 }
 
+/// A peer that closes the connection because it does not trust this node gets
+/// no task. One that is at its connection limit is a worker that did not
+/// answer: it stays a candidate, comes last, and is asked again soon.
+#[tokio::test(start_paused = true)]
+async fn a_busy_peer_is_not_taken_for_one_without_trust() {
+    let s = setup();
+    let stranger = s.add(1, Answer::Close(RefusalReason::NotAllowed));
+    let busy = s.add(2, Answer::Close(RefusalReason::Busy));
+    let run = tokio::spawn(s.poller.clone().run());
+    pass(1).await;
+    assert_eq!(s.status(stranger), ReportStatus::NotAuthorized);
+    assert!(s.status(stranger).refuses_tasks());
+    assert_eq!(s.status(busy), ReportStatus::Failed);
+    assert!(!s.status(busy).refuses_tasks());
+
+    for p in [stranger, busy] {
+        s.peers.set(p, Answer::Report(4.0));
+    }
+    pass(30).await;
+    assert_eq!(s.status(busy), ReportStatus::Current);
+    assert_eq!(s.status(stranger), ReportStatus::NotAuthorized);
+    assert_eq!(s.peers.times(stranger), 1, "asked every ten minutes");
+    run.abort();
+}
+
 /// Workers that are switched off take their five seconds each, and the one
 /// that answers still keeps its report young.
 #[tokio::test(start_paused = true)]
@@ -301,6 +334,45 @@ async fn a_refresh_is_shared_and_bounded() {
     assert_eq!(s.peers.times(silent), silent_before);
     s.poller.refresh(Duration::from_secs(1)).await;
     assert_eq!(s.peers.times(fast), 2, "the next one asks again");
+}
+
+/// A worker that hangs keeps the call waiting that asked it first. A task that
+/// comes meanwhile still learns what the others have now, not what they
+/// answered before it was submitted.
+#[tokio::test(start_paused = true)]
+async fn a_later_refresh_asks_the_workers_that_have_answered_already() {
+    let s = setup();
+    let quick = s.add(1, Answer::Report(1.0));
+    let hanging = s.add(2, Answer::Silence);
+    let first = {
+        let poller = s.poller.clone();
+        tokio::spawn(async move { poller.refresh(Duration::from_secs(4)).await })
+    };
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(s.cores(quick), 1.0);
+
+    // Something changes there, and then a call comes.
+    s.peers.set(quick, Answer::Report(8.0));
+    s.poller.refresh(Duration::from_secs(1)).await;
+    assert_eq!(s.cores(quick), 8.0);
+    assert_eq!((s.peers.times(quick), s.peers.times(hanging)), (2, 1));
+
+    // Many at once ask once more, and not before a second has passed.
+    s.peers.set(quick, Answer::Report(16.0));
+    let started = Instant::now();
+    let calls: Vec<_> = (0..20)
+        .map(|_| {
+            let poller = s.poller.clone();
+            tokio::spawn(async move { poller.refresh(Duration::from_secs(1)).await })
+        })
+        .collect();
+    for call in calls {
+        call.await.unwrap();
+    }
+    assert!(started.elapsed() <= Duration::from_secs(1));
+    pass(1).await;
+    assert_eq!((s.cores(quick), s.peers.times(quick)), (16.0, 3));
+    first.await.unwrap();
 }
 
 /// Trust that can be taken away.

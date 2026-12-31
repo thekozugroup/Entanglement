@@ -1057,7 +1057,10 @@ streams, and the loaded plugins with their digest (at most 256 plugins and
 * only every 10 minutes when it refuses the question: it runs a version
   without reports (`ENTANGLE-E0408` in the log, once), speaks another scheduler
   protocol, or does not trust this node. The last two run no task of this node
-  and are left out.
+  and are left out;
+* after about 20 s when it did not answer. A peer at its connection limit
+  (`ENTANGLE-E0320 ... it is at its connection limit`) counts as one that did
+  not answer: it stays a candidate and comes last until the next report.
 
 What a report changes:
 

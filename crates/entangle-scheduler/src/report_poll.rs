@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use entangle_types::peer_id::PeerId;
 use parking_lot::Mutex;
-use tokio::sync::{watch, Notify, Semaphore};
+use tokio::sync::{Notify, Semaphore};
 use tokio::time::Instant;
 
 use crate::remote::RemoteDispatch;
@@ -38,7 +38,7 @@ pub const ASK_AGAIN: Duration = Duration::from_secs(1);
 const REFUSED_AGAIN: Duration = Duration::from_secs(10);
 /// How long a worker has to answer.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(5);
-/// The most questions open at a time. A refresh has as many of its own.
+/// The most questions open at a time. Refreshes have as many of their own.
 pub const CONCURRENT: usize = 8;
 
 /// Asks the pool's workers for their reports. See the module docs.
@@ -49,8 +49,8 @@ pub struct ReportPoller {
     asked: Mutex<HashMap<PeerId, Asked>>,
     /// Told after every question.
     answered: Notify,
-    /// The refresh that runs, if one does.
-    refreshing: Mutex<Option<watch::Receiver<bool>>>,
+    /// The places of the questions of all refreshes.
+    places: Semaphore,
 }
 
 impl std::fmt::Debug for ReportPoller {
@@ -61,12 +61,30 @@ impl std::fmt::Debug for ReportPoller {
 
 /// The questions to one worker.
 struct Asked {
-    at: Instant,
+    /// When the last one began, if there was one.
+    at: Option<Instant>,
     open: bool,
+    /// How many have ended.
+    ended: u64,
+    /// A refresh is about to ask.
+    queued: bool,
     /// How long after `at` the next one is due.
     pause: Duration,
     /// The kind of refusal that was logged last, so that it is logged once.
     logged: Option<std::mem::Discriminant<ReportError>>,
+}
+
+impl Default for Asked {
+    fn default() -> Self {
+        Self {
+            at: None,
+            open: false,
+            ended: 0,
+            queued: false,
+            pause: ASK_INTERVAL,
+            logged: None,
+        }
+    }
 }
 
 /// Marks a question as ended, however it ends.
@@ -79,6 +97,7 @@ impl Drop for Open<'_> {
     fn drop(&mut self) {
         if let Some(asked) = self.poller.asked.lock().get_mut(&self.peer) {
             asked.open = false;
+            asked.ended += 1;
         }
         self.poller.answered.notify_waiters();
     }
@@ -93,7 +112,7 @@ impl ReportPoller {
             ttl,
             asked: Mutex::default(),
             answered: Notify::new(),
-            refreshing: Mutex::default(),
+            places: Semaphore::new(CONCURRENT),
         }
     }
 
@@ -128,39 +147,18 @@ impl ReportPoller {
     }
 
     /// Ask every worker whose report may have changed, and wait at most
-    /// `max_wait` for the answers. Calls at the same time share the
-    /// questions.
+    /// `max_wait` for the answers. An answer counts when it arrives after
+    /// this call. Calls at the same time share the questions, one by one: a
+    /// call that comes while a slow worker keeps an earlier one waiting still
+    /// asks the workers that have answered that one.
     pub async fn refresh(self: &Arc<Self>, max_wait: Duration) {
-        let mut done = {
-            let mut refreshing = self.refreshing.lock();
-            match refreshing.as_ref().filter(|r| !*r.borrow()) {
-                Some(running) => running.clone(),
-                None => {
-                    let (tx, rx) = watch::channel(false);
-                    let this = Arc::clone(self);
-                    // On a task of its own, because a caller that gives up
-                    // must not end the refresh of the others.
-                    tokio::spawn(async move {
-                        this.refresh_round().await;
-                        tx.send_replace(true);
-                    });
-                    *refreshing = Some(rx.clone());
-                    rx
-                }
-            }
-        };
-        // An error means that the round ended without a word: go on too.
-        let _ = tokio::time::timeout(max_wait, done.wait_for(|done| *done)).await;
-    }
-
-    async fn refresh_round(self: &Arc<Self>) {
         let now = Instant::now();
-        let mut wanted: HashSet<PeerId> = HashSet::new();
-        let mut set = tokio::task::JoinSet::new();
-        let places = Arc::new(Semaphore::new(CONCURRENT));
+        // The workers to hear from, with the questions that had ended.
+        let mut wanted: Vec<(PeerId, u64)> = Vec::new();
         for (peer, status) in self.workers() {
-            let last = self.asked.lock().get(&peer).map(|a| a.at);
-            let since = last.map(|at| now.duration_since(at));
+            let mut asked = self.asked.lock();
+            let entry = asked.entry(peer).or_default();
+            let since = entry.at.map(|at| now.duration_since(at));
             match status {
                 // It would use up the time of the caller.
                 ReportStatus::Failed => continue,
@@ -173,34 +171,61 @@ impl ReportPoller {
                 }
                 _ => {}
             }
-            wanted.insert(peer);
-            let (this, places) = (Arc::clone(self), Arc::clone(&places));
-            // What was asked a moment ago may have changed since: ask again
-            // as soon as that is allowed.
-            let from = last.map_or(now, |at| at + ASK_AGAIN);
-            set.spawn(async move {
-                tokio::time::sleep_until(from).await;
-                let _place = places.acquire_owned().await;
-                if this.begin(peer) {
-                    this.ask(peer).await;
-                }
-            });
+            wanted.push((peer, entry.ended));
+            if !entry.open && !std::mem::replace(&mut entry.queued, true) {
+                // On a task of its own, because a caller that gives up must
+                // not end the question of the others.
+                let this = Arc::clone(self);
+                tokio::spawn(async move { this.ask_queued(peer).await });
+            }
         }
-        while set.join_next().await.is_some() {}
-        // The questions that were open already.
+        let _ = tokio::time::timeout(max_wait, self.heard_from(&wanted)).await;
+    }
+
+    /// Resolves when a question to each of `wanted` has ended since.
+    async fn heard_from(&self, wanted: &[(PeerId, u64)]) {
         loop {
             let answered = self.answered.notified();
             tokio::pin!(answered);
             answered.as_mut().enable();
-            if !self
-                .asked
-                .lock()
-                .iter()
-                .any(|(p, a)| a.open && wanted.contains(p))
-            {
+            let waiting = {
+                let asked = self.asked.lock();
+                wanted
+                    .iter()
+                    .any(|(peer, ended)| asked.get(peer).is_some_and(|a| a.ended == *ended))
+            };
+            if !waiting {
                 return;
             }
             answered.await;
+        }
+    }
+
+    /// The question of a refresh to `peer`, as soon as it may be asked again.
+    /// What was asked a moment ago may have changed since.
+    async fn ask_queued(&self, peer: PeerId) {
+        loop {
+            let last = self.asked.lock().get(&peer).and_then(|a| a.at);
+            if let Some(at) = last.filter(|at| at.elapsed() < ASK_AGAIN) {
+                tokio::time::sleep_until(at + ASK_AGAIN).await;
+                // The poller may have asked meanwhile.
+                continue;
+            }
+            // An error is not possible: the semaphore is never closed.
+            let _place = self.places.acquire().await;
+            {
+                let mut asked = self.asked.lock();
+                let entry = asked.entry(peer).or_default();
+                if entry.at != last {
+                    continue;
+                }
+                entry.queued = false;
+            }
+            // One that is open began after it was queued.
+            if self.begin(peer) {
+                self.ask(peer).await;
+            }
+            return;
         }
     }
 
@@ -234,18 +259,19 @@ impl ReportPoller {
         let workers = self.workers();
         let mut asked = self.asked.lock();
         let present: HashSet<PeerId> = workers.iter().map(|(p, _)| *p).collect();
-        asked.retain(|peer, a| a.open || present.contains(peer));
+        asked.retain(|peer, a| a.open || a.queued || present.contains(peer));
         let mut due: Vec<(bool, Instant, PeerId)> = workers
             .into_iter()
             .filter_map(|(peer, status)| {
                 let at = match asked.get(&peer) {
                     Some(a) if a.open => return None,
-                    None => now,
                     // Never asked since it entered the pool, or refused a
                     // task since.
-                    Some(a) if status == ReportStatus::None => a.at + ASK_AGAIN,
-                    Some(a) => a.at + a.pause,
+                    Some(a) if status == ReportStatus::None => a.at.map(|at| at + ASK_AGAIN),
+                    Some(a) => a.at.map(|at| at + a.pause),
+                    None => None,
                 };
+                let at = at.unwrap_or(now);
                 Some((status == ReportStatus::Failed, at, peer))
             })
             .collect();
@@ -256,17 +282,12 @@ impl ReportPoller {
     /// Mark a question to `peer` as open, unless one is.
     fn begin(&self, peer: PeerId) -> bool {
         let mut asked = self.asked.lock();
-        let entry = asked.entry(peer).or_insert_with(|| Asked {
-            at: Instant::now(),
-            open: false,
-            pause: ASK_INTERVAL,
-            logged: None,
-        });
+        let entry = asked.entry(peer).or_default();
         if entry.open {
             return false;
         }
         entry.open = true;
-        entry.at = Instant::now();
+        entry.at = Some(Instant::now());
         true
     }
 
