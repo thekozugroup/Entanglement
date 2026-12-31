@@ -1957,9 +1957,11 @@ The invariant: **the mirror is a CDN, not a CA.** A compromised mirror can refus
 
 - **`max_tier_allowed`** — `[security]` config field (1..=5, default 5) that caps the highest tier loadable on a daemon. 3 forbids native plugins; 1 forbids everything but pure compute. ---
 
-## 15. Acceptance criteria (Phase-1 deliverables, written as testable contracts)
+## 16. Acceptance criteria (Phase-1 deliverables, written as testable contracts)
 
-This section converts the spec into a contract. Every Phase-1 deliverable below has 3–5 GIVEN/WHEN/THEN propositions, each written so it can be expressed as a `cargo test` (or `bats` for shell-driven flows). Critics can verify the contracts exist even if implementations don't. CI label: `phase-1-acceptance`. *Implementation note: it is a job of `.github/workflows/ci.yml` that passes only when every other job of that workflow passed.*
+*There is no section 15. The tests and the other documents cite this section as §16.*
+
+This section converts the spec into a contract. Every Phase-1 deliverable below has 2–6 GIVEN/WHEN/THEN propositions, each written so it can be expressed as a `cargo test` (or `bats` for shell-driven flows). Critics can verify the contracts exist even if implementations don't. CI label: `phase-1-acceptance`. *Implementation note: it is a job of `.github/workflows/ci.yml` that passes only when every other job of that workflow passed.*
 
 ### 16.1 Manifest + tier checks (M2 / M3)
 
@@ -1968,13 +1970,16 @@ ATC-MAN-1
   GIVEN  a entangle.toml with `tier = 1` and a capability whose `min_tier = 3`
   WHEN   entangle-manifest::validate(manifest) is invoked
   THEN   it returns Err(Error::TierUnderDeclared { cap, min_tier: 3, declared: 1 })
-  TEST   crates/entangle-manifest/tests/tier_check.rs::tier_under_declared
+         (implemented as ValidationError::TierBelowCapability { declared, implied, capability })
+  TEST   crates/entangle-manifest/tests/atc_spec.rs::atc_man_1_tier_under_declared_rejected
+         (with host.docker-socket, whose min_tier is 5)
 
 ATC-MAN-2
   GIVEN  a entangle.toml with `tier = 5` but only tier-1 capabilities declared
   WHEN   entangle-manifest::validate(manifest) is invoked
   THEN   it returns Ok(_) — over-declaration is allowed; tier acts as a ceiling
-  TEST   crates/entangle-manifest/tests/tier_check.rs::tier_over_declared_ok
+  TEST   crates/entangle-manifest/tests/atc_spec.rs::atc_man_2_tier_over_declared_ok
+         (with compute.cpu, whose min_tier is 2)
 
 ATC-MAN-3
   GIVEN  a entangle.toml with `runtime.kind = "wasm-component"` and a binary that is actually ELF
@@ -1982,7 +1987,7 @@ ATC-MAN-3
   THEN   instantiation fails with Err(Error::RuntimeKindMismatch { declared, observed })
   TEST   crates/entangle-host/tests/runtime_kind.rs::atc_man_3_lie_at_instantiation_rejected
 
-ATC-MAN-4 4.1)
+ATC-MAN-4 (§9.4.1)
   GIVEN  a entangle.toml with `tier = 3` AND a config with `[security] max_tier_allowed = 2`
   WHEN   entangle install <manifest> is invoked
   THEN   it returns Err(Error::TierExceeded { plugin_tier: 3, ceiling: 2 })
@@ -2072,26 +2077,28 @@ ATC-INT-1 (verifier-locality)
   WHEN   the task executes end-to-end
   THEN   no worker instantiates a wasm component matching X (verified via wasmtime trace)
   AND    the submitter instantiates X exactly once per pair-comparison
-  TEST   crates/entangle-plugin-scheduler/tests/integrity/no_worker_metric_execution.rs
+  TEST   crates/entangle-scheduler/tests/integrity_atc.rs::atc_int_1_metric_runs_only_on_the_submitter_once_per_pair
 
 ATC-INT-2 (custom-metric submitter-keyring)
   GIVEN  a custom metric plugin signed by a key NOT on the submitter's keyring
   WHEN   submitter sends WorkUnit { integrity: SemanticEquivalent { metric: <unsigned>,... } }
   THEN   entangle-plugin-scheduler::submit returns Err(MetricNotInKeyring)
-  TEST   crates/entangle-plugin-scheduler/tests/integrity/keyring_check.rs
+         (implemented in entangle_scheduler::Dispatcher::dispatch_one_shot, ENTANGLE-E0307)
+  TEST   crates/entangle-scheduler/tests/integrity_atc.rs::atc_int_2_metric_signed_outside_the_submitter_keyring_is_refused
 
 ATC-INT-3 (policy immutability INV-INT-1)
   GIVEN  a dispatched task with policy_hash H
   WHEN   submitter attempts to send a control frame mutating the policy mid-flight
   THEN   workers reject the frame with Err(PolicyMutation)
   AND    each replica's observed_policy_hash == H at result-return time
-  TEST   crates/entangle-plugin-scheduler/tests/policy_immutability.rs::cannot_mutate_after_dispatch
+  TEST   crates/entangle-scheduler/tests/integrity_atc.rs::atc_int_3_policy_mutation_mid_flight_is_rejected
 
 ATC-INT-4 (streaming + Deterministic rejected at submit-time)
   GIVEN  a StreamingTask with Integrity::Deterministic {... }
   WHEN   submitter calls scheduler::submit
   THEN   the call returns Err(InvalidIntegrityForStreaming) with a hint to use TrustedExecutor
-  TEST   crates/entangle-plugin-scheduler/tests/submit_validation.rs::streaming_deterministic_rejected
+         (implemented in entangle_scheduler::stream::validate_submit, ENTANGLE-E0350)
+  TEST   crates/entangle-scheduler/tests/stream_atc.rs::atc_int_4_streaming_deterministic_rejected_at_submit
 
 ATC-INT-5 (output-size DoS short-circuit, INV-INT-2; A-N1-)
   GIVEN  a OneShotTask with max_output_bytes = 1024 AND Integrity::SemanticEquivalent { metric: M,... }
@@ -2102,7 +2109,7 @@ ATC-INT-5 (output-size DoS short-circuit, INV-INT-2; A-N1-)
   AND    OutputSizeExceededWarning { peer_id, declared: 1024, actual: 2048 }
          is emitted to telemetry
   AND    reputation::get(peer_id) is strictly less than the pre-task value
-  TEST   crates/entangle-plugin-scheduler/tests/integrity/oversized_output_short_circuits.rs
+  TEST   crates/entangle-scheduler/tests/integrity_atc.rs::atc_int_5_oversized_output_short_circuits_before_the_metric
 
 ATC-INT-6 (streaming total-byte cap, both ends; A-N1-)
   GIVEN  a StreamingTask with channel.max_total_bytes = 1024
@@ -2115,6 +2122,7 @@ ATC-INT-6 (streaming total-byte cap, both ends; A-N1-)
          reputation
   TEST   crates/entangle-scheduler/tests/stream_atc.rs::atc_int_6_executor_closes_at_max_total_bytes
          crates/entangle-scheduler/tests/stream_atc.rs::atc_int_6_submitter_tears_down_an_executor_that_does_not_self_close
+```
 
 ### 16.5 StreamingTask credit + heartbeat + signing (A-N3-, B-streaming)
 
@@ -2123,20 +2131,21 @@ ATC-STR-1 (credit-exhaustion stall)
   GIVEN  a StreamingTask with task_timeout = 5s and a submitter that issues no Credit frames after the initial window
   WHEN   the worker exhausts credits
   THEN   within 5s ± 0.5s the worker emits a StalledEvent and transitions to state=Stalled
-  TEST   crates/entangle-plugin-scheduler/tests/stream_stall.rs::credit_exhaustion_stalls_at_timeout
+  TEST   crates/entangle-scheduler/tests/stream_atc.rs::atc_str_1_credit_exhaustion_stalls_at_timeout (simulated time)
+  NOTE   the field is channel.credit_exhaustion_timeout_ms; its default is 30 minutes
 
 ATC-STR-2 (heartbeat ping)
   GIVEN  an active StreamingTask
   WHEN   the network drops Pong frames for 3 consecutive 5s windows
   THEN   the channel auto-closes with Reason::PeerLost within 15s ± 2s
-  TEST   crates/entangle-plugin-scheduler/tests/stream_heartbeat.rs::three_missed_pings_close_channel
+  TEST   crates/entangle-scheduler/tests/stream_atc.rs::atc_str_2_three_missed_pings_close_channel (simulated time)
 
 ATC-STR-3 (chunk signing)
   GIVEN  an executor with NodeId N issuing chunks
   WHEN   submitter receives chunks
   THEN   each chunk's signature verifies against N's pubkey
   AND    a forged chunk (signed by NodeId N' ≠ N) is rejected with Err(BadChunkSignature)
-  TEST   crates/entangle-plugin-scheduler/tests/stream_signing.rs::forged_chunk_rejected
+  TEST   crates/entangle-scheduler/tests/stream_atc.rs::atc_str_3_forged_chunk_rejected
 ```
 
 ### 16.6 Wrapper UX (A-N4-) — M5
@@ -2261,7 +2270,17 @@ ATC-BUS-2 (rotation note freshness)
 | Bus-factor | 2 | §12.1 |
 | **Total** | **35** | — |
 
-Each acceptance test is a falsifiable proposition. The spec asserts: **Phase 1 is "done" iff all 35 propositions pass on CI.** No proposition relaxes; if a proposition cannot be implemented as written, the spec is wrong and the next revision documents the change. |
+Each acceptance test is a falsifiable proposition. The spec asserts: **Phase 1 is "done" iff all 35 propositions pass on CI.** No proposition relaxes; if a proposition cannot be implemented as written, the spec is wrong and the next revision documents the change.
+
+## Appendix A. Decision summary
+
+These are the decisions of the design. Where the code differs, the note in the section of the subject says so.
+
+| # | Decision | Reason |
+|---|---|---|
+| D1 | Wasm Component Model is the default plugin runtime | Capability-by-construction + multi-language + ABI stability |
+| D2 | Capabilities AND tiers are both first-class | Honors the brief: the tier is a ceiling, capabilities are gates |
+| D3 | Three first-class transports: `mesh.local`, `mesh.iroh`, `mesh.tailscale` (mixable per node) | UDP-hostile networks demand a second transport; Tailscale is a better answer than reinventing TURN or an HTTPS tunnel |
 | D4 | Plugins distributed via OCI **or** signed HTTPS tarball | Hobbyist-friendly; same Ed25519 trust root |
 | D5 | biscuit-auth with curated templates + revocation gossip | Attenuable + offline-verifiable + recoverable from compromise |
 | D6 | chitchat over iroh-gossip (not plain SWIM) | Wi-Fi roam tolerance |
@@ -2274,7 +2293,7 @@ Each acceptance test is a falsifiable proposition. The spec asserts: **Phase 1 i
 | D13 | 1.0 = end of Phase 1 (4–6 months); mesh/scheduler/agent are 1.x | Realistic for a 3-person team |
 | D14 | Trust-footprint LOC budget enforced in CI | Prevents core re-bloat |
 | D15 | Three reference workloads pin scheduler design | Stops engineering for its own sake |
-| D16 | Spec ships with §16 acceptance criteria (31 GIVEN/WHEN/THEN propositions) | Converts spec into a contract; "done" is checkable |
+| D16 | Spec ships with §16 acceptance criteria (35 GIVEN/WHEN/THEN propositions) | Converts spec into a contract; "done" is checkable |
 | D17 | Bus-factor enforced as `INV-BUS-1` invariant on CI (≥2 active holders per of 5 roles) | Bus-factor is a checkable state, not aspiration |
 | D18 | Phase-1 has a falsifiable monthly schedule (M1–M6) with named GitHub issues per gate | Spec slip is detectable and honestly reported |
 | D19 | Verifier-locality for SemanticEquivalent integrity metric | Closes the rubber-stamp attack on plugin TCB |
