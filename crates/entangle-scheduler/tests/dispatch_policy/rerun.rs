@@ -86,6 +86,32 @@ async fn a_refusal_does_not_use_up_the_second_run() {
     }
 }
 
+/// The same for a node that no transport can connect to. It got no request, so
+/// it certainly did not run the plugin.
+#[tokio::test]
+async fn an_unreachable_node_does_not_use_up_the_second_run() {
+    let mesh = Mesh::plain(&[HELLO, HELLO]).await;
+    mesh.workers[0].answers_through(failing_at_first(1));
+    mesh.workers[1].cannot_be_reached();
+    let mut task = mesh.task(b"x");
+    assert_eq!(task.retry.max_attempts, 1);
+    task.rerun_failed = true;
+    let result = mesh.dispatcher().dispatch_one_shot(task).await;
+    let result = result.expect("the first node runs it again");
+    assert!(result.flaky);
+    assert_eq!(result.output, b"Hello, x!");
+    assert_eq!(result.chosen.peer_id, mesh.workers[0].peer);
+    assert_eq!(
+        attempts(&mesh, &result),
+        [
+            (0, "first", "failed"),
+            (1, "rerun", "failed"),
+            (0, "rerun", "used")
+        ]
+    );
+    assert_eq!((mesh.tasks_of(0), mesh.tasks_of(1)), (2, 0));
+}
+
 /// Without a second run of the plugin the task has not failed twice: the
 /// error is the one of the first run, and says why there is no second one.
 #[tokio::test]

@@ -2,6 +2,7 @@
 //! a link in this process that shows every frame to the test.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use entangle_mesh_iroh::IrohPeer;
@@ -30,9 +31,15 @@ pub struct Worker {
     pub server: Arc<RemoteTaskServer>,
     key: [u8; 32],
     tamper: Mutex<Option<Tamper>>,
+    unreachable: AtomicBool,
 }
 
 impl Worker {
+    /// Let every connection to this worker fail before it gets a request.
+    pub fn cannot_be_reached(&self) {
+        self.unreachable.store(true, Ordering::SeqCst);
+    }
+
     /// Let `tamper` change every answer of this worker.
     pub fn answers_through(&self, tamper: impl Fn(Vec<u8>) -> Vec<u8> + Send + Sync + 'static) {
         *self.tamper.lock() = Some(Arc::new(tamper));
@@ -69,6 +76,9 @@ impl Link for Wire {
         outbound: &Outbound<'_>,
     ) -> Result<Vec<u8>, LinkError> {
         let worker = Arc::clone(&self.workers[&target.peer_id()]);
+        if worker.unreachable.load(Ordering::SeqCst) {
+            return Err(LinkError::Connect("nobody answers".into()));
+        }
         let frame = outbound.frame();
         if let Ok(request) = decode_request(&frame) {
             if let RequestFrame::Task(task) = request.frame {
@@ -151,6 +161,7 @@ impl Mesh {
                 server: Arc::new(server),
                 key: *identity.public().as_bytes(),
                 tamper: Mutex::new(None),
+                unreachable: AtomicBool::new(false),
             }));
         }
         let wire = Arc::new(Wire {
