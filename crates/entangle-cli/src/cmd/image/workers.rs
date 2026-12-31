@@ -170,14 +170,24 @@ impl Workers {
                     .await
                     .map_err(lost)?;
                 // Where it has too few workers, the scheduler runs a task
-                // several times on this node. That compares nothing.
-                let ran: HashSet<&str> = answer.replicas.iter().map(|r| r.peer.as_str()).collect();
+                // several times on this node. That compares nothing, and
+                // neither does a machine that failed: it is reported too, and
+                // the others can still have a majority.
+                let (failed, ran): (Vec<_>, Vec<_>) =
+                    answer.replicas.iter().partition(|r| r.status == "failed");
+                let ran: HashSet<&str> = ran.iter().map(|r| r.peer.as_str()).collect();
                 if ran.len() < usize::from(*replicas) {
-                    return Err(lost(format!(
+                    let mut reason = format!(
                         "--replicas {replicas} needs that many different machines, and {} took \
                          part",
                         ran.len()
-                    )));
+                    );
+                    for r in failed {
+                        let short = r.peer.get(..8).unwrap_or(&r.peer);
+                        let error = r.error.as_deref().unwrap_or("failed");
+                        reason.push_str(&format!("; {short}: {error}"));
+                    }
+                    return Err(lost(reason));
                 }
                 read(tile, answer.chosen_peer, answer.output).await
             }
