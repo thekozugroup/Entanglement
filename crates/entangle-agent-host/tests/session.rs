@@ -2,7 +2,7 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use entangle_agent_host::{
-    adapters::{claude_code::ClaudeCodeAdapter, opencode::OpenCodeAdapter},
+    adapters::{claude_code::ClaudeCodeAdapter, codex::CodexAdapter, opencode::OpenCodeAdapter},
     Adapter, AdapterError, AgentSession, LaunchPlan, McpServerSpec, SessionError, Snapshot,
 };
 use std::collections::BTreeMap;
@@ -246,6 +246,9 @@ fn opencode_session_sets_opencode_config_env() {
 struct FailingLaunch;
 
 impl Adapter for FailingLaunch {
+    fn api_hosts(&self) -> &'static [&'static str] {
+        &[]
+    }
     fn name(&self) -> &'static str {
         "failing-launch"
     }
@@ -625,6 +628,48 @@ fn cleanup_ignores_the_schema_opencode_adds() {
             .unwrap();
         fs::write(&src, after).unwrap();
         assert_eq!(s.cleanup().is_err(), reported, "{after}");
+    }
+}
+
+/// `--config <(command)`: what a pipe held is used, and it is not compared at
+/// the end, because it is empty once it was read.
+#[cfg(unix)]
+#[test]
+fn a_config_from_a_pipe_is_read_once() {
+    let dir = TempDir::new().unwrap();
+    let opencode = isolated_opencode(dir.path());
+    let agents: [(Box<dyn Adapter>, &str, &str); 3] = [
+        (
+            Box::new(ClaudeCodeAdapter),
+            ".mcp.json",
+            r#"{"mcpServers":{"x":{"command":"y"}}}"#,
+        ),
+        (
+            Box::new(CodexAdapter),
+            "config.toml",
+            "[mcp_servers.x]\ncommand = \"y\"\n",
+        ),
+        (
+            opencode,
+            "opencode.json",
+            r#"{"mcp":{"x":{"type":"local","command":["y"]}}}"#,
+        ),
+    ];
+    for (adapter, name, text) in agents {
+        let fifo = dir.path().join(name);
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let writer = {
+            let fifo = fifo.clone();
+            std::thread::spawn(move || fs::write(fifo, text).unwrap())
+        };
+        let mut s = AgentSession::with_adapter(adapter, Some(&utf8(&fifo))).unwrap();
+        writer.join().unwrap();
+        assert!(s.servers().contains_key("x"), "{name}");
+        s.activate(&utf8(&dir.path().join("sess")), BASE, "T")
+            .unwrap();
+        s.cleanup()
+            .unwrap_or_else(|e| panic!("{name}: nothing changed: {e}"));
     }
 }
 

@@ -505,12 +505,27 @@ async fn stale_staging_copies_are_swept_when_a_kernel_starts() {
     assert_eq!(entries(&e.staging), 0);
 }
 
+/// Compile a one-file native plugin that needs no crate.
+fn compile(dir: &Path, name: &str, code: &str) -> Vec<u8> {
+    let source = dir.join(format!("{name}.rs"));
+    std::fs::write(&source, code).unwrap();
+    let bin = dir.join(name);
+    let status = std::process::Command::new("rustc")
+        .current_dir(workspace_root())
+        .args(["--edition", "2021", "-o"])
+        .args([&bin, &source])
+        .status()
+        .expect("run rustc");
+    assert!(status.success(), "building the plugin {name} failed");
+    std::fs::read(bin).unwrap()
+}
+
 /// A native plugin that never answers, and writes to its storage directory
 /// for as long as it lives.
 fn hanging_plugin(dir: &Path) -> Vec<u8> {
-    let source = dir.join("hang.rs");
-    std::fs::write(
-        &source,
+    compile(
+        dir,
+        "hang",
         r#"use std::io::Write;
 fn main() {
     let dir = std::env::var_os("ENTANGLE_DATA_DIR").expect("storage grant");
@@ -522,16 +537,116 @@ fn main() {
 }
 "#,
     )
-    .unwrap();
-    let bin = dir.join("hang");
-    let status = std::process::Command::new("rustc")
-        .current_dir(workspace_root())
-        .args(["--edition", "2021", "-o"])
-        .args([&bin, &source])
-        .status()
-        .expect("run rustc");
-    assert!(status.success(), "building the hanging plugin failed");
-    std::fs::read(bin).unwrap()
+}
+
+/// A native plugin that asks its proxy for a tunnel to the destination in
+/// the request, or connects itself for `direct <address>`, and returns the
+/// answer.
+fn connecting_plugin(dir: &Path) -> Vec<u8> {
+    compile(
+        dir,
+        "connect",
+        r#"use std::io::{Read, Write};
+use std::net::TcpStream;
+fn ask(target: &str) -> std::io::Result<String> {
+    if let Some(address) = target.strip_prefix("direct ") {
+        return TcpStream::connect(address).map(|_| "connected".to_owned());
+    }
+    let proxy = std::env::var("HTTPS_PROXY").map_err(std::io::Error::other)?;
+    let mut s = TcpStream::connect(proxy.trim_start_matches("http://"))?;
+    write!(s, "CONNECT {target} HTTP/1.1\r\n\r\n")?;
+    let mut answer = String::new();
+    s.read_to_string(&mut answer)?;
+    Ok(answer)
+}
+fn main() {
+    let mut len = [0u8; 4];
+    let (mut input, mut out) = (std::io::stdin(), std::io::stdout());
+    input.read_exact(&mut len).unwrap();
+    let mut target = vec![0u8; u32::from_be_bytes(len) as usize];
+    input.read_exact(&mut target).unwrap();
+    let answer = match ask(std::str::from_utf8(&target).unwrap()) {
+        Ok(answer) => answer,
+        Err(e) => format!("error: {e}"),
+    };
+    out.write_all(&(answer.len() as u32 + 1).to_be_bytes()).unwrap();
+    out.write_all(&[0]).unwrap();
+    out.write_all(answer.as_bytes()).unwrap();
+}
+"#,
+    )
+}
+
+/// Everything that is logged, as text.
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `net.wan { hosts }` of a native plugin is a limit: other destinations are
+/// refused with ENTANGLE-E0676, told to the plugin and logged once, and
+/// there is no way around the proxy.
+#[tokio::test(flavor = "current_thread")]
+async fn a_native_plugin_reaches_only_the_hosts_it_was_granted() {
+    let host = entangle_sandbox::probe();
+    if !(host.net_namespace && host.seccomp && host.landlock_abi.is_some()) {
+        assert!(
+            std::env::var("ENTANGLE_REQUIRE_NETNS_TESTS").map_or(true, |v| v != "1"),
+            "ENTANGLE_REQUIRE_NETNS_TESTS=1, but this host has {}",
+            host.describe()
+        );
+        eprintln!("skipping: {}", host.describe());
+        return;
+    }
+    let log = Log::default();
+    let writer = log.clone();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let kp = IdentityKeyPair::generate();
+    let e = env();
+    let bin = connecting_plugin(e._tmp.path());
+    let caps = "\"net.wan\" = { hosts = [\"granted.example:443\"] }";
+    write_package(&e.pkg, &kp, &bin, "plugin.bin", 5, "native", caps);
+    let k = kernel(&e, &kp, Tier::Native);
+    let id = k.load_plugin_from_dir(&e.pkg).await.expect("native load");
+
+    // Something listens at the address, on this host.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let local = listener.local_addr().unwrap();
+    let k = &k;
+    let id = &id;
+    let ask = |target: String| async move {
+        let out = k.invoke(id, target.as_bytes(), 60_000).await.unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    for target in [
+        "other.example:443",
+        "granted.example:80",
+        "10.0.0.1:443",
+        "169.254.169.254:80",
+        &local.to_string(),
+    ] {
+        let answer = ask(target.to_owned()).await;
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{target}: {answer}");
+        assert!(answer.contains("ENTANGLE-E0676"), "{target}: {answer}");
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let line = format!("connection to {target} refused");
+        assert_eq!(log.matches(&line).count(), 1, "{target}: {log}");
+    }
+    let answer = ask(format!("direct {local}")).await;
+    assert!(answer.starts_with("error: "), "{answer}");
 }
 
 /// Unloading a native plugin whose process does not answer kills the process

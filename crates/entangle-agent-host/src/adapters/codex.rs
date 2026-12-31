@@ -5,7 +5,8 @@ use super::{
     gateway_route_url, parse_server_entry, Adapter, ConfigFormat, LaunchPlan, McpServerSpec,
     SandboxPaths, Snapshot,
 };
-use crate::discovery::{read_named, Discovery, Original};
+use crate::control_files::ControlFile;
+use crate::discovery::{read_copied, read_named, Discovery};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::BTreeMap;
@@ -28,15 +29,24 @@ impl Adapter for CodexAdapter {
 
     fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
         let files = CodexFiles::from_env(source)?;
-        let snapshot = match source {
-            Some(_) => self.snapshot(&files.user)?,
+        let (original_bytes, copied) = match source {
+            Some(_) => read_named(&files.user)?,
             // Not named by the user: only a regular file is read.
-            None => Snapshot {
-                original_bytes: Original::read(&files.user, false)?.bytes,
-                format: ConfigFormat::Toml,
-            },
+            None => read_copied(&files.user)?
+                .map_or_else(Default::default, |(bytes, file)| (bytes, Some(file))),
         };
-        files.discover(&snapshot)
+        let mut found = files.discover(&Snapshot {
+            original_bytes,
+            format: ConfigFormat::Toml,
+        })?;
+        found.copied = copied;
+        Ok(found)
+    }
+
+    fn control_files(&self, source: Option<&Utf8Path>) -> Vec<ControlFile> {
+        CodexFiles::from_env(source)
+            .map(|f| f.control_files())
+            .unwrap_or_default()
     }
 
     /// `$CODEX_HOME` (default `~/.codex`): the session's `CODEX_HOME` links every file of it except
@@ -51,6 +61,16 @@ impl Adapter for CodexAdapter {
         }
     }
 
+    /// Requests with an API key, sign-in, and requests with a ChatGPT account.
+    /// Assumption, not checked against a running Codex.
+    fn api_hosts(&self) -> &'static [&'static str] {
+        &[
+            "api.openai.com:443",
+            "auth.openai.com:443",
+            "chatgpt.com:443",
+        ]
+    }
+
     fn durable_config_hint(&self) -> String {
         codex_home()
             .map(|h| h.join("config.toml").into_string())
@@ -58,9 +78,9 @@ impl Adapter for CodexAdapter {
     }
 
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError> {
-        let bytes = read_named(path)?;
+        let (original_bytes, _) = read_named(path)?;
         Ok(Snapshot {
-            original_bytes: bytes,
+            original_bytes,
             format: ConfigFormat::Toml,
         })
     }
@@ -222,7 +242,7 @@ impl Adapter for CodexAdapter {
         let path = home.join("config.toml");
         std::fs::write(&path, config_text).map_err(|e| AdapterError::Io(e.to_string()))?;
         // `--profile <name>` merges `<name>.config.toml` over the config.
-        for profile in profiles(source)? {
+        for profile in profiles(source)?.files {
             let Some(name) = profile.file.file_name() else {
                 continue;
             };

@@ -11,6 +11,7 @@
 //! it is not available.
 
 use crate::adapters::{McpServerSpec, Snapshot};
+use crate::control_files::Original;
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::Value;
@@ -84,38 +85,14 @@ pub struct FoundServer {
     pub sends_env: BTreeSet<String>,
 }
 
-/// A configuration file as it was when the session started, to tell at the
-/// end whether it changed.
+/// The file whose settings a session takes over: its text, apart from the MCP
+/// servers, goes into the session config, which the agent can read.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Original {
-    /// Its path.
+pub struct CopiedFile {
+    /// Its path as the agent knows it.
     pub path: Utf8PathBuf,
-    /// Its bytes (empty when it did not exist).
-    pub bytes: Vec<u8>,
-    /// The agent rewrites this file itself on every run (Claude Code's
-    /// `~/.claude.json`): only its MCP servers are compared and kept.
-    pub mcp_only: bool,
-}
-
-impl Original {
-    /// Read `path` (a missing file has no bytes).
-    pub fn read(path: &Utf8Path, mcp_only: bool) -> Result<Self, AdapterError> {
-        Ok(Self {
-            path: path.to_owned(),
-            bytes: read_optional(path)?.unwrap_or_default(),
-            mcp_only,
-        })
-    }
-
-    /// What of the file is compared and kept: all of it, or its MCP
-    /// sections.
-    pub fn relevant(&self) -> Vec<u8> {
-        if self.mcp_only {
-            claude_state_mcp_sections(&self.bytes)
-        } else {
-            self.bytes.clone()
-        }
-    }
+    /// The file that was read: `path` without symbolic links.
+    pub target: Utf8PathBuf,
 }
 
 /// Everything found for a session (see the module documentation).
@@ -131,6 +108,9 @@ pub struct Discovery {
     pub notes: Vec<String>,
     /// The configuration the session config is generated from.
     pub session_source: Snapshot,
+    /// The user's file of which `session_source` holds more than the MCP
+    /// servers, if there is one.
+    pub copied: Option<CopiedFile>,
     /// The user's files that were read.
     pub originals: Vec<Original>,
     /// User-level servers that are declared but not served now (disabled, or
@@ -143,47 +123,58 @@ pub struct Discovery {
     pub disabled: BTreeMap<String, BTreeSet<String>>,
 }
 
-/// Largest configuration file that is read. Claude Code's state file also
-/// holds a history and can be some MiB.
+/// Largest configuration file that is read. Claude Code keeps the history of
+/// every project in its state file.
 const MAX_CONFIG: u64 = 64 * 1024 * 1024;
 
 /// The bytes of `path`, or `None` when it does not exist. Any other failure
 /// is an error: a server in an unreadable file would go unnoticed. The file
-/// can come from a repository or, above it, from another user, so its size
-/// is limited and a FIFO or device is refused instead of read.
+/// can come from a repository or, above it, from another user, and the agent
+/// can write some of these files. So its size is limited, and anything but a
+/// regular file is refused: reading a FIFO would never end.
 pub(crate) fn read_optional(path: &Utf8Path) -> Result<Option<Vec<u8>>, AdapterError> {
-    match entangle_fsutil::read_state_file(path.as_std_path(), MAX_CONFIG) {
-        Ok(c) => Ok(c.map(|c| c.bytes)),
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(None)
+    Ok(read_copied(path)?.map(|(bytes, _)| bytes))
+}
+
+/// Like [`read_optional`], for a file whose text goes into the session
+/// config.
+pub(crate) fn read_copied(path: &Utf8Path) -> Result<Option<(Vec<u8>, CopiedFile)>, AdapterError> {
+    let bad = |e: String| AdapterError::Io(format!("{path}: {e}"));
+    match entangle_fsutil::read_resolved(path.as_std_path(), MAX_CONFIG) {
+        Ok(None) => Ok(None),
+        Ok(Some((contents, target))) => {
+            let target = Utf8PathBuf::from_path_buf(target)
+                .map_err(|p| bad(format!("leads to the non-UTF-8 path {}", p.display())))?;
+            let path = path.to_owned();
+            Ok(Some((contents.bytes, CopiedFile { path, target })))
         }
-        Err(e) => Err(AdapterError::Io(format!("{path}: {e}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => Ok(None),
+        Err(e) => Err(bad(e.to_string())),
     }
 }
 
-/// The bytes of a file that the user named, empty when it does not exist. It
-/// may be a pipe (`--config <(command)`), so only its size is limited.
-pub(crate) fn read_named(path: &Utf8Path) -> Result<Vec<u8>, AdapterError> {
+/// The bytes of a file that the user named, empty when it does not exist. For
+/// a regular file also which one it was, as [`read_copied`] says. It may be a
+/// pipe (`--config <(command)`), of which only the size is limited.
+pub(crate) fn read_named(path: &Utf8Path) -> Result<(Vec<u8>, Option<CopiedFile>), AdapterError> {
     use std::io::Read as _;
     let failed = |e: String| AdapterError::Io(format!("{path}: {e}"));
-    let file = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(failed(e.to_string())),
+    let special = std::fs::File::open(path)
+        .ok()
+        .filter(|f| f.metadata().is_ok_and(|m| !m.is_file()));
+    let Some(pipe) = special else {
+        return Ok(
+            read_copied(path)?.map_or_else(Default::default, |(bytes, file)| (bytes, Some(file)))
+        );
     };
     let mut bytes = Vec::new();
-    file.take(MAX_CONFIG + 1)
+    pipe.take(MAX_CONFIG + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| failed(e.to_string()))?;
     if bytes.len() as u64 > MAX_CONFIG {
         return Err(failed(format!("larger than {MAX_CONFIG} bytes")));
     }
-    Ok(bytes)
+    Ok((bytes, None))
 }
 
 /// The names of the environment variables that `text` refers to, as
@@ -315,36 +306,6 @@ pub(crate) fn env_dir(var: &str) -> Result<Option<Utf8PathBuf>, AdapterError> {
     }
 }
 
-/// The MCP sections of Claude Code's state file (`mcpServers` of the user
-/// and of each project), as JSON text. Empty when there are none.
-fn claude_state_mcp_sections(bytes: &[u8]) -> Vec<u8> {
-    let Ok(state) = serde_json::from_slice::<Value>(bytes) else {
-        return Vec::new();
-    };
-    let non_empty = |v: &Value| v.as_object().is_some_and(|m| !m.is_empty());
-    let mut out = serde_json::Map::new();
-    if let Some(m) = state.get("mcpServers").filter(|m| non_empty(m)) {
-        out.insert("mcpServers".into(), m.clone());
-    }
-    let projects: serde_json::Map<String, Value> = state
-        .get("projects")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter_map(|(path, p)| {
-            let servers = p.get("mcpServers").filter(|m| non_empty(m))?;
-            Some((path.clone(), serde_json::json!({ "mcpServers": servers })))
-        })
-        .collect();
-    if !projects.is_empty() {
-        out.insert("projects".into(), Value::Object(projects));
-    }
-    if out.is_empty() {
-        return Vec::new();
-    }
-    serde_json::to_vec_pretty(&out).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,7 +369,16 @@ mod tests {
         // One that the user names may be a pipe, but not an endless one.
         let err = read_named(&root.join("zero")).unwrap_err().to_string();
         assert!(err.contains("larger than"), "{err}");
-        assert!(read_named(&root.join("none")).unwrap().is_empty());
+        let (bytes, file) = read_named(&root.join("none")).unwrap();
+        assert!(bytes.is_empty() && file.is_none());
+        // Of a regular file, the one that a link leads to is known.
+        std::fs::write(root.join("target"), "text").unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink("target", &link).unwrap();
+        let (bytes, file) = read_named(&link).unwrap();
+        let target = root.join("target").canonicalize_utf8().unwrap();
+        assert_eq!(bytes, b"text");
+        assert_eq!(file, Some(CopiedFile { path: link, target }));
     }
 
     #[test]
@@ -431,23 +401,5 @@ mod tests {
             assert_eq!(d(bad, s), None);
         }
         assert_eq!(d(serde_json::json!("5"), s), None);
-    }
-
-    /// Claude Code rewrites its state file on every run; only a change of
-    /// the MCP servers in it counts.
-    #[test]
-    fn only_the_mcp_sections_of_a_state_file_are_relevant() {
-        let original = |text: &str| Original {
-            path: "/h/.claude.json".into(),
-            bytes: text.into(),
-            mcp_only: true,
-        };
-        let a = original(r#"{"numStartups":1,"projects":{"/p":{"mcpServers":{"x":{}}},"/q":{}}}"#);
-        let b = original(r#"{"numStartups":2,"projects":{"/p":{"mcpServers":{"x":{}},"n":1}}}"#);
-        assert_eq!(a.relevant(), b.relevant());
-        let c = original(r#"{"projects":{"/p":{"mcpServers":{"x":{},"y":{}}}}}"#);
-        assert_ne!(a.relevant(), c.relevant());
-        assert!(original(r#"{"mcpServers":{}}"#).relevant().is_empty());
-        assert!(original("").relevant().is_empty());
     }
 }

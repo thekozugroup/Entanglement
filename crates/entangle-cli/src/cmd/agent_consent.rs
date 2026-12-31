@@ -12,13 +12,16 @@
 //! at a terminal prompt. The first session of an agent records the existing
 //! set after listing it once.
 //!
+//! A record belongs to the path of the file, not to the file that it leads
+//! to: the agent can put a symbolic link there ([`Names`]).
+//!
 //! What the user's configuration takes away from a server is recorded as
 //! well: the tools it may not offer, and that it is turned off. The agent can
 //! write those settings too, so giving a server back what it did not have
 //! needs the same consent.
 
 use anyhow::{bail, Context, Result};
-use entangle_agent_host::{Discovery, FoundServer, McpServerSpec, Scope};
+use entangle_agent_host::{printable, Discovery, FoundServer, McpServerSpec, Scope};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -139,9 +142,9 @@ fn load(path: &Path) -> Result<Record> {
     }
 }
 
-/// Set one entry of the record. The file is read again under its lock, so
+/// Set entries of the record. The file is read again under its lock, so
 /// that two sessions that start together do not lose each other's entries.
-fn save(path: &Path, key: String, servers: BTreeMap<String, Approval>) -> Result<()> {
+fn save(path: &Path, keys: Vec<String>, servers: &BTreeMap<String, Approval>) -> Result<()> {
     if let Some(dir) = path.parent() {
         let mut b = std::fs::DirBuilder::new();
         b.recursive(true);
@@ -156,7 +159,7 @@ fn save(path: &Path, key: String, servers: BTreeMap<String, Approval>) -> Result
     let _lock = entangle_fsutil::FileLock::acquire(path)
         .with_context(|| format!("locking {}", path.display()))?;
     let mut record = load(path)?;
-    record.insert(key, servers);
+    record.extend(keys.into_iter().map(|key| (key, servers.clone())));
     entangle_fsutil::write_private_atomically(
         path,
         serde_json::to_string_pretty(&record)?.as_bytes(),
@@ -221,18 +224,66 @@ pub(crate) fn describe(name: &str, server: &FoundServer) -> String {
     line
 }
 
-/// The key of a place in the record: the path as the agent finds it. A
-/// symbolic link is not resolved: replacing a file by a link, or a link by a
-/// file, does not make it another place.
-fn place_label(file: &str, section: Option<&str>) -> String {
-    // `$NAME`: a configuration in an environment variable, not a file.
-    let file = match std::path::absolute(file) {
-        Ok(path) if !file.starts_with('$') => path.display().to_string(),
-        _ => file.to_owned(),
-    };
-    match section {
-        Some(s) => format!("{file} ({s})"),
-        None => file,
+/// The names of one config file, or of one section in it, in the record.
+struct Names {
+    /// The path the agent uses, and the same with the links above the file
+    /// resolved, so that two spellings of the home directory are one place.
+    /// Servers are recorded under both.
+    written: Vec<String>,
+    /// The file it leads to: the only name in older records, and it changes
+    /// with a link.
+    target: String,
+}
+
+impl Names {
+    fn of(file: &camino::Utf8Path, section: Option<&str>) -> Self {
+        let label = |p: &Path| match section {
+            Some(s) => format!("{} ({s})", p.display()),
+            None => p.display().to_string(),
+        };
+        // `$NAME`: a configuration in an environment variable, not a file.
+        if file.as_str().starts_with('$') {
+            let name = label(file.as_std_path());
+            return Self {
+                written: vec![name.clone()],
+                target: name,
+            };
+        }
+        let named = std::path::absolute(file).unwrap_or_else(|_| file.into());
+        let beside = named
+            .parent()
+            .and_then(|dir| std::fs::canonicalize(dir).ok())
+            .zip(named.file_name())
+            .map(|(dir, name)| dir.join(name));
+        let target = std::fs::canonicalize(&named).unwrap_or_else(|_| named.clone());
+        let mut written = vec![label(&named)];
+        written.extend(beside.map(|p| label(&p)).filter(|l| *l != written[0]));
+        Self {
+            written,
+            target: label(&target),
+        }
+    }
+
+    /// What was approved for `agent` here, or `None` before its first session.
+    fn approved<'a>(
+        &self,
+        record: &'a Record,
+        agent: &str,
+    ) -> Option<&'a BTreeMap<String, Approval>> {
+        self.written
+            .iter()
+            .chain([&self.target])
+            .find_map(|name| record.get(&format!("{agent} {name}")))
+    }
+
+    /// How the file is shown.
+    fn shown(&self) -> String {
+        let named = &self.written[0];
+        if self.written.contains(&self.target) {
+            named.clone()
+        } else {
+            format!("{named}, which leads to {},", self.target)
+        }
     }
 }
 
@@ -289,10 +340,7 @@ pub(crate) fn confirm_discovered(
             record_file,
             agent,
             &Place {
-                label: &place_label(place.0.as_str(), place.1.as_deref()),
-                resolved: std::fs::canonicalize(&place.0)
-                    .ok()
-                    .and_then(|p| Some(place_label(p.to_str()?, place.1.as_deref()))),
+                names: Names::of(&place.0, place.1.as_deref()),
                 servers: &servers,
                 kept,
                 known,
@@ -313,7 +361,7 @@ pub(crate) fn confirm_discovered(
             .get(&key)
             .map_or(!now.is_empty(), |before| *before != now)
         {
-            save_or_warn(record_file, key, now);
+            save_or_warn(record_file, vec![key], &now);
         }
     }
     Ok(())
@@ -321,11 +369,7 @@ pub(crate) fn confirm_discovered(
 
 /// The user-level servers of one config file, or of one section in it.
 struct Place<'a> {
-    /// How it is shown and recorded.
-    label: &'a str,
-    /// The label with symbolic links resolved. A record under it applies
-    /// while there is none under `label`.
-    resolved: Option<String>,
+    names: Names,
     servers: &'a BTreeMap<String, FoundServer>,
     /// Servers it declares but the session does not use: their consent is
     /// kept.
@@ -348,18 +392,22 @@ fn confirm_place(
     trusted: bool,
     interactive: bool,
 ) -> Result<()> {
-    let (config, servers) = (super::logs::escape_controls(place.label), place.servers);
+    let (config, servers) = (printable(&place.names.shown()), place.servers);
     let record = load(record_file)?;
-    let key = format!("{agent} {}", place.label);
+    let keys: Vec<String> = place
+        .names
+        .written
+        .iter()
+        .map(|name| format!("{agent} {name}"))
+        .collect();
     let mut current: BTreeMap<String, Approval> = servers
         .iter()
         .map(|(n, s)| (n.clone(), Approval::of(s)))
         .collect();
     let nothing = BTreeMap::new();
-    let resolved = place.resolved.as_ref().map(|r| format!("{agent} {r}"));
-    let approved = record
-        .get(&key)
-        .or_else(|| record.get(&resolved?))
+    let approved = place
+        .names
+        .approved(&record, agent)
         .or(place.known.then_some(&nothing))
         .cloned();
     if let Some(approved) = &approved {
@@ -396,10 +444,9 @@ fn confirm_place(
         Some(approved) => {
             let changed = new_or_changed(servers, approved, place.off);
             if changed.is_empty() {
-                if record.get(&key) != Some(&current) {
-                    // Removals, fewer tools, or the first record under
-                    // this key.
-                    save_or_warn(record_file, key, current);
+                // Removals, fewer tools, or the first record under this name.
+                if keys.iter().any(|key| record.get(key) != Some(&current)) {
+                    save_or_warn(record_file, keys, &current);
                 }
                 return Ok(());
             }
@@ -439,12 +486,12 @@ fn confirm_place(
             }
         }
     }
-    save_or_warn(record_file, key, current);
+    save_or_warn(record_file, keys, &current);
     Ok(())
 }
 
-fn save_or_warn(path: &Path, key: String, servers: BTreeMap<String, Approval>) {
-    if let Err(e) = save(path, key, servers) {
+fn save_or_warn(path: &Path, keys: Vec<String>, servers: &BTreeMap<String, Approval>) {
+    if let Err(e) = save(path, keys, servers) {
         eprintln!("warning: the approved MCP servers could not be recorded: {e:#}");
     }
 }
@@ -483,8 +530,7 @@ mod tests {
         interactive: bool,
     ) -> Result<()> {
         let place = Place {
-            label: config,
-            resolved: None,
+            names: Names::of(config.into(), None),
             servers,
             kept: BTreeSet::new(),
             known: false,
@@ -505,6 +551,7 @@ mod tests {
                 original_bytes: Vec::new(),
                 format: entangle_agent_host::ConfigFormat::Json,
             },
+            copied: None,
             originals: Vec::new(),
             dormant: BTreeSet::new(),
             disabled: BTreeMap::new(),
@@ -767,6 +814,36 @@ mod tests {
         assert!(confirm(&both).is_err());
     }
 
+    /// Older versions recorded a file by where it leads. That record counts,
+    /// and from then on the name of the file does.
+    #[test]
+    fn a_record_by_target_is_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        for f in ["dotfiles.json", "other.json"] {
+            std::fs::write(base.join(f), "{}").unwrap();
+        }
+        let config = base.join("claude.json");
+        std::os::unix::fs::symlink("dotfiles.json", &config).unwrap();
+        let rec = base.join("approved-servers.json");
+        let one = BTreeMap::from([("x".to_owned(), stdio("x"))]);
+        let two = BTreeMap::from([("x".to_owned(), stdio("y"))]);
+        let old = format!("claude-code {}", base.join("dotfiles.json").display());
+        let approved = BTreeMap::from([("x".to_owned(), Approval::of(&one["x"]))]);
+        save(&rec, vec![old], &approved).unwrap();
+        let confirm = |servers| {
+            let config = config.to_str().unwrap();
+            confirm_user_servers(&rec, "claude-code", config, servers, false, false)
+        };
+        assert!(confirm(&two).is_err());
+        confirm(&one).unwrap();
+        std::fs::remove_file(&config).unwrap();
+        std::os::unix::fs::symlink("other.json", &config).unwrap();
+        confirm(&one).unwrap();
+        let err = confirm(&two).unwrap_err().to_string();
+        assert!(err.contains("other.json"), "{err}");
+    }
+
     /// Records written before working directories were known stay valid.
     #[test]
     fn a_working_directory_counts_only_when_there_is_one() {
@@ -874,6 +951,15 @@ mod tests {
             })
         };
         assert_ne!(digest(&url("https://a")), digest(&url("https://b")));
+    }
+
+    /// A configuration in an environment variable is the same place in every
+    /// directory.
+    #[test]
+    fn a_variable_is_not_a_file() {
+        let names = Names::of("$OPENCODE_CONFIG_CONTENT".into(), None);
+        assert_eq!(names.written, ["$OPENCODE_CONFIG_CONTENT"]);
+        assert_eq!(names.shown(), "$OPENCODE_CONFIG_CONTENT");
     }
 
     #[test]

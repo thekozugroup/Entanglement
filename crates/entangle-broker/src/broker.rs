@@ -597,11 +597,11 @@ impl Broker {
     /// Why the operator's deny list refuses `cap` to the plugin whose
     /// manifest is `manifest`: the matching pattern, or `None`.
     ///
-    /// A native plugin's OS sandbox can only allow or forbid IP networking
-    /// as a whole, so for it `net.lan` and `net.wan` are one authority: a
-    /// pattern denying either denies both. Otherwise denying `net.wan` would
-    /// not stop the WAN egress a granted `net.lan` gives a native plugin
-    /// (wasm plugins' rules are per address and keep the other one).
+    /// For a native plugin `net.lan` and `net.wan` are one authority: a
+    /// pattern denying either denies both. Its sandbox keeps them apart only
+    /// where the host has every layer that needs; with the operator's opt-out
+    /// (`allow_unsandboxed_native`) either of them can be the whole network.
+    /// Wasm plugins' rules are per address and keep the other one.
     fn operator_denial(
         &self,
         manifest: &ValidatedManifest,
@@ -623,7 +623,7 @@ impl Broker {
         .find_map(|other| policy.denies(other))
         .map(|p| {
             format!(
-                "{} (a native sandbox cannot separate net.lan from net.wan)",
+                "{} (for a native plugin it covers net.lan and net.wan)",
                 p.as_str()
             )
         })

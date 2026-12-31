@@ -537,10 +537,11 @@ description = "{description}"
 #   "storage.local" = {{ scope = "plugin" }}    rw $ENTANGLE_DATA_DIR (own dir)
 #   "storage.local" = {{ scope = "shared" }}    rw $ENTANGLE_SHARED_DIR
 #   "storage.share.<name>" = {{ mode = "ro" }}  ro $ENTANGLE_SHARE_<NAME>
-#   "net.lan" = {{}}                            IP networking
-#   "net.wan" = {{ hosts = ["api.example.com"] }}  IP networking (hosts not yet
-#                                               enforced for native; omit hosts
+#   "net.lan" = {{}}                            private addresses, TCP
+#   "net.wan" = {{ hosts = ["api.example.com"] }}  these hosts, TCP (omit hosts
 #                                               for any host, tier 4)
+#   Both work only through the proxy that $HTTPS_PROXY, $HTTP_PROXY and
+#   $ALL_PROXY name (HTTP CONNECT and SOCKS5); there is no UDP and no DNS.
 #   "compute.gpu" = {{}}                        GPU device nodes
 #   "host.docker-socket" = {{}}                 /var/run/docker.sock (tier 5)
 [capabilities]

@@ -82,13 +82,24 @@ fn run_quiet(profile: &SandboxProfile, plan: &Plan) -> Result<bool, String> {
     Ok(status.success())
 }
 
+/// Whether the `bwrap` of `host` can run `true` with the namespaces, mounts and
+/// the filter that a plugin without network gets (blocking; spawns a
+/// short-lived child). `false` too when there is no `bwrap` or no `true`.
+#[cfg(target_os = "linux")]
+pub fn bubblewrap_runs(host: &crate::probe::HostSupport) -> bool {
+    let (Some(bwrap), Some(truth)) = (&host.bubblewrap, find(TRUES)) else {
+        return false;
+    };
+    let plan = crate::plan::bubblewrap(bwrap, host, crate::plan::NetworkIsolation::Denied);
+    run_quiet(&trial_profile(truth), &plan) == Ok(true)
+}
+
+/// Where `true` is looked for.
+const TRUES: &[&str] = &["/usr/bin/true", "/bin/true"];
+
 /// Run the trial (blocking; spawns two short-lived children).
 pub fn run_trial(policy: Policy) -> TrialOutcome {
-    run_trial_with(
-        policy,
-        &["/usr/bin/true", "/bin/true"],
-        &["/usr/bin/cat", "/bin/cat"],
-    )
+    run_trial_with(policy, TRUES, &["/usr/bin/cat", "/bin/cat"])
 }
 
 /// [`run_trial`] with the candidate locations of `true` and `cat`.
@@ -210,17 +221,31 @@ mod tests {
         assert_eq!(find(&[link.to_str().unwrap()]), Some(link));
     }
 
+    /// A `bwrap` that is installed and cannot make its namespaces does not
+    /// count. `tests/enforcement.rs` runs a real one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_bwrap_that_fails_is_not_taken_for_one_that_runs() {
+        let mut host = crate::probe().clone();
+        for (bwrap, runs) in [
+            (None, false),
+            (find(&["/usr/bin/false", "/bin/false"]), false),
+            (Some("/no/such/bwrap".into()), false),
+            // Ignores its arguments, so this shows that they are accepted.
+            (find(TRUES), true),
+        ] {
+            host.bubblewrap = bwrap;
+            assert_eq!(bubblewrap_runs(&host), runs, "{:?}", host.bubblewrap);
+        }
+    }
+
     /// A `cat` that fails for a reason of its own proves nothing about the
     /// sandbox: denial is only reported once the same program, under the same
     /// plan, has been shown to read a file it *was* granted.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_reader_that_always_fails_proves_nothing() {
-        let outcome = run_trial_with(
-            Policy::default(),
-            &["/usr/bin/true", "/bin/true"],
-            &["/usr/bin/false", "/bin/false"],
-        );
+        let outcome = run_trial_with(Policy::default(), TRUES, &["/usr/bin/false", "/bin/false"]);
         assert!(
             !matches!(outcome, TrialOutcome::Enforced { .. }),
             "{outcome:?}"

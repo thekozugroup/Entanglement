@@ -25,6 +25,9 @@ pub struct Config {
     /// `[plugins]` — operator state about plugins.
     #[serde(default, skip_serializing_if = "PluginsConfig::is_default")]
     pub plugins: PluginsConfig,
+    /// `[agent]` — sessions of `entangle agent run`.
+    #[serde(default, skip_serializing_if = "AgentConfig::is_default")]
+    pub agent: AgentConfig,
 }
 
 /// `[node]` section.
@@ -113,6 +116,21 @@ impl PluginsConfig {
     }
 }
 
+/// `[agent]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentConfig {
+    /// Hosts (`host[:port]`) that every agent session may reach besides the
+    /// gateway and the API hosts of the agent.
+    #[serde(default)]
+    pub allow_hosts: Vec<String>,
+}
+
+impl AgentConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MeshConfig {
     /// Active transport backends. Phase 1 only supports "local".
@@ -130,8 +148,9 @@ pub struct SecurityConfig {
     /// native plugins globally; `3` disables every native plugin.
     #[serde(default = "default_max_tier")]
     pub max_tier_allowed: u8,
-    /// Run native plugins without an OS sandbox on a host that has none.
-    /// Default `false` (refused with ENTANGLE-E0700).
+    /// Run native plugins with the isolation the host has where that is less
+    /// than they need, down to none. Default `false` (refused with
+    /// ENTANGLE-E0700, ENTANGLE-E0701 or ENTANGLE-E0672).
     #[serde(default)]
     pub allow_unsandboxed_native: bool,
     /// Capabilities never granted to any plugin (spec §4.5), e.g.

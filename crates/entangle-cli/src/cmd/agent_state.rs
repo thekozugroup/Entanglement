@@ -6,6 +6,11 @@
 //!   `entangle agent host cleanup` and `entangle uninstall` find them all;
 //! * `<agent>/<session>/original-mcp-config.json`: the user's MCP
 //!   configuration as it was when the session started (spec §8.3);
+//! * `config-files.json`: which file each agent's configuration leads to, see
+//!   [`super::agent_config_file`];
+//! * `writable-dirs.json`: every directory that a sandboxed agent could write,
+//!   because a link there may be an agent's (see
+//!   [`super::agent_sandbox::written_by_others`]);
 //! * `agent-binaries.json`: the SHA-256 of each agent executable that was
 //!   started (spec §8.5).
 
@@ -44,7 +49,7 @@ fn create_private(dir: &Path) -> Result<()> {
 }
 
 /// The value in `file`, the empty one when there is no such file.
-fn load<T: serde::de::DeserializeOwned + Default>(file: &Path) -> Result<T> {
+pub(crate) fn load<T: serde::de::DeserializeOwned + Default>(file: &Path) -> Result<T> {
     let read = entangle_fsutil::read_state_file(file, MAX_FILE)
         .with_context(|| format!("reading {}", file.display()))?;
     match read {
@@ -55,7 +60,7 @@ fn load<T: serde::de::DeserializeOwned + Default>(file: &Path) -> Result<T> {
 }
 
 /// Read `file`, change the value and write it back, under the file's lock.
-fn update<T>(file: &Path, change: impl FnOnce(&mut T)) -> Result<()>
+pub(crate) fn update<T>(file: &Path, change: impl FnOnce(&mut T)) -> Result<()>
 where
     T: serde::de::DeserializeOwned + serde::Serialize + Default,
 {
@@ -114,6 +119,53 @@ pub(crate) fn session_roots() -> Vec<PathBuf> {
         }
     }
     out
+}
+
+fn writable_file() -> PathBuf {
+    dir().join("writable-dirs.json")
+}
+
+/// The directories that sandboxed agents of earlier sessions could write. A
+/// list that cannot be read stops the session: without it links that an agent
+/// made would be taken for the user's own.
+pub(crate) fn writable_dirs() -> Result<Vec<PathBuf>> {
+    load(&writable_file()).context(
+        "ENTANGLE-E0681: cannot prepare the agent sandbox: the list of directories that agents \
+         could write cannot be used",
+    )
+}
+
+/// Remember that the agent of a session can write in `dirs`.
+pub(crate) fn record_writable_dirs<'a>(dirs: impl Iterator<Item = &'a PathBuf>) -> Result<()> {
+    record_writable_in(&writable_file(), dirs).context(
+        "ENTANGLE-E0681: cannot prepare the agent sandbox: the directories that the agent can \
+         write cannot be recorded",
+    )
+}
+
+fn record_writable_in<'a>(file: &Path, dirs: impl Iterator<Item = &'a PathBuf>) -> Result<()> {
+    let real = |d: &PathBuf| std::fs::canonicalize(d).unwrap_or_else(|_| d.clone());
+    // Every session can write these.
+    let always: Vec<PathBuf> = entangle_sandbox::agent::AGENT_TEMP_DIRS
+        .iter()
+        .map(|d| real(&PathBuf::from(d)))
+        .collect();
+    let covered = |by: &[PathBuf], d: &PathBuf| by.iter().any(|b| d.starts_with(b));
+    let mut new: Vec<PathBuf> = dirs.map(real).filter(|d| !covered(&always, d)).collect();
+    let known: Vec<PathBuf> = load(file)?;
+    new.retain(|d| !covered(&known, d));
+    if new.is_empty() {
+        return Ok(());
+    }
+    // A directory that is gone is kept: it can be on a disk that is not mounted.
+    update(file, |known: &mut Vec<PathBuf>| {
+        for dir in new {
+            if !covered(known, &dir) {
+                known.retain(|k| !k.starts_with(&dir));
+                known.push(dir);
+            }
+        }
+    })
 }
 
 /// Agent name -> path of the executable -> SHA-256 of the file.
@@ -240,6 +292,29 @@ mod tests {
         std::fs::write(&file, "{").unwrap();
         assert!(load_roots(&file).is_err());
         assert!(record_root_in(&file, &a).is_err());
+    }
+
+    #[test]
+    fn writable_directories_are_remembered_without_those_inside_others() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let file = base.join("agent-host/writable-dirs.json");
+        let (a, b, inner) = (base.join("a"), base.join("b"), base.join("a/inner"));
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let record = |dirs: &[&PathBuf]| {
+            record_writable_in(&file, dirs.iter().copied()).unwrap();
+            load::<Vec<PathBuf>>(&file).unwrap()
+        };
+        assert!(record(&[&PathBuf::from("/tmp")]).is_empty());
+        assert!(!file.exists(), "every session can write /tmp");
+        assert_eq!(record(&[&inner, &b]), [inner.clone(), b.clone()]);
+        assert_eq!(record(&[&a]), [b.clone(), a.clone()]);
+        // Also when it is gone.
+        std::fs::remove_dir(&b).unwrap();
+        assert_eq!(record(&[&inner, &a]), [b, a.clone()]);
+        std::fs::write(&file, "{").unwrap();
+        assert!(record_writable_in(&file, std::iter::once(&a)).is_err());
     }
 
     #[test]

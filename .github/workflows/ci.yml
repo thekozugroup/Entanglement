@@ -56,6 +56,11 @@ jobs:
       # The agent-sandbox enforcement tests skip (and pass) on a kernel
       # without Landlock; on the Linux runners a missing Landlock must fail.
       ENTANGLE_REQUIRE_LANDLOCK_TESTS: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
+      # The same for the network scope of plugins and agents, which needs
+      # unprivileged user namespaces.
+      ENTANGLE_REQUIRE_NETNS_TESTS: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
+      # The same for running a plugin under bubblewrap.
+      ENTANGLE_REQUIRE_BWRAP_TESTS: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
@@ -65,6 +70,12 @@ jobs:
           # hello-world e2e) compile real components, so the target must exist.
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      # Ubuntu restricts unprivileged user namespaces with AppArmor. Hosts that
+      # keep the restriction are covered by plans with a faked host.
+      - if: startsWith(matrix.os, 'ubuntu')
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: startsWith(matrix.os, 'ubuntu')
+        run: sudo apt-get update && sudo apt-get install --yes bubblewrap
       - run: cargo test --locked --workspace
 
   trust-footprint:

@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::error::SandboxError;
-use crate::profile::SandboxProfile;
+use crate::profile::{Network, SandboxProfile};
 
 /// System locations a program needs to start on macOS: dyld, the shared
 /// cache (under `/System`, including the Cryptex volume), system libraries,
@@ -39,7 +39,7 @@ pub const MACOS_NETWORK_READ: &[&str] = &[
 ];
 
 /// Quote `p` as an SBPL string literal, escaping `\` and `"`.
-fn quote(p: &Path) -> Result<String, SandboxError> {
+pub(crate) fn quote(p: &Path) -> Result<String, SandboxError> {
     let s = p.to_str().ok_or_else(|| {
         SandboxError::InvalidProfile(format!(
             "path {} is not UTF-8 and cannot be expressed in a Seatbelt profile",
@@ -60,8 +60,13 @@ fn quote(p: &Path) -> Result<String, SandboxError> {
 }
 
 /// Render the SBPL program for `profile`. Default-deny; every allowance is
-/// derived from the profile.
-pub fn seatbelt_profile(profile: &SandboxProfile) -> Result<String, SandboxError> {
+/// derived from the profile. With a scoped network the program can connect to
+/// `proxy_port` on this host's loopback address and nowhere else; without a
+/// port it has no network.
+pub fn seatbelt_profile(
+    profile: &SandboxProfile,
+    proxy_port: Option<u16>,
+) -> Result<String, SandboxError> {
     let mut s = String::new();
     let program = quote(&profile.program)?;
     // `writeln!` into a String cannot fail; the results are ignored for that
@@ -84,7 +89,7 @@ pub fn seatbelt_profile(profile: &SandboxProfile) -> Result<String, SandboxError
         for p in MACOS_DEVICES_READ {
             reads.push(format!("(literal {})", quote(Path::new(p))?));
         }
-        if profile.allow_network {
+        if profile.network != Network::None {
             for p in MACOS_NETWORK_READ {
                 reads.push(format!("(subpath {})", quote(Path::new(p))?));
             }
@@ -117,7 +122,16 @@ pub fn seatbelt_profile(profile: &SandboxProfile) -> Result<String, SandboxError
         let _ = writeln!(s, "(allow file-read* file-write* file-ioctl (subpath {q}))");
     }
 
-    if profile.allow_network {
+    // Names are resolved by the proxy, so mDNSResponder is not needed.
+    if let (Network::Scoped, Some(port)) = (profile.network, proxy_port) {
+        // SBPL accepts `localhost` or `*` as host of an address.
+        let _ = writeln!(
+            s,
+            "(allow network-outbound (remote ip \"localhost:{port}\"))"
+        );
+        let _ = writeln!(s, "(allow system-socket)");
+    }
+    if profile.network == Network::Open {
         let _ = writeln!(s, "(allow network-outbound (remote ip))");
         let _ = writeln!(s, "(allow network-inbound (local ip))");
         let _ = writeln!(s, "(allow network-bind (local ip))");
@@ -143,7 +157,7 @@ mod tests {
     #[test]
     fn default_deny_with_only_the_program_executable() {
         let p = SandboxProfile::new("/Users/a/.entangle/native/p/plugin");
-        let sb = seatbelt_profile(&p).unwrap();
+        let sb = seatbelt_profile(&p, None).unwrap();
         assert!(sb.starts_with("(version 1)\n(deny default)\n"), "{sb}");
         assert!(
             sb.contains("(allow process-exec (literal \"/Users/a/.entangle/native/p/plugin\"))")
@@ -161,7 +175,7 @@ mod tests {
             .read_only("/p/assets")
             .read_write("/data/p")
             .read_exec("/p/lib");
-        let sb = seatbelt_profile(&p).unwrap();
+        let sb = seatbelt_profile(&p, None).unwrap();
         assert!(sb.contains("(subpath \"/p/assets\")"));
         assert!(sb.contains("(allow file-read* file-write* (subpath \"/data/p\"))"));
         assert!(sb.contains("(allow file-read* process-exec (subpath \"/p/lib\"))"));
@@ -169,27 +183,58 @@ mod tests {
 
     #[test]
     fn only_device_grants_allow_ioctl() {
-        let sb = seatbelt_profile(&SandboxProfile::new("/p/bin").read_write("/data")).unwrap();
+        let sb =
+            seatbelt_profile(&SandboxProfile::new("/p/bin").read_write("/data"), None).unwrap();
         assert!(!sb.contains("file-ioctl"), "{sb}");
-        let sb = seatbelt_profile(&SandboxProfile::new("/p/bin").device("/dev/gpu")).unwrap();
+        let sb = seatbelt_profile(&SandboxProfile::new("/p/bin").device("/dev/gpu"), None).unwrap();
         assert!(sb.contains("(allow file-read* file-write* file-ioctl (subpath \"/dev/gpu\"))"));
     }
 
     #[test]
     fn network_and_unix_sockets_only_when_granted() {
-        let sb = seatbelt_profile(&SandboxProfile::new("/p/bin").allow_network(true)).unwrap();
+        let sb =
+            seatbelt_profile(&SandboxProfile::new("/p/bin").allow_network(true), None).unwrap();
         assert!(sb.contains("(allow network-outbound (remote ip))"));
         assert!(sb.contains("com.apple.dnssd.service"));
         assert!(!sb.contains("unix-socket"));
-        let sb = seatbelt_profile(&SandboxProfile::new("/p/bin").allow_unix_sockets(true)).unwrap();
+        let sb = seatbelt_profile(
+            &SandboxProfile::new("/p/bin").allow_unix_sockets(true),
+            None,
+        )
+        .unwrap();
         assert!(sb.contains("(remote unix-socket)"));
         assert!(!sb.contains("(remote ip)"));
     }
 
     #[test]
+    fn a_scoped_network_is_the_port_of_the_proxy() {
+        let p = SandboxProfile::new("/p/bin").network(Network::Scoped);
+        let sb = seatbelt_profile(&p, Some(40123)).unwrap();
+        let network: Vec<_> = sb
+            .lines()
+            .filter(|l| l.contains("(allow network"))
+            .collect();
+        assert_eq!(
+            network,
+            ["(allow network-outbound (remote ip \"localhost:40123\"))"]
+        );
+        assert!(
+            !sb.contains("mach-lookup") && !sb.contains("unix-socket"),
+            "{sb}"
+        );
+        // The certificates of public servers are still checked by the program.
+        assert!(sb.contains("/private/etc/ssl"), "{sb}");
+        let sb = seatbelt_profile(&p, None).unwrap();
+        assert!(!sb.contains("(allow network"), "{sb}");
+        // The port is for the scoped network alone.
+        let sb = seatbelt_profile(&SandboxProfile::new("/p/bin"), Some(40123)).unwrap();
+        assert!(!sb.contains("(allow network"), "{sb}");
+    }
+
+    #[test]
     fn quotes_and_backslashes_cannot_break_out_of_a_string() {
         let p = SandboxProfile::new("/p/bin").read_write(r#"/data/evil") (allow default) ("x\"#);
-        let sb = seatbelt_profile(&p).unwrap();
+        let sb = seatbelt_profile(&p, None).unwrap();
         assert!(!sb.contains("(allow default)\n"), "{sb}");
         assert!(
             sb.contains(r#"(subpath "/data/evil\") (allow default) (\"x\\")"#),
@@ -202,7 +247,8 @@ mod tests {
     fn non_utf8_paths_are_rejected() {
         use std::os::unix::ffi::OsStrExt;
         let bad = std::ffi::OsStr::from_bytes(b"/data/\xff");
-        let err = seatbelt_profile(&SandboxProfile::new("/p/bin").read_write(bad)).unwrap_err();
+        let err =
+            seatbelt_profile(&SandboxProfile::new("/p/bin").read_write(bad), None).unwrap_err();
         assert!(err.to_string().contains("ENTANGLE-E0704"), "{err}");
     }
 }

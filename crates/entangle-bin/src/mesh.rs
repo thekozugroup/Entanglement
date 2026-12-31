@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use entangle_mesh_iroh::{IrohPeer, MeshIroh};
-use entangle_mesh_local::{DiscoveryEvent, PeerSeen};
+use entangle_mesh_local::{Discovery, DiscoveryConfig, DiscoveryError, DiscoveryEvent, PeerSeen};
 use entangle_peers::PeerStore;
 use entangle_runtime::Kernel;
 use entangle_scheduler::capability::CapabilityGate;
@@ -111,6 +111,16 @@ pub fn sighting_route(seen: &PeerSeen) -> Option<IrohPeer> {
     Some(addrs.fold(IrohPeer::new(key, first), IrohPeer::with_addr))
 }
 
+/// The daemon's LAN discovery. `mesh.local` dials exactly the peers of `store`
+/// that may connect, so their sightings are kept however many others there are.
+pub fn lan_discovery(
+    config: DiscoveryConfig,
+    store: &PeerStore,
+) -> Result<Discovery, DiscoveryError> {
+    let store = store.clone();
+    Ok(Discovery::new(config)?.with_known_peers(move |peer| store.may_connect(peer)))
+}
+
 /// Keep `sightings` — the `local` link's address book — in step with one
 /// discovery event: paired, non-revoked, dialable peers other than this
 /// node are (re)inserted; anything else, and a peer that disappeared, is
@@ -196,7 +206,7 @@ pub fn warn_unavailable_choices(mesh: &MeshConfig, running: &[TransportKind]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use entangle_peers::TrustedPeer;
+    use entangle_peers::{TrustLevel, TrustedPeer};
     use entangle_scheduler::PeerAddressBook;
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -215,6 +225,29 @@ mod tests {
             mesh_port: Some(41641),
             last_seen: std::time::SystemTime::now(),
         }
+    }
+
+    #[tokio::test]
+    async fn lan_discovery_knows_the_peers_that_may_connect() {
+        let store = PeerStore::new();
+        // Sandboxed CI may not allow the mDNS daemon to start.
+        let Ok(discovery) = lan_discovery(DiscoveryConfig::default(), &store) else {
+            return;
+        };
+        let peer = PeerId::from_public_key_bytes(&[1; 32]);
+        assert!(!discovery.knows(&peer), "a stranger");
+        let mut entry = TrustedPeer::new(peer, hex::encode([1; 32]), "x".into());
+        // Paired while the daemon runs.
+        for (trust, known) in [
+            (TrustLevel::Trusted, true),
+            (TrustLevel::Observer, true),
+            (TrustLevel::Revoked, false),
+        ] {
+            entry.trust = trust;
+            store.add(entry.clone()).unwrap();
+            assert_eq!(discovery.knows(&peer), known, "{trust:?}");
+        }
+        discovery.shutdown().unwrap();
     }
 
     #[test]

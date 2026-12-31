@@ -16,7 +16,8 @@
 //! | peers found on the tailnet | the default entry, 20 ms |
 //! | `[scheduler] peers` | the default entry, 50 ms |
 //!
-//! The first source in this order that knows a peer describes it. The round
+//! The first source in this order that knows a peer describes it. Its name
+//! comes from the peer store if one is set there. The round
 //! trip is an estimate that the RTT prober replaces with its measurement.
 //!
 //! The default entry (`default_worker`) is one core and no memory, GPU or
@@ -159,8 +160,11 @@ impl WorkerFeed {
             }
         }
         for seen in &sources.lan {
-            if names.contains_key(&seen.peer_id) && crate::mesh::sighting_route(seen).is_some() {
-                if let Some(info) = worker_info_from_sighting(seen) {
+            if let Some(name) = names.get(&seen.peer_id) {
+                // Both must hold: a name from the peer store and a route to dial.
+                let info = crate::mesh::sighting_route(seen)
+                    .and_then(|_| worker_info_from_sighting(seen, name));
+                if let Some(info) = info {
                     workers.insert(seen.peer_id, info);
                 }
             }
@@ -259,12 +263,17 @@ fn default_worker(peer_id: PeerId, display_name: &str, rtt_ms: u32) -> WorkerInf
 }
 
 /// Convert an mDNS sighting into a [`WorkerInfo`], or `None` when it
-/// advertises no hardware, or numbers that make no sense.
-fn worker_info_from_sighting(p: &PeerSeen) -> Option<WorkerInfo> {
+/// advertises no hardware, or numbers that make no sense. `name` is the one in
+/// the peer store.
+fn worker_info_from_sighting(p: &PeerSeen, name: &str) -> Option<WorkerInfo> {
     let hw = p.hardware.as_ref()?;
     let info = WorkerInfo {
         peer_id: p.peer_id,
-        display_name: p.display_name.clone(),
+        display_name: if name.is_empty() {
+            p.display_name.clone()
+        } else {
+            name.to_owned()
+        },
         cpu_cores: hw.cpu_cores,
         memory_bytes: hw.memory_bytes,
         gpu: hw.gpu_backend.map(|backend| GpuRequirement {
@@ -446,6 +455,8 @@ mod tests {
         assert_eq!(entry(), Some((1.0, TAILNET_RTT_MS)));
         feed.set_lan(vec![sighting(1, 8.0)]);
         assert_eq!(entry(), Some((8.0, LAN_RTT_MS)), "the advertised hardware");
+        // The record says "desk".
+        assert_eq!(pool.live(TTL)[0].display_name, "peer-1");
         feed.refresh();
         assert_eq!(entry(), Some((8.0, LAN_RTT_MS)));
 
@@ -526,7 +537,8 @@ mod tests {
             registry: registry.clone(),
         };
         let task = tokio::spawn(Arc::clone(&feed).run(Some(lan), Duration::from_millis(100)));
-        let announcer = discovery(1).with_bound_transport(key(1), "0.0.0.0:41641".parse().unwrap());
+        let announcer =
+            discovery(1).with_bound_transport(key(1), vec!["0.0.0.0:41641".parse().unwrap()]);
         announcer.start_announcing().unwrap();
 
         until("the sighting is counted", || {
@@ -561,13 +573,13 @@ mod tests {
     #[test]
     fn a_sighting_carries_its_npu_and_the_pool_its_measured_rtt() {
         let mut seen = sighting(0x33, 8.0);
-        let info = worker_info_from_sighting(&seen).expect("hardware advertised");
+        let info = worker_info_from_sighting(&seen, "").expect("hardware advertised");
         assert_eq!(info.npu.as_ref().map(|n| n.vendor.as_str()), Some("apple"));
         assert_eq!(info.rtt_ms, 5);
         if let Some(hw) = seen.hardware.as_mut() {
             hw.npu_vendor = None;
         }
-        assert!(worker_info_from_sighting(&seen).unwrap().npu.is_none());
+        assert!(worker_info_from_sighting(&seen, "").unwrap().npu.is_none());
 
         let pool = WorkerPool::new();
         pool.upsert(info.clone());

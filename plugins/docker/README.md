@@ -117,8 +117,8 @@ is a trusted peer.
 
 ## What is not covered
 
-* **The agent can still open the Docker socket itself** if your user can: the
-  agent sandbox of `entangle agent run` does not block Unix sockets.
+* **An agent without the sandbox can open the Docker socket itself** if your user
+  can: on macOS, and with `--no-sandbox` or `--allow-unix-sockets`.
   `docs/agents.md` ("Managing Docker through a plugin") shows how to give the
   daemon access to the socket without giving it to your user.
 * A control socket in another place than those listed above is not recognised,

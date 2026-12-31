@@ -36,12 +36,21 @@ pub struct HostSupport {
     /// Whether an unprivileged process can create a user + network namespace
     /// *and* map its own uid/gid in it (Linux).
     pub user_namespaces: bool,
+    /// Whether the loopback interface of such a network namespace can be used,
+    /// which the egress proxy needs (Linux).
+    pub net_namespace: bool,
     /// Whether seccomp-bpf filters can be installed and this crate knows the
     /// syscall numbers for the running architecture (Linux).
     pub seccomp: bool,
     /// Path of the `bwrap` executable, if one of [`BWRAP_PATHS`] holds one
     /// (Linux).
     pub bubblewrap: Option<PathBuf>,
+    /// Whether `bwrap` ran a program with every namespace and mount that a
+    /// plugin gets (Linux). It needs more than `user_namespaces` says: a
+    /// service manager or a container can allow only some kinds of namespace.
+    /// `None` when it was not tried, because the plan does not depend on it:
+    /// without a `bwrap`, without Landlock, and from Landlock ABI 3 on.
+    pub bubblewrap_runs: Option<bool>,
     /// Path of `sandbox-exec` (macOS).
     pub sandbox_exec: Option<PathBuf>,
 }
@@ -71,13 +80,21 @@ impl HostSupport {
                 } else {
                     "no seccomp".to_owned()
                 });
-                parts.push(if self.user_namespaces {
+                parts.push(if self.net_namespace {
                     "user+net namespaces".to_owned()
+                } else if self.user_namespaces {
+                    "user+net namespaces without a usable loopback interface".to_owned()
                 } else {
                     "no unprivileged user namespaces".to_owned()
                 });
                 parts.push(match &self.bubblewrap {
-                    Some(b) => format!("bubblewrap at {}", b.display()),
+                    Some(b) => {
+                        let state = match self.bubblewrap_runs {
+                            Some(false) => " (it cannot run a program here)",
+                            _ => "",
+                        };
+                        format!("bubblewrap at {}{state}", b.display())
+                    }
                     None => no_bubblewrap(),
                 });
                 parts.join(", ")
@@ -101,17 +118,24 @@ pub fn probe() -> &'static HostSupport {
 pub fn probe_uncached() -> HostSupport {
     #[cfg(target_os = "linux")]
     {
-        HostSupport {
+        let namespaces = crate::linux::userns::probe();
+        let mut host = HostSupport {
             platform: Platform::Linux,
             landlock_abi: crate::linux::landlock::abi_version(),
-            user_namespaces: crate::linux::userns::probe(),
+            user_namespaces: namespaces.namespaces,
+            net_namespace: namespaces.loopback,
             seccomp: crate::linux::seccomp::supported(),
             bubblewrap: BWRAP_PATHS
                 .iter()
                 .map(PathBuf::from)
                 .find(|p| is_executable(p)),
+            bubblewrap_runs: None,
             sandbox_exec: None,
+        };
+        if host.bubblewrap.is_some() && host.landlock_abi.is_some_and(|abi| abi < 3) {
+            host.bubblewrap_runs = Some(crate::trial::bubblewrap_runs(&host));
         }
+        host
     }
     #[cfg(target_os = "macos")]
     {
@@ -125,8 +149,10 @@ pub fn probe_uncached() -> HostSupport {
             platform: Platform::MacOs,
             landlock_abi: None,
             user_namespaces: false,
+            net_namespace: false,
             seccomp: false,
             bubblewrap: None,
+            bubblewrap_runs: None,
             sandbox_exec,
         }
     }
@@ -142,8 +168,10 @@ pub fn probe_uncached() -> HostSupport {
             },
             landlock_abi: None,
             user_namespaces: false,
+            net_namespace: false,
             seccomp: false,
             bubblewrap: None,
+            bubblewrap_runs: None,
             sandbox_exec: None,
         }
     }
@@ -223,15 +251,17 @@ mod tests {
             platform: Platform::Linux,
             landlock_abi: Some(4),
             user_namespaces: false,
+            net_namespace: false,
             seccomp: true,
             bubblewrap: Some(PathBuf::from("/usr/bin/bwrap")),
+            bubblewrap_runs: Some(false),
             sandbox_exec: None,
         };
         let d = h.describe();
         assert!(d.contains("Landlock ABI 4"), "{d}");
         assert!(d.contains("seccomp-bpf"), "{d}");
         assert!(d.contains("no unprivileged user namespaces"), "{d}");
-        assert!(d.contains("bubblewrap"), "{d}");
+        assert!(d.contains("bubblewrap at /usr/bin/bwrap (it cannot"), "{d}");
         assert!(h.has_primitive());
     }
 

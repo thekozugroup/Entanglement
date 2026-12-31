@@ -252,19 +252,27 @@ async fn manual_bound_transports_are_seen_at_their_addresses() {
     use std::net::SocketAddr;
     use tokio::time::{timeout, Duration};
 
-    async fn sighting(key: [u8; 32], socket: &str) -> PeerSeen {
+    async fn sighting(key: [u8; 32], sockets: &[&str], addresses: usize) -> PeerSeen {
         let id = PeerId::from_public_key_bytes(&key);
         let observer = Discovery::new(make_config(&[0x0B; 32], 1, "observer")).expect("observer");
         let mut events = observer.subscribe();
         observer.spawn_browser().expect("browser");
         let announcer = Discovery::new(make_config(&key, 7001, "announcer"))
             .expect("announcer")
-            .with_bound_transport(key, socket.parse::<SocketAddr>().expect("socket"));
+            .with_bound_transport(
+                key,
+                sockets.iter().map(|s| s.parse().expect("socket")).collect(),
+            );
         announcer.start_announcing().expect("announce");
         let seen = timeout(Duration::from_secs(10), async {
             loop {
                 match events.recv().await.expect("events") {
-                    DiscoveryEvent::PeerAppeared(p) if p.peer_id == id => break p,
+                    // The addresses of one record can come one after another.
+                    DiscoveryEvent::PeerAppeared(p) | DiscoveryEvent::PeerUpdated(p)
+                        if p.peer_id == id && p.addresses.len() >= addresses =>
+                    {
+                        break p
+                    }
                     _ => {}
                 }
             }
@@ -276,19 +284,29 @@ async fn manual_bound_transports_are_seen_at_their_addresses() {
         seen
     }
 
-    let concrete = sighting([0xC1; 32], "127.0.0.1:41641").await;
+    let concrete = sighting([0xC1; 32], &["127.0.0.1:41641"], 1).await;
     assert_eq!(
         concrete.dial_targets(),
         vec!["127.0.0.1:41641".parse::<SocketAddr>().unwrap()]
     );
 
-    let wildcard = sighting([0xC2; 32], "0.0.0.0:41642").await;
+    let wildcard = sighting([0xC2; 32], &["0.0.0.0:41642"], 1).await;
     assert_eq!(wildcard.port, 41642);
     let targets = wildcard.dial_targets();
     assert!(!targets.is_empty());
     assert!(targets
         .iter()
         .all(|t| t.is_ipv4() && !t.ip().is_unspecified() && t.port() == 41642));
+
+    if std::net::UdpSocket::bind("[::1]:0").is_err() {
+        eprintln!("no IPv6 on this host; sockets of both families are not tested");
+        return;
+    }
+    let both = sighting([0xC4; 32], &["127.0.0.1:41643", "[::1]:41643"], 2).await;
+    let mut targets = both.dial_targets();
+    targets.sort_unstable();
+    let bound = ["127.0.0.1:41643", "[::1]:41643"].map(|s| s.parse::<SocketAddr>().unwrap());
+    assert_eq!(targets, bound);
 }
 
 /// A node that shuts down is removed at once by its goodbye, not when its
@@ -341,4 +359,157 @@ async fn peer_count_matches_snapshot_len() {
     assert_eq!(d.peer_count().await, d.snapshot_peers().await.len());
     assert_eq!(d.peer_count().await, 0);
     let _ = d.shutdown();
+}
+
+/// A DNS record of class IN, with the cache-flush bit if `flush`.
+fn dns_record(name: &str, rtype: u16, flush: bool, ttl: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = dns_name(name);
+    out.extend(rtype.to_be_bytes());
+    out.extend((if flush { 0x8001u16 } else { 1 }).to_be_bytes());
+    out.extend(ttl.to_be_bytes());
+    out.extend((data.len() as u16).to_be_bytes());
+    out.extend(data);
+    out
+}
+
+fn dns_name(name: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for label in name.trim_end_matches('.').split('.') {
+        out.push(label.len() as u8);
+        out.extend(label.as_bytes());
+    }
+    out.push(0);
+    out
+}
+
+/// Send an mDNS response with these records on the loopback interface.
+fn send_mdns(records: &[Vec<u8>]) {
+    use std::net::{Ipv4Addr, UdpSocket};
+    let mut packet = vec![0, 0, 0x84, 0, 0, 0, 0, records.len() as u8, 0, 0, 0, 0];
+    packet.extend(records.concat());
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("socket");
+    socket
+        .send_to(&packet, "224.0.0.251:5353")
+        .expect("send to the mDNS group");
+}
+
+/// SRV data: priority, weight, port, target.
+fn srv(port: u16, host: &str) -> Vec<u8> {
+    let mut data = vec![0, 0, 0, 0];
+    data.extend(port.to_be_bytes());
+    data.extend(dns_name(host));
+    data
+}
+
+/// Another host that answers for this node's name while it starts makes the
+/// node invisible only until the next attempt.
+///
+/// Run with: `cargo test -p entangle-mesh-local -- --ignored manual_a_lost_name`
+#[tokio::test]
+#[ignore]
+async fn manual_a_lost_name_is_taken_back() {
+    use entangle_mesh_local::DiscoveryEvent;
+    use std::time::{Duration, Instant};
+
+    let service = "_ent-t-lost._udp.local.";
+    let key = [0xD1; 32];
+    let id = PeerId::from_public_key_bytes(&key);
+    let new = |key: &[u8; 32]| {
+        Discovery::new(make_config(key, 7001, "node"))
+            .and_then(|d| d.with_service_type(service))
+            .expect("discovery")
+    };
+    let observer = new(&[0x0D; 32]);
+    let mut events = observer.subscribe();
+    observer.spawn_browser().expect("browser");
+    let node = new(&key).with_bound_transport(key, vec!["127.0.0.1:41641".parse().unwrap()]);
+    node.start_announcing().expect("announce");
+
+    let name = format!("{}.{service}", id.to_hex());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !node.name_contested() {
+        assert!(Instant::now() < deadline, "the library kept the name");
+        send_mdns(&[dns_record(&name, 33, true, 120, &srv(9, "other.local."))]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let DiscoveryEvent::PeerAppeared(p) = events.recv().await.expect("events") {
+                if p.peer_id == id {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the node stayed invisible");
+    // The name counts as taken back when it was announced for a few seconds.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while node.name_contested() {
+        assert!(Instant::now() < deadline, "the name stayed contested");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    node.shutdown().expect("goodbye sent");
+    observer.shutdown().ok();
+}
+
+/// One forged record in the name of a known peer hides it only until the
+/// daemon asks the LAN again, whatever lifetime the record claims.
+///
+/// Run with: `cargo test -p entangle-mesh-local -- --ignored manual_a_forged_record`
+#[tokio::test]
+#[ignore]
+async fn manual_a_forged_record_does_not_last() {
+    use std::time::{Duration, Instant};
+
+    let service = "_ent-t-forge._udp.local.";
+    let key = [0xD2; 32];
+    let id = PeerId::from_public_key_bytes(&key);
+    let new = |key: &[u8; 32]| {
+        Discovery::new(make_config(key, 7001, "node"))
+            .and_then(|d| d.with_service_type(service))
+            .expect("discovery")
+    };
+    let observer = new(&[0x0E; 32]).with_known_peers(move |peer| *peer == id);
+    observer.spawn_browser().expect("browser");
+    let node = new(&key).with_bound_transport(key, vec!["127.0.0.1:41641".parse().unwrap()]);
+    node.start_announcing().expect("announce");
+
+    let port_becomes = async |port: u16, within: Duration| {
+        let deadline = Instant::now() + within;
+        loop {
+            let seen = observer.snapshot_peers().await;
+            if seen.iter().any(|p| p.mesh_port == Some(port)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "not seen at port {port}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    port_becomes(41641, Duration::from_secs(10)).await;
+    // The library replaces records only when they are older than one second.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let name = format!("{}.{service}", id.to_hex());
+    let mut txt = Vec::new();
+    for value in [
+        format!("peer_id={}", id.to_hex()),
+        format!("public_key={}", hex::encode(key)),
+        "mesh_port=9".to_owned(),
+    ] {
+        txt.push(value.len() as u8);
+        txt.extend(value.as_bytes());
+    }
+    let ttl = u32::MAX;
+    send_mdns(&[
+        dns_record(service, 12, false, ttl, &dns_name(&name)),
+        dns_record(&name, 33, true, ttl, &srv(9, "other.local.")),
+        dns_record(&name, 16, true, ttl, &txt),
+        dns_record("other.local.", 1, true, ttl, &[127, 0, 0, 1]),
+    ]);
+    port_becomes(9, Duration::from_secs(10)).await;
+    port_becomes(41641, Duration::from_secs(60)).await;
+    node.shutdown().ok();
+    observer.shutdown().ok();
 }

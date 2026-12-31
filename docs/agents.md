@@ -16,9 +16,9 @@ Arguments after `--` go to the agent unchanged. The exit code of the agent
 is the exit code of `entangle agent run`.
 
 On Linux the agent process runs inside an OS sandbox (see
-[The OS sandbox](#the-os-sandbox)). **The sandbox does not restrict network
-access**: the agent can connect to any host, as it could when started
-directly.
+[The OS sandbox](#the-os-sandbox)). Over the network it reaches the gateway,
+the API hosts of the agent and the hosts you allow, see
+[The network of a session](#the-network-of-a-session).
 
 ## What happens
 
@@ -41,8 +41,8 @@ directly.
    could not be launched. It names the copy of the original configuration
    that was made at the start:
    `~/.entangle/agent-host/<agent>/<session>/original-mcp-config.json` (mode
-   0600; it can hold credentials). It lists each file that was read with its
-   text; of `~/.claude.json`, only the MCP sections. The copy is deleted at
+   0600; it can hold credentials). It lists each settings file with its text; of
+   `~/.claude.json`, only the MCP sections. The copy is deleted at
    the end of a session that left the originals unchanged, and otherwise by
    the first session after 30 days.
 
@@ -162,8 +162,9 @@ directory and environment (values included) or its URL and header names, and
 its tool restrictions, per
 agent and config file (for `~/.claude.json`, also per project section) — in
 `~/.entangle/agent-host/approved-servers.json`, which the agent cannot reach.
-`${VAR}` and `{env:VAR}` count as written, not with their value. A file is
-known by its path; replacing it by a symbolic link does not make it a new one.
+`${VAR}` and `{env:VAR}` count as written, not with their value. The record
+belongs to the path of the file: a symbolic link in its place does not start a
+new record.
 At session start, for each file that is not a project file:
 
 * the first session of an agent lists the servers once (name and command or
@@ -182,14 +183,64 @@ At session start, for each file that is not a project file:
   prompt; without a terminal the session is refused with `ENTANGLE-E0684`.
   Approving records the new set; refusing records nothing.
 
-At the end of a session, if the agent's config file changed, the
-`ENTANGLE-E0660` warning names which top-level parts changed (MCP servers,
-hooks/notify, other keys). **Hooks and `notify` commands an agent writes
-into its own config run when you later start that agent directly**, outside
-any sandbox and without the gateway; review them when the warning names
-them. Claude Code keeps hooks in `~/.claude/settings.json`, which is inside
-the writable `~/.claude` directory and is not checked at the end of a
-session.
+At the end of a session, if a file that decides what the agent does by itself
+changed, the `ENTANGLE-E0660` warning names it and what changed: for settings the
+top-level parts (MCP servers, hooks/notify, permissions and commands, other keys),
+for other files that they are new, changed or deleted, and for all whether the
+file or its directory has become a symbolic link. New files count as well. These
+files are compared, in your directories and in those of the project:
+
+| Agent | Files |
+|---|---|
+| Claude Code | `~/.claude.json` (servers, trusted projects, allowed tools), `.mcp.json`, `settings.json` and `settings.local.json`, the texts in `agents`, `commands` and `skills`, and the manifest, hooks and servers of installed plugins |
+| Codex | `config.toml` and the profiles `*.config.toml` in `$CODEX_HOME`, `hooks.json`, `agents/*.toml`, `rules/*.rules` |
+| OpenCode | every config of the list in [OpenCode](#opencode), the code in `plugin` and `tool`, the texts in `agent`, `command` and `mode` |
+
+The lists for Codex and OpenCode were not checked against a running session. With
+`$CLAUDE_CONFIG_DIR`, `~/.claude` is compared too, because a session can write it.
+
+**Servers, hooks, `notify` commands, helpers and permissions that an agent writes
+into these files apply when you later start that agent directly**, outside any
+sandbox and without the gateway; review them when the warning names them. The
+warning also appears when you changed a setting yourself in the session. Not
+compared: the scripts and programs that such a file names, the other code of
+plugins and skills, what a program that the agent left running writes after the
+end of the session, and files that make other programs run something, such as git
+hooks in the project.
+
+**Symbolic links.** An agent can replace files in the directories it may write
+by symbolic links, so links there are not followed on trust:
+
+* A path that a session would grant (a `PATH` entry, the agent's state
+  directory, `$TMPDIR`, a certificate file, your git settings) is left out, with a
+  warning (`$TMPDIR` without one), when it leads through a link in a directory that
+  an agent can write: the project, the temporary directories, a `--sandbox-write`
+  directory, the state directories of all supported agents, and every
+  directory that a sandboxed session could write before.
+  `--sandbox-read` and `--sandbox-write` refuse such a path (`ENTANGLE-E0682`);
+  give them the directory the link leads to.
+* Those directories are recorded in `~/.entangle/agent-host/writable-dirs.json`
+  when a session starts. Version managers such as nvm and mise keep links
+  (`current`) in their directories: after a session with `--sandbox-write ~/.nvm`
+  a `PATH` entry behind such a link is left out until you name it with
+  `--sandbox-read`. To trust the links in a directory again, look at them and
+  remove the directory from the file. A file that cannot be read stops the session
+  (`ENTANGLE-E0681`). Sessions without the filesystem sandbox (`--no-sandbox`, macOS
+  without `--require-sandbox`, no Landlock) could write everywhere, which the record
+  does not show.
+* An agent's executable is refused (`ENTANGLE-E0682`) when such a link leads to it
+  from outside of the directory that has the link, because the directory of the
+  executable is readable in the session. Links inside a project, as in
+  `node_modules/.bin`, are fine.
+* The session config takes over the settings of Codex's `config.toml`, of a file
+  named with `--config`, and of `$OPENCODE_CONFIG`. If that file is such a link,
+  the file it leads to is recorded in
+  `~/.entangle/agent-host/config-files.json`; another target needs your consent
+  like a new server (`ENTANGLE-E0684`, `--trust-new-servers`). The first session
+  accepts a link that is there already, for example into your dotfiles, except
+  one to a place where credentials are kept.
+* A Codex profile (`<name>.config.toml`) that is a symbolic link is not
+  available in a session; a note names it.
 
 **What the record does not cover.** It covers the definition of a server, not
 the program: a script or package that the command names can change without a
@@ -272,15 +323,16 @@ it executes. The status is printed at session start and by `entangle doctor`
 ("agent sandbox"):
 
 ```
-sandbox: Landlock ABI 7 filesystem allowlist + seccomp socket filter + no_new_privs; chmod, chown, timestamps and extended attributes NOT restricted by Landlock; local Unix sockets (D-Bus, ssh-agent, tmux, X11, Docker) stay reachable; network egress NOT restricted; writable: /home/you/project, /tmp, /var/tmp, /home/you/.claude, /home/you/.claude.json
-note: the sandbox limits files and socket families; it is not a containment boundary. ...
+sandbox: Landlock ABI 7 filesystem allowlist + user/net namespace + seccomp socket filter + no_new_privs; chmod, chown, timestamps and extended attributes NOT restricted by Landlock; network limited to the gateway and the allowed hosts; writable: /home/you/project, /tmp, /var/tmp, /home/you/.claude, /home/you/.claude.json
+note: the sandbox is not a containment boundary. ...
+network: the gateway and api.anthropic.com:443, claude.ai:443, platform.claude.com:443. --allow-host <host[:port]> adds a host ...
 ```
 
 **Read this first: the sandbox is defence in depth, not a containment
-boundary.** It restricts which files the agent can open and which socket
-families it can create. It does not stop the agent from talking to programs
-that run outside the sandbox as you, and through them an agent can act
-outside it: see [What the sandbox does not contain](#what-the-sandbox-does-not-contain).
+boundary.** It restricts which files the agent can open, which hosts it can
+reach and which sockets it can create. Programs that you run later can still use
+what the agent wrote, and the agent has the environment variables it inherits:
+see [What the sandbox does not contain](#what-the-sandbox-does-not-contain).
 Run an agent you do not trust on a machine or account you do not mind it
 controlling.
 
@@ -335,6 +387,12 @@ What is enforced:
   the `config`, `ignore` and `attributes` files in `~/.config/git`, the session config directory, OpenCode's config directories
   (`~/.config/opencode`, `~/.opencode`, `$OPENCODE_CONFIG_DIR`), and anything you add with `--sandbox-read <path>` (repeatable).
   The terminal devices (`/dev/tty`, `/dev/ptmx`, `/dev/pts`) are usable.
+  A certificate file that the environment names (`SSL_CERT_FILE`,
+  `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`,
+  `GIT_SSL_CAINFO` and others, the list is `VARIABLES` in
+  `crates/entangle-cli/src/cmd/agent_ca.rs`) is readable as well, if it holds PEM
+  certificates and no private key and is not in one of the credential places. A
+  directory (`SSL_CERT_DIR`) is not; a warning names what is left out.
   An implicit grant (a `PATH` entry, the agent's install tree, the agent's
   own state when `CODEX_HOME` or `CLAUDE_CONFIG_DIR` moves it) that is or
   contains `/`, the home directory or one of the credential places above is
@@ -355,7 +413,12 @@ What is enforced:
 * **`no_new_privs`, no capabilities.** Setuid programs gain nothing, so
   `sudo` does not work inside a session; an agent started by root holds no
   capabilities.
-* **Syscall filter (seccomp).** Sockets can be created only for Unix-domain,
+* **Network namespace.** See [The network of a
+  session](#the-network-of-a-session).
+* **Syscall filter (seccomp).** The agent cannot create Unix sockets, except
+  connected pairs (`socketpair`), so it cannot connect to D-Bus, Docker, the
+  ssh-agent, tmux, X11, Wayland or the Entanglement daemon.
+  `--allow-unix-sockets` opens those that have a path. Sockets can be created for
   IPv4, IPv6 and netlink with protocol `NETLINK_ROUTE` (name resolution,
   `ip`); raw and packet sockets, other netlink protocols (audit, uevent,
   netfilter, sock_diag, generic) and every other family (Bluetooth, CAN,
@@ -374,31 +437,26 @@ What is enforced:
 
 Stated plainly:
 
-* **Local Unix sockets are reachable, and through them the agent can act
-  outside the sandbox.** Landlock does not mediate `connect()` to a
-  path-named Unix socket, and the agent needs Unix sockets, so anything your
-  user can connect to is reachable from inside the sandbox, for example:
-  the D-Bus session bus (`$XDG_RUNTIME_DIR/bus`: `systemd-run --user` starts
-  an unconfined process, the Secret Service hands out stored passwords),
-  tmux and screen sockets (send keys to another shell), X11 and Wayland
-  sockets, the Docker socket (root on the host), the ssh-agent socket (signs
-  with your keys). A test
-  (`path_named_unix_sockets_outside_the_allowlist_stay_reachable`) pins this
-  gap so the docs change when it closes.
+* **With `--allow-unix-sockets` the agent can act outside the sandbox.**
+  Landlock does not mediate `connect()` to a Unix socket that has a path, so
+  anything your user can connect to is then reachable, for example: the D-Bus
+  session bus (`systemd-run --user` starts an unconfined process, the Secret
+  Service hands out stored passwords), tmux and screen sockets (send keys to
+  another shell), the Docker socket (root on the host), the ssh-agent socket
+  (signs with your keys). All of these lead around the list of hosts too.
 
-  The **Entanglement daemon's RPC socket** is reachable too, but the daemon
-  requires a token on every connection before it dispatches any method. It
-  writes a fresh random token at each start to `~/.entangle/sock.token`
-  (mode `0600`, next to the socket); the CLI and the gateway's built-in
-  `entangle` server read it, the sandboxed agent cannot (`~/.entangle` is
-  never on its allowlist; tested by
-  `sandboxed_agent_cannot_read_the_daemon_token`), so its connections are
-  refused (`-32001 unauthorized`), and they do not use up the places of
-  connections that have the token. This holds only while the token stays out
-  of the allowlist: a daemon started with `--socket` in a directory the agent
-  can read (the project, `/tmp`) or a `--sandbox-read ~/.entangle` gives the
-  token away, and an agent that escapes through one of the sockets above
-  can read it like any other file of yours.
+  The Entanglement daemon requires a token on every connection before it
+  dispatches any method. It writes a fresh random token at each start to
+  `~/.entangle/sock.token` (mode `0600`, next to the socket); the CLI and the
+  gateway's built-in `entangle` server read it, the sandboxed agent cannot
+  (`~/.entangle` is never on its allowlist; tested by
+  `sandboxed_agent_cannot_read_the_daemon_token`). Connections without the
+  token are refused (`-32001 unauthorized`) and do not use up the places of
+  connections that have it. This holds only while the token stays out of the
+  allowlist: do not start a daemon with `--socket` in a directory the agent can
+  read (the project, `/tmp`), and do not pass `--sandbox-read ~/.entangle`. An
+  agent that escapes through one of the sockets above can read the token like
+  any other file of yours.
 * **Secrets in environment variables reach the agent.** The agent inherits
   your environment: `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`, `AWS_*`,
   `GH_TOKEN`, `GITHUB_TOKEN`, API keys. Unset what it should not have before
@@ -411,18 +469,16 @@ Stated plainly:
   files across directories altogether. The status line names the gaps of
   the running ABI, and below ABI 3 the sandbox counts as degraded.
 * **Hooks an agent writes into its own config.** The agent's state
-  directories are writable (below). Hooks, `notify` commands and MCP
-  servers it adds there run when you later start that agent *directly*,
+  directories are writable (below). Hooks, `notify` commands, permissions and
+  MCP servers it adds there apply when you later start that agent *directly*,
   outside any sandbox. `entangle agent run` asks before using new or
-  changed user-level MCP servers (see [User-level MCP servers need
-  consent](#user-level-mcp-servers-need-consent-when-they-change)) and reports at the end of a
-  session which parts of the config changed.
-* **Network egress is not restricted.** The agent keeps normal network
-  access to every host. Restricting it to the gateway plus an allowlist of
-  hosts (spec §8.3) needs a network namespace and a filtering proxy, which
-  are not implemented. A tool call the gateway denies can therefore still be
-  attempted by the agent over its own network connection if it has another
-  way to reach the service.
+  changed user-level MCP servers, and reports at the end of a session which parts
+  of the configuration changed (see [User-level MCP servers need
+  consent](#user-level-mcp-servers-need-consent-when-they-change)).
+* **An allowed host can carry data out.** The proxy checks names and
+  addresses, not what is sent: an agent can upload to its API host with another
+  key. The proxy does not look into TLS, so a server behind a shared address can
+  be asked for another name than the one that was checked.
 * The agent's own state directories are writable, including the files that
   hold its credentials.
 * **MCP servers run without a sandbox.** The gateway starts each stdio server
@@ -432,34 +488,137 @@ Stated plainly:
   can also change files that a server later runs, in the same session or a
   later one (see [User-level MCP servers
   need consent](#user-level-mcp-servers-need-consent-when-they-change)).
-* macOS and other platforms: no sandbox is engaged for agents (the Seatbelt
-  profile of spec §8.2 is not implemented for them); the session start says
-  so.
+* macOS: no sandbox is engaged unless you pass `--require-sandbox` (see
+  [below](#macos)). Otherwise, and on other platforms, only the proxy variables
+  are set, which a program can ignore; the session start says so.
 
 Flags:
 
 | Flag | Effect |
 |---|---|
-| `--no-sandbox` | Start the agent without the sandbox. A warning is printed. Tool calls still go through the gateway. |
-| `--require-sandbox` | Refuse to start (`ENTANGLE-E0680`) unless every layer is engaged — a Landlock allowlist at ABI 3 or later, the seccomp filter and `no_new_privs` — instead of starting with a warning. It does not close the gaps listed above. |
+| `--no-sandbox` | Start the agent without the sandbox, with the whole network. A warning is printed. Tool calls still go through the gateway. |
+| `--require-sandbox` | Refuse to start (`ENTANGLE-E0680`) unless every layer is engaged — a Landlock allowlist at ABI 3 or later, the seccomp filter, `no_new_privs`, and a network namespace unless you passed `--net open` — instead of starting with a warning. It does not close the gaps listed above. On macOS it starts the agent under a Seatbelt profile, which an agent can go around, see [below](#macos). |
+| `--allow-host <host[:port]>` | Let the agent reach this host too (repeatable). |
+| `--net open` | The agent has the network of this machine, without a proxy. |
+| `--allow-unix-sockets` | The agent can connect to Unix sockets that have a path. |
 | `--sandbox-read <path>` / `--sandbox-write <path>` | Extend the allowlist (repeatable). |
 | `--sandbox-max-memory-mb <n>` / `--sandbox-max-open-files <n>` | Optional rlimits. |
 
+<a id="macos"></a>**macOS.** With `--require-sandbox` the agent runs under
+`sandbox-exec`. The profile denies writing outside the writable directories,
+reading the rest of your home directory, and the network except the proxy and
+the gateway (`--net open` and `--allow-unix-sockets` work as on Linux). It does
+not limit signals to other processes, Mach services (your keychain is one) or
+reading outside your home directory, and the agent cannot start servers of its
+own on this machine. **The agent can go around the limits on files and hosts**: a
+program that a system service starts for it is not in the sandbox. The profile
+refuses the known ways to ask for that (LaunchServices, Apple events, launchd
+jobs), so `open` does not work in a session. That list cannot be complete, and it
+was not tried on a Mac. `--require-sandbox` accepts this profile all the same,
+because macOS has nothing stricter; the status line names it. It is not the
+default because it was not tried with real agents yet. macOS does not start one `sandbox-exec` inside another, so an agent
+that runs commands in a Seatbelt sandbox of its own needs that switched off in
+its settings.
+
 **Degraded mode.** On a kernel without Landlock (older than 5.13, or
 Landlock not enabled at boot) there is no filesystem allowlist. The agent
-is still started, with `no_new_privs`, the capability drop, the socket
-filter and the rlimits, and a warning says that its filesystem access is
+is still started, with `no_new_privs`, the capability drop, the network
+limit, the socket filter and the rlimits, and a warning says that its filesystem access is
 not confined and why; `--require-sandbox` turns that into a refusal (as it
-does for Landlock below ABI 3 and a host without seccomp). Landlock below
+does for Landlock below ABI 3, a host without seccomp and one without network
+namespaces, see [below](#hosts-without-network-namespaces)). Landlock below
 ABI 6 (no signal scoping) or below ABI 3, or a host without seccomp, is
 reported as "reduced isolation". `entangle doctor` shows the same status
 without starting anything. (In debug builds only,
-`ENTANGLE_AGENT_SANDBOX_PROBE=no-landlock` makes a session or `doctor`
-behave as on a kernel without Landlock, to try the degraded path; release
-builds ignore it.)
+`ENTANGLE_AGENT_SANDBOX_PROBE=no-landlock` or `=no-netns` makes a session or
+`doctor` behave as on a host without Landlock or without network namespaces, to
+try the degraded paths; release builds ignore it.)
 
 A failure to build the sandbox (`ENTANGLE-E0681`) stops the session before
 the agent starts: the agent never runs half-confined.
+
+## The network of a session
+
+On Linux the agent runs in a network namespace of its own. Outside connections
+go through a proxy that `entangle agent run` runs outside the sandbox. It lets the
+agent reach
+
+* the gateway, at the address in the session's configuration;
+* the API hosts of the agent:
+
+  | Agent | Hosts (port 443) |
+  |---|---|
+  | `claude-code` | `api.anthropic.com`, `claude.ai`, `platform.claude.com` |
+  | `codex` | `api.openai.com`, `auth.openai.com`, `chatgpt.com` |
+  | `opencode` | `opencode.ai`, `models.dev`, `api.anthropic.com`, `api.openai.com` |
+
+  Telemetry and update servers are not in the list, nor is
+  `mcp-proxy.anthropic.com`, whose connectors would not go through the gateway.
+  The lists for Codex and OpenCode were not checked against a running session;
+* the hosts you allow: `--allow-host <host[:port]>` for one session, or for all
+  of them
+
+  ```bash
+  entangle config set agent.allow_hosts registry.npmjs.org:443,github.com:443
+  ```
+
+  Only your own `~/.entangle/config.toml` is read, never a file of the project.
+  Without a port every port is allowed. `*.example.com` stands for the
+  subdomains, not for the name itself. `localhost`, loopback, link-local and
+  metadata addresses are refused (`ENTANGLE-E0674`), and so is `*`: use
+  `--net open`. A private address, or a name that has one, is allowed when you
+  write it out, but not through a `*.` entry.
+
+Everything else is refused with `ENTANGLE-E0676` before the name is looked up.
+The refused destinations are shown when the session ends:
+
+```
+network: 2 destinations were refused in this session
+  registry.npmjs.org:443  (4 times)  allow with: --allow-host registry.npmjs.org:443
+  127.0.0.1:5432  (1 time)  a loopback address
+```
+
+The agent finds the proxy in `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (and
+their lower-case forms). It accepts HTTP `CONNECT`, plain HTTP requests and
+SOCKS5. A program that does not use these variables has no network.
+
+**If you use a proxy yourself** (`https_proxy`, `all_proxy` or `http_proxy`, the
+first that is set; lower case first), allowed destinations go through it, except
+those in your `no_proxy`. Its password is not passed to the agent. Names are
+checked here, and that proxy chooses their addresses. Only `http://` proxies are
+supported; with another one the session is refused with `ENTANGLE-E0675` unless
+you pass `--net open`.
+
+**What does not work in this mode:**
+
+* Services on this machine: a database, a local model server, a browser that
+  opens a page of a server started by the agent. The agent can start servers
+  and connect to them itself.
+* Sign-in in a browser that sends the result to a local address. Sign in before
+  the session.
+* UDP to the outside, so also DNS queries of a program itself.
+* `git` over ssh: it needs `--net open`, and with keys in the ssh-agent also
+  `--allow-unix-sockets`. `git` over https works when its host is allowed.
+* Programs that talk to each other over a Unix socket with a path, for example
+  gpg-agent for signed commits, or Python 3.14 `multiprocessing` with its default
+  start method. `--allow-unix-sockets` opens these sockets.
+
+`--net open` gives the agent the network of this machine. Unix sockets stay
+closed.
+
+### Hosts without network namespaces
+
+Ubuntu 23.10 and later do not let programs create user namespaces, unless
+AppArmor allows it for them. Without a namespace, Landlock (ABI 4 or later)
+limits the port numbers the agent can connect to, and the session starts with a
+warning that names what is not enforced: the rules name ports, not hosts, so a
+server anywhere that listens on the port number of the proxy or the gateway is
+reachable directly; a program can still listen on a random port of all
+interfaces; and servers that the agent starts cannot listen on a chosen port. On
+an older kernel nothing keeps a program that ignores the proxy variables from
+the network. `--require-sandbox` refuses to start on such hosts. See
+[operations.md](operations.md#12-native-tier-45-plugins-and-the-os-sandbox) for an
+AppArmor profile; for agents it has to name the `entangle` program.
 
 ## Entanglement plugins as tools (`--entangle-tools`)
 
@@ -533,16 +692,12 @@ covered.
 Other nodes cannot use the plugin. The daemon refuses a task of a peer, trusted
 or not, for any plugin that holds `host.docker-socket`.
 
-**The plugin does not take the Docker socket away from the agent.** If your
-user can open the socket, so can the agent ([What the sandbox does not
-contain](#what-the-sandbox-does-not-contain)); the agent sandbox does not
-block it yet. Until it does, keep your user out of the `docker` group and
-give that group to the daemon alone, for example with `User=<you>` and
-`SupplementaryGroups=docker` in a systemd system unit for `entangled`. The
-plugin then reaches the socket and the agent gets "Permission denied"; this
-was tried with Docker 29.10.1 on Linux. It relies on the agent sandbox, which
-keeps the agent from tracing the daemon's process: do not combine it with
-`--no-sandbox`.
+The agent itself cannot open the Docker socket: the sandbox refuses Unix
+sockets, unless you pass `--allow-unix-sockets` or `--no-sandbox`. On macOS this
+holds only with `--require-sandbox`. To keep the socket from the agent there, or in sessions with
+one of these flags, keep your user out of the `docker` group and give that group
+to the daemon alone, for example with `User=<you>` and
+`SupplementaryGroups=docker` in a systemd system unit for `entangled`.
 
 `--allow` and `--deny` see the tool as a whole (`entangle/docker`). To let an
 agent look but not run anything, leave `images` empty.

@@ -1426,6 +1426,7 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
@@ -1653,6 +1654,7 @@ dependencies = [
  "entangle-core",
  "entangle-manifest",
  "entangle-observability",
+ "entangle-sandbox",
  "entangle-types",
  "entangle-wit",
  "tempfile",
@@ -1734,6 +1736,7 @@ version = "0.1.0"
 dependencies = [
  "entangle-types",
  "hex",
+ "if-addrs",
  "mdns-sd",
  "parking_lot",
  "tempfile",
@@ -1898,6 +1901,9 @@ dependencies = [
 name = "entangle-sandbox"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "entangle-types",
+ "getrandom 0.4.4",
  "libc",
  "tempfile",
  "thiserror 2.0.24",

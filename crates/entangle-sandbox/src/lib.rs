@@ -16,10 +16,12 @@
 //!    deadline (killing the process group), an output cap, and logging the
 //!    child's stderr through `tracing`.
 //!
-//! 5. [`agent`] is the separate profile `entangle agent run` engages on an
+//! 5. [`egress`] is the proxy through which a child reaches the network
+//!    destinations it was granted. It runs outside the sandbox.
+//! 6. [`agent`] is the separate profile `entangle agent run` engages on an
 //!    agent subprocess (spec §8.2): the same Landlock, capability and
 //!    seccomp primitives, but an interactive program keeps its environment,
-//!    terminal, process group and network. Nothing below about native
+//!    terminal and process group. Nothing below about native
 //!    plugins applies to it; see that module's docs.
 //!
 //! # Linux enforcement layers
@@ -35,7 +37,10 @@
 //!   daemon. Below ABI 6 it can (same uid, no
 //!   PID namespace), and the plan reports itself as degraded.
 //! - **A fresh user + network namespace** (when unprivileged user namespaces
-//!   work): the child sees only a downed loopback interface. Its uid/gid are
+//!   work): the child sees only a downed loopback interface. With
+//!   [`Network::Scoped`] it brings that interface up and opens a listener on
+//!   it, which it hands to the egress proxy before it executes the program;
+//!   connections to that listener are the only way out. Its uid/gid are
 //!   mapped to themselves so files it creates in its storage scope keep the
 //!   daemon's ownership.
 //! - **A seccomp-bpf filter**: `socket()` and `socketpair()` are refused for
@@ -66,7 +71,9 @@
 //! hosts that restrict them (Ubuntu ≥ 23.10 with
 //! `kernel.apparmor_restrict_unprivileged_userns=1`) the seccomp filter and
 //! Landlock's TCP rules still apply. If only Landlock TCP rules remain the
-//! plan reports [`NetworkIsolation::TcpOnly`] instead of pretending.
+//! plan reports [`NetworkIsolation::TcpOnly`] instead of pretending. A
+//! network limited to some destinations does need the namespace: see
+//! [`EgressEnforcement`].
 //!
 //! # Why `pre_exec` with raw syscalls, not a re-exec trampoline
 //! The daemon and CLI are multi-threaded tokio processes. Between `fork` and
@@ -83,7 +90,9 @@
 //! across `fork`), the seccomp program is assembled there, the uid/gid map
 //! lines are formatted there. What is left for the child is a fixed sequence
 //! of raw syscalls on pre-built data — `setrlimit`, `close_range`/`fcntl`,
-//! `unshare`, `open`/`write`/`close` on `/proc/self/*_map`, `prctl`,
+//! `unshare`, `open`/`write`/`close` on `/proc/self/*_map`, `ioctl` on the
+//! loopback interface, `socket`/`bind`/`listen`/`sendmsg` for the listener of
+//! the egress proxy, `prctl`,
 //! `landlock_restrict_self` — none of which allocates or locks. That is the
 //! approach implemented here; [`std::io::Error::from_raw_os_error`] and
 //! [`std::io::Error::last_os_error`] are allocation-free, so even the error
@@ -121,8 +130,10 @@
 
 pub mod agent;
 pub mod bwrap;
+pub mod egress;
 pub mod error;
 pub mod frame;
+pub mod net;
 pub mod plan;
 pub mod probe;
 pub mod profile;
@@ -136,13 +147,15 @@ mod linux;
 mod unix;
 
 #[cfg(unix)]
-pub use unix::sandboxed_command;
+pub use unix::{sandboxed_command, sandboxed_command_with};
 
 pub use agent::{
-    agent_plan, confine_agent_command, AgentFilesystem, AgentPlan, AgentProfile, AgentSandboxError,
+    agent_plan, confine_agent_command, seatbelt_agent_plan, AgentAccess, AgentFilesystem,
+    AgentPlan, AgentProfile, AgentSandboxError,
 };
+pub use egress::{EgressChild, EgressEnforcement, EgressMode, EgressProxy, EgressScope};
 pub use error::{SandboxError, SupervisorError};
 pub use plan::{plan, Mechanism, NetworkIsolation, Plan, Policy};
 pub use probe::{probe, HostSupport, Platform};
-pub use profile::{ResourceLimits, SandboxProfile};
+pub use profile::{Network, ResourceLimits, SandboxProfile};
 pub use supervisor::{InvokeLimits, Supervisor};

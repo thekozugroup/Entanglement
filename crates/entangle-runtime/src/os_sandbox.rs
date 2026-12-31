@@ -86,11 +86,15 @@ pub fn probe() -> SandboxProbe {
     }
 }
 
-/// The layers that would be engaged for a native plugin with (or without)
-/// network access under `policy` — or why it would be refused.
-pub fn plan_for(allow_network: bool, policy: Policy) -> Result<Plan, SandboxError> {
-    let profile =
-        entangle_sandbox::SandboxProfile::new("/entangle/plugin").allow_network(allow_network);
+/// The layers that would be engaged for a native plugin with some network
+/// destinations granted (or without any) under `policy` — or why it would be
+/// refused.
+pub fn plan_for(network: bool, policy: Policy) -> Result<Plan, SandboxError> {
+    let profile = entangle_sandbox::SandboxProfile::new("/entangle/plugin").network(if network {
+        entangle_sandbox::Network::Scoped
+    } else {
+        entangle_sandbox::Network::None
+    });
     entangle_sandbox::plan(&profile, host_support(), policy)
 }
 

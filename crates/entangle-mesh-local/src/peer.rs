@@ -101,9 +101,11 @@ pub struct PeerSeen {
     pub peer_id: PeerId,
     /// Human-friendly display name from the TXT record.
     pub display_name: String,
-    /// Resolved addresses that can be dialled: at most 16, IPv4 and routable
-    /// ones first. Unspecified, multicast, broadcast and IPv6 link-local
-    /// addresses are dropped, and loopback ones when there is another.
+    /// Resolved addresses that can be dialled: at most 16, those in a network
+    /// of the interface they came in on first. Others are kept only from
+    /// private ranges. Unspecified, multicast, broadcast and IPv6 link-local
+    /// addresses are dropped, and loopback ones unless they came in on the
+    /// loopback interface and there is no other.
     pub addresses: Vec<IpAddr>,
     /// Announced port.
     pub port: u16,
@@ -118,7 +120,10 @@ pub struct PeerSeen {
     pub public_key: Option<[u8; 32]>,
     /// QUIC transport port from the `mesh_port` TXT record, if advertised.
     pub mesh_port: Option<u16>,
-    /// Wall-clock time of the most recent mDNS resolution.
+    /// When the mDNS library last reported the record. It does so when the
+    /// record changes, and when the browse is started again, every five
+    /// minutes. A peer that is present and unchanged is therefore up to about
+    /// five minutes old here; one that is gone is not in the table.
     pub last_seen: SystemTime,
 }
 

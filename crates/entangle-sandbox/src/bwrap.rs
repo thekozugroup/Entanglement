@@ -1,6 +1,7 @@
 //! bubblewrap fallback: render a [`SandboxProfile`] as a `bwrap` argv.
 //!
-//! Used on Linux hosts without Landlock. bubblewrap confines by construction:
+//! Used on Linux hosts without Landlock, and for plugins without network on
+//! hosts whose Landlock does not restrict truncation (ABI < 3). bubblewrap confines by construction:
 //! the child gets a fresh mount namespace in which only the bind-mounted
 //! allowlist exists, plus fresh user/PID/IPC/UTS/cgroup namespaces and — unless
 //! the network is granted — a fresh network namespace.
@@ -14,7 +15,8 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use crate::profile::{
-    SandboxProfile, LINUX_NETWORK_READ_ONLY, LINUX_SYSTEM_READ_EXEC, LINUX_SYSTEM_READ_ONLY,
+    Network, SandboxProfile, LINUX_NETWORK_READ_ONLY, LINUX_SYSTEM_READ_EXEC,
+    LINUX_SYSTEM_READ_ONLY,
 };
 
 /// Build the arguments that follow `bwrap` for `profile`.
@@ -23,11 +25,18 @@ use crate::profile::{
 /// (pass `|p| p.exists()`; tests pass a fixed set). Profile-named paths are
 /// always bound — a missing one makes `bwrap` fail, which is the right
 /// outcome for a storage scope that does not exist.
-pub fn bwrap_args(profile: &SandboxProfile, exists: &dyn Fn(&Path) -> bool) -> Vec<OsString> {
+///
+/// `seccomp_fd` is a descriptor from which `bwrap` reads a filter that it
+/// installs right before it executes the program.
+pub fn bwrap_args(
+    profile: &SandboxProfile,
+    exists: &dyn Fn(&Path) -> bool,
+    seccomp_fd: Option<i32>,
+) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
     let mut push = |items: &[&str]| a.extend(items.iter().map(OsString::from));
     push(&["--die-with-parent", "--new-session", "--unshare-all"]);
-    if profile.allow_network {
+    if profile.network != Network::None {
         push(&["--share-net"]);
     }
     push(&[
@@ -40,6 +49,9 @@ pub fn bwrap_args(profile: &SandboxProfile, exists: &dyn Fn(&Path) -> bool) -> V
         "--tmpfs",
         "/tmp",
     ]);
+    if let Some(fd) = seccomp_fd {
+        push(&["--seccomp", &fd.to_string()]);
+    }
 
     let mut bind_at = |flag: &str, from: &Path, to: &Path| {
         a.push(flag.into());
@@ -54,7 +66,7 @@ pub fn bwrap_args(profile: &SandboxProfile, exists: &dyn Fn(&Path) -> bool) -> V
             .iter()
             .chain(LINUX_SYSTEM_READ_ONLY.iter())
             .chain(
-                if profile.allow_network {
+                if profile.network != Network::None {
                     LINUX_NETWORK_READ_ONLY
                 } else {
                     &[]
@@ -131,7 +143,7 @@ mod tests {
             .arg("--serve")
             .read_write("/var/lib/entangle/data/p")
             .read_only("/opt/p/assets");
-        let args = bwrap_args(&p, &present);
+        let args = bwrap_args(&p, &present, None);
         let s = strs(&args);
         assert_eq!(
             &s[..3],
@@ -158,10 +170,20 @@ mod tests {
     #[test]
     fn granted_network_shares_it_and_exposes_resolver_files() {
         let p = SandboxProfile::new("/opt/p/plugin").allow_network(true);
-        let s = bwrap_args(&p, &present);
+        let s = bwrap_args(&p, &present, None);
         let s = strs(&s);
         assert!(s.contains(&"--share-net"));
         assert!(bound(&s, "--ro-bind", "/etc/resolv.conf"));
+    }
+
+    #[test]
+    fn the_filter_is_an_option_of_bwrap_and_not_of_the_program() {
+        let p = SandboxProfile::new("/opt/p/plugin").arg("--seccomp");
+        let args = bwrap_args(&p, &present, Some(7));
+        let s = strs(&args);
+        let dd = s.iter().position(|x| *x == "--").unwrap();
+        assert!(s[..dd].windows(2).any(|w| w == ["--seccomp", "7"]), "{s:?}");
+        assert_eq!(&s[dd + 1..], &["/opt/p/plugin", "--seccomp"]);
     }
 
     #[test]
@@ -169,7 +191,7 @@ mod tests {
         let p = SandboxProfile::new("/opt/p/plugin")
             .read_write("/data")
             .device("/dev/dri");
-        let s = bwrap_args(&p, &|_| false);
+        let s = bwrap_args(&p, &|_| false, None);
         let s = strs(&s);
         assert!(bound(&s, "--dev-bind", "/dev/dri"));
         assert!(!bound(&s, "--dev-bind", "/data"));
@@ -181,7 +203,7 @@ mod tests {
             .read_write("/run/docker.sock")
             .alias("/run/docker.sock", "/var/run/docker.sock")
             .alias("/etc/shadow", "/shadow");
-        let s = bwrap_args(&p, &|_| false);
+        let s = bwrap_args(&p, &|_| false, None);
         let s = strs(&s);
         assert!(bound(&s, "--bind", "/run/docker.sock"));
         assert!(s
@@ -196,7 +218,7 @@ mod tests {
         // bwrap has no noexec flag per bind; the guarantee is that rw scopes
         // are bound with --bind and nothing else is writable.
         let p = SandboxProfile::new("/opt/p/plugin").read_write("/data");
-        let s = bwrap_args(&p, &|_| false);
+        let s = bwrap_args(&p, &|_| false, None);
         let s = strs(&s);
         let writable: Vec<_> = s
             .windows(3)
