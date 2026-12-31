@@ -319,7 +319,13 @@ async fn the_log_says_once_what_is_limited() {
     assert!(lines[0].contains("WARN"), "{log}");
     assert!(lines[0].contains("no cgroup: nobody gave us one"), "{log}");
     assert!(lines[0].contains("NOT for all files together"), "{log}");
-    let limited = entangle_sandbox::probe().nproc_per_namespace;
+    // Not under bubblewrap, which makes its namespace after the limits are set.
+    let plan = entangle_runtime::os_sandbox::plan_for(false, Default::default()).unwrap();
+    let bwrap = matches!(
+        plan.mechanism,
+        entangle_sandbox::Mechanism::Bubblewrap { .. }
+    );
+    let limited = entangle_sandbox::probe().nproc_per_namespace && !bwrap;
     let notes = log
         .lines()
         .filter(|l| l.contains("number of processes NOT limited"))

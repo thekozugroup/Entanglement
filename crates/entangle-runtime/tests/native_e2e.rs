@@ -148,7 +148,15 @@ async fn native_plugin_loads_and_invokes_through_the_kernel() {
     // host without seccomp leaves Unix sockets unfiltered: the plan must then
     // say "reduced", and it does.
     let host = entangle_sandbox::probe();
-    let full_host = host.landlock_abi.is_some_and(|abi| abi >= 6) && host.seccomp;
+    // bubblewrap, which is used only without Landlock or below ABI 3, isolates
+    // signals too.
+    let full_host = match host.landlock_abi {
+        Some(abi) if abi >= 3 => abi >= 6 && host.seccomp,
+        _ => matches!(
+            plan.mechanism,
+            entangle_sandbox::Mechanism::Bubblewrap { .. }
+        ),
+    };
     assert_eq!(plan.is_degraded(), !full_host, "{}", plan.describe());
     assert_eq!(
         plan.network,

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use entangle_sandbox::{
     plan, probe, sandboxed_command_with, GroupLimits, GroupParent, InvocationGroup, InvokeLimits,
-    Policy, SandboxProfile, Supervisor, SupervisorError,
+    Mechanism, Policy, SandboxProfile, Supervisor, SupervisorError,
 };
 
 #[path = "../../../tests/support/cgroup.rs"]
@@ -112,13 +112,21 @@ async fn a_child_without_its_group_never_runs() {
 async fn the_child_cannot_reach_its_group() {
     let Some(test) = Delegated::new() else { return };
     let parent = GroupParent::open(&test.dir).unwrap();
+    // bubblewrap does not show the files at all.
+    let denied = match plan(&profile(), probe(), Policy::default())
+        .unwrap()
+        .mechanism
+    {
+        Mechanism::Bubblewrap { .. } => "errno=2 ",
+        _ => "errno=13 ",
+    };
     for file in ["cgroup.procs", "cgroup.subtree_control"] {
         let req = format!("write:{}=0", test.dir.join(file).display());
         let err = call(&profile(), group(&parent, None), &req)
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("errno=13"), "{file}: {err}");
+        assert!(err.contains(denied), "{file}: {err}");
     }
     let fds = call(&profile(), group(&parent, None), "fds").await.unwrap();
     assert_eq!(fds, b"", "{}", String::from_utf8_lossy(&fds));
