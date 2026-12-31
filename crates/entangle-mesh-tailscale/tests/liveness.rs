@@ -296,7 +296,10 @@ async fn poll_loop_publishes_each_transition_once_and_logs_once() {
     assert_eq!(s3.state, Some(TailnetState::Active));
     assert_eq!(s3.transitions, 3);
 
+    // The poller went through an outage and still runs.
+    let ended = handle.ended();
     handle.shutdown();
+    ended.await;
     let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     let events = text
         .lines()

@@ -75,6 +75,7 @@ fn sample_report() -> DiagMeshResult {
                     probe_error: None,
                 }],
                 route: None,
+                worker: None,
             },
             DiagPeer {
                 peer_id: "cc33".into(),
@@ -82,12 +83,14 @@ fn sample_report() -> DiagMeshResult {
                 trust: "trusted".into(),
                 paths: vec![],
                 route: None,
+                worker: None,
             },
         ],
         untrusted_sightings: 0,
         probed: true,
         peer_store_error: None,
         mdns_name_contested: false,
+        local_worker: None,
     }
 }
 

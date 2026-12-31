@@ -156,6 +156,15 @@ impl MetricsServer {
         self.addr
     }
 
+    /// Resolves when the accept loop has ended, which it does only after
+    /// [`MetricsServer::shutdown`], or through a fault. The daemon supervises
+    /// this.
+    pub fn ended(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        // The loop holds the only receiver.
+        let stop = self.stop.clone();
+        async move { stop.closed().await }
+    }
+
     /// Stop accepting and wait for the accept loop to end.
     pub async fn shutdown(self) {
         let _ = self.stop.send(true);
@@ -286,5 +295,24 @@ mod tests {
             let err = resolve_listen(&section(bad, false)).unwrap_err();
             assert!(err.to_string().contains("ENTANGLE-E0655"), "{bad}: {err}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_accept_loop_is_seen() {
+        let cfg = MetricsSection {
+            enabled: true,
+            ..section("127.0.0.1:0", false)
+        };
+        let server = MetricsServer::start(&cfg, Registry::new())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut ended = Box::pin(server.ended());
+        let early = tokio::time::timeout(Duration::from_millis(50), &mut ended).await;
+        assert!(early.is_err(), "it runs");
+        server.shutdown().await;
+        tokio::time::timeout(Duration::from_secs(10), ended)
+            .await
+            .expect("it has ended");
     }
 }

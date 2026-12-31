@@ -40,6 +40,9 @@ const ERROR_SOURCES: &[&str] = &[
     // Remote one-shot tasks: another wire version (E0330), and a worker that
     // fell silent (E0328, E0329), next to each transport's own codes.
     "../entangle-scheduler/src/wire.rs",
+    // Placement and capability reports (E0404, E0405, E0407, E0408).
+    "../entangle-scheduler/src/placement.rs",
+    "../entangle-scheduler/src/report.rs",
     "../entangle-mesh-iroh/src/error.rs",
     "../entangle-mesh-tailscale/src/error.rs",
     // Submit-time refusals and workload presets (E0470–E0473).
@@ -65,6 +68,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-observability/src/error.rs",
     // Daemon ownership of its socket and state directory (E0868-E0871).
     "../entangle-bin/src/ownership.rs",
+    // The reputation file (E0406, E0409).
+    "../entangle-bin/src/reputation_file.rs",
     // `entangle image` (E0560–E0572).
     "../entangle-cli/src/cmd/image/error.rs",
     // `entangle trust` (E0955, E0956).

@@ -460,6 +460,7 @@ mod tests {
                 last_used_secs: Some(3),
                 overridden: false,
             }),
+            worker: None,
         }
     }
 
@@ -484,6 +485,7 @@ mod tests {
             probed: false,
             peer_store_error: None,
             mdns_name_contested: false,
+            local_worker: None,
         }
     }
 

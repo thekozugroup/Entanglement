@@ -207,6 +207,130 @@ fn a_mesh_server_that_panics_or_returns_ends_the_daemon() {
     }
 }
 
+/// A daemon in which every supervised loop runs.
+fn enable_everything(home: &Path) {
+    let dir = home.join(".entangle");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        "[mesh]\ntransports = [\"local\", \"tailscale\"]\n\n\
+         [mesh.tailscale]\nenabled = true\nport = 0\nbind-ip = \"127.0.0.1\"\n\
+         tailscale-cli = \"/nonexistent/tailscale\"\n\n\
+         [scheduler]\nbind = \"127.0.0.1:0\"\nrelay = false\n\n\
+         [metrics]\nenabled = true\nlisten = \"127.0.0.1:0\"\n",
+    )
+    .unwrap();
+}
+
+/// Every background loop of the daemon is supervised: one that ends while the
+/// daemon runs ends the daemon, and the log says which one it was.
+#[test]
+fn a_background_loop_that_ends_ends_the_daemon() {
+    for task in [
+        "worker-feed",
+        "worker-reports",
+        "rtt-prober",
+        "reputation-saver",
+        "mesh-announcer",
+        "mdns-browser",
+        "metrics-server",
+        "mesh-tailscale",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        enable_everything(tmp.path());
+        let mut d = Daemon::start(tmp.path(), &format!("{task}-return"));
+        let status = d.wait_exit();
+        assert_eq!(status.code(), Some(CORE_FAULT), "{task}: {}", d.log());
+        let lines = d.lines_with_code("ENTANGLE-E0787");
+        assert_eq!(lines.len(), 1, "{task}: {}", d.log());
+        assert_eq!(lines[0]["fields"]["task"], task, "{}", lines[0]);
+    }
+}
+
+/// None of those loops ends by itself, not without a tailnet either, and a
+/// normal stop is not a fault.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_with_every_loop_runs_and_stops_normally() {
+    let tmp = tempfile::tempdir().unwrap();
+    enable_everything(tmp.path());
+    let mut d = Daemon::start(tmp.path(), "");
+    d.client().await;
+    std::thread::sleep(Duration::from_secs(1));
+    let status = d.terminate();
+    assert_eq!(status.code(), Some(0), "{}", d.log());
+    assert!(d.lines_with_code("ENTANGLE-E0787").is_empty());
+}
+
+/// What the daemon observed about a peer counts after a restart: a peer that
+/// is excluded gets no task, and the refusal says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exclusion_survives_a_restart() {
+    use entangle_rpc::methods::{ComputeDispatchParams, ComputeIntegrity};
+
+    let tmp = tempfile::tempdir().unwrap();
+    enable_iroh(tmp.path());
+    let dir = tmp.path().join(".entangle");
+    let key = *IdentityKeyPair::generate().public().as_bytes();
+    let peer = entangle_types::peer_id::PeerId::from_public_key_bytes(&key);
+    let config = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    let address = format!("peers = [\"{}@127.0.0.1:9\"]\n", hex::encode(key));
+    std::fs::write(dir.join("config.toml"), config + &address).unwrap();
+    entangle_peers::PeerStore::open(dir.join("peers.toml"))
+        .unwrap()
+        .add(entangle_peers::TrustedPeer::new(
+            peer,
+            hex::encode(key),
+            "bad".into(),
+        ))
+        .unwrap();
+    let file = dir.join("reputation.toml");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        &file,
+        format!(
+            "format = 1\n[[peer]]\nid = \"{}\"\npolicy = \"none\"\nscore = 0.5\n\
+             correct = 1\ntotal = 9\nupdated = {now}\n",
+            peer.to_hex()
+        ),
+    )
+    .unwrap();
+    for start in 1..=2 {
+        let mut d = Daemon::start(tmp.path(), "");
+        let client = d.client().await;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let err = client
+                .compute_dispatch(ComputeDispatchParams {
+                    plugin_id: format!("{}/x@1.0.0", "ab".repeat(16)),
+                    input: vec![],
+                    timeout_ms: 1000,
+                    cpu_cores: 0.0,
+                    memory_bytes: 0,
+                    gpu_required: false,
+                    gpu_vram_min_bytes: 0,
+                    integrity: ComputeIntegrity::None,
+                    max_output_bytes: None,
+                    max_attempts: None,
+                })
+                .await
+                .expect_err("nobody has it")
+                .to_string();
+            if err.contains("reputation for \"none\" is excluded (0.50)") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "start {start}: {err}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(d.terminate().code(), Some(0), "{}", d.log());
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("score = 0.5"));
+    }
+}
+
 /// The daemon refuses to replace a socket path that is not a socket (a regular
 /// file, a symbolic link). This is a startup error, not a core fault: no core
 /// task has started.

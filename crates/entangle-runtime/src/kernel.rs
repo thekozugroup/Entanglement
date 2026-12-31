@@ -29,6 +29,7 @@ use entangle_types::{plugin_id::PluginId, tier::Tier};
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tracing::Instrument as _;
@@ -137,6 +138,20 @@ pub struct PluginSource {
     /// declaration keys have the wrong type: nothing can then be said, and
     /// a check must fail closed.
     pub nondeterminism: Result<Vec<String>, String>,
+}
+
+/// A plugin this kernel can run now ([`Kernel::inventory`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedPlugin {
+    /// The plugin.
+    pub id: PluginId,
+    /// BLAKE3 of its verified artifact.
+    pub digest: [u8; 32],
+    /// `"plugin"` (one-shot) or `"stream-plugin"`.
+    pub world: &'static str,
+    /// The versions a hot reload replaced with this one. Calls that name
+    /// them run on this one.
+    pub replaces: Vec<PluginId>,
 }
 
 /// A plugin as reported by the lowering workflow ([`Kernel::plugins_above`],
@@ -436,6 +451,24 @@ pub struct Kernel {
     /// The revoked publisher keys in force. Shared with the tasks that end a
     /// grace time.
     revocation: Arc<RevocationState>,
+    /// One-shot calls running now ([`Kernel::active_invocations`]).
+    active: AtomicUsize,
+}
+
+/// Counts a one-shot call for as long as it runs, however it ends.
+struct ActiveCall<'a>(&'a AtomicUsize);
+
+impl<'a> ActiveCall<'a> {
+    fn begin(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for ActiveCall<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// The per-plugin locks of [`Kernel`] (its `reload_locks` field), by
@@ -623,6 +656,7 @@ impl Kernel {
             reload_locks: Arc::default(),
             reload_gate: tokio::sync::RwLock::new(()),
             revocation: RevocationState::new(),
+            active: AtomicUsize::new(0),
         })
     }
 
@@ -1420,6 +1454,7 @@ impl Kernel {
                 actual: plugin.world(),
             });
         }
+        let _active = ActiveCall::begin(&self.active);
         // The instance (created now for a lazy or idled-out plugin, which
         // publishes `Instantiated`), held active until the call ends.
         let stopped = || self.stopped(plugin_id);
@@ -1777,6 +1812,80 @@ impl Kernel {
             .map(|record| record.source.clone())
     }
 
+    /// Why a loaded plugin may not start a call now, if so.
+    fn check_startable(&self, id: &PluginId, record: &LoadedRecord) -> Result<(), RuntimeError> {
+        // Above a ceiling lowered since it loaded (it is waiting to be
+        // drained and unloaded): suspended, nothing new starts.
+        self.broker
+            .check_tier(record.effective_tier)
+            .map_err(BrokerError::from)?;
+        // A native sandbox cannot shed a revoked grant: refuse instead.
+        if let Some(g) = record
+            .sandbox_grants
+            .iter()
+            .find(|g| !self.broker.is_live(id, g.grant_id))
+        {
+            return Err(RuntimeError::Broker(BrokerError::CapabilityRevoked {
+                plugin: id.clone(),
+                capability: g.kind.key().into_owned(),
+            }));
+        }
+        Ok(())
+    }
+
+    /// The plugins this kernel can run now, sorted by id. A loaded plugin
+    /// whose calls are refused (above the ceiling, or a native plugin with a
+    /// revoked sandbox grant) is left out.
+    pub fn inventory(&self) -> Vec<LoadedPlugin> {
+        let plugins = self.plugins.read();
+        let mut replaced: HashMap<PluginId, Vec<PluginId>> = HashMap::new();
+        for (old, current) in self.aliases.read().iter() {
+            if !plugins.contains_key(old) {
+                replaced
+                    .entry(current.clone())
+                    .or_default()
+                    .push(old.clone());
+            }
+        }
+        let mut out: Vec<LoadedPlugin> = plugins
+            .iter()
+            .filter(|(id, record)| self.check_startable(id, record).is_ok())
+            .filter_map(|(id, record)| {
+                let mut digest = [0u8; 32];
+                hex::decode_to_slice(&record.source.artifact_digest, &mut digest).ok()?;
+                let mut replaces = replaced.remove(id).unwrap_or_default();
+                replaces.sort_by(|a, b| b.version.cmp(&a.version));
+                Some(LoadedPlugin {
+                    id: id.clone(),
+                    digest,
+                    world: record.plugin.world(),
+                    replaces,
+                })
+            })
+            .collect();
+        out.sort_by_cached_key(|p| p.id.to_string());
+        out
+    }
+
+    /// Whether a call of `plugin` as `world` (`"plugin"` or
+    /// `"stream-plugin"`) would start now: the plugin, or the version that
+    /// replaced it, is loaded with this world and may run
+    /// ([`Kernel::inventory`]).
+    pub fn serves(&self, plugin: &PluginId, world: &str) -> bool {
+        let plugins = self.plugins.read();
+        self.resolve_in(&plugins, plugin)
+            .and_then(|id| plugins.get_key_value(&id))
+            .is_some_and(|(id, record)| {
+                record.plugin.world() == world && self.check_startable(id, record).is_ok()
+            })
+    }
+
+    /// One-shot calls running now, whoever started them. Streams are not
+    /// counted.
+    pub fn active_invocations(&self) -> usize {
+        self.active.load(Ordering::Relaxed)
+    }
+
     /// Clone a loaded plugin's id (the version answering for `requested`,
     /// after a hot reload), implementation and tier and take its in-flight
     /// token, releasing the lock before any `.await`. A plugin
@@ -1799,22 +1908,7 @@ impl Kernel {
             .resolve_in(&plugins, requested)
             .and_then(|id| plugins.get_key_value(&id))
             .ok_or_else(|| RuntimeError::NotLoaded(requested.clone()))?;
-        // Above a ceiling lowered since it loaded (it is waiting to be
-        // drained and unloaded): suspended, nothing new starts.
-        self.broker
-            .check_tier(record.effective_tier)
-            .map_err(BrokerError::from)?;
-        // A native sandbox cannot shed a revoked grant: refuse instead.
-        if let Some(g) = record
-            .sandbox_grants
-            .iter()
-            .find(|g| !self.broker.is_live(plugin_id, g.grant_id))
-        {
-            return Err(RuntimeError::Broker(BrokerError::CapabilityRevoked {
-                plugin: plugin_id.clone(),
-                capability: g.kind.key().into_owned(),
-            }));
-        }
+        self.check_startable(plugin_id, record)?;
         Ok((
             plugin_id.clone(),
             record.plugin.clone(),

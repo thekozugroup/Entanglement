@@ -232,6 +232,14 @@ impl LivenessHandle {
         self.status_rx.clone()
     }
 
+    /// Resolves when the poller has ended, which it does only after
+    /// [`LivenessHandle::shutdown`], or through a fault.
+    pub fn ended(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        // The poller holds the only sender.
+        let mut state = self.state_rx.clone();
+        async move { while state.changed().await.is_ok() {} }
+    }
+
     /// Stop the poller.
     pub fn shutdown(&self) {
         self.task.abort();

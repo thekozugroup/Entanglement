@@ -113,7 +113,7 @@ use entangle_runtime::{IntegrityError, MetricRegistry};
 use entangle_signing::Keyring;
 use entangle_types::errors::EntangleError;
 use entangle_types::peer_id::PeerId;
-use entangle_types::task::{IntegrityPolicy, OneShotTask};
+use entangle_types::task::{IntegrityPolicy, OneShotTask, PolicyKind};
 use parking_lot::RwLock;
 
 use crate::dispatcher::DispatchError;
@@ -760,6 +760,13 @@ impl IntegrityVerifier {
                     ));
                 };
                 reports[chosen].status = ReplicaStatus::Canonical;
+                // The peer answered within the limits and under the right
+                // policy, which is all that these policies ask for. A single
+                // `Deterministic` run is not credited: nobody compared its
+                // output, and the same score decides about replicated tasks.
+                if replicas[chosen].remote && kind != PolicyKind::Deterministic {
+                    self.reputation.record_correct(&replicas[chosen].peer, kind);
+                }
                 Ok(Acceptance {
                     output: take_output(replicas, chosen),
                     chosen,
@@ -923,7 +930,7 @@ mod tests {
     use crate::reputation::INITIAL_SCORE;
     use crate::work_unit::policy_hash;
     use entangle_signing::IdentityKeyPair;
-    use entangle_types::task::{MetricRef, PolicyKind};
+    use entangle_types::task::MetricRef;
 
     fn peer(b: u8) -> PeerId {
         PeerId::from_public_key_bytes(&[b; 32])
