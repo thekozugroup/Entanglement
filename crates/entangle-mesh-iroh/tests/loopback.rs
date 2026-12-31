@@ -662,3 +662,24 @@ async fn close_when_peer_done_gives_up_after_the_grace() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// An endpoint without an IPv6 socket says so at once, instead of waiting for
+/// an answer that cannot come. Another address of the peer is still used.
+#[tokio::test]
+async fn an_address_of_the_other_family_is_named_as_the_reason() {
+    let a = start(&IdentityKeyPair::generate()).await;
+    let b = start(&IdentityKeyPair::generate()).await;
+    spawn_echo(Arc::clone(&b));
+    let six: SocketAddr = "[2001:db8::7]:41641".parse().unwrap();
+
+    let err = deadline("dial", a.connect(&IrohPeer::new(b.local_public_key(), six))).await;
+    let err = err.expect_err("no socket to dial from");
+    assert!(matches!(err, MeshIrohError::Connect { .. }), "{err}");
+    let text = err.to_string();
+    assert!(text.contains("[2001:db8::7]:41641 is IPv6"), "{text}");
+    assert!(text.contains("no IPv6 socket"), "{text}");
+
+    let both = IrohPeer::new(b.local_public_key(), six).with_addr(loopback_addr(&b));
+    let answer = deadline("request", a.request(&both, b"hi")).await;
+    assert_eq!(answer.expect("over IPv4"), b"hi");
+}

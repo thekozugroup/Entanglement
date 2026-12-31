@@ -2263,8 +2263,8 @@ Being its own process, it starts only what that order can use for the peer:
   kept), from a client-only tailnet transport whose listener is bound to
   loopback and serves nothing;
 * `iroh`: when the peer has a long address — `--peer <key>@host:port` or its
-  `[scheduler] peers` entry — whether or not `"iroh"` is listed. Relays are
-  used only when it is listed.
+  `[scheduler] peers` entries, whose addresses are all tried — whether or not
+  `"iroh"` is listed. Relays are used only when it is listed.
 
 `--peer` may therefore be a bare peer id that only the tailnet or the LAN
 knows. With `--json` the final status object names the `transport` that

@@ -346,26 +346,44 @@ impl MeshIroh {
         &self.endpoint
     }
 
-    /// Where to dial `peer`. A host name is looked up now.
+    /// Where to dial `peer`. A host name is looked up now. The relay is
+    /// enough, so with one a name without an address is no error.
     async fn peer_addr(&self, peer: &IrohPeer) -> Result<EndpointAddr, MeshIrohError> {
         let id = iroh::EndpointId::from_bytes(&peer.public_key).map_err(|e| {
             MeshIrohError::Identity(format!("peer public key is not a valid Ed25519 point: {e}"))
         })?;
-        let hints = peer
-            .resolve_addrs()
-            .await
-            .map_err(|e| MeshIrohError::Connect {
-                peer: peer.peer_id,
-                reason: format!("{} cannot be looked up: {e}", peer.addr),
-            })?;
+        let failed = |reason| MeshIrohError::Connect {
+            peer: peer.peer_id,
+            reason,
+        };
+        let relay = peer.relay.as_ref().filter(|_| self.config.allow_derp_relay);
+        let hints = match peer.resolve_addrs(relay.is_some()).await {
+            Ok(hints) => hints,
+            Err(e) if relay.is_some() => {
+                debug!(peer = %peer.peer_id, addr = %peer.addr, error = %e, "mesh.iroh: no address found, dialling the relay only");
+                Vec::new()
+            }
+            Err(e) => return Err(failed(format!("{} cannot be looked up: {e}", peer.addr))),
+        };
+        let (usable, other): (Vec<_>, Vec<_>) = {
+            let bound = self.endpoint.bound_sockets();
+            let has_socket = |a: &SocketAddr| bound.iter().any(|b| b.is_ipv4() == a.is_ipv4());
+            hints.into_iter().partition(has_socket)
+        };
+        if let (true, None, Some(first)) = (usable.is_empty(), relay, other.first()) {
+            let family = if first.is_ipv6() { "IPv6" } else { "IPv4" };
+            return Err(failed(format!(
+                "its address {first} is {family}, and this endpoint has no {family} socket \
+                 (it is bound to {:?}; the daemon's addresses are set with [scheduler] bind)",
+                self.endpoint.bound_sockets()
+            )));
+        }
         let mut addr = EndpointAddr::new(id);
-        for hint in hints {
+        for hint in usable {
             addr = addr.with_ip_addr(hint);
         }
-        if self.config.allow_derp_relay {
-            if let Some(relay) = &peer.relay {
-                addr = addr.with_relay_url(relay.clone());
-            }
+        if let Some(relay) = relay {
+            addr = addr.with_relay_url(relay.clone());
         }
         Ok(addr)
     }
