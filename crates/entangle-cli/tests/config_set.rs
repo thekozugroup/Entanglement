@@ -243,6 +243,8 @@ fn shipped_config_set_hints_name_working_commands() {
                 .replace("\\\n", " ");
             for (i, _) in text.match_indices("entangle config set ") {
                 let rest = &text[i + "entangle config set ".len()..];
+                // A command in backticks ends with them.
+                let rest = rest.split('`').next().unwrap_or_default();
                 let words: Vec<&str> = rest.split_whitespace().take(2).collect();
                 if words.len() == 2 {
                     let clean =
