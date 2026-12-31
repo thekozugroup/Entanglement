@@ -12,7 +12,7 @@
 //!
 //! | Source | Entry |
 //! |---|---|
-//! | mDNS sightings that advertise hardware | the advertised hardware, 5 ms |
+//! | mDNS sightings that advertise hardware and can be dialled | the advertised hardware, 5 ms |
 //! | peers found on the tailnet | the default entry, 20 ms |
 //! | `[scheduler] peers` | the default entry, 50 ms |
 //!
@@ -32,9 +32,11 @@
 //! and one that lost its trust is removed. The pool's own allowlist
 //! ([`WorkerPool::with_allowlist`]) covers the time in between.
 //!
-//! Whether a peer is reachable is not checked here. A configured peer that is
-//! switched off stays in the pool, and a task placed on it fails over to
-//! another worker, if there is one, when the connection fails.
+//! A sighting without a key and a mesh port is ignored: the peer has no open
+//! endpoint, so the `local` link has no route to it, and a task placed on it
+//! could only fail. Otherwise reachability is not checked here. A configured
+//! peer that is switched off stays in the pool, and a task placed on it fails
+//! over to another worker, if there is one, when the connection fails.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -98,7 +100,8 @@ impl WorkerFeed {
         self.update(|s| s.configured = directory);
     }
 
-    /// Everything mDNS currently sights, trusted or not.
+    /// What mDNS currently sights. Peers that may not run work are ignored,
+    /// so the caller may leave them out.
     pub fn set_lan(&self, sightings: Vec<PeerSeen>) {
         self.update(|s| s.lan = sightings);
     }
@@ -156,7 +159,7 @@ impl WorkerFeed {
             }
         }
         for seen in &sources.lan {
-            if names.contains_key(&seen.peer_id) {
+            if names.contains_key(&seen.peer_id) && crate::mesh::sighting_route(seen).is_some() {
                 if let Some(info) = worker_info_from_sighting(seen) {
                     workers.insert(seen.peer_id, info);
                 }
@@ -183,8 +186,12 @@ impl WorkerFeed {
             }
             match &lan {
                 Some(lan) => {
-                    let sightings = lan.discovery.snapshot_peers().await;
-                    lan.publish(&sightings, &self.store, self.local_peer);
+                    // Only paired peers matter below, and anybody on the LAN
+                    // can announce any number of others.
+                    let peers = self.store.list().into_iter();
+                    let paired = peers.map(|p| p.peer_id).collect();
+                    let sightings = lan.discovery.sightings_of(&paired);
+                    lan.publish(&sightings, &self.store, self.local_peer).await;
                     self.set_lan(sightings);
                 }
                 None => self.refresh(),
@@ -221,7 +228,8 @@ pub struct LanSource {
 }
 
 impl LanSource {
-    fn publish(&self, sightings: &[PeerSeen], store: &PeerStore, local_peer: PeerId) {
+    /// `sightings` are those of the peers in `store`.
+    async fn publish(&self, sightings: &[PeerSeen], store: &PeerStore, local_peer: PeerId) {
         if let Some(routes) = &self.routes {
             crate::mesh::resync_sightings(routes, sightings, store, local_peer);
         }
@@ -229,7 +237,7 @@ impl LanSource {
             entangle_observability::catalog::names::MESH_PEERS,
             "Mesh peers by state (trusted, observer and revoked come from the peer store, sighted from mDNS)",
             &[("state", "sighted")],
-            sightings.len() as f64,
+            self.discovery.peer_count().await as f64,
         );
     }
 }
@@ -307,8 +315,8 @@ mod tests {
         PeerSeen {
             peer_id: id(seed),
             display_name: "desk".into(),
-            addresses: vec![],
-            port: 0,
+            addresses: vec!["10.0.0.9".parse().unwrap()],
+            port: 41641,
             version: "0".into(),
             hardware: Some(HardwareAdvert {
                 cpu_cores,
@@ -318,8 +326,8 @@ mod tests {
                 network_bandwidth_bps: 0,
                 npu_vendor: Some("apple".into()),
             }),
-            public_key: None,
-            mesh_port: None,
+            public_key: Some(key(seed)),
+            mesh_port: Some(41641),
             last_seen: std::time::SystemTime::now(),
         }
     }
@@ -448,6 +456,93 @@ mod tests {
         assert_eq!(entry(), Some((1.0, CONFIGURED_RTT_MS)));
         feed.set_configured(PeerDirectory::new());
         assert!(pool.is_empty(), "no source knows it any more");
+    }
+
+    /// A peer whose endpoint is closed still announces its hardware.
+    #[test]
+    fn a_sighting_that_cannot_be_dialled_is_no_worker() {
+        let store = PeerStore::new();
+        pair(&store, 1, TrustLevel::Trusted);
+        let (pool, feed) = feed(&store);
+        let closed = PeerSeen {
+            public_key: None,
+            mesh_port: None,
+            ..sighting(1, 8.0)
+        };
+        feed.set_lan(vec![closed.clone()]);
+        assert!(pool.is_empty());
+
+        // Another source that has a route describes the peer instead.
+        feed.set_configured(directory(&[1]));
+        assert_eq!(pool.live(TTL)[0].rtt_ms, CONFIGURED_RTT_MS);
+        feed.set_lan(vec![sighting(1, 8.0)]);
+        assert_eq!(pool.live(TTL)[0].rtt_ms, LAN_RTT_MS);
+        feed.set_lan(vec![closed]);
+        assert_eq!(pool.live(TTL)[0].rtt_ms, CONFIGURED_RTT_MS);
+    }
+
+    /// Anybody on the LAN can announce peers: only those that are paired
+    /// cost the feed anything. Needs an interface with multicast, like
+    /// `tests/lan_dispatch.rs`.
+    #[tokio::test]
+    async fn sightings_of_strangers_are_only_counted() {
+        use entangle_mesh_local::{DiscoveryConfig, LocalPeer};
+        use entangle_observability::catalog::names::MESH_PEERS;
+
+        let discovery = |seed: u8| {
+            let hardware = sighting(seed, 8.0).hardware;
+            Discovery::new(DiscoveryConfig {
+                local: LocalPeer {
+                    peer_id: id(seed),
+                    display_name: format!("peer-{seed}"),
+                    port: 0,
+                    version: "0".into(),
+                    hardware,
+                },
+                announce_interval_secs: 30,
+                channel_capacity: 16,
+            })
+            .unwrap()
+            .with_service_type("_ent-t-feed._udp.local.")
+            .unwrap()
+        };
+        async fn until(what: &str, mut done: impl FnMut() -> bool) {
+            let start = std::time::Instant::now();
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        let store = PeerStore::new();
+        let (pool, feed) = feed(&store);
+        let routes = PeerDirectory::new();
+        let registry = entangle_observability::Registry::new();
+        let browser = Arc::new(discovery(200));
+        browser.spawn_browser().unwrap();
+        let lan = LanSource {
+            discovery: Arc::clone(&browser),
+            routes: Some(routes.clone()),
+            registry: registry.clone(),
+        };
+        let task = tokio::spawn(Arc::clone(&feed).run(Some(lan), Duration::from_millis(100)));
+        let announcer = discovery(1).with_bound_transport(key(1), "0.0.0.0:41641".parse().unwrap());
+        announcer.start_announcing().unwrap();
+
+        until("the sighting is counted", || {
+            registry.value(MESH_PEERS, &[("state", "sighted")]) == Some(1.0)
+        })
+        .await;
+        assert!(feed.sources.lock().lan.is_empty(), "not copied");
+        assert!(pool.is_empty() && routes.is_empty());
+
+        pair(&store, 1, TrustLevel::Trusted);
+        until("the paired peer is fed", || !pool.is_empty()).await;
+        assert_eq!(routes.peers(), [id(1)]);
+        assert_eq!(pool.live(TTL)[0].cpu_cores, 8.0);
+        task.abort();
+        announcer.shutdown().ok();
+        browser.shutdown().ok();
     }
 
     #[test]

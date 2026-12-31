@@ -7,7 +7,7 @@ use crate::{
 use entangle_types::peer_id::PeerId;
 use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -381,6 +381,14 @@ impl Discovery {
         self.sightings.lock().peers.values().cloned().collect()
     }
 
+    /// The sightings of the peers in `ids` only. The announcements are not
+    /// authenticated, so any host on the LAN can fill the table: a caller
+    /// that acts on every event uses this instead of
+    /// [`Discovery::snapshot_peers`], and its work does not grow with it.
+    pub fn sightings_of(&self, ids: &HashSet<PeerId>) -> Vec<PeerSeen> {
+        self.sightings.lock().of(ids)
+    }
+
     /// Number of currently known remote peers, without cloning the table.
     pub async fn peer_count(&self) -> usize {
         self.sightings.lock().peers.len()
@@ -461,6 +469,12 @@ struct Sightings {
 }
 
 impl Sightings {
+    fn of(&self, ids: &HashSet<PeerId>) -> Vec<PeerSeen> {
+        ids.iter()
+            .filter_map(|id| self.peers.get(id).cloned())
+            .collect()
+    }
+
     /// Update the table for one event of the browser started at `epoch`, and
     /// tell the subscribers. `false` when that browser is stale.
     fn apply(
@@ -1117,6 +1131,25 @@ mod tests {
             Ok(DiscoveryEvent::PeerDisappeared { peer_id, .. }) if peer_id == id
         ));
         assert!(table.peers.is_empty());
+    }
+
+    #[test]
+    fn only_the_sightings_asked_for_are_returned() {
+        let mut table = Sightings::default();
+        let first = parse_service(&peer_record(&[], "10.0.0.5")).unwrap();
+        for n in 1..=9 {
+            let peer_id = PeerId::from_public_key_bytes(&[n; 32]);
+            let seen = PeerSeen {
+                peer_id,
+                ..first.clone()
+            };
+            table.peers.insert(peer_id, seen);
+        }
+        let known = PeerId::from_public_key_bytes(&[3; 32]);
+        let unknown = PeerId::from_public_key_bytes(&[99; 32]);
+        let found = table.of(&HashSet::from([known, unknown]));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].peer_id, known);
     }
 
     #[test]
