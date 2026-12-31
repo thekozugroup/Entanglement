@@ -1043,6 +1043,22 @@ mod tests {
         }
     }
 
+    /// Why a stream was closed is text of the executor.
+    #[test]
+    fn an_interrupted_stream_is_reported_on_one_line() {
+        let error = StreamError::PeerAborted {
+            by: entangle_scheduler::stream::Side::Executor,
+            reason: entangle_scheduler::stream::Reason::PluginFailed,
+            message: "x\nerror: forged\n  caused by: forged".into(),
+        };
+        let text = interrupted(error, PartialResultPolicy::Keep).to_string();
+        assert!(
+            text.contains(r"x\nerror: forged\n  caused by: forged"),
+            "{text:?}"
+        );
+        assert!(!text.contains('\n'), "{text:?}");
+    }
+
     #[test]
     fn the_workload_a_preset_and_explicit_overrides() {
         let me = PeerId::from_public_key_bytes(&[4; 32]);
