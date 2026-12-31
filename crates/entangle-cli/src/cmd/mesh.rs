@@ -147,10 +147,12 @@ fn print_peers_table(peers: &[entangle_rpc::MeshPeer]) {
     }
     for p in peers {
         let addr = p.addresses.first().map(|s| s.as_str()).unwrap_or("-");
-        let trust = match (p.trusted, p.observer) {
-            (true, _) => "trusted",
-            (false, true) => "observer",
-            (false, false) => "unpaired",
+        let trust = match (p.trust.as_str(), p.trusted, p.observer) {
+            // A daemon that does not report it.
+            ("", true, _) => "trusted",
+            ("", false, true) => "observer",
+            ("", false, false) => "unpaired",
+            (trust, ..) => trust,
         };
         // Truncate peer_id to 36 chars for readability
         let short_id = if p.peer_id.len() > 36 {

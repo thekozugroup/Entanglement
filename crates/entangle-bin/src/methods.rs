@@ -1002,6 +1002,8 @@ struct MeshPeerView {
     trusted: bool,
     /// Paired in the local PeerStore, but only as an observer.
     observer: bool,
+    /// See [`entangle_rpc::MeshPeer::trust`].
+    trust: &'static str,
     /// Whether the peer's advertised addresses have been cryptographically
     /// proven to belong to it. Always `false` in Phase 1 — mDNS sightings are
     /// unauthenticated, so no address ownership is verified.
@@ -1027,36 +1029,38 @@ struct MeshPeersView {
 ///   the peer may run work (not for an observer) and supplies the
 ///   authoritative display name; a matching sighting keeps its
 ///   live (still-unverified) addresses.
+/// - A sighted peer that the store has revoked is shown as `revoked`; one that
+///   was not sighted is left out, like every revoked peer elsewhere.
 /// - Paired-but-not-sighted peers appear with empty `addresses` and
 ///   `last_seen_secs_ago` derived from `last_seen_at`.
-async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> String {
+fn mesh_peers(
+    store: &entangle_peers::PeerStore,
+    sighted: &[entangle_mesh_local::PeerSeen],
+) -> MeshPeersView {
     use entangle_types::peer_id::PeerId;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::time::SystemTime;
 
-    // ── 1. Collect trusted peers from PeerStore ───────────────────────────
-    let trusted_map: HashMap<PeerId, _> = state
-        .peer_store
+    // ── 1. Collect the records of the PeerStore ───────────────────────────
+    let (trusted, revoked): (Vec<_>, Vec<_>) = store
         .list()
         .into_iter()
-        .filter(|p| p.trust.may_connect())
-        .map(|p| (p.peer_id, p))
-        .collect();
-
-    // ── 2. Collect sighted peers from Discovery snapshot ──────────────────
-    let sighted: Vec<entangle_mesh_local::PeerSeen> = if let Some(d) = &state.discovery {
-        d.snapshot_peers().await
-    } else {
-        vec![]
+        .partition(|p| p.trust.may_connect());
+    let trusted_map: HashMap<PeerId, _> = trusted.into_iter().map(|p| (p.peer_id, p)).collect();
+    let revoked: HashSet<PeerId> = revoked.into_iter().map(|p| p.peer_id).collect();
+    // An unusable peers.toml has no records: nobody can say then who is paired.
+    let no_record = match store.check() {
+        Ok(()) => "unpaired",
+        Err(_) => "unknown",
     };
 
-    // ── 3. Build merged peer list ─────────────────────────────────────────
+    // ── 2. Build merged peer list ─────────────────────────────────────────
     let now = SystemTime::now();
     let mut result: HashMap<PeerId, MeshPeerView> = HashMap::new();
 
     // Insert sighted peers first — trusted stays false here; it is set only by
     // the PeerStore overlay below.
-    for p in &sighted {
+    for p in sighted {
         let last_seen_secs_ago = p.last_seen.elapsed().map(|d| d.as_secs()).unwrap_or(0);
         result.insert(
             p.peer_id,
@@ -1069,6 +1073,11 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
                 last_seen_secs_ago,
                 trusted: false,
                 observer: false,
+                trust: if revoked.contains(&p.peer_id) {
+                    "revoked"
+                } else {
+                    no_record
+                },
                 addresses_verified: false,
             },
         );
@@ -1076,12 +1085,18 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
 
     // Overlay PeerStore records — the sole source of `trusted=true`.
     for (peer_id, tp) in &trusted_map {
+        let trust = if tp.trust.may_execute() {
+            "trusted"
+        } else {
+            "observer"
+        };
         match result.get_mut(peer_id) {
             Some(view) => {
                 // Both sighted and trusted: keep the live (unverified) addresses
                 // but take trust + authoritative display name from the store.
                 view.trusted = tp.trust.may_execute();
                 view.observer = !tp.trust.may_execute();
+                view.trust = trust;
                 view.display_name = tp.display_name.clone();
             }
             None => {
@@ -1104,6 +1119,7 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
                         last_seen_secs_ago,
                         trusted: tp.trust.may_execute(),
                         observer: !tp.trust.may_execute(),
+                        trust,
                         addresses_verified: false,
                     },
                 );
@@ -1111,8 +1127,17 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
         }
     }
 
-    let peers: Vec<MeshPeerView> = result.into_values().collect();
-    ok_resp(id, MeshPeersView { peers })
+    MeshPeersView {
+        peers: result.into_values().collect(),
+    }
+}
+
+async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> String {
+    let sighted = match &state.discovery {
+        Some(d) => d.snapshot_peers().await,
+        None => Vec::new(),
+    };
+    ok_resp(id, mesh_peers(&state.peer_store, &sighted))
 }
 
 // ── mesh/status ───────────────────────────────────────────────────────────────
@@ -1153,6 +1178,63 @@ mod tests {
 
     fn data_of(response: &str) -> Value {
         serde_json::from_str::<Value>(response).unwrap()["error"]["data"].clone()
+    }
+
+    /// A sighted peer shows what the store says about it, and `unknown` while
+    /// the store cannot be read.
+    #[test]
+    fn mesh_peers_tells_a_revoked_peer_from_an_unpaired_one() {
+        use entangle_peers::{PeerStore, TrustLevel, TrustedPeer};
+        use std::collections::BTreeMap;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let store = PeerStore::open(&path).unwrap();
+        let mut expected = BTreeMap::new();
+        let mut sighted = Vec::new();
+        for (byte, level) in [
+            (1, Some(TrustLevel::Trusted)),
+            (2, Some(TrustLevel::Observer)),
+            (3, Some(TrustLevel::Revoked)),
+            (4, None),
+        ] {
+            let key = entangle_signing::IdentityKeyPair::generate();
+            let key = *key.public().as_bytes();
+            let peer_id = PeerId::from_public_key_bytes(&key);
+            if let Some(level) = level {
+                let mut peer = TrustedPeer::new(peer_id, hex::encode(key), "stored".into());
+                peer.trust = level;
+                store.add(peer).unwrap();
+            }
+            let label = ["trusted", "observer", "revoked", "unpaired"][byte - 1];
+            expected.insert(peer_id.to_hex(), label);
+            sighted.push(entangle_mesh_local::PeerSeen {
+                peer_id,
+                display_name: "announced".into(),
+                addresses: Vec::new(),
+                port: 7001,
+                version: String::new(),
+                hardware: None,
+                public_key: None,
+                mesh_port: None,
+                last_seen: std::time::SystemTime::now(),
+            });
+        }
+        let shown = |sighted| {
+            let view = mesh_peers(&store, sighted);
+            for p in &view.peers {
+                assert_eq!(p.trusted, p.trust == "trusted");
+                assert_eq!(p.observer, p.trust == "observer");
+            }
+            let shown = view.peers.into_iter().map(|p| (p.peer_id, p.trust));
+            shown.collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(shown(&sighted), expected);
+        // Not sighted: a revoked peer is left out.
+        expected.retain(|_, trust| matches!(*trust, "trusted" | "observer"));
+        assert_eq!(shown(&[]), expected);
+
+        std::fs::write(&path, "[[peer").unwrap();
+        assert!(shown(&sighted).values().all(|trust| *trust == "unknown"));
     }
 
     #[test]

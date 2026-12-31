@@ -356,11 +356,29 @@ fn mesh_untrust_revokes_the_issued_token_so_a_manual_re_add_does_not_revive_it()
 #[test]
 fn mesh_revoke_revokes_the_issued_token_so_re_trusting_does_not_revive_it() {
     let paired = tokens::paired();
+    let issued = || {
+        let run = |json: &[&str]| {
+            let mut cmd = entangle(&paired.home);
+            let out = cmd.args(["peers", "list"]).args(json).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let table = run(&[]);
+        let column = table.lines().nth(1).unwrap().split_whitespace().last();
+        let json: serde_json::Value = serde_json::from_str(&run(&["--json"])).unwrap();
+        (
+            column.unwrap().to_owned(),
+            json["peers"][0]["issued_token_revoked"].as_bool().unwrap(),
+        )
+    };
+    assert_eq!(issued(), ("yes".to_owned(), false));
     entangle(&paired.home)
         .args(["mesh", "revoke", &paired.p_id.to_hex()])
         .assert()
         .success();
+    assert_eq!(issued(), ("revoked".to_owned(), true));
     paired.trust_by_hand("forgiven");
+    assert_eq!(issued(), ("revoked".to_owned(), true));
     assert_eq!(
         paired.w_admits_old_token(),
         Err(entangle_biscuits::templates::TokenError::Revoked),
