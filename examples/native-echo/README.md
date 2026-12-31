@@ -16,6 +16,8 @@ entangle plugins invoke <FINGERPRINT>/native-echo@0.1.0 --input 'hello'
 
 What the sandbox allows (derived from `[capabilities]` in `entangle.toml`):
 read+exec of the plugin binary and system libraries, read of the package
-directory, read+write of its own data directory. No network, no other files,
-no signals to processes outside the sandbox. See `docs/operations.md`
+directory, read+write of its own data directory, and a few system files (loader
+cache, time zones, `/dev/null` and the like). No network, no other files. On
+macOS and on Linux with Landlock ABI 6 or later, no signals to processes outside
+the sandbox; on an older kernel `entangle doctor` can report reduced isolation. See `docs/operations.md`
 ("Native plugins and the OS sandbox").

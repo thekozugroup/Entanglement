@@ -2,7 +2,7 @@
 
 use std::ffi::{c_char, c_int, CStr};
 use std::fs::{File, OpenOptions};
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _};
 use std::sync::{Arc, Mutex};
 
@@ -21,6 +21,8 @@ extern "C" {
 pub struct Terminal {
     /// The side of the programs.
     side: File,
+    /// The side of the user.
+    keys: File,
     text: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -49,6 +51,7 @@ impl Terminal {
             .write(true)
             .open(name)
             .unwrap();
+        let keys = user.try_clone().unwrap();
         let text = Arc::new(Mutex::new(Vec::new()));
         let read = text.clone();
         std::thread::spawn(move || {
@@ -57,7 +60,7 @@ impl Terminal {
                 read.lock().unwrap().extend_from_slice(&buf[..n]);
             }
         });
-        Self { side, text }
+        Self { side, keys, text }
     }
 
     /// For the stdio of a program.
@@ -69,6 +72,11 @@ impl Terminal {
     pub fn resume(&self) {
         // SAFETY: a live descriptor.
         assert_eq!(unsafe { tcflow(self.side.as_raw_fd(), TCOON) }, 0);
+    }
+
+    /// Press keys. The terminal turns some of them into signals.
+    pub fn press(&self, keys: &str) {
+        (&self.keys).write_all(keys.as_bytes()).unwrap();
     }
 
     /// What was written so far.

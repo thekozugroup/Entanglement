@@ -48,7 +48,8 @@ pub fn enabled(mesh: &MeshConfig) -> bool {
 }
 
 /// The peer store as the transport's allowlist: who may connect (fails
-/// closed; observers are allowed, revoked peers are not). Who may run work
+/// closed; observers are allowed, revoked peers are not) and, for
+/// `trust-tailnet`, who is revoked. Who may run work
 /// is decided by the scheduler's gate ([`crate::remote::PeerStoreAllowlist`]).
 #[derive(Clone)]
 pub struct StoreAllowlist(PeerStore);
@@ -64,6 +65,10 @@ impl std::fmt::Debug for StoreAllowlist {
 impl PeerAllowlist for StoreAllowlist {
     fn is_allowed(&self, peer: &PeerId) -> bool {
         self.0.may_connect(peer)
+    }
+
+    fn is_revoked(&self, peer: &PeerId) -> bool {
+        self.0.is_revoked(peer)
     }
 }
 
@@ -575,6 +580,53 @@ mod version_tests {
             text.contains("ENTANGLE-E0891") && text.contains("1.50.0"),
             "{text}"
         );
+    }
+}
+
+/// What the transport asks the peer store in each `acl-mode`.
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use entangle_peers::TrustedPeer;
+
+    #[test]
+    fn the_transport_learns_who_is_revoked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.toml");
+        let store = PeerStore::open(&path).unwrap();
+        let mesh = MeshConfig::default();
+        let list = build_config(&mesh, store.clone())
+            .unwrap()
+            .allowlist
+            .unwrap();
+        let peer = |seed: u8| PeerId::from_public_key_bytes(&[seed; 32]);
+        for seed in [1, 2] {
+            let key = hex::encode([seed; 32]);
+            store
+                .add(TrustedPeer::new(peer(seed), key, "node".into()))
+                .unwrap();
+        }
+        store.revoke(&peer(2)).unwrap();
+        // (allowed, revoked) for a trusted, a revoked and an unknown peer.
+        let ask = |seed| (list.is_allowed(&peer(seed)), list.is_revoked(&peer(seed)));
+        assert_eq!(
+            [ask(1), ask(2), ask(3)],
+            [(true, false), (false, true), (false, false)]
+        );
+        // An entry whose key is damaged still names the peer, also after a
+        // change of another entry.
+        let file = std::fs::read_to_string(&path).unwrap();
+        let key = hex::encode([2; 32]);
+        assert!(file.contains(&key));
+        std::fs::write(&path, file.replace(&key, &key[1..])).unwrap();
+        assert_eq!([ask(1), ask(2)], [(true, false), (false, true)]);
+        let renamed = TrustedPeer::new(peer(1), hex::encode([1; 32]), "renamed".into());
+        store.add(renamed).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("renamed"));
+        assert_eq!([ask(1), ask(2)], [(true, false), (false, true)]);
+        // A file that cannot be used could name any of them.
+        std::fs::write(&path, "[[peer]\nnot toml").unwrap();
+        assert_eq!([ask(1), ask(2), ask(3)], [(false, true); 3]);
     }
 }
 

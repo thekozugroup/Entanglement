@@ -11,31 +11,33 @@ tagged or released.
 | `834c4467` | formatting (`cargo fmt --check`) | clean |
 | `834c4467` | clippy, warnings are errors | clean |
 | `834c4467` | complete test suite (`cargo nextest`) | 3,419 passed, 0 failed, 8 skipped |
-| `834c4467` | 7 of the 8 skipped tests: they need multicast, and ran in a private network namespace | 7 passed |
-| `834c4467` | `scripts/acceptance/lan.py`: LAN, devices behind NAT, a relay | 26 of 26 checks passed |
-| `834c4467` | `scripts/acceptance/tailnet.py`: private tailnet | 17 of 17 checks passed |
+| `834c4467` | the 7 skipped tests: they need multicast, and ran in a private network namespace | 7 passed |
+| `5e42a764` | `scripts/acceptance/lan.py`: LAN, devices behind NAT, a relay | 27 of 27 checks passed |
+| `5e42a764` | `scripts/acceptance/tailnet.py`: private tailnet | 17 of 17 checks passed |
+| `5e42a764` | `scripts/acceptance/docker-plugin.py`: the Docker plugin with a real Docker daemon | 12 of 12 checks passed |
+| `5e42a764` | `scripts/acceptance/release-archive.py`: programs from a release archive | 12 of 12 checks passed |
 | `834c4467` | doc tests | 5 passed, 0 failed, 4 ignored |
 | `834c4467` | rustdoc, warnings are errors | clean |
 | `43cdef5` | complete test suite, for comparison | 624 passed, 0 failed, 28 ignored |
 
 What these numbers do not cover:
 
-- The code changed after `834c4467`. The complete check of the newer code is running,
-  and this table is updated when it has ended.
 - All results come from Linux. Continuous integration on macOS and on ARM has
   not run on this branch.
-- Independent reviewers have read all work merged up to `834c4467`. Most of their
-  findings are corrected; work on the last ones is not finished.
+- Independent reviewers have read all merged work, except the last changes to documents
+  and tests. Their findings are corrected, apart from some of low severity.
 - No test ran on several physical machines. Tests with two nodes run two daemons
   or two endpoints on one machine. The scripts in `scripts/acceptance`
   ([`docs/testing.md`](docs/testing.md)) use separate networks, a private tailnet and
-  a real Docker daemon on one machine. The scripts for the Docker plugin and for the
-  release archive passed on an earlier commit of this round.
-- 8 tests are ignored on `834c4467`. Seven need a network with multicast (mDNS
-  discovery and pairing); `scripts/ci/multicast-tests.sh` runs them, and a CI step
-  that calls it has not run yet. One was empty; the newer code replaces it.
-- The machines that ran these tests cannot put memory and process limits on a
-  control group. The tests of these limits pass there without testing them.
+  a real Docker daemon on one machine.
+- 7 tests are ignored by a plain `cargo nextest run`. All need a network with multicast
+  (mDNS discovery and pairing). `scripts/ci/multicast-tests.sh` runs them, and a CI
+  step that calls it has not run on GitHub yet.
+- The machines that ran the complete test suite cannot put memory and process limits
+  on a control group, so the tests of these limits pass there without testing them.
+  The tests for native plugins passed in an emulated virtual machine (Ubuntu 24.04,
+  Linux 6.8), in which the systemd unit ran too
+  ([`docs/testing.md`](docs/testing.md#virtual-machine)).
 
 The trust footprint (`cargo xtask loc-budget`, CI job `trust-footprint`) is
 24,435 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust

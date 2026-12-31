@@ -725,11 +725,9 @@ fn write_config(a: &WizardAnswers, cfg_path: &Path, peers: &Path) -> anyhow::Res
 /// (`tailscale` only when `[mesh.tailscale] enabled` too); `None` when the
 /// daemon could not read the file.
 fn configured_transports(cfg_path: &Path) -> Option<Vec<String>> {
-    let text = match std::fs::read_to_string(cfg_path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(_) => return None,
-    };
+    let text = entangle_bin::config::read_config_text(cfg_path)
+        .ok()?
+        .unwrap_or_default();
     let cfg: entangle_bin::config::Config = toml::from_str(&text).ok()?;
     let tailscale_on = cfg.mesh.tailscale.enabled;
     Some(

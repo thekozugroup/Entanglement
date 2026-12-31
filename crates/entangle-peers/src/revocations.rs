@@ -31,7 +31,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use entangle_fsutil::{read_state_file, write_private_atomically, FileLock};
+use entangle_fsutil::{read_state_file, write_private_atomically};
 use entangle_types::peer_id::PeerId;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -181,8 +181,7 @@ impl RevocationStore {
             }
             Backing::File(file) => file.path(),
         };
-        // Creates a missing directory with mode 0700.
-        let _lock = FileLock::acquire(path)?;
+        let _lock = crate::store::lock_own_file(path)?;
         let mut entries = match read_state_file(path, MAX_FILE_BYTES)? {
             Some(contents) => parse(&contents.bytes)?.entries,
             None => Vec::new(),
@@ -304,9 +303,9 @@ impl PeerStore {
     }
 
     /// The current on-disk record of `peer_id` (in-memory for a
-    /// non-persistent store).
+    /// non-persistent store), also a damaged one.
     fn record(&self, peer_id: &PeerId) -> Result<Option<TrustedPeer>, PeerStoreError> {
-        Ok(self.current()?.get(peer_id).cloned())
+        Ok(self.current()?.record(peer_id))
     }
 }
 

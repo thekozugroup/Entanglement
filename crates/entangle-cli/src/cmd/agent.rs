@@ -324,7 +324,7 @@ impl Stop {
 enum End {
     /// The agent ended by itself.
     Agent(std::io::Result<std::process::ExitStatus>),
-    /// At the CPU time of the session.
+    /// The group of the session was ended: at its CPU time or after an error.
     Limit,
     /// After a signal to this process; the exit status.
     Stopped(std::io::Result<i32>),
@@ -826,13 +826,16 @@ async fn launch(
     // Lives until the agent has ended.
     let (engaged, proxy, group) =
         agent_sandbox::engage(cmd.as_std_mut(), profile.as_ref(), &opts, egress)?;
+    // Before the agent: nothing runs in the group without its guard.
+    let mut group = agent_limits::SessionGroup::start(group).await?;
     agent_sandbox::report(&engaged);
     if let Some(hosts) = hosts {
         eprintln!("{hosts}");
     }
     let mut child = cmd.spawn().with_context(not_found)?;
-    // The thread that counts does not wait for the terminal or this runtime.
-    let mut group = agent_limits::SessionGroup::watch(group, child.id())?;
+    if let (Some(group), Some(pid)) = (&mut group, child.id()) {
+        group.agent_started(pid).await;
+    }
 
     // Interactive agents use Ctrl-C to interrupt the current turn, not to
     // quit, so SIGINT never ends the session: the agent decides what it means
@@ -846,7 +849,7 @@ async fn launch(
     let end = loop {
         tokio::select! {
             status = child.wait() => break End::Agent(status),
-            () = agent_limits::cpu_used_up(group.as_mut()) => {
+            () = agent_limits::ended_early(group.as_mut()) => {
                 let _ = child.kill().await;
                 break End::Limit;
             }
@@ -868,8 +871,11 @@ async fn launch(
     };
     // First of all, on every way out of the loop: what the agent left running
     // shares the terminal with this process, and a write to it can block.
-    // Nothing is written until the group is gone.
-    let limit = group.as_mut().and_then(agent_limits::SessionGroup::end);
+    // Nothing is written until the group has ended.
+    let limit = match &mut group {
+        Some(group) => group.end().await,
+        None => None,
+    };
     let (ended, note) = match (end, limit) {
         // Whichever was seen first.
         (_, Some(text)) => (agent_limits::ENDED, Some(text)),

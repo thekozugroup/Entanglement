@@ -702,14 +702,16 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
         }
     };
 
-    // Step 4 — write dist/.
+    // Step 4 — write dist/. Nothing is printed before step 5 is done: a
+    // closed output ends the command at the next line it prints, and dist/
+    // must not keep files of two builds then.
     let dist = opts.out.clone().unwrap_or_else(|| dir.join("dist"));
     let artifact_name = if rendered.native {
         entangle_runtime::loader::NATIVE_ARTIFACT
     } else {
         entangle_runtime::loader::WASM_ARTIFACT
     };
-    write_dist_artifact(
+    let mut written = write_dist_artifact(
         &dist,
         &artifact_src,
         artifact_name,
@@ -718,9 +720,10 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
         epoch,
     )?;
     if let Some(program) = cosign_program {
-        let bundle =
-            crate::cmd::cosign::sign(&program, &dist.join(format!("{artifact_name}.sig")))?;
-        println!("[entangle] wrote {}", bundle.display());
+        written.push(crate::cmd::cosign::sign(
+            &program,
+            &dist.join(format!("{artifact_name}.sig")),
+        )?);
     }
 
     // Step 5 — reproducible archive + provenance.
@@ -733,8 +736,13 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
             &keypair,
             opts.threads,
         )?;
-        println!("[entangle] wrote {}", info.path.display());
-        println!("[entangle] wrote {}", info.signature.display());
+        written.extend([info.path.clone(), info.signature.clone()]);
+        for warning in &info.warnings {
+            eprintln!("warning: {warning}");
+        }
+        for path in &written {
+            println!("[entangle] wrote {}", path.display());
+        }
         println!("[entangle] package sha256: {}", info.sha256);
         Some(info)
     };
@@ -1051,7 +1059,8 @@ pub fn build_native_in(cargo_manifest: &Path, settings: &BuildSettings<'_>) -> R
 /// manifest, and does nothing but copy, sign, and write. A stale artifact of
 /// the other kind is removed (the loader prefers
 /// `plugin.wasm` when both exist, so a leftover would shadow a native build).
-/// `epoch` is the signature's `created_at`.
+/// `epoch` is the signature's `created_at`. Returns the files written, for the
+/// caller to print when the package is complete.
 pub fn write_dist_artifact(
     dist: &Path,
     artifact_src: &Path,
@@ -1059,7 +1068,7 @@ pub fn write_dist_artifact(
     rendered: &RenderedManifest,
     keypair: &IdentityKeyPair,
     epoch: u64,
-) -> Result<()> {
+) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dist).with_context(|| format!("creating {}", dist.display()))?;
 
     for stale in [
@@ -1088,7 +1097,6 @@ pub fn write_dist_artifact(
             wasm_dst.display()
         )
     })?;
-    println!("[entangle] wrote {}", wasm_dst.display());
 
     // The manifest must be on disk *before* signing: the bundle covers both the
     // wasm bytes and the manifest bytes, so tier/capabilities are bound to the
@@ -1096,7 +1104,6 @@ pub fn write_dist_artifact(
     let manifest_dst = dist.join("entangle.toml");
     std::fs::write(&manifest_dst, &rendered.toml)
         .with_context(|| format!("writing {}", manifest_dst.display()))?;
-    println!("[entangle] wrote {}", manifest_dst.display());
 
     let wasm_bytes = std::fs::read(&wasm_dst).context("reading the artifact for signing")?;
     let bundle = sign_artifact_at(&wasm_bytes, rendered.toml.as_bytes(), keypair, epoch);
@@ -1106,9 +1113,8 @@ pub fn write_dist_artifact(
     std::fs::write(&sig_dst, &sig_toml)
         .with_context(|| format!("writing {}", sig_dst.display()))?;
     crate::cmd::cosign::remove_stale(&sig_dst, before.as_deref())?;
-    println!("[entangle] wrote {}", sig_dst.display());
 
-    Ok(())
+    Ok(vec![wasm_dst, manifest_dst, sig_dst])
 }
 
 // ---------------------------------------------------------------------------

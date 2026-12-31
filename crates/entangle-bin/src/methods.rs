@@ -422,7 +422,13 @@ async fn handle_plugins_load(
                 },
             )
         }
-        Err(e) => error_resp(id, -32000, format!("server error: {e}")),
+        Err(e) => {
+            // The operator is asked for consent, and the command loads again.
+            if !matches!(e, entangle_runtime::RuntimeError::ReloadNeedsConsent(_)) {
+                tracing::warn!(dir = %dir.display(), error = %e, "refused to load a plugin");
+            }
+            error_resp(id, -32000, format!("server error: {e}"))
+        }
     }
 }
 

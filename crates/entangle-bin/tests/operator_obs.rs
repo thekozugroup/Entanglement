@@ -134,6 +134,43 @@ async fn plugin_output_appears_for_that_plugin_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_refused_load_is_in_the_log_of_the_daemon() {
+    let tmp = tempfile::tempdir().unwrap();
+    let kp = IdentityKeyPair::generate();
+    let wasm = hello_pong_wasm();
+    let manifest = format!(
+        "[plugin]\nid = \"{}/above@0.1.0\"\nversion = \"0.1.0\"\ntier = 3\nruntime = \"wasm\"\n",
+        kp.fingerprint_hex()
+    );
+    let signature = toml::to_string(&sign_artifact(&wasm, manifest.as_bytes(), &kp)).unwrap();
+    std::fs::write(tmp.path().join("entangle.toml"), &manifest).unwrap();
+    std::fs::write(tmp.path().join("plugin.wasm"), &wasm).unwrap();
+    std::fs::write(tmp.path().join("plugin.wasm.sig"), signature).unwrap();
+    let config = KernelConfig {
+        max_tier_allowed: entangle_types::tier::Tier::Sandboxed,
+        ..KernelConfig::default()
+    };
+    let kernel = Arc::new(Kernel::new(config, keyring_for(&kp)).unwrap());
+    let pool = WorkerPool::new();
+    let local = PeerId::from_public_key_bytes(kp.public().as_bytes());
+    let dispatcher = Dispatcher::new(pool.clone(), kernel.clone(), local);
+    let state = state_for(kernel, dispatcher, pool);
+
+    let dir = tmp.path().display().to_string();
+    let v = rpc(&state, "plugins/load", serde_json::json!({ "dir": dir })).await;
+    let answer = v["error"]["message"].as_str().unwrap();
+    assert!(answer.contains("ENTANGLE-E0043"), "{v}");
+    let params = serde_json::json!({ "source": "daemon", "level": "warn", "filter": dir });
+    let r = logs(&state, params).await;
+    assert_eq!(messages(&r), ["refused to load a plugin"], "{r:?}");
+    let logged = r.lines[0]
+        .fields
+        .iter()
+        .any(|(k, v)| k == "error" && v.contains("ENTANGLE-E0043"));
+    assert!(logged, "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn level_and_filter_select_lines() {
     let state = plain_state();
     let p: PluginId = "0123456789abcdef0123456789abcdef/filtered@0.1.0"

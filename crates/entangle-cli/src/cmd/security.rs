@@ -485,6 +485,8 @@ async fn with_daemon(
             .security_apply_max_tier(new as u8, false, None, drain_ms)
             .await
             .context("applying the new ceiling to the daemon")?;
+        // Before the first line is printed: the output may be closed.
+        let audited = audit_applied(&applied, &[], "daemon");
         if applied.old < applied.new {
             println!(
                 "max_tier_allowed raised {} -> {}; nothing was unloaded. (ENTANGLE-I0217 audited)",
@@ -499,7 +501,7 @@ async fn with_daemon(
             );
         }
         report_drains(&applied.drains);
-        audit_applied(&applied, &[], "daemon")?;
+        audited?;
         return Ok(0);
     }
 
@@ -538,8 +540,9 @@ async fn with_daemon(
         .context(
             "applying the new ceiling to the daemon (re-run to see the plugins it affects now)",
         )?;
+    let audited = audit_applied(&applied, &affected.plugins, "daemon");
     report_unloaded(&applied, &affected.plugins);
-    audit_applied(&applied, &affected.plugins, "daemon")?;
+    audited?;
     Ok(0)
 }
 
@@ -734,11 +737,6 @@ async fn set_without_daemon(lock: DaemonLock, new: Tier, flags: Flags) -> Result
     }
     ceiling::save(&path, new, &disable, ceiling::LOCK_WAIT)
         .with_context(|| format!("{} was not changed", path.display()))?;
-    println!(
-        "max_tier_allowed = {} written to {}; it applies when the daemon starts.",
-        new as u8,
-        path.display()
-    );
     let applied = MaxTierApplied {
         old: old as u8,
         new: new as u8,
@@ -746,14 +744,21 @@ async fn set_without_daemon(lock: DaemonLock, new: Tier, flags: Flags) -> Result
         drains: Vec::new(),
         audited: false,
     };
-    if !applied.unloaded.is_empty() {
-        report_unloaded(&applied, &affected.plugins);
-    }
-    audit_applied(
+    // Before the first line is printed: the output may be closed.
+    let audited = audit_applied(
         &applied,
         &affected.plugins,
         "config.toml (daemon not running)",
-    )?;
+    );
+    println!(
+        "max_tier_allowed = {} written to {}; it applies when the daemon starts.",
+        new as u8,
+        path.display()
+    );
+    if !applied.unloaded.is_empty() {
+        report_unloaded(&applied, &affected.plugins);
+    }
+    audited?;
     // Only now: a daemon records a ceiling that is not the one recorded last.
     drop(lock);
     Ok(0)

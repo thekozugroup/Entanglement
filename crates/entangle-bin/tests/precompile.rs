@@ -236,6 +236,7 @@ async fn a_keyring_replaced_during_a_step_makes_every_package_worth_another_look
             aot_cache: Some(AotCacheConfig::new(home.path("aot"))),
             cosign: Some(CosignPolicy {
                 program: script,
+                copies_in: Some(home.path("tmp")),
                 ..CosignPolicy::new("id", "issuer")
             }),
             ..KernelConfig::default()

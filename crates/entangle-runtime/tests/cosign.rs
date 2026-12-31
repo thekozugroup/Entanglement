@@ -46,6 +46,8 @@ while [ -e "$0.hang" ]; do sleep 0.1; done
 fn policy(program: &Path) -> CosignPolicy {
     CosignPolicy {
         program: program.to_path_buf(),
+        // Never the real home directory.
+        copies_in: Some(stand_in().with_file_name("copies")),
         ..CosignPolicy::new("id", "issuer")
     }
 }

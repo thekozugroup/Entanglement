@@ -1646,6 +1646,82 @@ async fn a_refusal_to_a_peer_that_never_reads_is_bounded() {
         .unwrap_err();
 }
 
+/// The metric has every refused stream, also those without a line in the log.
+/// A crowd of peers that may not submit does not hide the refusal of one that
+/// could when its stream began.
+#[tokio::test]
+async fn every_refused_stream_is_counted_and_a_crowd_hides_no_paired_peer() {
+    use crate::refusals::tests::{Lines, CROWD};
+    use entangle_mesh_iroh::{duplex_pair, MAX_FRAME_BYTES};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// Admits `peer` once.
+    #[derive(Debug)]
+    struct Once(PeerId, AtomicBool);
+    impl crate::PeerAllowlist for Once {
+        fn is_authorized(&self, peer: &PeerId) -> bool {
+            *peer == self.0 && !self.1.swap(true, Ordering::SeqCst)
+        }
+    }
+
+    let paired = [200; 32];
+    let kernel = entangle_runtime::Kernel::new(
+        entangle_runtime::KernelConfig::default(),
+        entangle_signing::Keyring::new(),
+    );
+    let allowlist = Once(
+        PeerId::from_public_key_bytes(&paired),
+        AtomicBool::new(false),
+    );
+    let gate = crate::CapabilityGate::for_identity(&exec_key()).unwrap();
+    let reg = entangle_observability::Registry::new();
+    let server = StreamServer::new(Arc::new(kernel.unwrap()), Arc::new(allowlist), exec_key())
+        .with_capability_gate(Arc::new(gate.require_tokens(false)))
+        .with_metrics(reg.clone());
+    let link = |from: [u8; 32]| {
+        let us = *exec_key().public().as_bytes();
+        duplex_pair(from, us, MAX_FRAME_BYTES, 64 * 1024)
+    };
+
+    let (lines, _guard) = Lines::capture();
+    for n in 1..=CROWD {
+        let mut from = [0; 32];
+        from[..2].copy_from_slice(&n.to_le_bytes());
+        // The first one asks a second time.
+        for _ in 0..if n == 1 { 2 } else { 1 } {
+            let (_theirs, ours) = link(from);
+            server.handle(ours).await.unwrap_err();
+        }
+    }
+    let mut sub = SubmitterMachine::new(
+        &task_with(channel()),
+        *exec_key().public().as_bytes(),
+        SubmitterOptions::default(),
+        Instant::now(),
+    )
+    .unwrap();
+    let (mut theirs, ours) = link(paired);
+    let open = encode_frame(&sub.poll_transmit().unwrap()).unwrap();
+    theirs.send(&open).await.unwrap();
+    let refused = server.handle(ours).await;
+    assert!(
+        matches!(refused, Err(StreamError::TrustEnded { .. })),
+        "{refused:?}"
+    );
+
+    let text = lines.text();
+    assert_eq!(text.matches("ENTANGLE-E0372").count(), 1, "{text}");
+    assert_eq!(text.matches("too many different peers").count(), 1);
+    assert_eq!(
+        reg.value(
+            entangle_observability::catalog::names::REMOTE_STREAM_REFUSALS,
+            &[("reason", "not-authorized"), ("transport", "iroh")],
+        ),
+        Some(f64::from(CROWD) + 2.0)
+    );
+}
+
 /// Heartbeat frames are not queued behind data: a `Pong` answering a `Ping`
 /// that arrives while full chunk frames wait for a slow link overtakes them,
 /// so a healthy but bandwidth-bound stream is not declared lost.

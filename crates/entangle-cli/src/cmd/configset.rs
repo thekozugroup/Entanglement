@@ -1019,7 +1019,14 @@ pub fn parse_value(key: &str, kind: Kind, raw: &str) -> Result<Value> {
             Value::from(t)
         }
         Kind::SocketAddrs => {
-            let items = split_list(raw).map_err(|e| bad(&e))?;
+            // An IPv6 address begins with '[', as a TOML array does, but it
+            // ends with a port.
+            let list = raw.trim();
+            let items = if list.starts_with('[') && !list.ends_with(']') {
+                list.split(',').map(|s| s.trim().to_owned()).collect()
+            } else {
+                split_list(raw).map_err(|e| bad(&e))?
+            };
             for i in &items {
                 i.parse::<std::net::SocketAddr>().map_err(|e| bad(&e))?;
             }
@@ -1608,6 +1615,28 @@ mod tests {
             added("[\"local\", \"iroh\"]", "mesh.iroh.enabled"),
             ["local", "iroh"]
         );
+    }
+
+    #[test]
+    fn an_ipv6_address_is_not_taken_for_an_array() {
+        for (raw, want) in [
+            ("[::]:41641", "bind = \"[::]:41641\"\n"),
+            (
+                "[::]:41641, 0.0.0.0:41641",
+                "bind = [\"[::]:41641\", \"0.0.0.0:41641\"]\n",
+            ),
+            (
+                "[\"[::]:41641\", \"0.0.0.0:41641\"]",
+                "bind = [\"[::]:41641\", \"0.0.0.0:41641\"]\n",
+            ),
+        ] {
+            let text = set_text("", "scheduler.bind", raw).unwrap();
+            assert!(text.contains(want), "{raw}: {text}");
+        }
+        for raw in ["[::]", "[::]:41641,localhost:1", "[\"[::]:41641\""] {
+            let err = set_text("", "scheduler.bind", raw).unwrap_err().to_string();
+            assert!(err.contains("ENTANGLE-E0881"), "{raw}: {err}");
+        }
     }
 
     #[test]
