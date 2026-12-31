@@ -1664,7 +1664,7 @@ async fn a_plugin_with_the_docker_socket_does_not_run_for_a_peer() {
     // The peer is told that the plugin failed, not what it wrote to stderr.
     match send_input(shell, script).await {
         RemoteOutcome::Err { code, message } => {
-            assert_eq!(code, RemoteErrorCode::Execution);
+            assert_eq!(code, RemoteErrorCode::PluginFailed);
             assert!(message.starts_with("ENTANGLE-E0725"), "{message}");
             assert!(!message.contains("local-detail"), "{message}");
         }
