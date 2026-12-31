@@ -1067,7 +1067,8 @@ What a report changes:
 
 * The hardware and the cost of the worker come from the report from then on,
   and not from mDNS, whose records are not authenticated. That stays so for as
-  long as the peer is trusted and known, also when the report is old.
+  long as the peer is trusted and this daemon runs, also when the report is old
+  and when the peer was gone for a while.
 * The list of plugins and the number of running tasks count for 60 s. After
   that they are "not known", which excludes nobody.
 * A report that is damaged or has impossible values is ignored as a whole
@@ -2879,8 +2880,8 @@ peer describes it:
 This table holds until the peer has answered with a capability report (§11),
 normally less than a second after it entered the pool. From then on its
 hardware comes from the report. With the default, a peer fits tasks that state
-no resources or at most one core; a task that states memory or an accelerator
-is not placed on it. The
+no resources or at most one core; a task that states more
+is not placed on it, and `ENTANGLE-E0404` says of it `hardware not known`. The
 pool is refreshed every 3 s, so a peer stays in it although nothing about it
 changes. A peer paired while the daemon runs enters at the next refresh; one
 that loses its trust is not chosen from that moment on. Peers in `[scheduler]

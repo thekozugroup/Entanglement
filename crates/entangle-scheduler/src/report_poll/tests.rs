@@ -409,8 +409,8 @@ async fn a_worker_without_trust_is_not_asked_and_one_that_left_is_forgotten() {
     assert_eq!(s.peers.times(a), times);
     assert!(s.poller.asked.lock().is_empty());
     s.pool.upsert(worker(a));
-    assert_eq!(s.status(a), ReportStatus::None);
+    assert_eq!(s.cores(a), 8.0, "what it said counts until it is asked");
     pass(1).await;
-    assert_eq!(s.peers.times(a), times + 1, "it is new again");
+    assert_eq!(s.peers.times(a), times + 1, "which is at once");
     run.abort();
 }

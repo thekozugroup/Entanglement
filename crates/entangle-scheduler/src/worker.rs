@@ -108,6 +108,13 @@ impl WorkerInfo {
 /// authenticated. What changes quickly, the running tasks and the plugins,
 /// counts only while the report is younger than [`REPORT_MAX_AGE`].
 ///
+/// The report outlives the entry ([`WorkerPool::remove`]) and is used again
+/// when the worker returns, so a source that stops knowing a worker does not
+/// turn the next record of a source into its description.
+///
+/// A source that knows only that the worker exists puts it in with
+/// [`WorkerPool::upsert_unknown`].
+///
 /// The pool also counts the attempts that this node has running on each
 /// worker ([`Reservation`]).
 #[derive(Clone)]
@@ -142,13 +149,28 @@ pub(crate) struct Inner {
     /// while a [`Reservation`] holds it, also when the worker leaves the pool
     /// and returns. It is cloned only under the write lock.
     held: HashMap<PeerId, Arc<AtomicU32>>,
+    /// What workers that left the pool had said, for their return. At most
+    /// as many as the pool holds workers.
+    kept: HashMap<PeerId, Kept>,
     /// The number of reports received.
     reports: u64,
+}
+
+/// See [`Inner::kept`].
+struct Kept {
+    status: ReportStatus,
+    report: Option<HeldReport>,
+    refused: HashMap<PluginId, Clock>,
+    /// When the worker left.
+    at: Clock,
 }
 
 /// One worker.
 pub(crate) struct Entry {
     source: WorkerInfo,
+    /// Whether the source knows the hardware, or `source` holds what is
+    /// assumed of a node of which nothing is known.
+    described: bool,
     pub(crate) at: Clock,
     pub(crate) status: ReportStatus,
     pub(crate) report: Option<HeldReport>,
@@ -205,15 +227,32 @@ impl ReportStatus {
 }
 
 impl Entry {
-    fn new(source: WorkerInfo) -> Self {
-        Self {
-            source,
-            at: Clock::now(),
+    fn new(source: WorkerInfo, described: bool, kept: Option<Kept>) -> Self {
+        let returns = kept.is_some();
+        let kept = kept.unwrap_or(Kept {
             status: ReportStatus::None,
             report: None,
             refused: HashMap::new(),
-            wanted: false,
+            at: Clock::now(),
+        });
+        Self {
+            source,
+            described,
+            at: Clock::now(),
+            status: match kept.status {
+                // It may be back because it was switched on.
+                ReportStatus::Failed => ReportStatus::None,
+                status => status,
+            },
+            report: kept.report,
+            refused: kept.refused,
+            wanted: returns,
         }
+    }
+
+    /// Whether the hardware comes from the worker or from a source.
+    pub(crate) fn hardware_known(&self) -> bool {
+        self.described || self.report.is_some()
     }
 
     /// The report, while it still says what runs and which plugins there are.
@@ -291,6 +330,31 @@ impl Inner {
             count,
             revision: self.workers.get(&peer).map_or(0, Entry::revision),
         }
+    }
+
+    /// Keep what a worker that leaves the pool has said.
+    fn keep(&mut self, peer: PeerId, entry: Entry, limit: usize) {
+        let said_something = entry.report.is_some()
+            || !entry.refused.is_empty()
+            || !matches!(entry.status, ReportStatus::None | ReportStatus::Failed);
+        if !said_something {
+            return;
+        }
+        if self.kept.len() >= limit {
+            let oldest = self.kept.iter().min_by_key(|(_, k)| k.at).map(|(p, _)| *p);
+            if let Some(oldest) = oldest {
+                self.kept.remove(&oldest);
+            }
+        }
+        self.kept.insert(
+            peer,
+            Kept {
+                status: entry.status,
+                report: entry.report,
+                refused: entry.refused,
+                at: Clock::now(),
+            },
+        );
     }
 
     fn prune_counters(&mut self) {
@@ -427,6 +491,18 @@ impl WorkerPool {
     /// Refreshing an already-known peer is always permitted, even at the cap.
     /// The TTL clock resets on every successful call.
     pub fn upsert(&self, info: WorkerInfo) -> bool {
+        self.put(info, true)
+    }
+
+    /// [`WorkerPool::upsert`] for a worker of which only the address is
+    /// known: the hardware in `info` is an assumption. Placement goes by it
+    /// until there is a report, but does not state it as a fact
+    /// ([`Exclusion::HardwareUnknown`](crate::placement::Exclusion::HardwareUnknown)).
+    pub fn upsert_unknown(&self, info: WorkerInfo) -> bool {
+        self.put(info, false)
+    }
+
+    fn put(&self, info: WorkerInfo, described: bool) -> bool {
         if info.validate().is_err() {
             return false;
         }
@@ -437,13 +513,16 @@ impl WorkerPool {
         let mut guard = self.inner.write();
         if let Some(entry) = guard.workers.get_mut(&info.peer_id) {
             entry.source = info;
+            entry.described = described;
             entry.at = Clock::now();
             return true;
         }
         if guard.workers.len() >= self.max_workers {
             return false;
         }
-        guard.workers.insert(info.peer_id, Entry::new(info));
+        let kept = guard.kept.remove(&info.peer_id);
+        let entry = Entry::new(info, described, kept);
+        guard.workers.insert(entry.source.peer_id, entry);
         drop(guard);
         self.ask_soon.notify_one();
         true
@@ -567,12 +646,34 @@ impl WorkerPool {
             .collect()
     }
 
-    /// Remove a worker (peer revoked, network gone, etc.).
+    /// Remove a worker that no source knows any more. What it said about
+    /// itself is kept for its return; [`WorkerPool::forget_reports`] drops
+    /// that.
     pub fn remove(&self, peer_id: &PeerId) -> Option<WorkerInfo> {
         self.measured.write().remove(peer_id);
         let mut guard = self.inner.write();
         guard.prune_counters();
-        guard.workers.remove(peer_id).map(|e| e.source)
+        let entry = guard.workers.remove(peer_id)?;
+        let source = entry.source.clone();
+        guard.keep(*peer_id, entry, self.max_workers);
+        Some(source)
+    }
+
+    /// Of the workers that left the pool, forget what those said that are
+    /// not `trusted` any more.
+    pub fn forget_reports(&self, trusted: impl Fn(&PeerId) -> bool) {
+        // Mostly there is none, and `trusted` is not asked under the lock.
+        let gone: Vec<PeerId> = {
+            let guard = self.inner.read();
+            guard.kept.keys().copied().collect()
+        };
+        let gone: Vec<PeerId> = gone.into_iter().filter(|p| !trusted(p)).collect();
+        if !gone.is_empty() {
+            let mut guard = self.inner.write();
+            for peer in gone {
+                guard.kept.remove(&peer);
+            }
+        }
     }
 
     /// Return all workers whose last update was within `ttl` and that the
@@ -619,7 +720,17 @@ impl WorkerPool {
     pub fn remove_stale(&self, ttl: Duration) -> usize {
         let mut guard = self.inner.write();
         let before = guard.workers.len();
-        guard.workers.retain(|_, e| e.at.elapsed() < ttl);
+        let stale: Vec<PeerId> = guard
+            .workers
+            .iter()
+            .filter(|(_, e)| e.at.elapsed() >= ttl)
+            .map(|(peer, _)| *peer)
+            .collect();
+        for peer in stale {
+            if let Some(entry) = guard.workers.remove(&peer) {
+                guard.keep(peer, entry, self.max_workers);
+            }
+        }
         guard.prune_counters();
         self.measured
             .write()
@@ -732,6 +843,83 @@ mod tests {
         assert!(removed.is_some());
         assert_eq!(removed.unwrap().peer_id, peer);
         assert!(pool.is_empty());
+    }
+
+    fn report(cores: f32) -> WorkerReport {
+        WorkerReport {
+            v: crate::report::REPORT_VERSION,
+            cpu_cores: cores,
+            memory_bytes: 0,
+            gpu: None,
+            npu: None,
+            cost: 1.0,
+            task_slots: 1,
+            running_tasks: 0,
+            free_stream_slots: 0,
+            plugins: vec![],
+            plugins_omitted: 0,
+        }
+    }
+
+    /// What a worker said is used again when it returns, whichever way it
+    /// left the pool, except that it did not answer.
+    #[test]
+    fn what_a_worker_said_waits_for_its_return() {
+        let pool = WorkerPool::new();
+        let peer = PeerId::from_public_key_bytes(&[1; 32]);
+        let other = PeerId::from_public_key_bytes(&[2; 32]);
+        let plugin: PluginId = "0123456789abcdef0123456789abcdef/x@1.0.0".parse().unwrap();
+        let leave: [fn(&WorkerPool, &PeerId); 2] = [
+            |pool, peer| drop(pool.remove(peer)),
+            |pool, _| assert!(pool.remove_stale(Duration::ZERO) > 0),
+        ];
+        for leave in leave {
+            pool.upsert(make_worker(peer));
+            pool.set_report(&peer, report(9.0));
+            let revision = pool.inner.read().reports;
+            pool.forget_plugin(&peer, &plugin, revision);
+            for (status, returns) in [
+                (ReportStatus::NotAuthorized, ReportStatus::NotAuthorized),
+                (ReportStatus::Failed, ReportStatus::None),
+            ] {
+                pool.set_report_status(&peer, status);
+                leave(&pool, &peer);
+                assert!(pool.is_empty());
+                pool.upsert(make_worker(peer));
+                let snapshot = pool.snapshot(Duration::MAX).remove(&peer).unwrap();
+                assert_eq!((snapshot.info.cpu_cores, snapshot.status), (9.0, returns));
+                let inner = pool.inner.read();
+                let entry = &inner.workers[&peer];
+                assert_eq!(entry.knows(&plugin, "", false), Knows::Refused);
+                assert!(entry.wanted, "and it is asked soon");
+            }
+            leave(&pool, &peer);
+            pool.forget_reports(|p| *p == other);
+            assert!(pool.inner.read().kept.is_empty());
+        }
+    }
+
+    #[test]
+    fn what_is_kept_of_absent_workers_is_bounded() {
+        let pool = WorkerPool::with_max_workers(2);
+        let peers = [1, 2, 3].map(|b| PeerId::from_public_key_bytes(&[b; 32]));
+        for peer in peers {
+            pool.upsert(make_worker(peer));
+            pool.set_report(&peer, report(9.0));
+            pool.remove(&peer);
+        }
+        let inner = pool.inner.read();
+        assert_eq!(inner.kept.len(), 2);
+        assert!(
+            !inner.kept.contains_key(&peers[0]),
+            "the first one to leave"
+        );
+        drop(inner);
+        // One that said nothing leaves nothing.
+        pool.forget_reports(|_| false);
+        pool.upsert(make_worker(peers[0]));
+        pool.remove(&peers[0]);
+        assert!(pool.inner.read().kept.is_empty());
     }
 
     #[test]

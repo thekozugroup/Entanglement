@@ -522,7 +522,18 @@ mod tests {
         trailing.push(0);
         assert!(WorkerReport::decode(&trailing).is_err());
         assert!(WorkerReport::decode(&[]).is_err());
-        assert!(WorkerReport::decode(&vec![1; MAX_REPORT_BYTES + 1]).is_err());
+
+        // Nothing is wrong with this one but its size.
+        let mut big = report();
+        big.plugins = (0..256)
+            .map(|i| plugin(&format!("{PUBLISHER}/x@1.0.0-{i:03}{}", "a".repeat(170))))
+            .collect();
+        big.check().unwrap();
+        let bytes = postcard::to_allocvec(&big).unwrap();
+        assert!(bytes.len() > MAX_REPORT_BYTES);
+        let why = WorkerReport::decode(&bytes).unwrap_err().to_string();
+        assert!(why.contains("bytes, at most"), "{why}");
+        assert!(big.encode().is_err());
 
         type Spoil = fn(&mut WorkerReport);
         let cases: [(&str, Spoil); 12] = [

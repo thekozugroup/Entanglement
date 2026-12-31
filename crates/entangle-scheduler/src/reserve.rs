@@ -74,6 +74,8 @@ pub struct PlacementView<'a> {
 /// A node that can run the task, with what decides the order.
 struct Candidate {
     info: WorkerInfo,
+    /// `false`: the hardware in `info` is an assumption.
+    hardware_known: bool,
     silent: bool,
     occupied: u32,
     slots: u32,
@@ -236,7 +238,12 @@ fn evaluate(
     let mut candidates = Vec::new();
     let mut excluded = Vec::new();
     let mut judge = |candidate: Candidate, mut reasons: Vec<Exclusion>| {
-        reasons.extend(resource_gaps(&candidate.info, request.resources));
+        let gaps = resource_gaps(&candidate.info, request.resources);
+        if candidate.hardware_known {
+            reasons.extend(gaps);
+        } else if !gaps.is_empty() {
+            reasons.push(Exclusion::HardwareUnknown);
+        }
         if request
             .allowlist
             .is_some_and(|a| !a.contains(&candidate.info.peer_id))
@@ -271,6 +278,7 @@ fn evaluate(
         let reasons = plugin_gap(local.plugin, request.stream);
         judge(
             Candidate {
+                hardware_known: true,
                 silent: false,
                 occupied,
                 slots: local.slots,
@@ -324,6 +332,7 @@ fn evaluate(
         let info = entry.info(held);
         judge(
             Candidate {
+                hardware_known: entry.hardware_known(),
                 silent: entry.status == ReportStatus::Failed,
                 occupied: entry.occupied(held),
                 slots: entry.slots(),

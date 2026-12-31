@@ -326,8 +326,13 @@ async fn a_configured_peer_is_given_work_while_it_is_trusted() {
     let dispatcher = Dispatcher::new(pool, empty_kernel(), a.local_peer_id())
         .with_remote(Arc::new(RemoteDispatch::with_router(Arc::new(router))));
     // Nothing is loaded anywhere, so the error tells who was asked.
+    // Each task asks for a plugin that nobody has refused yet: B is left out
+    // for its trust alone.
+    let tasks = std::sync::atomic::AtomicUsize::new(0);
     let run = || async {
-        let task = OneShotTask::with_defaults(demo_plugin(), b"world".to_vec());
+        let n = tasks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let plugin = format!("{}/p{n}@1.0.0", "ab".repeat(16)).parse().unwrap();
+        let task = OneShotTask::with_defaults(plugin, b"world".to_vec());
         deadline("dispatch", dispatcher.dispatch_one_shot(task))
             .await
             .expect_err("no plugin is loaded")
