@@ -4780,7 +4780,7 @@ entangle image dehaze --recursive ./photos --output-dir ./clear --resume
 | `-r, --recursive` | process directories; symbolic links in them are not followed |
 | `--resume` | keep results that are up to date, process the rest |
 | `--allow PEER` | machines that may work (repeatable); this machine only if it is listed |
-| `--replicas N` | process every tile on N different machines (2 to 16), accept it if most agree; a photo fails if fewer take part |
+| `--replicas N` | process every tile on N different machines (2 to 16), accept it if most agree; a photo fails if fewer take part, and a machine that fails does not count |
 | `--plugin ID` | which plugin, if several versions are loaded |
 | `--jobs N`, `--tile-edge N`, `--timeout-ms N` | tiles at once, tile side in pixels, time per tile |
 | `--raw-converter FILE` | path of `dcraw_emu` |
@@ -4794,6 +4794,11 @@ are lost together count as one failure. Each trial that fails doubles the pause.
 The job ends early when every machine has failed in a trial. Without `--allow` the
 machines are this one and all trusted peers. A worker receives pixels, but no file
 names and no metadata.
+
+**Speed.** `python3 scripts/benchmark-image-dehaze.py --peer PEER photos/` compares
+this machine alone with this machine and the given peers (`--peer` is repeatable)
+on your photos. It uses the running daemons and gives no result if the runs differ
+or a machine processed nothing.
 
 **Files.** PNG and JPEG (grey or RGB) are read directly, up to 1 GiB, 64 million
 pixels and 32,768 pixels a side. Results are PNG files with the bit depth,
