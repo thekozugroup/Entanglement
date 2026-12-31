@@ -1,6 +1,6 @@
 # Status
 
-Snapshot of the code on `claude/pensive-darwin-8e8jd5` at commit `e730112`.
+Snapshot of the code on `claude/pensive-darwin-8e8jd5` at commit `6080554`.
 `main` is still at `43cdef5`, the commit this work started from. Nothing is
 tagged or released.
 
@@ -8,12 +8,13 @@ tagged or released.
 
 | Commit | Check | Result |
 |---|---|---|
-| `e730112` | formatting (`cargo fmt --check`) | clean |
-| `e730112` | clippy, warnings are errors | clean |
-| `e730112` | complete test suite (`cargo nextest`) | 2,616 passed, 0 failed, 8 skipped |
+| `6080554` | formatting (`cargo fmt --check`) | clean |
+| `6080554` | clippy, warnings are errors | clean |
+| `62ab650` | complete test suite (`cargo nextest`) | 2,825 passed, 2 failed, 8 skipped. Both failures were errors in test code |
+| `6080554` | tests of what changed after `62ab650`, with the two corrected tests | 562 passed, 0 failed |
 | `e730112` | the 5 skipped tests that need multicast, in a private network namespace | 5 passed |
-| `e730112` | doc tests | 5 passed, 0 failed, 4 ignored |
-| `e730112` | rustdoc, warnings are errors | clean |
+| `62ab650` | doc tests | 5 passed, 0 failed, 4 ignored |
+| `6080554` | rustdoc, warnings are errors | clean |
 | `43cdef5` | complete test suite, for comparison | 624 passed, 0 failed, 28 ignored |
 
 What these numbers do not cover:
@@ -21,17 +22,18 @@ What these numbers do not cover:
 - Later commits on this branch changed only documents.
 - All results come from Linux. Continuous integration on macOS and on ARM has
   not run on this branch.
-- The work merged since `ee12512` is still being reviewed independently.
+- Independent reviewers have read all work merged up to `e730112`, and their
+  findings are corrected. A second check of the last corrections is still running.
 - No test ran on several physical machines. Tests with two nodes run two daemons
   or two endpoints on one machine.
-- 8 tests are ignored on `e730112`. Five need a network with multicast (mDNS
+- 8 tests are ignored on `6080554`. Five need a network with multicast (mDNS
   discovery and pairing); no CI job runs them yet. Three are empty and test
   nothing: `pair_round_trip_happy_path` and `pair_wrong_code_aborts`, whose
   subjects other tests cover with two processes, and
   `mesh_peers_merges_sighted_and_trusted`.
 
 The trust footprint (`cargo xtask loc-budget`, CI job `trust-footprint`) is
-19,127 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust
+19,601 lines of a budget of 25,000. The workspace, CI and the plugins pin Rust
 1.91.1.
 
 ## Acceptance matrix (architecture.md §16)
@@ -289,7 +291,7 @@ Each item has tests in the workspace. Details are in
 | Pairing | Each side is asked to confirm the fingerprints, unless `--yes` is given. A refusal in `entangle pair` is not sent to the other device; a pairing already stored there must be removed by hand with `entangle peers remove`. `entangle pair` over the network and `entangle diag pair` open their own endpoint with the default public relays of n0, the company behind iroh. `[mesh] transports`, `[scheduler] relay` and `relay_urls` do not change that; `entangle pair --manual` uses no network. Tokens from pairing have no expiry date. The tailnet is not searched for devices to pair; its address can be given with `--peer` |
 | `iroh` | A peer is found only by a configured address, not by its node id. The relay address is copied by hand. Relay fallback was tested with a local relay. By default the daemon uses the public relays of n0 while `iroh` is on; `relay_urls` names others and `relay = false` turns relays off. Pairing does not follow these settings, see above |
 | Placement | Load and cost of a peer are not measured. Peers known only from the tailnet or the configuration count as one core without memory or accelerators. The plugin must already be loaded on the worker |
-| Version mix | Nodes with different scheduler wire versions refuse each other's tasks (`ENTANGLE-E0330`); update them together |
+| Version mix | Nodes with different scheduler wire versions refuse each other's tasks (`ENTANGLE-E0330`); update them together. Nodes with and without the present task timeouts work together, but an older worker reports only every 5 s that it is still working, so short timeouts have less margin there |
 | Streams | One node, started from the CLI and not through the daemon, without a retry by the CLI |
 | Integrity | `Attested` and `require_attested_inputs` need TEE hardware; `Attested` returns `ENTANGLE-E0304`. Reputation is kept in memory and not shared. Limits of the checks: `docs/operations.md` §11 |
 | Agent sandbox | An additional protection. Do not rely on it alone for an agent that you do not trust. It does not restrict network access or local Unix sockets, MCP servers run outside it, and there is none on macOS. On a kernel without Landlock the agent still starts, with a warning and without a limit on files, unless `--require-sandbox` is given. It was tried with test programs, not with a full interactive session |

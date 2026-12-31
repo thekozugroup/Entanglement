@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-Covers the work since commit `43cdef5`, up to commit `e730112` (580 non-merge commits). No release has been published.
+Covers the work since commit `43cdef5`, up to commit `6080554` (694 non-merge commits). No release has been published.
 
 ### Changes that need action
 
