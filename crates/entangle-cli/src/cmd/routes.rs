@@ -24,6 +24,12 @@ pub const NO_BRIDGING: &str = "transport bridging is not supported (deferred, sp
                                that shares no transport with this node cannot be reached through \
                                another node";
 
+/// How old the last contact with a peer may be for a path to count as
+/// reachable. The daemon asks every worker for its report about
+/// every 20 s and measures its round trip once a minute, so a peer that
+/// answers is contacted several times in this time.
+pub const CONTACT_FRESH_SECS: u64 = 180;
+
 /// One trusted peer.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct RouteRow {
@@ -35,8 +41,17 @@ pub struct RouteRow {
     pub fingerprint: Option<String>,
     /// This node's transports that know a path to it **and** that the
     /// router would use for it (`local`, `iroh`, `tailscale`); with
-    /// `--probe`, only those that answered.
+    /// `--probe`, only those that answered. Without it, a transport counts
+    /// only with an answered request over it in the last
+    /// [`CONTACT_FRESH_SECS`]; a tailnet candidate answered discovery and
+    /// counts as it is.
     pub reachable: Vec<String>,
+    /// Transports the router would use for a path (address book, mDNS
+    /// sighting) without a recent contact: configured, not known to work.
+    pub configured: Vec<String>,
+    /// Whether the last question the daemon asked this peer got no answer.
+    /// No path is reachable or configured then (not set with `--probe`).
+    pub last_try_failed: bool,
     /// Transports with a path to it that the router will not use: a
     /// passive mDNS sighting when this node has nothing that carries work
     /// (no router), or a transport its `[mesh.overrides]` entry leaves out.
@@ -167,6 +182,18 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
             };
             let mut reachable: Vec<String> = Vec::new();
             let mut seen: Vec<String> = Vec::new();
+            let mut configured: Vec<String> = Vec::new();
+            // The router records the transport of every request that was
+            // answered: dispatches, capability reports, round-trip probes.
+            let contacted = |t: &str| {
+                p.route.as_ref().is_some_and(|plan| {
+                    plan.last_used.as_deref() == Some(t)
+                        && plan.last_used_secs.is_some_and(|s| s <= CONTACT_FRESH_SECS)
+                })
+            };
+            // A later probe says more than the daemon's own last question.
+            let last_try_failed =
+                !r.probed && p.worker.as_ref().is_some_and(|w| w.report == "failed");
             for path in &p.paths {
                 let t = if path.transport == "mdns" {
                     "local"
@@ -174,10 +201,18 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                     path.transport.as_str()
                 };
                 let answered = !r.probed || (path.rtt_ms.is_some() && path.probe_error.is_none());
-                if !answered {
+                if !answered || (last_try_failed && usable(t)) {
                     continue;
                 }
-                let list = if usable(t) { &mut reachable } else { &mut seen };
+                // A tailnet candidate answered the identity handshake of
+                // discovery. A sighting is passive and an address-book entry
+                // is only what the operator wrote.
+                let no_contact = !r.probed && path.transport != "tailscale" && !contacted(t);
+                let list = match (usable(t), no_contact) {
+                    (true, false) => &mut reachable,
+                    (true, true) => &mut configured,
+                    (false, _) => &mut seen,
+                };
                 if !list.iter().any(|x| x == t) {
                     list.push(t.to_owned());
                 }
@@ -189,7 +224,29 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
             } else {
                 p.display_name.clone()
             };
-            let hints = if reachable.is_empty() {
+            let hints = if !reachable.is_empty() {
+                Vec::new()
+            } else if last_try_failed {
+                let mut hints = vec![format!(
+                    "the last question to {name} got no answer: `entangle mesh routes --probe` \
+                     tries every path now"
+                )];
+                hints.extend(hints_for(
+                    &name,
+                    &p.peer_id,
+                    overridden,
+                    &r.transports_configured,
+                    &r.transports_active,
+                    tailnet,
+                ));
+                hints
+            } else if !configured.is_empty() {
+                vec![format!(
+                    "no contact with {name} over mesh.{} in the last {CONTACT_FRESH_SECS}s: \
+                     `entangle mesh routes --probe` tries it now",
+                    configured.join(", mesh.")
+                )]
+            } else {
                 hints_for(
                     &name,
                     &p.peer_id,
@@ -198,14 +255,14 @@ pub fn from_diag(r: &DiagMeshResult, keys: &HashMap<String, String>) -> RoutesRe
                     &r.transports_active,
                     tailnet,
                 )
-            } else {
-                Vec::new()
             };
             RouteRow {
                 peer_id: p.peer_id.clone(),
                 display_name: p.display_name.clone(),
                 fingerprint: fingerprint_of(keys, &p.peer_id),
                 reachable,
+                configured,
+                last_try_failed,
                 seen,
                 overridden,
                 picked: route.order.first().cloned(),
@@ -255,6 +312,8 @@ pub fn offline(
                 peer_id: id,
                 display_name: p.display_name.clone(),
                 reachable: Vec::new(),
+                configured: Vec::new(),
+                last_try_failed: false,
                 seen: Vec::new(),
                 overridden: false,
                 route: Vec::new(),
@@ -304,12 +363,22 @@ pub fn render_text(r: &RoutesReport) -> String {
         };
         let reach = if !r.daemon_running {
             "unknown (daemon not running)".to_owned()
-        } else if p.reachable.is_empty() && p.seen.is_empty() {
-            "NOT REACHABLE".to_owned()
-        } else if p.reachable.is_empty() {
+        } else if !p.reachable.is_empty() && !p.configured.is_empty() {
+            format!(
+                "{} (configured: {})",
+                list(&p.reachable),
+                p.configured.join(", ")
+            )
+        } else if !p.reachable.is_empty() {
+            list(&p.reachable)
+        } else if p.last_try_failed {
+            "NOT REACHABLE (last try failed)".to_owned()
+        } else if !p.configured.is_empty() {
+            format!("configured: {} (no contact)", p.configured.join(", "))
+        } else if !p.seen.is_empty() {
             format!("NOT REACHABLE (seen: {})", p.seen.join(", "))
         } else {
-            list(&p.reachable)
+            "NOT REACHABLE".to_owned()
         };
         let last = match (&p.last_used, p.last_used_secs) {
             (Some(t), Some(s)) => format!("{s}s ago ({t})"),
@@ -495,7 +564,9 @@ mod tests {
             &HashMap::new(),
         );
         let bob = &r.peers[0];
-        assert_eq!(bob.reachable, ["local", "iroh"]);
+        // The one contact was over `local`.
+        assert_eq!(bob.reachable, ["local"]);
+        assert_eq!(bob.configured, ["iroh"]);
         assert_eq!(bob.picked.as_deref(), Some("local"));
         assert!(bob.hints.is_empty());
         let charlie = &r.peers[1];
@@ -519,7 +590,7 @@ mod tests {
         for needle in [
             "alice-laptop  (this node)",
             "bob-desktop",
-            "local, iroh",
+            "local (configured: iroh)",
             "3s ago (local)",
             "charlie-server",
             "NOT REACHABLE",
@@ -620,6 +691,59 @@ mod tests {
             serde_json::to_value(&r).unwrap()["peers"][0]["overridden"],
             serde_json::json!(true)
         );
+    }
+
+    /// Without a probe, a path is reachable only after a recent contact over
+    /// its transport, and not at all when the last question got no answer.
+    #[test]
+    fn a_path_without_contact_is_configured_not_reachable() {
+        let mut d = sample(&["iroh"], &["iroh"]);
+        d.peers[0] = peer("bb22", "bob", vec![("iroh", None)], &["iroh"]);
+        for (last_used, secs, fresh) in [
+            (None, None, false),
+            (Some("local"), Some(1), false),
+            (Some("iroh"), Some(CONTACT_FRESH_SECS + 1), false),
+            (Some("iroh"), Some(CONTACT_FRESH_SECS), true),
+        ] {
+            let route = d.peers[0].route.as_mut().unwrap();
+            route.last_used = last_used.map(str::to_owned);
+            route.last_used_secs = secs;
+            let r = from_diag(&d, &HashMap::new());
+            let bob = &r.peers[0];
+            let text = render_text(&r);
+            if fresh {
+                assert_eq!(bob.reachable, ["iroh"], "{last_used:?} {secs:?}");
+                assert!(bob.configured.is_empty() && bob.hints.is_empty());
+            } else {
+                assert!(bob.reachable.is_empty(), "{last_used:?} {secs:?}");
+                assert_eq!(bob.configured, ["iroh"]);
+                assert!(text.contains("configured: iroh (no contact)"), "{text}");
+                assert!(text.contains("mesh routes --probe"), "{text}");
+            }
+        }
+        // A sighting is passive: no contact either.
+        d.peers[0] = peer("bb22", "bob", vec![("mdns", None)], &["local"]);
+        d.peers[0].route.as_mut().unwrap().last_used = None;
+        assert_eq!(
+            from_diag(&d, &HashMap::new()).peers[0].configured,
+            ["local"]
+        );
+        // The last question got no answer: neither reachable nor configured.
+        d.peers[0] = peer("bb22", "bob", vec![("iroh", None)], &["iroh"]);
+        d.peers[0].worker = Some(entangle_rpc::methods::DiagWorker {
+            report: "failed".into(),
+            ..Default::default()
+        });
+        let r = from_diag(&d, &HashMap::new());
+        let bob = &r.peers[0];
+        assert!(bob.last_try_failed && bob.reachable.is_empty() && bob.configured.is_empty());
+        assert!(render_text(&r).contains("NOT REACHABLE (last try failed)"));
+        // A probe that answered is a contact.
+        d.probed = true;
+        d.peers[0] = peer("bb22", "bob", vec![("iroh", Some(2.0))], &["iroh"]);
+        d.peers[0].route.as_mut().unwrap().last_used = None;
+        let r = from_diag(&d, &HashMap::new());
+        assert_eq!(r.peers[0].reachable, ["iroh"]);
     }
 
     #[test]

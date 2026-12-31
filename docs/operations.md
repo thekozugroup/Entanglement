@@ -3817,7 +3817,20 @@ as `local`, an address-book entry as `iroh`, a tailnet candidate as
 is shown as `NOT REACHABLE (seen: ...)`: an mDNS sighting without an address
 to dial (the peer trusts nobody yet), or a transport the peer's `[mesh.overrides]` entry leaves out (the row then
 says `route set by [mesh.overrides]`, and the hint names `entangle config get`
-/ `unset mesh.overrides.<peer-id>`). Also: the transport the router tries
+/ `unset mesh.overrides.<peer-id>`).
+
+A path alone is not a connection. Without `--probe` a transport is reachable
+only when a request to the peer was answered over it in the last 180 s (the
+daemon asks a trusted peer for its capability report about every 20 s and
+measures its round trip once a minute), or when the peer is a tailnet
+candidate, which answered discovery. Otherwise an address-book entry or an
+mDNS sighting is shown as `configured: iroh (no contact)` (`configured` in the
+JSON). When the last report question got no answer the row says
+`NOT REACHABLE (last try failed)`. A peer that stops answering stays reachable
+until that question fails. The daemon asks an observer nothing, so only
+`--probe` shows an observer's address-book entry or sighting as reachable.
+
+Also: the transport the router tries
 first and the order, the transport last used, and — when none can reach it —
 a prescriptive hint: the
 literal `entangle config set mesh.<transport>.enabled true` for each transport
