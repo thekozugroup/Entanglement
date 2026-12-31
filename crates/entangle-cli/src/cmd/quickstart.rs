@@ -52,10 +52,7 @@ const STARTERS: &[(&str, &str)] = &[
     ("markdown-html", "# Hello from Entanglement\n"),
     ("csv-stats", "name,score\nalice,10\nbob,32\n"),
     ("compress", "entanglement runs signed wasm plugins"),
-    (
-        "qr-encode",
-        "https://github.com/entanglement-dev/entanglement",
-    ),
+    ("qr-encode", env!("CARGO_PKG_REPOSITORY")),
 ];
 
 // ---------------------------------------------------------------------------
