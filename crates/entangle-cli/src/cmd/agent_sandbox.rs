@@ -398,10 +398,8 @@ pub(crate) fn build_profile(
         for path in given {
             // A path the user names must exist: a typo would otherwise
             // surface as an unexplained denial inside the agent.
-            if let Some(link) = std::path::absolute(path)
-                .ok()
-                .and_then(|p| link_in(&p, &roots))
-            {
+            let named = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+            if let Some(link) = link_in(&named, &roots) {
                 bail!(
                     "ENTANGLE-E0682: agent sandbox path {}: {} is a symbolic link in a directory \
                      that agents can write. Look where it leads, and give {flag} that path",
@@ -422,7 +420,9 @@ pub(crate) fn build_profile(
                     abs.display()
                 ));
             }
-            list.push(abs);
+            // Resolved again when the sandbox is built, without a link that
+            // was made since the check above.
+            list.push(named);
         }
     }
 

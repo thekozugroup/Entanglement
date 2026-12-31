@@ -504,6 +504,12 @@ fn temp_dirs_with(project: &Path, tmpdir: Option<PathBuf>) -> Vec<PathBuf> {
 /// whatever the agent chose. `roots` are directories that agents can write; a
 /// link elsewhere is the user's own or the system's.
 pub fn link_in(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    resolve_outside(path, roots).err()
+}
+
+/// `path` without symbolic links, or the first link that [`link_in`] tells. A
+/// part that does not exist stays as it is.
+pub(crate) fn resolve_outside(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, PathBuf> {
     /// As the kernel's limit.
     const MAX_LINKS: usize = 40;
     let roots: Vec<PathBuf> = roots
@@ -533,14 +539,14 @@ pub fn link_in(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
         };
         links += 1;
         if links > MAX_LINKS || roots.iter().any(|r| real.starts_with(r)) {
-            return Some(next);
+            return Err(next);
         }
         if target.is_absolute() {
             real = PathBuf::from("/");
         }
         push(&mut rest, &target);
     }
-    None
+    Ok(real)
 }
 
 fn dedup(paths: Vec<PathBuf>) -> Vec<PathBuf> {

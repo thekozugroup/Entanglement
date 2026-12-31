@@ -90,6 +90,10 @@ pub struct SandboxProfile {
     pub system_paths: bool,
     /// Resource limits applied before `exec`.
     pub limits: ResourceLimits,
+    /// The paths were resolved: a symbolic link in one of them was put there
+    /// since, and the profile is refused.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) resolved: bool,
 }
 
 impl SandboxProfile {
@@ -108,6 +112,7 @@ impl SandboxProfile {
             allow_unix_sockets: false,
             system_paths: true,
             limits: ResourceLimits::default(),
+            resolved: false,
         }
     }
 

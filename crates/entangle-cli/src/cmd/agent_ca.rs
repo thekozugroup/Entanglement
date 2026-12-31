@@ -38,7 +38,7 @@ const DIRECTORY_VARIABLES: &[&str] = &["SSL_CERT_DIR", "GIT_SSL_CAPATH"];
 /// than 1 MiB.
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 
-/// The certificate files to make readable, and a warning for each one that the
+/// The certificate files to make readable, as they are named, and a warning for each one that the
 /// agent cannot read. `readable` is what the session grants already, `writable`
 /// are the directories that agents can write.
 pub(crate) fn grants(
@@ -62,7 +62,7 @@ pub(crate) fn grants(
             .map(|d| (*v, d))
             .collect::<Vec<_>>()
     });
-    let mut granted: Vec<PathBuf> = Vec::new();
+    let mut granted = Vec::new();
     let mut warnings = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
     for (var, path) in files.chain(directories) {
@@ -70,15 +70,15 @@ pub(crate) fn grants(
         if !path.is_absolute() || seen.contains(&path) {
             continue;
         }
-        seen.push(path.clone());
         let link = link_in(&path, writable);
         // The agent would not find a missing file outside the sandbox either.
         let Ok(real) = std::fs::canonicalize(&path) else {
             continue;
         };
-        if readable.iter().any(|r| real.starts_with(r)) || granted.contains(&real) {
+        if readable.iter().any(|r| real.starts_with(r)) || seen.contains(&real) {
             continue;
         }
+        seen.push(path.clone());
         let refused = match link {
             Some(link) => Some(format!(
                 "{} is a symbolic link in a directory that agents can write",
@@ -87,7 +87,10 @@ pub(crate) fn grants(
             None => refusal(&real, home),
         };
         match refused {
-            None => granted.push(real),
+            None => {
+                seen.push(real);
+                granted.push(path);
+            }
             Some(why) => warnings.push(format!(
                 "sandbox: the agent cannot read {} ({var}): {why}; use --sandbox-read to grant it \
                  explicitly",
@@ -165,8 +168,8 @@ mod tests {
             assert_eq!(run(var, &ca), (vec![ca.clone()], Vec::new()), "{var}");
         }
         // The user's own link leads to the file.
-        let (granted, warnings) = run("SSL_CERT_FILE", &home.join("own-link.pem"));
-        assert_eq!((granted, warnings.len()), (vec![ca.clone()], 0));
+        let own = home.join("own-link.pem");
+        assert_eq!(run("SSL_CERT_FILE", &own), (vec![own], Vec::new()));
         // Readable already, missing, or relative.
         for path in ["/etc/passwd", "/no/such/ca.pem", "certs/ca.pem"] {
             assert_eq!(run("SSL_CERT_FILE", Path::new(path)), Default::default());

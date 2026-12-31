@@ -185,7 +185,8 @@ pub(crate) struct Rule {
     /// plugin with write access to a share could otherwise swap another
     /// plugin's scope directory (or one above it) for a link and have that
     /// plugin's next invocation granted the link's target. The program, the
-    /// read-exec trees and the system paths (`/lib` → `usr/lib`) follow.
+    /// read-exec trees and the system paths (`/lib` → `usr/lib`) follow,
+    /// except those of a profile whose paths are resolved already.
     pub(crate) follow_links: bool,
 }
 
@@ -202,12 +203,13 @@ fn rule(path: &Path, access: Access, required: bool, follow_links: bool) -> Rule
 /// exist on this host are skipped; required ones (everything the profile
 /// names) fail the build.
 pub(crate) fn rules_for(profile: &SandboxProfile) -> Vec<Rule> {
-    let mut rules = vec![rule(&profile.program, Access::Rx, true, true)];
+    let follow = !profile.resolved;
+    let mut rules = vec![rule(&profile.program, Access::Rx, true, follow)];
     rules.extend(
         profile
             .read_exec
             .iter()
-            .map(|p| rule(p, Access::Rx, true, true)),
+            .map(|p| rule(p, Access::Rx, true, follow)),
     );
     rules.extend(
         profile
@@ -528,6 +530,11 @@ mod tests {
         assert!(rules.contains(&rule(Path::new("/assets"), Access::Ro, true, false)));
         assert!(rules.contains(&rule(Path::new("/usr/lib"), Access::Rx, false, true)));
         assert!(rules.contains(&rule(Path::new("/dev/null"), Access::Rw, false, true)));
+        let mut resolved = p.clone().read_exec("/opt/p");
+        resolved.resolved = true;
+        assert!(rules_for(&resolved)
+            .iter()
+            .all(|r| !(r.required && r.follow_links)));
         // Name resolution files only with the network.
         assert!(!rules
             .iter()

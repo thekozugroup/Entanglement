@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    link_in, temp_dirs, AgentProfile, AgentSandboxError, AGENT_SYSTEM_DEVICES,
+    resolve_outside, temp_dirs, AgentProfile, AgentSandboxError, AGENT_SYSTEM_DEVICES,
     AGENT_SYSTEM_READ_EXEC, AGENT_SYSTEM_READ_WRITE,
 };
 use crate::profile::{Network, SandboxProfile};
@@ -33,6 +33,7 @@ pub(crate) fn granted(profile: &AgentProfile) -> Result<SandboxProfile, AgentSan
     let program = required(&profile.program, "agent executable")?;
     let project = required(&profile.project_dir, "project directory")?;
     let mut p = SandboxProfile::new(program).network(Network::Open);
+    p.resolved = true;
     let mut rx: Vec<PathBuf> = Vec::new();
     let mut rw: Vec<PathBuf> = vec![project.clone()];
     rx.extend(
@@ -66,14 +67,18 @@ pub(crate) fn granted(profile: &AgentProfile) -> Result<SandboxProfile, AgentSan
             if !path.is_absolute() {
                 return refuse("sandbox paths must be absolute".into());
             }
-            if let Some(link) = link_in(path, &roots) {
-                return refuse(format!(
-                    "{} is a symbolic link in a directory that agents can write; name the \
-                     directory it leads to",
-                    link.display()
-                ));
+            // Resolved once: between a check and a second look at the path, a
+            // program of an earlier session could change it.
+            match resolve_outside(path, &roots) {
+                Ok(real) => list.extend(real.exists().then_some(real)),
+                Err(link) => {
+                    return refuse(format!(
+                        "{} is a symbolic link in a directory that agents can write; name the \
+                         directory it leads to",
+                        link.display()
+                    ))
+                }
             }
-            list.extend(existing(path));
         }
     }
     // A writable tree is also readable and executable: the agent builds and
@@ -149,6 +154,19 @@ mod tests {
                 assert!(err.starts_with("ENTANGLE-E0682"), "{err}");
                 assert!(err.contains("symbolic link"), "{err}");
             }
+        }
+        // Nor does the ruleset follow one that is made after that.
+        #[cfg(target_os = "linux")]
+        if let Some(abi) = crate::linux::landlock::abi_version() {
+            let late = state.path().join("late");
+            std::fs::create_dir(&late).unwrap();
+            let p = AgentProfile::new("/bin/sh", project.path()).read_only(&late);
+            let lp = granted(&p).unwrap();
+            let build = || crate::linux::landlock::build_ruleset(&lp, abi, None, false);
+            build().unwrap();
+            std::fs::remove_dir(&late).unwrap();
+            std::os::unix::fs::symlink(outside.path(), &late).unwrap();
+            assert!(build().is_err());
         }
         // The user's own link to a state directory is followed.
         let link = outside.path().join("state");
