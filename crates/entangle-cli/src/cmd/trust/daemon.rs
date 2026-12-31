@@ -54,14 +54,22 @@ pub(super) async fn tell_daemon(
         })
 }
 
+/// The plugins loaded in the daemon, none if no daemon listens.
+pub(super) async fn loaded_plugins() -> Result<Vec<String>, String> {
+    let client = Client::new(Client::default_socket());
+    match tokio::time::timeout(PATIENCE.answer, client.plugins_list()).await {
+        Ok(Ok(list)) => Ok(list.plugins),
+        Ok(Err(e)) if nobody_listens(&e) => Ok(Vec::new()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("it does not answer".into()),
+    }
+}
+
 /// Whether the socket is missing, or was left by a daemon that is gone.
 fn nobody_listens(error: &RpcError) -> bool {
     match error {
         RpcError::DaemonNotRunning(_) => true,
-        RpcError::Io(e) => matches!(
-            e.kind(),
-            ErrorKind::ConnectionRefused | ErrorKind::NotFound
-        ),
+        RpcError::Io(e) => matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound),
         _ => false,
     }
 }

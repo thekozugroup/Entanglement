@@ -6,9 +6,11 @@
 //! out of every keyring until `entangle trust lift`, and a running daemon
 //! unloads the plugins of the key at once.
 //!
-//! Nothing is sent to other nodes.
+//! Nothing is sent to other nodes. `export-revocations` and
+//! `import-revocations` carry revocations to them as a file ([`transfer`]).
 
 mod daemon;
+mod transfer;
 
 use crate::cmd::oci::mirror_keys_path;
 use crate::config;
@@ -43,13 +45,14 @@ pub enum TrustCmd {
     /// them are stopped after 10 seconds. Repeating the command is harmless
     /// and tells the daemon again.
     ///
-    /// Other nodes are not told.
+    /// Other nodes are not told: see `entangle trust export-revocations`.
     Revoke {
         /// The key: a fingerprint (32 hex digits), a public key (64 hex
         /// digits), either with an optional `ed25519:` in front, or the exact
         /// name of a publisher in the keyring.
         key: String,
-        /// Why, for the list of revocations. At most 200 bytes.
+        /// Why, for the list of revocations. At most 200 bytes. An export
+        /// carries it to other nodes.
         #[arg(long, default_value = "")]
         reason: String,
     },
@@ -66,6 +69,28 @@ pub enum TrustCmd {
     Lift {
         /// The key, as for `entangle trust revoke`.
         key: String,
+    },
+    /// Print the active revocations of this node, for import on other nodes.
+    ///
+    /// Only revocations that this node itself issued are exported, signed
+    /// with its identity. Redirect the output to a file and carry it to the
+    /// other nodes.
+    ExportRevocations,
+    /// Accept the revocations that a trusted peer exported.
+    ///
+    /// Shows what the file would revoke here and asks. A file with a record
+    /// that is not from a trusted peer, or is not signed correctly, is
+    /// refused as a whole. A revocation that you lifted does not come back.
+    ImportRevocations {
+        /// The file from `entangle trust export-revocations`.
+        file: PathBuf,
+        /// Accept only records of the peer with this peer id.
+        #[arg(long, value_name = "PEER-ID")]
+        from: Option<String>,
+        /// Do not ask. A script with this option gives the decision to every
+        /// peer whose files it imports.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -93,6 +118,10 @@ pub async fn run(args: TrustArgs) -> anyhow::Result<()> {
         TrustCmd::Revoke { key, reason } => revoke(&key, &reason).await,
         TrustCmd::Revocations { json } => revocations(json),
         TrustCmd::Lift { key } => lift(&key).await,
+        TrustCmd::ExportRevocations => transfer::export(),
+        TrustCmd::ImportRevocations { file, from, yes } => {
+            transfer::import(&file, from.as_deref(), yes).await
+        }
     }
 }
 
@@ -219,7 +248,7 @@ impl Names {
         if self.own == Some(*key) {
             notes.push(
                 "this is the key of this node itself: plugins that you signed here are refused \
-                 too"
+                 too, and a peer that imports this revocation accepts no later one from this node"
                     .into(),
             );
         }

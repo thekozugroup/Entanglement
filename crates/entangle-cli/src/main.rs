@@ -100,7 +100,8 @@ is downloaded — the starter plugin is built from source in a local catalog (se
     /// Author plugins (new, build) and manage loaded ones (list, load, unload, invoke).
     #[command(subcommand_required = true)]
     Plugins(PluginsArgs),
-    /// Revoke publisher keys on this node: `revoke`, `lift`, `revocations`.
+    /// Revoke publisher keys on this node: `revoke`, `lift`, `revocations`,
+    /// `export-revocations`, `import-revocations`.
     #[command(subcommand_required = true)]
     Trust(cmd::trust::TrustArgs),
     /// Bundle signed plugin packages into a `.entanglepack` for offline install.
