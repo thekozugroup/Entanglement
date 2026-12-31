@@ -836,6 +836,26 @@ fn build_output_is_not_part_of_the_crate_around_a_plugin() {
     env.passes(&package, &project);
 }
 
+/// `cargo::rerun-if-changed=..` names the directory that holds the project,
+/// here the checkout, whose name everybody chooses.
+#[test]
+fn the_name_of_the_checkout_is_not_part_of_the_package() {
+    let env = Env::new();
+    let repo = env.path("one");
+    let project = repo.join("plugin");
+    tiny(&project);
+    write(
+        &project.join("build.rs"),
+        "fn main() { println!(\"cargo::rerun-if-changed=..\"); }\n",
+    );
+    commit_all(&repo);
+    let package = env.path("package.tar.zst");
+    std::fs::copy(env.build(&project), &package).unwrap();
+    assert!(provenance(&package)["other_inputs"].is_string());
+    git(env.root.path(), &["clone", "-q", "one", "two"]);
+    env.passes(&package, &env.path("two/plugin"));
+}
+
 /// Commit everything in `repo`, except build output, in a new repository.
 fn commit_all(repo: &Path) -> String {
     let ignore = repo.join(".gitignore");
