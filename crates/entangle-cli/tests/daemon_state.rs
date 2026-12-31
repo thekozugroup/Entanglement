@@ -258,6 +258,23 @@ fn closed_output(home: &Path, args: &[&str]) {
     assert_eq!(out.status.code(), Some(141), "{args:?}");
 }
 
+/// The new ceiling and its line in the audit log are written before the first
+/// line of the output.
+#[test]
+fn a_ceiling_changed_with_a_closed_output_is_audited() {
+    let home = tempfile::tempdir().unwrap();
+    for ceiling in ["3", "4"] {
+        closed_output(home.path(), &["security", "set-max-tier", ceiling]);
+    }
+    let state = home.path().join(".entangle");
+    let config = std::fs::read_to_string(state.join("config.toml")).unwrap();
+    assert!(config.contains("max_tier_allowed = 4"), "{config}");
+    let audit = std::fs::read_to_string(state.join("audit.log")).unwrap();
+    for code in ["ENTANGLE-I0215", "ENTANGLE-I0217"] {
+        assert_eq!(audit.matches(code).count(), 1, "{code}: {audit}");
+    }
+}
+
 /// Commands that write several files write all of them before the first line.
 #[test]
 fn a_closed_output_leaves_no_half_written_set_of_files() {
