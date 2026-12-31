@@ -316,12 +316,13 @@ fn a_closed_output_leaves_a_complete_package() {
     )
     .unwrap();
     // The stand-in runs between two files of the package. It waits for the
-    // test while `sync` exists and `sync/go` does not.
+    // test while `sync` exists and `sync/go` does not. It prints nothing: the
+    // output is closed for it too.
     let sync = dir.join("sync");
     fake_exe::write_executable(
-        &dir.join("cosign"),
-        &format!(
-            "#!/bin/sh\necho bundle > \"$4\"\ncd '{}' || exit 0\n: > started\n\
+        dir.join("cosign"),
+        format!(
+            "#!/bin/sh\necho bundle > \"$4\"\ncd '{}' 2>/dev/null || exit 0\n: > started\n\
              while [ -e started ] && [ ! -e go ]; do sleep 0.05; done\n",
             sync.display()
         ),
