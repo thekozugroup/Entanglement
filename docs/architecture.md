@@ -1040,9 +1040,7 @@ error: task uses StreamingTask + Integrity::Deterministic
              with --integrity trusted-executor=<nodeid>.
 ```
 
-*Implementation note: there is no configuration key `compute.peers.trusted`, and the daemon refuses a file that contains it. The allowed executors belong to the task: `--integrity trusted-executor --allow <peer-id>`. Other devices in the list must also be trusted in `peers.toml`.*
-
-*Implementation note: an entry of `compute.peers.trusted` counts only while `peers.toml` also has the peer as `trusted`. `--integrity trusted-executor` without a node id uses all entries that count.*
+*Implementation note: an entry of `compute.peers.trusted` counts only while `peers.toml` also has the peer as `trusted`. `--integrity trusted-executor` without a node id uses all entries that count. A task can also name its executors: `--integrity trusted-executor --allow <peer-id>`.*
 
 The threat model (§11) names them separately. **SemanticEquivalent metric TCB — verifier-locality rule.** The  `SemanticEquivalent { metric, threshold }` policy referenced "plugin-supplied metrics" without nailing down trust. Left unconstrained, a malicious metric plugin could rubber-stamp poisoned outputs by always returning `distance < threshold`. **Rule 1 — Curated stdlib metrics signed by Entanglement's publisher key.** Entanglement ships a fixed, audited set of stdlib metrics signed by `ed25519:entangle-stdlib-metrics-2026` (the project's publisher key, distinct from any release key). These run in the broker's wasm sandbox at **tier 2** (no network, no fs):
 

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use entangle_biscuits::templates::mint_mesh_peer;
 use entangle_peers::{PeerStore, TrustedPeer};
 use entangle_rpc::methods::{
-    ComputeDispatchParams, ComputeIntegrity, DiagMeshParams, DiagMeshResult,
+    ComputeDispatchParams, ComputeDispatchResult, ComputeIntegrity, DiagMeshParams, DiagMeshResult,
 };
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::peer_id::PeerId;
@@ -367,8 +367,8 @@ async fn paired_daemons_with_the_default_configuration_share_work() {
     a_worker_refuses_a_metric(&a, &b, &plugin, &metric).await;
 }
 
-/// `worker` has `metric` in `refuse_metrics`. Of the two replicas only that of
-/// `node` itself runs.
+/// `worker` has `metric` in `refuse_metrics`. It refuses its replica, which
+/// then runs on `node`, because no other node is left for it.
 async fn a_worker_refuses_a_metric(node: &Node, worker: &Node, plugin: &Package, metric: &Package) {
     let client = node.client();
     client.plugins_load(plugin.dir.path()).await.expect("load");
@@ -379,6 +379,11 @@ async fn a_worker_refuses_a_metric(node: &Node, worker: &Node, plugin: &Package,
         integrity,
         ..Default::default()
     };
+    let refusals = |done: &ComputeDispatchResult| {
+        let of_worker = done.attempts.iter();
+        let of_worker = of_worker.filter(|a| a.peer == worker.id().to_hex());
+        of_worker.map(|a| a.error.clone()).collect::<Vec<_>>()
+    };
     let compared = client
         .compute_dispatch(task(ComputeIntegrity::SemanticEquivalent {
             replicas: 2,
@@ -387,18 +392,24 @@ async fn a_worker_refuses_a_metric(node: &Node, worker: &Node, plugin: &Package,
             metric_dir: Some(metric.dir.path().display().to_string()),
             threshold: 0.5,
         }))
-        .await;
-    let error = compared.expect_err("one replica is no pair").to_string();
+        .await
+        .unwrap_or_else(|e| panic!("dispatch: {e}\n{}", worker.log()));
+    let [Some(error)] = &refusals(&compared)[..] else {
+        panic!("{:?}\n{}", compared.attempts, worker.log())
+    };
     assert!(
-        error.contains("metric-refused") || error.contains("ENTANGLE-E0217"),
-        "{error}\n{}",
-        worker.log()
+        error.contains("metric-refused") && error.contains("ENTANGLE-E0217"),
+        "{error}"
     );
-    // The same two replicas without the metric.
-    client
+    let ran_on: Vec<_> = compared.replicas.iter().map(|r| r.peer.clone()).collect();
+    assert_eq!(ran_on, [node.id().to_hex(), node.id().to_hex()]);
+
+    // The same two replicas without the metric: the worker runs one.
+    let plain = client
         .compute_dispatch(task(ComputeIntegrity::Deterministic { replicas: 2 }))
         .await
         .unwrap_or_else(|e| panic!("dispatch: {e}\n{}", worker.log()));
+    assert_eq!(refusals(&plain), [None], "{:?}", plain.attempts);
 }
 
 /// Workload `c` on `worker`, the only node that has `plugin` ([`flaky`]).
