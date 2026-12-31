@@ -29,8 +29,16 @@ is limited to 4 MiB.
 For each position, both sides are turned into distributions over the same
 bins: one for each token that either side lists, and one for the mass a side
 does not list (`1 - sum`, not below 0). A token a side does not list has
-probability 0. Every bin is raised to at least `1e-10` and the bins are scaled
-to add up to 1. Then
+probability 0, with one exception for truncated lists.
+
+The exception: both sides list the same number of tokens, at least 2, and all
+but one of them are the same. Each side then gets a probability for the token
+that only the other side lists: the other side's probability, but no more than
+the smallest probability the side itself lists, and no more than its unlisted
+mass. That amount is taken out of its unlisted bin.
+
+Every bin is raised to at least `1e-10` and the bins are scaled to add up to 1.
+Then
 
 ```text
 position(p, q) = (KL(p || q) + KL(q || p)) / 2      (natural log)
@@ -48,6 +56,18 @@ and `log`, so it is the same on every machine.
 
 A threshold around `0.1` accepts small numerical differences between replicas
 of one model; tune it for the workload.
+
+With top-k lists, a rounding difference can swap the last listed token for the
+next one. The exception above covers one such swap per position. It does not
+cover two or more swapped tokens, lists of different lengths (for example a
+sampled token outside the top k on one side only) or `k = 1`. A token that is
+then listed on one side only is compared with `1e-10`, and one such position
+can cost several units, which is enough to exceed the threshold for the whole
+output. List enough alternatives that this is rare, and list the same number on
+every replica.
+
+The exception cannot tell a rounding swap from a replica that made up one token
+with a probability near the end of the list.
 
 ## Tests
 
