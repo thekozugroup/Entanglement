@@ -32,6 +32,8 @@
 mod cache;
 /// Error types for peer store operations.
 pub mod errors;
+/// When each peer last answered, in a file of its own.
+mod last_seen;
 /// [`TrustedPeer`] and [`TrustLevel`] domain types.
 pub mod peer;
 /// The local set of revoked capability-token ids.
@@ -40,6 +42,7 @@ pub mod revocations;
 pub mod store;
 
 pub use errors::PeerStoreError;
+pub use last_seen::{LAST_SEEN_FILE, LAST_SEEN_STEP_SECS};
 pub use peer::{TrustLevel, TrustedPeer};
 pub use revocations::{RevocationStore, RevokedToken, REVOCATIONS_FILE};
 pub use store::PeerStore;

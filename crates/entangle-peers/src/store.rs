@@ -1,22 +1,18 @@
 use crate::{
     cache::{FileCache, MAX_FILE_BYTES},
     errors::PeerStoreError,
+    last_seen::{Times, LAST_SEEN_FILE},
     peer::{TrustLevel, TrustedPeer},
 };
 use entangle_fsutil::{read_state_file, write_private_atomically, FileLock};
 use entangle_types::peer_id::PeerId;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, MutexGuard, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 /// On-disk TOML envelope.  Uses `[[peer]]` array-of-tables for readability.
-/// The smallest step by which [`PeerStore::record_last_seen`] moves
-/// `last_seen_at`.
-pub const LAST_SEEN_STEP_SECS: u64 = 300;
-
 #[derive(Default, Serialize, Deserialize)]
 struct DiskFormat {
     #[serde(default, rename = "peer")]
@@ -24,7 +20,7 @@ struct DiskFormat {
 }
 
 /// Every peer on the allowlist, by id.
-type PeerMap = HashMap<PeerId, TrustedPeer>;
+pub(crate) type PeerMap = HashMap<PeerId, TrustedPeer>;
 
 /// Thread-safe, optionally-persistent peer allowlist.
 ///
@@ -41,8 +37,8 @@ pub struct PeerStore {
 }
 
 enum Backing {
-    /// In-memory only (useful in tests).
-    Memory(RwLock<Arc<PeerMap>>),
+    /// In-memory only (useful in tests), with the last-seen times.
+    Memory(RwLock<Arc<PeerMap>>, Mutex<Times>),
     File(FileCache<PeerMap>),
 }
 
@@ -50,7 +46,7 @@ impl PeerStore {
     /// Create an in-memory-only store (no persistence).
     pub fn new() -> Self {
         Self {
-            backing: Arc::new(Backing::Memory(RwLock::default())),
+            backing: Arc::new(Backing::Memory(RwLock::default(), Mutex::default())),
         }
     }
 
@@ -78,7 +74,7 @@ impl PeerStore {
     /// The backing file, if persistent.
     pub fn path(&self) -> Option<&Path> {
         match &*self.backing {
-            Backing::Memory(_) => None,
+            Backing::Memory(..) => None,
             Backing::File(file) => Some(file.path()),
         }
     }
@@ -86,7 +82,7 @@ impl PeerStore {
     /// The allowlist as it is now, or [`PeerStoreError::Unusable`].
     pub(crate) fn current(&self) -> Result<Arc<PeerMap>, PeerStoreError> {
         match &*self.backing {
-            Backing::Memory(map) => Ok(Arc::clone(&map.read())),
+            Backing::Memory(map, _) => Ok(Arc::clone(&map.read())),
             Backing::File(file) => file.current(),
         }
     }
@@ -193,62 +189,22 @@ impl PeerStore {
         })
     }
 
-    /// Update `last_seen_at` for `peer_id` to the current Unix second.
-    ///
-    /// No-ops (without error) if the peer is not in the store.
-    pub fn touch_last_seen(&self, peer_id: &PeerId) -> Result<(), PeerStoreError> {
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        self.record_last_seen(&[(*peer_id, now)]).map(drop)
-    }
-
-    /// Move `last_seen_at` forward for each `(peer, Unix seconds)` given, and
-    /// return how many entries changed. An entry moves only by at least
-    /// [`LAST_SEEN_STEP_SECS`], so that a peer in constant contact does not
-    /// have the file rewritten all the time. Peers that are not in the store
-    /// are left out. A file with an entry that does not load is left as it
-    /// is, because writing it again would drop that entry.
-    pub fn record_last_seen(&self, seen: &[(PeerId, u64)]) -> Result<usize, PeerStoreError> {
-        fn apply(map: &mut PeerMap, seen: &[(PeerId, u64)]) -> usize {
-            let mut changed = 0;
-            for (peer_id, at) in seen {
-                if let Some(entry) = map.get_mut(peer_id) {
-                    let due = entry
-                        .last_seen_at
-                        .is_none_or(|old| *at >= old.saturating_add(LAST_SEEN_STEP_SECS));
-                    if due {
-                        entry.last_seen_at = Some(*at);
-                        changed += 1;
-                    }
-                }
-            }
-            changed
-        }
-        let path = match &*self.backing {
-            Backing::Memory(map) => return Ok(apply(Arc::make_mut(&mut map.write()), seen)),
-            Backing::File(file) => file.path(),
-        };
-        // Without the lock first: most calls change nothing.
-        if apply(&mut (*self.current_or_deny()).clone(), seen) == 0 {
-            return Ok(0);
-        }
-        let _lock = FileLock::acquire(path)?;
-        let mut loaded = load(path)?;
-        if !loaded.skipped.is_empty() {
-            return Ok(0);
-        }
-        let changed = apply(&mut loaded.map, seen);
-        if changed > 0 {
-            save_map(path, &loaded.map)?;
-        }
-        Ok(changed)
-    }
-
     // ------------------------------------------------------------------
     // Private helpers
     // ------------------------------------------------------------------
+
+    /// Where the last-seen times are kept; `None` for a store without a file.
+    pub(crate) fn last_seen_path(&self) -> Option<PathBuf> {
+        Some(self.path()?.with_file_name(LAST_SEEN_FILE))
+    }
+
+    /// The last-seen times of a store without a file.
+    pub(crate) fn memory_times(&self) -> Option<MutexGuard<'_, Times>> {
+        match &*self.backing {
+            Backing::Memory(_, times) => Some(times.lock()),
+            Backing::File(_) => None,
+        }
+    }
 
     /// Run a read-modify-write and persist it.
     ///
@@ -263,7 +219,7 @@ impl PeerStore {
         F: FnOnce(&mut PeerMap) -> Result<R, PeerStoreError>,
     {
         let path = match &*self.backing {
-            Backing::Memory(map) => return f(Arc::make_mut(&mut map.write())),
+            Backing::Memory(map, _) => return f(Arc::make_mut(&mut map.write())),
             Backing::File(file) => file.path(),
         };
         if let Some(parent) = path.parent() {
@@ -370,36 +326,6 @@ mod tests {
     // ------------------------------------------------------------------
 
     #[test]
-    fn last_seen_moves_forward_in_steps_and_keeps_entries_that_do_not_load() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("peers.toml");
-        let store = PeerStore::open(&path).unwrap();
-        let peer = make_peer(1, "a");
-        let id = peer.peer_id;
-        store.add(peer).unwrap();
-        let at = |store: &PeerStore| store.get(&id).unwrap().last_seen_at;
-        assert_eq!(store.record_last_seen(&[(id, 10_000)]).unwrap(), 1);
-        for too_soon in [9_000, 10_000 + LAST_SEEN_STEP_SECS - 1] {
-            assert_eq!(store.record_last_seen(&[(id, too_soon)]).unwrap(), 0);
-        }
-        assert_eq!(at(&PeerStore::open(&path).unwrap()), Some(10_000));
-        let next = 10_000 + LAST_SEEN_STEP_SECS;
-        assert_eq!(store.record_last_seen(&[(id, next)]).unwrap(), 1);
-        assert_eq!(at(&store), Some(next));
-
-        // An entry whose key does not match its id is skipped on load.
-        let mut bad = make_peer(2, "b");
-        bad.public_key_hex = hex::encode([3u8; 32]);
-        let mut map = load(&path).unwrap().map;
-        map.insert(bad.peer_id, bad);
-        save_map(&path, &map).unwrap();
-        let before = std::fs::read(&path).unwrap();
-        let store = PeerStore::open(&path).unwrap();
-        assert_eq!(store.record_last_seen(&[(id, next * 2)]).unwrap(), 0);
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-    }
-
-    #[test]
     fn empty_store_is_empty() {
         let store = PeerStore::new();
         assert_eq!(store.len(), 0);
@@ -477,18 +403,6 @@ mod tests {
             assert!(names.contains("beta"));
             assert!(names.contains("gamma"));
         }
-    }
-
-    #[test]
-    fn touch_last_seen_updates_field() {
-        let store = PeerStore::new();
-        let peer = make_peer(20, "dave");
-        let id = peer.peer_id;
-        store.add(peer).unwrap();
-
-        assert!(store.get(&id).unwrap().last_seen_at.is_none());
-        store.touch_last_seen(&id).unwrap();
-        assert!(store.get(&id).unwrap().last_seen_at.is_some());
     }
 
     #[test]

@@ -1042,7 +1042,7 @@ struct MeshPeersView {
 ///   authoritative display name; a matching sighting keeps its
 ///   live (still-unverified) addresses.
 /// - Paired-but-not-sighted peers appear with empty `addresses` and
-///   `last_seen_secs_ago` derived from `last_seen_at`.
+///   `last_seen_secs_ago` derived from [`entangle_peers::PeerStore::last_seen`].
 async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> String {
     use entangle_types::peer_id::PeerId;
     use std::collections::HashMap;
@@ -1066,6 +1066,10 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
 
     // ── 3. Build merged peer list ─────────────────────────────────────────
     let now = SystemTime::now();
+    let now_secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let answered = state.peer_store.last_seen(now_secs);
     let mut result: HashMap<PeerId, MeshPeerView> = HashMap::new();
 
     // Insert sighted peers first — trusted stays false here; it is set only by
@@ -1099,14 +1103,9 @@ async fn handle_mesh_peers(id: serde_json::Value, state: &Arc<DaemonState>) -> S
                 view.display_name = tp.display_name.clone();
             }
             None => {
-                let last_seen_secs_ago = tp
-                    .last_seen_at
-                    .map(|unix_secs| {
-                        let then =
-                            SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(unix_secs);
-                        now.duration_since(then).map(|d| d.as_secs()).unwrap_or(0)
-                    })
-                    .unwrap_or(0);
+                let last_seen_secs_ago = answered
+                    .get(peer_id)
+                    .map_or(0, |at| now_secs.saturating_sub(*at));
                 result.insert(
                     *peer_id,
                     MeshPeerView {
