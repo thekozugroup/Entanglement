@@ -509,7 +509,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0436` | A keyring file exists but cannot be read, is not a regular file, or is larger than 4 MiB. Nothing is trusted until it is readable again; it is not treated as an empty keyring. |
 | `ENTANGLE-E0437` | A keyring file is not valid TOML, or an entry lacks a field. The message gives the line. Fix the line, or restore the file from a backup. |
 | `ENTANGLE-E0438` | A keyring entry's public key does not have the fingerprint recorded next to it, so the key would vouch for another publisher. Delete the entry and add the right key with `entangle keyring add`. |
-| `ENTANGLE-E0439` | A keyring file cannot be locked or written, or it belongs to another user (for root: also a new file in another user's directory). It keeps its old content. If it names another owner, run the command as that user (§3). |
+| `ENTANGLE-E0439` | A keyring file cannot be locked or written, or it belongs to another user (for root: also a new file in another user's directory). It keeps its old content. If it names another owner, run the command as that user (§3). Also: root ran `entangle init` for another user's `~/.entangle`; nothing was written (§27). |
 | `ENTANGLE-E0440` | A file of a package directory is a symbolic link, is not a regular file, or is larger than its limit (§13, "Size limits"). Nothing was loaded. Replace the link with the file itself. |
 | `ENTANGLE-E0441` | `plugin.wasm.sig` or `plugin.bin.sig` is not a TOML signature bundle. Build or download the package again. |
 | `ENTANGLE-E0450`–`E0463` | Remote-request capability tokens (`mesh.peer`, see §21): E0450 no token while `[trust] require_capability_tokens = true` (re-pair with `entangle pair`); E0451 not a biscuit, too large, or holding a key of another algorithm than Ed25519; E0452 does not verify under this node's identity key; E0453 issued to another peer than the presenter; E0454 does not grant `mesh.peer`; E0455 per-request expiry missing or more than 60 s (+30 s skew) ahead (a large frame's late-arrival grace extends acceptance past the per-request expiry, never this window); E0456 bound to another request; E0457 not exactly one nonce; E0458 replayed nonce; E0459 replay cache full (retry shortly); E0460 revoked on this node; E0461 a block holds content other than the accepted facts, or a third party signed it; E0462 a template restriction (`gpu_job`, `agent_session`) is not met; E0463 `revoked-tokens.toml` unreadable, so every token is refused. Expiry failures use `ENTANGLE-E0412`. |
@@ -4156,6 +4156,12 @@ settings: the wizard does not ask about them, and only what `--label`,
 (checked as the daemon loads it first; defaults are not). The firewall and
 pairing notes describe the transports the file then holds. A `~/.entangle`
 another command created with group or other permissions is tightened to 0700.
+
+Root does not set up a `~/.entangle` that belongs to another user: `init`,
+`install` and `quickstart` end with `ENTANGLE-E0439` before they ask or write
+anything, because that user could not read the new files. Run the command as the
+owner of the directory. If the directory does not exist yet, it is created and
+belongs to the user who runs the command, whoever owns the home directory.
 
 **Interactive** (the default) it asks, one plain line each (`question
 [default]:`, Enter takes the default; no cursor movement or menus, so it works

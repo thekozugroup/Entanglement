@@ -891,6 +891,16 @@ pub(crate) async fn ensure_initialised(
         return Ok(());
     }
 
+    // Before the first question and the first write: a key or a config.toml
+    // that root leaves in another user's directory shuts that user out.
+    for path in [&id_path, &cfg_path, &kr_path, &peers_path] {
+        if !path.exists() {
+            entangle_fsutil::check_owner(path).map_err(|e| {
+                anyhow::anyhow!("ENTANGLE-E0439: cannot set up {}: {e}", dir.display())
+            })?;
+        }
+    }
+
     // Every question (and every tailnet check), and the config.toml to
     // write checked as the daemon loads it, before anything is written. An
     // existing config.toml gets only what was chosen with flags.
