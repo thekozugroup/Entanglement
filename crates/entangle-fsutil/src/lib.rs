@@ -133,6 +133,10 @@ fn parent_dir(path: &Path) -> &Path {
 /// file itself can be replaced by rename while the lock is held. It is
 /// released when the value is dropped or the process ends, so a crash leaves
 /// no stale lock; the lock file stays. Child processes do not inherit it.
+///
+/// A lock file that root creates gets the owner of its directory: a command
+/// that root runs on the state directory of another user must not leave a
+/// lock file there that this user cannot open.
 #[derive(Debug)]
 pub struct FileLock {
     _file: File,
@@ -166,14 +170,30 @@ pub fn lock_path(path: &Path) -> PathBuf {
 }
 
 fn open_lock_file(path: &Path) -> io::Result<File> {
-    std::fs::create_dir_all(parent_dir(path))?;
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(lock_path(path))
+    let dir = parent_dir(path);
+    std::fs::create_dir_all(dir)?;
+    let lock = lock_path(path);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).truncate(false).mode(0o600);
+    match options.open(&lock) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        opened => return opened,
+    }
+    // `create_new` follows no symlink, so only a file that this call created
+    // can change its owner.
+    match options.clone().create_new(true).open(&lock) {
+        Ok(file) => {
+            if let Ok(owner) = std::fs::metadata(dir) {
+                // Refused to anybody but root when the owner differs. The
+                // file then stays the caller's.
+                let _ = std::os::unix::fs::fchown(&file, Some(owner.uid()), Some(owner.gid()));
+            }
+            Ok(file)
+        }
+        // Another process created it in between, or it is a dangling symlink.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => options.create(true).open(&lock),
+        Err(e) => Err(e),
+    }
 }
 
 // ── Change detection ─────────────────────────────────────────────────────────

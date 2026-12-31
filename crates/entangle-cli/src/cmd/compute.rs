@@ -39,6 +39,7 @@ use entangle_types::{
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use crate::cmd::logs::{escape_controls, task_error};
 use crate::cmd::plugin_ref::{self, PluginRef};
 use crate::cmd::plugins::{allow_local, OutputSink};
 use crate::config;
@@ -518,8 +519,12 @@ fn write_report(
             match &at.error {
                 Some(e) => writeln!(
                     w,
-                    "Attempt: replica {} {kind} on {} ({place}) {} after {}ms: {e}",
-                    at.replica, at.peer, at.outcome, at.elapsed_ms
+                    "Attempt: replica {} {kind} on {} ({place}) {} after {}ms: {}",
+                    at.replica,
+                    at.peer,
+                    at.outcome,
+                    at.elapsed_ms,
+                    escape_controls(e)
                 )?,
                 None => writeln!(
                     w,
@@ -539,7 +544,13 @@ fn write_report(
         for rep in &r.replicas {
             let place = if rep.remote { "remote" } else { "local" };
             match &rep.error {
-                Some(e) => writeln!(w, "Replica: {} ({place}) {}: {e}", rep.peer, rep.status)?,
+                Some(e) => writeln!(
+                    w,
+                    "Replica: {} ({place}) {}: {}",
+                    rep.peer,
+                    rep.status,
+                    escape_controls(e)
+                )?,
                 None => writeln!(w, "Replica: {} ({place}) {}", rep.peer, rep.status)?,
             }
         }
@@ -590,7 +601,7 @@ async fn dispatch(a: DispatchArgs) -> anyhow::Result<()> {
                 Err(daemon_not_running_error())
             }
         }
-        Err(e) => Err(e.into()),
+        Err(e) => Err(task_error(e)),
     }
 }
 
@@ -721,7 +732,7 @@ async fn dispatch_local(
     let result = dispatcher
         .dispatch_one_shot(task)
         .await
-        .map_err(|e| anyhow::anyhow!("dispatch error: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("dispatch error: {}", escape_controls(&e.to_string())))?;
 
     print_dispatch_output(&compute_result(result), a)
 }
@@ -856,5 +867,33 @@ mod tests {
             u8::MAX,
             "saturates instead of wrapping"
         );
+    }
+
+    /// Why an attempt or a replica failed is text of another node or a plugin.
+    #[test]
+    fn the_report_keeps_each_error_on_its_line() {
+        let error = "x\r\x1b[2K\nChosen: forged";
+        let result: ComputeDispatchResult = serde_json::from_value(serde_json::json!({
+            "chosen_peer": "p", "score": 1.0, "reason": "r", "output": [],
+            "replicas": [
+                {"peer": "p", "remote": true, "status": "accepted"},
+                {"peer": "q", "remote": true, "status": "failed", "error": error},
+            ],
+            "attempts": [
+                {"replica": 0, "peer": "p", "remote": true, "kind": "first", "outcome": "used",
+                 "elapsed_ms": 1},
+                {"replica": 1, "peer": "q", "remote": true, "kind": "first", "outcome": "failed",
+                 "error": error, "elapsed_ms": 1},
+                {"replica": 1, "peer": "r", "remote": true, "kind": "retry", "outcome": "failed",
+                 "error": error, "elapsed_ms": 1},
+            ],
+        }))
+        .unwrap();
+        let mut out = Vec::new();
+        write_report(&mut out, &result, false).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let escaped = r"x\r\u{1b}[2K\nChosen: forged";
+        assert_eq!(out.matches(escaped).count(), 3, "{out:?}");
+        assert!(!out.contains('\x1b') && !out.contains("\nChosen: forged"));
     }
 }
