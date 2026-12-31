@@ -2,9 +2,7 @@
 //! before it is loaded, and only one that a load would accept.
 
 use entangle_observability::Registry;
-use entangle_runtime::{
-    AotCacheConfig, Kernel, KernelConfig, PrecompilePlan, Precompiled, RuntimeError,
-};
+use entangle_runtime::{AotCacheConfig, Kernel, KernelConfig, PrecompilePlan, Precompiled};
 use entangle_signing::{sign_artifact, CosignPolicy, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::tier::Tier;
 use std::path::Path;
@@ -51,12 +49,15 @@ fn kernel(cache: &Path, kp: &IdentityKeyPair, config: KernelConfig) -> Kernel {
 }
 
 /// Plan and, if the plan says so, compile, as the daemon does.
-fn precompile(kernel: &Kernel, dir: &Path, keyring: &Keyring) -> Result<Precompiled, RuntimeError> {
-    match kernel.plan_precompile(dir, keyring)? {
+fn precompile(kernel: &Kernel, dir: &Path, keyring: &Keyring) -> Result<Precompiled, String> {
+    match kernel
+        .plan_precompile(dir, keyring)
+        .map_err(|e| e.to_string())?
+    {
         PrecompilePlan::Done(outcome) => Ok(outcome),
         PrecompilePlan::Compile(job) => {
-            let _attempt = job.begin()?;
-            job.run()
+            let _attempt = job.begin().unwrap();
+            job.run().map_err(|e| e.to_string())
         }
     }
 }
@@ -111,7 +112,7 @@ fn a_package_that_fails_the_signature_is_never_compiled() {
 
     // The keyring given decides, not the one the kernel started with.
     let err = precompile(&kernel, &pkg, &Keyring::new()).unwrap_err();
-    assert!(err.to_string().contains("signature"), "{err}");
+    assert!(err.contains("signature"), "{err}");
 
     // Signed by somebody else than the manifest's publisher.
     let other = IdentityKeyPair::generate();
@@ -200,7 +201,7 @@ async fn a_package_without_the_required_cosign_signature_is_not_compiled() {
     let kernel = kernel(&cache, &kp, config);
 
     let err = precompile(&kernel, &pkg, &keyring_for(&kp)).unwrap_err();
-    assert!(err.to_string().contains("ENTANGLE-E0231"), "{err}");
+    assert!(err.contains("ENTANGLE-E0231"), "{err}");
     assert_eq!(compiled_entries(&cache), 0);
 }
 
