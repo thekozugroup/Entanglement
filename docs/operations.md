@@ -200,7 +200,7 @@ service_name = "entangled"
 | `[runtime.inference]` | `enabled`, `endpoint`, `models` | bool, URL, array of strings | `false`, `http://127.0.0.1:8080`, `[]` | Daemon-only. An OpenAI-compatible inference server on this machine and the models to offer from it (§33). Only a loopback IP address is accepted (`ENTANGLE-E0580`, `E0581`), and at least one model must be named (`E0582`). Not checked while `enabled = false`. |
 | `[runtime.inference]` | `max_concurrent`, `max_request_bytes`, `max_response_bytes`, `max_tokens`, `timeout_secs` | integers | `2`, `1048576`, `16777216`, `4096`, `600` | Daemon-only. Limits of one inference request and of how many run at once; ranges in §33 (`ENTANGLE-E0583`). |
 | `[runtime.inference]` | `server_uid` | integer | absent | Daemon-only. User id that runs the inference server, if it is neither root nor the daemon's user. On Linux a server of another user gets no request (`ENTANGLE-E0594`, §33). |
-| `[mesh]` | `transports` | array of strings | `[]` | Active mesh transports: `"local"` (peers on the LAN, found with mDNS on `_entangle._udp.local`), `"iroh"` (peers whose address is in `[scheduler] peers`, and relays), `"tailscale"` (also needs `[mesh.tailscale] enabled = true`, §10). See §20 for how a transport is chosen per peer. |
+| `[mesh]` | `transports` | array of strings | `[]` | Active mesh transports: `"local"` (peers on the LAN, found with mDNS on `_entangle._udp.local`), `"iroh"` (peers whose address is in `[scheduler] peers` or was sent while pairing, and relays), `"tailscale"` (also needs `[mesh.tailscale] enabled = true`, §10). See §20 for how a transport is chosen per peer. |
 | `[mesh]` | `preferred` | string | absent | Daemon-only. `"local"`, `"tailscale"` or `"iroh"`: tried first for every peer; the others stay fallbacks in the order of `transports` (§20). Anything else fails the load (`ENTANGLE-E0434`). |
 | `[mesh.overrides]` | `"<peer-id>"` | string or array of strings | none | Daemon-only. Per peer (32-hex peer id): one transport forces it, a list gives the exact order; no fallback outside it (§20). A bad id, an empty list or a repeated transport fails the load (`ENTANGLE-E0435`). |
 | `[mesh]` | `multi_node` | bool | `false` | When `true`, the daemon requires at least one trusted peer in `peers.toml` **before it will start**. See §5 for the exact failure. |
@@ -2581,9 +2581,11 @@ Being its own process, it starts only what that order can use for the peer:
   accepts and never answers — is skipped, and the answers already in are
   kept), from a client-only tailnet transport whose listener is bound to
   loopback and serves nothing;
-* `iroh`: when the peer has a long address — `--peer <key>@host:port` or its
-  `[scheduler] peers` entries, whose addresses are all tried — whether or not
-  `"iroh"` is listed. Relays are used only when it is listed, and only while no
+* `iroh`: when the peer has a long address, whether or not `"iroh"` is listed.
+  `--peer <key>@host:port` is used as it is. For a peer id the addresses are
+  those of its `[scheduler] peers` entries and the one it sent while pairing
+  (`address` in `peers.toml`, used only with relays, see §20), and all of them
+  are tried. Relays are used only when it is listed, and only while no
   daemon runs with this state directory: the command dials with the key of the
   node, and a relay keeps one connection for a key. Beside a daemon it uses
   direct addresses only, and if the stream then cannot be opened the error says
@@ -3067,7 +3069,7 @@ about that peer.
 |---|---|---|
 | `local` | `"local"` in `[mesh] transports`, and at least one peer is trusted (or `"iroh"` is listed too) | its mDNS sighting advertises its key and mesh port (a daemon with `"iroh"` alone does not announce on the LAN, so it is never a `local` candidate) and it is trusted in `peers.toml`. Dialled only at addresses of the LAN or of a private range (see "What `mesh.local` accepts"). |
 | `tailscale` | §10 (`[mesh.tailscale] enabled = true` and `"tailscale"` in `transports`) | the last discovery round found it on the tailnet **and** the tailnet is `active`. |
-| `iroh` | `"iroh"` in `transports` | its long address is in `[scheduler] peers` and it is trusted. Several entries with the same key are several addresses of one peer; a dial tries all of them. |
+| `iroh` | `"iroh"` in `transports` | its long address is in `[scheduler] peers`, or it sent one while pairing (`address` in `peers.toml`, see "Relays" below), and it is trusted. Several entries with the same key, and the address from pairing, are several addresses of one peer; a dial tries all of them. |
 
 Work is sent only to a peer that is trusted in `peers.toml` at that moment
 (§21a). An entry of `[scheduler] peers` can therefore name a peer that is
@@ -3081,7 +3083,7 @@ peer describes it:
 |---|---|---|
 | an mDNS sighting that advertises hardware and an endpoint to dial | as advertised | 5 ms |
 | the tailnet (last discovery round) | the default: one core, no memory, GPU or NPU | 20 ms |
-| `[scheduler] peers` | the default | 50 ms |
+| `[scheduler] peers`, or an address sent while pairing | the default | 50 ms |
 
 With the default, a peer fits tasks that state no resources or at most one
 core; a task that states memory or an accelerator is not placed on it. The
@@ -3092,7 +3094,8 @@ trusts nobody (any more) has no open endpoint, so the LAN does not put it into
 the pool. Peers in `[scheduler] peers` stay in the pool while they are switched
 off: a task placed on one is retried on another worker, and fails with
 `ENTANGLE-E0402` if there is none. Remove the entry of a peer that is off for
-long.
+long. A peer that sent an address while pairing is treated the same, for as long
+as it is trusted and relays are on.
 
 **One endpoint for `local` and `iroh`.** Both use the same QUIC endpoint, on
 the UDP port `[scheduler] bind` (default: a random port on every interface).
@@ -3114,7 +3117,7 @@ What each transport contacts:
 |---|---|
 | `local` | nothing outside the local network: mDNS multicast, and the peers found with it |
 | `tailscale` | the peers in the tailnet, and the local `tailscale` command. What Tailscale itself contacts is not changed |
-| `iroh` | the addresses in `[scheduler] peers`, relays (`[scheduler] relay`), and the router (`[scheduler] port_mapping`) |
+| `iroh` | the addresses in `[scheduler] peers` and those that peers sent while pairing (`address` in `peers.toml`), relays (`[scheduler] relay`), and the router (`[scheduler] port_mapping`) |
 
 **The router.** With `"iroh"` in `transports` and `[scheduler] port_mapping =
 true` (the default), the daemon looks for a router that speaks UPnP, PCP or
