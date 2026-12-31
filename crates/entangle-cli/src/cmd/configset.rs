@@ -544,6 +544,22 @@ pub const KEYS: &[KeySpec] = &[
         R,
         "seconds between worker RTT probe rounds for placement; 0 disables",
     ),
+    plain(
+        "scheduler.task_slots",
+        &["scheduler"],
+        "task_slots",
+        Kind::Int { min: 0, max: 4096 },
+        R,
+        "how many tasks this node wants to run at once (0: one per CPU core)",
+    ),
+    plain(
+        "scheduler.cost",
+        &["scheduler"],
+        "cost",
+        Kind::Float,
+        R,
+        "cost of running work on this node, 0..=1000: a higher one is chosen later",
+    ),
     KeySpec {
         key: "wrappers.install",
         target: Target::Plain {
@@ -1488,6 +1504,8 @@ mod tests {
             ("mesh.tailscale.bind-ip", "tailnet"),
             ("scheduler.bind", "0.0.0.0:41641,localhost:41641"),
             ("scheduler.spot_check_probability", "nan"),
+            ("scheduler.cost", "inf"),
+            ("scheduler.task_slots", "4097"),
             ("node.label", "  "),
         ] {
             let err = set_text("", key, raw).unwrap_err().to_string();

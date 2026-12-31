@@ -350,6 +350,29 @@ async fn manual_a_goodbye_removes_the_peer() {
     observer.shutdown().ok();
 }
 
+/// Whoever supervises the browser learns that it has ended, and not before.
+#[tokio::test]
+async fn the_end_of_the_browser_is_seen() {
+    use tokio::time::{timeout, Duration};
+
+    let Ok(d) = Discovery::new(make_config(&KEY_A, 7001, "ends")) else {
+        return; // mDNS daemon cannot bind in this sandbox
+    };
+    let wait = Duration::from_millis(50);
+    assert!(
+        timeout(wait, d.browser_ended()).await.is_err(),
+        "no browser"
+    );
+    d.spawn_browser().expect("browser");
+    let ended = d.browser_ended();
+    assert!(timeout(wait, d.browser_ended()).await.is_err(), "it runs");
+    d.stop_browser().expect("stop");
+    timeout(Duration::from_secs(10), ended)
+        .await
+        .expect("ended");
+    let _ = d.shutdown();
+}
+
 /// `peer_count` agrees with `snapshot_peers().len()` without cloning the table.
 #[tokio::test]
 async fn peer_count_matches_snapshot_len() {

@@ -14,7 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{debug, warn};
@@ -177,6 +177,8 @@ pub struct Discovery {
     /// Handle to the background browse task, if one has been spawned. Guards
     /// against spawning two racing browsers over the shared peer map.
     browser: Mutex<Option<JoinHandle<()>>>,
+    /// Closed when the task of `browser` ends, because it holds the sender.
+    browsing: Mutex<Option<watch::Receiver<()>>>,
 }
 
 impl Discovery {
@@ -199,6 +201,7 @@ impl Discovery {
             endpoint: Mutex::new(None),
             announcing: AtomicBool::new(false),
             browser: Mutex::new(None),
+            browsing: Mutex::new(None),
         })
     }
 
@@ -417,7 +420,7 @@ impl Discovery {
             table.restarted(Instant::now());
             table.epoch
         };
-        let handle = tokio::spawn(browse(
+        let browse = browse(
             self.daemon.clone(),
             self.service_type.clone(),
             receiver,
@@ -425,10 +428,29 @@ impl Discovery {
             epoch,
             self.local.peer_id,
             self.sender.clone(),
-        ));
+        );
+        let (running, browsing) = watch::channel(());
+        let handle = tokio::spawn(async move {
+            let _running = running;
+            browse.await;
+        });
 
         *slot = Some(handle);
+        *self.browsing.lock() = Some(browsing);
         Ok(())
+    }
+
+    /// Resolves when the browser that runs now has ended: after
+    /// [`Discovery::stop_browser`], after a shutdown, or through a fault.
+    /// Without a browser it never does.
+    pub fn browser_ended(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let browsing = self.browsing.lock().clone();
+        async move {
+            match browsing {
+                Some(mut running) => while running.changed().await.is_ok() {},
+                None => std::future::pending().await,
+            }
+        }
     }
 
     /// Abort the background browser task if one is running, and remove every

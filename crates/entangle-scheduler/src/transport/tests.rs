@@ -396,6 +396,52 @@ async fn a_connect_failure_falls_back_to_the_next_candidate() {
     assert_eq!(err.transport(), Some(TransportKind::Iroh));
 }
 
+/// A peer that refuses the connection was not given the request, so the next
+/// transport is tried. The error keeps what the peer said, and missing trust
+/// counts more than a limit, in whichever order the two were said.
+#[tokio::test]
+async fn a_refusal_falls_back_and_its_reason_is_kept() {
+    let p = peer(1);
+    let refusing = |kind, reason| {
+        Scripted::new(kind, p, move || {
+            Err(LinkError::Refused {
+                reason,
+                why: "refused".into(),
+            })
+        })
+    };
+    let (ts, iroh) = (TransportKind::Tailscale, TransportKind::Iroh);
+    let (busy, stranger) = (RefusalReason::Busy, RefusalReason::NotAllowed);
+    let r = router(&[refusing(ts, stranger), Scripted::answering(iroh, p)]);
+    assert_eq!(r.request(p, b"x", None).await.unwrap().1, iroh);
+
+    let failing = Scripted::new(iroh, p, || Err(LinkError::Connect("timed out".into())));
+    for (links, said) in [
+        ([refusing(ts, busy), failing.clone()], Some(busy)),
+        (
+            [refusing(ts, busy), refusing(iroh, stranger)],
+            Some(stranger),
+        ),
+        (
+            [refusing(ts, stranger), refusing(iroh, busy)],
+            Some(stranger),
+        ),
+        (
+            [
+                Scripted::new(ts, p, || Err(LinkError::Connect("no".into()))),
+                failing,
+            ],
+            None,
+        ),
+    ] {
+        let err = router(&links).request(p, b"x", None).await.unwrap_err();
+        assert!(
+            matches!(&err, RouteError::Unreachable { refusal, .. } if *refusal == said),
+            "{err:?}"
+        );
+    }
+}
+
 /// A candidate that never finishes connecting (a stale or spoofed mDNS
 /// sighting, a blackholed address) must not hold the request: it gets a
 /// connect deadline of its own, and the next candidate is tried.

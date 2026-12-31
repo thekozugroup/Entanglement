@@ -374,6 +374,19 @@ impl Supervisor {
         });
     }
 
+    /// [`Supervisor::spawn`] with a fault point ([`injected`]) named
+    /// `<name>-return`, at which the task ends at once.
+    pub fn spawn_guarded<F>(&mut self, name: &'static str, fut: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.spawn(name, async move {
+            if !injected(&format!("{name}-return")) {
+                fut.await;
+            }
+        });
+    }
+
     /// Number of supervised tasks still running.
     pub fn len(&self) -> usize {
         self.tasks.len()

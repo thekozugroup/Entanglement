@@ -42,8 +42,8 @@ use entangle_scheduler::wire::{
     WIRE_VERSION,
 };
 use entangle_scheduler::{
-    DispatchError, Dispatcher, PeerDirectory, RemoteDispatch, RemoteTaskServer, StaticAllowlist,
-    WorkerInfo, WorkerPool, MAX_REMOTE_TASK_TIMEOUT_MS,
+    DispatchError, Dispatcher, Exclusion, PeerDirectory, PlacementError, RemoteDispatch,
+    RemoteTaskServer, StaticAllowlist, WorkerInfo, WorkerPool, MAX_REMOTE_TASK_TIMEOUT_MS,
 };
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::peer_id::PeerId;
@@ -518,7 +518,9 @@ async fn authorization_follows_the_authenticated_identity_not_the_payload() {
             RemoteErrorCode::NotAuthorized,
             "identity, not payload, decides authorization"
         ),
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("node B executed work for a peer outside its allowlist")
         }
     }
@@ -725,7 +727,9 @@ async fn a_self_inconsistent_frame_is_rejected_by_the_executor() {
         RemoteOutcome::Err { code, .. } => {
             assert_eq!(code, RemoteErrorCode::InputTooLarge)
         }
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("executor accepted a self-inconsistent frame")
         }
     }
@@ -750,9 +754,10 @@ fn the_wire_refuses_to_encode_a_frame_over_the_transport_cap() {
 // 4. FAILURE MODES — typed errors under a deadline. Never a hang, never a panic.
 // ═════════════════════════════════════════════════════════════════════════════
 
-/// The plugin is loaded on A but not on B. Placement sends the task to B, B
-/// says so, and A gets a typed error naming the peer — not a hang, not a
-/// panic, and *not* a silent local fallback that would hide the misplacement.
+/// The plugin is loaded on A but not on B, and A was not told about itself
+/// (`Dispatcher::with_local`). The task goes to B, B says that it does not have
+/// the plugin, and A gets an error that names B — not a hang, not a panic, and
+/// *not* a silent local run that would hide the misplacement.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plugin_missing_on_the_executor_surfaces_as_a_typed_error() {
     let publisher = IdentityKeyPair::generate();
@@ -772,21 +777,13 @@ async fn a_plugin_missing_on_the_executor_surfaces_as_a_typed_error() {
     .await
     .expect_err("B cannot run a plugin it does not have");
 
-    match err {
-        DispatchError::RemoteRejected {
-            peer,
-            code,
-            message,
-        } => {
-            assert_eq!(peer, node_b.peer_id);
-            assert_eq!(code, RemoteErrorCode::PluginNotLoaded);
-            assert!(
-                message.contains(&plugin_id.to_string()),
-                "the message should name the missing plugin: {message}"
-            );
-        }
-        other => panic!("expected RemoteRejected(PluginNotLoaded), got {other:?}"),
-    }
+    let DispatchError::Placement(PlacementError::NoMatch(why)) = &err else {
+        panic!("expected NoMatch, got {err:?}");
+    };
+    assert_eq!(why.plugin.as_ref(), Some(&plugin_id));
+    assert_eq!(why.nodes.len(), 1, "{err}");
+    assert_eq!(why.nodes[0].peer_id, node_b.peer_id);
+    assert_eq!(why.nodes[0].reasons, [Exclusion::PluginRefused]);
 }
 
 /// A peer that cannot be dialled fails with a typed error well inside the
@@ -951,7 +948,9 @@ async fn a_future_wire_version_is_refused_not_misparsed() {
         RemoteOutcome::Err { code, .. } => {
             assert_eq!(code, RemoteErrorCode::UnsupportedVersion)
         }
-        RemoteOutcome::Ok { .. } | RemoteOutcome::Ack { .. } => {
+        RemoteOutcome::Ok { .. }
+        | RemoteOutcome::Ack { .. }
+        | RemoteOutcome::Capabilities { .. } => {
             panic!("executor ran a task from an unknown envelope version")
         }
     }

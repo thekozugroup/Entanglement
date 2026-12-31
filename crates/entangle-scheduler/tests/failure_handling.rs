@@ -679,33 +679,40 @@ async fn an_unreachable_worker_fails_over_but_is_never_retried_in_place() {
     );
 }
 
-/// What the task itself caused is never retried: a plugin error (here: the
-/// plugin is not loaded), a capability-token refusal, and a timeout.
+/// What the task itself caused is never retried: a capability-token refusal
+/// and a timeout. A plugin that is not loaded is asked for elsewhere.
 #[tokio::test(flavor = "multi_thread")]
-async fn plugin_errors_token_refusals_and_timeouts_are_not_retried() {
+async fn token_refusals_and_timeouts_are_not_retried() {
     let (c, tokens) = cluster_with_tokens(&[HELLO_PONG_WASM, HELLO_PONG_WASM]).await;
     let (a, b) = (c.peers[0], c.peers[1]);
     let d = c.dispatcher(&tokens, SpeculationConfig::Off);
 
-    // Plugin not loaded on the chosen worker: an answer, final.
+    // Not loaded on the chosen worker: nothing ran, so the other one is
+    // asked, also when the task may be tried only once.
     let mut task = c.task(b"x", IntegrityPolicy::None);
+    task.retry = RetryPolicy::never();
     task.plugin = format!("{}/missing@0.1.0", c.plugin.publisher)
         .parse()
         .unwrap();
     let err = deadline("dispatch", d.dispatch_one_shot(task))
         .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            DispatchError::RemoteRejected {
-                code: RemoteErrorCode::PluginNotLoaded,
-                ..
-            }
-        ),
-        "{err:?}"
+        .unwrap_err()
+        .to_string();
+    assert!(err.starts_with("ENTANGLE-E0404"), "{err}");
+    for name in ["worker-0", "worker-1"] {
+        assert!(err.contains(name), "{err}");
+    }
+    assert_eq!(
+        err.matches("refused the task: plugin not loaded").count(),
+        2
     );
-    assert_eq!(c.workers.frames_to(b, "task"), 0, "not retried elsewhere");
+    assert_eq!(
+        (
+            c.workers.frames_to(a, "task"),
+            c.workers.frames_to(b, "task")
+        ),
+        (1, 1)
+    );
 
     // No token for the chosen worker: refused before any work, final.
     let partial = StaticTokens::new();
@@ -726,7 +733,7 @@ async fn plugin_errors_token_refusals_and_timeouts_are_not_retried() {
         ),
         "{err:?}"
     );
-    assert_eq!(c.workers.frames_to(b, "task"), 0);
+    assert_eq!(c.workers.frames_to(b, "task"), 1, "nothing new");
 
     // The task's own timeout: the worker does not answer within the
     // request budget. Final, even with a healthy worker available.
@@ -750,7 +757,7 @@ async fn plugin_errors_token_refusals_and_timeouts_are_not_retried() {
     );
     assert_eq!(
         c.workers.frames_to(b, "task"),
-        0,
+        1,
         "a timeout is not retried"
     );
     assert_eq!(c.retries("lost_after_send") + c.retries("unreachable"), 0.0);

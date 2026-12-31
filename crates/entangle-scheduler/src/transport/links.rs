@@ -22,13 +22,16 @@ use crate::remote::PeerAddressBook;
 /// Classify an iroh error: failures while dialling or authenticating
 /// delivered nothing, and neither did a connection the peer closed as not
 /// allowed or busy, which it does before it reads anything.
-fn iroh_error(e: MeshIrohError) -> LinkError {
+pub(crate) fn iroh_error(e: MeshIrohError) -> LinkError {
     match e {
         MeshIrohError::Connect { .. }
         | MeshIrohError::ConnectTimeout { .. }
         | MeshIrohError::Identity(_)
-        | MeshIrohError::Refused { .. }
         | MeshIrohError::BadNodeAddr(_) => LinkError::Connect(e.to_string()),
+        MeshIrohError::Refused { reason, .. } => LinkError::Refused {
+            reason,
+            why: e.to_string(),
+        },
         MeshIrohError::FrameTooLarge { declared, max } => {
             LinkError::FrameTooLarge { declared, max }
         }

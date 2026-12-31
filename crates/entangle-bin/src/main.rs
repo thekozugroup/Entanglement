@@ -5,10 +5,11 @@
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use entangle_bin::reputation_file::{self, ReputationFile};
 use entangle_bin::status::{version_line, STATUS_TIMEOUT};
 use entangle_bin::worker_feed::{self, LanSource, WorkerFeed};
 use entangle_bin::{
-    config,
+    capabilities, config,
     maintenance::MaintenanceLoop,
     ownership::{restrict_state_dir, DaemonLock},
     remote, server,
@@ -19,7 +20,9 @@ use entangle_mesh_iroh::MeshTransport;
 use entangle_mesh_local::{DiscoveryConfig, HardwareAdvert, LocalPeer};
 use entangle_peers::PeerStore;
 use entangle_runtime::{Kernel, KeyringSource};
-use entangle_scheduler::{Dispatcher, PeerDirectory, RemoteDispatch};
+use entangle_scheduler::{
+    Dispatcher, NodeCapabilities, PeerDirectory, RemoteDispatch, ReportPoller, WorkerInfo,
+};
 use entangle_signing::IdentityKeyPair;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -269,6 +272,23 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     } else {
         None
     };
+    // This node as a place for tasks: told to peers, and a candidate for the
+    // tasks that start here.
+    let hardware = detect_hardware();
+    let mut node = NodeCapabilities::new(
+        kernel.clone(),
+        WorkerInfo {
+            cost: cfg.scheduler.cost,
+            ..capabilities::describe(local_peer_id, "this node", &hardware)
+        },
+    )
+    .with_task_slots(cfg.scheduler.task_slots);
+    if let Some(servers) = &servers {
+        node = node.with_streams(Arc::clone(&servers.streams));
+    }
+    let node = Arc::new(node);
+    let servers = servers.map(|s| s.with_capabilities(Arc::clone(&node)));
+
     // The daemon's long-lived core tasks: any one ending while the daemon
     // runs (returning or panicking) is a fault and exits with status 70
     // rather than leaving a half-working daemon (spec §2.1).
@@ -353,11 +373,13 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
                     metrics: registry.clone(),
                 })
                 .await;
+            supervisor.spawn_guarded("mesh-tailscale", tailscale.ended());
         }
     }
 
     let mut dispatcher = Dispatcher::new(worker_pool.clone(), kernel.clone(), local_peer_id)
         .with_metrics(registry.clone())
+        .with_local(Arc::clone(&node))
         .with_spot_checks(cfg.scheduler.spot_checks())
         .with_speculation(cfg.scheduler.speculation());
     if let Some(router) = router {
@@ -379,6 +401,16 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         entangle_bin::mesh::warn_unavailable_choices(&cfg.mesh, &enabled);
         dispatcher = dispatcher.with_remote(Arc::new(RemoteDispatch::with_router(router)));
     }
+    // Ask the workers what they can run and how busy they are.
+    if let Some(remote) = dispatcher.remote().cloned() {
+        let reports = Arc::new(ReportPoller::new(
+            remote,
+            worker_pool.clone(),
+            dispatcher.worker_ttl,
+        ));
+        supervisor.spawn_guarded("worker-reports", Arc::clone(&reports).run());
+        dispatcher = dispatcher.with_reports(reports);
+    }
     // Measure the round trip to every live worker for placement (spec §7.3),
     // a bounded number per round.
     if let Some(remote) = dispatcher.remote() {
@@ -388,12 +420,18 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
                 worker_pool.clone(),
                 dispatcher.worker_ttl,
             );
-            tokio::spawn(prober.run(std::time::Duration::from_secs(
-                cfg.scheduler.rtt_probe_interval_secs,
-            )));
+            let every = std::time::Duration::from_secs(cfg.scheduler.rtt_probe_interval_secs);
+            supervisor.spawn_guarded("rtt-prober", prober.run(every));
         }
     }
     let dispatcher = Arc::new(dispatcher);
+
+    // What earlier runs observed about the peers, before any task is placed.
+    let reputation = Arc::new(ReputationFile::open(
+        config_dir.join(reputation_file::FILE),
+        Arc::clone(dispatcher.verifier().reputation()),
+    ));
+    supervisor.spawn_guarded("reputation-saver", Arc::clone(&reputation).run());
 
     // ── 3c. Assemble shared DaemonState ──────────────────────────────────────
     // `[node] label` (spec §9.4), else the host name.
@@ -425,7 +463,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             display_name: daemon_state.local_display_name.clone(),
             port: 0, // no endpoint yet; its port is announced when it runs
             version: env!("CARGO_PKG_VERSION").into(),
-            hardware: Some(detect_hardware()),
+            hardware: Some(hardware),
         };
         let discovery_cfg = DiscoveryConfig {
             local,
@@ -437,17 +475,23 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
                 if let Err(e) = entangle_bin::mesh_iroh::start_announcing(&d, &iroh_endpoint) {
                     tracing::warn!(error = %e, "mDNS announce failed — discovery disabled");
                 } else {
-                    if let Err(e) = d.spawn_browser() {
-                        tracing::warn!(error = %e, "mDNS browse failed — peer discovery degraded");
+                    match d.spawn_browser() {
+                        Ok(()) => supervisor.spawn_guarded("mdns-browser", d.browser_ended()),
+                        Err(e) => {
+                            tracing::warn!(error = %e, "mDNS browse failed — peer discovery degraded");
+                        }
                     }
                     let d = Arc::new(d);
                     daemon_state.set_discovery(d.clone());
                     // Announce the endpoint's key and address while it runs, so
                     // that trusted peers on the LAN can dial it.
-                    tokio::spawn(entangle_bin::mesh_iroh::announce_endpoint(
-                        d.clone(),
-                        iroh_endpoint.clone(),
-                    ));
+                    supervisor.spawn_guarded(
+                        "mesh-announcer",
+                        entangle_bin::mesh_iroh::announce_endpoint(
+                            d.clone(),
+                            iroh_endpoint.clone(),
+                        ),
+                    );
                     lan = Some(LanSource {
                         discovery: d,
                         routes: local_sightings.clone(),
@@ -463,7 +507,10 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
 
     // Without a remote transport there is nobody to feed.
     if servers.is_some() {
-        tokio::spawn(worker_feed.run(lan, worker_feed::REFRESH_INTERVAL));
+        supervisor.spawn_guarded(
+            "worker-feed",
+            worker_feed.run(lan, worker_feed::REFRESH_INTERVAL),
+        );
     }
 
     // ── 3e. Metrics endpoint (fails the start on a bad `[metrics]` section) ──
@@ -471,6 +518,9 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         entangle_bin::metrics_server::MetricsServer::start(&cfg.metrics, registry.clone())
             .await
             .context("starting the metrics endpoint")?;
+    if let Some(server) = &metrics_server {
+        supervisor.spawn_guarded("metrics-server", server.ended());
+    }
 
     daemon_state = daemon_state.with_plugin_state(plugin_state.clone());
     daemon_state = daemon_state.with_observability(log_hub, trace_store);
@@ -482,6 +532,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         iroh_directory,
         tailscale: tailscale.diag.clone(),
         metrics_listen: metrics_server.as_ref().map(|m| m.local_addr()),
+        node: Some(node),
     });
 
     let state = Arc::new(daemon_state);
@@ -590,6 +641,11 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         if let Err(e) = d.shutdown() {
             tracing::warn!(error = %e, "mDNS discovery shutdown failed");
         }
+    }
+
+    // The observations since the last write.
+    if let Err(e) = reputation.write_blocking().await {
+        tracing::warn!(error = %e, "reputation not saved");
     }
 
     // Remove the socket and the token, unless another file has taken their

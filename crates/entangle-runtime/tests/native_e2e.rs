@@ -192,9 +192,12 @@ async fn native_plugin_loads_and_invokes_through_the_kernel() {
 
     // Revoking the grant its sandbox was built from refuses further
     // invocations (the profile cannot shed it) until the plugin is reloaded.
+    assert_eq!(k.inventory().len(), 1);
     k.revoke_capability(&id, "storage.local").unwrap();
     let err = k.invoke(&id, b"after revoke", 10_000).await.unwrap_err();
     assert!(err.to_string().contains("ENTANGLE-E0125"), "{err}");
+    assert!(k.inventory().is_empty(), "peers are not told of it either");
+    assert!(!k.serves(&id, "plugin"));
     assert_eq!(
         std::fs::read_to_string(own.join("requests")).unwrap(),
         "2",
