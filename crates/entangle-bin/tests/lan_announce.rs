@@ -1,10 +1,7 @@
 //! What the daemon announces on the LAN.
 //!
-//! Needs real multicast mDNS, so the test is ignored by default:
-//!
-//! ```text
-//! cargo test -p entangle-bin --test lan_announce -- --ignored
-//! ```
+//! Needs real multicast mDNS, so the test is ignored by default.
+//! `scripts/ci/multicast-tests.sh` runs it in a network namespace of its own.
 
 #![cfg(unix)]
 
@@ -43,7 +40,7 @@ async fn next<T>(
 /// The daemon announces the address and port its scheduler endpoint is bound
 /// to, and withdraws the record when it is stopped.
 #[tokio::test]
-#[ignore = "requires real multicast mDNS on a live interface"]
+#[ignore = "needs multicast: scripts/ci/multicast-tests.sh"]
 async fn the_daemon_announces_its_bound_endpoint_and_says_goodbye() {
     let home = tempfile::tempdir().expect("tempdir");
     let config_dir = home.path().join(".entangle");

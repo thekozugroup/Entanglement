@@ -33,6 +33,15 @@ pub enum PeerStoreError {
         /// Why it cannot be read or parsed.
         reason: String,
     },
+    /// `ENTANGLE-E0290` — a trust file cannot be locked, or belongs to
+    /// another user ([`entangle_fsutil::check_owner`]). It was not changed.
+    #[error("ENTANGLE-E0290: cannot change {}: {source}", path.display())]
+    Unwritable {
+        /// The trust file.
+        path: std::path::PathBuf,
+        /// Why.
+        source: std::io::Error,
+    },
     /// `ENTANGLE-E0108` — the peer may not run work: it is not paired, only
     /// an observer, or revoked.
     #[error("ENTANGLE-E0108: peer {peer} is not trusted to run work: {reason}")]

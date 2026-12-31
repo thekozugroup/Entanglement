@@ -40,7 +40,8 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use entangle_signing::{sign_artifact_at, IdentityKeyPair};
 
-use crate::cmd::{build_env, repro};
+use crate::cmd::logs::{escape_controls, escape_controls_in_lines};
+use crate::cmd::{build_env, build_inputs, repro};
 use crate::config;
 
 /// Default rustup/cargo target triple for wasm plugins.
@@ -496,8 +497,9 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
         config::load_keyring(&kr_path).with_context(|| format!("loading {}", kr_path.display()))?;
     if !opts.rebuild {
         let manifest = package.files.manifest.clone();
+        // An error about the signature file quotes a line of it.
         let verified = entangle_oci::verify_files(package.files, &keyring)
-            .map_err(|e| anyhow::anyhow!("FAIL: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("FAIL: {}", escape_controls_in_lines(&e.to_string())))?;
         check_signed_manifest(&manifest)?;
         println!(
             "PASS: {} is signed by its publisher, whose key is in the keyring (no rebuild \
@@ -508,16 +510,27 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
     }
     let mut source = opts.source.clone().unwrap_or_else(|| PathBuf::from("."));
     let mut _clone = None;
+    let mut refused = None;
     if opts.clone {
-        let (dir, project) = repro::clone_recorded_source(files, &source)?;
-        println!("[entangle] cloned the source at the recorded commit");
-        (_clone, source) = (Some(dir), project);
+        // The package chooses the commit whose code the rebuild runs, so its
+        // signature comes first.
+        refused = repro::check_publisher(files, Some(&keyring))?.err();
+        if refused.is_none() {
+            let (dir, project) = repro::clone_recorded_source(files, &source)?;
+            println!("[entangle] cloned the source at the recorded commit");
+            (_clone, source) = (Some(dir), project);
+        }
     }
-    match repro::verify_rebuild(&package, &source, Some(&keyring), &opts.target)? {
+    let verdict = match refused {
+        Some(reason) => repro::RebuildVerdict::Fail(reason),
+        None => repro::verify_rebuild(&package, &source, Some(&keyring), &opts.target)?,
+    };
+    // Both contain text from the package's unsigned provenance.
+    match verdict {
         repro::RebuildVerdict::Pass(notes) => {
             check_signed_manifest(&files.manifest)?;
             for n in &notes {
-                println!("[entangle] {n}");
+                println!("[entangle] {}", escape_controls(n));
             }
             println!(
                 "PASS: rebuild from {} reproduces the package",
@@ -526,6 +539,7 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
             Ok(())
         }
         repro::RebuildVerdict::Fail(first) => {
+            let first = escape_controls(&first);
             println!("FAIL: {first}");
             bail!("ENTANGLE-E0832: rebuild verification failed: {first}")
         }
@@ -625,7 +639,7 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
     }
 
     // Step 3 — obtain the artifact.
-    let mut recipe: Option<repro::BuildRecipe> = None;
+    let mut built_from = None;
     let settings = BuildSettings {
         target_dir: None,
         source_date_epoch: epoch,
@@ -655,7 +669,7 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
                     );
                 }
                 let built = build_native_in(&cargo_manifest, &settings)?;
-                recipe = Some(built.recipe);
+                built_from = Some((built.recipe, built.inputs));
                 built.exe
             }
         }
@@ -682,20 +696,22 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
                     );
                 }
                 let built = build_wasm_in(&cargo_manifest, &opts.target, &settings)?;
-                recipe = Some(built.recipe);
+                built_from = Some((built.recipe, built.inputs));
                 built.wasm
             }
         }
     };
 
-    // Step 4 — write dist/.
+    // Step 4 — write dist/. Nothing is printed before step 5 is done: a
+    // closed output ends the command at the next line it prints, and dist/
+    // must not keep files of two builds then.
     let dist = opts.out.clone().unwrap_or_else(|| dir.join("dist"));
     let artifact_name = if rendered.native {
         entangle_runtime::loader::NATIVE_ARTIFACT
     } else {
         entangle_runtime::loader::WASM_ARTIFACT
     };
-    write_dist_artifact(
+    let mut written = write_dist_artifact(
         &dist,
         &artifact_src,
         artifact_name,
@@ -704,9 +720,10 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
         epoch,
     )?;
     if let Some(program) = cosign_program {
-        let bundle =
-            crate::cmd::cosign::sign(&program, &dist.join(format!("{artifact_name}.sig")))?;
-        println!("[entangle] wrote {}", bundle.display());
+        written.push(crate::cmd::cosign::sign(
+            &program,
+            &dist.join(format!("{artifact_name}.sig")),
+        )?);
     }
 
     // Step 5 — reproducible archive + provenance.
@@ -715,12 +732,17 @@ pub fn build(opts: BuildOptions) -> Result<BuildOutcome> {
             &dist,
             &dir,
             &rendered.plugin_id,
-            recipe,
+            built_from,
             &keypair,
             opts.threads,
         )?;
-        println!("[entangle] wrote {}", info.path.display());
-        println!("[entangle] wrote {}", info.signature.display());
+        written.extend([info.path.clone(), info.signature.clone()]);
+        for warning in &info.warnings {
+            eprintln!("warning: {warning}");
+        }
+        for path in &written {
+            println!("[entangle] wrote {}", path.display());
+        }
         println!("[entangle] package sha256: {}", info.sha256);
         Some(info)
     };
@@ -743,6 +765,8 @@ pub struct WasmBuild {
     pub wasm: PathBuf,
     /// Toolchain, flags and epoch used (recorded in provenance).
     pub recipe: repro::BuildRecipe,
+    /// The files that the compiler read.
+    pub inputs: repro::CompilerInputs,
 }
 
 /// How [`build_wasm_in`] and [`build_native_in`] build.
@@ -774,6 +798,29 @@ fn package_target_dir(info: &CrateInfo, settings: &BuildSettings<'_>) -> Result<
         .join(TARGET_SUBDIR);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)
+}
+
+/// Remove what an earlier build left at `artifact` (and its dependency file),
+/// so that a cargo run which writes to another place cannot pass off the old
+/// file as its result. cargo puts an artifact that is up to date back there.
+fn remove_earlier(artifact: &Path) -> Result<()> {
+    for file in [artifact.to_path_buf(), artifact.with_extension("d")] {
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("removing {}", file.display()))
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// What the build of `artifact` in `target_dir` read.
+fn compiler_inputs(artifact: &Path, target_dir: PathBuf) -> Result<repro::CompilerInputs> {
+    Ok(repro::CompilerInputs {
+        files: build_inputs::read_dep_info(&artifact.with_extension("d"))?,
+        target_dir,
+    })
 }
 
 /// Compile the plugin to wasm reproducibly (`--locked`, path-remapped,
@@ -808,7 +855,7 @@ pub fn build_wasm_in(
     // dependencies it is built against.
     let mut wit_dirs = vec![project.to_path_buf()];
     wit_dirs.extend(
-        repro::path_dependencies(cargo_manifest, &cargo_bin())?
+        repro::path_dependencies(cargo_manifest, &cargo_bin(), settings.schema)?
             .into_iter()
             .map(|(_, dir)| dir),
     );
@@ -840,6 +887,11 @@ pub fn build_wasm_in(
          [entangle] time while dependencies are fetched and compiled."
     );
     println!("[entangle] toolchain: {}", prepared.recipe.toolchain);
+    let wasm = target_root
+        .join(target)
+        .join("release")
+        .join(format!("{}.wasm", artifact_stem(cdylib)));
+    remove_earlier(&wasm)?;
     let status = build_env::cargo_command(
         &cargo_bin(),
         cargo_manifest,
@@ -853,10 +905,6 @@ pub fn build_wasm_in(
         bail!("cargo build --release --locked --target {target} failed");
     }
 
-    let wasm = target_root
-        .join(target)
-        .join("release")
-        .join(format!("{}.wasm", artifact_stem(cdylib)));
     if !wasm.exists() {
         bail!(
             "built artifact not found at {}\n\
@@ -866,6 +914,7 @@ pub fn build_wasm_in(
         );
     }
     Ok(WasmBuild {
+        inputs: compiler_inputs(&wasm, target_root)?,
         wasm,
         recipe: prepared.recipe,
     })
@@ -886,6 +935,8 @@ pub struct NativeBuild {
     pub exe: PathBuf,
     /// Toolchain, flags, epoch and host used (recorded in provenance).
     pub recipe: repro::BuildRecipe,
+    /// The files that the compiler read.
+    pub inputs: repro::CompilerInputs,
 }
 
 /// The binary target a native plugin project packages: its only one, or the
@@ -974,6 +1025,10 @@ pub fn build_native_in(cargo_manifest: &Path, settings: &BuildSettings<'_>) -> R
         prepared.recipe.host.as_deref().unwrap_or("unknown")
     );
     println!("[entangle] toolchain: {}", prepared.recipe.toolchain);
+    let exe = target_root
+        .join("release")
+        .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX));
+    remove_earlier(&exe)?;
     let status =
         build_env::cargo_command(&cargo_bin(), cargo_manifest, None, &prepared, &target_root)?
             .status()
@@ -981,13 +1036,16 @@ pub fn build_native_in(cargo_manifest: &Path, settings: &BuildSettings<'_>) -> R
     if !status.success() {
         bail!("cargo build --release --locked --bin {bin} failed");
     }
-    let exe = target_root
-        .join("release")
-        .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX));
     if !exe.exists() {
-        bail!("built executable not found at {}", exe.display());
+        bail!(
+            "built executable not found at {}\n\
+             A native plugin is built for the host. If a .cargo/config.toml of the project sets \
+             `[build] target`, remove that setting.",
+            exe.display()
+        );
     }
     Ok(NativeBuild {
+        inputs: compiler_inputs(&exe, target_root)?,
         exe,
         recipe: prepared.recipe,
     })
@@ -1001,7 +1059,8 @@ pub fn build_native_in(cargo_manifest: &Path, settings: &BuildSettings<'_>) -> R
 /// manifest, and does nothing but copy, sign, and write. A stale artifact of
 /// the other kind is removed (the loader prefers
 /// `plugin.wasm` when both exist, so a leftover would shadow a native build).
-/// `epoch` is the signature's `created_at`.
+/// `epoch` is the signature's `created_at`. Returns the files written, for the
+/// caller to print when the package is complete.
 pub fn write_dist_artifact(
     dist: &Path,
     artifact_src: &Path,
@@ -1009,7 +1068,7 @@ pub fn write_dist_artifact(
     rendered: &RenderedManifest,
     keypair: &IdentityKeyPair,
     epoch: u64,
-) -> Result<()> {
+) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dist).with_context(|| format!("creating {}", dist.display()))?;
 
     for stale in [
@@ -1038,7 +1097,6 @@ pub fn write_dist_artifact(
             wasm_dst.display()
         )
     })?;
-    println!("[entangle] wrote {}", wasm_dst.display());
 
     // The manifest must be on disk *before* signing: the bundle covers both the
     // wasm bytes and the manifest bytes, so tier/capabilities are bound to the
@@ -1046,7 +1104,6 @@ pub fn write_dist_artifact(
     let manifest_dst = dist.join("entangle.toml");
     std::fs::write(&manifest_dst, &rendered.toml)
         .with_context(|| format!("writing {}", manifest_dst.display()))?;
-    println!("[entangle] wrote {}", manifest_dst.display());
 
     let wasm_bytes = std::fs::read(&wasm_dst).context("reading the artifact for signing")?;
     let bundle = sign_artifact_at(&wasm_bytes, rendered.toml.as_bytes(), keypair, epoch);
@@ -1056,9 +1113,8 @@ pub fn write_dist_artifact(
     std::fs::write(&sig_dst, &sig_toml)
         .with_context(|| format!("writing {}", sig_dst.display()))?;
     crate::cmd::cosign::remove_stale(&sig_dst, before.as_deref())?;
-    println!("[entangle] wrote {}", sig_dst.display());
 
-    Ok(())
+    Ok(vec![wasm_dst, manifest_dst, sig_dst])
 }
 
 // ---------------------------------------------------------------------------

@@ -97,6 +97,8 @@ struct Mesh {
     offline: String,
     /// Paired, but only to look: it must not get work.
     observer: String,
+    /// The workers that the daemon believes to be reachable.
+    pool: WorkerPool,
     _worker_endpoint: Arc<MeshIroh>,
 }
 
@@ -171,7 +173,7 @@ impl Mesh {
         let state = Arc::new(DaemonState::new(
             kernel,
             Arc::new(dispatcher),
-            pool,
+            pool.clone(),
             peers,
             a,
             "submitter".into(),
@@ -191,6 +193,7 @@ impl Mesh {
             worker: ids[1].clone(),
             offline: ids[2].clone(),
             observer: ids[3].clone(),
+            pool,
             _worker_endpoint: endpoint_b,
         }
     }
@@ -387,6 +390,28 @@ async fn one_command_dehazes_a_photo_on_the_mesh() {
         .dehaze(&["photo.png", "-o", "three.png", "--replicas", "17"])
         .await;
     assert!(text(&out).contains("2..=16"), "{}", text(&out));
+}
+
+/// The daemon still counts on a worker that is switched off. The two that work
+/// agree, which is a majority of three, but only two processed the tile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_that_fails_does_not_count_as_a_replica() {
+    let mesh = Mesh::start().await;
+    mesh.pool
+        .upsert(worker_info(PeerId::from_hex(&mesh.offline).unwrap()));
+    write_png(&mesh.path("photo.png"), &hazy_scene());
+    let out = mesh
+        .dehaze(&["photo.png", "-o", "three.png", "--replicas", "3"])
+        .await;
+    assert!(!out.status.success(), "{}", text(&out));
+    let error = rows(&out)[0]["error"].as_str().unwrap().to_owned();
+    assert!(
+        error.contains("E0568")
+            && error.contains("and 2 took part")
+            && error.contains(&mesh.offline[..8]),
+        "{error}"
+    );
+    assert!(!mesh.path("three.png").exists());
 }
 
 /// If no allowed machine can do the work, the command says why, fails, and

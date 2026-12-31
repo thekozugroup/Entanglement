@@ -4,6 +4,7 @@ use crate::capability::{CapTable, CapabilityContext, NetLiveness, WasiGrants};
 use crate::errors::HostError;
 use crate::lookup::NameLookup;
 use crate::net::Via;
+use crate::open_files::OpenFiles;
 use crate::socket_create::OpenSockets;
 use crate::udp_inbound::InboundRules;
 use entangle_types::{plugin_id::PluginId, tier::Tier};
@@ -135,6 +136,8 @@ pub struct HostState {
     pub(crate) inbound: Option<InboundRules>,
     /// The sockets it has open.
     pub(crate) sockets: OpenSockets,
+    /// The files and directories it has open (see `crate::open_files`).
+    pub(crate) files: OpenFiles,
     /// The chunk channels of a streaming invocation (`stream-plugin` world);
     /// `None` for a one-shot call.
     pub(crate) stream: Option<crate::stream::StreamPort>,
@@ -261,7 +264,7 @@ impl HostState {
                 Box::pin(async move { allowed })
             });
         }
-        Ok(Self::from_parts(
+        let mut state = Self::from_parts(
             plugin_id,
             effective_tier,
             limits,
@@ -269,7 +272,9 @@ impl HostState {
             ctx,
             lookup,
             inbound,
-        ))
+        );
+        state.files = OpenFiles::with_preopened(grants.preopens.len());
+        Ok(state)
     }
 
     fn from_parts(
@@ -286,6 +291,7 @@ impl HostState {
             lookup,
             inbound,
             sockets: OpenSockets::default(),
+            files: OpenFiles::default(),
             plugin_id,
             effective_tier,
             log_buffer: Vec::new(),

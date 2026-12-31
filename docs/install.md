@@ -23,7 +23,7 @@ Entanglement ships two binaries:
 | `entangled` | the daemon — runs the kernel and serves JSON-RPC 2.0 over a Unix socket | one long-running process per device |
 | `entangle` | the CLI — talks to that daemon | interactive / scripted operator commands |
 
-Everything either binary reads or writes lives under `~/.entangle/`
+The configuration, keys and state of both binaries live under `~/.entangle/`
 (`config.toml`, `identity.key`, `keyring.toml`, `peers.toml`, and the `sock`
 Unix socket). There is **no config-directory flag** — the daemon resolves that
 path from `$HOME` (if it is unset, from the user's home directory in the
@@ -165,10 +165,11 @@ Note the crate-name / binary-name split, which matters for `cargo uninstall`:
 | `entangle-cli` | `entangle` |
 | `entangle-bin` | `entangled` |
 
-To build plugins you also need the WASM target:
+To build plugins you also need the WASM target and an identity key to sign with:
 
 ```bash
 rustup target add wasm32-wasip2
+entangle init                       # once: creates the key (see "First run")
 cargo xtask hello-world build       # builds + signs the bundled example
 ```
 
@@ -245,7 +246,8 @@ ports. With `[mesh] transports = ["local"]` (what `entangle init
 RPC is on its Unix socket and discovery uses mDNS. Once a peer is paired it
 also opens one UDP port for work from that peer (`[scheduler] bind`, random by
 default). Adding `iroh` or `tailscale` to `transports`, or setting `[metrics]
-enabled = true`, opens a UDP or TCP port at once.
+enabled = true`, opens a UDP or TCP port at once. mDNS does not cross Docker's
+bridge network: to find other nodes on the LAN, add `--network host`.
 
 The daemon reads `config.toml` when it starts. If you run `init` in a container
 that already runs, restart it afterwards (`docker restart entangled`): without
@@ -313,7 +315,7 @@ unit: dedicated `entangle` user, `StateDirectory=entangle` at mode 0700,
 set, `SystemCallFilter=@system-service`, and `RestrictAddressFamilies` limited
 to `AF_UNIX`/`AF_INET`/`AF_INET6`/`AF_NETLINK` (the last three are for mDNS).
 
-Get the binaries first (method 1 or 2 above — `bootstrap.sh` installs into your
+Get the binaries first (method 1 above — `bootstrap.sh` installs into your
 user prefix, so copy them out of `~/.cargo/bin` or `./target/release/`), then:
 
 ```bash

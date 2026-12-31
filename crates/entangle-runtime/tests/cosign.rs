@@ -46,6 +46,8 @@ while [ -e "$0.hang" ]; do sleep 0.1; done
 fn policy(program: &Path) -> CosignPolicy {
     CosignPolicy {
         program: program.to_path_buf(),
+        // Never the real home directory.
+        copies_in: Some(stand_in().with_file_name("copies")),
         ..CosignPolicy::new("id", "issuer")
     }
 }
@@ -286,4 +288,33 @@ async fn a_load_can_refuse_to_replace_another_version() {
     assert_eq!(k.list_plugins(), [old]);
     expected.only_if_absent = false;
     load(expected).await.unwrap();
+}
+
+/// The caller is asked again after the checks, and the disabled plugins are
+/// looked up once more after its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_load_is_refused_when_it_is_no_longer_wanted_after_the_checks() {
+    let kp = IdentityKeyPair::generate();
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path(), &kp);
+    let k = kernel(&kp, None);
+    let id = k.load_plugin_from_dir(dir.path()).await.unwrap();
+    k.unload(&id).await.unwrap();
+
+    let opts = LoadOptions::default();
+    let dropped = || Err(RuntimeError::NotLoaded(id.clone()));
+    let e = k.load_plugin_if(dir.path(), opts, None, &dropped).await;
+    assert!(matches!(e, Err(RuntimeError::NotLoaded(_))), "{e:?}");
+    let disabled = || {
+        k.set_disabled_plugins([id.to_string()]);
+        Ok(())
+    };
+    let e = k.load_plugin_if(dir.path(), opts, None, &disabled).await;
+    assert!(matches!(e, Err(RuntimeError::PluginDisabled(_))), "{e:?}");
+    assert!(k.list_plugins().is_empty());
+
+    k.set_disabled_plugins([]);
+    k.load_plugin_if(dir.path(), opts, None, &|| Ok(()))
+        .await
+        .unwrap();
 }

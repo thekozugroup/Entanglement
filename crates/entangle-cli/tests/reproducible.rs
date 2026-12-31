@@ -1098,6 +1098,8 @@ fn atc_pkg_4_rebuild_verify_pass_and_fail() {
         .unwrap()
         .iter()
         .any(|a| a == "--locked"));
+    // The SDK's WIT and the workspace manifest that it inherits from.
+    assert!(prov["other_inputs"].is_string(), "{prov}");
     assert!(prov.get("git_commit").is_some());
     // Exactly the commit available for the source: this copy is normally not
     // in a repository, so none may be invented (the commit-present case is
@@ -1131,10 +1133,15 @@ fn atc_pkg_4_rebuild_verify_pass_and_fail() {
         .success()
         .stdout(predicate::str::contains("PASS"));
 
-    // A tampered wasm is caught after the rebuild, with the first difference.
+    // Another wasm, signed by the publisher, is caught after the rebuild, with
+    // the first difference. (An unsigned change does not get that far.)
     let evil = repack_with(&built.archive, |f| {
         let n = f.wasm.len() - 1;
         f.wasm[n] ^= 0xFF;
+        let pem = std::fs::read_to_string(key()).unwrap();
+        let pair = entangle_signing::IdentityKeyPair::from_pem(&pem).unwrap();
+        let bundle = entangle_signing::sign_artifact_at(&f.wasm, &f.manifest, &pair, 1_704_067_200);
+        f.signature = toml::to_string(&bundle).unwrap().into_bytes();
     });
     entangle(home.path())
         .args(["plugins", "verify", "--rebuild"])
@@ -1325,6 +1332,7 @@ fn rebuild_verify_rejects_a_tampered_manifest() {
 #[test]
 fn atc_pkg_4_rebuild_verify_fails_on_changed_source_and_toolchain_without_building() {
     let home = TempDir::new().unwrap();
+    trust_fixture_key(home.path());
     let built = build_hello(home.path());
 
     // Source changed after the package was built.

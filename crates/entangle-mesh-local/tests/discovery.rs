@@ -1,13 +1,9 @@
 //! Integration tests for `entangle-mesh-local` discovery.
 //!
-//! Real mDNS tests require multicast on a live loopback/LAN interface, which
-//! is unreliable in sandboxed CI environments. The non-ignored smoke test
-//! tolerates a daemon bind failure gracefully. The `manual_` tests are marked
-//! `#[ignore]` and must be run explicitly:
-//!
-//! ```text
-//! cargo test -p entangle-mesh-local -- --ignored manual_
-//! ```
+//! Real mDNS tests require multicast, which a test host need not have. The
+//! non-ignored smoke test tolerates a daemon bind failure gracefully. The
+//! `manual_` tests are marked `#[ignore]`. `scripts/ci/multicast-tests.sh`
+//! runs them in a network namespace of their own.
 
 use entangle_mesh_local::{Discovery, DiscoveryConfig, DiscoveryError, HardwareAdvert, LocalPeer};
 use entangle_types::peer_id::PeerId;
@@ -180,10 +176,8 @@ fn double_start_announcing_is_already_running() {
 
 /// Starts two `Discovery` instances on different peer_ids, browses for 5 s,
 /// and asserts each sees the other.
-///
-/// Run with: `cargo test -p entangle-mesh-local -- --ignored manual_two_instances_see_each_other`
 #[tokio::test]
-#[ignore]
+#[ignore = "needs multicast: scripts/ci/multicast-tests.sh"]
 async fn manual_two_instances_see_each_other() {
     use tokio::time::{timeout, Duration};
 
@@ -243,10 +237,8 @@ async fn manual_two_instances_see_each_other() {
 
 /// A transport bound to one address is seen there alone, and one bound to the
 /// wildcard is seen at interface addresses, both on the bound port.
-///
-/// Run with: `cargo test -p entangle-mesh-local -- --ignored manual_bound_transports`
 #[tokio::test]
-#[ignore]
+#[ignore = "needs multicast: scripts/ci/multicast-tests.sh"]
 async fn manual_bound_transports_are_seen_at_their_addresses() {
     use entangle_mesh_local::{DiscoveryEvent, PeerSeen};
     use std::net::SocketAddr;
@@ -311,10 +303,8 @@ async fn manual_bound_transports_are_seen_at_their_addresses() {
 
 /// A node that shuts down is removed at once by its goodbye, not when its
 /// records expire.
-///
-/// Run with: `cargo test -p entangle-mesh-local -- --ignored manual_a_goodbye`
 #[tokio::test]
-#[ignore]
+#[ignore = "needs multicast: scripts/ci/multicast-tests.sh"]
 async fn manual_a_goodbye_removes_the_peer() {
     use entangle_mesh_local::DiscoveryEvent;
     use tokio::sync::broadcast::Receiver;
@@ -426,10 +416,8 @@ fn srv(port: u16, host: &str) -> Vec<u8> {
 
 /// Another host that answers for this node's name while it starts makes the
 /// node invisible only until the next attempt.
-///
-/// Run with: `cargo test -p entangle-mesh-local -- --ignored manual_a_lost_name`
 #[tokio::test]
-#[ignore]
+#[ignore = "needs multicast: scripts/ci/multicast-tests.sh"]
 async fn manual_a_lost_name_is_taken_back() {
     use entangle_mesh_local::DiscoveryEvent;
     use std::time::{Duration, Instant};
@@ -479,10 +467,8 @@ async fn manual_a_lost_name_is_taken_back() {
 
 /// One forged record in the name of a known peer hides it only until the
 /// daemon asks the LAN again, whatever lifetime the record claims.
-///
-/// Run with: `cargo test -p entangle-mesh-local -- --ignored manual_a_forged_record`
 #[tokio::test]
-#[ignore]
+#[ignore = "needs multicast: scripts/ci/multicast-tests.sh"]
 async fn manual_a_forged_record_does_not_last() {
     use std::time::{Duration, Instant};
 

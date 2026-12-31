@@ -107,7 +107,7 @@ struct DehazeArgs {
 
     /// Have every tile processed by this many different machines, and accept
     /// it only if most of them agree. The scheduler chooses the machines. A
-    /// photo fails if fewer are available.
+    /// photo fails if fewer take part; a machine that fails does not count.
     #[arg(long, value_name = "N", conflicts_with = "allow",
           value_parser = clap::value_parser!(u8).range(2..=i64::from(MAX_REPLICAS)))]
     replicas: Option<u8>,

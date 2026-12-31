@@ -1592,13 +1592,24 @@ async fn load_cat(
     name: &str,
     capabilities: &str,
 ) -> (PluginId, tempfile::TempDir) {
+    load_native(node, publisher, name, "/bin/cat", capabilities).await
+}
+
+#[cfg(target_os = "linux")]
+async fn load_native(
+    node: &Node,
+    publisher: &IdentityKeyPair,
+    name: &str,
+    program: &str,
+    capabilities: &str,
+) -> (PluginId, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let id = format!("{}/{name}@0.1.0", publisher.fingerprint_hex());
     let manifest = format!(
         "[plugin]\nid = \"{id}\"\nversion = \"0.1.0\"\ntier = 5\nruntime = \"native\"\n\
-         description = \"host-only test plugin\"\n[capabilities]\n{capabilities}\n"
+         description = \"native test plugin\"\n[capabilities]\n{capabilities}\n"
     );
-    let program = std::fs::read("/bin/cat").expect("/bin/cat");
+    let program = std::fs::read(program).expect(program);
     let bundle = sign_artifact(&program, manifest.as_bytes(), publisher);
     std::fs::write(dir.path().join("entangle.toml"), &manifest).unwrap();
     std::fs::write(dir.path().join("plugin.bin"), &program).unwrap();
@@ -1616,7 +1627,8 @@ async fn load_cat(
 
 /// A trusted peer with a valid token gets a refusal for a plugin that holds
 /// the Docker socket, and nothing runs. A local call of the same plugin and
-/// the peer's task for another native plugin run.
+/// the peer's task for another native plugin run. When a plugin fails, the
+/// peer does not get its stderr.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plugin_with_the_docker_socket_does_not_run_for_a_peer() {
@@ -1632,17 +1644,33 @@ async fn a_plugin_with_the_docker_socket_does_not_run_for_a_peer() {
         ..KernelConfig::default()
     };
     b.kernel = Arc::new(Kernel::new(config, keyring_for(&publisher)).expect("kernel"));
+    // The shell runs the input as a script. The input has 35 bytes, so that the
+    // length in front of it ends with a `#`: a comment.
+    let (shell, _shell_dir) = load_native(&b, &publisher, "shell", "/bin/sh", "").await;
+    let script = b"\necho local-detail >&2\nexit 3\n     ";
+    let local = b.kernel.invoke(&shell, script, 10_000).await.unwrap_err();
+    assert!(local.to_string().contains("local-detail"), "{local}");
     let (docker, _docker_dir) =
         load_cat(&b, &publisher, "docker", "\"host.docker-socket\" = {}").await;
     let (plain, _plain_dir) = load_cat(&b, &publisher, "plain", "").await;
     b.serve(StaticAllowlist::new().allow(a.peer_id));
 
-    let send = |plugin: PluginId| {
-        let request = task_request(&plugin, b"\0hello");
+    let send_input = |plugin: PluginId, input: &'static [u8]| {
+        let request = task_request(&plugin, input);
         let token = b.issue_to(&a).present(binding_of(&request)).unwrap();
         let (a, b) = (&a, &b);
         async move { send_raw(a, b, &with_token(request, Some(token))).await }
     };
+    // The peer is told that the plugin failed, not what it wrote to stderr.
+    match send_input(shell, script).await {
+        RemoteOutcome::Err { code, message } => {
+            assert_eq!(code, RemoteErrorCode::Execution);
+            assert!(message.starts_with("ENTANGLE-E0725"), "{message}");
+            assert!(!message.contains("local-detail"), "{message}");
+        }
+        other => panic!("the plugin gives no answer, got {other:?}"),
+    }
+    let send = |plugin| send_input(plugin, b"\0hello");
     let mut b_events = b.kernel.bus().subscribe();
     assert_refused!(
         send(docker.clone()).await,

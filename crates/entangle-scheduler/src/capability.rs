@@ -70,6 +70,7 @@ use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 use parking_lot::RwLock;
 
+use crate::refusals::RefusalLog;
 use crate::wire::RemoteTaskRequest;
 use crate::work_unit::PolicyHash;
 
@@ -372,6 +373,7 @@ pub struct CapabilityGate {
     verifier: RequestVerifier,
     require: bool,
     metrics: Option<entangle_observability::Registry>,
+    refusals: RefusalLog,
 }
 
 impl CapabilityGate {
@@ -382,6 +384,7 @@ impl CapabilityGate {
             verifier: RequestVerifier::new(local_public_key)?,
             require: true,
             metrics: None,
+            refusals: RefusalLog::default(),
         })
     }
 
@@ -458,10 +461,7 @@ impl CapabilityGate {
     ) -> Result<Admission, Refusal> {
         let Some(token) = token else {
             if self.require {
-                self.count(path, TokenError::Missing.label());
-                return Err(Refusal {
-                    error: TokenError::Missing,
-                });
+                return Err(self.refuse(presenter, path, TokenError::Missing, received_frame_len));
             }
             self.count(path, "tokenless_accepted");
             tracing::debug!(%presenter, path = path.as_str(), "admitted a request without a capability token ([trust] require_capability_tokens = false)");
@@ -488,19 +488,31 @@ impl CapabilityGate {
                 self.count(path, "ok");
                 Ok(Admission::Verified(v))
             }
-            Err(error) => {
-                self.count(path, error.label());
-                tracing::warn!(
-                    %presenter,
-                    path = path.as_str(),
-                    %error,
-                    frame_bytes = received_frame_len,
-                    late_grace_secs = templates::late_arrival_grace_secs(received_frame_len),
-                    "refused a remote request: capability token rejected"
-                );
-                Err(Refusal { error })
-            }
+            Err(error) => Err(self.refuse(presenter, path, error, received_frame_len)),
         }
+    }
+
+    /// Count a refusal and log it ([`RefusalLog`]).
+    fn refuse(
+        &self,
+        presenter: PeerId,
+        path: GatePath,
+        error: TokenError,
+        received_frame_len: usize,
+    ) -> Refusal {
+        self.count(path, error.label());
+        if let Some(refusals) = self.refusals.due(presenter, error.label()) {
+            tracing::warn!(
+                %presenter,
+                path = path.as_str(),
+                %error,
+                frame_bytes = received_frame_len,
+                late_grace_secs = templates::late_arrival_grace_secs(received_frame_len),
+                refusals,
+                "refused a remote request: no valid capability token"
+            );
+        }
+        Refusal { error }
     }
 
     fn count(&self, path: GatePath, outcome: &str) {
@@ -630,6 +642,43 @@ mod tests {
         assert_ne!(
             stream_binding(&[1; 16], &PolicyHash([1; 32]), &[0; 32]),
             stream_binding(&[1; 16], &PolicyHash([1; 32]), &[1; 32])
+        );
+    }
+
+    #[test]
+    fn repeated_refusals_are_counted_but_logged_once_for_each_reason() {
+        let worker = IdentityKeyPair::generate();
+        let reg = entangle_observability::Registry::new();
+        let gate = CapabilityGate::for_identity(&worker)
+            .unwrap()
+            .with_metrics(reg.clone());
+        let (lines, _guard) = crate::refusals::tests::Lines::capture();
+        let peers = [3, 4].map(|n| PeerId::from_public_key_bytes(&[n; 32]));
+        for _ in 0..20 {
+            for peer in peers {
+                for token in [None, Some(&b"no token"[..])] {
+                    gate.check(
+                        peer,
+                        token,
+                        [0; 32],
+                        GatePath::Stream {
+                            requests_gpu: false,
+                        },
+                        0,
+                    )
+                    .unwrap_err();
+                }
+            }
+        }
+        let text = lines.text();
+        assert_eq!(text.lines().count(), 4, "{text}");
+        for peer in peers {
+            assert_eq!(text.matches(&peer.to_string()).count(), 2, "{text}");
+        }
+        let metrics = reg.render();
+        assert!(
+            metrics.contains("outcome=\"missing\",path=\"stream\"} 40"),
+            "{metrics}"
         );
     }
 

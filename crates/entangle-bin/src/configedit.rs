@@ -25,6 +25,13 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use toml_edit::{value, Array, DocumentMut, Item, Table, TableLike, Value};
 
+/// Refuse to change the config.toml of another user, before its lock is taken:
+/// the file is replaced, and its owner may not be able to read the new one.
+pub(crate) fn check_own_file(path: &Path) -> Result<()> {
+    entangle_fsutil::check_owner(path)
+        .with_context(|| format!("ENTANGLE-E0754: cannot change {}", path.display()))
+}
+
 /// An editable, format-preserving view of a TOML document.
 pub struct ConfigDoc {
     doc: DocumentMut,
@@ -52,10 +59,13 @@ impl ConfigDoc {
     ///
     /// `change` must not ask the operator anything, because every other writer
     /// waits for the lock.
+    ///
+    /// The file of another user is refused ([`entangle_fsutil::check_owner`]).
     pub fn update<T>(
         path: &Path,
         change: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<(T, bool)> {
+        check_own_file(path)?;
         let _lock = entangle_fsutil::FileLock::acquire(path)
             .with_context(|| format!("ENTANGLE-E0754: cannot lock {}", path.display()))?;
         let mut doc = Self::load(path)?;

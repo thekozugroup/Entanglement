@@ -304,6 +304,30 @@ fn a_profile_is_kept_only_with_the_kind_of_image_it_describes() {
     check(Rgb, &ramp[..510], b"GRAY", Rgb, false);
 }
 
+/// The same for JPEG files, which say in another way whether they are grey.
+#[test]
+fn a_jpeg_keeps_a_grey_profile_only_if_it_is_grey() {
+    let result = |bytes: &[u8]| {
+        let photo = Photo::decode(bytes).unwrap();
+        read_png(&photo.format.encode_png(&photo.raster).unwrap())
+    };
+    let (info, data) = result(include_bytes!("../../../tests/fixtures/grey.jpg"));
+    assert_eq!(info.color_type, png::ColorType::Grayscale);
+    assert_eq!(
+        info.icc_profile.as_deref(),
+        Some(&b"0123456789abcdefGRAY and more"[..])
+    );
+    assert_eq!(data, [[60; 8], [180; 8]].concat().repeat(8));
+
+    let mut colour = include_bytes!("../../../tests/fixtures/rotated.jpg").to_vec();
+    let text = b"not a real profile";
+    let at = colour.windows(text.len()).position(|w| w == text).unwrap();
+    colour[at + 16..at + 20].copy_from_slice(b"GRAY");
+    let (info, _) = result(&colour);
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    assert!(info.icc_profile.is_none());
+}
+
 /// The chunk may stand before or after the pixels.
 #[test]
 fn the_orientation_of_a_png_is_found_wherever_it_is() {

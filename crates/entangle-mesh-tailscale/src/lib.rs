@@ -92,7 +92,10 @@ pub enum AclMode {
     #[default]
     EntangleOnTop,
     /// Trust the tailnet ACL for reachability (only safe when the operator
-    /// controls the tailnet end-to-end). Identity is still authenticated.
+    /// controls the tailnet end-to-end). Identity is still authenticated, and
+    /// a peer that the allowlist reports as revoked
+    /// ([`PeerAllowlist::is_revoked`]) is refused and cut off as above.
+    /// With no allowlist configured, every authenticated peer may connect.
     TrustTailnet,
 }
 
@@ -171,7 +174,7 @@ pub struct MeshTailscaleConfig {
     pub tailscale_cli: String,
     /// ACL layering policy.
     pub acl_mode: AclMode,
-    /// Peer allowlist consulted in [`AclMode::EntangleOnTop`].
+    /// Peer allowlist consulted as [`AclMode`] describes.
     pub allowlist: Option<Arc<dyn PeerAllowlist>>,
     /// TCP port to listen on (and to probe on peers). `0` = ephemeral.
     pub port: u16,

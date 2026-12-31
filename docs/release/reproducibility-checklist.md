@@ -36,8 +36,8 @@ Read these once; the checklist below verifies them.
 
 `provenance.json` records the source-tree SHA-256 (ignoring `.git`, and
 `target/` and `dist/` directly under the project root), the digests of path
-dependencies and workspace files, the git commit when available and whether
-the source was exactly that commit, the toolchain, the build flags, and the zstd
+dependencies, workspace files and the other files that the build read, the git
+commit when available and whether the source was exactly that commit, the toolchain, the build flags, and the zstd
 version and threads of the archive. It is **not** covered by the
 publisher signature; `plugins verify --rebuild` is what validates it.
 
@@ -150,6 +150,8 @@ Do not treat these as regressions, and do not claim more.
   only the files in the archive were compared.
 - Environment variables that a build script or `env!` reads are inputs of the
   build that nothing records, except `RUSTFLAGS` and `SOURCE_DATE_EPOCH`.
+- Files that a build script reads without `cargo::rerun-if-changed`, or a macro
+  without telling the compiler, are not in the provenance.
 - A package assembled from a pre-built file (`--wasm`, `--bin`) has no build
   recipe and cannot be verified by rebuilding.
 - WIT passed inline to `wit_bindgen::generate!` is not checked for exact versions.

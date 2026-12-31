@@ -28,6 +28,28 @@ fn script(group: &InvocationGroup, script: &str) -> Command {
     cmd
 }
 
+/// A child of a group gets the default action back, whatever this process does.
+/// Needs no group: a plain file takes the place of `cgroup.procs`.
+#[test]
+fn a_child_does_not_inherit_the_ignored_sigttou() {
+    // SAFETY: as in `ignore_sigttou`, which needs a group.
+    unsafe { libc::signal(libc::SIGTTOU, libc::SIG_IGN) };
+    let ignored = |cmd: &mut Command| {
+        let out = cmd.args(["SigIgn", "/proc/self/status"]).output().unwrap();
+        let line = String::from_utf8(out.stdout).unwrap();
+        let mask = line.trim().strip_prefix("SigIgn:").unwrap().trim();
+        u64::from_str_radix(mask, 16).unwrap() & (1 << (libc::SIGTTOU - 1)) != 0
+    };
+    assert!(ignored(&mut Command::new("grep")));
+    let entry = GroupEntry {
+        procs: OpenOptions::new().write(true).open("/dev/null").unwrap(),
+    };
+    let mut child = Command::new("grep");
+    // SAFETY: `join` is async-signal-safe.
+    unsafe { child.pre_exec(move || entry.join()) };
+    assert!(!ignored(&mut child));
+}
+
 fn dir_of(group: &InvocationGroup) -> PathBuf {
     group.files().dir.clone()
 }
@@ -78,6 +100,25 @@ async fn no_process_outlives_the_group() {
         assert!(!dir.exists(), "{way}");
         child.wait().unwrap();
     }
+}
+
+/// Another process can count, end and remove a group that it finds by its path.
+#[tokio::test]
+async fn an_existing_group_is_opened_by_its_path() {
+    let Some(test) = Delegated::new() else { return };
+    let parent = GroupParent::open(&test.dir).unwrap();
+    let group = parent.create(&NO_LIMITS).unwrap();
+    let dir = group.dir().to_path_buf();
+    let mut child = script(&group, "while :; do :; done").spawn().unwrap();
+    let opened = InvocationGroup::open(&dir, Some(1)).unwrap();
+    opened.cpu_exceeded().await.unwrap();
+    opened.close().await;
+    child.wait().unwrap();
+    assert!(!dir.exists());
+    let gone = InvocationGroup::open(&dir, None).unwrap_err();
+    assert!(gone.to_string().contains("ENTANGLE-E0969"), "{gone}");
+    // Its owner finds it removed.
+    group.close().await;
 }
 
 /// A group that is still busy when its owner drops it is removed later, also

@@ -9,7 +9,7 @@
 //! These functions block. Call them on a blocking thread from async code.
 
 use crate::config::Config;
-use crate::configedit::ConfigDoc;
+use crate::configedit::{check_own_file, ConfigDoc};
 use anyhow::{bail, Context as _, Result};
 use entangle_fsutil::FileLock;
 use entangle_types::tier::Tier;
@@ -85,6 +85,7 @@ fn edit(
 }
 
 fn lock(path: &Path, wait: Duration) -> Result<FileLock> {
+    check_own_file(path)?;
     let deadline = Instant::now() + wait;
     loop {
         let held =
@@ -175,6 +176,34 @@ mod tests {
         let waiting = std::thread::spawn(move || save(&p, Tier::Networked, &[], writer));
         drop(held);
         assert!(waiting.join().unwrap().unwrap());
+    }
+
+    /// The same rule holds for every other edit of the file.
+    #[test]
+    fn the_file_of_another_user_is_not_changed() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let (_dir, path) = file("");
+        // Only root can give a file away. Another user edits a file of root.
+        if std::os::unix::fs::chown(&path, Some(65534), None).is_err() {
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink("/etc/passwd", &path).unwrap();
+        }
+        let before = std::fs::metadata(&path).unwrap();
+        for err in [
+            save(&path, Tier::Networked, &[], LOCK_WAIT).unwrap_err(),
+            ConfigDoc::update(&path, |doc| doc.set_bool("a", "b", true)).unwrap_err(),
+        ] {
+            let text = format!("{err:#}");
+            let hint = format!("sudo -u '#{}'", before.uid());
+            assert!(
+                text.contains("ENTANGLE-E0754") && text.contains(&hint),
+                "{text}"
+            );
+        }
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!((after.uid(), after.ino()), (before.uid(), before.ino()));
+        assert!(!entangle_fsutil::lock_path(&path).exists());
     }
 
     #[test]

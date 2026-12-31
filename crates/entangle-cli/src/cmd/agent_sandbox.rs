@@ -607,19 +607,15 @@ pub(crate) fn engage(
 /// sandbox denial may be the cause. Claude Code, for one, rewrites
 /// `~/.claude.json` through a temporary file in the home directory, which
 /// the allowlist does not permit; real agent sessions are untested here.
-pub(crate) fn exit_hint(engaged: &Engaged, code: i32) {
-    if code == 0 {
-        return;
-    }
-    if let Engaged::Plan { plan, .. } = engaged {
-        if plan.filesystem_confined() {
-            eprintln!(
-                "note: the agent exited with status {code} inside the OS sandbox. If it failed \
-                 on a file it may not write, grant that path with --sandbox-write <path>, or run \
-                 it with --no-sandbox."
-            );
-        }
-    }
+pub(crate) fn exit_hint(engaged: &Engaged, code: i32) -> Option<String> {
+    let confined = matches!(engaged, Engaged::Plan { plan, .. } if plan.filesystem_confined());
+    (code != 0 && confined).then(|| {
+        format!(
+            "note: the agent exited with status {code} inside the OS sandbox. If it failed on a \
+             file it may not write, grant that path with --sandbox-write <path>, or run it with \
+             --no-sandbox."
+        )
+    })
 }
 
 /// Print the sandbox status of a starting session on stderr.

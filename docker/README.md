@@ -50,8 +50,12 @@ docker run -d \
 
 The daemon resolves its socket from `$HOME/.entangle/sock` (no config-dir flag;
 see `crates/entangle-bin/src/config.rs`), and the image sets `HOME=/var/lib/entangle`,
-so inside the container the socket is at `/var/lib/entangle/.entangle/sock`. In
-Phase 1 there are no exposed TCP ports.
+so inside the container the socket is at `/var/lib/entangle/.entangle/sock`. The
+image exposes no ports.
+
+This command uses Docker's bridge network, which mDNS does not cross: the
+container finds no other node on the LAN. For that, add `--network host`, as
+`docker-compose.yml` does.
 
 Config, identity, keyring, and peer allowlist live under the same
 `/var/lib/entangle/.entangle/` directory (`config.toml`, `identity.key`,
@@ -121,9 +125,11 @@ comment.
 
 ## Phase-1 caveats
 
-- No mesh ports are exposed, and the daemon listens **only** on a Unix-domain
-  socket (`$HOME/.entangle/sock`) — there is no TCP listener, so the image no
-  longer `EXPOSE`s a port. Phase 2 will add Iroh/mDNS transport ports.
+- The image declares no ports (no `EXPOSE`). The daemon serves RPC only on its
+  Unix-domain socket (`$HOME/.entangle/sock`). Configured mesh transports and
+  the metrics endpoint use the network: `local` uses mDNS, and one UDP port once
+  a peer is paired; `iroh`, `tailscale` and `[metrics] enabled = true` each open
+  a port.
 - Single-binary mode only: `entangle` CLI is baked in but must exec inside the container.
 - The daemon runs as a non-root `entangle` system user; the data directory is `chmod 700`.
 

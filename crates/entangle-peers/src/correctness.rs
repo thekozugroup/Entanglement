@@ -50,7 +50,7 @@ pub fn usable(listed: &[PeerId], store: &PeerStore, own: &PeerId) -> Usable {
         let ignored = match &known {
             Err(_) => Some(Ignored::StoreUnusable),
             Ok(_) if id == own => None,
-            Ok(peers) => match peers.get(id) {
+            Ok(peers) => match peers.peers.get(id) {
                 None => Some(Ignored::NotPaired),
                 Some(peer) if peer.trust.may_execute() => None,
                 Some(peer) => Some(Ignored::Level(peer.trust)),

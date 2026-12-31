@@ -21,4 +21,4 @@ entangle plugins invoke <fingerprint>/hash-it@0.1.0 --input "hello"
 
 - `src/lib.rs` — 6 lines of plugin logic
 - `entangle.toml` — tier-2 manifest, zero capabilities
-- `dist/` — produced by `cargo xtask hash-it build` (gitignored when empty)
+- `dist/` — produced by `cargo xtask hash-it build` (ignored by git)
