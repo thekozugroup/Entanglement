@@ -516,6 +516,11 @@ fn the_systemd_unit_leaves_native_plugins_what_they_need() {
             .collect()
     };
     assert_eq!(values("RestrictNamespaces"), ["user", "net"]);
+    // A control group for each call, below the one of the unit (spec §11).
+    assert_eq!(values("Delegate"), ["pids", "memory"]);
+    assert_eq!(values("DelegateSubgroup"), ["daemon"]);
+    assert_eq!(values("ProtectControlGroups"), ["false"]);
+    assert_eq!(values("OOMPolicy"), ["continue"]);
     assert_eq!(values("PrivateDevices"), Vec::<&str>::new());
     let calls = values("SystemCallFilter");
     for call in [

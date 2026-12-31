@@ -68,6 +68,8 @@ fn trial_profile(program: PathBuf) -> SandboxProfile {
         address_space_bytes: Some(512 * 1024 * 1024),
         cpu_time_secs: Some(5),
         open_files: Some(64),
+        max_processes: Some(64),
+        max_file_bytes: Some(1 << 20),
     })
 }
 

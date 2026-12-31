@@ -39,6 +39,9 @@ pub struct HostSupport {
     /// Whether the loopback interface of such a network namespace can be used,
     /// which the egress proxy needs (Linux).
     pub net_namespace: bool,
+    /// Whether a process limit (`RLIMIT_NPROC`) set in such a namespace
+    /// counts only the processes in it (Linux). Never for root.
+    pub nproc_per_namespace: bool,
     /// Whether seccomp-bpf filters can be installed and this crate knows the
     /// syscall numbers for the running architecture (Linux).
     pub seccomp: bool,
@@ -87,6 +90,14 @@ impl HostSupport {
                 } else {
                     "no unprivileged user namespaces".to_owned()
                 });
+                if self.user_namespaces {
+                    parts.push(if self.nproc_per_namespace {
+                        "process limit per namespace".to_owned()
+                    } else {
+                        "no process limit per namespace (not for root, and not before Linux 5.14)"
+                            .to_owned()
+                    });
+                }
                 parts.push(match &self.bubblewrap {
                     Some(b) => {
                         let state = match self.bubblewrap_runs {
@@ -124,6 +135,7 @@ pub fn probe_uncached() -> HostSupport {
             landlock_abi: crate::linux::landlock::abi_version(),
             user_namespaces: namespaces.namespaces,
             net_namespace: namespaces.loopback,
+            nproc_per_namespace: namespaces.namespaces && crate::linux::nproc::probe(),
             seccomp: crate::linux::seccomp::supported(),
             bubblewrap: first_executable(&BWRAP_PATHS),
             bubblewrap_runs: None,
@@ -141,6 +153,7 @@ pub fn probe_uncached() -> HostSupport {
             landlock_abi: None,
             user_namespaces: false,
             net_namespace: false,
+            nproc_per_namespace: false,
             seccomp: false,
             bubblewrap: None,
             bubblewrap_runs: None,
@@ -160,6 +173,7 @@ pub fn probe_uncached() -> HostSupport {
             landlock_abi: None,
             user_namespaces: false,
             net_namespace: false,
+            nproc_per_namespace: false,
             seccomp: false,
             bubblewrap: None,
             bubblewrap_runs: None,
@@ -255,6 +269,7 @@ mod tests {
             landlock_abi: Some(4),
             user_namespaces: false,
             net_namespace: false,
+            nproc_per_namespace: false,
             seccomp: true,
             bubblewrap: Some(PathBuf::from("/usr/bin/bwrap")),
             bubblewrap_runs: Some(false),

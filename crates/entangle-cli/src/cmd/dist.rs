@@ -84,6 +84,9 @@ pub(crate) fn check_policy_with(
     let validated = entangle_manifest::validate::validate(parsed)
         .map_err(|e| anyhow::anyhow!("{e}"))
         .context("the package's entangle.toml is not a valid plugin manifest")?;
+    entangle_manifest::limits::parse(text, validated.runtime)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+        .context("the package's entangle.toml is not a valid plugin manifest")?;
     let tier = validated.effective_tier as u8;
     if tier > max_tier {
         bail!(
@@ -972,9 +975,19 @@ mod tests {
     }
 
     fn package(k: &IdentityKeyPair, tier: u8, runtime: &str, artifact: &[u8]) -> VerifiedPackage {
+        package_with(k, tier, runtime, artifact, "")
+    }
+
+    fn package_with(
+        k: &IdentityKeyPair,
+        tier: u8,
+        runtime: &str,
+        artifact: &[u8],
+        extra: &str,
+    ) -> VerifiedPackage {
         let manifest = format!(
             "[plugin]\nid = \"{}/tool@0.1.0\"\nversion = \"0.1.0\"\ntier = {tier}\n\
-             runtime = \"{runtime}\"\ndescription = \"t\"\n\n[capabilities]\n",
+             runtime = \"{runtime}\"\ndescription = \"t\"\n\n[capabilities]\n{extra}",
             k.fingerprint_hex()
         );
         let bundle = sign_artifact(artifact, manifest.as_bytes(), k);
@@ -982,6 +995,7 @@ mod tests {
             manifest: manifest.into_bytes(),
             wasm: artifact.to_vec(),
             signature: toml::to_string(&bundle).unwrap().into_bytes(),
+            native: runtime == "native",
             ..PackageFiles::default()
         })
         .unwrap();
@@ -1112,6 +1126,16 @@ mod tests {
             .err()
             .unwrap();
         assert!(format!("{e:#}").contains("ENTANGLE-E0759"), "{e:#}");
+
+        // A `[limits]` table that no node would load.
+        for (table, ok) in [("max-processes = 4", true), ("max-processes = 0", false)] {
+            let table = format!("\n[limits]\n{table}\n");
+            let r = check_policy_with(package_with(&k, 5, "native", ELF, &table), 5, &[]);
+            assert_eq!(r.is_ok(), ok, "{table}");
+            if let Err(e) = r {
+                assert!(format!("{e:#}").contains("ENTANGLE-E0967"), "{e:#}");
+            }
+        }
 
         // A native executable shipped as a wasm plugin.
         let e = check_policy_with(package(&k, 1, "wasm", ELF), 5, &[], None)

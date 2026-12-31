@@ -18,6 +18,7 @@ use entangle_host::{
 };
 use entangle_ipc::{Bus, Topic};
 use entangle_manifest::lifecycle::Lifecycle;
+use entangle_manifest::limits::PluginLimits;
 use entangle_manifest::Runtime;
 use entangle_manifest::{loader::LoadError, validate::validate, ValidatedManifest};
 use entangle_observability::catalog::{self, names, PluginLabels};
@@ -930,7 +931,7 @@ impl Kernel {
         // ── Step 1: Manifest ─────────────────────────────────────────────────
         // Parse from the in-memory bytes (the same bytes step 2 hashes), not
         // from a second disk read that could observe a different file.
-        let (manifest, lifecycle) = parse_manifest(&pkg.manifest_bytes)?;
+        let (manifest, lifecycle, limits) = parse_manifest(&pkg.manifest_bytes)?;
         let plugin_id = manifest.plugin_id.clone();
         let effective_tier = manifest.effective_tier;
         let artifact_digest = blake3::hash(&pkg.bytes).to_hex().to_string();
@@ -1121,7 +1122,7 @@ impl Kernel {
                         .await
                         .map(|(p, migrated)| (p, Vec::new(), migrated)),
                     Runtime::Native => self
-                        .prepare_native(&plugin_id, &pkg, &grants)
+                        .prepare_native(&plugin_id, &pkg, &grants, &limits)
                         .map(|n| (PluginImpl::Native(Arc::new(n)), grants, false)),
                 }
             }
@@ -1619,12 +1620,14 @@ impl Kernel {
         plugin_id: &PluginId,
         pkg: &PluginPackage,
         grants: &[entangle_broker::GrantedCapability],
+        limits: &PluginLimits,
     ) -> Result<NativePlugin, RuntimeError> {
         Ok(NativePlugin::prepare(
             plugin_id,
             &pkg.bytes,
             Some(&pkg.dir),
             grants,
+            limits,
             &self.config.native,
         )?)
     }
@@ -2546,7 +2549,9 @@ fn verify_cosign(
 ///
 /// The kernel deliberately parses the same in-memory bytes whose hash is
 /// checked against the signature bundle, instead of re-reading the file.
-fn parse_manifest(bytes: &[u8]) -> Result<(ValidatedManifest, Lifecycle), RuntimeError> {
+fn parse_manifest(
+    bytes: &[u8],
+) -> Result<(ValidatedManifest, Lifecycle, PluginLimits), RuntimeError> {
     let text = std::str::from_utf8(bytes).map_err(|_| {
         RuntimeError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -2557,7 +2562,8 @@ fn parse_manifest(bytes: &[u8]) -> Result<(ValidatedManifest, Lifecycle), Runtim
         toml::from_str(text).map_err(|e| RuntimeError::Manifest(LoadError::Parse(e)))?;
     let manifest = validate(raw)?;
     let lifecycle = entangle_manifest::lifecycle::parse(text, manifest.runtime)?;
-    Ok((manifest, lifecycle))
+    let limits = entangle_manifest::limits::parse(text, manifest.runtime)?;
+    Ok((manifest, lifecycle, limits))
 }
 
 /// Records one one-shot invocation's metrics exactly once: from

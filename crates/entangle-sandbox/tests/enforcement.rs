@@ -551,6 +551,7 @@ async fn grants_are_not_redirected_through_symbolic_links() {
                 landlock_scopes: false,
                 no_new_privs: false,
                 network: NetworkIsolation::Denied,
+                nproc: false,
             };
             assert!(
                 matches!(

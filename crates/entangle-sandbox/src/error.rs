@@ -78,6 +78,19 @@ pub enum SandboxError {
     #[error(transparent)]
     Egress(#[from] crate::egress::EgressError),
 
+    /// ENTANGLE-E0969: the group that limits this invocation could not be
+    /// made, limited or read. Nothing was started, or it was killed.
+    #[error(
+        "ENTANGLE-E0969: cannot use a cgroup for this invocation: {step}: {source}. It was not \
+         started, or was killed, because its limits would not hold"
+    )]
+    Cgroup {
+        /// What failed.
+        step: &'static str,
+        /// Underlying error.
+        source: std::io::Error,
+    },
+
     /// ENTANGLE-E0706: building the seccomp filter failed.
     #[error("ENTANGLE-E0706: seccomp filter: {0}")]
     Seccomp(String),
@@ -92,6 +105,28 @@ pub enum SupervisorError {
     Timeout {
         /// The deadline that elapsed.
         timeout_ms: u64,
+    },
+
+    /// ENTANGLE-E0968: the processes of the plugin used up their processor
+    /// time together; all of them were killed.
+    #[error(
+        "ENTANGLE-E0968: native plugin used up its {limit_secs}s of processor time \
+         (all its processes were killed)"
+    )]
+    CpuTime {
+        /// The limit.
+        limit_secs: u64,
+    },
+
+    /// ENTANGLE-E0991: the kernel killed the plugin at its memory limit.
+    #[error(
+        "ENTANGLE-E0991: native plugin reached its memory limit of {} MiB for all its \
+         processes together and was killed",
+        limit_bytes >> 20
+    )]
+    Memory {
+        /// The limit.
+        limit_bytes: u64,
     },
 
     /// ENTANGLE-E0721: the plugin announced a response larger than the cap.

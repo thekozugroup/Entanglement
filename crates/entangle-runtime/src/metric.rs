@@ -229,6 +229,8 @@ impl MetricRegistry {
                 "{plugin_id} is not a wasm component; metrics run in the wasm sandbox"
             )));
         }
+        entangle_manifest::limits::parse(text, manifest_v.runtime)
+            .map_err(|e| load_err(format!("manifest: {e}")))?;
         if manifest_v.effective_tier > Tier::Sandboxed || !manifest_v.capabilities.is_empty() {
             return Err(load_err(format!(
                 "{plugin_id} declares tier {} with {} capabilities; a metric runs at tier 2 \

@@ -88,7 +88,7 @@ impl Kernel {
         // The manifest alone first: this answer is asked for again and again,
         // and the artifact can be large.
         let manifest_bytes = read_package_file(&dir.join("entangle.toml"), MAX_MANIFEST_BYTES)?;
-        let (manifest, _) = parse_manifest(&manifest_bytes)?;
+        let (manifest, ..) = parse_manifest(&manifest_bytes)?;
         if self.plugins.read().contains_key(&manifest.plugin_id) {
             return done(NotNow("it is loaded"));
         }

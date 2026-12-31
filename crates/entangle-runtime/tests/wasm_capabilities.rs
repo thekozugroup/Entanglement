@@ -117,7 +117,7 @@ async fn operator_denied_capability_loads_without_it_and_revocation_applies() {
             .clone()
     };
     assert!(
-        matches!(state("storage.local"), GrantState::Granted { ref grant_ids } if grant_ids.len() == 1),
+        matches!(state("storage.local"), GrantState::Granted { ref grants } if grants.len() == 1),
         "{report:?}"
     );
     assert!(

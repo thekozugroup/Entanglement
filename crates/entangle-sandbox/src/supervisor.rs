@@ -5,7 +5,9 @@
 //! child a short grace period to exit → kill its process group. The whole
 //! exchange is bounded by a deadline; on expiry the process group is killed
 //! with `SIGKILL`, as it is when the invocation future is dropped before it
-//! completes. stderr is read concurrently and forwarded line by line to
+//! completes. With a group ([`crate::cgroup`]) every process in it is killed as
+//! well, whatever process group it is in, and the exchange also ends when they
+//! used up their processor time together. stderr is read concurrently and forwarded line by line to
 //! `tracing` (target `entangle::native`), bounded in volume, with the last
 //! few lines kept for error messages.
 
@@ -17,6 +19,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 
+use crate::cgroup::InvocationGroup;
 use crate::error::SupervisorError;
 use crate::frame;
 
@@ -85,6 +88,17 @@ impl Supervisor {
         cmd: std::process::Command,
         input: &[u8],
     ) -> Result<Vec<u8>, SupervisorError> {
+        self.invoke_in(cmd, input, None).await
+    }
+
+    /// [`Supervisor::invoke`] for a command that enters `cgroup` (it was made
+    /// with [`InvocationGroup::entry`]). The group ends with the invocation.
+    pub async fn invoke_in(
+        &self,
+        cmd: std::process::Command,
+        input: &[u8],
+        cgroup: Option<InvocationGroup>,
+    ) -> Result<Vec<u8>, SupervisorError> {
         if input.len() > self.limits.max_input_bytes {
             return Err(SupervisorError::InputTooLarge {
                 limit: self.limits.max_input_bytes,
@@ -104,6 +118,9 @@ impl Supervisor {
         let deadline = tokio::time::Instant::now() + self.limits.timeout;
         let mut child = cmd.spawn().map_err(SupervisorError::Spawn)?;
         let pid = child.id();
+        // A local that is declared after `child`, so on cancellation the
+        // group ends before `child` is dropped.
+        let cgroup = cgroup;
         // Declared after `child`, so on cancellation it drops first, while
         // the leader is still unreaped and its group id cannot be reused.
         let mut group = GroupKill { pid, armed: true };
@@ -115,7 +132,7 @@ impl Supervisor {
             .map(|err| tokio::spawn(forward_stderr(err, self.label.clone(), Arc::clone(&tail))));
 
         let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            kill_group(pid);
+            end(pid, cgroup.as_ref());
             return Err(SupervisorError::Io(std::io::Error::other(
                 "child stdio was not captured",
             )));
@@ -157,22 +174,44 @@ impl Supervisor {
             }
         };
 
-        let outcome = tokio::time::timeout_at(deadline, exchange).await;
-        let result = match outcome {
-            Err(_elapsed) => {
-                kill_group(pid);
-                let _ = child.kill().await;
-                Err(SupervisorError::Timeout {
+        let cpu_exceeded = async {
+            match &cgroup {
+                Some(g) => g.cpu_exceeded().await,
+                None => std::future::pending().await,
+            }
+        };
+        let outcome = tokio::select! {
+            r = tokio::time::timeout_at(deadline, exchange) => match r {
+                Err(_elapsed) => Err(SupervisorError::Timeout {
                     timeout_ms: u64::try_from(self.limits.timeout.as_millis()).unwrap_or(u64::MAX),
-                })
-            }
-            Ok(Err(e)) => {
-                kill_group(pid);
+                }),
+                Ok(r) => r,
+            },
+            r = cpu_exceeded => Err(match (r, &cgroup) {
+                (Err(e), _) => e.into(),
+                (Ok(()), g) => cpu_time(g.as_ref()),
+            }),
+        };
+        let result = match outcome {
+            Err(e) => {
+                // An answer that breaks off can be what is left of a plugin
+                // that the kernel ended at a limit. Only its exit status and
+                // its group tell, so there is nothing to wait for without one.
+                let broken = cgroup.is_some()
+                    && matches!(e, SupervisorError::Protocol(_) | SupervisorError::Io(_));
+                let killed = broken && self.exits_killed(&mut child, deadline).await;
+                end(pid, cgroup.as_ref());
                 let _ = child.kill().await;
-                Err(e)
+                group.armed = false;
+                let limit = if broken {
+                    limit_reached(cgroup.as_ref(), killed)
+                } else {
+                    None
+                };
+                Err(limit.unwrap_or(e))
             }
-            Ok(Ok(Exchange::Response(payload))) => {
-                self.reap(&mut child, pid, deadline).await;
+            Ok(Exchange::Response(payload)) => {
+                self.reap(&mut child, pid, cgroup.as_ref(), deadline).await;
                 // The leader is gone and its group killed, so stderr reaches
                 // EOF at once: let the forwarder finish, so what the plugin
                 // printed is in the log (and `entangle logs`) by the time the
@@ -186,9 +225,10 @@ impl Supervisor {
                     Err(p) => Err(SupervisorError::Protocol(p)),
                 }
             }
-            Ok(Ok(Exchange::NoResponse)) => {
-                let status = self.reap(&mut child, pid, deadline).await;
+            Ok(Exchange::NoResponse) => {
+                let (status, killed) = self.reap(&mut child, pid, cgroup.as_ref(), deadline).await;
                 group.armed = false;
+                let limit = limit_reached(cgroup.as_ref(), killed);
                 if let Some(task) = stderr_task {
                     let _ = tokio::time::timeout(Duration::from_millis(500), task).await;
                 }
@@ -196,42 +236,59 @@ impl Supervisor {
                     .lock()
                     .map(|t| t.iter().cloned().collect::<Vec<_>>().join(" | "))
                     .unwrap_or_default();
-                return Err(SupervisorError::NoResponse {
+                Err(limit.unwrap_or(SupervisorError::NoResponse {
                     status,
                     stderr_tail: if stderr_tail.is_empty() {
                         "(none)".to_owned()
                     } else {
                         stderr_tail
                     },
-                });
+                }))
             }
         };
         // Every branch above has reaped the leader after killing its group;
         // from here its pid (and group id) may be reused.
         group.armed = false;
+        if let Some(g) = cgroup {
+            g.close().await;
+        }
         result
     }
 
-    /// Wait (bounded) for the child to exit, then kill its process group so
-    /// no descendant outlives the invocation. Returns the rendered status.
+    /// How long the child may still run after the exchange is over.
+    fn grace_end(&self, deadline: tokio::time::Instant) -> tokio::time::Instant {
+        (tokio::time::Instant::now() + self.limits.exit_grace).min(deadline)
+    }
+
+    /// Wait (bounded) for the child to exit by itself. Whether somebody else
+    /// ended it with `SIGKILL`.
+    async fn exits_killed(&self, child: &mut Child, deadline: tokio::time::Instant) -> bool {
+        tokio::time::timeout_at(self.grace_end(deadline), child.wait())
+            .await
+            .is_ok_and(|r| r.is_ok_and(by_sigkill))
+    }
+
+    /// Wait (bounded) for the child to exit, then kill its process group and
+    /// `cgroup` so no descendant outlives the invocation. Returns the rendered
+    /// status, and whether somebody else ended the child with `SIGKILL`.
     async fn reap(
         &self,
         child: &mut Child,
         pid: Option<u32>,
+        cgroup: Option<&InvocationGroup>,
         deadline: tokio::time::Instant,
-    ) -> String {
-        let grace_end = (tokio::time::Instant::now() + self.limits.exit_grace).min(deadline);
-        match tokio::time::timeout_at(grace_end, child.wait()).await {
+    ) -> (String, bool) {
+        match tokio::time::timeout_at(self.grace_end(deadline), child.wait()).await {
             Ok(Ok(status)) => {
                 // The leader is reaped; sweep descendants still in its group.
                 // (The group id cannot be reused until every member is gone,
                 // and the window is two consecutive syscalls.)
-                kill_group(pid);
-                status.to_string()
+                end(pid, cgroup);
+                (status.to_string(), by_sigkill(status))
             }
             Ok(Err(e)) => {
-                kill_group(pid);
-                format!("wait failed: {e}")
+                end(pid, cgroup);
+                (format!("wait failed: {e}"), false)
             }
             Err(_) => {
                 tracing::warn!(
@@ -239,11 +296,12 @@ impl Supervisor {
                     plugin = %self.label,
                     "plugin did not exit after answering; killing its process group"
                 );
-                kill_group(pid);
-                match child.wait().await {
+                end(pid, cgroup);
+                let status = match child.wait().await {
                     Ok(s) => format!("{s} (killed after grace period)"),
                     Err(e) => format!("wait failed: {e}"),
-                }
+                };
+                (status, false)
             }
         }
     }
@@ -363,6 +421,53 @@ impl Drop for GroupKill {
             kill_group(self.pid);
         }
     }
+}
+
+fn by_sigkill(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        status.signal() == Some(libc::SIGKILL)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
+    }
+}
+
+/// Kill everything that belongs to the invocation.
+fn end(pid: Option<u32>, cgroup: Option<&InvocationGroup>) {
+    kill_group(pid);
+    if let Some(g) = cgroup {
+        g.kill();
+    }
+}
+
+fn cpu_time(cgroup: Option<&InvocationGroup>) -> SupervisorError {
+    SupervisorError::CpuTime {
+        limit_secs: cgroup.and_then(|g| g.limits().cpu_time_secs).unwrap_or(0),
+    }
+}
+
+/// The memory limit of the group, if the kernel ended a process at it. Read
+/// before the group is removed.
+fn memory_reached(cgroup: Option<&InvocationGroup>) -> Option<SupervisorError> {
+    let g = cgroup.filter(|g| g.oom_kills() > 0)?;
+    Some(SupervisorError::Memory {
+        limit_bytes: g.limits().memory_bytes.unwrap_or(0),
+    })
+}
+
+/// The limit that ended a plugin which gave no whole answer, as far as its group can
+/// tell. `killed`: the kernel, or somebody else, ended it with `SIGKILL`.
+fn limit_reached(cgroup: Option<&InvocationGroup>, killed: bool) -> Option<SupervisorError> {
+    memory_reached(cgroup).or_else(|| {
+        // The kernel's own limit for one process is the same number of
+        // seconds, so it can end a plugin before `cpu_exceeded` looks again.
+        let g = cgroup.filter(|g| killed && g.cpu_used_up())?;
+        Some(cpu_time(Some(g)))
+    })
 }
 
 /// `SIGKILL` the process group led by `pid` (no-op without a pid).

@@ -125,6 +125,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         .telemetry
         .otel_config()
         .context("[telemetry.otlp] is invalid")?;
+    cfg.native.check()?;
     // The buffers behind `entangle logs` / `entangle trace task` exist from
     // the first log line on, and are fed whether or not OTLP export is on.
     let log_hub = entangle_observability::logs::LogHub::new(
@@ -220,7 +221,10 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         .context("startup policy check failed (spec §11 #16)")?;
 
     // ── 3. Build kernel ───────────────────────────────────────────────────────
-    let kernel_cfg = config::kernel_config(&cfg, &config_dir);
+    let mut kernel_cfg = config::kernel_config(&cfg, &config_dir);
+    // Tries a group in a child process, once. This daemon owns its state
+    // directory by now, so the groups of a dead one can be removed.
+    kernel_cfg.native.groups = entangle_runtime::os_sandbox::cgroup::discover();
     if cfg.security.allow_unsandboxed_native {
         tracing::warn!(
             "[security] allow_unsandboxed_native = true: native plugins run with less isolation \
