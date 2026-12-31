@@ -210,3 +210,20 @@ fn test_swapped_manifest_hash_bad_signature() {
         "expected BadSignature, got {err}"
     );
 }
+
+/// `Keyring::load` refuses an entry whose key has another fingerprint. A
+/// keyring built in memory does not go through it, so the check is made at the
+/// lookup too: otherwise one publisher's key signs as another publisher.
+#[test]
+fn a_key_under_another_publishers_fingerprint_verifies_nothing() {
+    let (victim, signer) = (IdentityKeyPair::generate(), IdentityKeyPair::generate());
+    let mut kr = Keyring::new();
+    kr.add(TrustEntry {
+        public_key: *signer.public().as_bytes(),
+        ..make_entry(&victim, "victim")
+    });
+    let mut bundle = sign_artifact(b"artifact", MANIFEST, &signer);
+    bundle.publisher_fingerprint = victim.fingerprint();
+    let err = verify_artifact(b"artifact", MANIFEST, &bundle, &kr).unwrap_err();
+    assert!(matches!(err, VerificationError::UnknownPublisher), "{err}");
+}
