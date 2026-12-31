@@ -4,6 +4,7 @@ use entangle_signing::{
     artifact::{sign_artifact, verify_artifact, VerificationError},
     keypair::IdentityKeyPair,
     keyring::{Keyring, TrustEntry},
+    package_io::PackageFileError,
     revocation::RevocationSet,
 };
 
@@ -162,6 +163,23 @@ fn test_unsupported_algorithm() {
     );
     // The name comes from the package: it is quoted.
     assert!(err.to_string().ends_with(r#": "rsa\npss""#), "{err}");
+}
+
+// Text from a package cannot add a line to the error.
+#[test]
+fn errors_quote_text_from_the_package() {
+    let mismatch = VerificationError::PublisherMismatch {
+        manifest_publisher: "a\nb".to_owned(),
+        signer_fingerprint: "00".to_owned(),
+    };
+    let malformed = PackageFileError::MalformedSignature {
+        path: "plugin.wasm.sig".into(),
+        reason: "a\nb".to_owned(),
+    };
+    for text in [mismatch.to_string(), malformed.to_string()] {
+        assert!(text.contains(r#""a\nb""#), "{text}");
+        assert_eq!(text.lines().count(), 1, "{text}");
+    }
 }
 
 // Test 8: deterministic fingerprint from a known seed.
