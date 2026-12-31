@@ -301,6 +301,21 @@ impl std::fmt::Debug for EgressChild {
     }
 }
 
+/// Refuse (`ENTANGLE-E0673`) a child that has no proxy although its plan
+/// needs one, or one of the wrong kind: a mistake must not open the network.
+pub(crate) fn check(
+    expected: Option<EgressMode>,
+    egress: Option<&EgressChild>,
+) -> Result<(), EgressError> {
+    let mode = egress.map(EgressChild::mode);
+    if mode == expected {
+        return Ok(());
+    }
+    Err(EgressError::Setup(format!(
+        "the plan needs a proxy in mode {expected:?} and got {mode:?}"
+    )))
+}
+
 /// Start a proxy. Call it inside a tokio runtime. The proxy ends when the
 /// returned [`EgressProxy`] is dropped.
 pub fn start(

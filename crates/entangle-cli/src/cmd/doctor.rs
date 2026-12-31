@@ -518,10 +518,13 @@ fn check_sandbox_trial(policy: entangle_runtime::os_sandbox::Policy) -> CheckRes
 
 /// What `entangle agent run` would engage on the agent subprocess here
 /// (spec §8.2). A different profile from the native-plugin one above: an
-/// agent keeps the network, the terminal and the user's environment.
+/// agent keeps the terminal and the user's environment.
 fn check_agent_sandbox() -> CheckResult {
     const NAME: &str = "agent sandbox";
-    agent_sandbox_result(NAME, &super::agent_sandbox::host_plan())
+    agent_sandbox_result(
+        NAME,
+        &super::agent_sandbox::host_plan(entangle_sandbox::AgentAccess::default()),
+    )
 }
 
 fn agent_sandbox_result(name: &'static str, plan: &entangle_sandbox::AgentPlan) -> CheckResult {

@@ -154,6 +154,9 @@ install = false            # written by `entangle wrapper enable|disable` (§15)
 [plugins]
 disabled = []              # written by a `max_tier_allowed` lowering (§16)
 
+[agent]
+allow_hosts = []           # e.g. ["registry.npmjs.org:443"]; see agents.md
+
 [scheduler]                # daemon-only; see §11, §20
 spot_check_probability = 0.01     # default 0.01 (spec §7.5: 1 %); 0 disables
 spot_check_max_concurrent = 4     # default 4
@@ -191,6 +194,7 @@ service_name = "entangled"
 | `[security]` | `allow_unsandboxed_native` | bool | `false` | Run native (tier 4–5) plugins where the host cannot isolate them as they need. Off: a plugin is refused on a host with **no** OS sandbox primitive (`ENTANGLE-E0700`), on one that cannot take the network away (`ENTANGLE-E0701`), and, if it has `net.lan` or `net.wan`, on one that cannot limit it to the granted destinations (`ENTANGLE-E0672`). The layers that the host has are engaged in any case. See §12. |
 | `[security]` | `deny_capabilities` | array of strings | `[]` | Capabilities the broker never grants to any plugin, whatever its manifest declares (spec §4.5): exact keys (`"net.wan"`, `"storage.share.photos"`, `"custom.telemetry"`), family prefixes (`"net.*"`, `"storage.*"`, `"storage.share.*"`, `"compute.*"`, `"custom.*"`) or `"*"`. A plugin that declares a denied capability **still loads, without it**; see §18. An invalid pattern (e.g. `"net.wann"`) is a startup error, `ENTANGLE-E0126`. Omitted from the file the CLI writes when empty. |
 | `[wrappers]` | `install` | bool | `false` | Opt-in record for the shell shim. `entangle wrapper enable` sets `true`, `disable` sets `false`; setting `false` by hand silences an installed shim at once (it checks this key whenever an agent host is launched outside a session). The daemon ignores it. See §15. |
+| `[agent]` | `allow_hosts` | array of `host[:port]` | `[]` | Hosts that every session of `entangle agent run` may reach besides the gateway and the API hosts of the agent; see [agents.md](agents.md#the-network-of-a-session). Read by the CLI when a session starts; the daemon ignores it. Omitted from the file the CLI writes when empty. A daemon older than this key refuses a file with an `[agent]` section: remove the section before a downgrade. |
 | `[plugins]` | `disabled` | array of strings | `[]` | Plugin ids the kernel refuses to load (`ENTANGLE-E0759`): written by a tier-ceiling lowering (§16) and by `entangle plugins disable <id>`; `entangle plugins enable <id>` removes an id. Honoured by the daemon (re-read before every `plugins load`, no restart needed) and by the CLI's `--allow-local` kernel. |
 | `[trust]` | `require_cosign`, `cosign_identity`, `cosign_issuer`, `cosign_program` | bool, regular expression, regular expression, name or absolute path | `false`, unset, unset, `cosign` | Refuse plugins without a cosign signature by that identity and issuer; see "Requiring cosign signatures on plugins" in §21 |
 
@@ -201,8 +205,8 @@ Notes:
   writing anything, and says whether the change applies on `entangle config
   reload` or at the next daemon start. `entangle config get` lists every key
   with its current value.
-- The `[node]`, `[mesh]`, `[security]` (including `deny_capabilities`), `[wrappers]`
-  and `[plugins]` sections are **field-for-field shared** with the CLI's own
+- The `[node]`, `[mesh]`, `[security]` (including `deny_capabilities`), `[wrappers]`,
+  `[plugins]` and `[agent]` sections are **field-for-field shared** with the CLI's own
   config schema (`crates/entangle-cli/src/config.rs`), which is what
   actually writes the file (via `entangle init`, `entangle mesh
   trust`/`untrust`, `entangle wrapper`, `entangle security`). A round-trip
@@ -307,13 +311,13 @@ whether a native plugin with `net.lan` or `net.wan` is limited to the
 destinations it was granted, and **warns** when it would be refused or could
 reach more (§12). `agent sandbox` (after `sandbox trial`) reports
 what `entangle agent run` would engage on an agent subprocess on this host —
-the Landlock filesystem allowlist, the seccomp socket filter and
-`no_new_privs` — and always states that network egress is not restricted. It
+the Landlock filesystem allowlist, the network namespace, the seccomp socket
+filter and `no_new_privs` — and what limits its network. It
 **warns** when the filesystem cannot be confined (no Landlock: agents can
 then read and write every file you can) or when isolation is reduced
-(Landlock below ABI 6 or below ABI 3, no seccomp). It names what Landlock
-does not restrict at the running ABI, and that local Unix sockets stay
-reachable: the agent sandbox is defence in depth, not a containment boundary. See [agents.md](agents.md#the-os-sandbox).
+(Landlock below ABI 6 or below ABI 3, no seccomp, no network namespace). It names
+what is not restricted: the agent sandbox is defence in depth, not a
+containment boundary. See [agents.md](agents.md#the-os-sandbox).
 `daemon-user` (after `daemon-version-match`) shows the user that owns the
 daemon's socket and **warns** if it is root: the daemon does not drop
 privileges, so run it as a user of its own. The daemon logs the same warning
@@ -473,7 +477,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0675` | Your own proxy (`HTTPS_PROXY`, `ALL_PROXY`, `HTTP_PROXY`) cannot be used for an agent session: only `http://` proxies are supported — see [agents.md](agents.md) |
 | `ENTANGLE-E0676` | A native plugin or agent asked for a destination that it was not granted. The program gets this text with HTTP status 403, or SOCKS5 reply 2; for a plugin the daemon also logs it |
 | `ENTANGLE-E0677` | The destination is allowed, but its name was not resolved or no connection was made (HTTP status 502, SOCKS5 reply 4) |
-| `ENTANGLE-E0680`–`E0691` | Agent sessions, continued (range E0680–E0699) — see [agents.md](agents.md): `--require-sandbox` on a host that cannot engage every sandbox layer — Landlock ABI ≥ 3, seccomp, `no_new_privs` (E0680), the agent sandbox could not be prepared (E0681), an unusable sandbox path (E0682), a sandboxed session whose project directory would expose the home directory, credentials or `~/.entangle` (E0683), a new or changed user-level MCP server without consent — `--trust-new-servers` (E0684), the daemon cannot be reached for `--entangle-tools` (E0685), no such plugin tool or bad tool arguments (E0686), the built-in server name `entangle` is already used by a configured server (E0687), a plugin invocation through the gateway failed (E0688), an agent whose adapter is deferred — Aider, Cline, Continue (E0689), the audit file of the session cannot be created (E0691). E0690 and E0692–E0699 are unassigned. |
+| `ENTANGLE-E0680`–`E0691` | Agent sessions, continued (range E0680–E0699) — see [agents.md](agents.md): `--require-sandbox` on a host that cannot engage every sandbox layer — Landlock ABI ≥ 3, seccomp, `no_new_privs`, a network namespace unless `--net open` (E0680), the agent sandbox could not be prepared (E0681), an unusable sandbox path (E0682), a sandboxed session whose project directory would expose the home directory, credentials or `~/.entangle` (E0683), a new or changed user-level MCP server, or an agent configuration that has become a symbolic link to another file, without consent — `--trust-new-servers` (E0684), the daemon cannot be reached for `--entangle-tools` (E0685), no such plugin tool or bad tool arguments (E0686), the built-in server name `entangle` is already used by a configured server (E0687), a plugin invocation through the gateway failed (E0688), an agent whose adapter is deferred — Aider, Cline, Continue (E0689), the audit file of the session cannot be created (E0691). E0690 and E0692–E0699 are unassigned. |
 | `ENTANGLE-E0630`, `E0640` | Retired `NotImplemented` codes for `mesh.iroh` and `mesh.tailscale`; both transports are implemented. |
 | `ENTANGLE-E0651`–`E0654` | OTLP trace export: invalid `[telemetry.otlp]` endpoint (E0651; `https://` is not supported), empty `service_name` (E0652), an out-of-range exporter setting (E0653), the export thread could not start (E0654). `E0650` is retired. See §14. |
 | `ENTANGLE-E0655`–`E0657` | Metrics endpoint: `[metrics] listen` is not an `ip:port` (E0655), a non-loopback `listen` without `allow_non_loopback = true` (E0656), the socket could not be bound (E0657). See §14. |

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use tokio::io::{copy_bidirectional_with_sizes, AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::task::{JoinHandle, JoinSet};
@@ -319,17 +319,76 @@ async fn accept_gateway(gateway: Option<&(TcpListener, u16)>) -> std::io::Result
 
 /// Copy between a connection to the gateway port in the namespace and the
 /// gateway itself, which checks its own bearer token.
-async fn forward(mut client: TcpStream, port: u16) {
-    if let Ok(mut gateway) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await {
+async fn forward(client: TcpStream, port: u16) {
+    if let Ok(gateway) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await {
         let _ = gateway.set_nodelay(true);
-        relay(&mut client, &mut gateway).await;
+        relay(client, gateway).await;
     }
 }
 
+/// Which side ended a direction of a connection.
+enum End {
+    /// The reader has nothing more to send.
+    Finished,
+    ReadFailed,
+    WriteFailed,
+}
+
+/// Copy until the reader ends or a side fails.
+async fn copy(
+    mut from: impl tokio::io::AsyncRead + Unpin,
+    mut to: impl tokio::io::AsyncWrite + Unpin,
+) -> End {
+    let mut buf = vec![0u8; BUFFER];
+    loop {
+        match from.read(&mut buf).await {
+            Ok(0) => {
+                let _ = to.shutdown().await;
+                return End::Finished;
+            }
+            Ok(n) => {
+                if to.write_all(&buf[..n]).await.is_err() {
+                    return End::WriteFailed;
+                }
+            }
+            Err(_) => return End::ReadFailed,
+        }
+    }
+}
+
+/// Copy in both directions until both have ended.
+///
+/// A server may answer and close while the client still sends, as the gateway
+/// does with a request that is too large. The client gets that answer: the
+/// other direction is copied to its end before the connection is closed.
+///
 /// No idle timeout: the answer of a model pauses for minutes. The connection
 /// ends with either side or with the proxy.
-async fn relay(client: &mut TcpStream, server: &mut TcpStream) {
-    let _ = copy_bidirectional_with_sizes(client, server, BUFFER, BUFFER).await;
+async fn relay(mut client: TcpStream, mut server: TcpStream) {
+    {
+        let (client_read, client_write) = client.split();
+        let (server_read, server_write) = server.split();
+        let up = copy(client_read, server_write);
+        let down = copy(server_read, client_write);
+        tokio::pin!(up, down);
+        let (mut up_open, mut down_open) = (true, true);
+        while up_open || down_open {
+            tokio::select! {
+                end = &mut up, if up_open => {
+                    if matches!(end, End::ReadFailed) {
+                        return;
+                    }
+                    up_open = false;
+                }
+                end = &mut down, if down_open => match end {
+                    End::Finished => down_open = false,
+                    End::ReadFailed => break,
+                    End::WriteFailed => return,
+                }
+            }
+        }
+    }
+    close(client).await;
 }
 
 /// How to answer the client.
@@ -393,7 +452,7 @@ async fn serve(shared: &Shared, stream: TcpStream) {
     {
         return;
     }
-    relay(&mut client, &mut server).await;
+    relay(client, server).await;
 }
 
 /// Close a connection after a last answer. Bytes that the client still sends
@@ -402,16 +461,10 @@ async fn serve(shared: &Shared, stream: TcpStream) {
 async fn close(mut stream: TcpStream) {
     let _ = stream.shutdown().await;
     let drain = async {
-        let mut left = 64 * 1024usize;
-        let mut buf = [0u8; 4096];
-        while let Ok(n @ 1..) = stream.read(&mut buf).await {
-            left = left.saturating_sub(n);
-            if left == 0 {
-                break;
-            }
-        }
+        let mut buf = vec![0u8; BUFFER];
+        while matches!(stream.read(&mut buf).await, Ok(1..)) {}
     };
-    let _ = timeout(Duration::from_secs(1), drain).await;
+    let _ = timeout(Duration::from_secs(2), drain).await;
 }
 
 /// Read what the client wants. `Ok(None)`: it was answered already. An inner

@@ -78,6 +78,16 @@ pub struct FoundServer {
     pub section: Option<String>,
 }
 
+/// The file whose settings a session takes over: its text, apart from the MCP
+/// servers, goes into the session config, which the agent can read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopiedFile {
+    /// Its path as the agent knows it.
+    pub path: Utf8PathBuf,
+    /// The file that was read: `path` without symbolic links.
+    pub target: Utf8PathBuf,
+}
+
 /// A configuration file as it was when the session started, to tell at the
 /// end whether it changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,16 +99,34 @@ pub struct Original {
     /// The agent rewrites this file itself on every run (Claude Code's
     /// `~/.claude.json`): only its MCP servers are compared and kept.
     pub mcp_only: bool,
+    /// Where the path led to, when it was a symbolic link.
+    pub link: Option<Utf8PathBuf>,
 }
 
 impl Original {
     /// Read `path` (a missing file has no bytes).
     pub fn read(path: &Utf8Path, mcp_only: bool) -> Result<Self, AdapterError> {
-        Ok(Self {
-            path: path.to_owned(),
-            bytes: read_optional(path)?.unwrap_or_default(),
+        Ok(Self::of(
+            path.to_owned(),
+            read_optional(path)?.unwrap_or_default(),
             mcp_only,
-        })
+        ))
+    }
+
+    /// `path` with the bytes that were read from it.
+    pub fn of(path: Utf8PathBuf, bytes: Vec<u8>, mcp_only: bool) -> Self {
+        Self {
+            link: link_target(&path),
+            path,
+            bytes,
+            mcp_only,
+        }
+    }
+
+    /// The same file as it is now. One that cannot be read counts as empty.
+    pub(crate) fn now(&self) -> Self {
+        let bytes = read_optional(&self.path).ok().flatten();
+        Self::of(self.path.clone(), bytes.unwrap_or_default(), self.mcp_only)
     }
 
     /// What of the file is compared and kept: all of it, or its MCP
@@ -125,6 +153,9 @@ pub struct Discovery {
     pub notes: Vec<String>,
     /// The configuration the session config is generated from.
     pub session_source: Snapshot,
+    /// The user's file of which `session_source` holds more than the MCP
+    /// servers, if there is one.
+    pub copied: Option<CopiedFile>,
     /// The user's files that were read.
     pub originals: Vec<Original>,
     /// User-level servers that are declared but not served now (disabled, or
@@ -133,21 +164,38 @@ pub struct Discovery {
     pub dormant: BTreeSet<(Utf8PathBuf, Option<String>, String)>,
 }
 
+/// Largest configuration file that is read. Claude Code keeps the history of
+/// every project in its state file.
+const MAX_FILE: u64 = 64 * 1024 * 1024;
+
 /// The bytes of `path`, or `None` when it does not exist. Any other failure
-/// is an error: a server in an unreadable file would go unnoticed.
+/// is an error: a server in an unreadable file would go unnoticed. The agent
+/// can write some of these files, so anything but a regular file is refused:
+/// reading a FIFO would never end.
 pub(crate) fn read_optional(path: &Utf8Path) -> Result<Option<Vec<u8>>, AdapterError> {
-    match std::fs::read(path) {
-        Ok(b) => Ok(Some(b)),
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(None)
+    Ok(read_copied(path)?.map(|(bytes, _)| bytes))
+}
+
+/// Like [`read_optional`], for a file whose text goes into the session
+/// config.
+pub(crate) fn read_copied(path: &Utf8Path) -> Result<Option<(Vec<u8>, CopiedFile)>, AdapterError> {
+    let bad = |e: String| AdapterError::Io(format!("{path}: {e}"));
+    match entangle_fsutil::read_resolved(path.as_std_path(), MAX_FILE) {
+        Ok(None) => Ok(None),
+        Ok(Some((contents, target))) => {
+            let target = Utf8PathBuf::from_path_buf(target)
+                .map_err(|p| bad(format!("leads to the non-UTF-8 path {}", p.display())))?;
+            let path = path.to_owned();
+            Ok(Some((contents.bytes, CopiedFile { path, target })))
         }
-        Err(e) => Err(AdapterError::Io(format!("{path}: {e}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => Ok(None),
+        Err(e) => Err(bad(e.to_string())),
     }
+}
+
+/// Where `path` leads to, when it is a symbolic link.
+fn link_target(path: &Utf8Path) -> Option<Utf8PathBuf> {
+    Utf8PathBuf::from_path_buf(std::fs::read_link(path).ok()?).ok()
 }
 
 /// The JSON object in `path`, or `None` when the file does not exist or is
@@ -313,6 +361,7 @@ mod tests {
             path: "/h/.claude.json".into(),
             bytes: text.into(),
             mcp_only: true,
+            link: None,
         };
         let a = original(r#"{"numStartups":1,"projects":{"/p":{"mcpServers":{"x":{}}},"/q":{}}}"#);
         let b = original(r#"{"numStartups":2,"projects":{"/p":{"mcpServers":{"x":{}},"n":1}}}"#);

@@ -687,6 +687,43 @@ async fn requests_that_are_too_long_or_never_end() {
     assert_eq!(reply, "");
 }
 
+/// A server that answers and closes while the client is still sending: the
+/// client reads the answer, not a reset.
+#[tokio::test]
+async fn an_early_answer_arrives() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut some = [0u8; 1024];
+            s.read_exact(&mut some).await.unwrap();
+            s.write_all(b"too large").await.unwrap();
+        }
+    });
+    let names = Names::with(&[("x.org", &["127.0.0.1"])]);
+    let p = Proxy::start(options(granted(&["x.org"]), &names));
+    for _ in 0..20 {
+        let (mut s, _) = p.connect(&format!("x.org:{port}")).await;
+        // It may fail once the server has closed.
+        let _ = s.write_all(&vec![0u8; 1024 * 1024]).await;
+        let mut answer = Vec::new();
+        s.read_to_end(&mut answer).await.expect("no reset");
+        assert_eq!(answer, b"too large");
+    }
+}
+
+/// Each side can end its direction first.
+#[tokio::test]
+async fn a_half_closed_connection_stays_open_the_other_way() {
+    let port = echo().await;
+    let names = Names::with(&[("x.org", &["127.0.0.1"])]);
+    let p = Proxy::start(options(granted(&["x.org"]), &names));
+    let (mut s, _) = p.connect(&format!("x.org:{port}")).await;
+    s.write_all(b"all of it").await.unwrap();
+    s.shutdown().await.unwrap();
+    assert_eq!(read_all(&mut s).await, "all of it");
+}
+
 #[tokio::test]
 async fn one_connection_over_the_limit_is_closed_and_the_place_is_given_back() {
     let port = echo().await;

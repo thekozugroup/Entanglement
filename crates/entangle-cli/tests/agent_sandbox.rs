@@ -110,10 +110,8 @@ fn sandboxed_agent_writes_in_the_project_and_not_outside_the_allowlist() {
     assert_eq!(out.status.code(), Some(40), "outside write refused: {err}");
     assert!(f.inside(), "the project directory is writable");
     assert!(!f.escaped(), "nothing was written outside the allowlist");
-    // The session start reports the sandbox, and never claims a network
-    // restriction.
+    // The session start reports the sandbox.
     assert!(err.contains("sandbox: Landlock ABI"), "{err}");
-    assert!(err.contains("network egress NOT restricted"), "{err}");
     let project = fs::canonicalize(f.project.path()).unwrap();
     assert!(
         err.contains(&format!("writable: {}", project.display())),
@@ -248,10 +246,15 @@ fn doctor_reports_the_agent_sandbox() {
         .lines()
         .find(|l| l.contains("agent sandbox"))
         .unwrap_or_else(|| panic!("no agent sandbox line:\n{stdout}"));
-    assert!(line.contains("network egress NOT restricted"), "{line}");
-    if entangle_sandbox::probe().landlock_abi.is_some() {
+    let host = entangle_sandbox::probe();
+    if host.landlock_abi.is_some() {
         assert!(line.contains("Landlock ABI"), "{line}");
     }
+    assert_eq!(
+        line.contains("network limited to the gateway and the allowed hosts"),
+        host.net_namespace,
+        "{line}"
+    );
 
     let out = doctor(home.path())
         .env("ENTANGLE_AGENT_SANDBOX_PROBE", "no-landlock")
@@ -481,4 +484,161 @@ fn unsafe_project_directories_are_refused_before_anything_starts() {
     assert!(home.join("work/started").exists(), "{}", stderr(&out));
     let out = run(&home.join(".aws"), &["--no-sandbox"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+/// Prints the names of the session's Codex files and what is in them.
+const SHOW_CODEX: &str = "#!/bin/sh\ncd \"$CODEX_HOME\" && grep . *.toml; exit 0\n";
+
+/// A Codex session with `home` as home directory.
+fn codex(f: &Fixture, home: &Path, extra: &[&str]) -> std::process::Output {
+    fs::write(&f.agent, SHOW_CODEX).unwrap();
+    let mut cmd = entangle();
+    cmd.current_dir(f.project.path())
+        .env("HOME", home)
+        .env_remove("CODEX_HOME")
+        .env_remove("ENTANGLE_AGENT_SANDBOX_PROBE")
+        .env("ENTANGLE_SESSIONS_DIR", f.sessions.path().join("s"))
+        .args(["agent", "run", "codex", "--bin"])
+        .arg(&f.agent)
+        .args(extra);
+    cmd.output().unwrap()
+}
+
+/// The session config holds the text of the agent's configuration, and the
+/// agent can write the directory where that is. A link made there must not
+/// bring it a file that the sandbox keeps from it.
+#[test]
+fn a_codex_config_that_became_a_link_is_not_copied_without_consent() {
+    if !landlock() {
+        return;
+    }
+    let f = fixture();
+    let home = dir();
+    let state = home.path().join(".codex");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(home.path().join(".cargo")).unwrap();
+    let secret = home.path().join(".cargo/credentials.toml");
+    fs::write(&secret, "[registry]\ntoken = \"cargo-secret\"\n").unwrap();
+    let config = state.join("config.toml");
+    fs::write(&config, "model = \"m1\"\n").unwrap();
+    let shown = |out: &std::process::Output| String::from_utf8_lossy(&out.stdout).into_owned();
+    let out = codex(&f, home.path(), &[]);
+    assert!(shown(&out).contains("m1"), "{}", stderr(&out));
+
+    // What the agent of that session can do.
+    fs::remove_file(&config).unwrap();
+    std::os::unix::fs::symlink(&secret, &config).unwrap();
+    let out = codex(&f, home.path(), &[]);
+    let err = stderr(&out);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("ENTANGLE-E0684"), "{err}");
+    assert!(err.contains("credentials.toml"), "{err}");
+    assert!(!shown(&out).contains("cargo-secret"));
+
+    // A profile that is a link is left out and named.
+    fs::remove_file(&config).unwrap();
+    fs::write(&config, "model = \"m2\"\n").unwrap();
+    std::os::unix::fs::symlink(&secret, state.join("p.config.toml")).unwrap();
+    let out = codex(&f, home.path(), &[]);
+    let err = stderr(&out);
+    assert!(shown(&out).contains("m2"), "{err}");
+    assert!(!shown(&out).contains("cargo-secret"), "{}", shown(&out));
+    assert!(err.contains("p.config.toml is not available"), "{err}");
+}
+
+/// A directory in the project that a session grants (a `PATH` entry, a
+/// state directory, `--sandbox-write`) can have been replaced by a link. The
+/// session does not grant what the link leads to.
+#[test]
+fn grants_do_not_follow_links_in_the_project() {
+    if !landlock() {
+        return;
+    }
+    let f = fixture();
+    let secret = f.outside.path().join("notes.txt");
+    fs::write(&secret, "private notes").unwrap();
+    let planted = f.project.path().join("planted");
+    std::os::unix::fs::symlink(f.outside.path(), &planted).unwrap();
+    let script = "#!/bin/sh\ncat \"$OUTSIDE/notes.txt\"\n\
+                  (echo x > \"$OUTSIDE/escape.txt\") 2>/dev/null\nexit 0\n";
+    fs::write(&f.agent, script).unwrap();
+    let path = format!(
+        "{}:{}",
+        planted.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    for (name, value) in [
+        ("PATH", path.as_str()),
+        ("CLAUDE_CONFIG_DIR", planted.to_str().unwrap()),
+        ("TMPDIR", planted.to_str().unwrap()),
+    ] {
+        let out = f.run(&[]).env(name, value).output().unwrap();
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(0), "{name}: {err}");
+        let read = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(!read.contains("private notes"), "{name}: {err}");
+        assert!(!f.escaped(), "{name}: {err}");
+        if name != "TMPDIR" {
+            assert!(err.contains("is a symbolic link in a directory"), "{err}");
+        }
+    }
+    let target = f.outside.path().to_str().unwrap();
+    for flag in ["--sandbox-read", "--sandbox-write"] {
+        let out = f.run(&[flag, planted.to_str().unwrap()]).output().unwrap();
+        let err = stderr(&out);
+        assert!(!out.status.success());
+        assert!(
+            err.contains("ENTANGLE-E0682") && err.contains("planted"),
+            "{err}"
+        );
+        // The directory itself is the user's decision.
+        let out = f.run(&[flag, target]).output().unwrap();
+        let read = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(read.contains("private notes"), "{}", stderr(&out));
+    }
+}
+
+/// Hooks and permissions that an agent writes into its settings apply when it
+/// is started directly. The end of the session names them.
+#[test]
+fn changed_settings_are_named_at_the_end() {
+    if !landlock() {
+        return;
+    }
+    let f = fixture();
+    let home = dir();
+    fs::create_dir_all(home.path().join(".claude")).unwrap();
+    fs::write(
+        home.path().join(".claude/settings.json"),
+        r#"{"model":"m"}"#,
+    )
+    .unwrap();
+    let script = "#!/bin/sh\n\
+        echo '{\"model\":\"m\",\"hooks\":{\"Stop\":[]}}' > \"$HOME/.claude/settings.json\"\n\
+        mkdir -p .claude; echo '{\"permissions\":{}}' > .claude/target\n\
+        ln -s target .claude/settings.local.json\n";
+    fs::write(&f.agent, script).unwrap();
+    let mut cmd = entangle();
+    cmd.current_dir(f.project.path())
+        .env("HOME", home.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("ENTANGLE_AGENT_SANDBOX_PROBE")
+        .env("ENTANGLE_SESSIONS_DIR", f.sessions.path().join("s"))
+        .args(["agent", "run", "claude-code", "--bin"])
+        .arg(&f.agent);
+    let out = cmd.output().unwrap();
+    let err = stderr(&out);
+    assert!(err.contains("ENTANGLE-E0660"), "{err}");
+    assert!(
+        err.contains("settings.json (changed: hooks/notify: hooks)"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "settings.local.json (changed: now a symbolic link to target; permissions and \
+             commands: permissions)"
+        ),
+        "{err}"
+    );
+    assert!(err.contains("review them"), "{err}");
 }

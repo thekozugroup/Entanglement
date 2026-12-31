@@ -37,6 +37,8 @@ pub enum Applies {
     Restart,
     /// Read by the CLI when a command runs, and by the daemon at start.
     CliNowDaemonRestart,
+    /// Read when `entangle agent run` starts a session.
+    NextAgentRun,
 }
 
 impl Applies {
@@ -48,6 +50,7 @@ impl Applies {
             Self::CliNowDaemonRestart => {
                 "used by `entangle` commands at once; the daemon picks it up when it (re)starts"
             }
+            Self::NextAgentRun => "read by the next `entangle agent run`",
         }
     }
 
@@ -56,6 +59,7 @@ impl Applies {
             Self::Reload => "reload",
             Self::Restart => "restart",
             Self::CliNowDaemonRestart => "now (cli) / restart (daemon)",
+            Self::NextAgentRun => "next agent run",
         }
     }
 }
@@ -537,6 +541,14 @@ pub const KEYS: &[KeySpec] = &[
         help: "plugin ids that are not loaded",
     },
     plain(
+        "agent.allow_hosts",
+        &["agent"],
+        "allow_hosts",
+        Kind::StrList,
+        Applies::NextAgentRun,
+        "hosts (host[:port]) that agent sessions may reach, e.g. registry.npmjs.org:443",
+    ),
+    plain(
         "metrics.enabled",
         &["metrics"],
         "enabled",
@@ -964,6 +976,12 @@ pub fn apply_set(doc: &mut ConfigDoc, r: &Resolved, raw: &str) -> Result<Edit> {
     if r.spec.key == "node.label" {
         entangle_bin::config::check_label(raw)
             .map_err(|e| bad_value(&r.key, raw, r.spec.kind, e))?;
+    }
+    if r.spec.key == "agent.allow_hosts" {
+        for entry in split_list(raw).map_err(|e| bad_value(&r.key, raw, r.spec.kind, e))? {
+            entangle_sandbox::egress::EgressHost::for_user(&entry)
+                .map_err(|e| bad_value(&r.key, raw, r.spec.kind, e))?;
+        }
     }
     match r.spec.target {
         Target::TransportMember(t) => {

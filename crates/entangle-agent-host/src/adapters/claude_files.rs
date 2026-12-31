@@ -19,8 +19,8 @@
 
 use super::{parse_server_entry, ConfigFormat, McpServerSpec, Snapshot};
 use crate::discovery::{
-    current_dir, duration, env_dir, home, read_json, repository_dirs, Discovery, FoundServer,
-    Original, Scope, ServerSettings,
+    current_dir, duration, env_dir, home, read_copied, read_json, repository_dirs, Discovery,
+    FoundServer, Original, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -119,6 +119,12 @@ impl ClaudeFiles {
             }
         }
 
+        // They name commands that Claude Code runs (hooks, helpers) and the
+        // permissions it does not ask for.
+        for file in self.settings_files(&repository) {
+            originals.push(Original::read(&file, false)?);
+        }
+
         let rules = self.rules(&project_state)?;
         let mut servers = BTreeMap::new();
         let mut source = Map::new();
@@ -152,9 +158,26 @@ impl ClaudeFiles {
                     .map_err(|e| AdapterError::Parse(e.to_string()))?,
                 format: ConfigFormat::Json,
             },
+            copied: None,
             originals,
             dormant,
         })
+    }
+
+    /// The settings files that the agent can write: the user's own, and those
+    /// of the project's directories.
+    fn settings_files(&self, repository: &[Utf8PathBuf]) -> Vec<Utf8PathBuf> {
+        let mut files = vec![self.dir.join("settings.json")];
+        for dir in repository {
+            for name in ["settings.json", "settings.local.json"] {
+                let file = dir.join(".claude").join(name);
+                // A home directory that is a repository.
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+        }
+        files
     }
 
     /// The settings that turn servers off.
@@ -234,10 +257,12 @@ impl ClaudeFiles {
 }
 
 /// The servers of one file the user named with `--config`.
-pub(crate) fn discover_file(
-    file: &Utf8Path,
-    snapshot: Snapshot,
-) -> Result<Discovery, AdapterError> {
+pub(crate) fn discover_file(file: &Utf8Path) -> Result<Discovery, AdapterError> {
+    let (original_bytes, copied) = read_copied(file)?.unzip();
+    let snapshot = Snapshot {
+        original_bytes: original_bytes.unwrap_or_default(),
+        format: ConfigFormat::Json,
+    };
     let mut notes = Vec::new();
     let mut servers = BTreeMap::new();
     if !snapshot.original_bytes.is_empty() {
@@ -259,12 +284,13 @@ pub(crate) fn discover_file(
         servers,
         unmediated: BTreeMap::new(),
         notes,
-        originals: vec![Original {
-            path: file.to_owned(),
-            bytes: snapshot.original_bytes.clone(),
-            mcp_only: false,
-        }],
+        originals: vec![Original::of(
+            file.to_owned(),
+            snapshot.original_bytes.clone(),
+            false,
+        )],
         session_source: snapshot,
+        copied,
         dormant: BTreeSet::new(),
     })
 }
@@ -591,7 +617,22 @@ mod tests {
         // The session config is generated from exactly these servers.
         let v: Value = serde_json::from_slice(&d.session_source.original_bytes).unwrap();
         assert_eq!(v["mcpServers"].as_object().unwrap().len(), 5);
-        assert_eq!(d.originals.len(), 3);
+        // The files with servers, then the settings (hooks, permissions).
+        let files: Vec<&str> = d
+            .originals
+            .iter()
+            .map(|o| o.path.strip_prefix(&f.root).unwrap().as_str())
+            .collect();
+        assert_eq!(files.len(), 3 + 5);
+        for settings in [
+            "home/.claude/settings.json",
+            "work/repo/.claude/settings.json",
+            "work/repo/.claude/settings.local.json",
+            "work/repo/sub/.claude/settings.json",
+            "work/repo/sub/.claude/settings.local.json",
+        ] {
+            assert!(files[3..].contains(&settings), "{settings}: {files:?}");
+        }
     }
 
     #[test]

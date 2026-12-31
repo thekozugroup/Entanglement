@@ -1,18 +1,24 @@
 //! Real enforcement of the agent-session sandbox (`entangle_sandbox::agent`)
 //! on Linux: a child confined with the agent profile can write inside its
-//! project directory and nowhere outside the allowlist, keeps the network
-//! and its process-group calls, and loses raw sockets and namespaces.
+//! project directory and nowhere outside the allowlist, reaches the gateway
+//! and the allowed hosts over the network and nothing else, keeps its
+//! process-group calls, and loses Unix sockets, raw sockets and namespaces.
 //!
 //! Directories are created under `CARGO_TARGET_TMPDIR`, not the system
 //! temporary directory: `/tmp` is on the agent allowlist, so a file there
 //! would not be "outside".
 #![cfg(target_os = "linux")]
 
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use entangle_sandbox::egress::{self, EgressHost, EgressOptions};
+use entangle_sandbox::net::{classify, AddrClass};
 use entangle_sandbox::{
-    agent_plan, confine_agent_command, probe, AgentFilesystem, AgentPlan, AgentProfile,
-    HostSupport, InvokeLimits, Platform, Supervisor, SupervisorError,
+    agent_plan, confine_agent_command, probe, AgentAccess, AgentFilesystem, AgentPlan,
+    AgentProfile, EgressEnforcement, EgressMode, EgressScope, HostSupport, InvokeLimits, Platform,
+    Supervisor, SupervisorError,
 };
 
 fn testchild() -> PathBuf {
@@ -28,11 +34,35 @@ async fn call(
     plan: &AgentPlan,
     req: &str,
 ) -> Result<Vec<u8>, SupervisorError> {
+    let options = EgressOptions::new("agent", EgressScope::default());
+    call_with(profile, plan, options, req).await
+}
+
+/// Run one request with the proxy that `plan` needs.
+async fn call_with(
+    profile: &AgentProfile,
+    plan: &AgentPlan,
+    options: EgressOptions,
+    req: &str,
+) -> Result<Vec<u8>, SupervisorError> {
+    let (_proxy, child) = plan
+        .egress
+        .mode()
+        .map(|mode| egress::start(options, mode).expect("proxy"))
+        .unzip();
     let mut cmd = std::process::Command::new(&profile.program);
-    confine_agent_command(&mut cmd, profile, plan).expect("confine");
+    confine_agent_command(&mut cmd, profile, plan, child).expect("confine");
     Supervisor::new("agent-testchild", InvokeLimits::default())
         .invoke(cmd, req.as_bytes())
         .await
+}
+
+fn text(r: Result<Vec<u8>, SupervisorError>) -> String {
+    match r {
+        Ok(out) => String::from_utf8(out).unwrap(),
+        Err(SupervisorError::PluginError(msg)) => msg,
+        Err(other) => panic!("{other}"),
+    }
 }
 
 fn errno(r: Result<Vec<u8>, SupervisorError>) -> i32 {
@@ -49,7 +79,11 @@ fn errno(r: Result<Vec<u8>, SupervisorError>) -> i32 {
 /// The plan this host supports. The enforcement tests need Landlock; a host
 /// without it is covered by `landlock_unavailable_*` below.
 fn host_plan() -> Option<AgentPlan> {
-    let plan = agent_plan(probe());
+    host_plan_with(AgentAccess::default())
+}
+
+fn host_plan_with(access: AgentAccess) -> Option<AgentPlan> {
+    let plan = agent_plan(probe(), access);
     if plan.filesystem_confined() {
         Some(plan)
     } else {
@@ -134,29 +168,200 @@ async fn temp_directories_are_writable() {
         .expect("/tmp is writable for an agent");
 }
 
+/// The plan in a network namespace. With `ENTANGLE_REQUIRE_NETNS_TESTS=1`
+/// (CI) a host without one is a failure.
+fn namespace_plan(access: AgentAccess) -> Option<AgentPlan> {
+    let plan = host_plan_with(access)?;
+    if plan.egress == EgressEnforcement::Namespace && plan.seccomp {
+        return Some(plan);
+    }
+    assert!(
+        std::env::var("ENTANGLE_REQUIRE_NETNS_TESTS").map_or(true, |v| v != "1"),
+        "ENTANGLE_REQUIRE_NETNS_TESTS=1 but the plan is: {}",
+        plan.describe()
+    );
+    eprintln!("skipping: {}", plan.describe());
+    None
+}
+
+/// An echo server on the host's `127.0.0.1`.
+async fn server() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    addr
+}
+
+/// A proxy for which `127.0.0.1` is the public address of every name, and
+/// `api.example` is the one allowed host.
+fn api_only(port: u16, gateway_port: Option<u16>) -> EgressOptions {
+    let entry = format!("api.example:{port}").parse().unwrap();
+    let scope = EgressScope {
+        lan: false,
+        hosts: vec![EgressHost::public(entry)],
+    };
+    let classify = |ip: IpAddr| match classify(ip) {
+        AddrClass::Loopback => AddrClass::Wan,
+        class => class,
+    };
+    let mut options = EgressOptions::new("agent", scope).with_test_rules(
+        classify,
+        |_| false,
+        Arc::new(|_| Ok(vec![IpAddr::from([127, 0, 0, 1])])),
+    );
+    options.gateway_port = gateway_port;
+    options
+}
+
+/// An agent reaches the gateway at its usual address and the allowed hosts
+/// through the proxy. Inside, it can do what test suites do.
 #[tokio::test(flavor = "multi_thread")]
-async fn agent_keeps_the_network_and_sessions_but_not_raw_sockets_or_namespaces() {
-    let Some(plan) = host_plan() else { return };
+async fn an_agent_reaches_the_gateway_and_the_allowed_hosts_only() {
+    let Some(plan) = namespace_plan(AgentAccess::default()) else {
+        return;
+    };
     let project = dir();
     let profile = AgentProfile::new(testchild(), project.path());
+    let api = server().await;
+    let gateway = server().await;
+    let run = |req: String| {
+        let options = api_only(api.port(), Some(gateway.port()));
+        let (profile, plan) = (&profile, &plan);
+        async move { call_with(profile, plan, options, &req).await }
+    };
+    let allowed = format!("api.example:{}", api.port());
+    assert_eq!(text(run(format!("proxy:{allowed}")).await), "echoed");
+    let refused = text(run("proxy:evil.example:443".into()).await);
+    assert!(
+        refused.starts_with("status=403 ENTANGLE-E0676"),
+        "{refused}"
+    );
+    assert_eq!(text(run(format!("connect:{gateway}")).await), "connected");
+    // Another service of the host.
+    let e = errno(run(format!("connect:{api}")).await);
+    assert_eq!(
+        e, 111,
+        "ECONNREFUSED: nothing listens there in the namespace"
+    );
+    // An address outside.
+    let e = errno(run("connect:192.0.2.1:443".into()).await);
+    assert_eq!(
+        e, 101,
+        "ENETUNREACH: there is no route out of the namespace"
+    );
 
-    // Network egress is NOT restricted: a loopback connection succeeds.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let out = call(&profile, &plan, &format!("connect:{addr}"))
-        .await
-        .expect("an agent may open TCP connections");
-    assert_eq!(out, b"connected");
+    for (req, want) in [
+        ("local-server", "served"),
+        ("pty", "pty"),
+        ("setsid", "escaped"),
+        ("fds", ""),
+    ] {
+        assert_eq!(text(run(req.into()).await), want, "{req}");
+    }
+    assert_eq!(
+        errno(run("raw".into()).await),
+        libc_eacces(),
+        "raw IP socket"
+    );
+    assert_eq!(errno(run("unshare".into()).await), 1, "EPERM");
+}
 
+/// `--net open`: the network of the host, still without Unix sockets.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_network_is_the_network_of_the_host() {
+    let access = AgentAccess {
+        open_network: true,
+        unix_sockets: false,
+    };
+    let Some(plan) = host_plan_with(access) else {
+        return;
+    };
+    let project = dir();
+    let profile = AgentProfile::new(testchild(), project.path());
+    let addr = server().await;
+    let connect = format!("connect:{addr}");
+    assert_eq!(text(call(&profile, &plan, &connect).await), "connected");
     // Shells need sessions and process groups (refused for native plugins).
-    let out = call(&profile, &plan, "setsid").await.expect("setsid");
-    assert_eq!(out, b"escaped");
-
+    assert_eq!(text(call(&profile, &plan, "setsid").await), "escaped");
     if plan.seccomp {
         let e = errno(call(&profile, &plan, "raw").await);
         assert_eq!(e, libc_eacces(), "raw IP socket");
         let e = errno(call(&profile, &plan, "unshare").await);
         assert_eq!(e, 1, "unshare(CLONE_NEWUSER|CLONE_NEWNET) must be EPERM");
+        let e = errno(call(&profile, &plan, "abstract:entangle-none").await);
+        assert_eq!(e, libc_eacces(), "Unix sockets stay closed");
+    }
+}
+
+/// Where there is no namespace the port rules of Landlock are left.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_namespace_landlock_limits_the_ports() {
+    let host = HostSupport {
+        user_namespaces: false,
+        net_namespace: false,
+        ..probe().clone()
+    };
+    let plan = agent_plan(&host, AgentAccess::default());
+    if plan.egress != EgressEnforcement::LandlockPort {
+        eprintln!("skipping: {}", plan.describe());
+        return;
+    }
+    let project = dir();
+    let profile = AgentProfile::new(testchild(), project.path());
+    let api = server().await;
+    let gateway = server().await;
+    let run = |req: String| {
+        let options = api_only(api.port(), Some(gateway.port()));
+        let (profile, plan) = (&profile, &plan);
+        async move { call_with(profile, plan, options, &req).await }
+    };
+    let allowed = format!("api.example:{}", api.port());
+    assert_eq!(text(run(format!("proxy:{allowed}")).await), "echoed");
+    assert_eq!(text(run(format!("connect:{gateway}")).await), "connected");
+    for req in [
+        format!("connect:{api}"),
+        format!("udp:{api}"),
+        "mptcp".to_owned(),
+        "bind:127.0.0.1:0".to_owned(),
+    ] {
+        assert_eq!(errno(run(req.clone()).await), libc_eacces(), "{req}");
+    }
+}
+
+/// A missing proxy, or one of the wrong kind, stops the session.
+#[tokio::test]
+async fn a_proxy_that_does_not_fit_the_plan_is_refused() {
+    let project = dir();
+    let profile = AgentProfile::new(testchild(), project.path());
+    let plan = |egress| AgentPlan {
+        egress,
+        ..agent_plan(probe(), AgentAccess::default())
+    };
+    let start = |mode| {
+        let options = EgressOptions::new("agent", EgressScope::default());
+        Some(egress::start(options, mode).unwrap().1)
+    };
+    for (enforcement, child) in [
+        (EgressEnforcement::Namespace, None),
+        (
+            EgressEnforcement::Namespace,
+            start(EgressMode::HostLoopback),
+        ),
+        (EgressEnforcement::Advisory, start(EgressMode::Namespace)),
+        (EgressEnforcement::Open, start(EgressMode::Namespace)),
+    ] {
+        let mut cmd = std::process::Command::new(testchild());
+        let err = confine_agent_command(&mut cmd, &profile, &plan(enforcement), child)
+            .expect_err("must be refused")
+            .to_string();
+        assert!(err.starts_with("ENTANGLE-E0673"), "{enforcement:?}: {err}");
     }
 }
 
@@ -188,22 +393,59 @@ async fn agent_cannot_inject_terminal_input() {
     assert_eq!(e, 1, "TIOCSTI must be EPERM inside the sandbox");
 }
 
-/// Documents a known gap (docs/agents.md, "What the sandbox does not
-/// contain"): Landlock below ABI 6 does not mediate `connect()` to a
-/// path-named Unix socket, so a socket outside the allowlist is reachable.
-/// If this starts failing, the gap closed and the docs must be updated.
+/// D-Bus, Docker, the ssh-agent, tmux and X11 listen on Unix sockets, with a
+/// path or an abstract name. An agent cannot connect to one, however it makes
+/// the socket, but it can make the connected pairs that runtimes use for the
+/// pipes to their children.
 #[tokio::test(flavor = "multi_thread")]
-async fn path_named_unix_sockets_outside_the_allowlist_stay_reachable() {
+async fn unix_sockets_are_closed_unless_the_user_allows_them() {
+    use std::os::linux::net::SocketAddrExt as _;
+    use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener};
     let Some(plan) = host_plan() else { return };
+    if !plan.seccomp {
+        eprintln!("skipping: {}", plan.describe());
+        return;
+    }
     let project = dir();
-    let outside = dir();
-    let sock = outside.path().join("daemon.sock");
-    let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let stream = outside.path().join("daemon.sock");
+    let datagram = outside.path().join("log.sock");
+    let _stream = UnixListener::bind(&stream).unwrap();
+    let log = UnixDatagram::bind(&datagram).unwrap();
+    log.set_nonblocking(true).unwrap();
+    let name = format!("entangle-test-{}", std::process::id());
+    let abstract_addr = SocketAddr::from_abstract_name(&name).unwrap();
+    let _abstract = UnixListener::bind_addr(&abstract_addr).unwrap();
     let profile = AgentProfile::new(testchild(), project.path());
-    let out = call(&profile, &plan, &format!("unix:{}", sock.display()))
-        .await
-        .expect("connect to a path-named socket outside the allowlist");
-    assert_eq!(out, b"connected");
+
+    for req in [
+        format!("unix:{}", stream.display()),
+        format!("unix-dgram:{}", datagram.display()),
+        format!("abstract:{name}"),
+        format!("socketpair:{}", libc::SOCK_DGRAM),
+    ] {
+        let e = errno(call(&profile, &plan, &req).await);
+        assert_eq!(e, libc_eacces(), "{req}");
+    }
+    let mut buf = [0u8; 16];
+    assert!(log.recv(&mut buf).is_err(), "a datagram left the sandbox");
+    for ty in [libc::SOCK_STREAM, libc::SOCK_SEQPACKET] {
+        let req = format!("socketpair:{ty}");
+        assert_eq!(text(call(&profile, &plan, &req).await), "pair");
+    }
+
+    // With the user's consent those with a path work again.
+    let access = AgentAccess {
+        open_network: false,
+        unix_sockets: true,
+    };
+    let plan = agent_plan(probe(), access);
+    let req = format!("unix:{}", stream.display());
+    assert_eq!(text(call(&profile, &plan, &req).await), "connected");
+    if plan.scopes {
+        let e = errno(call(&profile, &plan, &format!("abstract:{name}")).await);
+        assert!([1, 111].contains(&e), "abstract sockets stay closed: {e}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -234,7 +476,7 @@ async fn landlock_unavailable_runs_degraded_with_the_remaining_layers() {
         bubblewrap: None,
         sandbox_exec: None,
     };
-    let plan = agent_plan(&host);
+    let plan = agent_plan(&host, AgentAccess::default());
     assert!(matches!(
         plan.filesystem,
         AgentFilesystem::NotConfined { .. }
@@ -258,8 +500,8 @@ async fn landlock_unavailable_runs_degraded_with_the_remaining_layers() {
     }
 }
 
-/// A plan that engages nothing (what other platforms get) leaves the
-/// command untouched.
+/// On other platforms a session with an open network engages nothing and
+/// leaves the command untouched.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plan_that_engages_nothing_changes_nothing() {
     let host = HostSupport {
@@ -271,7 +513,11 @@ async fn a_plan_that_engages_nothing_changes_nothing() {
         bubblewrap: None,
         sandbox_exec: None,
     };
-    let plan = agent_plan(&host);
+    let access = AgentAccess {
+        open_network: true,
+        unix_sockets: false,
+    };
+    let plan = agent_plan(&host, access);
     assert!(!plan.engages_anything());
     let project = dir();
     let profile = AgentProfile::new(testchild(), project.path());
@@ -281,10 +527,16 @@ async fn a_plan_that_engages_nothing_changes_nothing() {
 
 #[test]
 fn a_missing_project_directory_fails_before_spawn() {
-    let Some(plan) = host_plan() else { return };
+    let access = AgentAccess {
+        open_network: true,
+        unix_sockets: false,
+    };
+    let Some(plan) = host_plan_with(access) else {
+        return;
+    };
     let profile = AgentProfile::new(testchild(), Path::new("/no/such/project/dir"));
     let mut cmd = std::process::Command::new(testchild());
-    let err = confine_agent_command(&mut cmd, &profile, &plan).unwrap_err();
+    let err = confine_agent_command(&mut cmd, &profile, &plan, None).unwrap_err();
     assert!(err.to_string().starts_with("ENTANGLE-E0682"), "{err}");
 }
 

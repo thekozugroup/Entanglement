@@ -14,16 +14,21 @@ use std::sync::Arc;
 
 use super::{cloexec_inherited_fds, set_rlimit};
 use crate::agent::{
-    temp_dirs, AgentFilesystem, AgentPlan, AgentProfile, AgentSandboxError, AGENT_SYSTEM_DEVICES,
-    AGENT_SYSTEM_READ_EXEC, AGENT_SYSTEM_READ_WRITE,
+    link_in, temp_dirs, AgentFilesystem, AgentPlan, AgentProfile, AgentSandboxError,
+    AGENT_SYSTEM_DEVICES, AGENT_SYSTEM_READ_EXEC, AGENT_SYSTEM_READ_WRITE,
 };
-use crate::linux::{caps, landlock, seccomp};
-use crate::profile::{ResourceLimits, SandboxProfile};
+use crate::egress::{EgressChild, EgressEnforcement};
+use crate::linux::listener::Listeners;
+use crate::linux::{caps, landlock, seccomp, userns};
+use crate::profile::{Network, ResourceLimits, SandboxProfile};
 
 /// Pre-built state the forked child consumes.
 struct AgentChildSetup {
     limits: ResourceLimits,
     no_new_privs: bool,
+    userns: Option<userns::IdMaps>,
+    /// The listeners of the egress proxy, to open inside the namespace.
+    listeners: Option<Listeners>,
     landlock: Option<OwnedFd>,
     seccomp: Option<seccomp::Filter>,
 }
@@ -45,6 +50,15 @@ impl AgentChildSetup {
         cloexec_inherited_fds()?;
         if let Some(n) = self.limits.open_files {
             set_rlimit(libc::RLIMIT_NOFILE, n, n)?;
+        }
+        if let Some(maps) = &self.userns {
+            // SAFETY: we are the single-threaded forked child.
+            unsafe { userns::enter(maps)? };
+        }
+        if let Some(listeners) = &self.listeners {
+            // SAFETY: forked child, inside the namespace it just entered,
+            // before it gives up the capabilities it has there.
+            unsafe { listeners.open()? };
         }
         if self.no_new_privs {
             // SAFETY: forked child, before exec.
@@ -101,9 +115,9 @@ pub(crate) fn landlock_profile(
 ) -> Result<SandboxProfile, AgentSandboxError> {
     let program = required(&profile.program, "agent executable")?;
     let project = required(&profile.project_dir, "project directory")?;
-    let mut p = SandboxProfile::new(program).allow_network(true);
+    let mut p = SandboxProfile::new(program).network(Network::Open);
     let mut rx: Vec<PathBuf> = Vec::new();
-    let mut rw: Vec<PathBuf> = vec![project];
+    let mut rw: Vec<PathBuf> = vec![project.clone()];
     rx.extend(
         AGENT_SYSTEM_READ_EXEC
             .iter()
@@ -114,24 +128,36 @@ pub(crate) fn landlock_profile(
             .iter()
             .filter_map(|s| existing(Path::new(s))),
     );
-    rw.extend(temp_dirs().iter().filter_map(|t| existing(t)));
-    for path in &profile.read_only {
-        if !path.is_absolute() {
-            return Err(AgentSandboxError::Path {
-                path: path.clone(),
-                reason: "sandbox paths must be absolute".into(),
-            });
-        }
-        rx.extend(existing(path));
-    }
+    rw.extend(temp_dirs(&project).iter().filter_map(|t| existing(t)));
+    // What the agent of an earlier session could write: a link there is not
+    // followed to a grant.
+    let mut roots = rw.clone();
     for path in &profile.read_write {
-        if !path.is_absolute() {
-            return Err(AgentSandboxError::Path {
-                path: path.clone(),
-                reason: "sandbox paths must be absolute".into(),
-            });
+        roots.extend(existing(path));
+    }
+    for (list, paths) in [
+        (&mut rx, &profile.read_only),
+        (&mut rw, &profile.read_write),
+    ] {
+        for path in paths {
+            let refuse = |reason: String| {
+                Err(AgentSandboxError::Path {
+                    path: path.clone(),
+                    reason,
+                })
+            };
+            if !path.is_absolute() {
+                return refuse("sandbox paths must be absolute".into());
+            }
+            if let Some(link) = link_in(path, &roots) {
+                return refuse(format!(
+                    "{} is a symbolic link in a directory that agents can write; name the \
+                     directory it leads to",
+                    link.display()
+                ));
+            }
+            list.extend(existing(path));
         }
-        rw.extend(existing(path));
     }
     // A writable tree is also readable and executable: the agent builds and
     // runs code in the project and in temporary directories. Rules on the
@@ -154,18 +180,28 @@ pub(crate) fn confine(
     cmd: &mut Command,
     profile: &AgentProfile,
     plan: &AgentPlan,
+    egress: Option<EgressChild>,
 ) -> Result<(), AgentSandboxError> {
     if !plan.engages_anything() {
         return Ok(());
     }
+    // Inside the namespace the agent may listen and connect as it likes.
+    let tcp_only = plan.egress == EgressEnforcement::LandlockPort;
+    let ports: Vec<u16> = egress
+        .iter()
+        .flat_map(|e| std::iter::once(e.proxy_port).chain(e.gateway_port))
+        .collect();
     let landlock = match &plan.filesystem {
         AgentFilesystem::Landlock { abi } => {
             let lp = landlock_profile(profile)?;
             Some(
-                // TCP is not handled (the agent keeps the network); scopes
-                // apply from ABI 6.
-                landlock::build_ruleset(&lp, *abi, None, plan.scopes)
-                    .map_err(|e| AgentSandboxError::Setup(e.to_string()))?,
+                landlock::build_ruleset(
+                    &lp,
+                    *abi,
+                    tcp_only.then_some(ports.as_slice()),
+                    plan.scopes,
+                )
+                .map_err(|e| AgentSandboxError::Setup(e.to_string()))?,
             )
         }
         AgentFilesystem::NotConfined { .. } => None,
@@ -173,8 +209,8 @@ pub(crate) fn confine(
     let seccomp = if plan.seccomp {
         Some(
             seccomp::agent::filter(seccomp::agent::AgentSockets {
-                unix: true,
-                tcp_only: false,
+                unix: plan.unix_sockets,
+                tcp_only,
             })
             .ok_or_else(|| {
                 AgentSandboxError::Setup("no syscall table for this architecture".into())
@@ -186,6 +222,8 @@ pub(crate) fn confine(
     let setup = Arc::new(AgentChildSetup {
         limits: profile.limits.clone(),
         no_new_privs: plan.no_new_privs,
+        userns: (plan.egress == EgressEnforcement::Namespace).then(userns::IdMaps::identity),
+        listeners: egress.and_then(|e| e.listeners),
         landlock,
         seccomp,
     });
@@ -201,7 +239,6 @@ pub(crate) fn confine(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::Network;
 
     #[test]
     fn the_allowlist_makes_the_project_and_temp_dirs_writable_and_nothing_in_home() {
@@ -236,6 +273,33 @@ mod tests {
             Network::Open,
             "name resolution files must be readable"
         );
+    }
+
+    /// A path in a directory that agents can write may have been replaced by
+    /// a link since the user chose it.
+    #[test]
+    fn a_grant_does_not_follow_a_link_that_an_agent_can_make() {
+        let project = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let outside = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        for dir in [project.path(), state.path()] {
+            std::os::unix::fs::symlink(outside.path(), dir.join("link")).unwrap();
+            let base = || AgentProfile::new("/bin/sh", project.path()).read_write(state.path());
+            for profile in [
+                base().read_write(dir.join("link")),
+                base().read_only(dir.join("link")),
+            ] {
+                let err = landlock_profile(&profile).unwrap_err().to_string();
+                assert!(err.starts_with("ENTANGLE-E0682"), "{err}");
+                assert!(err.contains("symbolic link"), "{err}");
+            }
+        }
+        // The user's own link to a state directory is followed.
+        let link = outside.path().join("state");
+        std::os::unix::fs::symlink(state.path(), &link).unwrap();
+        let p = AgentProfile::new("/bin/sh", project.path()).read_write(&link);
+        let real = std::fs::canonicalize(state.path()).unwrap();
+        assert!(landlock_profile(&p).unwrap().read_write.contains(&real));
     }
 
     #[test]

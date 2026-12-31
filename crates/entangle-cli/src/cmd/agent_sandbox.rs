@@ -4,18 +4,21 @@
 //! [`AgentProfile`] and engages it on the command `entangle agent run` is
 //! about to spawn.
 //!
-//! Network egress is not restricted; see `docs/agents.md`.
+//! What the agent reaches over the network is in [`super::agent_network`].
 
 use anyhow::{bail, Result};
 use entangle_agent_host::SandboxPaths;
+use entangle_sandbox::egress::{self, EgressOptions, EgressProxy};
 use entangle_sandbox::{
-    agent::install_roots, agent_plan, confine_agent_command, AgentPlan, AgentProfile, HostSupport,
+    agent::{install_roots, link_in, temp_dirs},
+    agent_plan, confine_agent_command, AgentAccess, AgentPlan, AgentProfile, HostSupport,
 };
 use std::path::{Path, PathBuf};
 
 /// Diagnostic override: `no-landlock` makes this process plan as if the
-/// kernel had no Landlock, so the degraded path can be exercised (and
-/// tested) on a kernel that has it. It can only remove a layer, and the
+/// kernel had no Landlock, `no-netns` as if it had no network namespaces, so
+/// the degraded paths can be exercised (and tested) on a kernel that has
+/// them. It can only remove a layer, and the
 /// degraded warning is printed as on a real such host. Honoured in debug
 /// builds only: in a release build a project's `.envrc` could otherwise
 /// switch the filesystem allowlist off.
@@ -37,6 +40,8 @@ pub(crate) struct SandboxOptions {
     pub max_memory_mb: Option<u64>,
     /// `--sandbox-max-open-files`.
     pub max_open_files: Option<u64>,
+    /// `--net open` and `--allow-unix-sockets`.
+    pub access: AgentAccess,
 }
 
 /// What this host offers an agent session, with `PROBE_ENV` applied.
@@ -44,15 +49,17 @@ pub(crate) fn host_support() -> HostSupport {
     #[allow(unused_mut)] // mutated in debug builds only
     let mut host = entangle_sandbox::probe().clone();
     #[cfg(debug_assertions)]
-    if std::env::var(PROBE_ENV).is_ok_and(|v| v == "no-landlock") {
-        host.landlock_abi = None;
+    match std::env::var(PROBE_ENV).as_deref() {
+        Ok("no-landlock") => host.landlock_abi = None,
+        Ok("no-netns") => host.net_namespace = false,
+        _ => {}
     }
     host
 }
 
 /// The plan an agent session would get on this host.
-pub(crate) fn host_plan() -> AgentPlan {
-    agent_plan(&host_support())
+pub(crate) fn host_plan(access: AgentAccess) -> AgentPlan {
+    agent_plan(&host_support(), access)
 }
 
 /// Resolve the agent executable to an absolute path the way a spawn would:
@@ -204,6 +211,17 @@ pub(crate) fn is_sensitive(path: &Path, home: Option<&Path>) -> bool {
     sensitive_roots(home).iter().any(|s| s.starts_with(&p))
 }
 
+/// Whether `path` (without symbolic links) lies in a place where credentials
+/// are kept, or is one.
+pub(crate) fn holds_credentials(path: &Path, home: Option<&Path>) -> bool {
+    home.into_iter()
+        .flat_map(|h| CREDENTIAL_PATHS.iter().map(move |d| h.join(d)))
+        .any(|place| {
+            path.starts_with(&place)
+                || std::fs::canonicalize(&place).is_ok_and(|p| path.starts_with(p))
+        })
+}
+
 /// Why the sandboxed agent must not get write access to `project` (an
 /// existing directory, symbolic links resolved), or `None` when it may:
 /// the project is writable, so it must not be, contain or lie in a place
@@ -267,6 +285,15 @@ pub(crate) fn checked_project_dir(
     Ok(project)
 }
 
+/// The directories that a sandboxed agent can write by default: whatever is
+/// in them may have been put there by the agent of an earlier session.
+pub(crate) fn agent_writable(project: &Path, adapter: &SandboxPaths) -> Vec<PathBuf> {
+    let mut roots = vec![project.to_path_buf()];
+    roots.extend(temp_dirs(project));
+    roots.extend(adapter.read_write.iter().map(|p| p.clone().into()));
+    roots
+}
+
 /// The sandbox profile of one session, and the warnings to print about it
 /// (implicit grants that were skipped, explicit grants of sensitive paths).
 ///
@@ -283,8 +310,17 @@ pub(crate) fn build_profile(
     let project = checked_project_dir(cwd, home.as_deref(), &crate::config::entangle_dir())?;
     let mut p = AgentProfile::new(program, &project);
     let mut warnings = Vec::new();
+    let roots = agent_writable(&project, adapter);
     let mut implicit_read = |p: &mut AgentProfile, dir: PathBuf, why: &str| {
-        if is_sensitive(&dir, home.as_deref()) {
+        if let Some(link) = link_in(&dir, &roots) {
+            warnings.push(format!(
+                "sandbox: not granting read access to {} ({why}): {} is a symbolic link in a \
+                 directory that agents can write; use --sandbox-read with the directory it \
+                 leads to",
+                dir.display(),
+                link.display()
+            ));
+        } else if is_sensitive(&dir, home.as_deref()) {
             warnings.push(format!(
                 "sandbox: not granting read access to {} ({why}): it is or contains your home \
                  directory, the filesystem root or a place where credentials are kept; use --sandbox-read to grant \
@@ -335,7 +371,14 @@ pub(crate) fn build_profile(
         (&mut p.read_write, &adapter.read_write),
     ] {
         for path in paths {
-            if is_sensitive(path.as_std_path(), home.as_deref()) {
+            if let Some(link) = link_in(path.as_std_path(), &roots) {
+                warnings.push(format!(
+                    "sandbox: not granting access to {path} (the agent's state directory): {} is \
+                     a symbolic link in a directory that agents can write; use --sandbox-write \
+                     with the directory it leads to",
+                    link.display()
+                ));
+            } else if is_sensitive(path.as_std_path(), home.as_deref()) {
                 warnings.push(format!(
                     "sandbox: not granting access to {path} (the agent's state directory): it is \
                      or contains your home directory, the filesystem root or a place where \
@@ -354,6 +397,17 @@ pub(crate) fn build_profile(
         for path in given {
             // A path the user names must exist: a typo would otherwise
             // surface as an unexplained denial inside the agent.
+            if let Some(link) = std::path::absolute(path)
+                .ok()
+                .and_then(|p| link_in(&p, &roots))
+            {
+                bail!(
+                    "ENTANGLE-E0682: agent sandbox path {}: {} is a symbolic link in a directory \
+                     that agents can write. Look where it leads, and give {flag} that path",
+                    path.display(),
+                    link.display()
+                );
+            }
             let abs = std::fs::canonicalize(path).map_err(|e| {
                 anyhow::anyhow!(
                     "ENTANGLE-E0682: agent sandbox path {}: {flag} needs an existing path: {e}",
@@ -398,36 +452,48 @@ pub(crate) enum Engaged {
 ///
 /// - `--no-sandbox`: nothing is engaged.
 /// - `--require-sandbox` on a host that cannot engage every layer (a
-///   Landlock allowlist at ABI ≥ 3, the seccomp filter, `no_new_privs`):
-///   `ENTANGLE-E0680`, the agent is not started.
+///   Landlock allowlist at ABI ≥ 3, the seccomp filter, `no_new_privs`, a
+///   network namespace unless the network is open): `ENTANGLE-E0680`, the
+///   agent is not started.
 /// - Otherwise whatever the host offers is engaged; the caller prints the
 ///   report, which names every missing layer.
+///
+/// `egress` is `None` for an open network. The returned proxy has to live
+/// until the agent has ended.
 pub(crate) fn engage(
     cmd: &mut std::process::Command,
     profile: Option<&AgentProfile>,
     opts: &SandboxOptions,
-) -> Result<Engaged> {
+    egress: Option<EgressOptions>,
+) -> Result<(Engaged, Option<EgressProxy>)> {
     let Some(profile) = profile.filter(|_| !opts.disabled) else {
-        return Ok(Engaged::Disabled);
+        return Ok((Engaged::Disabled, None));
     };
-    let plan = host_plan();
+    let plan = host_plan(opts.access);
     if opts.required && !plan.enforces_every_layer() {
         bail!(
             "ENTANGLE-E0680: --require-sandbox: this host cannot engage every layer of the agent \
-             sandbox (Landlock ABI >= 3, seccomp, no_new_privs): {}; the agent was not started. \
-             See `entangle doctor`",
+             sandbox (Landlock ABI >= 3, seccomp, no_new_privs, a network namespace): {}; the \
+             agent was not started. See `entangle doctor`",
             plan.describe()
         );
     }
-    confine_agent_command(cmd, profile, &plan)?;
-    Ok(Engaged::Plan {
+    let (proxy, child) = match (egress, plan.egress.mode()) {
+        (Some(options), Some(mode)) => Some(egress::start(options, mode)?),
+        _ => None,
+    }
+    .unzip();
+    // Refuses a plan that needs a proxy and has none.
+    confine_agent_command(cmd, profile, &plan, child)?;
+    let engaged = Engaged::Plan {
         writable: if plan.filesystem_confined() {
             profile.writable_roots()
         } else {
             Vec::new()
         },
         plan,
-    })
+    };
+    Ok((engaged, proxy))
 }
 
 /// After a sandboxed agent exited with a non-zero status: one hint that a
@@ -456,7 +522,7 @@ pub(crate) fn report(engaged: &Engaged) {
             eprintln!(
                 "warning: --no-sandbox: the agent runs WITHOUT the OS sandbox. It can read and \
                  write every file you can (keys and tokens in your home directory included), \
-                 not only this project. Tool calls are still routed through the gateway."
+                 not only this project, and reach every host. Tool calls are still routed through the gateway."
             );
         }
         Engaged::Plan { plan, writable } => {
@@ -482,10 +548,9 @@ pub(crate) fn report(engaged: &Engaged) {
                 );
             }
             eprintln!(
-                "note: the sandbox limits files and socket families; it is not a containment \
-                 boundary. Through local sockets (D-Bus, ssh-agent, Docker) and the environment \
-                 variables it inherits, the agent can still act as \
-                 you. See docs/agents.md."
+                "note: the sandbox is not a containment boundary. The agent has the environment \
+                 variables it inherits, and programs that you run later can use what it wrote. \
+                 See docs/agents.md."
             );
         }
     }

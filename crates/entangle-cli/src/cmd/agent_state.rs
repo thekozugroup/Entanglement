@@ -6,6 +6,8 @@
 //!   `entangle agent host cleanup` and `entangle uninstall` find them all;
 //! * `<agent>/<session>/original-mcp-config.json`: the user's MCP
 //!   configuration as it was when the session started (spec §8.3);
+//! * `config-files.json`: which file each agent's configuration leads to, see
+//!   [`super::agent_config_file`];
 //! * `agent-binaries.json`: the SHA-256 of each agent executable that was
 //!   started (spec §8.5).
 
@@ -44,7 +46,7 @@ fn create_private(dir: &Path) -> Result<()> {
 }
 
 /// The value in `file`, the empty one when there is no such file.
-fn load<T: serde::de::DeserializeOwned + Default>(file: &Path) -> Result<T> {
+pub(crate) fn load<T: serde::de::DeserializeOwned + Default>(file: &Path) -> Result<T> {
     let read = entangle_fsutil::read_state_file(file, MAX_FILE)
         .with_context(|| format!("reading {}", file.display()))?;
     match read {
@@ -55,7 +57,7 @@ fn load<T: serde::de::DeserializeOwned + Default>(file: &Path) -> Result<T> {
 }
 
 /// Read `file`, change the value and write it back, under the file's lock.
-fn update<T>(file: &Path, change: impl FnOnce(&mut T)) -> Result<()>
+pub(crate) fn update<T>(file: &Path, change: impl FnOnce(&mut T)) -> Result<()>
 where
     T: serde::de::DeserializeOwned + serde::Serialize + Default,
 {

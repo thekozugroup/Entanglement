@@ -9,7 +9,7 @@
 
 use crate::{
     adapters::{find_adapter, Adapter, LaunchPlan, McpServerSpec},
-    discovery::{Discovery, FoundServer, Original, Scope, ServerSettings},
+    discovery::{Discovery, FoundServer, Scope, ServerSettings},
     errors::{AdapterError, SessionError},
 };
 use camino::{Utf8Path, Utf8PathBuf};
@@ -303,31 +303,41 @@ impl AgentSession {
             .originals
             .iter()
             .filter_map(|before| {
-                let after = Original {
-                    bytes: std::fs::read(&before.path).unwrap_or_default(),
-                    ..before.clone()
-                };
-                let (was, is) = (before.relevant(), after.relevant());
-                if was == is {
+                let now = before.now();
+                let (was, is) = (before.relevant(), now.relevant());
+                let relinked = before.link != now.link;
+                if was == is && !relinked {
                     return None;
                 }
-                let parts = if before.mcp_only {
+                let mut parts = if before.mcp_only && was != is {
                     vec!["MCP servers".to_owned()]
                 } else {
                     changed_parts(&was, &is)
                 };
                 // OpenCode adds the name of its schema to files without one.
-                if parts == ["other: $schema"] {
+                if parts == ["other: $schema"] && !relinked {
                     return None;
+                }
+                let runs_later = parts
+                    .iter()
+                    .any(|p| p.starts_with("hooks") || p.starts_with("permissions"));
+                if relinked {
+                    parts.insert(
+                        0,
+                        match &now.link {
+                            Some(target) => format!("now a symbolic link to {target}"),
+                            None => "no longer a symbolic link".to_owned(),
+                        },
+                    );
                 }
                 let mut text = before.path.to_string();
                 if !parts.is_empty() {
                     text.push_str(&format!(" (changed: {})", parts.join("; ")));
                 }
-                if parts.iter().any(|p| p.starts_with("hooks")) {
+                if runs_later {
                     text.push_str(
-                        ". Hooks and notify commands in this file run when you start the agent \
-                         directly, outside any sandbox: review them",
+                        ". The commands and permissions in this file apply when you start the \
+                         agent directly, outside any sandbox: review them",
                     );
                 }
                 Some(text)
@@ -357,9 +367,27 @@ impl AgentSession {
     }
 }
 
+/// Parts of the names of settings that say what an agent does without asking,
+/// or that hold a command it runs by itself.
+const PERMISSION_WORDS: &[&str] = &[
+    "permission",
+    "approval",
+    "sandbox",
+    "trust",
+    "helper",
+    "statusline",
+    "credentialexport",
+    "authrefresh",
+    "plugin",
+    "env",
+    "shell",
+    "projects",
+];
+
 /// Which parts of an agent config changed between `before` and `after`,
 /// for the end-of-session warning: the top-level keys (JSON or TOML) that
-/// differ, grouped as `MCP servers`, `hooks/notify` and `other`. Empty when
+/// differ, grouped as `MCP servers`, `hooks/notify`, `permissions and
+/// commands` and `other`. Empty when
 /// either version does not parse (the caller then names only the file).
 pub fn changed_parts(before: &[u8], after: &[u8]) -> Vec<String> {
     fn top_level(bytes: &[u8]) -> Option<BTreeMap<String, String>> {
@@ -383,7 +411,8 @@ pub fn changed_parts(before: &[u8], after: &[u8]) -> Vec<String> {
         .collect();
     keys.sort();
     keys.dedup();
-    let (mut servers, mut hooks, mut other) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut servers, mut hooks) = (Vec::new(), Vec::new());
+    let (mut permissions, mut other) = (Vec::new(), Vec::new());
     for k in keys {
         // A nested section (Claude Code's per-project `projects`) can hold
         // servers or hooks too: look at the new value as well as the key.
@@ -393,6 +422,11 @@ pub fn changed_parts(before: &[u8], after: &[u8]) -> Vec<String> {
             servers.push(k.as_str());
         } else if l.contains("hook") || l.contains("notify") {
             hooks.push(k.as_str());
+        } else if PERMISSION_WORDS
+            .iter()
+            .any(|w| k.to_ascii_lowercase().contains(w))
+        {
+            permissions.push(k.as_str());
         } else {
             other.push(k.as_str());
         }
@@ -401,6 +435,7 @@ pub fn changed_parts(before: &[u8], after: &[u8]) -> Vec<String> {
     for (label, list) in [
         ("MCP servers", servers),
         ("hooks/notify", hooks),
+        ("permissions and commands", permissions),
         ("other", other),
     ] {
         if !list.is_empty() {

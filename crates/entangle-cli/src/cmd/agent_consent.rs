@@ -363,6 +363,7 @@ mod tests {
                 original_bytes: Vec::new(),
                 format: entangle_agent_host::ConfigFormat::Json,
             },
+            copied: None,
             originals: Vec::new(),
             dormant: BTreeSet::new(),
         }

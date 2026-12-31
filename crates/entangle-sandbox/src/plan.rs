@@ -85,6 +85,24 @@ pub struct Plan {
     pub network: NetworkIsolation,
 }
 
+/// What Landlock at `abi` leaves open, for the operator; empty from ABI 6 on.
+pub(crate) fn landlock_gaps(abi: u32) -> Vec<&'static str> {
+    let mut gaps = Vec::new();
+    if abi < 3 {
+        gaps.push("truncation NOT restricted (Landlock ABI < 3)");
+    }
+    if abi < 5 {
+        gaps.push("device ioctls NOT restricted (Landlock ABI < 5)");
+    }
+    if abi < 6 {
+        gaps.push(
+            "signals and abstract Unix sockets NOT scoped (Landlock ABI < 6: other processes of \
+             the same user can be signalled)",
+        );
+    }
+    gaps
+}
+
 impl Plan {
     /// `true` when this plan isolates less than the profile asked for.
     ///
@@ -163,10 +181,11 @@ impl Plan {
                  process-control calls are NOT filtered",
             );
         }
-        if self.signals_unscoped() {
-            out.push_str(
-                "; signals NOT scoped (Landlock ABI < 6: the plugin can signal the daemon)",
-            );
+        if let Mechanism::Landlock { abi } = self.mechanism {
+            for gap in landlock_gaps(abi) {
+                out.push_str("; ");
+                out.push_str(gap);
+            }
         }
         out
     }
@@ -490,15 +509,26 @@ mod tests {
                 let p = plan(&profile, &linux(Some(abi), true, true, false), STRICT).unwrap();
                 assert!(!p.landlock_scopes);
                 assert!(p.is_degraded(), "ABI {abi}: {}", p.describe());
-                assert!(
-                    p.describe().contains("signals NOT scoped"),
-                    "{}",
-                    p.describe()
-                );
+                assert!(p.describe().contains("NOT scoped"), "{}", p.describe());
             }
             let p = plan(&profile, &linux(Some(6), true, true, false), STRICT).unwrap();
             assert!(!p.is_degraded(), "{}", p.describe());
             assert!(!p.describe().contains("NOT scoped"), "{}", p.describe());
+        }
+    }
+
+    /// Each right that an ABI lacks is named, for plugins and agents alike.
+    #[test]
+    fn what_an_old_landlock_leaves_open_is_named() {
+        for abi in 1..=7 {
+            let host = linux(Some(abi), true, true, false);
+            let native = plan(&no_net(), &host, STRICT).unwrap().describe();
+            let agent = crate::agent_plan(&host, Default::default()).describe();
+            for text in [native, agent] {
+                for (gap, closed_at) in [("truncation", 3), ("device ioctls", 5), ("signals", 6)] {
+                    assert_eq!(text.contains(gap), abi < closed_at, "ABI {abi}: {text}");
+                }
+            }
         }
     }
 

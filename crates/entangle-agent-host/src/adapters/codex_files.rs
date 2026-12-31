@@ -25,6 +25,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+/// Largest profile that is read.
+const MAX_PROFILE: u64 = 4 * 1024 * 1024;
+
 /// Keys of an entry that say how to start a server.
 const STDIO_KEYS: &[&str] = &["command", "args", "env", "env_vars", "cwd"];
 
@@ -274,7 +277,14 @@ impl CodexFiles {
                 },
             );
         }
-        for profile in profiles(&self.user)? {
+        let profiles = profiles(&self.user)?;
+        for link in &profiles.links {
+            notes.push(format!(
+                "the profile {link} is not available in this session: it is a symbolic link, and \
+                 its text would be copied to where the agent can read it"
+            ));
+        }
+        for profile in profiles.files {
             let gone: Vec<String> = profile.dropped(|n| routed.contains_key(n));
             if !gone.is_empty() {
                 notes.push(format!(
@@ -286,16 +296,16 @@ impl CodexFiles {
         }
 
         doc.insert("mcp_servers".into(), toml::Value::Table(routed));
-        let mut originals = vec![Original {
-            path: user.file.clone(),
-            bytes: user.bytes.clone(),
-            mcp_only: false,
-        }];
-        originals.extend(others.iter().filter(|l| !l.is_user_file).map(|l| Original {
-            path: l.file.clone(),
-            bytes: l.bytes.clone(),
-            mcp_only: false,
-        }));
+        let mut originals = vec![Original::of(user.file.clone(), user.bytes.clone(), false)];
+        originals.extend(
+            others
+                .iter()
+                .filter(|l| !l.is_user_file)
+                .map(|l| Original::of(l.file.clone(), l.bytes.clone(), false)),
+        );
+        for file in self.control_files() {
+            originals.push(Original::read(&file, false)?);
+        }
         Ok(Discovery {
             servers,
             unmediated,
@@ -306,9 +316,32 @@ impl CodexFiles {
                     .into_bytes(),
                 format: ConfigFormat::Toml,
             },
+            copied: None,
             originals,
             dormant,
         })
+    }
+
+    /// Files besides `config.toml` that decide which commands Codex runs by
+    /// itself or without asking: hooks, and the rules it adds to when the user
+    /// approves a command for good. Assumption, not checked against a running
+    /// Codex.
+    fn control_files(&self) -> Vec<Utf8PathBuf> {
+        let mut dirs: Vec<Utf8PathBuf> = self
+            .user
+            .parent()
+            .map(Utf8Path::to_owned)
+            .into_iter()
+            .collect();
+        for dir in repository_dirs(&self.cwd) {
+            let dir = dir.join(".codex");
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        dirs.iter()
+            .flat_map(|d| [d.join("hooks.json"), d.join("rules/default.rules")])
+            .collect()
     }
 
     /// Whether the user's config says not to trust this project. Codex then
@@ -439,30 +472,48 @@ impl Profile {
     }
 }
 
+/// The profiles next to a config.
+#[derive(Default)]
+pub(crate) struct Profiles {
+    pub files: Vec<Profile>,
+    /// Those that are symbolic links. The agent can make such a link, and the
+    /// session config would then hold the text of a file that the agent
+    /// cannot read itself.
+    pub links: Vec<Utf8PathBuf>,
+}
+
 /// The profiles next to the user's config `source`.
-pub(crate) fn profiles(source: &Utf8Path) -> Result<Vec<Profile>, AdapterError> {
+pub(crate) fn profiles(source: &Utf8Path) -> Result<Profiles, AdapterError> {
     let dir = source
         .parent()
         .filter(|p| !p.as_str().is_empty())
         .unwrap_or(Utf8Path::new("."));
     let Ok(entries) = dir.read_dir_utf8() else {
-        return Ok(Vec::new());
+        return Ok(Profiles::default());
     };
-    let mut out = Vec::new();
+    let mut out = Profiles::default();
     for entry in entries.flatten() {
         let file = entry.path();
         if !entry.file_name().ends_with(".config.toml") || file == source {
             continue;
         }
-        let Some(bytes) = read_optional(file)? else {
+        if file.as_std_path().is_symlink() {
+            out.links.push(file.to_owned());
             continue;
+        }
+        // Refuses a link that was put there since.
+        let bytes = match entangle_fsutil::read_regular(file.as_std_path(), MAX_PROFILE) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(AdapterError::Io(format!("{file}: {e}"))),
         };
-        out.push(Profile {
+        out.files.push(Profile {
             doc: parse(&bytes, file)?,
             file: file.to_owned(),
         });
     }
-    out.sort_by(|a, b| a.file.cmp(&b.file));
+    out.files.sort_by(|a, b| a.file.cmp(&b.file));
+    out.links.sort();
     Ok(out)
 }
 
@@ -576,6 +627,32 @@ mod tests {
 
     fn names(d: &Discovery) -> Vec<&str> {
         d.servers.keys().map(String::as_str).collect()
+    }
+
+    /// The agent can put anything into its directory. Reading a FIFO would
+    /// never end.
+    #[test]
+    fn configuration_that_is_not_a_file_is_refused() {
+        for file in [
+            "codex/config.toml",
+            "codex/hooks.json",
+            "repo/.codex/config.toml",
+        ] {
+            let f = fixture("");
+            let fifo = f.root.join(file);
+            let _ = fs::remove_file(&fifo);
+            let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+            assert!(made.unwrap().success());
+            let read = |f: &Fixture| {
+                let (bytes, _) = crate::discovery::read_copied(&f.files.user)?.unzip();
+                f.files.discover(&Snapshot {
+                    original_bytes: bytes.unwrap_or_default(),
+                    format: ConfigFormat::Toml,
+                })
+            };
+            let err = read(&f).unwrap_err().to_string();
+            assert!(err.contains("not a regular file"), "{file}: {err}");
+        }
     }
 
     #[test]
@@ -776,7 +853,7 @@ required = true
         let d = f.discover();
         assert!(d.notes.len() == 1 && d.notes[0].contains("work.config.toml"));
         let (config, _) = f.session();
-        let profile = &profiles(&f.files.user).unwrap()[0];
+        let profile = &profiles(&f.files.user).unwrap().files[0];
         let text = profile.for_session(&config.to_string()).unwrap();
         let doc: toml::Table = text.parse().unwrap();
         assert_eq!(doc["model"].as_str(), Some("x"));

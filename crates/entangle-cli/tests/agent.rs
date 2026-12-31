@@ -355,49 +355,34 @@ fn agent_run_explicit_config_needs_no_consent() {
 }
 
 /// The original config changes while the session runs and the agent fails
-/// to launch: both must be reported. The config is a FIFO whose first
-/// reader (the session's snapshot) gets `{}`; before that read ends, a
-/// regular file with other content is renamed over the FIFO, so the
-/// end-of-session check reads different bytes.
+/// to launch: both must be reported. The test holds the lock of the list of
+/// session directories, which the session needs after it has read the config
+/// and before it launches the agent, and changes the config meanwhile.
 #[test]
 fn agent_run_launch_failure_still_reports_a_modified_original() {
-    use std::io::Write;
     let dir = TempDir::new().unwrap();
     let cfg = dir.path().join("mcp.json");
-    let status = std::process::Command::new("mkfifo")
-        .arg(&cfg)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let replacement = dir.path().join("replacement.json");
-    fs::write(&replacement, r#"{"mcpServers":{}}"#).unwrap();
-    let writer = {
-        let (cfg, replacement) = (cfg.clone(), replacement.clone());
-        std::thread::spawn(move || {
-            // Blocks until the snapshot opens the FIFO for reading.
-            let mut w = fs::OpenOptions::new().write(true).open(&cfg).unwrap();
-            w.write_all(b"{}").unwrap();
-            // The reader is still waiting for EOF while this end is open.
-            fs::rename(&replacement, &cfg).unwrap();
-        })
-    };
-    let sessions = dir.path().join("sessions");
-    let out = entangle(dir.path())
-        .env("ENTANGLE_SESSIONS_DIR", &sessions)
+    fs::write(&cfg, "{}").unwrap();
+    let state = dir.path().join("home/.entangle/agent-host");
+    fs::create_dir_all(&state).unwrap();
+    let lock = entangle_fsutil::FileLock::acquire(&state.join("session-roots.json")).unwrap();
+    let mut cmd = entangle(dir.path());
+    cmd.env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))
         .args(["agent", "run", "claude-code", "--config"])
         .arg(&cfg)
         .arg("--bin")
         .arg(dir.path().join("does-not-exist"))
-        .timeout(std::time::Duration::from_secs(60))
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    if !writer.is_finished() {
-        // The CLI never opened the FIFO: unblock the writer.
-        let _ = fs::read(&cfg);
+        .timeout(std::time::Duration::from_secs(60));
+    let session = std::thread::spawn(move || cmd.assert().failure().get_output().clone());
+    // The audit file is created after the config was read.
+    let audit = state.join("audit");
+    while fs::read_dir(&audit).map_or(0, |d| d.count()) == 0 {
+        assert!(!session.is_finished(), "{:?}", session.join());
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    writer.join().unwrap();
+    fs::write(&cfg, r#"{"mcpServers":{}}"#).unwrap();
+    drop(lock);
+    let out = session.join().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("launching"), "{stderr}");
     assert!(

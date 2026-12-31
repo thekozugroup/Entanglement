@@ -248,22 +248,6 @@ pub fn sandboxed_command(profile: &SandboxProfile, plan: &Plan) -> Result<Comman
     sandboxed_command_with(profile, plan, None)
 }
 
-/// Refuse (`ENTANGLE-E0673`) a child whose network is scoped and that has no
-/// proxy, or the wrong kind of proxy: a mistake must not open the network.
-pub(crate) fn check_egress(
-    scoped: bool,
-    expected: Option<crate::egress::EgressMode>,
-    egress: Option<&EgressChild>,
-) -> Result<(), EgressError> {
-    let mode = egress.map(EgressChild::mode);
-    if mode == expected && scoped == expected.is_some() {
-        return Ok(());
-    }
-    Err(EgressError::Setup(format!(
-        "the plan needs a proxy in mode {expected:?} and got {mode:?}"
-    )))
-}
-
 /// [`sandboxed_command`] for a child with a scoped network: `egress` is the
 /// child's part of a running [`crate::egress::EgressProxy`]. The command owns
 /// it, and the child gets the proxy variables in place of any that the
@@ -274,14 +258,14 @@ pub fn sandboxed_command_with(
     egress: Option<EgressChild>,
 ) -> Result<Command, SandboxError> {
     profile.validate()?;
-    check_egress(
-        profile.network == Network::Scoped,
-        match plan.network {
-            NetworkIsolation::Scoped(enforcement) => enforcement.mode(),
-            _ => None,
-        },
-        egress.as_ref(),
-    )?;
+    let mode = match plan.network {
+        NetworkIsolation::Scoped(enforcement) => enforcement.mode(),
+        _ => None,
+    };
+    if mode.is_some() != (profile.network == Network::Scoped) {
+        return Err(EgressError::Setup("the plan was made for another profile".into()).into());
+    }
+    crate::egress::check(mode, egress.as_ref())?;
 
     let mut cmd = match &plan.mechanism {
         Mechanism::Landlock { .. } | Mechanism::Unsandboxed => {

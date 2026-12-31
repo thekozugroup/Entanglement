@@ -261,6 +261,23 @@ fn only_a_state_file_may_be_a_symlink() {
     assert!(err.to_string().contains("symbolic link"), "{err}");
 }
 
+/// A caller can tell which file it got when a link leads to it.
+#[test]
+fn a_resolved_read_names_the_file_behind_the_links() {
+    let d = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(d.path()).unwrap();
+    let real = base.join("dir/real");
+    std::fs::create_dir(base.join("dir")).unwrap();
+    std::fs::write(&real, "x").unwrap();
+    std::os::unix::fs::symlink("dir", base.join("d")).unwrap();
+    std::os::unix::fs::symlink("d/real", base.join("link")).unwrap();
+    for path in [&real, &base.join("d/real"), &base.join("link")] {
+        let (contents, target) = read_resolved(path, 10).unwrap().unwrap();
+        assert_eq!((contents.bytes.as_slice(), &target), (&b"x"[..], &real));
+    }
+    assert!(read_resolved(&base.join("none"), 10).unwrap().is_none());
+}
+
 #[test]
 fn directories_devices_and_fifos_are_refused_without_blocking() {
     let d = tempfile::tempdir().unwrap();

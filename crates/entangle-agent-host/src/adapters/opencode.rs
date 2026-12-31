@@ -34,7 +34,8 @@ use super::{
     gateway_route_url, Adapter, ConfigFormat, LaunchPlan, McpServerSpec, SandboxPaths, Snapshot,
 };
 use crate::discovery::{
-    duration, env_dir, home, read_optional, Discovery, FoundServer, Original, Scope, ServerSettings,
+    duration, env_dir, home, read_copied, read_optional, Discovery, FoundServer, Original, Scope,
+    ServerSettings,
 };
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -265,11 +266,14 @@ impl OpenCodeAdapter {
         }
         // `OPENCODE_CONFIG` points at the session config, so what the user's
         // own file of that variable holds has to be in it.
-        let env_config = self.env_config()?;
-        let mut root = layers
-            .iter()
-            .find(|l| Some(&l.file) == env_config.as_ref())
-            .map_or_else(|| json!({}), |l| l.root.clone());
+        let env_config = self.env_config()?.map(|f| read_copied(&f)).transpose()?;
+        let (mut root, copied) = match env_config.flatten() {
+            Some((bytes, copied)) => {
+                let layer = Layer::parse(copied.path.clone(), Scope::User, bytes)?;
+                (layer.root, Some(copied))
+            }
+            None => (json!({}), None),
+        };
         if let Some(root) = root.as_object_mut() {
             root.insert("mcp".into(), Value::Object(mcp));
         }
@@ -282,14 +286,11 @@ impl OpenCodeAdapter {
                     .map_err(|e| AdapterError::Parse(e.to_string()))?,
                 format: ConfigFormat::Json,
             },
+            copied,
             originals: layers
                 .into_iter()
                 .filter(|l| !l.file.as_str().starts_with('$'))
-                .map(|l| Original {
-                    path: l.file,
-                    bytes: l.bytes,
-                    mcp_only: false,
-                })
+                .map(|l| Original::of(l.file, l.bytes, false))
                 .collect(),
             dormant,
         })
@@ -406,7 +407,11 @@ impl Adapter for OpenCodeAdapter {
         let Some(source) = source else {
             return self.discover_merged();
         };
-        let snapshot = self.snapshot(&source.to_owned())?;
+        let (original_bytes, copied) = read_copied(source)?.unzip();
+        let snapshot = Snapshot {
+            original_bytes: original_bytes.unwrap_or_default(),
+            ..self.snapshot(&source.to_owned())?
+        };
         let root = parse_root(&snapshot)?;
         let mut notes = Vec::new();
         let servers = mcp_entries(&root)
@@ -421,12 +426,13 @@ impl Adapter for OpenCodeAdapter {
             servers,
             unmediated: self.unmediated_servers(&snapshot)?,
             notes,
-            originals: vec![Original {
-                path: source.to_owned(),
-                bytes: snapshot.original_bytes.clone(),
-                mcp_only: false,
-            }],
+            originals: vec![Original::of(
+                source.to_owned(),
+                snapshot.original_bytes.clone(),
+                false,
+            )],
             session_source: snapshot,
+            copied,
             dormant: BTreeSet::new(),
         })
     }
@@ -589,6 +595,18 @@ impl Adapter for OpenCodeAdapter {
             ]),
             session_dir_writable: false,
         }
+    }
+
+    /// OpenCode's own service and its list of models, and the two providers
+    /// that need no further configuration. Assumption, not checked against a
+    /// running OpenCode. Other providers need `[agent] allow_hosts`.
+    fn api_hosts(&self) -> &'static [&'static str] {
+        &[
+            "opencode.ai:443",
+            "models.dev:443",
+            "api.anthropic.com:443",
+            "api.openai.com:443",
+        ]
     }
 
     fn durable_config_hint(&self) -> String {

@@ -27,6 +27,9 @@ pub struct Config {
     /// `[plugins]` — operator state about plugins.
     #[serde(default, skip_serializing_if = "PluginsConfig::is_default")]
     pub plugins: PluginsConfig,
+    /// `[agent]` — sessions of `entangle agent run`.
+    #[serde(default, skip_serializing_if = "AgentConfig::is_default")]
+    pub agent: AgentConfig,
 }
 
 /// `[node]` section.
@@ -110,6 +113,21 @@ pub struct PluginsConfig {
 }
 
 impl PluginsConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `[agent]` section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentConfig {
+    /// Hosts (`host[:port]`) that every agent session may reach besides the
+    /// gateway and the API hosts of the agent.
+    #[serde(default)]
+    pub allow_hosts: Vec<String>,
+}
+
+impl AgentConfig {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }

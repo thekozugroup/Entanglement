@@ -23,7 +23,7 @@ pub use adapters::{
 };
 pub use audit::{AuditEvent, AuditFile, AuditLimits, AuditLine, AuditOptions};
 pub use builtin::{BuiltinServer, EntangleTools, PluginBackend, PluginTool, ENTANGLE_SERVER_NAME};
-pub use discovery::{Discovery, FoundServer, Original, Scope, ServerSettings};
+pub use discovery::{CopiedFile, Discovery, FoundServer, Original, Scope, ServerSettings};
 pub use errors::{AdapterError, SessionError};
 pub use gateway::{
     generate_bearer_token, AuditDecision, AuditOutcome, AuditRecord, AuditSink, Decision, Gateway,
