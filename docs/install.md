@@ -558,8 +558,8 @@ entangle completions fish > ~/.config/fish/completions/entangle.fish
 
 ### Your first plugin
 
-The plugin subcommands available in this revision are `new`, `build`, `list`,
-`load`, `unload`, and `invoke`:
+`entangle plugins --help` lists the plugin commands. To build, load and run the
+bundled example:
 
 ```bash
 rustup target add wasm32-wasip2                 # once
@@ -573,17 +573,10 @@ entangle plugins invoke <fingerprint>/hello-world@0.1.0 --input world
 loads as-is, and `entangle plugins build <dir>` builds and signs any plugin
 directory — not just the bundled examples.
 
-> **Landing separately, not verified here.** A `entangle quickstart` command, an
-> `entangle plugins install <NAME>` / `entangle plugins available` pair, and a
-> plugin catalog resolved from `--catalog`, `$ENTANGLE_CATALOG`, `./plugins`, or
-> `~/.entangle/catalog` — plus a top-level `plugins/` directory of ready-made
-> plugins (json-query, csv-stats, markdown-html, image-resize, qr-encode,
-> compress) — are being added in parallel with this document. They did **not**
-> exist in the revision this page was written and tested against, so none of
-> those commands were run. Treat the intended flow as
-> `entangle quickstart` → `entangle plugins available` →
-> `entangle plugins install <NAME>`, and check `entangle plugins --help` for
-> what your build actually has.
+`entangle quickstart` does the whole way with one command. `entangle plugins
+available` lists the ready-made plugins of the catalog (from `--catalog`,
+`$ENTANGLE_CATALOG`, `./plugins` or `~/.entangle/catalog`), and `entangle plugins
+install <NAME>` builds, signs and loads one of them.
 
 ---
 
@@ -706,8 +699,7 @@ script's own error text lists both.
 
 **`error: failed to update submodule 'tools/graphify'`** (from
 `cargo install --git`) — a repository defect, not your setup. See
-[method 3](#3-cargo-install---git-currently-broken) for the cause and the
-workaround (clone, then `cargo install --path`).
+[method 3](#3-cargo-install---git) for the cause. It is fixed: use a newer commit.
 
 **`fatal: no submodule mapping found in .gitmodules for path 'tools/graphify'`**
 — the same defect, surfacing if you run `git submodule update --init` in a
@@ -806,7 +798,3 @@ further doc changes:
 - `scripts/verify-release.sh` against real `.sha256` / `.b3` / `.sigstore`
   sidecars. The release workflow does not produce `.ed25519` files; the holder
   of the release key adds them (`docs/governance/key-ceremony.md`).
-
-A release does **not** fix `cargo install --git` — that needs the
-`tools/graphify` gitlink removed (or a `.gitmodules` entry added) in a separate
-commit.
