@@ -70,6 +70,8 @@ use biscuit_auth::{Biscuit, KeyPair, PrivateKey, PublicKey, UnverifiedBiscuit};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 
+use crate::quote::quoted;
+
 // ─── Names and limits ───────────────────────────────────────────────────────
 
 /// The `mesh.peer` template and the capability it grants: "this peer may ask
@@ -554,7 +556,8 @@ fn scan(biscuit: &Biscuit) -> Result<Scanned, TokenError> {
             if line.is_empty() {
                 continue;
             }
-            let unexpected = || TokenError::UnexpectedContent(format!("block {index}: `{line}`"));
+            let unexpected =
+                || TokenError::UnexpectedContent(format!("block {index}: `{}`", quoted(line)));
             let (name, arg) = split_fact(line).ok_or_else(unexpected)?;
             match (authority, name) {
                 (true, "peer") => {
@@ -920,7 +923,7 @@ pub fn verify_request(
         [one] => {
             let mut nonce = [0u8; NONCE_LEN];
             hex::decode_to_slice(one, &mut nonce).map_err(|_| {
-                TokenError::BadNonce(format!("`{one}` is not {NONCE_LEN} hex bytes"))
+                TokenError::BadNonce(format!("`{}` is not {NONCE_LEN} hex bytes", quoted(one)))
             })?;
             nonce
         }

@@ -3,14 +3,15 @@
 
 use std::sync::Arc;
 
-use biscuit_auth::builder::BlockBuilder;
+use biscuit_auth::builder::{BlockBuilder, Fact, Term};
 use biscuit_auth::Biscuit;
 use entangle_biscuits::templates::{
     attenuate_agent_session, attenuate_for_request, attenuate_gpu_job, late_arrival_grace_secs,
     mint_mesh_peer, present_for_request, root_keypair, root_public_key, verify_agent_session,
     verify_gpu_job, verify_mesh_peer_grant, verify_request, Operation, ReplayCache, RequestCheck,
     RequestRestrictions, RequestVerifier, RevocationList, StaticRevocations, TokenError,
-    MAX_CLOCK_SKEW_SECS, MAX_LATE_ARRIVAL_GRACE_SECS, REPLAY_GRACE_SECS, REQUEST_TOKEN_TTL_SECS,
+    MAX_CLOCK_SKEW_SECS, MAX_LATE_ARRIVAL_GRACE_SECS, MAX_TOKEN_BYTES, REPLAY_GRACE_SECS,
+    REQUEST_TOKEN_TTL_SECS,
 };
 use entangle_biscuits::BiscuitError;
 use entangle_signing::IdentityKeyPair;
@@ -327,6 +328,50 @@ fn rules_checks_unknown_facts_and_widening_are_refused() {
         verify_request(&rebind, &check(&root, c.id(), TASK)),
         Err(TokenError::UnexpectedContent(_))
     ));
+}
+
+/// The holder chooses the content of an appended block, and the gate logs the
+/// refusal and sends it back: its length has a bound.
+#[test]
+fn a_refusal_quotes_little_of_the_token() {
+    let (w, b) = (Node::new(), Node::new());
+    let root = root_public_key(&w.public()).unwrap();
+    let presented = request(&grant(&w, &b), &w, NOW + 30, 1, BINDING);
+    let long = format!("\"{}\"", "A".repeat(1_500));
+    let fact = format!("x([{}])", vec![long.as_str(); 350].join(", "));
+    let token = append_raw(&presented, &w, &[&fact], &[]);
+    assert!(token.len() <= MAX_TOKEN_BYTES, "{} bytes", token.len());
+    let err = verify_request(&token, &check(&root, b.id(), TASK)).unwrap_err();
+    assert!(matches!(err, TokenError::UnexpectedContent(_)));
+    let text = err.to_string();
+    assert!(text.contains("block 2: `x(["), "{text:.300}");
+    assert!(text.len() < 400, "{} bytes: {text:.300}", text.len());
+}
+
+/// Text in a token cannot control a terminal that shows the refusal.
+#[test]
+fn a_refusal_holds_no_control_characters() {
+    let (w, b) = (Node::new(), Node::new());
+    let root = root_public_key(&w.public()).unwrap();
+    let text = "\x1b[2K\r".repeat(200);
+    let unknown = Fact::new("x".into(), vec![Term::Str(text.clone())]);
+    let nonce = Fact::new("nonce".into(), vec![Term::Str(text)]);
+    let rest = format!(
+        "expires({}); request_binding(\"{}\");",
+        NOW + 30,
+        hex::encode(BINDING)
+    );
+    for fact in [unknown, nonce] {
+        let grant = Biscuit::from(grant(&w, &b), root).unwrap();
+        let block = BlockBuilder::new().code(&rest).unwrap().fact(fact).unwrap();
+        let token = grant.append(block).unwrap().to_vec().unwrap();
+        let text = verify_request(&token, &check(&root, b.id(), TASK))
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("[2K"), "{text:?}");
+        assert!(!text.contains(char::is_control), "{text:?}");
+        assert!(text.len() < 400, "{} bytes", text.len());
+    }
 }
 
 #[test]

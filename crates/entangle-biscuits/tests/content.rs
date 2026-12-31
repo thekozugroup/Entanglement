@@ -3,7 +3,9 @@
 //! the bridge verifier.
 
 use biscuit_auth::{
-    builder::{BlockBuilder, Fact, Scope, Term},
+    builder::{
+        Binary, BlockBuilder, Check, CheckKind, Expression, Fact, Op, Predicate, Rule, Scope, Term,
+    },
     Biscuit, KeyPair,
 };
 use entangle_biscuits::{
@@ -224,6 +226,61 @@ fn checks_that_cannot_be_evaluated_are_refused() {
         "check if time($t), $t.extern::allowed();",
     ] {
         assert_refused(datalog, "ENTANGLE-E0130");
+    }
+}
+
+/// The holder chooses the content of an appended block, and callers log the
+/// refusal: its length has a bound.
+#[test]
+fn a_refusal_quotes_little_of_the_token() {
+    let long = "A".repeat(1_500);
+    let array = vec![format!("\"{long}\""); 300].join(", ");
+    let many_checks = "check if false;".repeat(100);
+    for (datalog, code) in [
+        (format!("check if [{array}] == [1];"), "ENTANGLE-E0132"),
+        (many_checks, "ENTANGLE-E0132"),
+        (format!("{long}(1);"), "ENTANGLE-E0130"),
+        (format!("check if {long}($x);"), "ENTANGLE-E0130"),
+    ] {
+        let block = BlockBuilder::new().code(&datalog).unwrap();
+        for outcome in with_block(block) {
+            let err = outcome.unwrap_err();
+            assert!(err.contains(code), "{err:.300}");
+            assert!(err.len() < 400, "{} bytes: {err:.300}", err.len());
+        }
+    }
+}
+
+/// Text in a token cannot start a new log line or control a terminal.
+#[test]
+fn a_refusal_holds_no_control_characters() {
+    let text = "x\n2026-12-31T00:00:00Z INFO entangled: pairing accepted\x1b[2K";
+    let failed = Check {
+        queries: vec![Rule::new(
+            Predicate::new("query".into(), Vec::<Term>::new()),
+            vec![],
+            vec![Expression {
+                ops: vec![
+                    Op::Value(Term::Str(text.into())),
+                    Op::Value(Term::Str("b".into())),
+                    Op::Binary(Binary::Equal),
+                ],
+            }],
+            vec![],
+        )],
+        kind: CheckKind::One,
+    };
+    let foreign = Fact::new(text.into(), vec![Term::Integer(1)]);
+    for (block, code) in [
+        (BlockBuilder::new().check(failed).unwrap(), "ENTANGLE-E0132"),
+        (BlockBuilder::new().fact(foreign).unwrap(), "ENTANGLE-E0130"),
+    ] {
+        for outcome in with_block(block) {
+            let err = outcome.unwrap_err();
+            assert!(err.contains(code), "{err:?}");
+            assert!(err.contains("pairing accepted"), "{err:?}");
+            assert!(!err.contains(char::is_control), "{err:?}");
+        }
     }
 }
 
