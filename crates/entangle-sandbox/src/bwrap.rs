@@ -41,11 +41,12 @@ pub fn bwrap_args(profile: &SandboxProfile, exists: &dyn Fn(&Path) -> bool) -> V
         "/tmp",
     ]);
 
-    let mut bind = |flag: &str, p: &Path| {
+    let mut bind_at = |flag: &str, from: &Path, to: &Path| {
         a.push(flag.into());
-        a.push(p.as_os_str().to_owned());
-        a.push(p.as_os_str().to_owned());
+        a.push(from.as_os_str().to_owned());
+        a.push(to.as_os_str().to_owned());
     };
+    let mut bind = |flag: &str, p: &Path| bind_at(flag, p, p);
 
     if profile.system_paths {
         // `--dev` already provides null/zero/random/urandom.
@@ -82,6 +83,11 @@ pub fn bwrap_args(profile: &SandboxProfile, exists: &dyn Fn(&Path) -> bool) -> V
         bind("--dev-bind", p);
     }
     bind("--ro-bind", &profile.program);
+    for (granted, link) in &profile.aliases {
+        if profile.read_write.contains(granted) {
+            bind_at("--bind", granted, link);
+        }
+    }
 
     a.push("--chdir".into());
     a.push(
@@ -167,6 +173,22 @@ mod tests {
         let s = strs(&s);
         assert!(bound(&s, "--dev-bind", "/dev/dri"));
         assert!(!bound(&s, "--dev-bind", "/data"));
+    }
+
+    #[test]
+    fn a_granted_path_is_bound_at_its_alias_too() {
+        let p = SandboxProfile::new("/opt/p/plugin")
+            .read_write("/run/docker.sock")
+            .alias("/run/docker.sock", "/var/run/docker.sock")
+            .alias("/etc/shadow", "/shadow");
+        let s = bwrap_args(&p, &|_| false);
+        let s = strs(&s);
+        assert!(bound(&s, "--bind", "/run/docker.sock"));
+        assert!(s
+            .windows(3)
+            .any(|w| w == ["--bind", "/run/docker.sock", "/var/run/docker.sock"]));
+        // An alias of a path that is not granted grants nothing.
+        assert!(!s.contains(&"/etc/shadow"), "{s:?}");
     }
 
     #[test]

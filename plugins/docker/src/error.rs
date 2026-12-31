@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-/// Why a request was refused or failed. The text reaches the agent.
+/// Why a request was refused or failed. The text reaches the agent. It does
+/// not repeat arguments or variables of the request, which can hold secrets:
+/// the host records it too.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// ENTANGLE-E0250: `docker.toml` exists but cannot be used. Every
@@ -85,4 +87,44 @@ pub enum Error {
     /// operation.
     #[error("ENTANGLE-E0259: not allowed by the plugin's configuration: {0}")]
     Policy(String),
+}
+
+impl Error {
+    /// What the daemon's log gets. Docker's own message can quote the command
+    /// of a container, and the caller has the full text, so it is the code
+    /// alone, except for a mistake of the operator.
+    pub fn log_line(&self) -> String {
+        let text = self.to_string();
+        match (self, text.split_once(':')) {
+            (Self::Config { .. }, _) | (_, None) => text,
+            (_, Some((code, _))) => format!("request failed with {code}"),
+        }
+    }
+
+    /// The reason a request is not valid, without the values it contains.
+    /// serde quotes them, so only its fixed words are passed on.
+    pub fn invalid_json(e: &serde_json::Error) -> Self {
+        let text = e.to_string();
+        if !e.is_data() || text.starts_with("missing field") || text.starts_with("duplicate field")
+        {
+            return Self::BadRequest(text);
+        }
+        let kind = [
+            "invalid type",
+            "invalid value",
+            "invalid length",
+            "unknown field",
+            "unknown variant",
+        ]
+        .into_iter()
+        .find(|k| text.starts_with(k))
+        .unwrap_or("not a valid request");
+        // What was expected is written last and comes from the types.
+        Self::BadRequest(match text.rsplit_once(", expected ") {
+            Some((_, expected)) if !text.ends_with("there are no fields") => {
+                format!("{kind}, expected {expected}")
+            }
+            _ => kind.to_owned(),
+        })
+    }
 }

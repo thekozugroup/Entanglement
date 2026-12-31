@@ -60,6 +60,11 @@ pub struct SandboxProfile {
     pub read_only: Vec<PathBuf>,
     /// Trees or files the child may read and write (its storage scopes).
     pub read_write: Vec<PathBuf>,
+    /// Second names of `read_write` paths, as `(granted path, link)`: the
+    /// link is where the child looks for the path. Only bubblewrap needs
+    /// them, because the links of the host do not exist in its mount
+    /// namespace. They grant nothing by themselves.
+    pub aliases: Vec<(PathBuf, PathBuf)>,
     /// Device nodes (or directories of them, e.g. `/dev/dri`) the child may
     /// open read-write *and issue ioctls on* — GPU drivers work almost
     /// entirely through ioctls. Ordinary scopes never get device ioctls.
@@ -90,6 +95,7 @@ impl SandboxProfile {
             read_exec: Vec::new(),
             read_only: Vec::new(),
             read_write: Vec::new(),
+            aliases: Vec::new(),
             devices: Vec::new(),
             allow_network: false,
             allow_unix_sockets: false,
@@ -134,6 +140,13 @@ impl SandboxProfile {
         self
     }
 
+    /// Make the granted read+write path `granted` reachable as `link` too
+    /// (see [`SandboxProfile::aliases`]).
+    pub fn alias(mut self, granted: impl Into<PathBuf>, link: impl Into<PathBuf>) -> Self {
+        self.aliases.push((granted.into(), link.into()));
+        self
+    }
+
     /// Grant read+write+ioctl on a device node or a directory of them.
     pub fn device(mut self, p: impl Into<PathBuf>) -> Self {
         self.devices.push(p.into());
@@ -165,6 +178,11 @@ impl SandboxProfile {
             .chain(self.read_exec.iter())
             .chain(self.read_only.iter())
             .chain(self.read_write.iter())
+            .chain(
+                self.aliases
+                    .iter()
+                    .flat_map(|(granted, link)| [granted, link]),
+            )
             .chain(self.devices.iter());
         for p in all {
             check_path(p)?;

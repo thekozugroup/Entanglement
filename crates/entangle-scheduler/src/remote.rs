@@ -51,6 +51,10 @@
 //! they only address the caller's own in-flight tasks and never execute
 //! anything.
 //!
+//! A plugin that holds `host.docker-socket` never runs for a peer
+//! ([`crate::host_only`]); its task is refused with
+//! [`RemoteErrorCode::NotAuthorized`].
+//!
 //! On top of that the executor clamps what an authorized peer can ask for:
 //! the timeout is capped ([`MAX_REMOTE_TASK_TIMEOUT_MS`]) so a caller cannot
 //! pin a worker indefinitely, input and output sizes are capped, and the task
@@ -1433,6 +1437,14 @@ impl RemoteTaskServer {
                 )
             }
         };
+
+        if let Some(capability) = crate::host_only::host_only_capability(&self.kernel, &plugin) {
+            tracing::warn!(peer = %from, %plugin, "scheduler: refused a peer's task for a plugin that holds {capability}");
+            return RemoteTaskResponse::err(
+                RemoteErrorCode::NotAuthorized,
+                format!("plugin {plugin} holds `{capability}` and runs only for callers on its own node"),
+            );
+        }
 
         // §7.5, the executor's half: a `Deterministic` replica of a plugin
         // whose manifest here declares non-determinism is refused before it
