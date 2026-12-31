@@ -4,7 +4,7 @@
 
 use std::sync::OnceLock;
 
-use biscuit_auth::KeyPair;
+use biscuit_auth::PrivateKey;
 use entangle_biscuits::{
     attenuate_biscuit, mint, verify_bridge_cap, BridgeVerifyContext, Claim, ClaimSet,
     BRIDGE_RATE_LIMIT_MAX_BPS, BRIDGE_TOTAL_BYTES_MAX, BRIDGE_TTL_MAX_SECS,
@@ -19,9 +19,9 @@ fn peer(seed: u8) -> PeerId {
     PeerId::from_public_key_bytes(&[seed; 32])
 }
 
-fn root() -> &'static KeyPair {
-    static ROOT: OnceLock<KeyPair> = OnceLock::new();
-    ROOT.get_or_init(KeyPair::new)
+fn root() -> &'static PrivateKey {
+    static ROOT: OnceLock<PrivateKey> = OnceLock::new();
+    ROOT.get_or_init(PrivateKey::new)
 }
 
 /// A number that is as often inside the limit as outside, with the values next

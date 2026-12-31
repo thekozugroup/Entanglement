@@ -21,7 +21,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 parking_lot = { workspace = true }
 camino = { workspace = true }
-rand_core = { workspace = true, features = ["getrandom"] }
+getrandom = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "process", "io-util", "sync", "time", "macros"] }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

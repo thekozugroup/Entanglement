@@ -85,13 +85,17 @@ libc = "0.2"
 is-terminal = "0.4"
 
 # Cryptography
-ed25519-dalek = { version = "2", features = ["serde", "pkcs8", "pem", "rand_core"] }
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 blake3 = "1"
 # SHA-256 for the integrity-policy envelope hash (spec §7.5 INV-INT-1).
 sha2 = "0.10"
-biscuit-auth = "6"
-biscuit-quote = "0.3"
-rand_core = "0.6"
+# `unsafe-protobuf-access` is the only typed view of the blocks of a token
+# (entangle-biscuits/src/content.rs). It exports the message types and turns no
+# check off. The Datalog macros and PEM keys are not used.
+biscuit-auth = { version = "7.1", default-features = false, features = ["unsafe-protobuf-access"] }
+# Decodes the snapshot that biscuit-auth encodes; the version biscuit-auth uses.
+prost = "0.14"
+getrandom = "0.4"
 # X25519 / HKDF / ChaCha20-Poly1305 for the mesh.tailscale session layer;
 # already in the tree via rustls, same (default) features.
 ring = "0.17"

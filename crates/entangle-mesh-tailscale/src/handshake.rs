@@ -53,7 +53,6 @@ use std::time::Duration;
 use ed25519_dalek::VerifyingKey;
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
-use rand_core::{OsRng, RngCore};
 use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, X25519};
 use ring::{aead, digest, hkdf};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -250,7 +249,7 @@ async fn write_all<S: AsyncWrite + Unpin>(
 
 fn fresh_nonce() -> [u8; 32] {
     let mut n = [0u8; 32];
-    OsRng.fill_bytes(&mut n);
+    getrandom::fill(&mut n).expect("the operating system supplies random bytes");
     n
 }
 

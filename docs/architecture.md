@@ -1677,6 +1677,8 @@ LOC count of first-party crates is half the story. The actual security-review su
 | `entangle-ipc` | `capnp`, `tokio` | capnp pinned, internal review (we wrote our schema); tokio ✓ | Cap'n Proto schemas are first-party |
 | `entangle-bin` | `clap`, `tracing-subscriber` | cargo-vet ✓ | CLI shell only |
 
+*Implementation note: `entangle-signing` uses `ed25519-dalek` 3, `entangle-biscuits` uses `biscuit-auth` 7. The lock file holds one version of `ed25519-dalek`, the one `iroh` uses too.*
+
 **`entangle-mesh-iroh` (L3, not L2 — but worth naming because most users will run it):**
 
 | Critical dep | Posture | Notes |

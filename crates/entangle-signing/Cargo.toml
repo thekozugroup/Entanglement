@@ -18,10 +18,12 @@ entangle-types = { workspace = true }
 ed25519-dalek = { workspace = true }
 blake3 = { workspace = true }
 hex = { workspace = true }
-rand_core = { workspace = true, features = ["getrandom"] }
+getrandom = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 toml = { workspace = true }
 thiserror = { workspace = true }
+# Wipes the seed of a new key once the key pair holds it.
+zeroize = { workspace = true }
 # `cosign`: a check of the operator's patterns before they are wrapped in
 # anchors, and private copies of the bytes handed to the program.
 regex = { workspace = true }

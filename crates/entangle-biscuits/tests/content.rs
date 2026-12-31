@@ -3,8 +3,11 @@
 //! the bridge verifier.
 
 use biscuit_auth::{
-    builder::{BlockBuilder, Fact, Scope, Term},
-    Biscuit, KeyPair,
+    builder::{
+        Algorithm, BlockBuilder, Check, CheckKind, Expression, Fact, Op, Scope, Term, Unary,
+    },
+    datalog::SymbolTable,
+    Biscuit, PrivateKey,
 };
 use entangle_biscuits::{
     attenuate_biscuit, make_bridge_attenuation, mint, parse, templates::MAX_TOKEN_BYTES, verify,
@@ -23,12 +26,12 @@ fn holder() -> PeerId {
     peer(0xAA)
 }
 
-fn base(kp: &KeyPair) -> Vec<u8> {
+fn base(kp: &PrivateKey) -> Vec<u8> {
     mint(kp, &ClaimSet::new().issued_to(holder()).capability(CAP)).unwrap()
 }
 
 /// Verify `token` as a direct grant.
-fn plain(kp: &KeyPair, token: &[u8]) -> Result<(), String> {
+fn plain(kp: &PrivateKey, token: &[u8]) -> Result<(), String> {
     let ctx = VerifyContext {
         now_unix_secs: NOW,
         local_peer_id: holder(),
@@ -40,7 +43,7 @@ fn plain(kp: &KeyPair, token: &[u8]) -> Result<(), String> {
 }
 
 /// Verify `token` as a bridge cap for destination `peer(1)`.
-fn bridged(kp: &KeyPair, token: &[u8]) -> Result<(), String> {
+fn bridged(kp: &PrivateKey, token: &[u8]) -> Result<(), String> {
     let ctx = BridgeVerifyContext {
         now_unix_secs: NOW,
         bridge_peer_id: holder(),
@@ -56,7 +59,7 @@ fn five() -> ClaimSet {
     make_bridge_attenuation(peer(1), 1_000, 10_000, NOW + 600)
 }
 
-fn append(kp: &KeyPair, token: &[u8], block: BlockBuilder) -> Vec<u8> {
+fn append(kp: &PrivateKey, token: &[u8], block: BlockBuilder) -> Vec<u8> {
     let b = Biscuit::from(token, kp.public()).unwrap();
     b.append(block).unwrap().to_vec().unwrap()
 }
@@ -64,7 +67,7 @@ fn append(kp: &KeyPair, token: &[u8], block: BlockBuilder) -> Vec<u8> {
 /// The outcome of a plain grant and of a bridge cap that each got `block`
 /// appended.
 fn with_block(block: BlockBuilder) -> [Result<(), String>; 2] {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let grant = base(&kp);
     let cap = attenuate_biscuit(&grant, &kp.public(), &five()).unwrap();
     plain(&kp, &grant).expect("control: the grant verifies");
@@ -138,7 +141,7 @@ fn malformed_facts_are_refused() {
 /// node accepts.
 #[test]
 fn malformed_grant_facts_are_refused() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     for datalog in [
         "peer(\"zz\"); capability(\"mesh.relay\");",
         "peer(1); capability(\"mesh.relay\");",
@@ -161,7 +164,7 @@ fn a_second_value_in_one_block_is_refused() {
         "ENTANGLE-E0131",
     );
     assert_refused("rate_limit_bps(1); rate_limit_bps(2);", "ENTANGLE-E0131");
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let two_holders = ClaimSet::new()
         .issued_to(peer(2))
         .issued_to(holder())
@@ -173,7 +176,7 @@ fn a_second_value_in_one_block_is_refused() {
 /// Five facts spread over two blocks do not make a bridge cap.
 #[test]
 fn bridge_facts_in_two_blocks_are_refused() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let first = ClaimSet::new()
         .dest_pin(peer(1))
         .rate_limit_bps(1)
@@ -227,10 +230,54 @@ fn checks_that_cannot_be_evaluated_are_refused() {
     }
 }
 
+/// Datalog text cannot say such a check, the token format can.
+#[test]
+fn a_check_without_a_query_is_refused() {
+    for kind in [CheckKind::One, CheckKind::All, CheckKind::Reject] {
+        let mut block = BlockBuilder::new();
+        block.checks.push(Check {
+            queries: Vec::new(),
+            kind,
+        });
+        for outcome in with_block(block) {
+            let err = outcome.unwrap_err();
+            assert!(err.contains("ENTANGLE-E0130"), "{kind:?}: {err}");
+        }
+    }
+}
+
+/// The library stops an evaluation after a number of steps, one for each
+/// operator and each predicate. The largest token does not get there: a
+/// negation is the step that takes the fewest bytes.
+#[test]
+fn the_longest_check_is_evaluated() {
+    let kp = PrivateKey::new();
+    let grant = base(&kp);
+    let negated = |times: usize| {
+        let mut ops = vec![Op::Value(Term::Bool(true))];
+        ops.resize(1 + times, Op::Unary(Unary::Negate));
+        let mut check = Check::try_from("check if true").unwrap();
+        check.queries[0].expressions = vec![Expression { ops }];
+        append(&kp, &grant, BlockBuilder::new().check(check).unwrap())
+    };
+    let times = (1..)
+        .take_while(|n| negated(*n).len() <= MAX_TOKEN_BYTES)
+        .last()
+        .unwrap();
+    assert!(times > 500, "{times}");
+    for (times, holds) in [(times, times % 2 == 0), (times - 1, times % 2 == 1)] {
+        let outcome = plain(&kp, &negated(times));
+        assert_eq!(outcome.is_ok(), holds, "{times}: {outcome:?}");
+        if let Err(e) = outcome {
+            assert!(e.contains("check if !"), "the check itself fails: {e:.200}");
+        }
+    }
+}
+
 /// The authority block's checks count too.
 #[test]
 fn authority_checks_are_evaluated() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     for (check, ok) in [
         ("check if time($t), $t < 2025-01-01T00:00:01Z", true),
         ("check if time($t), $t < 2025-01-01T00:00:00Z", false),
@@ -244,13 +291,13 @@ fn authority_checks_are_evaluated() {
 
 #[test]
 fn blocks_of_a_third_party_are_refused() {
-    let kp = KeyPair::new();
-    let other = KeyPair::new();
+    let kp = PrivateKey::new();
+    let other = PrivateKey::new();
     let token = Biscuit::from(base(&kp), kp.public()).unwrap();
     let request = token.third_party_request().unwrap();
     let block = request
         .create_block(
-            &other.private(),
+            &other,
             BlockBuilder::new().fact("expires(1735690000)").unwrap(),
         )
         .unwrap();
@@ -259,11 +306,62 @@ fn blocks_of_a_third_party_are_refused() {
     assert!(err.contains("ENTANGLE-E0130"), "{err}");
 }
 
+/// Every key in a token is an Ed25519 key: the key that signs an appended
+/// block, the one that signs the next block or the seal, a third party's.
+#[test]
+fn keys_of_other_algorithms_are_refused() {
+    let kp = PrivateKey::new();
+    let block = || BlockBuilder::new().fact("expires(1735690000)").unwrap();
+    let grant = Biscuit::from(base(&kp), kp.public()).unwrap();
+    let refused = |token: &Biscuit| {
+        let token = token.to_vec().unwrap();
+        Biscuit::from(&token, kp.public()).expect("control: the library accepts it");
+        let err = plain(&kp, &token).unwrap_err();
+        assert!(err.contains("ENTANGLE-E0410"), "{err}");
+        assert!(attenuate_biscuit(&token, &kp.public(), &five()).is_err());
+    };
+    for algorithm in [Algorithm::Secp256r1, Algorithm::Secp384r1] {
+        let other = PrivateKey::new_with_algorithm(algorithm);
+        let authority = Biscuit::builder()
+            .fact("capability(\"mesh.relay\")")
+            .unwrap();
+        refused(
+            &authority
+                .build_with_key_pair(&kp, SymbolTable::default(), &other)
+                .unwrap(),
+        );
+        let appended = grant.append_with_key(&other, block()).unwrap();
+        refused(&appended);
+        refused(&appended.append(block()).unwrap());
+        refused(&appended.seal().unwrap());
+
+        let request = grant.third_party_request().unwrap();
+        let signed = request.create_block(&other, block()).unwrap();
+        refused(&grant.append_third_party(other.public(), signed).unwrap());
+    }
+    let ed25519 = grant.append_with_key(&PrivateKey::new(), block()).unwrap();
+    plain(&kp, &ed25519.to_vec().unwrap()).unwrap();
+}
+
+/// A sealed token verifies and takes no further block.
+#[test]
+fn a_sealed_token_is_accepted_and_not_attenuated() {
+    let kp = PrivateKey::new();
+    let sealed = Biscuit::from(base(&kp), kp.public())
+        .unwrap()
+        .seal()
+        .unwrap();
+    let sealed = sealed.to_vec().unwrap();
+    plain(&kp, &sealed).unwrap();
+    let err = attenuate_biscuit(&sealed, &kp.public(), &five()).unwrap_err();
+    assert!(err.to_string().contains("ENTANGLE-E0411"), "{err}");
+}
+
 /// Biscuit prints strings without escaping them, so in printed form this one
 /// fact reads like a complete bridge block. It must not count as one.
 #[test]
 fn text_inside_a_string_is_not_datalog() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let text = format!(
         "x\");\ndest_pin(\"{}\");\nrate_limit_bps(1);\ntotal_bytes_cap(1);\n\
          expires({});\nbridge(true);\ncolour(\"y",
@@ -288,14 +386,14 @@ fn text_inside_a_string_is_not_datalog() {
 
 #[test]
 fn a_number_datalog_cannot_hold_is_not_minted() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let err = mint(&kp, &ClaimSet::new().rate_limit_bps(1 << 63)).unwrap_err();
     assert!(err.to_string().contains("ENTANGLE-E0411"), "{err}");
 }
 
 #[test]
 fn an_oversized_token_is_refused_before_parsing() {
-    let kp = KeyPair::new();
+    let kp = PrivateKey::new();
     let err = parse(&vec![0u8; MAX_TOKEN_BYTES + 1], &kp.public()).unwrap_err();
     assert!(err.to_string().contains("exceeds the"), "{err}");
 }

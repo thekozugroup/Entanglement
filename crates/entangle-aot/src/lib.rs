@@ -814,7 +814,7 @@ fn load_or_create_key(dir: &Path, path: &Path, uid: u32) -> Result<([u8; 32], bo
             KeyFile::Absent => {}
         }
         let mut key = [0u8; 32];
-        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut key);
+        getrandom::fill(&mut key).expect("the operating system supplies random bytes");
         match publish_key(dir, path, &key) {
             Ok(()) => return Ok((key, true)),
             // Another process created it first: use theirs.

@@ -38,7 +38,7 @@
 //! rooted at its own identity key ([`grant`], spec §6.3 step 4): the token the
 //! other device presents with every remote request it sends this one.
 //!
-//! Entropy source: [`rand_core::OsRng`] (system CSPRNG on all platforms).
+//! Entropy source: [`getrandom::fill`] (system CSPRNG on all platforms).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

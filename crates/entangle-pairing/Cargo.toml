@@ -30,7 +30,7 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 hex = { workspace = true }
 blake3 = { workspace = true }
-rand_core = { workspace = true, features = ["getrandom"] }
+getrandom = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "macros"] }
 tracing = { workspace = true }
 

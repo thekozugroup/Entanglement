@@ -16,16 +16,16 @@ rustdoc-args = ["--cfg", "docsrs"]
 entangle-types   = { workspace = true }
 entangle-signing = { workspace = true }
 biscuit-auth     = { workspace = true }
+prost            = { workspace = true }
 serde            = { workspace = true, features = ["derive"] }
 thiserror        = { workspace = true }
 hex              = { workspace = true }
 ed25519-dalek    = { workspace = true }
 # Per-request nonces (`templates::present_for_request`).
-rand_core        = { workspace = true, features = ["getrandom"] }
+getrandom        = { workspace = true }
 # Wipes the identity seed after a root key pair is built from it.
 zeroize          = { workspace = true }
 
 [dev-dependencies]
-# NOTE: biscuit-quote is not needed since we use the string-based API
 proptest = { workspace = true }
 serde_json = { workspace = true }

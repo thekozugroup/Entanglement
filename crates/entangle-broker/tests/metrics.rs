@@ -1,7 +1,7 @@
 //! The broker's metrics: grants, denials and biscuit verification latency are
 //! counted with a fixed-cardinality `capability` label.
 
-use biscuit_auth::KeyPair as BiscuitKp;
+use biscuit_auth::PrivateKey as BiscuitKp;
 use entangle_biscuits::claims::ClaimSet;
 use entangle_broker::{
     policy::{BrokerPolicy, CrossNodePolicy},

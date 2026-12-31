@@ -311,9 +311,8 @@ impl std::fmt::Debug for HostSession {
 impl HostSession {
     /// Start a session: generate a fresh code and challenge nonce.
     pub fn new(keypair: IdentityKeyPair, config: HostConfig) -> Self {
-        use rand_core::{OsRng, RngCore};
         let mut nonce = [0u8; 32];
-        OsRng.fill_bytes(&mut nonce);
+        getrandom::fill(&mut nonce).expect("the operating system supplies random bytes");
         Self {
             keypair,
             display_name: sanitize_display_name(&config.display_name),

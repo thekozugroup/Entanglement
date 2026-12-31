@@ -15,7 +15,6 @@ use crate::{
 };
 use entangle_signing::{IdentityKeyPair, IdentityPublicKey, Signature};
 use entangle_types::peer_id::PeerId;
-use rand_core::{OsRng, RngCore};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PAIRING_TIMEOUT_SECS: u64 = 300; // 5 minutes per spec §6.3
@@ -106,7 +105,7 @@ impl Initiator {
     /// Start a new pairing session as the initiator side.
     pub fn start(keypair: IdentityKeyPair, display_name: String) -> Self {
         let mut nonce = [0u8; 32];
-        OsRng.fill_bytes(&mut nonce);
+        getrandom::fill(&mut nonce).expect("the operating system supplies random bytes");
         Self {
             keypair,
             display_name,
