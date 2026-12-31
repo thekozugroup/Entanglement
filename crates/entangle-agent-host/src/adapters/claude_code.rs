@@ -6,7 +6,7 @@ use super::{
     SandboxPaths, Snapshot,
 };
 use crate::control_files::ControlFile;
-use crate::discovery::{env_dir, read_named, Discovery};
+use crate::discovery::{env_dir, read_optional, Discovery, NamedFile};
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::{json, Value};
@@ -27,7 +27,7 @@ impl Adapter for ClaudeCodeAdapter {
         Ok(ClaudeFiles::from_env()?.state)
     }
 
-    fn discover(&self, source: Option<&Utf8Path>) -> Result<Discovery, AdapterError> {
+    fn discover(&self, source: Option<NamedFile<'_>>) -> Result<Discovery, AdapterError> {
         match source {
             Some(s) => discover_file(s),
             None => ClaudeFiles::from_env()?.discover(),
@@ -81,7 +81,7 @@ impl Adapter for ClaudeCodeAdapter {
     }
 
     fn snapshot(&self, path: &Utf8PathBuf) -> Result<Snapshot, AdapterError> {
-        let (original_bytes, _) = read_named(path)?;
+        let original_bytes = read_optional(path)?.unwrap_or_default();
         Ok(Snapshot {
             original_bytes,
             format: ConfigFormat::Json,

@@ -13,7 +13,8 @@ use std::fs::FileType;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
-use entangle_agent_host::{printable, CopiedFile};
+use camino::Utf8Path;
+use entangle_agent_host::{printable, CopiedFile, NamedFile};
 use entangle_sandbox::agent::link_in;
 
 use super::{agent_sandbox, agent_state};
@@ -110,6 +111,25 @@ fn confirm_in(
     })
 }
 
+/// The file that `--config` names. The session goes by the kind found here:
+/// where a regular file was, it reads nothing else.
+///
+/// `writable` gives the directories that agents can write. It is called only
+/// when they matter.
+pub(crate) fn named(
+    path: &Utf8Path,
+    writable: impl FnOnce() -> Result<Vec<PathBuf>>,
+) -> Result<NamedFile<'_>> {
+    // The adapters read a missing file as an empty one, which is right only
+    // for the agent's own default files.
+    let found = std::fs::metadata(path).with_context(|| format!("reading --config {path}"))?;
+    let special = !found.is_file();
+    if special {
+        check_special(path.as_std_path(), found.file_type(), writable)?;
+    }
+    Ok(NamedFile { path, special })
+}
+
 /// Refuse `path`, named with `--config`, when it leads to something other than
 /// a regular file (`kind`) and an agent could have chosen that: it lies in one
 /// of `writable`, the directories that agents can write, or a link in one of
@@ -118,12 +138,17 @@ fn confirm_in(
 ///
 /// Open files of this process (`--config <(command)`) and `/dev/null` are not
 /// the choice of an agent. Nothing is opened here.
-pub(crate) fn check_special(path: &Path, kind: FileType, writable: &[PathBuf]) -> Result<()> {
+fn check_special(
+    path: &Path,
+    kind: FileType,
+    writable: impl FnOnce() -> Result<Vec<PathBuf>>,
+) -> Result<()> {
     let path = std::path::absolute(path).context("resolving the path of --config")?;
     if is_open_file(&path) {
         return Ok(());
     }
-    let place = if let Some(link) = link_in(&path, writable) {
+    let writable = writable()?;
+    let place = if let Some(link) = link_in(&path, &writable) {
         format!(
             "{} is a symbolic link in a directory that agents can write",
             link.display()
@@ -205,7 +230,7 @@ mod tests {
         let check = |path: &Path| {
             // The kind of an open file depends on how the test was started.
             let kind = std::fs::metadata(path).unwrap().file_type();
-            check_special(path, kind, &writable).map_err(|e| e.to_string())
+            check_special(path, kind, || Ok(writable.to_vec())).map_err(|e| e.to_string())
         };
         for (path, kind) in [
             (project.join("fifo"), "a pipe"),
@@ -228,6 +253,29 @@ mod tests {
         // Not a number: it leads out of the directory of the open files.
         assert!(!is_open_file(Path::new("/dev/fd/..")));
         assert!(!is_open_file(Path::new("/dev/fd/0/fifo")));
+    }
+
+    /// The kind is decided once: what takes the place of a regular file after
+    /// the check is not read, and the session does not wait for it.
+    #[test]
+    fn a_pipe_in_place_of_the_checked_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Utf8Path::from_path(dir.path()).unwrap().join("servers");
+        for agent in ["claude-code", "codex", "opencode"] {
+            std::fs::write(&path, "").unwrap();
+            let file = named(&path, || panic!("not needed for a regular file")).unwrap();
+            assert!(!file.special);
+            std::fs::remove_file(&path).unwrap();
+            let made = std::process::Command::new("mkfifo").arg(&path).status();
+            assert!(made.unwrap().success());
+            let adapter = entangle_agent_host::find_adapter(agent).unwrap();
+            let session = entangle_agent_host::AgentSession::with_source(adapter, Some(file));
+            let err = session.err().unwrap().to_string();
+            assert!(err.contains("is not a regular file"), "{agent}: {err}");
+            std::fs::remove_file(&path).unwrap();
+        }
+        let null = named("/dev/null".into(), || Ok(Vec::new())).unwrap();
+        assert!(null.special);
     }
 
     #[test]

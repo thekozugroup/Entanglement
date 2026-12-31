@@ -403,33 +403,27 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
     } else {
         Some(agent_network::options(adapter.as_ref(), &args.allow_host)?)
     };
+    let sandbox_paths = adapter.sandbox_paths();
     let link_roots = |project: &Path| -> Result<Vec<PathBuf>> {
         Ok(agent_sandbox::link_roots(
             project,
-            &adapter.sandbox_paths(),
+            &sandbox_paths,
             &agent_sandbox::written_by_others()?,
         ))
     };
     let source = args.config.clone().map(utf8).transpose()?;
-    if let Some(path) = &source {
-        // The adapters read a missing file as an empty one, which is right only
-        // for the agent's own default files.
-        let found = std::fs::metadata(path).with_context(|| format!("reading --config {path}"))?;
-        // Before it is opened: a pipe that nobody writes to blocks.
-        if !found.is_file() {
-            let project = match &project {
-                Some(dir) => dir.clone(),
-                None => agent_sandbox::current_project_dir()?,
-            };
-            agent_config_file::check_special(
-                path.as_std_path(),
-                found.file_type(),
-                &link_roots(&project)?,
-            )?;
-        }
-    }
+    // Before it is opened: a pipe that nobody writes to blocks.
+    let source = source
+        .as_deref()
+        .map(|path| {
+            agent_config_file::named(path, || match &project {
+                Some(dir) => link_roots(dir),
+                None => link_roots(&agent_sandbox::current_project_dir()?),
+            })
+        })
+        .transpose()?;
     // From here on, names and paths can come from the project's files.
-    let mut session = AgentSession::prepare(&args.agent, source.as_deref())
+    let mut session = AgentSession::with_source(adapter, source)
         .map_err(|e| anyhow!("{}", printable(&format!("{:#}", anyhow!(e)))))
         .with_context(|| format!("reading {} MCP config", args.agent))?;
 

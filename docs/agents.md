@@ -255,7 +255,8 @@ by symbolic links, so links there are not followed on trust:
   `--trust-new-servers`, when it lies in a directory that an agent can write or
   leads through a link there. This includes the temporary directories, so a named
   pipe in `/tmp` cannot be used. `/dev/fd/N` (`--config <(command)`),
-  `/dev/stdin` and `/dev/null` are accepted.
+  `/dev/stdin` and `/dev/null` are accepted. Where the check found a regular
+  file, the session reads nothing else.
 * A Codex profile (`<name>.config.toml`) that is a symbolic link is not
   available in a session; a note names it.
 

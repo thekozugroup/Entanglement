@@ -98,6 +98,18 @@ pub struct CopiedFile {
     pub target: Utf8PathBuf,
 }
 
+/// The configuration file that the user named for a session (`--config`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NamedFile<'a> {
+    /// Its path.
+    pub path: &'a Utf8Path,
+    /// It may be something other than a regular file, such as a pipe
+    /// (`--config <(command)`). Reading one can block, so this is only for a
+    /// path at which no agent can have put it. Without it, anything but a
+    /// regular file is refused, also if it took the place of one just now.
+    pub special: bool,
+}
+
 /// Everything found for a session (see the module documentation).
 #[derive(Clone, Debug)]
 pub struct Discovery {
@@ -157,16 +169,18 @@ pub(crate) fn read_copied(path: &Utf8Path) -> Result<Option<(Vec<u8>, CopiedFile
 }
 
 /// The bytes of a file that the user named, empty when it does not exist. For
-/// a regular file also which one it was, as [`read_copied`] says. It may be a
-/// pipe (`--config <(command)`), of which only the size is limited. Reading one
-/// can block. The caller checks before that no agent can have put it there.
-pub(crate) fn read_named(path: &Utf8Path) -> Result<(Vec<u8>, Option<CopiedFile>), AdapterError> {
+/// a regular file also which one it was, as [`read_copied`] says. Of a special
+/// one (see [`NamedFile::special`]) only the size is limited.
+pub(crate) fn read_named(
+    NamedFile { path, special }: NamedFile<'_>,
+) -> Result<(Vec<u8>, Option<CopiedFile>), AdapterError> {
     use std::io::Read as _;
     let failed = |e: String| AdapterError::Io(format!("{path}: {e}"));
-    let special = std::fs::File::open(path)
-        .ok()
+    let pipe = special
+        .then(|| std::fs::File::open(path).ok())
+        .flatten()
         .filter(|f| f.metadata().is_ok_and(|m| !m.is_file()));
-    let Some(pipe) = special else {
+    let Some(pipe) = pipe else {
         return Ok(
             read_copied(path)?.map_or_else(Default::default, |(bytes, file)| (bytes, Some(file)))
         );
@@ -371,18 +385,28 @@ mod tests {
         }
         assert_eq!(read_optional(&root.join("none")).unwrap(), None);
         // One that the user names may be a pipe, but not an endless one.
-        let err = read_named(&root.join("zero")).unwrap_err().to_string();
+        let named = |name: &str, special| {
+            let path = &root.join(name);
+            read_named(NamedFile { path, special }).map_err(|e| e.to_string())
+        };
+        let err = named("zero", true).unwrap_err();
         assert!(err.contains("larger than"), "{err}");
-        let (bytes, file) = read_named(&root.join("none")).unwrap();
-        assert!(bytes.is_empty() && file.is_none());
+        // Unless it was a regular file when that was checked.
+        for name in ["zero", "fifo"] {
+            let err = named(name, false).unwrap_err();
+            assert!(err.contains("not a regular file"), "{err}");
+        }
         // Of a regular file, the one that a link leads to is known.
         std::fs::write(root.join("target"), "text").unwrap();
         let link = root.join("link");
         std::os::unix::fs::symlink("target", &link).unwrap();
-        let (bytes, file) = read_named(&link).unwrap();
         let target = root.join("target").canonicalize_utf8().unwrap();
-        assert_eq!(bytes, b"text");
-        assert_eq!(file, Some(CopiedFile { path: link, target }));
+        let file = CopiedFile { path: link, target };
+        for special in [false, true] {
+            assert_eq!(named("none", special), Ok((Vec::new(), None)));
+            let read = (b"text".to_vec(), Some(file.clone()));
+            assert_eq!(named("link", special), Ok(read));
+        }
     }
 
     #[test]
