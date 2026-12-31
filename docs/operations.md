@@ -97,9 +97,9 @@ the full hardening rundown (`read_only`, `cap_drop: ALL`,
 
 ```bash
 docker build -f docker/Dockerfile -t localhost/entangle:dev . &&
+# New volume only, before the first start: writes identity, keyring and config.toml
+docker run --rm --pull=never -v ent:/var/lib/entangle --entrypoint entangle localhost/entangle:dev init --non-interactive &&
 docker run -d --name entangled --pull=never -v ent:/var/lib/entangle localhost/entangle:dev
-docker exec entangled entangle init --non-interactive   # new volume only: writes config.toml
-docker restart entangled                                # the daemon reads it when it starts
 ```
 
 The image sets `ENV HOME=/var/lib/entangle`, so the daemon's `~/.entangle`

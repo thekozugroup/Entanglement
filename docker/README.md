@@ -26,21 +26,26 @@ such a mismatch fails the build.
 
 ## Run the daemon
 
+On a new volume, write the identity, the keyring and `config.toml` first. The
+daemon reads its configuration when it starts, and without a `config.toml` it
+runs without a mesh transport:
+
+```bash
+docker run --rm \
+  --pull=never \
+  -v ent:/var/lib/entangle \
+  --entrypoint entangle \
+  localhost/entangle:dev init --non-interactive
+```
+
+Then start the daemon:
+
 ```bash
 docker run -d \
   --name entangled \
   --pull=never \
   -v ent:/var/lib/entangle \
   localhost/entangle:dev
-```
-
-On a new volume there is no `config.toml` yet, and the daemon then runs without a
-mesh transport. Create one and restart the daemon, which reads it only when it
-starts:
-
-```bash
-docker exec -it entangled entangle init --non-interactive
-docker restart entangled
 ```
 
 The daemon resolves its socket from `$HOME/.entangle/sock` (no config-dir flag;
