@@ -646,16 +646,15 @@ async fn wait_is_bounded_when_the_frame_that_ends_the_session_cannot_be_delivere
 // 9. Needs real multicast.
 // ---------------------------------------------------------------------------
 
-/// mDNS discovery needs a live multicast-capable interface, which sandboxed CI
-/// generally does not have — and when it does, other machines on the LAN can
-/// pollute the result. Run manually on a real network with:
-/// `cargo test -p entangle-pairing --test loopback_pairing -- --ignored`.
+/// mDNS discovery needs a multicast-capable interface, and on a shared LAN other
+/// machines can change the result. `scripts/ci/multicast-tests.sh` runs this
+/// test in a network namespace of its own.
 ///
 /// The pairing exchange itself is covered without multicast by the tests
 /// above; this only checks that a beacon is visible and, crucially, that the
 /// sighting carries enough to *dial* (a `peer_id` alone cannot be dialled).
 #[tokio::test]
-#[ignore = "requires real multicast mDNS on a live interface"]
+#[ignore = "needs multicast: scripts/ci/multicast-tests.sh"]
 async fn a_pairing_beacon_is_discoverable_and_dialable() {
     let identity = IdentityKeyPair::generate();
     let transport = transport(&identity).await;

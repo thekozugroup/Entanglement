@@ -40,6 +40,14 @@ cargo run --release -p entangle-cli -- plugins list
 `--allow-local` runs one plugin command in an in-process kernel instead of the
 daemon. That kernel ends with the command, so nothing stays loaded.
 
+`cargo test` skips the tests that need multicast. On Linux this script runs
+them in a network namespace of their own; it needs
+[cargo-nextest](https://nexte.st), and root or unprivileged user namespaces:
+
+```bash
+scripts/ci/multicast-tests.sh
+```
+
 ## §16 acceptance tests
 
 Every spec change adds an ATC ID and a test. The test name maps to the ATC ID (lowercased, hyphen → underscore): `ATC-MAN-1` → `fn atc_man_1_<slug>`. The matrix runner in `crates/entangle-atc-matrix/tests/matrix.rs` finds them by name and fails when an ID of the spec has no running test.

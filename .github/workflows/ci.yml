@@ -83,6 +83,20 @@ jobs:
       - if: startsWith(matrix.os, 'ubuntu')
         run: sudo apt-get update && sudo apt-get install --yes bubblewrap
       - run: cargo test --locked --workspace
+      # The tests that need multicast, which `cargo test` skips. The script
+      # creates a network namespace; the sysctl above allows that.
+      - name: Run the multicast tests in a private network
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          VERSION: 0.9.154
+          SHA256: 4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31
+        run: |
+          archive="$RUNNER_TEMP/cargo-nextest.tar.gz"
+          curl --fail --silent --show-error --location --output "$archive" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${VERSION}/cargo-nextest-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" cargo-nextest
+          PATH="$RUNNER_TEMP:$PATH" scripts/ci/multicast-tests.sh
 
   cgroup:
     name: cgroup (delegated systemd unit)
