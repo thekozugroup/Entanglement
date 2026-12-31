@@ -479,8 +479,10 @@ pub struct VerifyOptions {
 /// With `[trust] require_cosign` on, the package's cosign signature must be
 /// acceptable too, as for installing it.
 pub fn run_verify(opts: VerifyOptions) -> Result<()> {
+    // Read once: every check below is about the same bytes.
+    let package = repro::load_package(&opts.package)?;
+    let files = &package.files;
     if let Some(policy) = config::cosign_policy()? {
-        let files = repro::load_package(&opts.package)?;
         policy
             .verify(&files.signature, files.cosign.as_deref())
             .map_err(|e| anyhow::anyhow!("FAIL: {e}"))?;
@@ -490,7 +492,6 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
     let keyring = entangle_signing::Keyring::load(&kr_path)
         .with_context(|| format!("loading {}", kr_path.display()))?;
     if !opts.rebuild {
-        let files = repro::load_package(&opts.package)?;
         let bundle: entangle_signing::SignatureBundle = toml::from_str(
             std::str::from_utf8(&files.signature).context("signature bundle is not UTF-8")?,
         )
@@ -503,11 +504,11 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
     let mut source = opts.source.clone().unwrap_or_else(|| PathBuf::from("."));
     let mut _clone = None;
     if opts.clone {
-        let (dir, project) = repro::clone_recorded_source(&opts.package, &source)?;
+        let (dir, project) = repro::clone_recorded_source(files, &source)?;
         println!("[entangle] cloned the source at the recorded commit");
         (_clone, source) = (Some(dir), project);
     }
-    match repro::verify_rebuild(&opts.package, &source, Some(&keyring), &opts.target)? {
+    match repro::verify_rebuild(&package, &source, Some(&keyring), &opts.target)? {
         repro::RebuildVerdict::Pass(notes) => {
             for n in &notes {
                 println!("[entangle] {n}");

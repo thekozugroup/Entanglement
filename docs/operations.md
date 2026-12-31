@@ -2636,7 +2636,8 @@ entangle release verify download.tar.gz --tag v1.0.0               # or given ex
 Needs `<artifact>.ed25519` (from `entangle release sign`) and the cosign bundle
 `<artifact>.sigstore`, and verifies both; either failing fails the command. The release
 keyring is `~/.entangle/release-keyring.toml`, separate from the publisher keyring
-(`--release-key <hex>` trusts a single key instead). `cosign` must be on `PATH` (or
+(`--release-key <hex>` trusts a single key instead). The bundle must carry a certificate,
+as for plugins (§21). `cosign` must be on `PATH` (or
 `--cosign <path>`); if it is missing the command fails with `ENTANGLE-E0845`.
 The cosign certificate identity is pinned to **one release**: the release workflow of this
 repository run on exactly `refs/tags/<tag>`, with `<tag>` from `--tag vX.Y.Z` or, when
@@ -3036,14 +3037,26 @@ cosign_issuer = 'https://token\.actions\.githubusercontent\.com'
   without them (`ENTANGLE-E0233`).
 - A missing program (`ENTANGLE-E0230`), a missing signature (`E0231`) and a
   signature that is refused or by another identity (`E0232`) refuse the plugin.
+- The bundle must be one that `cosign sign-blob --bundle` writes for a keyless
+  signature, with a certificate: identity and issuer are read from it. A bundle
+  with a public key, or with other fields, is refused (`E0232`) before cosign
+  runs. Use a cosign 2 release from 2.6.5 on or a cosign 3 release from 3.1.3 on.
+- An `.entanglepack` is installed only if every package in it passes.
 - The CLI reads the settings at each command, the daemon when it starts. The
   daemon looks `cosign` up in its own `PATH`; a service often has a short one,
   so give the absolute path there.
 - cosign may need the network for the Sigstore trust root. A machine without
   one must have it cached, or every plugin is refused.
-- Plugins you build yourself (`plugins install <NAME>`, `quickstart`) carry no
-  cosign signature and are refused too. Build them with
-  `entangle plugins build --cosign`.
+- One check may take 60 s. While the daemon starts it may take 10 s, and the
+  first one that cannot be made (`E0230`) ends the checks of all recorded
+  plugins, so that the RPC socket appears soon. The daemon tries those plugins
+  again after 30 s, then at growing intervals of at most 10 minutes, until
+  they are loaded or refused for another reason. A daemon that stops ends a
+  running check.
+- `plugins install <NAME>` and `quickstart` build on this machine, without a
+  cosign signature. They are refused (`E0231`) before anything is built or
+  written, so an installed plugin stays as it is. Build the plugin with
+  `entangle plugins build --cosign` and install the package that it writes.
 
 **Revoking.** `entangle peers remove <peer-id>` (and `mesh untrust` /
 `mesh revoke`) adds the revocation ids of the token this node issued to
@@ -3191,7 +3204,8 @@ disabled`, the runtime-kind check and the capability policy all run as for
   `entangle_plugin_restores_total{outcome="failed"|"disabled"}`
   (`"restored"` for the others). It **stays in the file** with `failed =
   "<reason>"`, so it is visible and is retried at every start (fix the
-  keyring, `entangle plugins enable` it, …). `entangle plugins unload <id>`
+  keyring, `entangle plugins enable` it, …). One whose cosign signature could
+  not be checked is retried sooner (§21). `entangle plugins unload <id>`
   removes such an entry; loading the plugin again replaces it.
 
 A plugin disabled with `entangle plugins disable` while the daemon is stopped
@@ -3840,6 +3854,7 @@ disabled`, the tier ceiling, the signature over artifact and manifest against
 with `[trust] require_cosign` the cosign signature.
 A package that fails a signature check is not given to the compiler
 (`ENTANGLE-E0926`); an unreadable keyring stops all of it (`ENTANGLE-E0927`).
+When the cosign program cannot be used, nothing is compiled for 10 minutes.
 Each package is looked at once per daemon run and again when its files or the
 keyring change, so an entry the cache limits evict is not compiled again.
 

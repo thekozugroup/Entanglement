@@ -29,7 +29,7 @@ use entangle_oci::{
     verify_archive_signature, verify_package, FetchOptions, OciError, VerifiedPackage,
     MAX_ARCHIVE_SIGNATURE_BYTES, MAX_PACK_BYTES,
 };
-use entangle_signing::{Keyring, TrustEntry, VerificationError};
+use entangle_signing::{CosignPolicy, Keyring, TrustEntry, VerificationError};
 use entangle_types::plugin_id::PluginId;
 
 use crate::cmd::plugins::Session;
@@ -58,11 +58,13 @@ pub(crate) struct Cleared {
 }
 
 /// The policy checks every install path applies to a verified package before
-/// anything is written. `max_tier` and `disabled` come from config.toml.
+/// anything is written. `max_tier`, `disabled` and `cosign` (`None`: no
+/// cosign signature required) come from config.toml.
 pub(crate) fn check_policy_with(
     verified: VerifiedPackage,
     max_tier: u8,
     disabled: &[String],
+    cosign: Option<&CosignPolicy>,
 ) -> Result<Cleared> {
     let text =
         std::str::from_utf8(&verified.files.manifest).context("entangle.toml is not UTF-8")?;
@@ -102,20 +104,20 @@ pub(crate) fn check_policy_with(
     entangle_host::check_runtime_kind(declared, &verified.files.wasm)
         .map_err(|e| anyhow::anyhow!("{e}"))
         .with_context(|| format!("{id} was NOT installed"))?;
+    // Last: it runs a program, which may use the network.
+    crate::cmd::cosign::require(&verified, cosign)?;
     Ok(Cleared { verified, id, tier })
 }
 
-/// [`check_policy_with`] using this machine's `~/.entangle/config.toml`,
-/// and its cosign requirement (`[trust] require_cosign`).
+/// [`check_policy_with`] using this machine's `~/.entangle/config.toml`.
 pub(crate) fn check_policy(verified: VerifiedPackage) -> Result<Cleared> {
     let cfg = config::load(&config::config_path())?;
-    let cleared = check_policy_with(
+    check_policy_with(
         verified,
         cfg.security.max_tier_allowed,
         &cfg.plugins.disabled,
-    )?;
-    crate::cmd::cosign::require(&cleared.verified)?;
-    Ok(cleared)
+        config::cosign_policy()?.as_ref(),
+    )
 }
 
 /// The default install directory is keyed on the plugin name only; do not let
@@ -802,6 +804,7 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
 
     // Everything is verified and cleared before anything is written.
     let cfg = config::load(&config::config_path())?;
+    let cosign = config::cosign_policy()?;
     let mut cleared = Vec::with_capacity(pack.packages.len());
     for p in &pack.packages {
         let verified = verify_package(&p.bytes, &keyring).map_err(|e| {
@@ -837,6 +840,7 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
             verified,
             cfg.security.max_tier_allowed,
             &cfg.plugins.disabled,
+            cosign.as_ref(),
         )
         .context("nothing from the pack was installed")?;
         println!(
@@ -1078,23 +1082,23 @@ mod tests {
         let k = IdentityKeyPair::from_seed(&[4; 32]);
         let id = format!("{}/tool@0.1.0", k.fingerprint_hex());
 
-        let ok = check_policy_with(package(&k, 1, "wasm", WASM), 5, &[]).unwrap();
+        let ok = check_policy_with(package(&k, 1, "wasm", WASM), 5, &[], None).unwrap();
         assert_eq!((ok.tier, ok.id.to_string()), (1, id.clone()));
         // Equal to the ceiling is allowed.
-        assert!(check_policy_with(package(&k, 1, "wasm", WASM), 1, &[]).is_ok());
+        assert!(check_policy_with(package(&k, 1, "wasm", WASM), 1, &[], None).is_ok());
 
-        let e = check_policy_with(package(&k, 3, "wasm", WASM), 2, &[])
+        let e = check_policy_with(package(&k, 3, "wasm", WASM), 2, &[], None)
             .err()
             .unwrap();
         assert!(format!("{e:#}").contains("ENTANGLE-E0043"), "{e:#}");
 
-        let e = check_policy_with(package(&k, 1, "wasm", WASM), 5, &[id])
+        let e = check_policy_with(package(&k, 1, "wasm", WASM), 5, &[id], None)
             .err()
             .unwrap();
         assert!(format!("{e:#}").contains("ENTANGLE-E0759"), "{e:#}");
 
         // A native executable shipped as a wasm plugin.
-        let e = check_policy_with(package(&k, 1, "wasm", ELF), 5, &[])
+        let e = check_policy_with(package(&k, 1, "wasm", ELF), 5, &[], None)
             .err()
             .unwrap();
         assert!(format!("{e:#}").contains("ENTANGLE-E0507"), "{e:#}");
