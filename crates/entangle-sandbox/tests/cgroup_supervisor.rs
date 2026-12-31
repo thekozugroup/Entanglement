@@ -137,7 +137,8 @@ async fn the_child_cannot_reach_its_group() {
     });
     let dir = test.dir.join(&test.groups()[0]);
     eventually("the child runs its program", || {
-        processes(&dir).first().is_some_and(|pid| {
+        // Under bubblewrap the group also has the processes of `bwrap`.
+        processes(&dir).iter().any(|pid| {
             std::fs::read_to_string(format!("/proc/{pid}/comm"))
                 .is_ok_and(|name| name.starts_with("entangle-sandbo"))
                 && std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj"))
